@@ -524,10 +524,35 @@ export async function patchInteractiveContent(
     interactivePointer(previousBody),
   );
   const references = root.references.map((row) => ({ ...row }));
+  const originalRefs = new Map(root.references.map((row) => [row.id, row]));
+  const referenceIndexById = new Map(
+    references.map((row, idx) => [row.id, idx]),
+  );
+  const rebuildReferenceIndex = () => {
+    referenceIndexById.clear();
+    references.forEach((row, idx) => referenceIndexById.set(row.id, idx));
+  };
+  const historicalRoots = new Map<number, InteractiveRoot>();
+  const getHistoricalRoot = async (rev: number) => {
+    let cached = historicalRoots.get(rev);
+    if (!cached) {
+      cached = await readInteractiveRoot(
+        q,
+        tenantId,
+        objectId,
+        interactivePointer(await readHistoricalBody(rev)),
+      );
+      historicalRoots.set(rev, cached);
+    }
+    return cached;
+  };
   const changed = new Map<string, InteractiveRow>();
   const ids = new Set(root.references.map((row) => row.id));
   const columns = new Set(root.columns.map((column) => column.id));
-  const row = (id: string) => references.find((row) => row.id === id);
+  const row = (id: string) => {
+    const idx = referenceIndexById.get(id);
+    return idx === undefined ? undefined : references[idx];
+  };
   const data = async (id: string) => {
     const known = changed.get(id);
     if (known) return known;
@@ -547,26 +572,24 @@ export async function patchInteractiveContent(
       Object.assign(value.cells, operation.cells);
       for (const id of operation.unset ?? []) delete value.cells[id];
     } else if (operation.type === "delete") {
-      const index = references.findIndex((row) => row.id === operation.rowId);
+      const index = referenceIndexById.get(operation.rowId) ?? -1;
       if (index < 0) throw new DomainError("invalid", "所选记录不在当前版本。");
       references.splice(index, 1);
+      rebuildReferenceIndex();
       ids.delete(operation.rowId);
       changed.delete(operation.rowId);
     } else {
       let value: InteractiveRow;
+      let historical: (typeof references)[number] | undefined;
       if (operation.type === "insert") value = structuredClone(operation.row);
       else {
-        const previous = await readInteractiveRoot(
-          q,
-          tenantId,
-          objectId,
-          interactivePointer(await readHistoricalBody(operation.fromRevision)),
-        );
+        const previous = await getHistoricalRoot(operation.fromRevision);
         const reference = previous.references.find(
           (row) => row.id === operation.rowId,
         );
         if (!reference)
           throw new DomainError("invalid", "恢复来源版本没有这条记录。");
+        historical = reference;
         value = (
           await readInteractiveRows(q, tenantId, objectId, [reference])
         )[0]!;
@@ -577,21 +600,8 @@ export async function patchInteractiveContent(
       const index =
         before === undefined
           ? references.length
-          : references.findIndex((row) => row.id === before);
+          : (referenceIndexById.get(before) ?? -1);
       if (index < 0) throw new DomainError("invalid", "插入位置记录不存在。");
-      const historical =
-        operation.type === "restore"
-          ? (
-              await readInteractiveRoot(
-                q,
-                tenantId,
-                objectId,
-                interactivePointer(
-                  await readHistoricalBody(operation.fromRevision),
-                ),
-              )
-            ).references.find((row) => row.id === value.id)
-          : undefined;
       references.splice(
         index,
         0,
@@ -605,6 +615,7 @@ export async function patchInteractiveContent(
               ordinal: 0,
             },
       );
+      rebuildReferenceIndex();
       ids.add(value.id);
       changed.set(value.id, value);
     }
@@ -625,16 +636,17 @@ export async function patchInteractiveContent(
     const value = changed.get(reference.id);
     if (!value) continue;
     const body = rowBody(value);
-    if (reference.sha256 === sha(body) && reference.revision < revision)
+    const bodySha = sha(body);
+    if (reference.sha256 === bodySha && reference.revision < revision)
       continue;
-    const old = root.references.find((row) => row.id === value.id);
-    if (old?.sha256 === sha(body)) {
+    const old = originalRefs.get(value.id);
+    if (old?.sha256 === bodySha) {
       Object.assign(reference, { ...old, ordinal });
       continue;
     }
     Object.assign(reference, {
       revision,
-      sha256: sha(body),
+      sha256: bodySha,
       units: body.length,
     });
     persisted.push(value);
@@ -714,24 +726,30 @@ export async function queryRows(
     return reference;
   });
   const rows = await readInteractiveRows(q, tenantId, objectId, page);
-  const summaries = [];
-  for (const field of root.columns.filter((field) => field.type === "number")) {
-    const result = (
-      await q.all<{ count: number | string; sum: number | string | null }>(
-        `SELECT COUNT(c.number_value) AS count,SUM(c.number_value) AS sum FROM interactive_version_rows m LEFT JOIN interactive_cells c ON c.tenant_id=m.tenant_id AND c.object_id=m.object_id AND c.row_id=m.row_id AND c.row_revision=m.row_revision AND c.column_id=? AND c.value_kind='number' WHERE m.tenant_id=? AND m.object_id=? AND m.object_revision=?${filter}`,
-        [field.id, ...base],
+  const numericFields = root.columns.filter((field) => field.type === "number");
+  const summaryRows = numericFields.length
+    ? await q.all<{
+        column_id: string;
+        count: number | string;
+        sum: number | string | null;
+      }>(
+        `SELECT c.column_id,COUNT(c.number_value) AS count,SUM(c.number_value) AS sum FROM interactive_version_rows m JOIN interactive_cells c ON c.tenant_id=m.tenant_id AND c.object_id=m.object_id AND c.row_id=m.row_id AND c.row_revision=m.row_revision AND c.value_kind='number' AND c.column_id IN (${numericFields.map(() => "?").join(",")}) WHERE m.tenant_id=? AND m.object_id=? AND m.object_revision=?${filter} GROUP BY c.column_id`,
+        [...numericFields.map((field) => field.id), ...base],
       )
-    )[0]!;
-    const count = safeInteger(result.count, "统计数量");
-    const sum = result.sum === null ? 0 : Number(result.sum);
-    summaries.push({
+    : [];
+  const summaryByCol = new Map(summaryRows.map((row) => [row.column_id, row]));
+  const summaries = numericFields.map((field) => {
+    const result = summaryByCol.get(field.id);
+    const count = result ? safeInteger(result.count, "统计数量") : 0;
+    const sum = result && result.sum !== null ? Number(result.sum) : 0;
+    return {
       id: field.id,
       title: field.title,
       count,
       sum,
       mean: count ? sum / count : null,
-    });
-  }
+    };
+  });
   return {
     rows,
     matched: safeInteger(total[0]!.count, "匹配行数"),

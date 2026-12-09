@@ -333,7 +333,8 @@ export function SubjectSidebar({
                 <p className="muted">审批状态待核对</p>
                 {onConnection && (
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="sm"
                     type="button"
                     className="secondary-action"
                     onClick={onConnection}
@@ -419,7 +420,8 @@ export function SubjectSidebar({
                       <p className="muted">正在核对目录权限…</p>
                     )}
                     <Button
-                      unstyled
+                      variant="secondary"
+                      size="sm"
                       aria-expanded={directoryManager ? managingDirectories : undefined}
                       onClick={() => {
                         if (directoryManager)

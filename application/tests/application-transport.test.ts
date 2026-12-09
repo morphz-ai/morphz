@@ -332,3 +332,175 @@ test("Web 消息流只订阅 Platform 的项目会话入口", () => {
     else Reflect.deleteProperty(globalThis, "EventSource");
   }
 });
+
+test("HttpApplicationClient 解析嵌套云端错误并在 GET 503 冷启动时仅重试一次，写操作绝不重试", async () => {
+  let getCalls = 0;
+  let postCalls = 0;
+  const client = new HttpApplicationClient("https://morphz.ai", (async (_url, init) => {
+    if (init?.method === "GET") {
+      getCalls += 1;
+      if (getCalls === 1) {
+        return new Response(
+          JSON.stringify({
+            error: { code: "runtime_parking", message: "Cell is waking" },
+          }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        );
+      }
+      return Response.json({ apps: [] });
+    }
+    postCalls += 1;
+    return new Response(
+      JSON.stringify({
+        error: { code: "runtime_parking", message: "Cell is waking" },
+      }),
+      { status: 503, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch);
+
+  const listResult = (await client.call("apps.list")) as { apps: unknown[] };
+  assert.deepEqual(listResult.apps, []);
+  assert.equal(getCalls, 2);
+
+  await assert.rejects(
+    () => client.call("spaces.ensure"),
+    (err: unknown) =>
+      err instanceof ApplicationRequestError &&
+      err.status === 503 &&
+      err.code === "runtime_parking" &&
+      err.message.includes("唤醒"),
+  );
+  assert.equal(postCalls, 1);
+});
+
+test("Web EventSource 在 CLOSED 后退避重连，并在 reset 帧清除旧 contextUsages", async () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousEventSource = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "EventSource",
+  );
+  const instances: Array<{
+    readyState: number;
+    onopen: (() => void) | null;
+    onmessage: ((event: MessageEvent<string>) => void) | null;
+    onerror: (() => void) | null;
+    close(): void;
+  }> = [];
+
+  class FakeEventSource {
+    static CLOSED = 2;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: MessageEvent<string>) => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(_url: string) {
+      instances.push(this);
+    }
+    close() {
+      this.readyState = 2;
+    }
+  }
+
+  Reflect.set(globalThis, "window", {});
+  Reflect.set(globalThis, "EventSource", FakeEventSource);
+  const frames: ConversationStream[] = [];
+  const close = subscribeConversation(
+    { projectId: "proj-1", conversationId: "chat-1" },
+    (stream) => frames.push(stream),
+  );
+  try {
+    assert.equal(instances.length, 1);
+    const usage = {
+      contextId: "ctx-1",
+      sessionId: "sess-1",
+      model: "gpt-4.1",
+      physicalModel: "gpt-4.1",
+      inputTokens: 120,
+      accuracy: "exact",
+      measuredAt: "2026-12-09T12:00:00.000Z",
+    };
+    instances[0]!.onmessage?.({
+      data: JSON.stringify({
+        connected: true,
+        reset: false,
+        messages: [],
+        removed: [],
+        contextUsages: [usage],
+      }),
+    } as MessageEvent<string>);
+    assert.equal(frames.at(-1)?.contextUsages?.length, 1);
+
+    instances[0]!.readyState = 2;
+    instances[0]!.onerror?.();
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    assert.equal(instances.length, 2);
+
+    instances[1]!.onmessage?.({
+      data: JSON.stringify({
+        connected: true,
+        reset: true,
+        messages: [],
+        removed: [],
+      }),
+    } as MessageEvent<string>);
+    assert.equal(frames.at(-1)?.contextUsages, undefined);
+  } finally {
+    close();
+    if (previousWindow)
+      Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (previousEventSource)
+      Object.defineProperty(globalThis, "EventSource", previousEventSource);
+    else Reflect.deleteProperty(globalThis, "EventSource");
+  }
+});
+
+test("subscribeConversation caps CLOSED reconnects even when onopen fires before premature close", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousEventSource = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "EventSource",
+  );
+  const instances: FakeEventSource[] = [];
+  class FakeEventSource {
+    static CLOSED = 2;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: MessageEvent<string>) => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(_url: string) {
+      instances.push(this);
+    }
+    close() {
+      this.readyState = 2;
+    }
+  }
+
+  Reflect.set(globalThis, "window", {});
+  Reflect.set(globalThis, "EventSource", FakeEventSource);
+  const close = subscribeConversation(
+    { projectId: "proj-1", conversationId: "chat-1" },
+    () => {},
+  );
+  try {
+    for (let i = 0; i < 8; i += 1) {
+      const current = instances.at(-1)!;
+      current.onopen?.();
+      current.readyState = 2;
+      current.onerror?.();
+      t.mock.timers.tick(35_000);
+    }
+    // 1 initial attempt + 6 bounded retries = 7 total instances
+    assert.equal(instances.length, 7);
+  } finally {
+    close();
+    t.mock.timers.reset();
+    if (previousWindow)
+      Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (previousEventSource)
+      Object.defineProperty(globalThis, "EventSource", previousEventSource);
+    else Reflect.deleteProperty(globalThis, "EventSource");
+  }
+});

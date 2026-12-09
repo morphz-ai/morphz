@@ -12,6 +12,8 @@ test("interface settings normalize absent and invalid stored values without chan
     accent: "cyan",
     textSize: "standard",
     motion: "system",
+    ambientBackdrop: "stars",
+    butterflyScale: 1,
     sendShortcut: "enter",
   };
   for (const stored of [
@@ -19,7 +21,17 @@ test("interface settings normalize absent and invalid stored values without chan
     null,
     false,
     [],
-    { appearance: "invalid", textSize: 99, motion: true, sendShortcut: "auto" },
+    {
+      appearance: "invalid",
+      textSize: 99,
+      motion: true,
+      ambientBackdrop: "off",
+      butterflyScale: "big",
+      sendShortcut: "auto",
+    },
+    { ambientBackdrop: "aurora", butterflyScale: Number.NaN },
+    { ambientBackdrop: true, butterflyScale: Number.POSITIVE_INFINITY },
+    { ambientBackdrop: 123 },
   ])
     assert.deepEqual(interfacePreferences(stored), defaults);
   assert.deepEqual(
@@ -28,6 +40,8 @@ test("interface settings normalize absent and invalid stored values without chan
       accent: "iris",
       textSize: "larger",
       motion: "reduce",
+      ambientBackdrop: "cosmos",
+      butterflyScale: 1.45,
       sendShortcut: "mod-enter",
       view: "projects",
     }),
@@ -36,9 +50,18 @@ test("interface settings normalize absent and invalid stored values without chan
       accent: "iris",
       textSize: "larger",
       motion: "reduce",
+      ambientBackdrop: "cosmos",
+      butterflyScale: 1.45,
       sendShortcut: "mod-enter",
     },
   );
+  assert.deepEqual(interfacePreferences({ ambientBackdrop: "solid", butterflyScale: 0.65 }), {
+    ...defaults,
+    ambientBackdrop: "solid",
+    butterflyScale: 0.65,
+  });
+  assert.equal(interfacePreferences({ butterflyScale: 0.1 }).butterflyScale, 0.35);
+  assert.equal(interfacePreferences({ butterflyScale: 3.0 }).butterflyScale, 1.6);
 });
 
 test("ordinary submission interrupts; only explicit Alt Enter is parallel and guards still apply", () => {

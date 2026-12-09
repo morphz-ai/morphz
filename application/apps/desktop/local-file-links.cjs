@@ -1,5 +1,5 @@
 const { realpath, stat } = require("node:fs/promises");
-const { isAbsolute, extname } = require("node:path");
+const { isAbsolute, extname, sep } = require("node:path");
 
 const launchable = new Set([
   ".app",
@@ -46,7 +46,7 @@ const launchable = new Set([
 
 /** Only an explicit trusted-main-frame Human click may call this. Never a
  * generic shell/protocol opener, import, filesystem grant or Agent operation. */
-function createLocalFileOpener({ requireMain, shell, isLocal }) {
+function createLocalFileOpener({ requireMain, shell, isLocal, allowedRoots = null }) {
   return async (event, value) => {
     requireMain(event);
     if (!isLocal()) throw new Error("远端工作空间的路径不能作为本机文件打开。");
@@ -71,6 +71,24 @@ function createLocalFileOpener({ requireMain, shell, isLocal }) {
     }
     requireMain(event);
     if (!isLocal()) throw new Error("工作空间连接已变化，文件未打开。");
+    const roots = typeof allowedRoots === "function" ? allowedRoots() : null;
+    if (Array.isArray(roots)) {
+      let permitted = false;
+      for (const candidate of roots) {
+        if (typeof candidate !== "string" || !candidate.trim()) continue;
+        try {
+          const resolvedRoot = await realpath(candidate);
+          const prefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;
+          if (path === resolvedRoot || path.startsWith(prefix)) {
+            permitted = true;
+            break;
+          }
+        } catch {}
+      }
+      if (!permitted) {
+        throw new Error("云端模式下仅允许打开当前本机执行节点工作目录内的文件。");
+      }
+    }
     if (!info.isFile() && !info.isDirectory())
       throw new Error("此路径不是普通文件或文件夹，不能打开。");
     if (/^[\\/]{2}/.test(path)) throw new Error("不支持远程共享文件地址。");

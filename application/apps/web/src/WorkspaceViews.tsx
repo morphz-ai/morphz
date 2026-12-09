@@ -151,12 +151,12 @@ export function ProjectDirectory({
                   </>
                 }
                 options={[]}
-                modelControl={
+                content={() => (
                   <div className="task-filter-panel">
                     <label>范围{scopeControl("筛选项目范围")}</label>
                     <label>排序{sortControl("筛选项目排序")}</label>
                   </div>
-                }
+                )}
               />
             </div>
             <Button

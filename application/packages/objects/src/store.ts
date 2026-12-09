@@ -74,17 +74,22 @@ const searchProjectionMarker =
   "\n-- Search is an Objects-owned, disposable projection";
 const interactiveSchemaMarker =
   "\n-- Interactive tables are an Objects-owned relational original.";
-const interactiveSchemaOffset = objectsSchemaSql.indexOf(
+const perfMarker = "\n-- BEGIN performance-indexes-v6";
+const perfOffset = objectsSchemaSql.indexOf(perfMarker);
+if (perfOffset < 0) throw new Error("Objects 性能索引定义缺失。");
+const objectsSchemaV5Sql = objectsSchemaSql.slice(0, perfOffset);
+const objectsV6IndexesSql = objectsSchemaSql.slice(perfOffset + 1);
+const interactiveSchemaOffset = objectsSchemaV5Sql.indexOf(
   interactiveSchemaMarker,
 );
 if (interactiveSchemaOffset < 0) throw new Error("Objects 表格关系定义缺失。");
-const objectsSchemaV4Sql = objectsSchemaSql.slice(0, interactiveSchemaOffset);
-const interactiveSchemaSql = objectsSchemaSql.slice(
+const objectsSchemaV4Sql = objectsSchemaV5Sql.slice(0, interactiveSchemaOffset);
+const interactiveSchemaSql = objectsSchemaV5Sql.slice(
   interactiveSchemaOffset + 1,
 );
-const searchProjectionOffset = objectsSchemaSql.indexOf(searchProjectionMarker);
+const searchProjectionOffset = objectsSchemaV5Sql.indexOf(searchProjectionMarker);
 if (searchProjectionOffset < 0) throw new Error("Objects 搜索投影定义缺失。");
-const objectsSchemaV3Sql = objectsSchemaSql.slice(0, searchProjectionOffset);
+const objectsSchemaV3Sql = objectsSchemaV5Sql.slice(0, searchProjectionOffset);
 const searchProjectionSql = objectsSchemaV4Sql.slice(
   searchProjectionOffset + 1,
 );
@@ -354,6 +359,7 @@ export class ObjectsStore {
       return pending;
     }
     const client = await this.backend.pool.connect();
+    let rollbackFailed = false;
     try {
       const beginSql = readOnly ? "BEGIN READ ONLY" : "BEGIN";
       await client.query(
@@ -366,10 +372,14 @@ export class ObjectsStore {
       publishSqlCommit(q, this.sqlChanges);
       return value;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   }
 
@@ -396,7 +406,7 @@ export class ObjectsStore {
         await q.exec(objectsSchemaSql);
         await this.initializeSearchBackend(q);
         await q.change(
-          "INSERT INTO objects_schema_version(version,schema_sha256) VALUES(5,?)",
+          "INSERT INTO objects_schema_version(version,schema_sha256) VALUES(6,?)",
           [schemaHash(objectsSchemaSql)],
         );
         return;
@@ -408,7 +418,7 @@ export class ObjectsStore {
       if (versions.length !== 1 || tables.length === 1)
         throw new Error("Objects 数据库版本不完整或不受支持。");
       if (
-        Number(versions[0]!.version) === 5 &&
+        Number(versions[0]!.version) === 6 &&
         versions[0]!.schema_sha256 === schemaHash(objectsSchemaSql)
       ) {
         await verifySchemaObjects(
@@ -419,6 +429,32 @@ export class ObjectsStore {
           ["morphz_app_binding"],
         );
         await this.verifySearchBackend(q);
+        return;
+      }
+      if (
+        Number(versions[0]!.version) === 5 &&
+        versions[0]!.schema_sha256 === schemaHash(objectsSchemaV5Sql)
+      ) {
+        await verifySchemaObjects(
+          q,
+          this.backend.kind,
+          objectsSchemaV5Sql,
+          this.backend.kind === "sqlite" ? sqliteSearchTables : [],
+          ["morphz_app_binding"],
+        );
+        await this.verifySearchBackend(q);
+        await q.exec(objectsV6IndexesSql);
+        await q.change(
+          "UPDATE objects_schema_version SET version=6,schema_sha256=? WHERE version=5 AND schema_sha256=?",
+          [schemaHash(objectsSchemaSql), schemaHash(objectsSchemaV5Sql)],
+        );
+        await verifySchemaObjects(
+          q,
+          this.backend.kind,
+          objectsSchemaSql,
+          this.backend.kind === "sqlite" ? sqliteSearchTables : [],
+          ["morphz_app_binding"],
+        );
         return;
       }
       if (
@@ -581,7 +617,19 @@ export class ObjectsStore {
     }
     await q.change(
       "UPDATE objects_schema_version SET version=5,schema_sha256=? WHERE version=4 AND schema_sha256=?",
-      [schemaHash(objectsSchemaSql), schemaHash(objectsSchemaV4Sql)],
+      [schemaHash(objectsSchemaV5Sql), schemaHash(objectsSchemaV4Sql)],
+    );
+    await verifySchemaObjects(
+      q,
+      this.backend.kind,
+      objectsSchemaV5Sql,
+      this.backend.kind === "sqlite" ? sqliteSearchTables : [],
+      ["morphz_app_binding"],
+    );
+    await q.exec(objectsV6IndexesSql);
+    await q.change(
+      "UPDATE objects_schema_version SET version=6,schema_sha256=? WHERE version=5 AND schema_sha256=?",
+      [schemaHash(objectsSchemaSql), schemaHash(objectsSchemaV5Sql)],
     );
     await verifySchemaObjects(
       q,
@@ -1994,6 +2042,33 @@ export class ObjectsStore {
     return createHash("sha256").update(JSON.stringify(metadata)).digest("hex");
   }
 
+  /** Trusted host O(1)-per-batch aggregate for already-authorized objects. */
+  async workspaceChangeBatchVersion(request: {
+    tenantId: string;
+    objectIds: readonly string[];
+  }): Promise<string> {
+    requireDomainId(request.tenantId, "租户 ID");
+    if (!request.objectIds.length) return "empty";
+    const unique = [...new Set(request.objectIds)];
+    return this.transaction(async (q) => {
+      const summaries: unknown[] = [];
+      for (let i = 0; i < unique.length; i += 400) {
+        const batch = unique.slice(i, i + 400);
+        const placeholders = batch.map(() => "?").join(",");
+        const [objectsAgg] = await q.all<Row>(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(head_revision),0) AS rev_sum, COUNT(deleted_at) AS del_cnt, MAX(updated_at) AS max_upd FROM objects WHERE tenant_id=? AND object_id IN (${placeholders})`,
+          [request.tenantId, ...batch],
+        );
+        const [annotationsAgg] = await q.all<Row>(
+          `SELECT COUNT(*) AS cnt, COALESCE(MAX(collection_ordinal),0) AS max_ord FROM object_annotations WHERE tenant_id=? AND object_id IN (${placeholders})`,
+          [request.tenantId, ...batch],
+        );
+        summaries.push([objectsAgg, annotationsAgg]);
+      }
+      return createHash("sha256").update(JSON.stringify(summaries)).digest("hex");
+    }, true);
+  }
+
   /** Small app-authoritative head for source watches; never load the payload. */
   async readObjectHead(request: { credential: string; objectId: string }) {
     if (!this.authority) throw new Error("Objects 尚未接入受信权限。");
@@ -2943,9 +3018,16 @@ export class ObjectsStore {
     return this.verifyCommittedObject(request, null);
   }
 
+  /** Single-transaction verifier covering rename and create/revise events. */
+  async verifyCommittedAny(
+    request: Parameters<ObjectsStore["verifyCommittedDocument"]>[0],
+  ): Promise<boolean> {
+    return this.verifyCommittedObject(request, "any");
+  }
+
   private async verifyCommittedObject(
     request: Parameters<ObjectsStore["verifyCommittedDocument"]>[0],
-    expectedKind: "document" | "image" | "interactive" | null,
+    expectedKind: "document" | "image" | "interactive" | null | "any",
   ): Promise<boolean> {
     return this.transaction(async (q) => {
       const row = (
@@ -2986,7 +3068,19 @@ export class ObjectsStore {
         );
         const rename = row.operation === "rename-object";
         if (expectedKind === null && !rename) return false;
-        if (expectedKind !== null && rename) return false;
+        const resolvedKind: "document" | "image" | "interactive" | null =
+          expectedKind === "any"
+            ? rename
+              ? null
+              : request.kind === "document" ||
+                  request.kind === "image" ||
+                  request.kind === "interactive"
+                ? request.kind
+                : null
+            : expectedKind;
+        if (expectedKind === "any" && !rename && resolvedKind === null)
+          return false;
+        if (resolvedKind !== null && rename) return false;
         if (rename) {
           const previous = (
             await q.all<{
@@ -3026,15 +3120,15 @@ export class ObjectsStore {
         }
         const expectedEvent = rename
           ? `${request.kind}.revised`
-          : row.operation === `create-${expectedKind}`
-            ? `${expectedKind}.created`
-            : row.operation === `revise-${expectedKind}` ||
-                (expectedKind === "interactive" &&
+          : row.operation === `create-${resolvedKind}`
+            ? `${resolvedKind}.created`
+            : row.operation === `revise-${resolvedKind}` ||
+                (resolvedKind === "interactive" &&
                   row.operation === "patch-interactive")
-              ? `${expectedKind}.revised`
+              ? `${resolvedKind}.revised`
               : null;
         return (
-          (expectedKind === null || request.kind === expectedKind) &&
+          (resolvedKind === null || request.kind === resolvedKind) &&
           row.kind === request.kind &&
           row.object_kind === request.kind &&
           content.kind === request.kind &&
@@ -3044,7 +3138,7 @@ export class ObjectsStore {
             ? "assetId" in content
               ? row.byte_sha256 === content.assetId
               : row.byte_sha256 === null
-            : expectedKind === "document" || expectedKind === "interactive"
+            : resolvedKind === "document" || resolvedKind === "interactive"
               ? row.byte_sha256 === null
               : content.kind === "image" &&
                 row.byte_sha256 === content.assetId &&
@@ -3060,14 +3154,14 @@ export class ObjectsStore {
           // Creation binds the requested project; after a revision, current
           // project ownership is solely Platform's live directory decision.
           (rename ||
-            row.operation !== `create-${expectedKind}` ||
+            row.operation !== `create-${resolvedKind}` ||
             payload.projectId === request.projectId) &&
           payload.principalId === request.principalId &&
           payload.actantId === request.actantId &&
           payload.runtimeInputId === request.runtimeInputId &&
           (payload.runtimeTaskRunEventId ?? null) ===
             (request.runtimeTaskRunEventId ?? null) &&
-          (!rename && row.operation === `create-${expectedKind}`
+          (!rename && row.operation === `create-${resolvedKind}`
             ? payload.contentId === null &&
               payload.expectedCatalogRevision === null
             : payload.contentId !== null &&

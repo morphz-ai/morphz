@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { Bell, Settings2 } from "lucide-react";
 import { z } from "zod";
 import { RequestError, scopedStorage, type WorkspaceClient } from "./client.js";
 import { createRefreshDrain } from "./refresh-drain.js";
+import {
+  notificationsCacheState,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "./cache/workspace-caches.js";
 import {
   Badge,
   Button,
@@ -11,6 +16,7 @@ import {
   DialogClose,
   DialogHeader,
   DialogTitle,
+  FieldError,
   Radio,
 } from "./components/ui/index.js";
 
@@ -26,8 +32,16 @@ function useNotificationRefresh(
   client: WorkspaceClient,
   read: (scope: NotificationReadScope) => Promise<boolean>,
 ) {
-  const latest = useRef({ read, online: client.online });
-  latest.current = { read, online: client.online };
+  const latest = useRef({
+    read,
+    online: client.online,
+    connected: client.workspaceConnection === "connected",
+  });
+  latest.current = {
+    read,
+    online: client.online,
+    connected: client.workspaceConnection === "connected",
+  };
   const controller = useRef<(() => void) | null>(null);
   const request = () => controller.current?.();
   useEffect(() => {
@@ -72,13 +86,15 @@ function useNotificationRefresh(
     }
     controller.current = invalidate;
     const changed = () => invalidate();
-    const foreground = () => {
-      if (visible()) invalidate();
-      else {
+    const foreground = (event?: Event) => {
+      if (!visible()) {
         generation++;
         if (timer !== undefined) clearTimeout(timer);
         timer = undefined;
+        return;
       }
+      if (event?.type === "focus" && latest.current.connected) return;
+      invalidate();
     };
     window.addEventListener("morphz:notifications-changed", changed);
     window.addEventListener("focus", foreground);
@@ -93,10 +109,46 @@ function useNotificationRefresh(
       document.removeEventListener("visibilitychange", foreground);
     };
   }, []);
+  const notificationRevision =
+    client.domainChangeRevisions?.notifications ?? client.workspaceChangeRevision;
   useEffect(() => {
-    if (client.online) request();
-  }, [client.online, client.workspaceChangeRevision]);
+    if (!client.online) return;
+    const fromStartup = notificationsCacheState.fromStartup;
+    notificationsCacheState.fromStartup = false;
+    if (fromStartup && notificationRevision === 0) {
+      return;
+    }
+    request();
+  }, [client.online, notificationRevision]);
   return request;
+}
+
+function readSharedNotifications(client: WorkspaceClient) {
+  const scope =
+    client.boot && client.contentAccessGeneration !== undefined
+      ? workspaceCacheScope(client)
+      : client.boot
+        ? `${client.boot.centerId}:${client.boot.principalId}:${client.boot.csrfToken}`
+        : null;
+  syncWorkspaceCacheScope(scope);
+  return notificationsCacheState.snapshot;
+}
+
+function writeSharedNotifications(
+  client: WorkspaceClient,
+  snapshot: z.infer<typeof schema>,
+) {
+  const scope =
+    client.boot && client.contentAccessGeneration !== undefined
+      ? workspaceCacheScope(client)
+      : client.boot
+        ? `${client.boot.centerId}:${client.boot.principalId}:${client.boot.csrfToken}`
+        : null;
+  syncWorkspaceCacheScope(scope);
+  if (scope) {
+    notificationsCacheState.snapshot = snapshot;
+    notificationsCacheState.lastFetchedAt = Date.now();
+  }
 }
 
 function notificationIdentity(client: WorkspaceClient) {
@@ -150,7 +202,9 @@ function ScopedNotificationPreferences({
   client,
   onBusy,
 }: NotificationPreferencesProps) {
-  const [view, setView] = useState<z.infer<typeof schema> | null>(null);
+  const [view, setView] = useState<z.infer<typeof schema> | null>(() =>
+    readSharedNotifications(client),
+  );
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -168,6 +222,7 @@ function ScopedNotificationPreferences({
     try {
       const next = schema.parse(await current.current.notifications());
       if (scope.isCurrent()) {
+        writeSharedNotifications(current.current, next);
         setView(next);
         setLoadError("");
       }
@@ -186,10 +241,18 @@ function ScopedNotificationPreferences({
   }, [onBusy]);
   async function change(mode: "all" | "off") {
     if (pending.current || !view) return;
+    const previousView = view;
+    const optimisticView: z.infer<typeof schema> = {
+      ...view,
+      mode,
+      unread: mode === "all" ? view.items.filter((item) => !item.read).length : 0,
+    };
     pending.current = true;
     setBusy(true);
     onBusy(true);
     setError("");
+    setView(optimisticView);
+    writeSharedNotifications(current.current, optimisticView);
     const command =
       pendingChoice.current?.mode === mode
         ? pendingChoice.current
@@ -205,20 +268,25 @@ function ScopedNotificationPreferences({
       );
       if (!alive.current) return;
       pendingChoice.current = null;
-      window.dispatchEvent(new Event("morphz:notifications-changed"));
-      if (alive.current) setView(next);
+      writeSharedNotifications(current.current, next);
+      setView(next);
+      window.dispatchEvent(new Event("morphz:notifications-cache-updated"));
     } catch (reason) {
+      if (!alive.current) return;
+      setView(previousView);
+      writeSharedNotifications(current.current, previousView);
       if (reason instanceof RequestError && reason.status === 409) {
         pendingChoice.current = null;
-        refresh();
-        if (alive.current) setError("通知设置已变化，请重新选择。");
-      } else if (alive.current) setError("通知设置未确认保存，请重试。");
+        setError("通知设置已变化，请重新选择。");
+      } else {
+        setError("通知设置未确认保存，请重试。");
+      }
+      refresh();
     } finally {
       pending.current = false;
       if (alive.current) {
         setBusy(false);
         onBusy(false);
-        refresh();
       }
     }
   }
@@ -227,15 +295,15 @@ function ScopedNotificationPreferences({
       <header>
         <h2>通知</h2>
       </header>
-      {(error || loadError) && <p role="alert">{error || loadError}</p>}
+      {(error || loadError) && <FieldError>{error || loadError}</FieldError>}
       {view && loadError && (
-        <Button variant="secondary" size="sm" className="secondary-action" onClick={refresh}>
+        <Button variant="secondary" size="sm" onClick={refresh}>
           重试
         </Button>
       )}
       {!view &&
         (error || loadError ? (
-          <Button variant="secondary" size="sm" className="secondary-action" onClick={refresh}>
+          <Button variant="secondary" size="sm" onClick={refresh}>
             重试
           </Button>
         ) : (
@@ -301,12 +369,16 @@ function ScopedNotifications({
   hideTrigger = false,
   onUnreadChange,
 }: NotificationsProps) {
-  const [view, setView] = useState<z.infer<typeof schema>>({
-      mode: "all",
-      revision: 0,
-      unread: 0,
-      items: [],
-    }),
+  const [view, setView] = useState<z.infer<typeof schema>>(
+    () =>
+      readSharedNotifications(client) ?? {
+        mode: "all",
+        revision: 0,
+        unread: 0,
+        items: [],
+      },
+  ),
+    [loaded, setLoaded] = useState(() => Boolean(readSharedNotifications(client))),
     [localOpen, setLocalOpen] = useState(false),
     [error, setError] = useState(""),
     [loadError, setLoadError] = useState("");
@@ -354,6 +426,7 @@ function ScopedNotifications({
   }
   const trigger = useRef<HTMLButtonElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
+    titleId = useId(),
     current = useRef(client);
   current.current = client;
   async function load(scope: NotificationReadScope) {
@@ -406,24 +479,36 @@ function ScopedNotifications({
           ...item,
           read: item.read || pending.has(item.id),
         }));
-        setView({
+        const viewValue = {
           ...next,
           items,
           unread:
             next.mode === "all" ? items.filter((item) => !item.read).length : 0,
-        });
+        };
+        writeSharedNotifications(current.current, viewValue);
+        setView(viewValue);
+        setLoaded(true);
         setLoadError(retryReceipt ? "通知已打开，已读状态尚未确认。" : "");
       }
     } catch {
-      if (scope.isCurrent()) setLoadError("暂时无法同步通知。");
+      if (scope.isCurrent()) {
+        setLoaded(true);
+        setLoadError("暂时无法同步通知。");
+      }
     }
     return retryReceipt;
   }
   const refresh = useNotificationRefresh(client, load);
   useEffect(() => {
     alive.current = true;
+    const syncCache = () => {
+      const cached = readSharedNotifications(current.current);
+      if (cached && alive.current) setView(cached);
+    };
+    window.addEventListener("morphz:notifications-cache-updated", syncCache);
     return () => {
       alive.current = false;
+      window.removeEventListener("morphz:notifications-cache-updated", syncCache);
     };
   }, []);
   useEffect(() => {
@@ -437,21 +522,52 @@ function ScopedNotifications({
   function markAllRead() {
     const unreadItems = view.items.filter((item) => !item.read);
     if (!unreadItems.length) return;
-    let addedHex = false;
-    for (const item of unreadItems) {
-      if (/^[a-f0-9]{64}$/.test(item.id)) {
-        pendingReads.current.add(item.id);
-        addedHex = true;
-      }
+    const hexIds = unreadItems
+      .map((item) => item.id)
+      .filter((itemId) => /^[a-f0-9]{64}$/.test(itemId))
+      .slice(0, 200);
+    if (!hexIds.length) {
+      setView((previous) => ({
+        ...previous,
+        unread: 0,
+        items: previous.items.map((item) => ({ ...item, read: true })),
+      }));
+      return;
     }
-    if (addedHex) rememberReads();
-    setView((previous) => ({
-      ...previous,
+    for (const itemId of hexIds) pendingReads.current.add(itemId);
+    const batch: z.infer<typeof pendingReadSchema> = {
+      action: "read",
+      ids: hexIds,
+      commandId: crypto.randomUUID(),
+      expectedRevision: view.revision,
+    };
+    pendingBatch.current = batch;
+    rememberReads();
+    const optimistic: z.infer<typeof schema> = {
+      ...view,
       unread: 0,
-      items: previous.items.map((item) => ({ ...item, read: true })),
-    }));
-    if (addedHex)
-      window.dispatchEvent(new Event("morphz:notifications-changed"));
+      items: view.items.map((item) => ({ ...item, read: true })),
+    };
+    writeSharedNotifications(current.current, optimistic);
+    setView(optimistic);
+    void (async () => {
+      try {
+        const confirmed = schema.parse(await current.current.notifications(batch));
+        if (!alive.current) return;
+        for (const id of batch.ids) pendingReads.current.delete(id);
+        pendingBatch.current = null;
+        rememberReads();
+        writeSharedNotifications(current.current, confirmed);
+        setView(confirmed);
+      } catch (reason) {
+        if (!alive.current) return;
+        if (reason instanceof RequestError && reason.status === 409) {
+          pendingBatch.current = null;
+          rememberReads();
+          refresh();
+        }
+      }
+    })();
   }
   return (
     <>
@@ -465,7 +581,7 @@ function ScopedNotifications({
           title="通知"
           onClick={() => setOpen(true)}
         >
-          <Bell size={17} />
+          <Bell size={16} aria-hidden="true" />
           {view.unread > 0 && (
             <Badge unstyled className="notification-badge" aria-hidden="true">
               {view.unread > 99 ? "99+" : view.unread}
@@ -476,14 +592,15 @@ function ScopedNotifications({
       {open && (
         <Dialog
           className="notification-dialog"
-          aria-label="通知"
+          aria-labelledby={titleId}
+          lightDismiss
           initialFocus={heading}
           fallbackFocus={visibleProfileMenuTrigger}
           onClose={() => setOpen(false)}
           size="md"
         >
-          <DialogHeader className="items-center">
-            <DialogTitle ref={heading} tabIndex={-1}>
+          <DialogHeader>
+            <DialogTitle id={titleId} ref={heading} tabIndex={-1}>
               通知
             </DialogTitle>
             <div className="flex items-center gap-1">
@@ -491,7 +608,7 @@ function ScopedNotifications({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-7 px-2 text-xs"
+                  className="px-2 text-xs"
                   onClick={markAllRead}
                 >
                   全部标为已读
@@ -500,18 +617,17 @@ function ScopedNotifications({
               <Button
                 variant="ghost"
                 size="icon"
-                className="icon-button"
                 aria-label="通知设置"
                 onClick={settings}
               >
-                <Settings2 className="w-4 h-4" />
+                <Settings2 className="w-4 h-4" aria-hidden="true" />
               </Button>
               <DialogClose aria-label="关闭通知" onClick={() => setOpen(false)} />
             </div>
           </DialogHeader>
-          {(error || loadError) && <p role="alert" className="form-error">{error || loadError}</p>}
+          {(error || loadError) && <FieldError>{error || loadError}</FieldError>}
           {loadError && (
-            <Button variant="secondary" size="sm" className="secondary-action self-start" onClick={refresh}>
+            <Button variant="secondary" size="sm" className="self-start" onClick={refresh}>
               重试同步
             </Button>
           )}
@@ -551,7 +667,12 @@ function ScopedNotifications({
                 <small>{i.reason}</small>
               </Button>
             ))}
-            {!view.items.length && !error && !loadError && (
+            {!view.items.length && !loaded && !error && !loadError && (
+              <p className="notification-empty" role="status" aria-live="polite">
+                正在加载通知…
+              </p>
+            )}
+            {!view.items.length && loaded && !error && !loadError && (
               <p className="notification-empty">暂无通知</p>
             )}
           </div>

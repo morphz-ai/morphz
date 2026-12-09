@@ -84,7 +84,8 @@ export function TaskRunPanel({
             <>
               {primary && (
                 <Button
-                  unstyled
+                  variant={compact ? "secondary" : "primary"}
+                  size={compact ? "xs" : "sm"}
                   className="task-primary-action"
                   disabled={primary.disabled}
                   title={primary.title}
@@ -95,7 +96,8 @@ export function TaskRunPanel({
               )}
               {active && run && (
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size={compact ? "xs" : "sm"}
                   disabled={busy || !connected || run.stopRequested}
                   onClick={stopCurrentRun}
                 >
@@ -104,7 +106,8 @@ export function TaskRunPanel({
               )}
               {active && !run && (
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size={compact ? "xs" : "sm"}
                   disabled={busy || !connected}
                   onClick={withdrawArrangement}
                 >
@@ -159,7 +162,12 @@ export function TaskRunPanel({
             </blockquote>
           ))}
           {canRespond && !beforeMore && (
-            <Button unstyled className="task-result-action" onClick={onRespond}>
+            <Button
+              variant="primary"
+              size="sm"
+              className="task-result-action"
+              onClick={onRespond}
+            >
               提交结果并完成
             </Button>
           )}
@@ -173,7 +181,12 @@ export function TaskRunPanel({
             <div className="task-dependency-actions">
               <span>等待前置事项</span>
               {dependencies.map((a) => (
-                <Button unstyled key={a.taskId} onClick={() => onOpen?.(a.taskId)}>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  key={a.taskId}
+                  onClick={() => onOpen?.(a.taskId)}
+                >
                   {a.title}
                 </Button>
               ))}
@@ -191,7 +204,8 @@ export function TaskRunPanel({
                 (["queued", "paused"].includes(run.record.status) ||
                   run.hasSourceWatch) && (
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="sm"
                     disabled={busy || !connected}
                     onClick={toggleFutureTriggers}
                   >

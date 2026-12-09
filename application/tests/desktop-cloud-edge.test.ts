@@ -105,7 +105,7 @@ test("CloudEdgeManager 复用已有有效凭据（零重复配对）并托管启
       homeDir,
       binaryCandidates: [edgeBin],
       fetch: async (url: string) => {
-        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
             serverUrl: "https://morphz.cloud/edge",
@@ -203,7 +203,7 @@ test("CloudEdgeManager 检测到外部 CLI 锁时只读接入，退出不误杀 
         }
       },
       fetch: async (url: string) => {
-        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
             serverUrl: "https://morphz.cloud/edge",
@@ -313,7 +313,7 @@ test("CloudEdgeManager 默认凭据被其他服务器占用时使用账号作用
       homeDir,
       binaryCandidates: [edgeBin],
       fetch: async (url: string) => {
-        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
             serverUrl: "https://morphz.cloud/edge",
@@ -415,7 +415,7 @@ test("CloudEdgeManager 跳过不支持 lock-status 的旧版二进制并选用�
       homeDir,
       binaryCandidates: [staleBin, freshBin],
       fetch: async (url: string) => {
-        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
             serverUrl: "https://morphz.cloud/edge",
@@ -465,6 +465,594 @@ test("CloudEdgeManager 跳过不支持 lock-status 的旧版二进制并选用�
     assert.equal(state.state, "managed_online");
     assert.equal(state.binaryPath, freshBin);
     assert.deepEqual(spawnedBins, [freshBin]);
+
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudEdgeManager 在 Edge 网关域名迁移后复用同 node_id 的本地凭据并原地更新 server_url（零重复配对）", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-migrate-"));
+  try {
+    const { homeDir, edgeBin, session } = setupSignedInSession(root);
+    const legacyCred = join(homeDir, ".morphz", "edge", "credentials.json");
+    writeFileSync(
+      legacyCred,
+      JSON.stringify({
+        node_id: "node-migrated-1",
+        server_url: "https://cloud.morphz.ai/edge",
+        device_private_key_pkcs8: "dummy-pkcs8",
+      }),
+      { mode: 0o600 },
+    );
+
+    let pairingCalls = 0;
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      fetch: async (url: string) => {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
+          return Response.json({
+            agentId: "u-42",
+            serverUrl: "https://morphz.cloud/edge",
+            sandboxNodeId: "node-sandbox-1",
+            nodes: [
+              { id: "node-migrated-1", status: "offline", revoked_at: null },
+              { id: "node-sandbox-1", status: "online", revoked_at: null },
+            ],
+          });
+        }
+        if (url === "https://morphz.ai/api/cloud/edge-pairing") {
+          pairingCalls++;
+          return Response.json({ code: "should-not-happen" });
+        }
+        return Response.json({});
+      },
+      execFileAsync: async (_bin: string, args: string[]) => {
+        if (args.includes("lock-status")) {
+          return {
+            stdout: JSON.stringify({
+              paired: true,
+              node_id: "node-migrated-1",
+              server_url: "https://cloud.morphz.ai/edge",
+              running: false,
+              holder: null,
+            }),
+            stderr: "",
+          };
+        }
+        throw new Error(`unexpected execFile: ${args.join(" ")}`);
+      },
+      spawn: () => {
+        const child = createFakeChild(51009);
+        queueMicrotask(() => {
+          child.stdout.emit(
+            "data",
+            "Morphz Edge node-migrated-1 is online; target=target-node-migrated-1-workspace (Ctrl+C to stop)\n",
+          );
+        });
+        return child;
+      },
+    });
+
+    const state = await manager.reconcile();
+    assert.equal(pairingCalls, 0);
+    assert.equal(state.state, "managed_online");
+    assert.equal(state.nodeId, "node-migrated-1");
+    assert.equal(state.credentialPath, legacyCred);
+    const updatedCred = JSON.parse(readFileSync(legacyCred, "utf8"));
+    assert.equal(updatedCred.server_url, "https://morphz.cloud/edge");
+
+    const page = await manager.listCloudEdgeNodes();
+    assert.equal(page.sandboxNodeId, "node-sandbox-1");
+    assert.equal(page.nodes.length, 2);
+
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudEdgeManager.revokeEdgeNode 移除其他离线冗余节点时透传 expected_revision、清理旧凭据且不中断当前在线节点", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-revoke-other-"));
+  try {
+    const { homeDir, edgeBin, session } = setupSignedInSession(root);
+    const currentCred = join(homeDir, ".morphz", "edge", "desktop-active.json");
+    const staleCred = join(homeDir, ".morphz", "edge", "credentials.json");
+    writeFileSync(
+      currentCred,
+      JSON.stringify({
+        node_id: "node-live-1",
+        server_url: "https://morphz.cloud/edge",
+        device_private_key_pkcs8: "live-pkcs8",
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      staleCred,
+      JSON.stringify({
+        node_id: "node-offline-dup",
+        server_url: "https://cloud.morphz.ai/edge",
+        device_private_key_pkcs8: "dup-pkcs8",
+      }),
+      { mode: 0o600 },
+    );
+    session.updateEdgeConfig({ enabled: true, credentialPath: currentCred });
+
+    const deleteRequests: Array<{ url: string; method?: string; body?: string }> = [];
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      fetch: async (url: string, init?: RequestInit) => {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
+          return Response.json({
+            agentId: "u-42",
+            serverUrl: "https://morphz.cloud/edge",
+            nodes: [
+              { id: "node-live-1", status: "online", revision: 2, revoked_at: null },
+              { id: "node-offline-dup", status: "offline", revision: 5, revoked_at: null },
+            ],
+          });
+        }
+        if (url.startsWith("https://morphz.ai/api/cloud/edge/nodes/") && init?.method === "DELETE") {
+          deleteRequests.push({
+            url,
+            method: init.method,
+            body: typeof init.body === "string" ? init.body : undefined,
+          });
+          return Response.json({ revoked: true, node_id: "node-offline-dup" });
+        }
+        return Response.json({});
+      },
+      execFileAsync: async (_bin: string, args: string[]) => {
+        if (args.includes("lock-status")) {
+          const credIdx = args.indexOf("--credential-file");
+          const file = credIdx >= 0 ? args[credIdx + 1] : "";
+          const isLive = file === currentCred;
+          return {
+            stdout: JSON.stringify({
+              paired: true,
+              node_id: isLive ? "node-live-1" : "node-offline-dup",
+              running: false,
+              holder: null,
+            }),
+            stderr: "",
+          };
+        }
+        throw new Error(`unexpected execFile: ${args.join(" ")}`);
+      },
+      spawn: () => {
+        const child = createFakeChild(51010);
+        queueMicrotask(() => {
+          child.stdout.emit(
+            "data",
+            "Morphz Edge node-live-1 is online; target=target-node-live-1-workspace (Ctrl+C to stop)\n",
+          );
+        });
+        return child;
+      },
+    });
+
+    const onlineState = await manager.reconcile();
+    assert.equal(onlineState.state, "managed_online");
+    assert.equal(onlineState.nodeId, "node-live-1");
+
+    const afterState = await manager.revokeEdgeNode("node-offline-dup", 5);
+    assert.equal(afterState.state, "managed_online");
+    assert.equal(afterState.nodeId, "node-live-1");
+    assert.equal(deleteRequests.length, 1);
+    assert.equal(
+      deleteRequests[0]!.url,
+      "https://morphz.ai/api/cloud/edge/nodes/node-offline-dup",
+    );
+    assert.deepEqual(JSON.parse(deleteRequests[0]!.body ?? "{}"), {
+      expected_revision: 5,
+    });
+    assert.equal(existsSync(staleCred), false);
+    assert.equal(existsSync(currentCred), true);
+
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudEdgeManager 代理个人云端沙盒、配对命令生成与节点重命名", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-ipc-"));
+  try {
+    const { homeDir, edgeBin, session } = setupSignedInSession(root);
+    const seenRequests: Array<{ url: string; method?: string; body?: string }> = [];
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      fetch: async (url: string, init?: RequestInit) => {
+        seenRequests.push({
+          url,
+          method: init?.method,
+          body: typeof init?.body === "string" ? init.body : undefined,
+        });
+        if (url === "https://morphz.ai/api/cloud/sandbox") {
+          return Response.json({ available: true, enabled: false, running: false, nodeId: null });
+        }
+        if (url === "https://morphz.ai/api/cloud/sandbox/enable") {
+          return Response.json({ available: true, enabled: true, running: true, nodeId: "node-sb-1" });
+        }
+        if (url === "https://morphz.ai/api/cloud/edge-pairing") {
+          return Response.json({
+            code: "pair-code-1",
+            expiresAt: "2026-12-09T13:00:00.000Z",
+            serverUrl: "https://morphz.cloud/edge",
+            agentId: "u-42",
+            installCommand: "curl -fsSL https://morphz.cloud/edge/install | sh -s -- --code 'pair-code-1'",
+          });
+        }
+        if (url === "https://morphz.ai/api/cloud/edge/nodes/node-1") {
+          return Response.json({ nodeId: "node-1", name: "Office Mac" });
+        }
+        return Response.json({});
+      },
+    });
+
+    const sb = await manager.getCloudSandboxStatus();
+    assert.equal(sb.enabled, false);
+    const enabled = await manager.runCloudSandboxAction("enable", { instance_type: "basic" });
+    assert.equal(enabled.enabled, true);
+    assert.equal(enabled.nodeId, "node-sb-1");
+    const pairing = await manager.createCloudEdgePairing({ expires_in_seconds: 600, node_name: "Home" });
+    assert.equal(pairing.code, "pair-code-1");
+    const renamed = await manager.renameCloudEdgeNode("node-1", "Office Mac");
+    assert.equal(renamed.name, "Office Mac");
+
+    await assert.rejects(() => manager.runCloudSandboxAction("destroy", {}), /不支持/);
+    await assert.rejects(() => manager.renameCloudEdgeNode("../bad", "x"), /无效/);
+
+    assert.equal(seenRequests.length, 4);
+    assert.equal(seenRequests[3]!.method, "PATCH");
+    assert.deepEqual(JSON.parse(seenRequests[3]!.body ?? "{}"), { name: "Office Mac" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudEdgeManager 解析状态跃迁、处理 MORPHZ_EDGE_REVOKED 清理凭据且不自启，并支持有界退避重启与休眠恢复", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-lifecycle-"));
+  try {
+    const { homeDir, edgeBin, session } = setupSignedInSession(root);
+    const credPath = join(homeDir, ".morphz", "edge", "desktop-edge.json");
+    writeFileSync(
+      credPath,
+      JSON.stringify({
+        node_id: "node-life-1",
+        server_url: "https://morphz.cloud/edge",
+        device_private_key_pkcs8: "dummy-pkcs8-key",
+      }),
+      { mode: 0o600 },
+    );
+
+    const children: Array<ReturnType<typeof createFakeChild>> = [];
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      restartBackoffBaseMs: 10,
+      fetch: async (url: string) => {
+        if (url.startsWith("https://morphz.ai/api/cloud/edge/nodes")) {
+          return Response.json({
+            serverUrl: "https://morphz.cloud/edge",
+            nodes: [{ id: "node-life-1", status: "online" }],
+          });
+        }
+        return Response.json({});
+      },
+      execFileAsync: async (_file: string, args: string[]) => {
+        if (args.includes("lock-status")) {
+          return { stdout: JSON.stringify({ running: false }), stderr: "" };
+        }
+        return { stdout: "", stderr: "" };
+      },
+      spawn: () => {
+        const child = createFakeChild(7000 + children.length);
+        children.push(child);
+        queueMicrotask(() => {
+          child.stdout.emit(
+            "data",
+            "Morphz Edge node-life-1 is online; target=target-node-life-1-workspace\n",
+          );
+        });
+        return child;
+      },
+    });
+
+    const online = await manager.reconcile();
+    assert.equal(online.state, "managed_online");
+    assert.equal(children.length, 1);
+
+    // Flood >8KB noise before sleeping/online state transitions to test rolling stderr + state transitions
+    children[0]!.stderr.emit("data", "x".repeat(9000) + "\nMORPHZ_EDGE_STATE=sleeping\n");
+    assert.equal(manager.getEdgeState().state, "managed_online");
+    assert.equal(manager.getEdgeState().error, null);
+
+    children[0]!.stderr.emit("data", "MORPHZ_EDGE_STATE=online\n");
+    assert.equal(manager.getEdgeState().state, "managed_online");
+
+    // handleSystemResume leaves healthy alive child untouched
+    await manager.handleSystemResume();
+    assert.equal(children.length, 1);
+
+    // Unexpected crash schedules bounded restart (attempt 1)
+    children[0]!.emit("exit", 1, null);
+    assert.equal(manager.getEdgeState().state, "error");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(children.length, 2);
+    assert.equal(manager.getEdgeState().state, "managed_online");
+
+    // Subsequent MORPHZ_EDGE_REVOKED (without trailing newline before exit) deletes credential, disables edge, and does NOT restart
+    children[1]!.stderr.emit("data", "MORPHZ_EDGE_REVOKED:node_id=node-life-1 Edge node revoked");
+    children[1]!.emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(children.length, 2);
+    assert.equal(existsSync(credPath), false);
+    assert.equal(manager.getEdgeState().enabled, false);
+    assert.equal(session.getEdgeConfig().enabled, false);
+    assert.equal(manager.getEdgeState().state, "error");
+    assert.match(manager.getEdgeState().error ?? "", /已在云端移除/);
+
+    // Subsequent resume stays idle while disabled after revocation
+    await manager.handleSystemResume();
+    assert.equal(children.length, 2);
+
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudEdgeManager 有界重启上限为 5 次，且凭证查找在 active_only=true 下最多翻 5 页并支持休眠唤醒恢复", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-bounded-"));
+  try {
+    const { homeDir, edgeBin, session } = setupSignedInSession(root);
+    const credPath = join(homeDir, ".morphz", "edge", "page3-cred.json");
+    writeFileSync(
+      credPath,
+      JSON.stringify({
+        node_id: "node-page-3",
+        server_url: "https://morphz.cloud/edge",
+        device_private_key_pkcs8: "dummy-pkcs8-key",
+      }),
+      { mode: 0o600 },
+    );
+
+    const requestedUrls: string[] = [];
+    let spawnCount = 0;
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      restartBackoffBaseMs: 5,
+      fetch: async (url: string) => {
+        requestedUrls.push(url);
+        if (url === "https://morphz.ai/api/cloud/edge/nodes?limit=50&active_only=true") {
+          return Response.json({
+            serverUrl: "https://morphz.cloud/edge",
+            nextCursor: "cur-2",
+            nodes: [{ id: "other-1", status: "offline" }],
+          });
+        }
+        if (url.includes("cursor=cur-2")) {
+          return Response.json({
+            serverUrl: "https://morphz.cloud/edge",
+            nextCursor: "cur-3",
+            nodes: [{ id: "node-page-3", status: "online" }],
+          });
+        }
+        throw new Error(`Unexpected extra page fetch: ${url}`);
+      },
+      execFileAsync: async (_file: string, args: string[]) => {
+        if (args.includes("lock-status")) {
+          return { stdout: JSON.stringify({ running: false }), stderr: "" };
+        }
+        return { stdout: "", stderr: "" };
+      },
+      spawn: () => {
+        spawnCount += 1;
+        const child = createFakeChild(8000 + spawnCount);
+        queueMicrotask(() => {
+          child.stderr.emit("data", "transient failure\n");
+          child.emit("exit", 1, null);
+        });
+        return child;
+      },
+    });
+
+    await manager.reconcile();
+    // Wait long enough for all 5 backoff retries (5 + 10 + 20 + 40 + 80 = 155ms)
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    // Stopped cleanly on page 2 as soon as node-page-3 matched; cap enforced across crashes
+    assert.equal(requestedUrls.filter((u) => u.includes("active_only=true")).length >= 2, true);
+    assert.equal(requestedUrls.some((u) => u.includes("cursor=cur-3")), false);
+    // Initial spawn (1) + 5 retries = 6
+    assert.equal(spawnCount, 6);
+    assert.match(manager.getEdgeState().error ?? "", /已达到自动重连上限/);
+
+    // handleSystemResume resets backoff counter and attempts recovery once more
+    await manager.handleSystemResume();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(spawnCount, 12);
+
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudEdgeManager 在 5 页查询截断后若仍有 nextCursor 拒绝静默重复配对", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-truncate-"));
+  try {
+    const { homeDir, edgeBin, session } = setupSignedInSession(root);
+    const credPath = join(homeDir, ".morphz", "edge", "page6-cred.json");
+    writeFileSync(
+      credPath,
+      JSON.stringify({
+        node_id: "node-page-6",
+        server_url: "https://morphz.cloud/edge",
+        device_private_key_pkcs8: "dummy-pkcs8-key",
+      }),
+      { mode: 0o600 },
+    );
+
+    let pairingCalls = 0;
+    let pageCalls = 0;
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      fetch: async (url: string) => {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
+          pageCalls += 1;
+          return Response.json({
+            serverUrl: "https://morphz.cloud/edge",
+            nextCursor: `cur-${pageCalls + 1}`,
+            nodes: [{ id: `other-${pageCalls}`, status: "online" }],
+          });
+        }
+        if (url === "https://morphz.ai/api/cloud/edge-pairing") {
+          pairingCalls += 1;
+        }
+        return Response.json({});
+      },
+      execFileAsync: async () => ({ stdout: JSON.stringify({ running: false }), stderr: "" }),
+    });
+
+    const state = await manager.reconcile();
+    assert.equal(pageCalls, 5);
+    assert.equal(pairingCalls, 0);
+    assert.equal(state.state, "error");
+    assert.match(state.error ?? "", /分页查询上限/);
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudEdgeManager 在多账号切换时通过 stopForAccountSwitch 清理运行态身份且非活跃账号配置修改不干扰活跃进程", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-multi-"));
+  try {
+    const userDataDir = join(root, "userData");
+    const homeDir = join(root, "home");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    mkdirSync(join(homeDir, ".morphz", "edge"), { recursive: true, mode: 0o700 });
+    const edgeBin = join(homeDir, ".local", "bin", process.platform === "win32" ? "morphz-edge.exe" : "morphz-edge");
+    mkdirSync(join(homeDir, ".local", "bin"), { recursive: true, mode: 0o755 });
+    writeFileSync(edgeBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+    writeFileSync(
+      join(userDataDir, "desktop-cloud.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        mode: "cloud",
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        activeAccountId: "u-101",
+        accounts: [
+          {
+            id: "u-101",
+            tokenStorage: "plain",
+            encryptedToken: "tok-101",
+            account: { githubLogin: "alpha", githubId: 101, inviteRequired: false, workspaceAgentId: "u-101" },
+            edge: { enabled: true, workspaceDir: join(root, "ws-101"), lockWorkspace: false, credentialPath: join(homeDir, ".morphz", "edge", "cred-101.json") },
+          },
+          {
+            id: "u-202",
+            tokenStorage: "plain",
+            encryptedToken: "tok-202",
+            account: { githubLogin: "beta", githubId: 202, inviteRequired: false, workspaceAgentId: "u-202" },
+            edge: { enabled: true, workspaceDir: join(root, "ws-202"), lockWorkspace: false, credentialPath: join(homeDir, ".morphz", "edge", "cred-202.json") },
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+
+    writeFileSync(
+      join(homeDir, ".morphz", "edge", "cred-101.json"),
+      JSON.stringify({ node_id: "node-101", server_url: "https://morphz.cloud/edge", device_private_key_pkcs8: "k1" }),
+      { mode: 0o600 },
+    );
+
+    const session = new CloudSessionManager({
+      userDataDir,
+      homeDir,
+      safeStorage: createFakeSafeStorage(),
+    });
+
+    const seenNodeTokens: string[] = [];
+    const child = createFakeChild(5101);
+    let spawns = 0;
+
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      fetch: async (url: string, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get("authorization") ?? "";
+        seenNodeTokens.push(auth);
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
+          if (auth === "Bearer tok-202") {
+            return Response.json({
+              serverUrl: "https://morphz.cloud/edge",
+              nodes: [{ id: "node-202", name: "Beta Node", status: "online" }],
+            });
+          }
+          return Response.json({
+            serverUrl: "https://morphz.cloud/edge",
+            nodes: [{ id: "node-101", name: "Alpha Node", status: "online" }],
+          });
+        }
+        return Response.json({});
+      },
+      execFileAsync: async (_bin: string, args: string[]) => {
+        if (args.includes("lock-status")) {
+          return { stdout: JSON.stringify({ running: false }), stderr: "" };
+        }
+        return { stdout: "", stderr: "" };
+      },
+      spawn: () => {
+        spawns += 1;
+        queueMicrotask(() => {
+          child.stdout.emit("data", "Morphz Edge node-101 is online; target=target-node-101-workspace\n");
+        });
+        return child;
+      },
+    });
+
+    const online = await manager.reconcile();
+    assert.equal(online.state, "managed_online");
+    assert.equal(online.nodeId, "node-101");
+    assert.equal(spawns, 1);
+
+    // Modifying non-active account u-202 must persist u-202 config without stopping/restarting u-101
+    await manager.setEnabled(false, "u-202");
+    await manager.setLockWorkspace(true, "u-202");
+    assert.equal(session.getEdgeConfig("u-202").enabled, false);
+    assert.equal(session.getEdgeConfig("u-202").lockWorkspace, true);
+    assert.equal(manager.getEdgeState().state, "managed_online");
+    assert.equal(spawns, 1);
+
+    // Listing u-202 nodes uses u-202 Bearer token without affecting active account
+    const betaNodes = await manager.listCloudEdgeNodes({ accountId: "u-202" });
+    assert.equal(betaNodes.nodes[0]?.id, "node-202");
+    assert.equal(seenNodeTokens.at(-1), "Bearer tok-202");
+
+    // stopForAccountSwitch clears running identity cleanly before mode/account switch
+    const cleared = await manager.stopForAccountSwitch();
+    assert.equal(cleared.state, "off");
+    assert.equal(cleared.nodeId, null);
+    assert.equal(cleared.targetId, null);
+    assert.equal(cleared.holderPid, null);
 
     await manager.shutdown();
   } finally {

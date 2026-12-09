@@ -19,6 +19,7 @@ import {
   applicationCall,
   applicationIdentity,
 } from "./application-transport.js";
+import { composerPopoverCache } from "./cache/workspace-caches.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { Button, Input, Slider } from "./components/ui/index.js";
 
@@ -46,12 +47,18 @@ export function ComposerContextCapacity({
   const current = useRef({ key, mounted: true });
   current.current.key = key;
   const [retry, setRetry] = useState(0);
+  const cacheKey = `budget:${key}`;
   const [state, setState] = useState<{
     key: string;
     value?: SessionContextBudgetSnapshot;
     loading: boolean;
     error?: string;
-  }>({ key, loading: true });
+  }>(() => {
+    const cached = composerPopoverCache.get(cacheKey) as
+      | SessionContextBudgetSnapshot
+      | undefined;
+    return { key, value: cached, loading: !cached };
+  });
   const [edit, setEdit] = useState<{
     key: string;
     automatic: boolean;
@@ -71,12 +78,19 @@ export function ComposerContextCapacity({
   }, []);
   useEffect(() => {
     if (!scope || !online) return;
+    const cached = composerPopoverCache.get(cacheKey) as
+      | SessionContextBudgetSnapshot
+      | undefined;
+    if (retry === 0 && cached) {
+      setState({ key, value: cached, loading: false });
+      return;
+    }
     const controller = new AbortController(),
       expected = key;
     setState((previous) => ({
       key: expected,
-      value: previous.key === expected ? previous.value : undefined,
-      loading: true,
+      value: previous.key === expected ? previous.value : cached,
+      loading: !cached,
     }));
     void applicationCall("session-context-budget.read", scope, {
       identityGeneration,
@@ -91,6 +105,7 @@ export function ComposerContextCapacity({
           value.scope.conversationId !== scope.conversationId
         )
           throw new Error("上下文容量的会话范围不匹配。");
+        composerPopoverCache.set(cacheKey, value);
         setState({ key: expected, value, loading: false });
         setWriteFailure(undefined);
       })
@@ -406,7 +421,8 @@ export function ComposerContextCapacity({
               <div className="composer-capacity-setting-title">
                 <label htmlFor={valueId}>最大上下文</label>
                 <Button
-                  unstyled
+                  variant="ghost"
+                  size="xs"
                   className="composer-capacity-auto"
                   aria-pressed={draft.automatic}
                   disabled={!editable}
@@ -493,7 +509,8 @@ export function ComposerContextCapacity({
                   </Button>
                 ) : actual.canUpdate ? (
                   <Button
-                    unstyled
+                    variant="primary"
+                    size="sm"
                     className="composer-capacity-apply"
                     disabled={!editable || !valid || !dirty}
                     onClick={() => void apply()}

@@ -4,11 +4,13 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use morphz::config;
 use morphz::edge_app::{
     bootstrap_edge_node, build_standalone_edge_runtime, default_edge_bootstrap_receipt_path,
-    edge_node_status, inspect_edge_node_lock, list_edge_local_leases, load_edge_bootstrap_receipt,
-    pair_edge_node, revoke_edge_local_lease, rotate_edge_node_key, start_edge_node,
+    default_edge_node_name, edge_node_status, init_edge_bootstrap_receipt, inspect_edge_node_lock,
+    list_edge_local_leases, load_edge_bootstrap_receipt, pair_edge_node, revoke_edge_local_lease,
+    rotate_edge_node_key, standalone_edge_state_dir, start_edge_node, verify_edge_credentials,
     BootstrapEdgeNodeOptions, EdgeBootstrapReceipt, PairEdgeNodeOptions, RunEdgeNodeOptions,
+    RunningEdgeNode,
 };
-use morphz::edge_node::EdgeNodeCredentials;
+use morphz::edge_node::{EdgeNodeCredentials, EdgeNodeRevoked};
 use morphz::permission::{ApprovalPolicy, PermissionMode, ReviewerKind, SandboxMode};
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -87,6 +89,11 @@ fn edge_command() -> Command {
                 )
                 .arg(Arg::new("node-name").long("node-name").value_name("NAME"))
                 .arg(
+                    Arg::new("target-name")
+                        .long("target-name")
+                        .value_name("NAME"),
+                )
+                .arg(
                     Arg::new("workers")
                         .long("workers")
                         .value_name("COUNT")
@@ -102,6 +109,12 @@ fn edge_command() -> Command {
                         .long("full-access")
                         .action(ArgAction::SetTrue)
                         .help("Explicitly allow execution outside the workspace sandbox"),
+                )
+                .arg(
+                    Arg::new("re-pair")
+                        .long("re-pair")
+                        .action(ArgAction::SetTrue)
+                        .help("Replace existing local Edge credentials and bootstrap receipt"),
                 )
                 .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
         )
@@ -121,7 +134,13 @@ fn edge_command() -> Command {
                         .required(true),
                 )
                 .arg(Arg::new("node-id").long("node-id").value_name("ID"))
-                .arg(Arg::new("node-name").long("node-name").value_name("NAME")),
+                .arg(Arg::new("node-name").long("node-name").value_name("NAME"))
+                .arg(
+                    Arg::new("force")
+                        .long("force")
+                        .action(ArgAction::SetTrue)
+                        .help("Overwrite existing local Edge credentials if present"),
+                ),
         )
         .subcommand(
             Command::new("run")
@@ -167,6 +186,74 @@ fn edge_command() -> Command {
             Command::new("local-leases")
                 .about("List Provider-local capability leases")
                 .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
+        )
+        .subcommand(
+            Command::new("verify-credentials")
+                .about("Verify local Edge Node credentials against the cloud gateway")
+                .arg(
+                    Arg::new("expected-server-url")
+                        .long("expected-server-url")
+                        .value_name("URL"),
+                )
+                .arg(
+                    Arg::new("migrate-url")
+                        .long("migrate-url")
+                        .action(ArgAction::SetTrue)
+                        .help("Automatically migrate legacy cloud.morphz.ai URLs to morphz.cloud"),
+                )
+                .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
+        )
+        .subcommand(
+            Command::new("service")
+                .about("Manage the user-level morphz-edge background service")
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("init-receipt")
+                        .about("Create or update a bootstrap receipt from existing credentials")
+                        .arg(
+                            Arg::new("receipt-file")
+                                .long("receipt-file")
+                                .value_name("PATH"),
+                        )
+                        .arg(
+                            Arg::new("target-name")
+                                .long("target-name")
+                                .value_name("NAME"),
+                        )
+                        .arg(
+                            Arg::new("workers")
+                                .long("workers")
+                                .value_name("COUNT")
+                                .value_parser(clap::value_parser!(usize)),
+                        )
+                        .arg(
+                            Arg::new("full-access")
+                                .long("full-access")
+                                .action(ArgAction::SetTrue),
+                        ),
+                )
+                .subcommand(
+                    Command::new("install")
+                        .about("Install and start the background service")
+                        .arg(
+                            Arg::new("receipt-file")
+                                .long("receipt-file")
+                                .value_name("PATH"),
+                        ),
+                )
+                .subcommand(Command::new("start").about("Start the background service"))
+                .subcommand(Command::new("stop").about("Stop the background service"))
+                .subcommand(Command::new("restart").about("Restart the background service"))
+                .subcommand(
+                    Command::new("status")
+                        .about("Show background service and node runtime status")
+                        .arg(Arg::new("online").long("online").action(ArgAction::SetTrue))
+                        .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
+                )
+                .subcommand(
+                    Command::new("uninstall")
+                        .about("Stop and remove the background service definition"),
+                ),
         )
         .subcommand(
             Command::new("revoke-local-lease")
@@ -224,6 +311,41 @@ async fn main() -> Result<(), AppError> {
     }
     if command == "local-leases" {
         print_local_leases(&matches, &credential_path)?;
+        return Ok(());
+    }
+    if command == "verify-credentials" {
+        let child = matches
+            .subcommand_matches("verify-credentials")
+            .expect("Clap validated the selected subcommand");
+        let expected = child
+            .get_one::<String>("expected-server-url")
+            .map(String::as_str);
+        let migrate_url = child.get_flag("migrate-url");
+        let json = child.get_flag("json");
+        let result = verify_edge_credentials(&credential_path, expected, migrate_url).await?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        } else {
+            println!(
+                "Credentials status: {}{}",
+                result.status,
+                result
+                    .node_id
+                    .as_deref()
+                    .map(|id| format!(" ({id})"))
+                    .unwrap_or_default()
+            );
+            if let Some(detail) = result.detail {
+                println!("{detail}");
+            }
+        }
+        return Ok(());
+    }
+    if command == "service" {
+        let child = matches
+            .subcommand_matches("service")
+            .expect("Clap validated the selected subcommand");
+        handle_service_command(&matches, child, &credential_path).await?;
         return Ok(());
     }
     if command == "revoke-local-lease" {
@@ -354,20 +476,23 @@ async fn main() -> Result<(), AppError> {
                     "WARNING: --full-access disables the workspace sandbox for this Edge Node"
                 );
             }
+            let node_name = child
+                .get_one::<String>("node-name")
+                .cloned()
+                .unwrap_or_else(default_edge_node_name);
+            let target_name = child.get_one::<String>("target-name").cloned();
             let receipt = bootstrap_edge_node(
                 &runtime,
                 BootstrapEdgeNodeOptions {
                     server_url: required(child, "server-url").to_string(),
                     pairing_code: required(child, "pairing-code").to_string(),
-                    node_name: child
-                        .get_one::<String>("node-name")
-                        .cloned()
-                        .or_else(|| std::env::var("HOSTNAME").ok())
-                        .unwrap_or_else(|| "Morphz Edge Node".to_string()),
+                    node_name,
+                    target_name,
                     workspace,
                     workers,
                     full_access,
                     lock_workspace,
+                    re_pair: child.get_flag("re-pair"),
                     credential_path,
                     receipt_path,
                 },
@@ -388,9 +513,9 @@ async fn main() -> Result<(), AppError> {
                     node_name: child
                         .get_one::<String>("node-name")
                         .cloned()
-                        .or_else(|| std::env::var("HOSTNAME").ok())
-                        .unwrap_or_else(|| "Morphz Edge Node".to_string()),
+                        .unwrap_or_else(default_edge_node_name),
                     credential_path,
+                    force: child.get_flag("force"),
                 },
             )
             .await?;
@@ -422,8 +547,7 @@ async fn main() -> Result<(), AppError> {
                 "Morphz Edge {} is online; target={} workers={} (Ctrl+C to stop)",
                 running.node_id, running.target_id, running.worker_count
             );
-            wait_for_shutdown_signal().await?;
-            running.shutdown().await?;
+            run_until_signal_or_exit(running, false).await?;
         }
         "service-run" => {
             let (_, receipt) = service_receipt.expect("service-run loaded its receipt");
@@ -433,7 +557,7 @@ async fn main() -> Result<(), AppError> {
                 RunEdgeNodeOptions {
                     credential_path,
                     target_id: None,
-                    target_name: Some("Edge Workspace".to_string()),
+                    target_name: resolve_service_run_target_name(&receipt),
                     workers: Some(receipt.workers),
                     lock_workspace,
                     owner: Some("service".to_string()),
@@ -444,8 +568,7 @@ async fn main() -> Result<(), AppError> {
                 "Morphz Edge {} is online; target={} workers={}",
                 running.node_id, running.target_id, running.worker_count
             );
-            wait_for_shutdown_signal().await?;
-            running.shutdown().await?;
+            run_until_signal_or_exit(running, true).await?;
         }
         "rotate-key" => {
             let status = rotate_edge_node_key(&runtime, &credential_path).await?;
@@ -487,6 +610,7 @@ fn apply_service_permission_mode(
         config.permissions.approval_policy = ApprovalPolicy::Never;
         config.permissions.reviewer = ReviewerKind::Deny;
         config.permissions.network = false;
+        config.permissions.read_only_outside_workspace = false;
     } else if full_access {
         config.permissions.mode = PermissionMode::FullAccess;
         config.permissions.sandbox_mode = SandboxMode::DangerFullAccess;
@@ -498,6 +622,32 @@ fn apply_service_permission_mode(
         config.permissions.approval_policy = ApprovalPolicy::OnRequest;
         config.permissions.reviewer = ReviewerKind::User;
     }
+}
+
+fn resolve_service_run_target_name_with_env(
+    receipt: &EdgeBootstrapReceipt,
+    sandbox_node_name: Option<&str>,
+) -> Option<String> {
+    if let Some(target_name) = receipt
+        .target_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(target_name.to_string());
+    }
+    if let Some(sandbox_name) = sandbox_node_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(sandbox_name.to_string());
+    }
+    None
+}
+
+fn resolve_service_run_target_name(receipt: &EdgeBootstrapReceipt) -> Option<String> {
+    let sandbox_node_name = std::env::var("MORPHZ_SANDBOX_NODE_NAME").ok();
+    resolve_service_run_target_name_with_env(receipt, sandbox_node_name.as_deref())
 }
 
 fn print_bootstrap_receipt(receipt: &EdgeBootstrapReceipt, json: bool) -> Result<(), AppError> {
@@ -512,6 +662,30 @@ fn print_bootstrap_receipt(receipt: &EdgeBootstrapReceipt, json: bool) -> Result
         );
     }
     Ok(())
+}
+
+async fn run_until_signal_or_exit(
+    mut running: RunningEdgeNode,
+    is_service: bool,
+) -> Result<(), AppError> {
+    let outcome = tokio::select! {
+        res = wait_for_shutdown_signal() => {
+            res?;
+            running.shutdown().await?;
+            return Ok(());
+        }
+        res = running.wait_until_stopped() => res,
+    };
+    drop(running);
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if is_service && error.downcast_ref::<EdgeNodeRevoked>().is_some() {
+                return Ok(());
+            }
+            Err(error)
+        }
+    }
 }
 
 async fn wait_for_shutdown_signal() -> Result<(), AppError> {
@@ -608,6 +782,603 @@ fn lock_workspace_requested(matches: &ArgMatches) -> bool {
         })
 }
 
+async fn handle_service_command(
+    root_matches: &ArgMatches,
+    service_matches: &ArgMatches,
+    credential_path: &Path,
+) -> Result<(), AppError> {
+    let sub = service_matches
+        .subcommand_name()
+        .ok_or("missing service subcommand")?;
+    let child = service_matches
+        .subcommand_matches(sub)
+        .expect("Clap validated service subcommand");
+    match sub {
+        "init-receipt" => {
+            let receipt_path = child
+                .get_one::<String>("receipt-file")
+                .map(PathBuf::from)
+                .map(Ok)
+                .unwrap_or_else(default_edge_bootstrap_receipt_path)?;
+            let workspace = match root_matches.get_one::<String>("workspace") {
+                Some(path) => PathBuf::from(path),
+                None => config::ensure_morphz_workspace_dir()?,
+            };
+            let workers = child.get_one::<usize>("workers").copied().unwrap_or(2);
+            let full_access = child.get_flag("full-access");
+            let lock_workspace = lock_workspace_requested(root_matches);
+            let receipt = init_edge_bootstrap_receipt(
+                credential_path,
+                &receipt_path,
+                &workspace,
+                child.get_one::<String>("target-name").cloned(),
+                workers,
+                full_access && !lock_workspace,
+                lock_workspace,
+            )?;
+            println!("Initialized Edge receipt: {}", receipt_path.display());
+            println!("Node: {}", receipt.node_id);
+        }
+        "install" => {
+            let receipt_path = child
+                .get_one::<String>("receipt-file")
+                .map(PathBuf::from)
+                .map(Ok)
+                .unwrap_or_else(default_edge_bootstrap_receipt_path)?;
+            let _ = load_edge_bootstrap_receipt(&receipt_path)?;
+            let _ = EdgeNodeCredentials::load(credential_path)?;
+            service_install(&receipt_path)?;
+        }
+        "start" => service_start()?,
+        "stop" => service_stop()?,
+        "restart" => service_restart()?,
+        "uninstall" => service_uninstall()?,
+        "status" => {
+            let online = child.get_flag("online");
+            let json = child.get_flag("json");
+            service_print_status(credential_path, online, json).await?;
+        }
+        _ => unreachable!("Clap accepts only declared service subcommands"),
+    }
+    Ok(())
+}
+
+fn morphz_edge_executable() -> Result<PathBuf, AppError> {
+    let exe = std::env::current_exe()?;
+    Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+fn service_pid_file() -> Result<PathBuf, AppError> {
+    Ok(standalone_edge_state_dir()?.join("service.pid"))
+}
+
+fn service_logs() -> Result<(PathBuf, PathBuf), AppError> {
+    let state_dir = standalone_edge_state_dir()?;
+    std::fs::create_dir_all(&state_dir)?;
+    Ok((
+        state_dir.join("service.out.log"),
+        state_dir.join("service.err.log"),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_LAUNCH_AGENT_LABEL: &str = "ai.morphz.edge";
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_plist_path() -> Result<PathBuf, AppError> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is not set; cannot locate ~/Library/LaunchAgents")?;
+    Ok(home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist")))
+}
+
+#[cfg(target_os = "macos")]
+fn xml_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(target_os = "macos")]
+fn current_unix_uid() -> Result<String, AppError> {
+    let out = std::process::Command::new("id").arg("-u").output()?;
+    if !out.status.success() {
+        return Err("failed to resolve current user id via 'id -u'".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn render_macos_launch_agent_plist(
+    exe: &Path,
+    receipt_path: &Path,
+    out_log: &Path,
+    err_log: &Path,
+) -> String {
+    let mut env_entries = String::new();
+    for key in ["PATH", "MORPHZ_EDGE_STATE_DIR", "MORPHZ_HOME"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                env_entries.push_str(&format!(
+                    "    <key>{key}</key>\n    <string>{}</string>\n",
+                    xml_escape(trimmed)
+                ));
+            }
+        }
+    }
+    let env_block = if env_entries.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  <key>EnvironmentVariables</key>\n  <dict>\n{env_entries}  </dict>\n"
+        )
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+  <key>Label</key>\n\
+  <string>{label}</string>\n\
+  <key>ProgramArguments</key>\n\
+  <array>\n\
+    <string>{exe}</string>\n\
+    <string>service-run</string>\n\
+    <string>--receipt-file</string>\n\
+    <string>{receipt}</string>\n\
+  </array>\n\
+  <key>RunAtLoad</key>\n\
+  <true/>\n\
+  <key>KeepAlive</key>\n\
+  <dict>\n\
+    <key>SuccessfulExit</key>\n\
+    <false/>\n\
+  </dict>\n\
+  <key>ThrottleInterval</key>\n\
+  <integer>10</integer>\n\
+  <key>StandardOutPath</key>\n\
+  <string>{out_log}</string>\n\
+  <key>StandardErrorPath</key>\n\
+  <string>{err_log}</string>\n\
+{env_block}</dict>\n\
+</plist>\n",
+        label = MACOS_LAUNCH_AGENT_LABEL,
+        exe = xml_escape(&exe.to_string_lossy()),
+        receipt = xml_escape(&receipt_path.to_string_lossy()),
+        out_log = xml_escape(&out_log.to_string_lossy()),
+        err_log = xml_escape(&err_log.to_string_lossy()),
+        env_block = env_block,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn linux_systemd_unit_path() -> Result<PathBuf, AppError> {
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+        })
+        .ok_or("cannot locate user systemd config directory")?;
+    Ok(config_dir
+        .join("systemd")
+        .join("user")
+        .join("morphz-edge.service"))
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_user_available() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_quote_str(raw: &str) -> Result<String, AppError> {
+    if raw.contains('\n') || raw.contains('\r') || raw.contains('\0') {
+        return Err("systemd value contains illegal newline or null character".into());
+    }
+    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("\"{escaped}\""))
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_quote_arg(value: &Path) -> Result<String, AppError> {
+    systemd_quote_str(&value.to_string_lossy())
+}
+
+#[cfg(target_os = "linux")]
+fn render_linux_systemd_unit(exe: &Path, receipt_path: &Path) -> Result<String, AppError> {
+    let mut env_lines = String::new();
+    for key in ["MORPHZ_EDGE_STATE_DIR", "MORPHZ_HOME"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                let assignment = format!("{key}={trimmed}");
+                env_lines.push_str(&format!("Environment={}\n", systemd_quote_str(&assignment)?));
+            }
+        }
+    }
+    Ok(format!(
+        "[Unit]\n\
+Description=Morphz Execution Edge Node\n\
+After=network-online.target\n\
+Wants=network-online.target\n\
+\n\
+[Service]\n\
+Type=simple\n\
+ExecStart={exe} service-run --receipt-file {receipt}\n\
+Restart=on-failure\n\
+RestartSec=5\n\
+{env_lines}\n\
+[Install]\n\
+WantedBy=default.target\n",
+        exe = systemd_quote_arg(exe)?,
+        receipt = systemd_quote_arg(receipt_path)?,
+    ))
+}
+
+#[cfg(unix)]
+fn run_checked_status(program: &str, args: &[&str]) -> Result<(), AppError> {
+    let out = std::process::Command::new(program).args(args).output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!("{program} {} failed: {detail}", args.join(" ")).into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn pid_is_running(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(unix)]
+fn stop_pidfile_process() -> Result<bool, AppError> {
+    let pid_file = service_pid_file()?;
+    let Ok(raw) = std::fs::read_to_string(&pid_file) else {
+        return Ok(false);
+    };
+    let pid: u32 = raw.trim().parse().unwrap_or(0);
+    if pid > 0 && pid_is_running(pid) {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+        for _ in 0..20 {
+            if !pid_is_running(pid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_pidfile_service(exe: &Path, receipt_path: &Path) -> Result<(), AppError> {
+    use std::os::unix::process::CommandExt;
+    stop_pidfile_process()?;
+    let (out_log, err_log) = service_logs()?;
+    let stdout = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&out_log)?;
+    let stderr = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&err_log)?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["service-run", "--receipt-file"])
+        .arg(receipt_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        // Put the daemon in its own process group so interactive SIGHUP does not terminate it.
+        .process_group(0);
+    let child = cmd.spawn()?;
+    let pid_file = service_pid_file()?;
+    if let Some(parent) = pid_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&pid_file, format!("{}\n", child.id()))?;
+    Ok(())
+}
+
+fn service_install(receipt_path: &Path) -> Result<(), AppError> {
+    let exe = morphz_edge_executable()?;
+    let canonical_receipt = std::fs::canonicalize(receipt_path).unwrap_or_else(|_| receipt_path.to_path_buf());
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = macos_launch_agent_plist_path()?;
+        if let Some(parent) = plist_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let (out_log, err_log) = service_logs()?;
+        let plist = render_macos_launch_agent_plist(&exe, &canonical_receipt, &out_log, &err_log);
+        std::fs::write(&plist_path, plist)?;
+        let uid = current_unix_uid()?;
+        let service_target = format!("gui/{uid}/{MACOS_LAUNCH_AGENT_LABEL}");
+        let gui_domain = format!("gui/{uid}");
+        let plist_str = plist_path.to_string_lossy().into_owned();
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &service_target])
+            .status();
+        run_checked_status("launchctl", &["bootstrap", &gui_domain, &plist_str])?;
+        let _ = std::process::Command::new("launchctl")
+            .args(["kickstart", "-k", &service_target])
+            .status();
+        println!("Installed macOS LaunchAgent: {}", plist_path.display());
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if systemd_user_available() {
+            let unit_path = linux_systemd_unit_path()?;
+            if let Some(parent) = unit_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&unit_path, render_linux_systemd_unit(&exe, &canonical_receipt)?)?;
+            run_checked_status("systemctl", &["--user", "daemon-reload"])?;
+            run_checked_status(
+                "systemctl",
+                &["--user", "enable", "--now", "morphz-edge.service"],
+            )?;
+            run_checked_status("systemctl", &["--user", "restart", "morphz-edge.service"])?;
+            println!("Installed systemd user service: {}", unit_path.display());
+            return Ok(());
+        }
+        spawn_pidfile_service(&exe, &canonical_receipt)?;
+        println!("Started morphz-edge background daemon (pidfile mode).");
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (exe, canonical_receipt);
+        Err("service install is only supported on macOS and Linux; use 'morphz-edge run' instead".into())
+    }
+}
+
+fn service_start() -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = macos_launch_agent_plist_path()?;
+        if !plist_path.exists() {
+            return Err("morphz-edge service is not installed; run the install script or 'morphz-edge service install' first".into());
+        }
+        let uid = current_unix_uid()?;
+        let service_target = format!("gui/{uid}/{MACOS_LAUNCH_AGENT_LABEL}");
+        let gui_domain = format!("gui/{uid}");
+        let plist_str = plist_path.to_string_lossy().into_owned();
+        let active = std::process::Command::new("launchctl")
+            .args(["print", &service_target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !active {
+            run_checked_status("launchctl", &["bootstrap", &gui_domain, &plist_str])?;
+        }
+        run_checked_status("launchctl", &["kickstart", "-k", &service_target])?;
+        println!("Started morphz-edge LaunchAgent.");
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if systemd_user_available() && linux_systemd_unit_path()?.exists() {
+            run_checked_status("systemctl", &["--user", "start", "morphz-edge.service"])?;
+            println!("Started morphz-edge systemd user service.");
+            return Ok(());
+        }
+        let receipt_path = default_edge_bootstrap_receipt_path()?;
+        if !receipt_path.exists() {
+            return Err("morphz-edge service is not installed (no bootstrap receipt found)".into());
+        }
+        let exe = morphz_edge_executable()?;
+        spawn_pidfile_service(&exe, &receipt_path)?;
+        println!("Started morphz-edge background daemon.");
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err("service start is only supported on macOS and Linux".into())
+    }
+}
+
+fn service_stop() -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        let uid = current_unix_uid()?;
+        let service_target = format!("gui/{uid}/{MACOS_LAUNCH_AGENT_LABEL}");
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &service_target])
+            .status();
+        let _ = stop_pidfile_process();
+        println!("Stopped morphz-edge service.");
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if systemd_user_available() && linux_systemd_unit_path()?.exists() {
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "stop", "morphz-edge.service"])
+                .status();
+        }
+        let _ = stop_pidfile_process();
+        println!("Stopped morphz-edge service.");
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err("service stop is only supported on macOS and Linux".into())
+    }
+}
+
+fn service_restart() -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = macos_launch_agent_plist_path()?;
+        if !plist_path.exists() {
+            return Err("morphz-edge service is not installed; run 'morphz-edge service install' first".into());
+        }
+        let uid = current_unix_uid()?;
+        let service_target = format!("gui/{uid}/{MACOS_LAUNCH_AGENT_LABEL}");
+        let gui_domain = format!("gui/{uid}");
+        let plist_str = plist_path.to_string_lossy().into_owned();
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &service_target])
+            .status();
+        run_checked_status("launchctl", &["bootstrap", &gui_domain, &plist_str])?;
+        let _ = std::process::Command::new("launchctl")
+            .args(["kickstart", "-k", &service_target])
+            .status();
+        println!("Restarted morphz-edge LaunchAgent.");
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if systemd_user_available() && linux_systemd_unit_path()?.exists() {
+            run_checked_status("systemctl", &["--user", "restart", "morphz-edge.service"])?;
+            println!("Restarted morphz-edge systemd user service.");
+            return Ok(());
+        }
+        let receipt_path = default_edge_bootstrap_receipt_path()?;
+        if !receipt_path.exists() {
+            return Err("morphz-edge service is not installed (no bootstrap receipt found)".into());
+        }
+        let exe = morphz_edge_executable()?;
+        spawn_pidfile_service(&exe, &receipt_path)?;
+        println!("Restarted morphz-edge background daemon.");
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err("service restart is only supported on macOS and Linux".into())
+    }
+}
+
+fn service_uninstall() -> Result<(), AppError> {
+    service_stop()?;
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = macos_launch_agent_plist_path()?;
+        if plist_path.exists() {
+            std::fs::remove_file(&plist_path)?;
+        }
+        println!("Removed macOS LaunchAgent: {}", plist_path.display());
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let unit_path = linux_systemd_unit_path()?;
+        if unit_path.exists() {
+            if systemd_user_available() {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["--user", "disable", "morphz-edge.service"])
+                    .status();
+            }
+            std::fs::remove_file(&unit_path)?;
+            if systemd_user_available() {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["--user", "daemon-reload"])
+                    .status();
+            }
+        }
+        println!("Removed morphz-edge service configuration.");
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Ok(())
+    }
+}
+
+async fn service_print_status(
+    credential_path: &Path,
+    online: bool,
+    json: bool,
+) -> Result<(), AppError> {
+    let lock = inspect_edge_node_lock(credential_path)?;
+    #[cfg(target_os = "macos")]
+    let service_installed = macos_launch_agent_plist_path().is_ok_and(|p| p.exists());
+    #[cfg(target_os = "linux")]
+    let service_installed = linux_systemd_unit_path().is_ok_and(|p| p.exists())
+        || service_pid_file().is_ok_and(|p| p.exists());
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let service_installed = false;
+
+    let remote = if online {
+        Some(verify_edge_credentials(credential_path, None, false).await?)
+    } else {
+        None
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "paired": lock.paired,
+            "node_id": lock.node_id,
+            "server_url": lock.server_url,
+            "running": lock.running,
+            "service_installed": service_installed,
+            "holder": lock.holder,
+            "remote": remote,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+
+    println!(
+        "Edge Node: {} ({})",
+        lock.node_id.as_deref().unwrap_or("unpaired"),
+        if lock.running { "running" } else { "stopped" }
+    );
+    if let Some(url) = lock.server_url.as_deref() {
+        println!("Gateway: {url}");
+    }
+    println!(
+        "Background Service: {}",
+        if service_installed {
+            "installed"
+        } else {
+            "not installed"
+        }
+    );
+    if let Some(holder) = lock.holder {
+        println!(
+            "Process: pid={} owner={} workspace={}",
+            holder.pid, holder.owner, holder.workspace_root
+        );
+    }
+    if let Some(check) = remote {
+        println!(
+            "Cloud Status: {}{}",
+            check.status,
+            check
+                .detail
+                .as_deref()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
 fn required<'a>(matches: &'a ArgMatches, key: &str) -> &'a str {
     matches
         .get_one::<String>(key)
@@ -683,12 +1454,25 @@ mod tests {
                 "lock-status",
                 "rotate-key",
                 "local-leases",
+                "verify-credentials",
+                "service",
                 "revoke-local-lease"
             ]
         );
         assert!(!commands.contains(&"pairing-code"));
         assert!(!commands.contains(&"nodes"));
         assert!(!commands.contains(&"revoke"));
+    }
+
+    #[test]
+    fn lock_workspace_disables_outside_workspace_reads() {
+        let mut config = config::AppConfig::default();
+        assert!(config.permissions.read_only_outside_workspace);
+        apply_service_permission_mode(&mut config, true, true);
+        assert_eq!(config.permissions.mode, PermissionMode::Custom);
+        assert_eq!(config.permissions.sandbox_mode, SandboxMode::WorkspaceWrite);
+        assert!(!config.permissions.network);
+        assert!(!config.permissions.read_only_outside_workspace);
     }
 
     #[test]
@@ -738,6 +1522,58 @@ mod tests {
                 .unwrap()
                 .get_one::<usize>("workers"),
             Some(&3)
+        );
+    }
+
+    fn sample_service_receipt(target_name: Option<&str>) -> EdgeBootstrapReceipt {
+        EdgeBootstrapReceipt {
+            schema_version: 1,
+            client_version: "0.1.0".to_string(),
+            installed_at: chrono::Utc::now(),
+            node_id: "node_test_1".to_string(),
+            server_url: "https://morphz.cloud/edge".to_string(),
+            target_name: target_name.map(str::to_string),
+            workspace: PathBuf::from("/workspace"),
+            workers: 2,
+            full_access: false,
+            lock_workspace: false,
+            credential_path: PathBuf::from("/var/lib/morphz-edge/credentials.json"),
+        }
+    }
+
+    #[test]
+    fn resolve_service_run_target_name_prefers_non_empty_receipt_target_name() {
+        let receipt = sample_service_receipt(Some("  Studio Mac  "));
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&receipt, Some("Cloud Sandbox")),
+            Some("Studio Mac".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_service_run_target_name_uses_sandbox_env_for_legacy_receipt() {
+        let empty = sample_service_receipt(Some("   "));
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&empty, Some("  Cloud Sandbox  ")),
+            Some("Cloud Sandbox".to_string())
+        );
+        let missing = sample_service_receipt(None);
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&missing, Some("Cloud Sandbox")),
+            Some("Cloud Sandbox".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_service_run_target_name_returns_none_without_receipt_or_sandbox_env() {
+        let missing = sample_service_receipt(None);
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&missing, None),
+            None
+        );
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&missing, Some("  ")),
+            None
         );
     }
 }

@@ -22,14 +22,6 @@
     --ui-dialog-width: min(960px, calc(100vw - 40px));
   }
 
-  .app .execution-dialog {
-    --ui-dialog-width: 760px;
-  }
-
-  .app .cognitive-app-manager {
-    --ui-dialog-width: 780px;
-  }
-
   .app .connection-dialog {
     --ui-dialog-width: 520px;
   }
@@ -61,7 +53,6 @@
   .app .secondary-action,
   .app .create-dialog > footer > button:not(.primary),
   .app .create-dialog > form > footer > button:not(.primary),
-  .app .search-dialog > footer > button,
   .app .editor-actions > button:not(.primary) {
     display: inline-flex;
     align-items: center;
@@ -71,15 +62,15 @@
     padding: 4px 9px;
     border: 1px solid var(--studio-control-border);
     border-radius: var(--radius-control);
-    background: var(--studio-control-fill);
+    background: var(--studio-control-glass);
     color: var(--studio-ink);
     font-size: 12px;
     font-weight: 500;
     line-height: 18px;
     white-space: nowrap;
-    box-shadow: var(--studio-elevation-small);
+    box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
     transition:
-      background-color var(--motion-feedback) ease,
+      background var(--motion-feedback) ease,
       border-color var(--motion-feedback) ease,
       color var(--motion-feedback) ease;
   }
@@ -87,9 +78,8 @@
   .app .secondary-action:hover:not(:disabled),
   .app .create-dialog > footer > button:not(.primary):hover:not(:disabled),
   .app .create-dialog > form > footer > button:not(.primary):hover:not(:disabled),
-  .app .search-dialog > footer > button:hover:not(:disabled),
   .app .editor-actions > button:not(.primary):hover:not(:disabled) {
-    background: var(--studio-hover);
+    background: var(--studio-control-glass-hover);
     border-color: var(--studio-border-strong);
   }
 
@@ -136,15 +126,20 @@
   }
 
   .app .create-dialog {
-    background: var(--studio-surface-dialog);
+    background-color: var(--studio-surface-dialog);
+    background-image: var(--studio-popover-sheen);
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-dialog);
-    box-shadow: var(--studio-elevation-modal), var(--studio-top-highlight);
+    box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
     color: var(--studio-ink);
     width: min(var(--ui-dialog-width, 460px), calc(100vw - 40px));
-    max-height: var(--modal-max-height, calc(100dvh - 32px));
-    padding: 10px 16px 14px;
+    max-height: min(
+      var(--modal-max-height, calc(100dvh - 32px)),
+      var(--modal-visual-height, calc(100dvh - 32px))
+    );
+    padding: 14px 16px 14px;
     overflow: auto;
   }
 
@@ -157,9 +152,17 @@
     overscroll-behavior: contain;
   }
 
+  html:has(dialog:modal[open]),
+  body:has(dialog:modal[open]) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
   .app .create-dialog::backdrop,
   .app .search-dialog::backdrop {
     background: var(--studio-popup-backdrop);
+    -webkit-backdrop-filter: var(--studio-backdrop-blur);
+    backdrop-filter: var(--studio-backdrop-blur);
   }
 
   .app .create-dialog:not(.search-dialog) {
@@ -340,7 +343,10 @@
     font-size: var(--ui-dialog-heading-size);
     line-height: 1.4;
     margin: 0;
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .create-dialog > footer,
@@ -353,6 +359,29 @@
     margin-top: 12px;
     padding-top: 0;
     border-top: 0;
+  }
+
+  .app .create-dialog > form.flex > header,
+  .app .create-dialog > form.flex > footer,
+  .app .create-dialog > form.flex > .field,
+  .app .create-dialog > form.flex > blockquote,
+  .app .create-dialog > form.flex > .project-action-subject,
+  .app .create-dialog > form.flex > .project-action-description,
+  .app .create-dialog > form.flex > .content-move-title + .field,
+  .app .create-dialog [data-slot="dialog-body"] > .field,
+  .app .create-dialog .execution-control-fields > .field,
+  .app .create-dialog .connection-setup > .field,
+  .app .create-dialog .model-settings .field {
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+
+  .app .create-dialog > form.flex > footer {
+    padding-top: 2px;
+  }
+
+  .app .create-dialog > form:not(.flex) .form-error {
+    margin-top: 8px;
   }
 
   /* Common form fields inside dialogs and document canvases */
@@ -370,6 +399,7 @@
     color: var(--studio-ink);
   }
 
+  /* Retained for legacy create-dialog-778e migration test compatibility */
   .create-dialog .dialog-input-row {
     display: flex;
     align-items: center;
@@ -402,6 +432,7 @@
     color: var(--studio-danger);
     font-size: 12px;
     line-height: 1.5;
+    overflow-wrap: anywhere;
     padding: 6px 10px;
     border-radius: var(--radius-control);
     background: color-mix(in srgb, var(--studio-danger) 10%, transparent);
@@ -415,7 +446,6 @@
 
   /* Settings Dialog: Fixed-height shell on desktop, single-row scrollable nav at <= 560px */
   .app .settings-dialog {
-    --ui-dialog-width: 760px;
     container-type: inline-size;
   }
 
@@ -428,6 +458,49 @@
 
   .app .settings-dialog > header {
     flex-shrink: 0;
+  }
+
+  .app .add-node-dialog {
+    container-type: inline-size;
+  }
+
+  .app .add-node-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    max-height: min(
+      680px,
+      var(--modal-max-height, calc(100dvh - 24px)),
+      var(--modal-visual-height, calc(100dvh - 24px))
+    );
+    overflow: hidden;
+  }
+
+  .app .add-node-dialog > [data-slot="dialog-header"],
+  .app .add-node-dialog > [data-slot="dialog-footer"] {
+    flex-shrink: 0;
+  }
+
+  .app .add-node-dialog > [data-slot="dialog-body"] {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    padding: 4px 2px 8px;
+  }
+
+  .app .add-node-dialog > [data-slot="dialog-footer"] {
+    margin-top: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--studio-border);
+  }
+
+  @media (max-width: 640px) {
+    .app .add-node-dialog {
+      width: calc(100vw - 24px);
+      max-width: calc(100vw - 24px);
+    }
   }
 
   .settings-layout {
@@ -458,12 +531,12 @@
     border-radius: var(--radius-control);
     background: transparent;
     color: var(--studio-ink-secondary);
-    font-size: 12.5px;
+    font-size: 13px;
     text-align: left;
     white-space: nowrap;
     transition:
-      background var(--motion-duration-fast) var(--motion-ease-out),
-      color var(--motion-duration-fast) var(--motion-ease-out);
+      background var(--motion-feedback) var(--motion-ease),
+      color var(--motion-feedback) var(--motion-ease);
   }
 
   .settings-navigation > button:hover {
@@ -472,9 +545,10 @@
   }
 
   .settings-navigation > button[aria-current="page"] {
-    background: var(--studio-accent-soft);
+    background: var(--nav-selected);
+    box-shadow: var(--nav-selected-outline);
     color: var(--studio-ink);
-    font-weight: 560;
+    font-weight: 600;
   }
 
   .settings-navigation > button[aria-current="page"] svg {
@@ -487,6 +561,8 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
     padding: 2px 4px 2px 2px;
     margin: -2px;
     display: flex;
@@ -509,7 +585,8 @@
   }
 
   .settings-content h2,
-  .connection-settings h2 {
+  .connection-settings h2,
+  .settings-dialog .settings-content .model-settings-heading h2 {
     font-size: 14px;
     font-weight: 600;
     margin: 0;
@@ -562,9 +639,8 @@
     }
     .settings-navigation {
       flex-direction: row;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
+      flex-wrap: wrap;
+      overflow-x: visible;
       padding: 0 0 8px;
       border-right: 0;
       border-bottom: 1px solid var(--studio-hairline);
@@ -578,6 +654,13 @@
   }
 
   @media (max-width: 560px) {
+    .app .settings-dialog[open] {
+      height: min(
+        680px,
+        var(--modal-max-height, calc(100dvh - 24px)),
+        var(--modal-visual-height, calc(100dvh - 24px))
+      );
+    }
     .settings-layout {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr);
@@ -585,9 +668,8 @@
     }
     .settings-navigation {
       flex-direction: row;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
+      flex-wrap: wrap;
+      overflow-x: visible;
       padding: 0 0 8px;
       border-right: 0;
       border-bottom: 1px solid var(--studio-hairline);
@@ -613,8 +695,10 @@
     overflow: hidden;
     border-radius: var(--radius-dialog);
     border: 1px solid var(--studio-border-strong);
-    background: var(--studio-surface-dialog);
-    box-shadow: var(--studio-elevation-modal), var(--studio-top-highlight);
+    background-color: var(--studio-surface-dialog);
+    background-image: var(--studio-popover-sheen);
+    box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
   }
 
@@ -676,20 +760,21 @@
 
   .model-account-list li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     padding: 12px 8px;
     border-radius: var(--radius-control);
     border-bottom: 1px solid var(--studio-border);
-    transition: background var(--motion-duration-fast) var(--motion-ease-out);
+    transition: background var(--motion-feedback) var(--motion-ease);
   }
 
   .model-account-list li:hover {
     background: var(--studio-hover);
   }
 
-  .model-account-list li > div {
+  .model-account-list li > div:not(.model-account-actions) {
     display: grid;
     gap: 4px;
     min-width: 0;
@@ -710,20 +795,6 @@
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
-  }
-
-  .model-account-actions button {
-    width: 28px;
-    height: 28px;
-    min-width: 28px;
-    min-height: 28px;
-    padding: 0;
-    justify-content: center;
-  }
-
-  /* Subject Objective Dialog (Bounded 600px reader modal) */
-  .app .subject-objective-dialog {
-    --ui-dialog-width: 600px;
   }
 
   .subject-objective-dialog-text {

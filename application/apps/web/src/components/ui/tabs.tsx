@@ -70,7 +70,7 @@ export function TabsList({
         unstyled
           ? className
           : cn(
-              "inline-flex items-center gap-0.5 rounded-control border border-border bg-surface-subtle p-0.5 min-w-0 max-w-full overflow-x-auto",
+              "inline-flex items-center gap-0.5 rounded-control border border-border bg-surface-subtle/80 [box-shadow:inset_0_1px_2px_rgba(0,0,0,0.06)] p-0.5 min-w-0 max-w-full overflow-x-auto",
               className,
             )
       }
@@ -114,7 +114,7 @@ export function TabsTrigger({
               "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-100",
               "min-h-[28px] [@media(pointer:coarse)]:min-h-[44px]",
               active
-                ? "bg-canvas text-foreground shadow-small"
+                ? "[background:var(--studio-control-glass)] text-foreground [box-shadow:var(--studio-elevation-small),var(--studio-glass-specular-edge)]"
                 : "text-muted-foreground hover:text-foreground hover:bg-hover/60",
               className,
             )

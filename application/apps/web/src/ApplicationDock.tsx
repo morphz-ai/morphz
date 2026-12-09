@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { Pin, PinOff } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown, Pin, PinOff } from "lucide-react";
 import type { ApplicationCatalogEntry } from "../../../packages/core/src/applications.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
@@ -24,6 +24,7 @@ export function ApplicationDock({
   pinned,
   activeKey,
   compactWithExchange = false,
+  hasDesktopBrowser = true,
   onPinned,
   onLaunch,
   cognitiveChoice,
@@ -35,6 +36,7 @@ export function ApplicationDock({
   pinned?: string[];
   activeKey?: string;
   compactWithExchange?: boolean;
+  hasDesktopBrowser?: boolean;
   onPinned(keys: string[]): void;
   onLaunch(app: ApplicationCatalogEntry): Promise<void>;
   cognitiveChoice?: {
@@ -49,29 +51,130 @@ export function ApplicationDock({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const launching = useRef(false);
+  const dockRef = useRef<HTMLDivElement>(null);
   const shortcuts = useRef<HTMLDivElement>(null);
   const pins = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
+  const mobileToggle = useRef<HTMLButtonElement>(null);
+  const collapseButton = useRef<HTMLButtonElement>(null);
   const menuScope = useRef<string | undefined>(undefined);
-  const [compact, setCompact] = useState(false);
+  const [desktopCompact, setDesktopCompact] = useState(false);
+  const [mobileDrawer, setMobileDrawer] = useState(false);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const mobileExpandedRef = useRef(false);
+  const menuOpenRef = useRef(false);
+  mobileExpandedRef.current = mobileExpanded;
+  menuOpenRef.current = menuOpen;
+  const compact = desktopCompact || (mobileDrawer && !mobileExpanded);
+
+  function focusToggleBeforeHide() {
+    const toggle = mobileToggle.current;
+    if (!toggle) return false;
+    toggle.hidden = false;
+    toggle.focus({ preventScroll: true });
+    return document.activeElement === toggle;
+  }
+
+  function collapseMobile(restoreFocus = false) {
+    if (
+      restoreFocus ||
+      (dockRef.current?.contains(document.activeElement) &&
+        document.activeElement !== mobileToggle.current)
+    ) {
+      focusToggleBeforeHide();
+    }
+    setMobileExpanded(false);
+  }
+
+  function expandMobile() {
+    const dock = dockRef.current;
+    if (dock && document.activeElement === mobileToggle.current) {
+      dock.setAttribute("data-mobile-expanded", "true");
+      dock.removeAttribute("data-compact");
+      const target =
+        pins.current?.querySelector<HTMLElement>("button:not(:disabled)") ??
+        launcher.current;
+      target?.focus({ preventScroll: true });
+    }
+    setMobileExpanded(true);
+  }
+
   useLayoutEffect(() => {
     const panel = shortcuts.current?.closest<HTMLElement>(".exchange-panel");
     if (!panel) return;
     const measure = () => {
-      const next = compactWithExchange && panel.clientWidth <= 440;
-      // Move focus before hiding its current node. A CSS-only breakpoint would
-      // leave an invisible focus target, or dismiss the unpinned input.
-      if (next && pins.current?.contains(document.activeElement))
+      const narrow = window.innerWidth <= 560;
+      const keepExpandedForMenu = narrow && menuOpenRef.current;
+      if (keepExpandedForMenu && !mobileExpandedRef.current) {
+        setMobileExpanded(true);
+      }
+      const nextDesktopCompact =
+        !narrow && compactWithExchange && panel.clientWidth <= 440;
+      // Move focus synchronously to an already-mounted node before hiding the
+      // currently focused button, so focus never briefly drops to document.body.
+      if (
+        narrow &&
+        !mobileExpandedRef.current &&
+        !keepExpandedForMenu &&
+        dockRef.current?.contains(document.activeElement) &&
+        document.activeElement !== mobileToggle.current
+      ) {
+        focusToggleBeforeHide();
+      } else if (
+        !narrow &&
+        (document.activeElement === mobileToggle.current ||
+          document.activeElement === collapseButton.current)
+      ) {
+        dockRef.current?.removeAttribute("data-mobile-drawer");
+        dockRef.current?.removeAttribute("data-compact");
         launcher.current?.focus({ preventScroll: true });
-      setCompact((previous) => (previous === next ? previous : next));
+      } else if (
+        nextDesktopCompact &&
+        pins.current?.contains(document.activeElement)
+      ) {
+        launcher.current?.focus({ preventScroll: true });
+      }
+      setMobileDrawer((previous) => (previous === narrow ? previous : narrow));
+      if (!narrow) setMobileExpanded(false);
+      setDesktopCompact((previous) =>
+        previous === nextDesktopCompact ? previous : nextDesktopCompact,
+      );
     };
     const observer = new ResizeObserver(measure);
     observer.observe(panel);
+    window.addEventListener("resize", measure);
     measure();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, [compactWithExchange]);
+
+  useEffect(() => {
+    if (!mobileDrawer || !mobileExpanded || menuOpen) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && dockRef.current?.contains(target)) return;
+      collapseMobile(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      collapseMobile(true);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [mobileDrawer, mobileExpanded, menuOpen]);
   const entries = normalizeApplicationPresentation(applications);
-  const fixed = pinnedPresentationApplications(entries, pinned);
+  const fixed = pinnedPresentationApplications(entries, pinned, {
+    includeBrowser: hasDesktopBrowser,
+  });
   // A project-local catalog can hide pins belonging to another work scene.
   // Editing one visible shortcut must not remove those saved preferences.
   const keys = pinned ?? fixed.map(presentationKey);
@@ -88,10 +191,12 @@ export function ApplicationDock({
     .filter((key) => key !== interaction.preview?.key);
   async function launch(app: ApplicationPresentationEntry, scopeKey?: string) {
     if (app.kind === "cognitive") {
-      if (!cognitiveChoice?.disabled && scopeKey !== undefined)
+      if (!cognitiveChoice?.disabled && scopeKey !== undefined) {
         (app.gui === "available" && cognitiveChoice?.onOpen
           ? cognitiveChoice.onOpen
           : cognitiveChoice?.onChoose)?.(app, scopeKey);
+        if (mobileDrawer) collapseMobile(true);
+      }
       return;
     }
     if (launching.current) return;
@@ -100,6 +205,7 @@ export function ApplicationDock({
     setError("");
     try {
       await onLaunch(app.application);
+      if (mobileDrawer) collapseMobile(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "应用暂时无法打开。");
     } finally {
@@ -109,13 +215,32 @@ export function ApplicationDock({
   }
   return (
     <div
+      ref={dockRef}
       className="application-dock"
       aria-label="应用 Dock"
       data-compact={compact || undefined}
+      data-mobile-drawer={mobileDrawer || undefined}
+      data-mobile-expanded={(mobileDrawer && mobileExpanded) || undefined}
       data-dragging={interaction.preview ? true : undefined}
       {...interaction.handlers}
     >
       <div className="application-dock-buttons" ref={shortcuts}>
+        <Button
+          ref={mobileToggle}
+          unstyled
+          hidden={!mobileDrawer || mobileExpanded}
+          className="application-dock-toggle"
+          aria-label="展开应用 Dock"
+          title="展开应用 Dock"
+          aria-expanded={false}
+          onClick={expandMobile}
+        >
+          <span className="application-dock-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        </Button>
         <div
           className="application-dock-pins"
           ref={pins}
@@ -177,6 +302,9 @@ export function ApplicationDock({
             </Button>
           ))}
         </div>
+        {mobileDrawer && mobileExpanded && fixed.length > 0 && (
+          <span className="application-dock-divider" aria-hidden="true" />
+        )}
         <ComposerOptions
           triggerRef={launcher}
           label="全部应用"
@@ -193,6 +321,7 @@ export function ApplicationDock({
             if (!open) menuScope.current = undefined;
             else if (menuScope.current === undefined)
               menuScope.current = cognitiveChoice?.scopeKey;
+            setMenuOpen(open);
             interaction.setMenuOpen(open);
           }}
           options={[]}
@@ -293,6 +422,7 @@ export function ApplicationDock({
                 className="application-dock-manage"
                 onClick={() => {
                   close();
+                  if (mobileDrawer) collapseMobile(false);
                   onManage();
                 }}
               >
@@ -301,6 +431,18 @@ export function ApplicationDock({
             </>
           )}
         />
+        <Button
+          ref={collapseButton}
+          unstyled
+          hidden={!(mobileDrawer && mobileExpanded)}
+          className="application-dock-collapse"
+          aria-label="收起应用 Dock"
+          title="收起应用 Dock"
+          aria-expanded={true}
+          onClick={() => collapseMobile(true)}
+        >
+          <ChevronDown aria-hidden="true" />
+        </Button>
       </div>
       {error && (
         <p role="alert" className="application-dock-error">

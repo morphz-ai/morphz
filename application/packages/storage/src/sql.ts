@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { Pool, type PoolClient } from "pg";
 import {
   postgresCommitChannel,
+  postgresNotifyOrigin,
   publishPostgresCommit,
   publishSqliteCommit,
   sqlChangeSchema,
@@ -20,6 +21,15 @@ export function postgresPoolMax(defaultMax = 10): number {
   return defaultMax;
 }
 
+export function postgresPoolIdleTimeoutMs(defaultMs = 30_000): number {
+  const raw = process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS?.trim();
+  if (!raw) return defaultMs;
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 5_000 && parsed <= 300_000)
+    return parsed;
+  return defaultMs;
+}
+
 export type SharedPostgresPool = {
   pool: Pool;
   release(): Promise<void>;
@@ -35,14 +45,17 @@ export function acquireSharedPostgresPool(
   defaultMax = 10,
 ): SharedPostgresPool {
   const max = postgresPoolMax(defaultMax);
-  const key = `${connectionString}\0${max}`;
+  const idleTimeoutMillis = postgresPoolIdleTimeoutMs();
+  const key = `${connectionString}\0${max}\0${idleTimeoutMillis}`;
   let entry = sharedPostgresPools.get(key);
   if (!entry) {
     const pool = new Pool({
       connectionString,
       max,
-      idleTimeoutMillis: 15_000,
+      idleTimeoutMillis,
       connectionTimeoutMillis: 10_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
     });
     pool.on("error", () => {});
     entry = { pool, refs: 0 };
@@ -103,13 +116,14 @@ export async function prepareSqlCommit(
   const state = mutations.get(query);
   if (!state?.changed || source.driver !== "postgres") return;
   const schema = sqlChangeSchema(source)!;
+  const origin = postgresNotifyOrigin();
   // NOTIFY becomes visible only if the enclosing transaction actually commits.
   if (!state.prepared && accessChanges.has(query))
-    await query.all("SELECT pg_notify(?, ''),pg_notify(?, '')", [postgresCommitChannel(schema), postgresCommitChannel(schema, "access")]);
+    await query.all("SELECT pg_notify(?, ?),pg_notify(?, ?)", [postgresCommitChannel(schema), origin, postgresCommitChannel(schema, "access"), origin]);
   else if (!state.prepared)
-    await query.all("SELECT pg_notify(?, '')", [postgresCommitChannel(schema)]);
+    await query.all("SELECT pg_notify(?, ?)", [postgresCommitChannel(schema), origin]);
   else if (accessChanges.has(query))
-    await query.all("SELECT pg_notify(?, '')", [postgresCommitChannel(schema, "access")]);
+    await query.all("SELECT pg_notify(?, ?)", [postgresCommitChannel(schema, "access"), origin]);
   state.prepared = true;
 }
 

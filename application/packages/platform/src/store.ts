@@ -129,6 +129,7 @@ import {
   sqliteChangeSource,
   postgresChangeSource,
   postgresCommitChannel,
+  postgresNotifyOrigin,
   type SqlChangeSource,
 } from "../../storage/src/commit-notifications.js";
 
@@ -2928,6 +2929,7 @@ export class PlatformStore {
       return pending;
     }
     const client = await this.backend.pool.connect();
+    let rollbackFailed = false;
     try {
       // A read can join authorization, project metadata and membership in
       // several statements. Keep them on one snapshot so a concurrent
@@ -2946,10 +2948,14 @@ export class PlatformStore {
       publishSqlCommit(q, this.sqlChanges);
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   }
 
@@ -3011,6 +3017,8 @@ export class PlatformStore {
         "57b923d57efc09d0e722246916e083237f988836d82042029039c45ffd704cdd";
       const v11SchemaSha256 =
         "d4b180364680faffd2956dc079b3f0838ef31c9252e2aa975df8d4d05455837d";
+      const v12SchemaSha256 =
+        "88a8e0c6d44ebca9b1b0789ad108c00cb008d51e3fa4e188ded7f1110fb6c7ab";
       if (versions.length > 1)
         throw new PlatformStorageError(
           "conflict",
@@ -3042,7 +3050,8 @@ export class PlatformStore {
           version !== 9 &&
           version !== 10 &&
           version !== 11 &&
-          version !== 12
+          version !== 12 &&
+          version !== 13
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3074,7 +3083,8 @@ export class PlatformStore {
           (version === 9 && installedHash !== v9SchemaSha256) ||
           (version === 10 && installedHash !== v10SchemaSha256) ||
           (version === 11 && installedHash !== v11SchemaSha256) ||
-          (version === 12 && installedHash !== schemaSha256)
+          (version === 12 && installedHash !== v12SchemaSha256) ||
+          (version === 13 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3089,7 +3099,8 @@ export class PlatformStore {
           version !== 9 &&
           version !== 10 &&
           version !== 11 &&
-          version !== 12
+          version !== 12 &&
+          version !== 13
         ) {
           await q.exec(
             "CREATE INDEX content_by_app_object ON content_entries(tenant_id, app_id, app_object_id, deleted_at, content_id)",
@@ -3257,7 +3268,26 @@ export class PlatformStore {
           );
           await q.change(
             "UPDATE platform_schema_version SET version=12,schema_sha256=? WHERE version=11 AND schema_sha256=?",
-            [schemaSha256, v11SchemaSha256],
+            [v12SchemaSha256, v11SchemaSha256],
+          );
+        }
+        if (version < 13) {
+          const begin = platformSchemaSql.indexOf(
+            "-- BEGIN performance-indexes-v13",
+          );
+          const end = platformSchemaSql.indexOf(
+            "-- END performance-indexes-v13",
+            begin,
+          );
+          if (begin < 0 || end < begin)
+            throw new PlatformStorageError(
+              "conflict",
+              "Platform 性能索引迁移定义不完整。",
+            );
+          await q.exec(platformSchemaSql.slice(begin, end));
+          await q.change(
+            "UPDATE platform_schema_version SET version=13,schema_sha256=? WHERE version=12 AND schema_sha256=?",
+            [schemaSha256, v12SchemaSha256],
           );
         }
         try {
@@ -3276,7 +3306,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(12,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(13,?)",
         [schemaSha256],
       );
     });
@@ -3994,6 +4024,31 @@ export class PlatformStore {
         "forbidden",
         "只有当前用户可以读取自己的通知。",
       );
+    return this.transaction(
+      (q) => this.notificationCandidatesQuery(q, actor),
+      "read",
+    );
+  }
+
+  /** Single read transaction returning both preference/read state and candidate items. */
+  async readNotificationsSnapshot(access: PlatformActor) {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError(
+        "forbidden",
+        "只有当前用户可以读取自己的通知。",
+      );
+    return this.transaction(async (q) => {
+      const saved = await this.notificationState(q, actor.tenantId, actor.principalId);
+      const candidates = await this.notificationCandidatesQuery(q, actor);
+      return { saved, candidates };
+    }, "read");
+  }
+
+  private async notificationCandidatesQuery(
+    q: Query,
+    actor: ResolvedActor,
+  ): Promise<NotificationCandidateRow[]> {
     const refs = (version: string) =>
       this.backend.kind === "postgres"
         ? `(SELECT string_agg(r.ref_id, '|' ORDER BY r.ordinal) FROM task_version_refs r WHERE r.tenant_id=${version}.tenant_id AND r.task_id=${version}.task_id AND r.revision=${version}.revision AND r.ref_kind='result')`
@@ -4004,61 +4059,59 @@ export class PlatformStore {
       WHEN ${version}.delivery='ready' AND ${task}.created_by_principal_id=s.principal_id
         THEN 'delivery|' || CAST(${version}.run_requested AS TEXT) || '|' || COALESCE(${refs(version)}, '')
       ELSE NULL END`;
-    return this.transaction(async (q) => {
-      const rows = await q.all<{
-        task_id: string;
-        title: string;
-        revision: number | string;
-        entered_revision: number | string;
-        entered_at: string;
-        assignment: TaskVersionRow["assignment"];
-        execution: TaskVersionRow["execution"];
-        assignee_id: string;
-        delivery: TaskVersionRow["delivery"];
-        run_requested: number | string;
-        result_ids: string | null;
-        phase_kind: "human" | "delivery";
-      }>(
-        `WITH scope AS (SELECT ? AS tenant_id, ? AS principal_id, ? AS actant_id),
-        candidates AS (
-          SELECT t.tenant_id,t.task_id,t.title,t.created_by_principal_id,
-                 v.revision,v.assignment,v.execution,v.assignee_id,v.delivery,v.run_requested,
-                 ${phase("v", "t")} AS phase,
-                 CASE WHEN v.assignee_id=s.actant_id AND v.execution NOT IN ('completed','cancelled') AND v.assignment<>'declined' THEN 'human' ELSE 'delivery' END AS phase_kind
-          FROM tasks t
-          JOIN task_versions v ON v.tenant_id=t.tenant_id AND v.task_id=t.task_id AND v.revision=t.revision
-          JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id
-          JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id
-          JOIN scope s ON s.tenant_id=t.tenant_id AND s.principal_id=m.principal_id
-          WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND
-            ((v.assignee_id=s.actant_id AND v.execution NOT IN ('completed','cancelled') AND v.assignment<>'declined')
-              OR (v.delivery='ready' AND t.created_by_principal_id=s.principal_id))
-        ),
-        entered AS (
-          SELECT c.*,
-                 COALESCE((SELECT MAX(old.revision) FROM task_versions old
-                           WHERE old.tenant_id=c.tenant_id AND old.task_id=c.task_id
-                             AND old.revision<c.revision
-                             AND COALESCE(${phase("old", "c")}, '')<>c.phase),0)+1 AS entered_revision
-          FROM candidates c CROSS JOIN scope s
-        )
-        SELECT e.task_id,e.title,e.revision,e.entered_revision,first.created_at AS entered_at,
-               e.assignment,e.execution,e.assignee_id,e.delivery,e.run_requested,
-               ${refs("e")} AS result_ids,e.phase_kind
-        FROM entered e
-        JOIN task_versions first ON first.tenant_id=e.tenant_id AND first.task_id=e.task_id AND first.revision=e.entered_revision
-        ORDER BY first.created_at DESC,e.task_id
-        LIMIT 200`,
-        [actor.tenantId, actor.principalId, actor.actantId],
-      );
-      return rows.map((row) => ({
-        ...row,
-        revision: safeInteger(row.revision, "事项修订"),
-        entered_revision: safeInteger(row.entered_revision, "通知起始修订"),
-        run_requested: safeInteger(row.run_requested, "事项执行次数"),
-        result_ids: row.result_ids ? row.result_ids.split("|") : [],
-      }));
-    }, "read");
+    const rows = await q.all<{
+      task_id: string;
+      title: string;
+      revision: number | string;
+      entered_revision: number | string;
+      entered_at: string;
+      assignment: TaskVersionRow["assignment"];
+      execution: TaskVersionRow["execution"];
+      assignee_id: string;
+      delivery: TaskVersionRow["delivery"];
+      run_requested: number | string;
+      result_ids: string | null;
+      phase_kind: "human" | "delivery";
+    }>(
+      `WITH scope AS (SELECT ? AS tenant_id, ? AS principal_id, ? AS actant_id),
+      candidates AS (
+        SELECT t.tenant_id,t.task_id,t.title,t.created_by_principal_id,
+               v.revision,v.assignment,v.execution,v.assignee_id,v.delivery,v.run_requested,
+               ${phase("v", "t")} AS phase,
+               CASE WHEN v.assignee_id=s.actant_id AND v.execution NOT IN ('completed','cancelled') AND v.assignment<>'declined' THEN 'human' ELSE 'delivery' END AS phase_kind
+        FROM tasks t
+        JOIN task_versions v ON v.tenant_id=t.tenant_id AND v.task_id=t.task_id AND v.revision=t.revision
+        JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id
+        JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id
+        JOIN scope s ON s.tenant_id=t.tenant_id AND s.principal_id=m.principal_id
+        WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND
+          ((v.assignee_id=s.actant_id AND v.execution NOT IN ('completed','cancelled') AND v.assignment<>'declined')
+            OR (v.delivery='ready' AND t.created_by_principal_id=s.principal_id))
+      ),
+      entered AS (
+        SELECT c.*,
+               COALESCE((SELECT MAX(old.revision) FROM task_versions old
+                         WHERE old.tenant_id=c.tenant_id AND old.task_id=c.task_id
+                           AND old.revision<c.revision
+                           AND COALESCE(${phase("old", "c")}, '')<>c.phase),0)+1 AS entered_revision
+        FROM candidates c CROSS JOIN scope s
+      )
+      SELECT e.task_id,e.title,e.revision,e.entered_revision,first.created_at AS entered_at,
+             e.assignment,e.execution,e.assignee_id,e.delivery,e.run_requested,
+             ${refs("e")} AS result_ids,e.phase_kind
+      FROM entered e
+      JOIN task_versions first ON first.tenant_id=e.tenant_id AND first.task_id=e.task_id AND first.revision=e.entered_revision
+      ORDER BY first.created_at DESC,e.task_id
+      LIMIT 200`,
+      [actor.tenantId, actor.principalId, actor.actantId],
+    );
+    return rows.map((row) => ({
+      ...row,
+      revision: safeInteger(row.revision, "事项修订"),
+      entered_revision: safeInteger(row.entered_revision, "通知起始修订"),
+      run_requested: safeInteger(row.run_requested, "事项执行次数"),
+      result_ids: row.result_ids ? row.result_ids.split("|") : [],
+    }));
   }
 
   /** Personal presentation only; Runtime Custom remains the sole name/persona authority. */
@@ -4095,6 +4148,33 @@ export class PlatformStore {
   async readProfileAvatar(access: PlatformActor, subject: ProfileSubject) {
     const { actor, subjectId } = await this.profileAvatarSubject(access, subject);
     return this.transaction(q => this.profileAvatarState(q, actor.tenantId, subject, subjectId), "read");
+  }
+
+  /** Read human and optional agent avatars in one transaction without re-calling Runtime when agentId is known. */
+  async readProfileAvatars(
+    access: PlatformActor,
+    agentId: string | null,
+  ): Promise<{ human: ProfileAvatarSnapshot; agent: ProfileAvatarSnapshot }> {
+    const actor = await this.authorize(access);
+    if (
+      agentId !== null &&
+      (!agentId || agentId.length > 512 || /[\x00-\x1f\x7f]/.test(agentId))
+    )
+      throw new PlatformStorageError("forbidden", "智能体身份尚未可靠连接。");
+    return this.transaction(async (q) => {
+      if (actor.kind === "agent")
+        await this.assertMember(q, actor, actor.scopeProjectId!, false);
+      const human = await this.profileAvatarState(
+        q,
+        actor.tenantId,
+        "human",
+        actor.principalId,
+      );
+      const agent = agentId
+        ? await this.profileAvatarState(q, actor.tenantId, "agent", agentId)
+        : { revision: 0, media: null };
+      return { human, agent };
+    }, "read");
   }
 
   /** Host startup recovery guard; never creates an empty Store for live refs. */
@@ -4201,22 +4281,44 @@ export class PlatformStore {
         await this.assertMember(q, actor, actor.scopeProjectId!);
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier !== null) return safeInteger(Number(earlier), "通知回执修订");
-      const current = await this.notificationState(
-        q,
-        actor.tenantId,
-        actor.principalId,
-      );
-      if (current.revision !== request.expectedRevision)
+      let currentMode: NotificationState["mode"] = "all";
+      let currentRevision = 0;
+      let currentRead: string[] = [];
+      if (request.action === "settings") {
+        const pref = (
+          await q.all<{
+            mode: NotificationState["mode"];
+            revision: number | string;
+          }>(
+            "SELECT mode,revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?",
+            [actor.tenantId, actor.principalId],
+          )
+        )[0];
+        if (pref) {
+          currentMode = notificationStateSchema.shape.mode.parse(pref.mode);
+          currentRevision = safeInteger(pref.revision, "通知修订");
+        }
+      } else {
+        const current = await this.notificationState(
+          q,
+          actor.tenantId,
+          actor.principalId,
+        );
+        currentMode = current.mode;
+        currentRevision = current.revision;
+        currentRead = current.read;
+      }
+      if (currentRevision !== request.expectedRevision)
         throw new PlatformStorageError(
           "conflict",
           "通知状态已更新，请重新读取。",
         );
-      const revision = current.revision + 1;
+      const revision = currentRevision + 1;
       if (!Number.isSafeInteger(revision))
         throw new PlatformStorageError("conflict", "通知修订超出范围。");
-      const mode = request.action === "settings" ? request.mode! : current.mode;
+      const mode = request.action === "settings" ? request.mode! : currentMode;
       const changed =
-        current.revision === 0
+        currentRevision === 0
           ? await q.change(
               "INSERT INTO notification_preferences(tenant_id,principal_id,mode,revision,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,principal_id) DO NOTHING",
               [actor.tenantId, actor.principalId, mode, revision, now],
@@ -4229,7 +4331,7 @@ export class PlatformStore {
                 now,
                 actor.tenantId,
                 actor.principalId,
-                current.revision,
+                currentRevision,
               ],
             );
       if (changed !== 1)
@@ -4238,24 +4340,31 @@ export class PlatformStore {
           "通知状态已更新，请重新读取。",
         );
       if (request.action === "read") {
-        const seen = new Set(current.read);
+        const seen = new Set(currentRead);
         const append = [...new Set(request.ids)].filter((id) => !seen.has(id));
-        const rows = await q.all<{ maximum: number | string | null }>(
-          "SELECT MAX(read_order) AS maximum FROM notification_reads WHERE tenant_id=? AND principal_id=?",
-          [actor.tenantId, actor.principalId],
-        );
-        const start =
-          rows[0]?.maximum === null
-            ? 0
-            : safeInteger(rows[0]!.maximum!, "通知顺序");
-        if (!Number.isSafeInteger(start + append.length))
-          throw new PlatformStorageError("conflict", "通知顺序超出范围。");
-        for (const [index, id] of append.entries())
-          await q.change(
-            "INSERT INTO notification_reads(tenant_id,principal_id,notification_id,read_order) VALUES(?,?,?,?)",
-            [actor.tenantId, actor.principalId, id, start + index + 1],
+        if (append.length) {
+          const rows = await q.all<{ maximum: number | string | null }>(
+            "SELECT MAX(read_order) AS maximum FROM notification_reads WHERE tenant_id=? AND principal_id=?",
+            [actor.tenantId, actor.principalId],
           );
-        const excess = current.read.length + append.length - 2000;
+          const start =
+            rows[0]?.maximum === null
+              ? 0
+              : safeInteger(rows[0]!.maximum!, "通知顺序");
+          if (!Number.isSafeInteger(start + append.length))
+            throw new PlatformStorageError("conflict", "通知顺序超出范围。");
+          const values: Scalar[] = [];
+          const placeholders: string[] = [];
+          for (const [index, id] of append.entries()) {
+            placeholders.push("(?,?,?,?)");
+            values.push(actor.tenantId, actor.principalId, id, start + index + 1);
+          }
+          await q.change(
+            `INSERT INTO notification_reads(tenant_id,principal_id,notification_id,read_order) VALUES${placeholders.join(",")} ON CONFLICT(tenant_id,principal_id,notification_id) DO NOTHING`,
+            values,
+          );
+        }
+        const excess = currentRead.length + append.length - 2000;
         if (excess > 0)
           await q.change(
             "DELETE FROM notification_reads WHERE tenant_id=? AND principal_id=? AND notification_id IN (SELECT notification_id FROM notification_reads WHERE tenant_id=? AND principal_id=? ORDER BY read_order LIMIT ?)",
@@ -4362,6 +4471,160 @@ export class PlatformStore {
   private async taskRunAdmission(q: Query, tenantId: string, eventId: string) {
     const admission = await this.requestedTaskRun(q, tenantId, eventId);
     return (await this.preparedTaskRun(q, admission))?.admission ?? admission;
+  }
+
+  private async taskRunAdmissionsBatch(
+    q: Query,
+    tenantId: string,
+    eventIds: string[],
+  ): Promise<TaskRunAdmission[]> {
+    if (!eventIds.length) return [];
+    const uniqueEventIds = [...new Set(eventIds)];
+    const requestedById = new Map<string, TaskRunAdmission>();
+    for (let i = 0; i < uniqueEventIds.length; i += 200) {
+      const slice = uniqueEventIds.slice(i, i + 200);
+      const rows = await q.all<{
+        event_id: string;
+        aggregate_kind: string;
+        aggregate_id: string;
+        aggregate_revision: number | string;
+        event_kind: string;
+        payload: string;
+      }>(
+        `SELECT event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload FROM outbox WHERE tenant_id=? AND event_id IN (${slice.map(() => "?").join(",")})`,
+        [tenantId, ...slice],
+      );
+      for (const row of rows) {
+        if (
+          row.aggregate_kind !== "task" ||
+          row.event_kind !== "task.run_requested"
+        )
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        const admission = taskRunAdmissionSchema.parse(JSON.parse(row.payload));
+        if (
+          admission.tenantId !== tenantId ||
+          admission.eventId !== row.event_id ||
+          admission.taskId !== row.aggregate_id ||
+          admission.taskRevision !==
+            safeInteger(row.aggregate_revision, "事项执行版本")
+        )
+          throw new Error("事项执行请求与持久事件不一致。");
+        requestedById.set(row.event_id, admission);
+      }
+    }
+    if (requestedById.size !== uniqueEventIds.length)
+      throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+    const prepRowsById = new Map<
+      string,
+      {
+        event_id: string;
+        aggregate_kind: string;
+        aggregate_id: string;
+        aggregate_revision: number | string;
+        event_kind: string;
+        payload: string;
+      }
+    >();
+    const prepIds = uniqueEventIds.map((eventId) => taskPreparationEventId(eventId));
+    for (let i = 0; i < prepIds.length; i += 200) {
+      const slice = prepIds.slice(i, i + 200);
+      const rows = await q.all<{
+        event_id: string;
+        aggregate_kind: string;
+        aggregate_id: string;
+        aggregate_revision: number | string;
+        event_kind: string;
+        payload: string;
+      }>(
+        `SELECT event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload FROM outbox WHERE tenant_id=? AND event_id IN (${slice.map(() => "?").join(",")})`,
+        [tenantId, ...slice],
+      );
+      for (const row of rows) prepRowsById.set(row.event_id, row);
+    }
+    const preparedList: Array<{
+      eventId: string;
+      admission: TaskRunAdmission;
+      prepared: PreparedTaskRun;
+    }> = [];
+    for (const eventId of uniqueEventIds) {
+      const admission = requestedById.get(eventId)!;
+      const row = prepRowsById.get(taskPreparationEventId(eventId));
+      if (!row) continue;
+      const prepared = preparedTaskRunSchema.parse(JSON.parse(row.payload));
+      if (
+        row.aggregate_kind !== "task" ||
+        row.event_kind !== "task.run_prepared" ||
+        row.aggregate_id !== admission.taskId ||
+        safeInteger(row.aggregate_revision, "固定执行版本") !==
+          admission.taskRevision ||
+        fingerprint(prepared.admission) !==
+          fingerprint(prepareTaskAdmission(admission, prepared.prerequisites))
+      )
+        throw new Error("固定的事项执行请求与原始准入不一致。");
+      preparedList.push({ eventId, admission, prepared });
+    }
+    const preparedByEvent = new Map<string, PreparedTaskRun>();
+    if (preparedList.length) {
+      const pairKey = (taskId: string, revision: number) =>
+        `${taskId}\u0000${revision}`;
+      const depByPair = new Map<string, string[]>();
+      const seenPairs = new Map<string, { taskId: string; revision: number }>();
+      for (const item of preparedList) {
+        const k = pairKey(item.admission.taskId, item.admission.taskRevision);
+        if (!seenPairs.has(k))
+          seenPairs.set(k, {
+            taskId: item.admission.taskId,
+            revision: item.admission.taskRevision,
+          });
+      }
+      const pairs = [...seenPairs.values()];
+      for (let i = 0; i < pairs.length; i += 200) {
+        const slice = pairs.slice(i, i + 200);
+        const selected = `WITH selected(task_id,revision) AS (VALUES ${slice.map(() => "(?,CAST(? AS BIGINT))").join(",")})`;
+        const params: Scalar[] = slice.flatMap((p) => [p.taskId, p.revision]);
+        const vRows = await q.all<{ task_id: string; revision: number | string }>(
+          `${selected} SELECT v.task_id,v.revision FROM selected s JOIN task_versions v ON v.tenant_id=? AND v.task_id=s.task_id AND v.revision=s.revision`,
+          [...params, tenantId],
+        );
+        const found = new Set(
+          vRows.map((v) => pairKey(v.task_id, safeInteger(v.revision, "事项修订"))),
+        );
+        for (const p of slice) {
+          if (!found.has(pairKey(p.taskId, p.revision)))
+            throw new Error("固定的前置引用与事项原始版本不一致。");
+          depByPair.set(pairKey(p.taskId, p.revision), []);
+        }
+        const refRows = await q.all<{
+          task_id: string;
+          revision: number | string;
+          ref_id: string;
+        }>(
+          `${selected} SELECT r.task_id,r.revision,r.ref_id FROM selected s JOIN task_version_refs r ON r.tenant_id=? AND r.task_id=s.task_id AND r.revision=s.revision AND r.ref_kind='dependency' ORDER BY r.task_id,r.revision,r.ordinal`,
+          [...params, tenantId],
+        );
+        for (const ref of refRows) {
+          depByPair
+            .get(pairKey(ref.task_id, safeInteger(ref.revision, "事项修订")))!
+            .push(ref.ref_id);
+        }
+      }
+      for (const item of preparedList) {
+        const deps = depByPair.get(
+          pairKey(item.admission.taskId, item.admission.taskRevision),
+        );
+        if (
+          !deps ||
+          fingerprint(deps) !==
+            fingerprint(item.prepared.prerequisites.map((p) => p.taskId))
+        )
+          throw new Error("固定的前置引用与事项原始版本不一致。");
+        preparedByEvent.set(item.eventId, item.prepared);
+      }
+    }
+    return eventIds.map(
+      (eventId) =>
+        preparedByEvent.get(eventId)?.admission ?? requestedById.get(eventId)!,
+    );
   }
 
   /** The declared graph comes from the admitted immutable version. Reads
@@ -4630,9 +4893,22 @@ export class PlatformStore {
     requireId(taskId, "事项标识");
     if (!Number.isSafeInteger(runNumber) || runNumber < 1)
       throw new PlatformStorageError("invalid", "执行序号无效。");
+    return this.transaction(
+      (q) => this.taskRunPrerequisitesQuery(q, actor, taskId, runNumber, true),
+      "read",
+    );
+  }
+
+  private async taskRunPrerequisitesQuery(
+    q: Query,
+    actor: ResolvedActor,
+    taskId: string,
+    runNumber: number,
+    verifyTaskProject: boolean,
+  ) {
     const eventId = `task_run_${fingerprint([actor.tenantId, taskId, runNumber]).slice(0, 40)}`;
-    return this.transaction(async (q) => {
-      const admission = await this.requestedTaskRun(q, actor.tenantId, eventId);
+    const admission = await this.requestedTaskRun(q, actor.tenantId, eventId);
+    if (verifyTaskProject) {
       await this.assertProjectReader(q, actor, admission.projectId);
       const task = (
         await q.all<{ project_id: string }>(
@@ -4642,22 +4918,22 @@ export class PlatformStore {
       )[0];
       if (!task || task.project_id !== admission.projectId)
         throw new PlatformStorageError("conflict", "事项所属项目已变化。");
-      const prepared = await this.preparedTaskRun(q, admission);
-      const withdrawn = await q.all(
-        "SELECT 1 AS withdrawn FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='task.run_withdrawn'",
-        [actor.tenantId, `task_stop_${eventId.slice("task_run_".length)}`],
-      );
-      return {
-        admission: prepared?.admission ?? admission,
-        prepared: !!prepared,
-        withdrawn: !!withdrawn.length,
-        prerequisites:
-          prepared?.prerequisites ??
-          (withdrawn.length
-            ? []
-            : await this.loadTaskPrerequisites(q, admission)),
-      };
-    }, "read");
+    }
+    const prepared = await this.preparedTaskRun(q, admission);
+    const withdrawn = await q.all(
+      "SELECT 1 AS withdrawn FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='task.run_withdrawn'",
+      [actor.tenantId, `task_stop_${eventId.slice("task_run_".length)}`],
+    );
+    return {
+      admission: prepared?.admission ?? admission,
+      prepared: !!prepared,
+      withdrawn: !!withdrawn.length,
+      prerequisites:
+        prepared?.prerequisites ??
+        (withdrawn.length
+          ? []
+          : await this.loadTaskPrerequisites(q, admission)),
+    };
   }
 
   /** A new Runtime Schedule cannot be POSTed before this transaction commits.
@@ -5062,10 +5338,11 @@ export class PlatformStore {
             ]
           : [tenantId, limit],
       );
-      const admissions: TaskRunAdmission[] = [];
-      for (const row of rows)
-        admissions.push(await this.taskRunAdmission(q, tenantId, row.event_id));
-      return admissions;
+      return this.taskRunAdmissionsBatch(
+        q,
+        tenantId,
+        rows.map((row) => row.event_id),
+      );
     }, "read");
   }
 
@@ -5226,19 +5503,45 @@ export class PlatformStore {
           "UPDATE outbox SET delivered_at=? WHERE tenant_id=? AND event_id=? AND delivered_at IS NULL",
           [new Date().toISOString(), tenantId, stopEventId],
         );
-      for (const [
-        ordinal,
-        threadId,
-      ] of admission.request.dependency_thread_ids.entries())
+      if (admission.request.dependency_thread_ids.length) {
+        const values: Scalar[] = [];
+        const placeholders: string[] = [];
+        for (const [
+          ordinal,
+          threadId,
+        ] of admission.request.dependency_thread_ids.entries()) {
+          placeholders.push("(?,?,?,?,?)");
+          values.push(
+            tenantId,
+            admission.taskId,
+            admission.runNumber,
+            ordinal,
+            threadId,
+          );
+        }
         await q.change(
-          "INSERT INTO task_run_dependencies(tenant_id,task_id,run_number,ordinal,runtime_thread_id) VALUES(?,?,?,?,?)",
-          [tenantId, admission.taskId, admission.runNumber, ordinal, threadId],
+          `INSERT INTO task_run_dependencies(tenant_id,task_id,run_number,ordinal,runtime_thread_id) VALUES${placeholders.join(",")}`,
+          values,
         );
-      for (const [ordinal, objectId] of admission.watchSourceIds.entries())
+      }
+      if (admission.watchSourceIds.length) {
+        const values: Scalar[] = [];
+        const placeholders: string[] = [];
+        for (const [ordinal, objectId] of admission.watchSourceIds.entries()) {
+          placeholders.push("(?,?,?,?,?)");
+          values.push(
+            tenantId,
+            admission.taskId,
+            admission.runNumber,
+            ordinal,
+            objectId,
+          );
+        }
         await q.change(
-          "INSERT INTO task_run_watch_sources(tenant_id,task_id,run_number,ordinal,source_object_id) VALUES(?,?,?,?,?)",
-          [tenantId, admission.taskId, admission.runNumber, ordinal, objectId],
+          `INSERT INTO task_run_watch_sources(tenant_id,task_id,run_number,ordinal,source_object_id) VALUES${placeholders.join(",")}`,
+          values,
         );
+      }
       const changed = await q.change(
         "UPDATE outbox SET delivered_at=? WHERE tenant_id=? AND event_id=? AND delivered_at IS NULL",
         [new Date().toISOString(), tenantId, eventId],
@@ -5286,27 +5589,26 @@ export class PlatformStore {
           limit,
         ],
       );
-      const result: TaskSourceRun[] = [];
-      for (const row of rows)
-        result.push({
-          admission: await this.taskRunAdmission(
-            q,
-            tenantId,
-            `task_run_${row.runtime_schedule_id.slice(5)}`,
-          ),
-          sequence: safeInteger(row.sequence, "来源执行顺序"),
-          controlRevision: safeInteger(
-            row.bridge_control_revision,
-            "来源控制修订",
-          ),
-          sourceSignature: row.source_signature,
-          runtime: {
-            sessionId: row.runtime_session_id,
-            scheduleId: row.runtime_schedule_id,
-            threadId: row.runtime_thread_id,
-          },
-        });
-      return result;
+      if (!rows.length) return [];
+      const admissions = await this.taskRunAdmissionsBatch(
+        q,
+        tenantId,
+        rows.map((row) => `task_run_${row.runtime_schedule_id.slice(5)}`),
+      );
+      return rows.map((row, index) => ({
+        admission: admissions[index]!,
+        sequence: safeInteger(row.sequence, "来源执行顺序"),
+        controlRevision: safeInteger(
+          row.bridge_control_revision,
+          "来源控制修订",
+        ),
+        sourceSignature: row.source_signature,
+        runtime: {
+          sessionId: row.runtime_session_id,
+          scheduleId: row.runtime_schedule_id,
+          threadId: row.runtime_thread_id,
+        },
+      }));
     }, "read");
   }
 
@@ -6068,113 +6370,187 @@ export class PlatformStore {
       )[0];
       if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
       await this.assertProjectReader(q, actor, task.project_id);
-      const rows = await q.all<TaskRunLinkRow>(
-        `SELECT task_id,run_number,task_revision,sequence,runtime_session_id,runtime_schedule_id,runtime_thread_id,request_intent,request_model_alias,request_reasoning_effort,request_not_before,request_interval_seconds,observed_schedule_revision,observed_schedule_status,observed_schedule_not_before,observed_schedule_interval_seconds,observed_thread_status,source_signature,bridge_paused,bridge_source_stopped,bridge_stop_requested,bridge_control_revision,bridge_control_pending,bridge_error FROM task_run_links WHERE tenant_id=? AND task_id=?${options.beforeRun === undefined ? "" : " AND run_number<?"} ORDER BY run_number DESC LIMIT ?`,
-        [
+      return this.listTaskRunLinksQuery(q, actor.tenantId, taskId, {
+        limit,
+        beforeRun: options.beforeRun,
+      });
+    }, "read");
+  }
+
+  private async listTaskRunLinksQuery(
+    q: Query,
+    tenantId: string,
+    taskId: string,
+    options: { limit: number; beforeRun?: number },
+  ): Promise<TaskRunLink[]> {
+    const rows = await q.all<TaskRunLinkRow>(
+      `SELECT task_id,run_number,task_revision,sequence,runtime_session_id,runtime_schedule_id,runtime_thread_id,request_intent,request_model_alias,request_reasoning_effort,request_not_before,request_interval_seconds,observed_schedule_revision,observed_schedule_status,observed_schedule_not_before,observed_schedule_interval_seconds,observed_thread_status,source_signature,bridge_paused,bridge_source_stopped,bridge_stop_requested,bridge_control_revision,bridge_control_pending,bridge_error FROM task_run_links WHERE tenant_id=? AND task_id=?${options.beforeRun === undefined ? "" : " AND run_number<?"} ORDER BY run_number DESC LIMIT ?`,
+      [
+        tenantId,
+        taskId,
+        ...(options.beforeRun === undefined ? [] : [options.beforeRun]),
+        options.limit,
+      ],
+    );
+    if (!rows.length) return [];
+    const numbers = rows.map((row) =>
+      safeInteger(row.run_number, "事项执行序号"),
+    );
+    const placeholders = numbers.map(() => "?").join(",");
+    const references = async (
+      table:
+        | "task_run_dependencies"
+        | "task_run_watch_sources"
+        | "task_run_source_events",
+      column: "runtime_thread_id" | "source_object_id" | "command_id",
+    ) => {
+      const refs = await q.all<{
+        run_number: number | string;
+        ordinal: number | string;
+        value: string;
+      }>(
+        `SELECT run_number,ordinal,${column} AS value FROM ${table} WHERE tenant_id=? AND task_id=? AND run_number IN (${placeholders}) ORDER BY run_number DESC,ordinal`,
+        [tenantId, taskId, ...numbers],
+      );
+      const grouped = new Map<number, string[]>();
+      for (const ref of refs) {
+        const runNumber = safeInteger(ref.run_number, "事项执行序号");
+        const values = grouped.get(runNumber) ?? [];
+        if (safeInteger(ref.ordinal, "引用顺序") !== values.length)
+          throw new Error("事项执行引用顺序损坏。");
+        values.push(ref.value);
+        grouped.set(runNumber, values);
+      }
+      return grouped;
+    };
+    // All three reads share one transaction connection. Querying it
+    // concurrently is unsupported by newer PostgreSQL drivers.
+    const dependencies = await references(
+      "task_run_dependencies",
+      "runtime_thread_id",
+    );
+    const watched = await references(
+      "task_run_watch_sources",
+      "source_object_id",
+    );
+    const events = await references("task_run_source_events", "command_id");
+    return rows.map((row) => {
+      const runNumber = safeInteger(row.run_number, "事项执行序号");
+      return {
+        taskId: row.task_id,
+        runNumber,
+        taskRevision: safeInteger(row.task_revision, "事项版本"),
+        sequence: safeInteger(row.sequence, "执行顺序"),
+        runtime: {
+          sessionId: row.runtime_session_id,
+          scheduleId: row.runtime_schedule_id,
+          threadId: row.runtime_thread_id,
+        },
+        request: {
+          intent: row.request_intent,
+          modelAlias: row.request_model_alias,
+          reasoningEffort: row.request_reasoning_effort,
+          notBefore: row.request_not_before,
+          intervalSeconds: nullableSafeInteger(
+            row.request_interval_seconds,
+            "周期秒数",
+          ),
+          dependencyThreadIds: dependencies.get(runNumber) ?? [],
+        },
+        observed: {
+          scheduleRevision: safeInteger(
+            row.observed_schedule_revision,
+            "已观察安排版本",
+          ),
+          scheduleStatus: row.observed_schedule_status,
+          scheduleNotBefore: row.observed_schedule_not_before,
+          scheduleIntervalSeconds: nullableSafeInteger(
+            row.observed_schedule_interval_seconds,
+            "已观察周期秒数",
+          ),
+          threadStatus: row.observed_thread_status,
+        },
+        bridge: {
+          sourceSignature: row.source_signature,
+          watchSourceIds: watched.get(runNumber) ?? [],
+          sourceCommandIds: events.get(runNumber) ?? [],
+          paused: row.bridge_paused === 1 || row.bridge_paused === "1",
+          sourceStopped:
+            row.bridge_source_stopped === 1 ||
+            row.bridge_source_stopped === "1",
+          stopRequested:
+            row.bridge_stop_requested === 1 ||
+            row.bridge_stop_requested === "1",
+          controlRevision: safeInteger(
+            row.bridge_control_revision,
+            "执行控制版本",
+          ),
+          controlPending: row.bridge_control_pending,
+          error: row.bridge_error,
+        },
+      };
+    });
+  }
+
+  /** Single-transaction bundle replacing 4 sequential Platform calls in ApplicationSession.taskSnapshot. */
+  async taskSnapshotBundle(access: PlatformActor, taskId: string) {
+    const actor = await this.authorize(access);
+    requireId(taskId, "事项标识");
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<Omit<TaskListRow, "head_version"> & Row>(
+          "SELECT task_id,project_id,title,description,assignee_id,execution,due_date,order_rank,revision,updated_at,created_by_principal_id,created_by_actant_id,created_at FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+          [actor.tenantId, taskId],
+        )
+      )[0];
+      if (!row) throw new PlatformStorageError("not_found", "事项不存在。");
+      await this.assertProjectReader(q, actor, row.project_id);
+      const [task] = await this.attachTaskHeads(q, actor.tenantId, [
+        {
+          ...row,
+          order_rank: safeInteger(row.order_rank, "事项顺序"),
+          revision: safeInteger(row.revision, "事项修订"),
+        },
+      ]);
+      if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
+      const runNumber = task.head_version.run_requested;
+      const links = await this.listTaskRunLinksQuery(q, actor.tenantId, taskId, {
+        limit: 50,
+      });
+      const latest = links.find((link) => link.runNumber === runNumber);
+      const preparation = runNumber
+        ? await this.taskRunPrerequisitesQuery(
+            q,
+            actor,
+            taskId,
+            runNumber,
+            false,
+          )
+        : null;
+      let pendingStop: { runNumber: number; taskRevision: number } | null = null;
+      if (!latest && runNumber) {
+        const stopEventId = `task_stop_${fingerprint([
           actor.tenantId,
           taskId,
-          ...(options.beforeRun === undefined ? [] : [options.beforeRun]),
-          limit,
-        ],
-      );
-      if (!rows.length) return [];
-      const numbers = rows.map((row) =>
-        safeInteger(row.run_number, "事项执行序号"),
-      );
-      const placeholders = numbers.map(() => "?").join(",");
-      const references = async (
-        table:
-          | "task_run_dependencies"
-          | "task_run_watch_sources"
-          | "task_run_source_events",
-        column: "runtime_thread_id" | "source_object_id" | "command_id",
-      ) => {
-        const refs = await q.all<{
-          run_number: number | string;
-          ordinal: number | string;
-          value: string;
-        }>(
-          `SELECT run_number,ordinal,${column} AS value FROM ${table} WHERE tenant_id=? AND task_id=? AND run_number IN (${placeholders}) ORDER BY run_number DESC,ordinal`,
-          [actor.tenantId, taskId, ...numbers],
-        );
-        const grouped = new Map<number, string[]>();
-        for (const ref of refs) {
-          const runNumber = safeInteger(ref.run_number, "事项执行序号");
-          const values = grouped.get(runNumber) ?? [];
-          if (safeInteger(ref.ordinal, "引用顺序") !== values.length)
-            throw new Error("事项执行引用顺序损坏。");
-          values.push(ref.value);
-          grouped.set(runNumber, values);
-        }
-        return grouped;
-      };
-      // All three reads share one transaction connection. Querying it
-      // concurrently is unsupported by newer PostgreSQL drivers.
-      const dependencies = await references(
-        "task_run_dependencies",
-        "runtime_thread_id",
-      );
-      const watched = await references(
-        "task_run_watch_sources",
-        "source_object_id",
-      );
-      const events = await references("task_run_source_events", "command_id");
-      return rows.map((row) => {
-        const runNumber = safeInteger(row.run_number, "事项执行序号");
-        return {
-          taskId: row.task_id,
           runNumber,
-          taskRevision: safeInteger(row.task_revision, "事项版本"),
-          sequence: safeInteger(row.sequence, "执行顺序"),
-          runtime: {
-            sessionId: row.runtime_session_id,
-            scheduleId: row.runtime_schedule_id,
-            threadId: row.runtime_thread_id,
-          },
-          request: {
-            intent: row.request_intent,
-            modelAlias: row.request_model_alias,
-            reasoningEffort: row.request_reasoning_effort,
-            notBefore: row.request_not_before,
-            intervalSeconds: nullableSafeInteger(
-              row.request_interval_seconds,
-              "周期秒数",
+        ]).slice(0, 40)}`;
+        const pending = (
+          await q.all<{ aggregate_revision: number | string }>(
+            "SELECT aggregate_revision FROM outbox WHERE tenant_id=? AND event_id=? AND aggregate_kind='task' AND aggregate_id=? AND event_kind='task.run_stop_requested' AND delivered_at IS NULL",
+            [actor.tenantId, stopEventId, taskId],
+          )
+        )[0];
+        if (pending) {
+          pendingStop = {
+            runNumber,
+            taskRevision: safeInteger(
+              pending.aggregate_revision,
+              "事项执行修订",
             ),
-            dependencyThreadIds: dependencies.get(runNumber) ?? [],
-          },
-          observed: {
-            scheduleRevision: safeInteger(
-              row.observed_schedule_revision,
-              "已观察安排版本",
-            ),
-            scheduleStatus: row.observed_schedule_status,
-            scheduleNotBefore: row.observed_schedule_not_before,
-            scheduleIntervalSeconds: nullableSafeInteger(
-              row.observed_schedule_interval_seconds,
-              "已观察周期秒数",
-            ),
-            threadStatus: row.observed_thread_status,
-          },
-          bridge: {
-            sourceSignature: row.source_signature,
-            watchSourceIds: watched.get(runNumber) ?? [],
-            sourceCommandIds: events.get(runNumber) ?? [],
-            paused: row.bridge_paused === 1 || row.bridge_paused === "1",
-            sourceStopped:
-              row.bridge_source_stopped === 1 ||
-              row.bridge_source_stopped === "1",
-            stopRequested:
-              row.bridge_stop_requested === 1 ||
-              row.bridge_stop_requested === "1",
-            controlRevision: safeInteger(
-              row.bridge_control_revision,
-              "执行控制版本",
-            ),
-            controlPending: row.bridge_control_pending,
-            error: row.bridge_error,
-          },
-        };
-      });
+          };
+        }
+      }
+      return { task, links, preparation, pendingStop };
     }, "read");
   }
 
@@ -7219,7 +7595,6 @@ export class PlatformStore {
           "对话不可发送，请刷新后重试。",
         );
       const sharedDefault =
-        conversation.project_id !== request.projectId &&
         conversation.kind === "dialogue" &&
         conversation.owner_principal_id === actor.principalId &&
         request.conversationId === conversation.project_id;
@@ -7369,245 +7744,146 @@ export class PlatformStore {
   /** Host-only invalidation proof. Hash only currently readable metadata, not
    * tenant-wide counters: a private project's commit is not a visible change.
    * No object body, credential or hash is published by the workspace stream. */
-  async workspaceChangeVersion(access: PlatformActor) {
+  async workspaceChangeVersion(
+    access: PlatformActor,
+    options?: { cachedAgentId?: string | null },
+  ) {
     const actor = await this.authorize(access);
     if (actor.kind !== "human")
       throw new PlatformStorageError("forbidden", "工作区通知需要用户身份。");
     // Optional Runtime presentation must not close the entire workspace while
     // Runtime is offline. An unresolved Agent avatar is not readable metadata.
-    let agent:
-      | Awaited<
-          ReturnType<
-            NonNullable<PlatformAuthorityVerifier["resolveProfileAgent"]>
-          >
-        >
-      | undefined;
-    try {
-      agent = await this.capabilities.resolveProfileAgent?.({
-        tenantId: actor.tenantId,
-        principalId: actor.principalId,
-      });
-    } catch {
-      agent = undefined;
+    let agentId: string | null = options?.cachedAgentId ?? null;
+    if (options?.cachedAgentId === undefined) {
+      try {
+        const agent = await this.capabilities.resolveProfileAgent?.({
+          tenantId: actor.tenantId,
+          principalId: actor.principalId,
+        });
+        agentId = agent?.agentId ?? null;
+      } catch {
+        agentId = null;
+      }
     }
     return this.transaction(async (q) => {
       const args = [actor.tenantId, actor.principalId];
       const scope =
         " JOIN project_members m ON m.tenant_id=x.tenant_id AND m.project_id=x.project_id WHERE x.tenant_id=? AND m.principal_id=?";
-      const avatarAgentId = agent?.agentId ?? "";
-      type WorkspaceVersionProjectRow = {
+      const avatarAgentId = agentId ?? "";
+      const projects = await q.all<{
         project_id: string;
+        revision: number | string;
+        archived_at: string | null;
         deleted_at: string | null;
-      };
-      type WorkspaceVersionContentRow = {
+        joined_at: string | null;
+      }>(
+        "SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=? ORDER BY p.project_id",
+        args,
+      );
+      const contentRefs = await q.all<{
         app_id: string;
         instance_id: string;
         app_object_id: string;
-        availability: string;
-        deleted_at: string | null;
-      };
-      let projects: WorkspaceVersionProjectRow[];
-      let members: unknown[];
-      let conversations: unknown[];
-      let tasks: unknown[];
-      let content: WorkspaceVersionContentRow[];
-      let runs: unknown[];
-      let views: unknown[];
-      let installations: unknown[];
-      let routes: unknown[];
-      let packages: unknown[];
-      let cognitiveVersions: unknown[];
-      let cognitiveConnections: unknown[];
-      let notifications: unknown[];
-      let reads: unknown[];
-      let avatars: unknown[];
-      let understanding: unknown[];
-      if (this.backend.kind === "postgres") {
-        const parseJsonArray = <T>(value: unknown): T[] =>
-          typeof value === "string"
-            ? (JSON.parse(value) as T[])
-            : ((value as T[] | null) ?? []);
-        const snapshot = (
-          await q.all<Record<string, unknown>>(
-            `SELECT
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.project_id) FROM (SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=?) t), '[]'::json) AS projects,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.project_id,t.principal_id) FROM (SELECT x.project_id,x.principal_id FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=?) t), '[]'::json) AS members,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.conversation_id) FROM (SELECT x.conversation_id,x.project_id,x.revision,x.archived_at FROM conversations x${scope}) t), '[]'::json) AS conversations,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.task_id) FROM (SELECT x.task_id,x.project_id,x.revision,x.order_rank,x.deleted_at FROM tasks x${scope}) t), '[]'::json) AS tasks,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.content_id) FROM (SELECT x.content_id,x.project_id,x.app_id,x.instance_id,x.app_object_id,x.revision,x.observed_version_ref,x.availability,x.deleted_at FROM content_entries x${scope}) t), '[]'::json) AS content,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.task_id,t.run_number) FROM (SELECT r.task_id,r.run_number,r.observed_schedule_revision,r.observed_schedule_status,r.observed_thread_status,r.bridge_control_revision,r.bridge_error FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id${scope}) t), '[]'::json) AS runs,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.view_id) FROM (SELECT x.view_id,x.project_id,x.revision,x.status FROM app_view_instances x${scope} AND x.owner_principal_id=?) t), '[]'::json) AS views,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.app_id) FROM (SELECT app_id,installation_id,state FROM app_installations WHERE tenant_id=?) t), '[]'::json) AS installations,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.instance_id) FROM (SELECT instance_id,revision,state FROM app_instances WHERE tenant_id=?) t), '[]'::json) AS routes,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.app_id,t.package_version) FROM (SELECT app_id,package_version,sha256 FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=?) t), '[]'::json) AS packages,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.app_id,t.version) FROM (SELECT r.app_id,r.version,r.definition_hash,v.installation_id,i.state AS installation_state,g.state AS grant_state,g.revision AS grant_revision FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=?) t), '[]'::json) AS cognitive_versions,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.connection_id) FROM (SELECT connection_id,app_id,instance_id,service_id,data_authority_id,state,revision FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=?) t), '[]'::json) AS cognitive_connections,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.mode,t.revision) FROM (SELECT mode,revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?) t), '[]'::json) AS notifications,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.read_order) FROM (SELECT notification_id,read_order FROM notification_reads WHERE tenant_id=? AND principal_id=?) t), '[]'::json) AS reads,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.subject_kind,t.subject_id) FROM (SELECT subject_kind,subject_id,revision FROM profile_avatar_heads WHERE tenant_id=? AND ((subject_kind='human' AND subject_id=?) OR (subject_kind='agent' AND subject_id=?))) t), '[]'::json) AS avatars,
-              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.project_id) FROM (SELECT x.project_id,MAX(x.revision) AS revision FROM project_understanding_versions x${scope} GROUP BY x.project_id) t), '[]'::json) AS understanding`,
-            [
-              ...args,
-              ...args,
-              ...args,
-              ...args,
-              ...args,
-              ...args,
-              ...args,
-              actor.principalId,
-              actor.tenantId,
-              actor.tenantId,
-              ...args,
-              ...args,
-              ...args,
-              ...args,
-              ...args,
-              actor.tenantId,
-              actor.principalId,
-              avatarAgentId,
-              ...args,
-            ],
-          )
-        )[0]!;
-        projects = parseJsonArray(snapshot.projects);
-        members = parseJsonArray(snapshot.members);
-        conversations = parseJsonArray(snapshot.conversations);
-        tasks = parseJsonArray(snapshot.tasks);
-        content = parseJsonArray(snapshot.content);
-        runs = parseJsonArray(snapshot.runs);
-        views = parseJsonArray(snapshot.views);
-        installations = parseJsonArray(snapshot.installations);
-        routes = parseJsonArray(snapshot.routes);
-        packages = parseJsonArray(snapshot.packages);
-        cognitiveVersions = parseJsonArray(snapshot.cognitive_versions);
-        cognitiveConnections = parseJsonArray(snapshot.cognitive_connections);
-        notifications = parseJsonArray(snapshot.notifications);
-        reads = parseJsonArray(snapshot.reads);
-        avatars = parseJsonArray(snapshot.avatars);
-        understanding = parseJsonArray(snapshot.understanding);
-      } else {
-        projects = await q.all<WorkspaceVersionProjectRow & Row>(
-          "SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=? ORDER BY p.project_id",
-          args,
-        );
-        members = await q.all(
-          "SELECT x.project_id,x.principal_id FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=? ORDER BY x.project_id,x.principal_id",
-          args,
-        );
-        conversations = await q.all(
-          "SELECT x.conversation_id,x.project_id,x.revision,x.archived_at FROM conversations x" +
-            scope +
-            " ORDER BY x.conversation_id",
-          args,
-        );
-        tasks = await q.all(
-          "SELECT x.task_id,x.project_id,x.revision,x.order_rank,x.deleted_at FROM tasks x" +
-            scope +
-            " ORDER BY x.task_id",
-          args,
-        );
-        content = await q.all<WorkspaceVersionContentRow & Row>(
-          "SELECT x.content_id,x.project_id,x.app_id,x.instance_id,x.app_object_id,x.revision,x.observed_version_ref,x.availability,x.deleted_at FROM content_entries x" +
-            scope +
-            " ORDER BY x.content_id",
-          args,
-        );
-        runs = await q.all(
-          "SELECT r.task_id,r.run_number,r.observed_schedule_revision,r.observed_schedule_status,r.observed_thread_status,r.bridge_control_revision,r.bridge_error FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id" +
-            scope +
-            " ORDER BY r.task_id,r.run_number",
-          args,
-        );
-        views = await q.all(
-          "SELECT x.view_id,x.project_id,x.revision,x.status FROM app_view_instances x" +
-            scope +
-            " AND x.owner_principal_id=? ORDER BY x.view_id",
-          [...args, actor.principalId],
-        );
-        installations = await q.all(
-          "SELECT app_id,installation_id,state FROM app_installations WHERE tenant_id=? ORDER BY app_id",
-          [actor.tenantId],
-        );
-        routes = await q.all(
-          "SELECT instance_id,revision,state FROM app_instances WHERE tenant_id=? ORDER BY instance_id",
-          [actor.tenantId],
-        );
-        packages = await q.all(
-          "SELECT app_id,package_version,sha256 FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=? ORDER BY app_id,package_version",
-          args,
-        );
-        // Read the complete current Human's exact registry/consent metadata in
-        // this same snapshot. Catalogue page budgets are not a database row cap:
-        // no LIMIT may silently omit a later grant. The existing principal/owner
-        // indexes scope these scalar-only reads; no declaration or UI body is read.
-        // A tenant navigation access counter would also invalidate other Humans.
-        cognitiveVersions = await q.all(
-          "SELECT r.app_id,r.version,r.definition_hash,v.installation_id,i.state AS installation_state,g.state AS grant_state,g.revision AS grant_revision FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=? ORDER BY r.app_id,r.version",
-          args,
-        );
-        cognitiveConnections = await q.all(
-          "SELECT connection_id,app_id,instance_id,service_id,data_authority_id,state,revision FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=? ORDER BY connection_id",
-          args,
-        );
-        notifications = await q.all(
-          "SELECT mode,revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?",
-          args,
-        );
-        reads = await q.all(
-          "SELECT notification_id,read_order FROM notification_reads WHERE tenant_id=? AND principal_id=? ORDER BY read_order",
-          args,
-        );
-        avatars = await q.all(
-          "SELECT subject_kind,subject_id,revision FROM profile_avatar_heads WHERE tenant_id=? AND ((subject_kind='human' AND subject_id=?) OR (subject_kind='agent' AND subject_id=?)) ORDER BY subject_kind,subject_id",
-          [actor.tenantId, actor.principalId, avatarAgentId],
-        );
-        understanding = await q.all(
-          "SELECT x.project_id,MAX(x.revision) AS revision FROM project_understanding_versions x" +
-            scope +
-            " GROUP BY x.project_id ORDER BY x.project_id",
-          args,
-        );
-      }
+      }>(
+        "SELECT x.app_id,x.instance_id,x.app_object_id FROM content_entries x" +
+          scope +
+          " AND x.deleted_at IS NULL AND x.availability='available' ORDER BY x.content_id",
+        args,
+      );
+      const membersAggSql =
+        this.backend.kind === "postgres"
+          ? "COALESCE((SELECT string_agg(x.project_id || ':' || x.principal_id, ',' ORDER BY x.project_id, x.principal_id) FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=?), '')"
+          : "(SELECT COALESCE(group_concat(k, ','), '') FROM (SELECT x.project_id || ':' || x.principal_id AS k FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=? ORDER BY x.project_id, x.principal_id))";
+      const tasksAggSql =
+        this.backend.kind === "postgres"
+          ? `COALESCE((SELECT md5(string_agg(x.task_id || ':' || x.revision || ':' || x.order_rank || ':' || COALESCE(x.deleted_at,''), ',' ORDER BY x.task_id)) FROM tasks x${scope}), '')`
+          : `(SELECT COALESCE(group_concat(k, ','), '') FROM (SELECT x.task_id || ':' || x.revision || ':' || x.order_rank || ':' || COALESCE(x.deleted_at,'') AS k FROM tasks x${scope} ORDER BY x.task_id))`;
+      const [agg] = await q.all<Record<string, unknown>>(
+        `SELECT
+          ${membersAggSql} AS members_sig,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.archived_at) || ':' || COALESCE(MAX(x.archived_at),'') || ':' || COALESCE(MAX(x.updated_at),'') FROM conversations x${scope}) AS conversations_agg,
+          ${tasksAggSql} AS tasks_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COUNT(x.deleted_at) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(MAX(x.observed_at),'') || ':' || COALESCE(MAX(x.observed_version_ref),'') || ':' || COALESCE(SUM(CASE x.availability WHEN 'available' THEN 1 WHEN 'deleted' THEN 2 WHEN 'unavailable' THEN 4 ELSE 8 END),0) FROM content_entries x${scope}) AS content_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(r.observed_schedule_revision),0) || ':' || COALESCE(SUM(r.bridge_control_revision),0) || ':' || COALESCE(SUM(CASE r.observed_schedule_status WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'dispatched' THEN 4 WHEN 'completed' THEN 8 ELSE 16 END),0) || ':' || COALESCE(SUM(CASE WHEN r.observed_thread_status IS NULL THEN 0 WHEN r.observed_thread_status='open' THEN 1 WHEN r.observed_thread_status='completed' THEN 2 WHEN r.observed_thread_status='failed' THEN 4 ELSE 8 END),0) || ':' || COALESCE(MAX(r.bridge_error),'') FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id${scope}) AS runs_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(SUM(CASE WHEN x.status='open' THEN 1 ELSE 0 END),0) || ':' || COALESCE(MAX(x.updated_at),'') FROM app_view_instances x${scope} AND x.owner_principal_id=?) AS views_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(installed_at),'') FROM app_installations WHERE tenant_id=?) AS installations_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) FROM app_instances WHERE tenant_id=?) AS routes_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(MAX(installed_at),'') || ':' || COALESCE(MAX(sha256),'') FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=?) AS packages_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(COALESCE(g.revision,0)),0) || ':' || COALESCE(SUM(CASE i.state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(SUM(CASE WHEN g.state='active' THEN 1 WHEN g.state='disabled' THEN 2 ELSE 0 END),0) FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=?) AS cognitive_versions_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(updated_at),'') FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=?) AS cognitive_connections_agg,
+          (SELECT COALESCE((SELECT mode || ':' || revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?),'none:0') || '|' || COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(read_order),0) FROM notification_reads WHERE tenant_id=? AND principal_id=?),'0:0')) AS notifications_agg,
+          (SELECT COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='human' AND subject_id=?),0) || ':' || COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='agent' AND subject_id=?),0)) AS avatars_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.published_at),'') FROM project_understanding_versions x${scope}) AS understanding_agg`,
+        [
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          actor.principalId,
+          actor.tenantId,
+          actor.tenantId,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          ...args,
+          actor.tenantId,
+          actor.principalId,
+          actor.tenantId,
+          avatarAgentId,
+          ...args,
+        ],
+      );
       const digest = (value: unknown) =>
         createHash("sha256").update(JSON.stringify(value)).digest("hex");
+      const platformCoreVersion = digest({
+        projects,
+        conversations: agg?.conversations_agg ?? "",
+        tasks: agg?.tasks_agg ?? "",
+        content: agg?.content_agg ?? "",
+        runs: agg?.runs_agg ?? "",
+        views: agg?.views_agg ?? "",
+        installations: agg?.installations_agg ?? "",
+        routes: agg?.routes_agg ?? "",
+        packages: agg?.packages_agg ?? "",
+        cognitiveVersions: agg?.cognitive_versions_agg ?? "",
+        cognitiveConnections: agg?.cognitive_connections_agg ?? "",
+        understanding: agg?.understanding_agg ?? "",
+      });
+      const notificationsVersion = digest(agg?.notifications_agg ?? "");
+      const avatarsVersion = digest(agg?.avatars_agg ?? "");
       return {
+        tenantId: actor.tenantId,
+        principalId: actor.principalId,
+        agentId,
         version: digest({
-          projects,
-          conversations,
-          tasks,
-          content,
-          runs,
-          views,
-          installations,
-          routes,
-          packages,
-          cognitiveVersions,
-          cognitiveConnections,
-          notifications,
-          reads,
-          avatars,
-          understanding,
+          platformCoreVersion,
+          notificationsVersion,
+          avatarsVersion,
         }),
+        domainVersions: {
+          platform: platformCoreVersion,
+          notifications: notificationsVersion,
+          profile: avatarsVersion,
+        },
         accessVersion: digest({
           actor: [actor.tenantId, actor.principalId, actor.actantId],
           projects: projects.map((p) => [p.project_id, p.deleted_at]),
-          members,
-          routes,
-          cognitiveVersions,
-          cognitiveConnections,
+          members: agg?.members_sig ?? "",
+          routes: agg?.routes_agg ?? "",
+          cognitiveVersions: agg?.cognitive_versions_agg ?? "",
+          cognitiveConnections: agg?.cognitive_connections_agg ?? "",
         }),
         projectIds: projects
           .filter((p) => p.deleted_at === null)
           .map((p) => p.project_id),
-        contentRefs: content
-          .filter(
-            (c) => c.deleted_at === null && c.availability === "available",
-          )
-          .map((c) => ({
-            appId: c.app_id,
-            instanceId: String((c as Record<string, unknown>).instance_id),
-            objectId: c.app_object_id,
-          })),
+        contentRefs: contentRefs.map((c) => ({
+          appId: c.app_id,
+          instanceId: String(c.instance_id),
+          objectId: c.app_object_id,
+        })),
       };
     }, "read");
   }
@@ -8797,6 +9073,105 @@ export class PlatformStore {
     };
   }
 
+  /** Single-transaction fused catalog read + application object authorization for ReaderService. */
+  async authorizeReaderContent(
+    access: PlatformActor,
+    contentId: string,
+    request: {
+      objectsInstanceId: string;
+      readerInstanceId: string;
+      objectsProvider: ApplicationProviderRoute;
+      readerProvider: ApplicationProviderRoute;
+      operation?: "read" | "write";
+    },
+  ) {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "资源提供方不能修改内容。");
+    requireId(contentId, "内容标识");
+    const operation = request.operation ?? "read";
+    const row = await this.transaction(async (q) => {
+      const found = (
+        await q.all<
+          ContentRow &
+            Row & {
+              instance_state: string;
+              route_kind: string;
+              route_ref: string;
+              node_id: string | null;
+            }
+        >(
+          `SELECT c.content_id,c.app_id,c.instance_id,i.revision AS provider_revision,c.app_object_id,c.project_id,c.kind,c.title,c.observed_version_ref,c.availability,c.revision,c.created_at,c.updated_at,i.state AS instance_state,i.route_kind,i.route_ref,i.node_id
+           FROM content_entries c
+           JOIN app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id
+           JOIN project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id
+           JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id
+           WHERE c.tenant_id=? AND c.content_id=? AND m.principal_id=? AND c.deleted_at IS NULL AND p.deleted_at IS NULL`,
+          [actor.tenantId, contentId, actor.principalId],
+        )
+      )[0];
+      if (!found)
+        throw new PlatformStorageError("not_found", "内容不存在或无权访问。");
+      await this.assertProjectReader(q, actor, found.project_id);
+      if (
+        !(
+          (found.app_id === "morphz.objects" &&
+            found.instance_id === request.objectsInstanceId &&
+            found.kind === "document") ||
+          (found.app_id === "morphz.reader" &&
+            found.instance_id === request.readerInstanceId &&
+            found.kind === "publication")
+        ) ||
+        found.availability !== "available"
+      )
+        throw new Error("所选内容不是可阅读的文档原件。");
+      if (found.instance_state !== "active")
+        throw new PlatformStorageError("not_found", "内容或应用实例不可用。");
+      const provider =
+        found.app_id === "morphz.reader"
+          ? request.readerProvider
+          : request.objectsProvider;
+      if (!matchesApplicationProviderRoute(found, provider))
+        throw new PlatformStorageError(
+          "conflict",
+          "应用原件已不由当前保存方提供。",
+        );
+      if (operation === "write")
+        await this.assertMember(q, actor, found.project_id, false, true);
+      return found;
+    }, "read");
+    return {
+      entry: {
+        content_id: row.content_id,
+        app_id: row.app_id,
+        instance_id: row.instance_id,
+        provider_revision: safeInteger(row.provider_revision, "应用保存方修订"),
+        app_object_id: row.app_object_id,
+        project_id: row.project_id,
+        kind: row.kind,
+        title: row.title,
+        observed_version_ref: row.observed_version_ref,
+        availability: row.availability,
+        revision: safeInteger(row.revision, "内容修订"),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      } satisfies ContentRow,
+      identity: {
+        tenantId: actor.tenantId,
+        principalId: actor.principalId,
+        actantId: actor.actantId,
+        kind: actor.kind,
+        runtimeInputId: actor.runtimeInputId,
+        runtimeTaskRunEventId: actor.runtimeTaskRun?.eventId ?? null,
+        contentId: row.content_id,
+        projectId: row.project_id,
+        objectKind: row.kind,
+        observedVersionRef: row.observed_version_ref,
+        catalogRevision: safeInteger(row.revision, "目录修订"),
+      },
+    };
+  }
+
   /** Shared exact catalog guard. Legacy callers retain their existing policy;
    * new operation resolution also holds the live row and supplies its already
    * capabilities-verified executor, without identity I/O inside this q. */
@@ -8926,16 +9301,33 @@ export class PlatformStore {
         version.created_at,
       ],
     );
+    const refValues: Scalar[] = [];
+    const refPlaceholders: string[] = [];
     for (const [kind, refs] of [
       ["result", version.result_ids],
       ["dependency", version.depends_on_ids],
       ["watch_source", version.watch_source_ids],
-    ] as const)
-      for (const [ordinal, refId] of refs.entries())
-        await q.change(
-          "INSERT INTO task_version_refs(tenant_id,task_id,revision,ref_kind,ordinal,ref_id) VALUES(?,?,?,?,?,?)",
-          [tenantId, version.task_id, version.revision, kind, ordinal, refId],
+    ] as const) {
+      for (const [ordinal, refId] of refs.entries()) {
+        refPlaceholders.push("(?,?,?,?,?,?)");
+        refValues.push(
+          tenantId,
+          version.task_id,
+          version.revision,
+          kind,
+          ordinal,
+          refId,
         );
+      }
+    }
+    for (let i = 0; i < refPlaceholders.length; i += 200) {
+      const pSlice = refPlaceholders.slice(i, i + 200);
+      const vSlice = refValues.slice(i * 6, (i + 200) * 6);
+      await q.change(
+        `INSERT INTO task_version_refs(tenant_id,task_id,revision,ref_kind,ordinal,ref_id) VALUES${pSlice.join(",")}`,
+        vSlice,
+      );
+    }
   }
 
   /** Resolve only explicitly watched IDs. The initial read captures directory
@@ -8948,18 +9340,41 @@ export class PlatformStore {
     ids: string[],
     lock = false,
   ): Promise<TaskWatchSource[]> {
-    const sources: TaskWatchSource[] = [];
+    if (!ids.length) return [];
+    const uniqueIds = [...new Set(ids)];
     const locking =
       lock && this.backend.kind === "postgres" ? " FOR SHARE" : "";
-    for (const sourceId of ids) {
-      const tasks = await q.all<{
+    const tasksById = new Map<
+      string,
+      { task_id: string; project_id: string; revision: number | string }
+    >();
+    const contentById = new Map<
+      string,
+      {
+        content_id: string;
+        project_id: string;
+        app_id: string;
+        instance_id: string;
+        app_object_id: string;
+        revision: number | string;
+        provider_revision: number | string;
+        observed_version_ref: string | null;
+      }
+    >();
+    for (let i = 0; i < uniqueIds.length; i += 200) {
+      const slice = uniqueIds.slice(i, i + 200);
+      const ph = slice.map(() => "?").join(",");
+      const taskRows = await q.all<{
+        task_id: string;
         project_id: string;
         revision: number | string;
       }>(
-        `SELECT project_id,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${locking}`,
-        [actor.tenantId, sourceId],
+        `SELECT task_id,project_id,revision FROM tasks WHERE tenant_id=? AND task_id IN (${ph}) AND deleted_at IS NULL${locking}`,
+        [actor.tenantId, ...slice],
       );
-      const content = await q.all<{
+      for (const row of taskRows) tasksById.set(row.task_id, row);
+      const contentRows = await q.all<{
+        content_id: string;
         project_id: string;
         app_id: string;
         instance_id: string;
@@ -8968,22 +9383,31 @@ export class PlatformStore {
         provider_revision: number | string;
         observed_version_ref: string | null;
       }>(
-        `SELECT c.project_id,c.app_id,c.instance_id,c.app_object_id,c.revision,i.revision AS provider_revision,c.observed_version_ref FROM content_entries c JOIN app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id WHERE c.tenant_id=? AND c.content_id=? AND c.deleted_at IS NULL AND c.availability='available' AND i.state='active'${locking}`,
-        [actor.tenantId, sourceId],
+        `SELECT c.content_id,c.project_id,c.app_id,c.instance_id,c.app_object_id,c.revision,i.revision AS provider_revision,c.observed_version_ref FROM content_entries c JOIN app_instances i ON i.tenant_id=c.tenant_id AND i.instance_id=c.instance_id AND i.app_id=c.app_id WHERE c.tenant_id=? AND c.content_id IN (${ph}) AND c.deleted_at IS NULL AND c.availability='available' AND i.state='active'${locking}`,
+        [actor.tenantId, ...slice],
       );
-      if (tasks.length + content.length !== 1)
+      for (const row of contentRows) contentById.set(row.content_id, row);
+    }
+    let verifiedProjectReader = false;
+    const sources: TaskWatchSource[] = [];
+    for (const sourceId of ids) {
+      const task = tasksById.get(sourceId);
+      const content = contentById.get(sourceId);
+      if ((task ? 1 : 0) + (content ? 1 : 0) !== 1)
         throw new PlatformStorageError(
           "not_found",
           "关注来源不存在或应用不可用。",
         );
-      const sourceProjectId = tasks[0]?.project_id ?? content[0]!.project_id;
+      const sourceProjectId = task?.project_id ?? content!.project_id;
       if (sourceProjectId !== projectId)
         throw new PlatformStorageError(
           "forbidden",
           "关注来源已不在事项所属项目中。",
         );
-      await this.assertProjectReader(q, actor, sourceProjectId);
-      const task = tasks[0];
+      if (!verifiedProjectReader) {
+        await this.assertProjectReader(q, actor, sourceProjectId);
+        verifiedProjectReader = true;
+      }
       if (task)
         sources.push({
           kind: "task",
@@ -8992,7 +9416,7 @@ export class PlatformStore {
           revision: safeInteger(task.revision, "来源事项修订"),
         });
       else {
-        const row = content[0]!;
+        const row = content!;
         sources.push({
           kind: "content",
           sourceId,
@@ -9048,14 +9472,38 @@ export class PlatformStore {
         "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) AS locked",
         [`${tenantId}:task-graph:${projectId}`],
       );
+    const uniqueIds = [
+      ...new Set([
+        ...refs.resultIds,
+        ...refs.dependsOnIds,
+        ...refs.watchSourceIds,
+      ]),
+    ];
+    const matchesById = new Map<
+      string,
+      Array<{ project_id: string; kind: string }>
+    >();
+    for (let i = 0; i < uniqueIds.length; i += 200) {
+      const slice = uniqueIds.slice(i, i + 200);
+      const ph = slice.map(() => "?").join(",");
+      const rows = await q.all<{ id: string; project_id: string; kind: string }>(
+        `SELECT task_id AS id,project_id,'task' AS kind FROM tasks WHERE tenant_id=? AND task_id IN (${ph}) AND deleted_at IS NULL UNION ALL SELECT content_id AS id,project_id,'content' AS kind FROM content_entries WHERE tenant_id=? AND content_id IN (${ph}) AND deleted_at IS NULL`,
+        [tenantId, ...slice, tenantId, ...slice],
+      );
+      for (const row of rows) {
+        let list = matchesById.get(row.id);
+        if (!list) {
+          list = [];
+          matchesById.set(row.id, list);
+        }
+        list.push({ project_id: row.project_id, kind: row.kind });
+      }
+    }
     for (const [kind, ids] of groups) {
       for (const id of ids) {
         if (id === taskId && kind !== "watch_source")
           throw new PlatformStorageError("invalid", "事项不能依赖或交付自身。");
-        const matches = await q.all<{ project_id: string; kind: string }>(
-          "SELECT project_id,'task' AS kind FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL UNION ALL SELECT project_id,'content' AS kind FROM content_entries WHERE tenant_id=? AND content_id=? AND deleted_at IS NULL",
-          [tenantId, id, tenantId, id],
-        );
+        const matches = matchesById.get(id) ?? [];
         if (matches.length !== 1 || matches[0]!.project_id !== projectId)
           throw new PlatformStorageError(
             "invalid",
@@ -10103,8 +10551,14 @@ export class PlatformStore {
       )[0];
       if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
       await this.assertProjectReader(q, actor, task.project_id);
-      const revisions = await q.all<{ revision: number | string }>(
-        `SELECT revision FROM task_versions WHERE tenant_id=? AND task_id=?${options.beforeRevision === undefined ? "" : " AND revision<?"} ORDER BY revision DESC LIMIT ?`,
+      const rows = await q.all<
+        Omit<
+          TaskVersionRow,
+          "result_ids" | "depends_on_ids" | "watch_source_ids"
+        > &
+          Row
+      >(
+        `SELECT * FROM task_versions WHERE tenant_id=? AND task_id=?${options.beforeRevision === undefined ? "" : " AND revision<?"} ORDER BY revision DESC LIMIT ?`,
         [
           actor.tenantId,
           taskId,
@@ -10114,18 +10568,55 @@ export class PlatformStore {
           limit,
         ],
       );
-      const versions: TaskVersionRow[] = [];
-      for (const item of revisions) {
-        const version = await this.loadTaskVersion(
-          q,
-          actor.tenantId,
-          taskId,
-          safeInteger(item.revision, "事项修订"),
-        );
-        if (!version) throw new Error("事项版本在读取期间消失。");
-        versions.push(version);
+      if (!rows.length) return [];
+      const revs = rows.map((row) => safeInteger(row.revision, "事项修订"));
+      const refs = await q.all<{
+        revision: number | string;
+        ref_kind: string;
+        ref_id: string;
+      }>(
+        `SELECT revision,ref_kind,ref_id FROM task_version_refs WHERE tenant_id=? AND task_id=? AND revision IN (${revs.map(() => "?").join(",")}) ORDER BY revision DESC,ref_kind,ordinal`,
+        [actor.tenantId, taskId, ...revs],
+      );
+      const refsByRev = new Map<
+        number,
+        {
+          result_ids: string[];
+          depends_on_ids: string[];
+          watch_source_ids: string[];
+        }
+      >();
+      for (const ref of refs) {
+        const rev = safeInteger(ref.revision, "事项修订");
+        let bucket = refsByRev.get(rev);
+        if (!bucket) {
+          bucket = { result_ids: [], depends_on_ids: [], watch_source_ids: [] };
+          refsByRev.set(rev, bucket);
+        }
+        if (ref.ref_kind === "result") bucket.result_ids.push(ref.ref_id);
+        else if (ref.ref_kind === "dependency")
+          bucket.depends_on_ids.push(ref.ref_id);
+        else if (ref.ref_kind === "watch_source")
+          bucket.watch_source_ids.push(ref.ref_id);
       }
-      return versions;
+      return rows.map((row) => {
+        const rev = safeInteger(row.revision, "事项修订");
+        const bucket = refsByRev.get(rev) ?? {
+          result_ids: [],
+          depends_on_ids: [],
+          watch_source_ids: [],
+        };
+        return {
+          ...row,
+          revision: rev,
+          run_requested: safeInteger(row.run_requested, "执行轮次"),
+          every_seconds:
+            row.every_seconds === null
+              ? null
+              : safeInteger(row.every_seconds, "执行周期"),
+          ...bucket,
+        };
+      });
     }, "read");
   }
 
@@ -11211,13 +11702,26 @@ export class PlatformStore {
       const slots = tasks.map((task) =>
         safeInteger(task.order_rank, "事项顺序"),
       );
+      const rankUpdates: Array<{ taskId: string; rank: number }> = [];
       for (const [position, task] of ordered.entries()) {
         const rank = slots[position]!;
         if (safeInteger(task.order_rank, "事项顺序") !== rank)
-          await q.change(
-            "UPDATE tasks SET order_rank=? WHERE tenant_id=? AND task_id=?",
-            [rank, actor.tenantId, task.task_id],
-          );
+          rankUpdates.push({ taskId: task.task_id, rank });
+      }
+      for (let i = 0; i < rankUpdates.length; i += 200) {
+        const slice = rankUpdates.slice(i, i + 200);
+        const whenClauses = slice
+          .map(() => "WHEN ? THEN CAST(? AS BIGINT)")
+          .join(" ");
+        const inPlaceholders = slice.map(() => "?").join(",");
+        const params: Scalar[] = [];
+        for (const item of slice) params.push(item.taskId, item.rank);
+        params.push(actor.tenantId);
+        for (const item of slice) params.push(item.taskId);
+        await q.change(
+          `UPDATE tasks SET order_rank = CASE task_id ${whenClauses} ELSE order_rank END WHERE tenant_id=? AND task_id IN (${inPlaceholders})`,
+          params,
+        );
       }
       await q.change(
         "UPDATE task_order_heads SET revision=revision+1 WHERE tenant_id=? AND revision=?",
@@ -11400,12 +11904,25 @@ export class PlatformStore {
           ? visible.get(request.taskIds[nextSelected++]!)!
           : task,
       );
+      const rankUpdates: Array<{ taskId: string; rank: number }> = [];
       for (const [position, task] of reordered.entries()) {
         if (safeInteger(task.order_rank, "事项顺序") !== slots[position])
-          await q.change(
-            "UPDATE tasks SET order_rank=? WHERE tenant_id=? AND task_id=?",
-            [slots[position]!, actor.tenantId, task.task_id],
-          );
+          rankUpdates.push({ taskId: task.task_id, rank: slots[position]! });
+      }
+      for (let i = 0; i < rankUpdates.length; i += 200) {
+        const slice = rankUpdates.slice(i, i + 200);
+        const whenClauses = slice
+          .map(() => "WHEN ? THEN CAST(? AS BIGINT)")
+          .join(" ");
+        const inPlaceholders = slice.map(() => "?").join(",");
+        const params: Scalar[] = [];
+        for (const item of slice) params.push(item.taskId, item.rank);
+        params.push(actor.tenantId);
+        for (const item of slice) params.push(item.taskId);
+        await q.change(
+          `UPDATE tasks SET order_rank = CASE task_id ${whenClauses} ELSE order_rank END WHERE tenant_id=? AND task_id IN (${inPlaceholders})`,
+          params,
+        );
       }
       await q.change(
         "UPDATE task_order_heads SET revision=revision+1 WHERE tenant_id=? AND revision=?",
@@ -13594,7 +14111,7 @@ export class PlatformStore {
                RETURNING 1
              ),
              notify AS (
-               SELECT pg_notify(?, '') FROM logged
+               SELECT pg_notify(?, ?) FROM logged
              )
              SELECT (SELECT COUNT(*) FROM updated) AS changed, (SELECT COUNT(*) FROM notify) AS notified`,
             [
@@ -13612,6 +14129,7 @@ export class PlatformStore {
               existing.view_id,
               now,
               channel,
+              postgresNotifyOrigin(),
             ],
           );
           committedRow = {
@@ -13641,7 +14159,7 @@ export class PlatformStore {
                RETURNING 1
              ),
              notify AS (
-               SELECT pg_notify(?, '') FROM logged
+               SELECT pg_notify(?, ?) FROM logged
              )
              SELECT (SELECT COUNT(*) FROM inserted) AS changed, (SELECT COUNT(*) FROM notify) AS notified`,
             [
@@ -13665,6 +14183,7 @@ export class PlatformStore {
               viewId,
               now,
               channel,
+              postgresNotifyOrigin(),
             ],
           );
           committedRow = {
@@ -13945,7 +14464,7 @@ export class PlatformStore {
                RETURNING 1
              ),
              notify AS (
-               SELECT pg_notify(?, '') FROM logged
+               SELECT pg_notify(?, ?) FROM logged
              )
              SELECT (SELECT COUNT(*) FROM updated) AS changed, (SELECT COUNT(*) FROM notify) AS notified`,
             [
@@ -13966,6 +14485,7 @@ export class PlatformStore {
               request.viewId,
               now,
               channel,
+              postgresNotifyOrigin(),
             ],
           )
         )[0]!;

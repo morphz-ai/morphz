@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { ChevronRight, Plus } from "lucide-react";
+import { ChevronRight, FileJson, Plus, Upload } from "lucide-react";
 import {
   parseCognitiveAppRequest,
   type CognitiveAppCatalogDto,
@@ -29,6 +29,8 @@ import {
   DialogClose,
   DialogHeader,
   DialogTitle,
+  Field,
+  FieldGroup,
   Input,
 } from "../../components/ui/index.js";
 
@@ -91,6 +93,10 @@ export function CognitiveAppManager({
   onClose,
 }: CognitiveAppManagerProps) {
   const headingId = useId();
+  const definitionInputId = useId();
+  const manifestInputId = useId();
+  const definitionFileInput = useRef<HTMLInputElement>(null);
+  const manifestFileInput = useRef<HTMLInputElement>(null);
   const identityKey = JSON.stringify([
     identity.centerId,
     identity.principalId,
@@ -761,9 +767,9 @@ export function CognitiveAppManager({
       aria-labelledby={headingId}
       initialFocus={heading}
       onClose={close}
-      size="lg"
+      size="xl"
     >
-      <DialogHeader className="items-center">
+      <DialogHeader>
         <DialogTitle id={headingId} ref={heading} tabIndex={-1}>
           管理应用
         </DialogTitle>
@@ -840,9 +846,8 @@ export function CognitiveAppManager({
                 </p>
                 <div className="cognitive-app-manager-action-row">
                   <Button
-                    unstyled
-                    type="button"
-                    className="secondary-action"
+                    variant="secondary"
+                    size="sm"
                     disabled={Boolean(busy) || !description}
                     onClick={() =>
                       void connect(unknownConnection.request, unknownConnection)
@@ -851,9 +856,8 @@ export function CognitiveAppManager({
                     按原请求重试
                   </Button>
                   <Button
-                    unstyled
-                    type="button"
-                    className="secondary-action"
+                    variant="secondary"
+                    size="sm"
                     disabled={Boolean(busy)}
                     onClick={() => setForgetConfirmation(true)}
                   >
@@ -869,24 +873,22 @@ export function CognitiveAppManager({
                     <p>
                       原请求可能已经提交。放弃本机重试记录不会撤销旧连接；再次创建可能产生第二条连接。
                     </p>
-                    <div className="cognitive-app-manager-action-row">
+                    <div className="cognitive-app-manager-action-row justify-end">
                       <Button
-                        unstyled
-                        type="button"
-                        className="secondary-action"
-                        disabled={Boolean(busy)}
-                        onClick={() => void forgetConnection()}
-                      >
-                        确认放弃本机重试
-                      </Button>
-                      <Button
-                        unstyled
-                        type="button"
-                        className="secondary-action"
+                        variant="secondary"
+                        size="sm"
                         disabled={Boolean(busy)}
                         onClick={() => setForgetConfirmation(false)}
                       >
                         保留原记录
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={Boolean(busy)}
+                        onClick={() => void forgetConnection()}
+                      >
+                        确认放弃本机重试
                       </Button>
                     </div>
                   </div>
@@ -964,9 +966,8 @@ export function CognitiveAppManager({
                             <div className="cognitive-app-manager-action-row">
                               <p>{accessLabel(selected)}</p>
                               <Button
-                                unstyled
-                                type="button"
-                                className="secondary-action"
+                                variant="secondary"
+                                size="sm"
                                 disabled={
                                   Boolean(busy) ||
                                   selected.installationState !== "active"
@@ -1027,9 +1028,8 @@ export function CognitiveAppManager({
                                   <div className="cognitive-app-manager-action-row">
                                     <p>{connectionLabel[connection.state]}</p>
                                     <Button
-                                      unstyled
-                                      type="button"
-                                      className="secondary-action"
+                                      variant="secondary"
+                                      size="sm"
                                       disabled={
                                         Boolean(busy) ||
                                         (connection.state !== "active" &&
@@ -1096,10 +1096,9 @@ export function CognitiveAppManager({
                                   }
                                 }}
                               >
-                                <label>
+                                <Field>
                                   服务标识
                                   <Input
-                                    unstyled
                                     value={serviceId}
                                     required
                                     maxLength={200}
@@ -1113,11 +1112,10 @@ export function CognitiveAppManager({
                                       }
                                     }}
                                   />
-                                </label>
-                                <label>
+                                </Field>
+                                <Field>
                                   数据保存方标识
                                   <Input
-                                    unstyled
                                     value={dataAuthorityId}
                                     required
                                     maxLength={200}
@@ -1131,16 +1129,28 @@ export function CognitiveAppManager({
                                       }
                                     }}
                                   />
-                                </label>
+                                </Field>
                                 <p className="cognitive-app-manager-hint">
                                   {selected.grant?.state !== "active"
                                     ? "请先在上方开启「允许数据访问」，再建立连接。"
                                     : "使用服务提供方给出的公开标识；连接地址与凭据须由宿主预先配置。"}
                                 </p>
-                                <div className="cognitive-app-manager-action-row">
+                                <div className="cognitive-app-manager-action-row justify-end mt-2">
                                   <Button
-                                    unstyled
-                                    className="secondary-action"
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={
+                                      Boolean(busy) ||
+                                      !serviceId ||
+                                      !dataAuthorityId
+                                    }
+                                    onClick={() => void findConnection()}
+                                  >
+                                    查看原重试记录
+                                  </Button>
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
                                     type="submit"
                                     disabled={
                                       Boolean(busy) ||
@@ -1152,19 +1162,6 @@ export function CognitiveAppManager({
                                     }
                                   >
                                     建立连接
-                                  </Button>
-                                  <Button
-                                    unstyled
-                                    type="button"
-                                    className="secondary-action"
-                                    disabled={
-                                      Boolean(busy) ||
-                                      !serviceId ||
-                                      !dataAuthorityId
-                                    }
-                                    onClick={() => void findConnection()}
-                                  >
-                                    查看原重试记录
                                   </Button>
                                 </div>
                               </form>
@@ -1184,7 +1181,6 @@ export function CognitiveAppManager({
                             <Button
                               variant="secondary"
                               size="sm"
-                              className="secondary-action"
                               onClick={() => void select(selected)}
                             >
                               重试读取
@@ -1234,9 +1230,14 @@ export function CognitiveAppManager({
                 >
                   {addMode === "files" ? (
                     <>
-                      <label>
-                        应用定义 JSON
+                      <FieldGroup>
+                        <label htmlFor={definitionInputId} className="!mb-0">
+                          应用定义 JSON
+                        </label>
                         <input
+                          id={definitionInputId}
+                          ref={definitionFileInput}
+                          className="hidden-file"
                           type="file"
                           accept="application/json,.json"
                           disabled={Boolean(busy)}
@@ -1246,33 +1247,70 @@ export function CognitiveAppManager({
                             void readFile("definition", file);
                           }}
                         />
-                      </label>
-                      {definitionName && (
-                        <p className="cognitive-app-manager-hint">
-                          {definitionName}
-                        </p>
-                      )}
-                      {definition?.ui && (
-                        <>
-                          <label>
-                            界面包 JSON
-                            <input
-                              type="file"
-                              accept="application/json,.json"
-                              disabled={Boolean(busy)}
-                              onChange={(event) => {
-                                const file = event.target.files?.[0];
-                                event.target.value = "";
-                                void readFile("manifest", file);
-                              }}
-                            />
-                          </label>
-                          {manifestName && (
-                            <p className="cognitive-app-manager-hint">
-                              {manifestName}
-                            </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={Boolean(busy)}
+                            onClick={() => definitionFileInput.current?.click()}
+                          >
+                            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                            {definitionName ? "重新选择文件…" : "选择 JSON 文件…"}
+                          </Button>
+                          {definitionName ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-pill border border-border bg-surface-subtle px-2.5 py-1 text-xs font-mono text-foreground"
+                              title={definitionName}
+                            >
+                              <FileJson className="w-3.5 h-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <span className="truncate">{definitionName}</span>
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">未选择文件</span>
                           )}
-                        </>
+                        </div>
+                      </FieldGroup>
+                      {definition?.ui && (
+                        <FieldGroup>
+                          <label htmlFor={manifestInputId} className="!mb-0">
+                            界面包 JSON
+                          </label>
+                          <input
+                            id={manifestInputId}
+                            ref={manifestFileInput}
+                            className="hidden-file"
+                            type="file"
+                            accept="application/json,.json"
+                            disabled={Boolean(busy)}
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              event.target.value = "";
+                              void readFile("manifest", file);
+                            }}
+                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={Boolean(busy)}
+                              onClick={() => manifestFileInput.current?.click()}
+                            >
+                              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                              {manifestName ? "重新选择文件…" : "选择 JSON 文件…"}
+                            </Button>
+                            {manifestName ? (
+                              <span
+                                className="inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-pill border border-border bg-surface-subtle px-2.5 py-1 text-xs font-mono text-foreground"
+                                title={manifestName}
+                              >
+                                <FileJson className="w-3.5 h-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <span className="truncate">{manifestName}</span>
+                              </span>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">未选择文件</span>
+                            )}
+                          </div>
+                        </FieldGroup>
                       )}
                       {definition && (
                         <div className="cognitive-app-manager-install-preview">
@@ -1291,10 +1329,9 @@ export function CognitiveAppManager({
                     </>
                   ) : (
                     <>
-                      <label>
+                      <Field>
                         应用标识
                         <Input
-                          unstyled
                           value={registration.appId}
                           required
                           maxLength={81}
@@ -1308,11 +1345,10 @@ export function CognitiveAppManager({
                             });
                           }}
                         />
-                      </label>
-                      <label>
+                      </Field>
+                      <Field>
                         版本
                         <Input
-                          unstyled
                           value={registration.version}
                           required
                           maxLength={100}
@@ -1327,17 +1363,17 @@ export function CognitiveAppManager({
                             });
                           }}
                         />
-                      </label>
-                      <label>
+                      </Field>
+                      <Field>
                         定义 SHA-256
                         <Input
-                          unstyled
                           value={registration.definitionHash}
                           required
                           minLength={64}
                           maxLength={64}
                           autoComplete="off"
                           spellCheck={false}
+                          className="font-mono"
                           disabled={writing}
                           onChange={(event) => {
                             setInstalled(false);
@@ -1347,27 +1383,13 @@ export function CognitiveAppManager({
                             });
                           }}
                         />
-                      </label>
+                      </Field>
                       <p className="cognitive-app-manager-hint">
                         使用明确交付的应用标识、版本及完整定义哈希，不读取他人界面字节。
                       </p>
                     </>
                   )}
                   <div className="cognitive-app-manager-add-actions">
-                    <Button
-                      unstyled
-                      type="submit"
-                      className="primary"
-                      disabled={!canInstall}
-                    >
-                      {writing
-                        ? "正在接入…"
-                        : installed
-                          ? "已接入"
-                          : addMode === "register"
-                            ? "登记应用"
-                            : "安装应用"}
-                    </Button>
                     {installed && (
                       <>
                         {lastInstalledApp &&
@@ -1379,7 +1401,6 @@ export function CognitiveAppManager({
                             <Button
                               variant="secondary"
                               size="sm"
-                              className="secondary-action"
                               onClick={() => {
                                 const entry = catalog.versions.find(
                                   (item) =>
@@ -1396,7 +1417,6 @@ export function CognitiveAppManager({
                         <Button
                           variant="secondary"
                           size="sm"
-                          className="secondary-action"
                           onClick={() => {
                             setInstalled(false);
                             setLastInstalledApp(null);
@@ -1416,6 +1436,19 @@ export function CognitiveAppManager({
                         </Button>
                       </>
                     )}
+                    <Button
+                      variant="primary"
+                      type="submit"
+                      disabled={!canInstall}
+                    >
+                      {writing
+                        ? "正在接入…"
+                        : installed
+                          ? "已接入"
+                          : addMode === "register"
+                            ? "登记应用"
+                            : "安装应用"}
+                    </Button>
                   </div>
                 </form>
               </section>

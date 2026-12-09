@@ -124,7 +124,7 @@ test("Objects v1 原子补图片摘要索引，不重写原件或版本", async 
             .prepare("SELECT version,schema_sha256 FROM objects_schema_version")
             .get(),
         },
-        { version: 5, schema_sha256: schemaHash(objectsSchemaSql) },
+        { version: 6, schema_sha256: schemaHash(objectsSchemaSql) },
       );
       assert.equal(
         (
@@ -187,7 +187,7 @@ test("Objects v2 原子补批注列表索引，保留已有批注", async () => 
             .prepare("SELECT version,schema_sha256 FROM objects_schema_version")
             .get(),
         },
-        { version: 5, schema_sha256: schemaHash(objectsSchemaSql) },
+        { version: 6, schema_sha256: schemaHash(objectsSchemaSql) },
       );
       assert.equal(
         (
@@ -278,7 +278,7 @@ test("Objects v3 升级时保留原件且不猜测旧对象的创建者类型", 
             .prepare("SELECT version,schema_sha256 FROM objects_schema_version")
             .get(),
         },
-        { version: 5, schema_sha256: schemaHash(objectsSchemaSql) },
+        { version: 6, schema_sha256: schemaHash(objectsSchemaSql) },
       );
     } finally {
       checked.close();

@@ -33,3 +33,8 @@ CREATE TABLE bookmark_command_receipts (
   FOREIGN KEY (tenant_id, bookmark_id) REFERENCES bookmarks(tenant_id, bookmark_id)
 );
 CREATE INDEX bookmark_receipts_by_bookmark ON bookmark_command_receipts(tenant_id, bookmark_id, committed_at);
+
+-- BEGIN performance-indexes-v2
+CREATE INDEX bookmarks_owner_active ON bookmarks(tenant_id, owner_principal_id, updated_at DESC, bookmark_id) WHERE deleted_at IS NULL;
+CREATE INDEX bookmarks_owner_deleted ON bookmarks(tenant_id, owner_principal_id, updated_at DESC, bookmark_id) WHERE deleted_at IS NOT NULL;
+-- END performance-indexes-v2

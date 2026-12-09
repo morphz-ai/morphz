@@ -384,27 +384,35 @@ pub fn thread_cancellation_event(
     reason: &str,
     actor: &str,
 ) -> crate::event::Event {
+    let mut payload = serde_json::json!({
+        "agent_id": thread.agent_id,
+        "context_id": thread.context_id,
+        "session_id": thread.session_id,
+        "thread_id": thread.id,
+        "root_turn_id": thread.root_turn_id,
+        "thread_generation": thread.generation,
+        "thread_kind": thread.kind.as_str(),
+        "terminal_kind": ThreadLifecycle::Cancelled.as_str(),
+        "disposition": "no_reply",
+        "runtime_failure_kind": "thread_cancelled",
+        "wake_policy": "none",
+        "text": reason,
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    if thread.executor_kind == "plan_infer" {
+        payload.insert(
+            "model_output_visibility".to_string(),
+            serde_json::json!("internal"),
+        );
+    }
     crate::event::Event::new(
         format!("thread_cancelled_{}_g{}", thread.id, thread.generation),
         actor.to_string(),
         "runtime_control".to_string(),
         "runtime/thread_cancelled".to_string(),
-        serde_json::json!({
-            "agent_id": thread.agent_id,
-            "context_id": thread.context_id,
-            "session_id": thread.session_id,
-            "thread_id": thread.id,
-            "root_turn_id": thread.root_turn_id,
-            "thread_generation": thread.generation,
-            "terminal_kind": ThreadLifecycle::Cancelled.as_str(),
-            "disposition": "no_reply",
-            "runtime_failure_kind": "thread_cancelled",
-            "wake_policy": "none",
-            "text": reason,
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default(),
+        payload,
     )
 }
 

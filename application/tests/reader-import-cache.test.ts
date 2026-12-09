@@ -548,6 +548,18 @@ for (const backend of ["sqlite", "postgres"] as const) {
         // upgrade. No parsed JSON fallback is read or created during upgrade.
         await query("DROP TABLE reader_import_cache");
         await query("DROP INDEX marks_by_section_user");
+        for (const idx of [
+          "reading_sources_by_book",
+          "reader_book_events_by_book",
+          "reading_ocr_latest",
+          "book_sections_by_kind_ord",
+          "book_text_chunks_range",
+          "marks_active_source_user",
+          "marks_deleted_source_user",
+          "marks_by_user_source",
+          "positions_by_user_source",
+        ])
+          await query(`DROP INDEX ${idx}`);
         await query(
           "UPDATE reader_schema_version SET version=2,schema_sha256=?",
           [schemaHash(v2Sql)],
@@ -561,7 +573,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             (await query("SELECT version FROM reader_schema_version"))[0]!
               .version,
           ),
-          4,
+          5,
         );
         assert.equal(
           (await query("SELECT * FROM reader_import_cache")).length,
@@ -771,7 +783,7 @@ test("Reader v2 结构升级新增空缓存索引，旧关系/正文不重写且
   assert.equal(
     upgraded.prepare("SELECT version FROM reader_schema_version").get()!
       .version,
-    4,
+    5,
   );
   assert.equal(
     upgraded.prepare("SELECT COUNT(*) AS n FROM reader_import_cache").get()!.n,
@@ -878,7 +890,7 @@ test(
             )
           ).rows[0].version,
         ),
-        4,
+        5,
       );
       assert.equal(
         (

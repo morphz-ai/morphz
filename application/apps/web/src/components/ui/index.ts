@@ -30,3 +30,4 @@ export { Tabs, TabsList, TabsTrigger, TabsContent } from "./tabs.js";
 export { PopoverSurface } from "./popover.js";
 export { Separator } from "./separator.js";
 export { EmptyState } from "./empty-state.js";
+export { Field, FieldGroup, FieldError } from "./field.js";

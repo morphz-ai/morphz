@@ -647,7 +647,8 @@ export function Terminal({
           <Unplug size={15} />
           <span>终端实时连接已断开，等待恢复或点击刷新核对。</span>
           <Button
-            unstyled
+            variant="secondary"
+            size="xs"
             onClick={() => {
               void refreshCatalog();
               void refreshView();
@@ -660,7 +661,7 @@ export function Terminal({
       {scrollback > 0 && (
         <div className="terminal-notice terminal-scrollback-banner" role="status">
           <span>正在回看历史输出（上翻 {scrollback} 行），键盘输入已暂停。</span>
-          <Button unstyled onClick={() => setScrollback(0)}>
+          <Button variant="secondary" size="xs" onClick={() => setScrollback(0)}>
             跳回底部
           </Button>
         </div>
@@ -670,7 +671,8 @@ export function Terminal({
           <span>{inputFailure}</span>
           {keyboard.current?.pending() && (
             <Button
-              unstyled
+              variant="secondary"
+              size="xs"
               onClick={() => {
                 void copyText(keyboard.current?.pending() ?? "").then(
                   () => setPendingCopy("copied"),
@@ -686,7 +688,8 @@ export function Terminal({
             </Button>
           )}
           <Button
-            unstyled
+            variant="secondary"
+            size="xs"
             onClick={() => {
               if (keyboard.current && !keyboard.current.acknowledgeAndReset(terminal?.revision)) return;
               setInputError("");
@@ -750,8 +753,8 @@ export function Terminal({
       {catalog?.scope === identity && catalog.hasMore && (
         <div className="terminal-notice">
           <Button
-            unstyled
-            data-size="sm"
+            variant="secondary"
+            size="sm"
             disabled={loadingMore || !catalog.nextCursor}
             onClick={() => void loadMoreCatalog()}
           >

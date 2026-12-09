@@ -120,6 +120,13 @@ import {spaceKind, initialWorkspace} from '${resolve("packages/core/src/model.ts
 import {scopedStorage, storageScope, draftKey} from '/src/local-preferences.ts';
 import {useModal} from '/src/useModal.ts';
 import {BrandMark} from '/src/BrandMark.tsx';
+import {
+  shouldShowImmediateSplash,
+  StartupSplashOverlay,
+  StartupSplashPresence,
+  writeDesktopCloudModeHint,
+} from '/src/StartupButterflyStage.tsx';
+const isColdStartErrorCode=()=>false;
 import {Button, Input} from '/src/components/ui/index.ts';
 import {NavigationHostLifetime, NavigationOriginLifetime, useWorkspaceNavigationHost, useWorkspaceNavigationOrigin} from '/src/host/use-workspace-navigation-host.ts';
 import {isNavigationPreferenceChange, mergeNavigationPreferences} from '/src/host/use-workspace-navigation.ts';

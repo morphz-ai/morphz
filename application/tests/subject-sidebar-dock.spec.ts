@@ -1265,6 +1265,7 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   expect(errors).toEqual([]);
   await page.setViewportSize({ width: 390, height: 850 });
   await openInput(page);
+  await dock.getByRole("button", { name: "展开应用 Dock", exact: true }).click();
   await dock.getByRole("button", { name: "全部应用", exact: true }).click();
   await expect(catalog).toBeInViewport();
   expect(

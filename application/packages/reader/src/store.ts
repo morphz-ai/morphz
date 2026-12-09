@@ -150,10 +150,18 @@ function parsedImportHash(parsed: ReaderParsedImport) {
 
 // Structure upgrade only: existing immutable sources remain authoritative;
 // new imports populate the empty provenance index, never a JSON fallback.
+const perfMarker = "\n-- BEGIN performance-indexes-v5";
+const readerV5IndexesSql = readerSchemaSql.slice(
+  readerSchemaSql.indexOf(perfMarker) + 1,
+);
+const readerV4SchemaSql = readerSchemaSql.slice(
+  0,
+  readerSchemaSql.indexOf(perfMarker),
+);
 const cacheMarker = "\n-- Parsed import cache:";
 const marksIndexSql =
   "CREATE INDEX marks_by_section_user ON reading_marks(tenant_id, reading_source_id, principal_id, section_id, deleted_at, created_at, mark_id, start_offset, end_offset);\n";
-const readerV3SchemaSql = readerSchemaSql
+const readerV3SchemaSql = readerV4SchemaSql
   .replace("-- Reader schema v4.", "-- Reader schema v3.")
   .replace(marksIndexSql, "");
 const cacheSchemaSql = readerV3SchemaSql.slice(
@@ -217,6 +225,7 @@ export type ReaderDomainCommand = {
   commandId: string;
   /** Exact Host-resolved binding, including for mark-ID actions. */
   expectedReadingSourceId?: string;
+  preauthorization?: ReaderPreauthorization;
   action: ReaderDomainAction;
 };
 
@@ -257,6 +266,52 @@ function bookRequestHash(source: ReaderSourceImport) {
     }),
   );
 }
+function insertBatch(
+  q: SqlQuery,
+  table: string,
+  columns: readonly string[],
+  rows: readonly SqlScalar[][],
+  batchSize = 200,
+) {
+  if (!rows.length) return Promise.resolve();
+  const placeholder = `(${columns.map(() => "?").join(",")})`;
+  const colList = columns.join(",");
+  return (async () => {
+    for (let i = 0; i < rows.length; i += batchSize) {
+      const slice = rows.slice(i, i + batchSize);
+      const values: SqlScalar[] = [];
+      for (const row of slice) values.push(...row);
+      await q.change(
+        `INSERT INTO ${table}(${colList}) VALUES${slice.map(() => placeholder).join(",")}`,
+        values,
+      );
+    }
+  })();
+}
+function markFromRow(
+  row: Row,
+  sourceLocatorId: string,
+  readingSourceId: string,
+) {
+  return {
+    id: String(row.mark_id),
+    readingSourceId,
+    location: {
+      sourceId: sourceLocatorId,
+      sectionId: String(row.section_id),
+      start: safeInteger(row.start_offset as number | string, "标注起点"),
+      end: safeInteger(row.end_offset as number | string, "标注终点"),
+    },
+    quote: String(row.quote_text),
+    kind: String(row.kind),
+    color: String(row.color),
+    note: String(row.note_text),
+    revision: safeInteger(row.revision as number | string, "标注修订"),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    deletedAt: row.deleted_at === null ? null : String(row.deleted_at),
+  };
+}
 async function insert(
   q: SqlQuery,
   table: string,
@@ -277,10 +332,26 @@ function originalFromRow(row: Row): ReaderOriginal {
     versionRef: String(row.source_version_ref),
   };
 }
+declare const readerPreauthorizationBrand: unique symbol;
+export type ReaderPreauthorization = {
+  readonly [readerPreauthorizationBrand]: true;
+};
+type PreauthorizedBinding = {
+  tenantId: string;
+  principalId: string;
+  inputId: string | null;
+  readingSourceId: string;
+  original: ReaderOriginal;
+  action: "read" | "annotate";
+};
 /** Reader-owned metadata and annotations; it never takes ownership of external originals. */
 export class ReaderStore {
   private gate: Promise<unknown> = Promise.resolve();
   private readonly sqlChanges: SqlChangeSource;
+  private readonly authorizedBindings = new WeakMap<
+    ReaderPreauthorization,
+    PreauthorizedBinding
+  >();
   private constructor(
     private readonly backend: Backend,
     private readonly authority: ReaderAuthorityVerifier,
@@ -382,6 +453,7 @@ export class ReaderStore {
       return pending;
     }
     const client = await this.backend.pool.connect();
+    let rollbackFailed = false;
     try {
       const beginSql = readOnly ? "BEGIN READ ONLY" : "BEGIN";
       await client.query(
@@ -394,10 +466,14 @@ export class ReaderStore {
       publishSqlCommit(q, this.sqlChanges);
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   }
 
@@ -423,7 +499,7 @@ export class ReaderStore {
       if (!tables.length) {
         await q.exec(readerSchemaSql);
         await q.change(
-          "INSERT INTO reader_schema_version(version,schema_sha256) VALUES(4,?)",
+          "INSERT INTO reader_schema_version(version,schema_sha256) VALUES(5,?)",
           [schemaHash(readerSchemaSql)],
         );
         return;
@@ -471,16 +547,39 @@ export class ReaderStore {
         await q.exec(marksIndexSql);
         await q.change(
           "UPDATE reader_schema_version SET version=4,schema_sha256=? WHERE version=3",
-          [schemaHash(readerSchemaSql)],
+          [schemaHash(readerV4SchemaSql)],
         );
         versions[0] = {
           version: 4,
+          schema_sha256: schemaHash(readerV4SchemaSql),
+        };
+      }
+      if (
+        versions.length === 1 &&
+        Number(versions[0]!.version) === 4 &&
+        versions[0]!.schema_sha256 === schemaHash(readerV4SchemaSql) &&
+        tables.length > 1
+      ) {
+        await verifySchemaObjects(
+          q,
+          this.backend.kind,
+          readerV4SchemaSql,
+          [],
+          ["morphz_app_binding"],
+        );
+        await q.exec(readerV5IndexesSql);
+        await q.change(
+          "UPDATE reader_schema_version SET version=5,schema_sha256=? WHERE version=4",
+          [schemaHash(readerSchemaSql)],
+        );
+        versions[0] = {
+          version: 5,
           schema_sha256: schemaHash(readerSchemaSql),
         };
       }
       if (
         versions.length !== 1 ||
-        Number(versions[0]!.version) !== 4 ||
+        Number(versions[0]!.version) !== 5 ||
         versions[0]!.schema_sha256 !== schemaHash(readerSchemaSql) ||
         tables.length === 1
       )
@@ -635,32 +734,35 @@ export class ReaderStore {
         language: source.language,
         created_at: instant(source.createdAt),
       });
+      const sectionRows: SqlScalar[][] = [];
+      const chunkRows: SqlScalar[][] = [];
+      const ocrRows: SqlScalar[][] = [];
       for (const [ordinal, section] of source.sections.entries()) {
         ensureId(section.id, "章节");
-        await insert(q, "book_sections", {
-          tenant_id: source.tenantId,
-          reading_source_id: source.readingSourceId,
-          section_id: section.id,
+        sectionRows.push([
+          source.tenantId,
+          source.readingSourceId,
+          section.id,
           ordinal,
-          section_kind: section.ocr ? "ocr" : "native",
-          page_number: section.pageNumber ?? null,
-          title: section.title,
-          character_count: section.text.length,
-          source_html: section.html,
-        });
+          section.ocr ? "ocr" : "native",
+          section.pageNumber ?? null,
+          section.title,
+          section.text.length,
+          section.html,
+        ]);
         for (let start = 0, index = 0; start < section.text.length; index++) {
           const end = Math.min(start + 4000, section.text.length);
-          await insert(q, "book_text_chunks", {
-            tenant_id: source.tenantId,
-            reading_source_id: source.readingSourceId,
-            section_id: section.id,
-            chunk_index: index,
-            start_offset: start,
-            end_offset: end,
-            page_number: section.pageNumber ?? null,
-            body_text: section.text.slice(start, end),
-            extraction_kind: section.ocr ? "ocr" : "native",
-          });
+          chunkRows.push([
+            source.tenantId,
+            source.readingSourceId,
+            section.id,
+            index,
+            start,
+            end,
+            section.pageNumber ?? null,
+            section.text.slice(start, end),
+            section.ocr ? "ocr" : "native",
+          ]);
           start = end;
         }
         if (section.ocr) {
@@ -680,20 +782,72 @@ export class ReaderStore {
           const digest = hash(body);
           if (!section.id.endsWith(`-ocr-${digest}`))
             throw new Error("OCR 章节 ID 与原始结果摘要不符。");
-          await insert(q, "reading_ocr_versions", {
-            tenant_id: source.tenantId,
-            reading_source_id: source.readingSourceId,
-            section_id: section.id,
-            page_number: section.pageNumber ?? null,
-            result_digest: digest,
-            engine: section.ocr.engine,
-            layout: section.ocr.layout,
-            parent_section_id: section.ocr.parent ?? null,
-            result_body: body,
-            created_at: instant(source.createdAt),
-          });
+          ocrRows.push([
+            source.tenantId,
+            source.readingSourceId,
+            section.id,
+            section.pageNumber ?? null,
+            digest,
+            section.ocr.engine,
+            section.ocr.layout,
+            section.ocr.parent ?? null,
+            body,
+            instant(source.createdAt),
+          ]);
         }
       }
+      await insertBatch(
+        q,
+        "book_sections",
+        [
+          "tenant_id",
+          "reading_source_id",
+          "section_id",
+          "ordinal",
+          "section_kind",
+          "page_number",
+          "title",
+          "character_count",
+          "source_html",
+        ],
+        sectionRows,
+        200,
+      );
+      await insertBatch(
+        q,
+        "book_text_chunks",
+        [
+          "tenant_id",
+          "reading_source_id",
+          "section_id",
+          "chunk_index",
+          "start_offset",
+          "end_offset",
+          "page_number",
+          "body_text",
+          "extraction_kind",
+        ],
+        chunkRows,
+        200,
+      );
+      await insertBatch(
+        q,
+        "reading_ocr_versions",
+        [
+          "tenant_id",
+          "reading_source_id",
+          "section_id",
+          "page_number",
+          "result_digest",
+          "engine",
+          "layout",
+          "parent_section_id",
+          "result_body",
+          "created_at",
+        ],
+        ocrRows,
+        100,
+      );
       if (source.book && source.bookCommit) {
         const eventId = readerBookEventId(
           source.tenantId,
@@ -1032,6 +1186,34 @@ export class ReaderStore {
       );
       if (sections.length !== expected.sections.length)
         throw new Error("阅读章节数量不一致。");
+      const allChunks = await q.all<Row>(
+        "SELECT section_id,chunk_index,start_offset,end_offset,page_number,body_text,extraction_kind FROM book_text_chunks WHERE tenant_id=? AND reading_source_id=? ORDER BY section_id,chunk_index",
+        [expected.tenantId, expected.readingSourceId],
+      );
+      const chunksBySection = new Map<string, Row[]>();
+      for (const chunk of allChunks) {
+        const sid = String(chunk.section_id);
+        let list = chunksBySection.get(sid);
+        if (!list) {
+          list = [];
+          chunksBySection.set(sid, list);
+        }
+        list.push(chunk);
+      }
+      const allOcrRows = await q.all<Row>(
+        "SELECT section_id,page_number,result_body,result_digest,engine,layout,parent_section_id FROM reading_ocr_versions WHERE tenant_id=? AND reading_source_id=?",
+        [expected.tenantId, expected.readingSourceId],
+      );
+      const ocrBySection = new Map<string, Row[]>();
+      for (const ocrRow of allOcrRows) {
+        const sid = String(ocrRow.section_id);
+        let list = ocrBySection.get(sid);
+        if (!list) {
+          list = [];
+          ocrBySection.set(sid, list);
+        }
+        list.push(ocrRow);
+      }
       for (const [ordinal, section] of expected.sections.entries()) {
         const saved = sections[ordinal]!;
         if (
@@ -1049,10 +1231,7 @@ export class ReaderStore {
           saved.source_html !== section.html
         )
           throw new Error("阅读章节元数据不一致。");
-        const chunks = await q.all<Row>(
-          "SELECT * FROM book_text_chunks WHERE tenant_id=? AND reading_source_id=? AND section_id=? ORDER BY chunk_index",
-          [expected.tenantId, expected.readingSourceId, section.id],
-        );
+        const chunks = chunksBySection.get(section.id) ?? [];
         const count = Math.ceil(section.text.length / 4000);
         if (chunks.length !== count)
           throw new Error("阅读文本分块数量不一致。");
@@ -1077,10 +1256,7 @@ export class ReaderStore {
           )
             throw new Error("阅读文本分块与原文不一致。");
         }
-        const ocrRows = await q.all<Row>(
-          "SELECT * FROM reading_ocr_versions WHERE tenant_id=? AND reading_source_id=? AND section_id=?",
-          [expected.tenantId, expected.readingSourceId, section.id],
-        );
+        const ocrRows = ocrBySection.get(section.id) ?? [];
         if (ocrRows.length !== (section.ocr ? 1 : 0))
           throw new Error("阅读 OCR 版本数量不一致。");
         if (section.ocr) {
@@ -1214,6 +1390,7 @@ export class ReaderStore {
     readingSourceId: string;
     principalId: string;
     inputId?: string;
+    preauthorization?: ReaderPreauthorization;
   }) {
     const { original } = await this.authorizeSource({
       ...request,
@@ -1306,6 +1483,55 @@ export class ReaderStore {
     return createHash("sha256").update(JSON.stringify({ sources, metadata })).digest("hex");
   }
 
+  /** Trusted host O(1)-per-batch aggregate for already-authorized readable refs. */
+  async workspaceChangeBatchVersion(request: {
+    tenantId: string;
+    principalId: string;
+    refs: ReadonlyArray<{ appId: string; instanceId: string; objectId: string }>;
+  }): Promise<string> {
+    ensureId(request.tenantId, "租户");
+    ensureId(request.principalId, "身份");
+    if (!request.refs.length) return "empty";
+    const uniqueObjectIds = [...new Set(request.refs.map((r) => r.objectId))];
+    const bookIds = [
+      ...new Set(
+        request.refs
+          .filter((r) => r.appId === "morphz.reader")
+          .map((r) => r.objectId),
+      ),
+    ];
+    return this.transaction(async (q) => {
+      const summaries: unknown[] = [];
+      for (let i = 0; i < uniqueObjectIds.length; i += 400) {
+        const batch = uniqueObjectIds.slice(i, i + 400);
+        const placeholders = batch.map(() => "?").join(",");
+        const [sourcesAgg] = await q.all<Row>(
+          `SELECT COUNT(*) AS cnt, MAX(reading_source_id) AS max_id FROM reading_sources WHERE tenant_id=? AND source_object_id IN (${placeholders})`,
+          [request.tenantId, ...batch],
+        );
+        const [positionsAgg] = await q.all<Row>(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(p.revision),0) AS rev_sum, MAX(p.updated_at) AS max_upd FROM reading_positions p JOIN reading_sources s ON s.tenant_id=p.tenant_id AND s.reading_source_id=p.reading_source_id WHERE p.tenant_id=? AND p.principal_id=? AND s.source_object_id IN (${placeholders})`,
+          [request.tenantId, request.principalId, ...batch],
+        );
+        const [marksAgg] = await q.all<Row>(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(m.revision),0) AS rev_sum, COUNT(m.deleted_at) AS del_cnt, MAX(m.updated_at) AS max_upd FROM reading_marks m JOIN reading_sources s ON s.tenant_id=m.tenant_id AND s.reading_source_id=m.reading_source_id WHERE m.tenant_id=? AND m.principal_id=? AND s.source_object_id IN (${placeholders})`,
+          [request.tenantId, request.principalId, ...batch],
+        );
+        summaries.push([sourcesAgg, positionsAgg, marksAgg]);
+      }
+      for (let i = 0; i < bookIds.length; i += 400) {
+        const batch = bookIds.slice(i, i + 400);
+        const placeholders = batch.map(() => "?").join(",");
+        const [booksAgg] = await q.all<Row>(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(head_revision),0) AS rev_sum, COUNT(deleted_at) AS del_cnt, MAX(updated_at) AS max_upd FROM books WHERE tenant_id=? AND book_id IN (${placeholders})`,
+          [request.tenantId, ...batch],
+        );
+        summaries.push(["books", booksAgg]);
+      }
+      return createHash("sha256").update(JSON.stringify(summaries)).digest("hex");
+    }, true);
+  }
+
   /** App-authoritative book head; text/bytes are never read for a watch baseline. */
   async readBookHead(request: { credential: string; bookId: string }) {
     ensureId(request.bookId, "书籍");
@@ -1342,6 +1568,52 @@ export class ReaderStore {
     return { bookId: request.bookId, versionRef };
   }
 
+  async readBookByteRef(request: {
+    credential: string;
+    tenantId: string;
+    readingSourceId: string;
+    principalId: string;
+    inputId?: string;
+    preauthorization?: ReaderPreauthorization;
+  }) {
+    const { original } = await this.authorizeSource({
+      ...request,
+      action: "read",
+    });
+    return this.transaction(async (q) => {
+      const source = await this.checkedSource(
+        q,
+        request.tenantId,
+        request.readingSourceId,
+        original,
+      );
+      if (source.source_kind !== "reader_book")
+        throw new ReaderStorageError("invalid", "此阅读来源不是书籍原件。");
+      const rows = await q.all<Row>(
+        `SELECT r.sha256,r.byte_length
+         FROM books b JOIN book_revisions r ON r.tenant_id=b.tenant_id AND r.book_id=b.book_id
+         WHERE b.tenant_id=? AND b.book_id=? AND r.revision=?`,
+        [
+          request.tenantId,
+          String(source.book_id),
+          safeInteger(source.book_revision as number | string, "书籍版本"),
+        ],
+      );
+      if (rows.length !== 1) throw new Error("书籍原件或章节不完整。");
+      const row = rows[0]!;
+      return {
+        bookId: String(source.book_id),
+        format: String(source.format),
+        revision: safeInteger(
+          source.book_revision as number | string,
+          "书籍版本",
+        ),
+        sha256: String(row.sha256),
+        byteLength: safeInteger(row.byte_length as number | string, "字节长度"),
+      };
+    }, true);
+  }
+
   /** Host-only lookup before deriving a source from an immutable original.
    * A reused ID with a different binding must fail instead of serving stale
    * text or annotations. The caller authorizes the original first.
@@ -1371,6 +1643,37 @@ export class ReaderStore {
     }, true);
   }
 
+  /** Host-only binding check that returns an unforgeable per-store grant
+   * after the owning Host has completed fresh Platform authorization. */
+  async authorizeHostBinding(request: {
+    tenantId: string;
+    principalId: string;
+    inputId?: string;
+    readingSourceId: string;
+    original: ReaderOriginal;
+    action: "read" | "annotate";
+  }): Promise<
+    | { present: true; preauthorization: ReaderPreauthorization }
+    | { present: false }
+  > {
+    const present = await this.hasSourceBinding({
+      tenantId: request.tenantId,
+      readingSourceId: request.readingSourceId,
+      original: request.original,
+    });
+    if (!present) return { present: false };
+    const preauthorization = Object.freeze({}) as ReaderPreauthorization;
+    this.authorizedBindings.set(preauthorization, {
+      tenantId: request.tenantId,
+      principalId: request.principalId,
+      inputId: request.inputId ?? null,
+      readingSourceId: request.readingSourceId,
+      original: request.original,
+      action: request.action,
+    });
+    return { present: true, preauthorization };
+  }
+
   private async source(q: SqlQuery, tenantId: string, readingSourceId: string) {
     const rows = await q.all<Row>(
       "SELECT * FROM reading_sources WHERE tenant_id=? AND reading_source_id=?",
@@ -1389,7 +1692,31 @@ export class ReaderStore {
     inputId?: string;
     action: "read" | "annotate";
     markId?: string;
-  }): Promise<{ original: ReaderOriginal; readingSourceId: string }> {
+    preauthorization?: ReaderPreauthorization;
+  }): Promise<{
+    original: ReaderOriginal;
+    readingSourceId: string;
+    preauthorized: boolean;
+  }> {
+    if (request.preauthorization) {
+      const grant = this.authorizedBindings.get(request.preauthorization);
+      if (
+        grant &&
+        grant.tenantId === request.tenantId &&
+        grant.principalId === request.principalId &&
+        grant.inputId === (request.inputId ?? null) &&
+        (grant.action === request.action ||
+          (grant.action === "annotate" && request.action === "read")) &&
+        (!request.readingSourceId ||
+          request.readingSourceId === grant.readingSourceId)
+      ) {
+        return {
+          original: grant.original,
+          readingSourceId: grant.readingSourceId,
+          preauthorized: true,
+        };
+      }
+    }
     if (!request.credential || request.credential.length > 4096)
       throw new Error("缺少已认证的阅读身份。");
     const actor = await this.authority.resolveActor({
@@ -1443,7 +1770,7 @@ export class ReaderStore {
       inputId: request.inputId,
       action: request.action,
     });
-    return binding;
+    return { ...binding, preauthorized: false };
   }
 
   private async checkedSource(
@@ -1520,6 +1847,7 @@ export class ReaderStore {
     inputId?: string;
     afterOrdinal?: number;
     limit: number;
+    preauthorization?: ReaderPreauthorization;
   }) {
     if (
       !Number.isSafeInteger(request.limit) ||
@@ -1577,6 +1905,7 @@ export class ReaderStore {
     inputId?: string;
     offset: number;
     limit: number;
+    preauthorization?: ReaderPreauthorization;
   }) {
     if (
       !Number.isSafeInteger(request.offset) ||
@@ -1627,6 +1956,7 @@ export class ReaderStore {
     sectionId: string;
     principalId: string;
     inputId?: string;
+    preauthorization?: ReaderPreauthorization;
   }) {
     const { original } = await this.authorizeSource({
       ...request,
@@ -1675,6 +2005,7 @@ export class ReaderStore {
     sectionId: string;
     principalId: string;
     inputId?: string;
+    preauthorization?: ReaderPreauthorization;
   }) {
     const { original } = await this.authorizeSource({
       ...request,
@@ -1752,6 +2083,7 @@ export class ReaderStore {
     readingSourceId: string;
     principalId: string;
     inputId?: string;
+    preauthorization?: ReaderPreauthorization;
   }) {
     const { original } = await this.authorizeSource({
       ...request,
@@ -1799,6 +2131,7 @@ export class ReaderStore {
     inputId?: string;
     page: number;
     result: ReadingOcr;
+    preauthorization?: ReaderPreauthorization;
   }): Promise<string> {
     if (
       !Number.isSafeInteger(request.page) ||
@@ -1951,6 +2284,7 @@ export class ReaderStore {
     principalId: string;
     inputId?: string;
     page: number;
+    preauthorization?: ReaderPreauthorization;
   }): Promise<string | null> {
     if (
       !Number.isSafeInteger(request.page) ||
@@ -1997,6 +2331,7 @@ export class ReaderStore {
     sectionId: string;
     principalId: string;
     inputId?: string;
+    preauthorization?: ReaderPreauthorization;
   }): Promise<ReadingOcr> {
     const { original } = await this.authorizeSource({
       ...request,
@@ -2087,32 +2422,51 @@ export class ReaderStore {
       if (receipts.length) {
         if (receipts[0]!.request_hash !== requestHash)
           throw new ReaderStorageError("conflict", "命令 ID 已用于不同请求。");
-        return {
-          id: String(receipts[0]!.result_ref),
-          revision: safeInteger(
-            receipts[0]!.result_revision as number | string,
-            "回执修订",
-          ),
-        };
+        const receiptId = String(receipts[0]!.result_ref);
+        const receiptRevision = safeInteger(
+          receipts[0]!.result_revision as number | string,
+          "回执修订",
+        );
+        if (action.action === "save-position")
+          return { id: receiptId, revision: receiptRevision };
+        const replayedRows = mark
+          ? [mark]
+          : await q.all<Row>(
+              "SELECT mark_id,section_id,start_offset,end_offset,quote_text,kind,color,note_text,revision,created_at,updated_at,deleted_at FROM reading_marks WHERE tenant_id=? AND mark_id=? AND principal_id=?",
+              [request.tenantId, receiptId, request.principalId],
+            );
+        if (replayedRows.length === 1) {
+          return {
+            id: receiptId,
+            revision: receiptRevision,
+            mark: markFromRow(
+              replayedRows[0]!,
+              String(source.source_locator_id),
+              readingSourceId,
+            ),
+          };
+        }
+        return { id: receiptId, revision: receiptRevision };
       }
       let id: string;
       let revision: number;
+      let markResult: ReturnType<typeof markFromRow> | undefined;
       const now = new Date().toISOString();
       if (action.action === "mark-add" || action.action === "save-position") {
         if (action.location.sourceId !== source.source_locator_id)
           throw new Error("原文定位与原件版本不符。");
         const location = action.location;
-        const selected = await this.sectionSlice(
-          q,
-          request.tenantId,
-          readingSourceId,
-          location.sectionId,
-          location.start,
-          Math.max(1, location.end - location.start),
-        );
-        if (location.end > selected.totalCharacters)
-          throw new Error("阅读位置超出原文。");
         if (action.action === "mark-add") {
+          const selected = await this.sectionSlice(
+            q,
+            request.tenantId,
+            readingSourceId,
+            location.sectionId,
+            location.start,
+            Math.max(1, location.end - location.start),
+          );
+          if (location.end > selected.totalCharacters)
+            throw new Error("阅读位置超出原文。");
           if (
             action.kind !== "bookmark" &&
             (location.start === location.end ||
@@ -2124,7 +2478,7 @@ export class ReaderStore {
           if (action.kind === "note" && !action.note.trim())
             throw new Error("批注内容不能为空。");
           const duplicates = await q.all<Row>(
-            "SELECT mark_id,revision FROM reading_marks WHERE tenant_id=? AND reading_source_id=? AND principal_id=? AND section_id=? AND start_offset=? AND end_offset=? AND kind=? AND color=? AND note_text=? AND deleted_at IS NULL ORDER BY created_at,mark_id LIMIT 1",
+            "SELECT mark_id,section_id,start_offset,end_offset,quote_text,kind,color,note_text,revision,created_at,updated_at,deleted_at FROM reading_marks WHERE tenant_id=? AND reading_source_id=? AND principal_id=? AND section_id=? AND start_offset=? AND end_offset=? AND kind=? AND color=? AND note_text=? AND deleted_at IS NULL ORDER BY created_at,mark_id LIMIT 1",
             [
               request.tenantId,
               readingSourceId,
@@ -2142,6 +2496,11 @@ export class ReaderStore {
             revision = safeInteger(
               duplicates[0]!.revision as number | string,
               "标注修订",
+            );
+            markResult = markFromRow(
+              duplicates[0]!,
+              String(source.source_locator_id),
+              readingSourceId,
             );
           } else {
             id = randomUUID();
@@ -2163,8 +2522,38 @@ export class ReaderStore {
               updated_at: now,
               deleted_at: null,
             });
+            markResult = {
+              id,
+              readingSourceId,
+              location: {
+                sourceId: String(source.source_locator_id),
+                sectionId: location.sectionId,
+                start: location.start,
+                end: location.end,
+              },
+              quote: action.quote,
+              kind: action.kind,
+              color: action.color,
+              note: action.note,
+              revision,
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: null,
+            };
           }
         } else {
+          const sections = await q.all<Row>(
+            "SELECT character_count FROM book_sections WHERE tenant_id=? AND reading_source_id=? AND section_id=?",
+            [request.tenantId, readingSourceId, location.sectionId],
+          );
+          if (sections.length !== 1)
+            throw new ReaderStorageError("not_found", "章节不存在。");
+          const totalCharacters = safeInteger(
+            sections[0]!.character_count as number | string,
+            "章节长度",
+          );
+          if (location.end > totalCharacters)
+            throw new Error("阅读位置超出原文。");
           id = readingSourceId;
           revision = action.expectedRevision + 1;
           const fields = [
@@ -2228,21 +2617,45 @@ export class ReaderStore {
             )) !== 1
           )
             throw new ReaderStorageError("conflict", "标注已在其他位置更新。");
-        } else if (
-          (await q.change(
-            "UPDATE reading_marks SET deleted_at=?,revision=?,updated_at=? WHERE tenant_id=? AND mark_id=? AND principal_id=? AND revision=?",
-            [
-              action.action === "mark-remove" ? now : null,
-              revision,
-              now,
-              request.tenantId,
-              id,
-              request.principalId,
-              action.expectedRevision,
-            ],
-          )) !== 1
-        )
-          throw new ReaderStorageError("conflict", "标注已在其他位置更新。");
+          markResult = {
+            ...markFromRow(
+              mark!,
+              String(source.source_locator_id),
+              readingSourceId,
+            ),
+            note: action.note,
+            color: action.color,
+            revision,
+            updatedAt: now,
+          };
+        } else {
+          const nextDeletedAt = action.action === "mark-remove" ? now : null;
+          if (
+            (await q.change(
+              "UPDATE reading_marks SET deleted_at=?,revision=?,updated_at=? WHERE tenant_id=? AND mark_id=? AND principal_id=? AND revision=?",
+              [
+                nextDeletedAt,
+                revision,
+                now,
+                request.tenantId,
+                id,
+                request.principalId,
+                action.expectedRevision,
+              ],
+            )) !== 1
+          )
+            throw new ReaderStorageError("conflict", "标注已在其他位置更新。");
+          markResult = {
+            ...markFromRow(
+              mark!,
+              String(source.source_locator_id),
+              readingSourceId,
+            ),
+            revision,
+            updatedAt: now,
+            deletedAt: nextDeletedAt,
+          };
+        }
       }
       await insert(q, "reader_command_receipts", {
         tenant_id: request.tenantId,
@@ -2253,7 +2666,7 @@ export class ReaderStore {
         result_revision: revision,
         committed_at: now,
       });
-      return { id, revision };
+      return markResult ? { id, revision, mark: markResult } : { id, revision };
     });
   }
 
@@ -2270,6 +2683,7 @@ export class ReaderStore {
     after?: string;
     offset?: number;
     limit: number;
+    preauthorization?: ReaderPreauthorization;
   }) {
     if (
       !Number.isSafeInteger(request.limit) ||
@@ -2385,24 +2799,11 @@ export class ReaderStore {
         values,
       );
       const hasMore = rows.length > request.limit;
-      const marks = rows.slice(0, request.limit).map((row) => ({
-        id: String(row.mark_id),
-        readingSourceId: request.readingSourceId,
-        location: {
-          sourceId: String(source.source_locator_id),
-          sectionId: String(row.section_id),
-          start: safeInteger(row.start_offset as number | string, "标注起点"),
-          end: safeInteger(row.end_offset as number | string, "标注终点"),
-        },
-        quote: String(row.quote_text),
-        kind: String(row.kind),
-        color: String(row.color),
-        note: String(row.note_text),
-        revision: safeInteger(row.revision as number | string, "标注修订"),
-        createdAt: String(row.created_at),
-        updatedAt: String(row.updated_at),
-        deletedAt: row.deleted_at === null ? null : String(row.deleted_at),
-      }));
+      const marks = rows
+        .slice(0, request.limit)
+        .map((row) =>
+          markFromRow(row, String(source.source_locator_id), request.readingSourceId),
+        );
       const last = marks.at(-1);
       return {
         marks,

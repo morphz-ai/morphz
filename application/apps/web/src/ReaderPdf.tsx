@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPage } from "./PdfReader.js";
+import { readerBookCache } from "./cache/workspace-caches.js";
 
 /** Lazy: the PDF engine does not increase the normal conversation startup cost. */
 export default function ReaderPdf({
@@ -18,35 +19,59 @@ export default function ReaderPdf({
   line?: number;
   zoom?: number;
 }) {
-  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null),
+  const docUrl = url ?? `/api/assets/${assetId}`;
+  const initialEntry = readerBookCache.pdfDocs.get(docUrl);
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(
+    initialEntry?.doc ?? null,
+  ),
     [error, setError] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(700);
   useEffect(() => {
-    setPdf(null);
     setError("");
-    const task = getDocument({
-      url: url ?? `/api/assets/${assetId}`,
-      cMapUrl: "/pdfjs/cmaps/",
-      cMapPacked: true,
-      standardFontDataUrl: "/pdfjs/standard_fonts/",
-      wasmUrl: "/pdfjs/wasm/",
-      useSystemFonts: false,
-      verbosity: 0,
-    });
+    const existing = readerBookCache.pdfDocs.get(docUrl);
+    if (existing?.doc) {
+      setPdf(existing.doc);
+      return;
+    }
+    setPdf(null);
     let stopped = false;
-    void task.promise
+    const entry = existing ?? (() => {
+      const task = getDocument({
+        url: docUrl,
+        cMapUrl: "/pdfjs/cmaps/",
+        cMapPacked: true,
+        standardFontDataUrl: "/pdfjs/standard_fonts/",
+        wasmUrl: "/pdfjs/wasm/",
+        useSystemFonts: false,
+        verbosity: 0,
+      });
+      const created: {
+        promise: Promise<PDFDocumentProxy>;
+        doc?: PDFDocumentProxy;
+      } = {
+        promise: task.promise.then((doc) => {
+          created.doc = doc;
+          return doc;
+        }),
+      };
+      readerBookCache.pdfDocs.set(docUrl, created);
+      return created;
+    })();
+    void entry.promise
       .then((p) => {
         if (!stopped) setPdf(p);
       })
       .catch(() => {
+        if (readerBookCache.pdfDocs.peek(docUrl) === entry) {
+          readerBookCache.pdfDocs.delete(docUrl);
+        }
         if (!stopped) setError("PDF 原页无法读取，请重新打开。");
       });
     return () => {
       stopped = true;
-      void task.destroy();
     };
-  }, [assetId, url]);
+  }, [docUrl]);
   useEffect(() => {
     const observer = new ResizeObserver((entries) =>
       setWidth(Math.max(200, Math.min(1000, entries[0]!.contentRect.width))),

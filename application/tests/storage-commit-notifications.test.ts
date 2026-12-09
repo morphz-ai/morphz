@@ -12,6 +12,7 @@ import {
   observeSqlChanges,
   postgresChangeSource,
   postgresCommitChannel,
+  postgresNotifyOrigin,
   publishSqliteCommit,
   setPostgresListenClientFactoryForTest,
   sqliteChangeSource,
@@ -768,6 +769,68 @@ test("Postgres COMMIT 后进程内 publishSqlCommit 立即异步通知同进程�
     publishSqlCommit(q, source);
     await pause(20);
     assert.equal(hints.length, 1);
+  } finally {
+    await subscription.close();
+    setPostgresListenClientFactoryForTest(undefined);
+  }
+});
+
+test("Postgres 同进程 pg_notify 回显不重复触发；外部进程通知正常送达", async () => {
+  const listeners = new Map<string, (...args: any[]) => void>();
+  const notifiedPayloads: Array<{ channel: string; payload: string }> = [];
+  setPostgresListenClientFactoryForTest(() => ({
+    on(event: string, listener: (...args: any[]) => void) {
+      listeners.set(event, listener);
+      return this;
+    },
+    async connect() {},
+    async query() {
+      return { rows: [] };
+    },
+    async end() {},
+  }));
+  const schema = "u_test_dedup_schema";
+  const channel = postgresCommitChannel(schema);
+  const source = postgresChangeSource(
+    { connectionString: "postgres://localhost:5432/test_dedup_commit" },
+    schema,
+  );
+  const hints: SqlChangeHint[] = [];
+  const subscription = observeSqlChanges(source, (hint) => {
+    hints.push(hint);
+  });
+  try {
+    await subscription.ready;
+    await until(() => hints.some((hint) => hint.reason === "resync"));
+    hints.length = 0;
+    const client = {
+      async query(sql: string, values?: unknown[]) {
+        if (sql.startsWith("INSERT")) return { command: "INSERT", rowCount: 1, rows: [] };
+        if (sql.includes("pg_notify"))
+          notifiedPayloads.push({
+            channel: String(values?.[0] ?? ""),
+            payload: String(values?.[1] ?? ""),
+          });
+        return { command: "SELECT", rowCount: 0, rows: [] };
+      },
+    } as unknown as import("pg").PoolClient;
+    const q = postgresQuery(client);
+    await q.change("INSERT INTO demo VALUES (?)", ["v1"]);
+    await prepareSqlCommit(q, source);
+    assert.equal(notifiedPayloads.length, 1);
+    assert.equal(notifiedPayloads[0]!.payload, postgresNotifyOrigin());
+    publishSqlCommit(q, source);
+    await until(() => hints.length === 1);
+    // Delayed remote LISTEN echo with our own origin nonce must be ignored.
+    listeners.get("notification")?.({
+      channel: notifiedPayloads[0]!.channel,
+      payload: notifiedPayloads[0]!.payload,
+    });
+    await pause(30);
+    assert.equal(hints.length, 1, "same-process pg_notify echo must not trigger a second read");
+    // Cross-process notification (empty or foreign origin) still delivers.
+    listeners.get("notification")?.({ channel, payload: "" });
+    await until(() => hints.length === 2);
   } finally {
     await subscription.close();
     setPostgresListenClientFactoryForTest(undefined);

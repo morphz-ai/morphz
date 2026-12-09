@@ -143,6 +143,7 @@ export class SpeechStreams {
       current.ready = current.duplex.ready;
       current.timer = setInterval(() => {
         if (terminal(current)) return;
+        if (Date.now() - current.lastAudio <= 15000) return;
         void Promise.resolve()
           .then(() => current.check())
           .then(() => {

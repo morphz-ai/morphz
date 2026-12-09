@@ -19,6 +19,7 @@ import {
   DialogClose,
   DialogHeader,
   DialogTitle,
+  FieldError,
 } from "./components/ui/index.js";
 import {
   pngBase64,
@@ -185,6 +186,7 @@ export function MessageShareDialog({
       data-quote-ignore="true"
       data-expanded={zoomed}
       initialFocus={close}
+      lightDismiss={!busy}
       busy={!!busy}
       size="lg"
       onClose={onClose}
@@ -196,7 +198,7 @@ export function MessageShareDialog({
           : undefined
       }
     >
-      <DialogHeader className="items-center">
+      <DialogHeader>
         <DialogTitle>分享图片</DialogTitle>
         <div
           className="message-share-templates"
@@ -252,6 +254,23 @@ export function MessageShareDialog({
           </div>
         )
       )}
+      {error && (
+        <FieldError
+          className="message-share-error flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>{error}</span>
+          {(!pictures.length || renderedTemplate !== template) &&
+            !generating && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setAttempt(attempt + 1)}
+              >
+                重新生成
+              </Button>
+            )}
+        </FieldError>
+      )}
       <div className="message-share-toolbar">
         <div className="message-share-preview-controls">
           {generating && picture && (
@@ -267,13 +286,13 @@ export function MessageShareDialog({
             >
               <Tooltip label="上一张">
                 <Button
-                  unstyled
-                  className="icon-button"
+                  variant="ghost"
+                  size="icon-sm"
                   aria-label="上一张"
                   disabled={page === 0 || !!busy}
                   onClick={() => setPage(page - 1)}
                 >
-                  <ChevronLeft />
+                  <ChevronLeft aria-hidden="true" />
                 </Button>
               </Tooltip>
               <span aria-live="polite">
@@ -281,32 +300,33 @@ export function MessageShareDialog({
               </span>
               <Tooltip label="下一张">
                 <Button
-                  unstyled
-                  className="icon-button"
+                  variant="ghost"
+                  size="icon-sm"
                   aria-label="下一张"
                   disabled={page === pictures.length - 1 || !!busy}
                   onClick={() => setPage(page + 1)}
                 >
-                  <ChevronRight />
+                  <ChevronRight aria-hidden="true" />
                 </Button>
               </Tooltip>
             </div>
           )}
           <Button
-            unstyled
+            variant="ghost"
+            size="sm"
             className="message-share-zoom"
             aria-label={zoomed ? "适应窗口" : "放大预览"}
             aria-pressed={zoomed}
             disabled={!picture || generating || !!busy}
             onClick={() => setZoomed(!zoomed)}
           >
-            {zoomed ? <ZoomOut /> : <ZoomIn />}
+            {zoomed ? <ZoomOut aria-hidden="true" /> : <ZoomIn aria-hidden="true" />}
             {zoomed ? "适应" : "放大"}
           </Button>
         </div>
-        <div className="dialog-actions message-share-actions">
+        <div className="message-share-actions">
           <Button
-            unstyled
+            variant="secondary"
             className="message-share-copy"
             data-complete={completed.copy || undefined}
             disabled={
@@ -314,7 +334,7 @@ export function MessageShareDialog({
             }
             onClick={() => void output(false)}
           >
-            {completed.copy ? <Check /> : <Copy />}
+            {completed.copy ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
             <span className="message-share-action-label" aria-live="polite">
               {busy === "copy"
                 ? "复制中…"
@@ -343,22 +363,6 @@ export function MessageShareDialog({
           </Button>
         </div>
       </div>
-      {error && (
-        <div className="message-share-error" role="alert">
-          <p>{error}</p>
-          {(!pictures.length || renderedTemplate !== template) &&
-            !generating && (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="secondary-action"
-                onClick={() => setAttempt(attempt + 1)}
-              >
-                重新生成
-              </Button>
-            )}
-        </div>
-      )}
       <div className="message-share-renderer" aria-hidden="true" inert>
         <div
           className="message-share-sheet"

@@ -52,6 +52,7 @@ import {
   type CognitiveAppHostOptions,
 } from "./cognitive-app-host.js";
 import { sourceContainsSelection } from "./platform-message-source.js";
+import type { WorkspaceChangeDomain } from "../../core/src/workspace-changes.js";
 import {
   authorizeCognitiveAppInputObject,
   authorizeCognitiveAppInputTarget,
@@ -154,6 +155,7 @@ async function postgresApplicationBindings(
       max: 1,
     });
     let client: PoolClient | undefined;
+    let rollbackFailed = false;
     try {
       client = await pool.connect();
       await client.query("BEGIN");
@@ -194,10 +196,16 @@ async function postgresApplicationBindings(
       bindings[kind] = binding.binding_id;
       await client.query("COMMIT");
     } catch (error) {
-      if (client) await client.query("ROLLBACK");
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          rollbackFailed = true;
+        }
+      }
       throw error;
     } finally {
-      client?.release();
+      client?.release(rollbackFailed);
       await pool.end();
     }
   }
@@ -456,38 +464,8 @@ export async function openApplicationDomainsHost(
     async verifyApplicationObject(request) {
       if (request.tenantId !== tenantId || request.proof !== request.receiptId)
         return false;
-      if (
-        request.instanceId === instanceIds.objects &&
-        objects &&
-        (await objects.verifyCommittedRename({
-          tenantId: request.tenantId,
-          principalId: request.principalId,
-          actantId: request.actantId,
-          runtimeInputId: request.runtimeInputId,
-          runtimeTaskRunEventId: request.runtimeTaskRunEventId,
-          objectId: request.objectId,
-          projectId: request.projectId,
-          kind: request.kind,
-          title: request.title,
-          versionRef: request.versionRef,
-          receiptId: request.receiptId,
-        }))
-      )
-        return true;
-      if (
-        request.instanceId === instanceIds.objects &&
-        (request.kind === "document" ||
-          request.kind === "image" ||
-          request.kind === "interactive") &&
-        objects
-      )
-        return objects[
-          request.kind === "image"
-            ? "verifyCommittedImage"
-            : request.kind === "interactive"
-              ? "verifyCommittedInteractive"
-              : "verifyCommittedDocument"
-        ]({
+      if (request.instanceId === instanceIds.objects && objects)
+        return objects.verifyCommittedAny({
           tenantId: request.tenantId,
           principalId: request.principalId,
           actantId: request.actantId,
@@ -505,32 +483,18 @@ export async function openApplicationDomainsHost(
         request.kind === "script" &&
         studio
       ) {
-        const proof = {
+        return studio.verifyCommittedCatalogEvent({
           tenantId: request.tenantId,
           principalId: request.principalId,
           actantId: request.actantId,
           runtimeInputId: request.runtimeInputId,
           runtimeTaskRunEventId: request.runtimeTaskRunEventId,
           productionId: request.objectId,
+          projectId: request.projectId,
           title: request.title,
           versionRef: request.versionRef,
           receiptId: request.receiptId,
-        };
-        return (
-          (await studio.verifyCommittedProduction({
-            ...proof,
-            projectId: request.projectId,
-          })) ||
-          (await studio.verifyCommittedProductionUpdate(proof)) ||
-          (await studio.verifyCommittedProductionRename(proof)) ||
-          (await studio.verifyCommittedExport(proof)) ||
-          (await studio.verifyCommittedWorkflow(proof)) ||
-          (await studio.verifyCommittedReview(proof)) ||
-          (await studio.verifyCommittedItemCreation(proof)) ||
-          (await studio.verifyCommittedItemRevision(proof)) ||
-          (await studio.verifyCommittedCandidateSubmission(proof)) ||
-          (await studio.verifyCommittedCandidateDecision(proof))
-        );
+        });
       }
       if (
         request.instanceId === instanceIds.reader &&
@@ -1025,130 +989,225 @@ export async function openApplicationDomainsHost(
         service: cognitiveHost.service,
         views: cognitiveHost.views,
       },
-      workspaceChanges: {
-        sources: [
-          platform.changeSource(),
-          contentObjects.changeSource(),
-          contentBrowser.changeSource(),
-          contentReader.changeSource(),
-          contentStudio.changeSource(),
-        ],
-        async readVersion(access: AccessContext, assertActive: () => void) {
-          return human.withSession(access, assertActive, async (actor) => {
-            const before = await platform.workspaceChangeVersion(actor);
-            const readable = async (read: () => Promise<unknown>) => {
-              try {
-                return await read();
-              } catch {
-                assertActive();
-                return "unavailable";
+      workspaceChanges: (() => {
+        const platformSource = platform.changeSource();
+        const objectsSource = contentObjects.changeSource();
+        const browserSource = contentBrowser.changeSource();
+        const readerSource = contentReader.changeSource();
+        const studioSource = contentStudio.changeSource();
+        const sourceDomains = new Map<string, WorkspaceChangeDomain>([
+          [platformSource.identity, "platform"],
+          [objectsSource.identity, "objects"],
+          [browserSource.identity, "bookmarks"],
+          [readerSource.identity, "reader"],
+          [studioSource.identity, "script-studio"],
+        ]);
+        type CachedObserverDomains = {
+          agentId: string | null;
+          platformResult: Awaited<ReturnType<typeof platform.workspaceChangeVersion>>;
+          refsKey: string;
+          objectsVersion: string;
+          scriptStudioVersion: string;
+          readerVersion: string;
+          bookmarksVersion: string;
+          profileRuntimeVersion: string;
+        };
+        const observerCache = new WeakMap<AccessContext, CachedObserverDomains>();
+        return {
+          sources: [
+            platformSource,
+            objectsSource,
+            browserSource,
+            readerSource,
+            studioSource,
+          ],
+          sourceDomains,
+          async readVersion(
+            access: AccessContext,
+            assertActive: () => void,
+            dirtySources?: ReadonlySet<WorkspaceChangeDomain>,
+          ) {
+            return human.withSession(access, assertActive, async (actor) => {
+              const previous = observerCache.get(access);
+              const full = !dirtySources || !previous;
+              const platformDirty = full || dirtySources.has("platform");
+              const before = platformDirty
+                ? await platform.workspaceChangeVersion(actor, {
+                    cachedAgentId: full ? undefined : previous?.agentId,
+                  })
+                : previous.platformResult;
+              const readable = async <T>(read: () => Promise<T>): Promise<T | "unavailable"> => {
+                try {
+                  return await read();
+                } catch {
+                  assertActive();
+                  return "unavailable";
+                }
+              };
+              const refsKey = createHash("sha256")
+                .update(JSON.stringify(before.contentRefs))
+                .digest("hex");
+              const accessUnchanged =
+                Boolean(previous) &&
+                previous!.platformResult.accessVersion === before.accessVersion;
+              const refsUnchanged =
+                accessUnchanged && previous!.refsKey === refsKey;
+              const objectIds = before.contentRefs
+                .filter((r) => r.appId === "morphz.objects")
+                .map((r) => r.objectId);
+              const scriptIds = before.contentRefs
+                .filter((r) => r.appId === "morphz.script-studio")
+                .map((r) => r.objectId);
+              const readerRefs = before.contentRefs;
+              const readObjects =
+                full || !refsUnchanged || dirtySources.has("objects");
+              const readStudio =
+                full || !refsUnchanged || dirtySources.has("script-studio");
+              const readReader =
+                full || !refsUnchanged || dirtySources.has("reader");
+              const readBookmarks =
+                full || !accessUnchanged || dirtySources.has("bookmarks");
+              const readProfileRuntime = full || dirtySources.has("runtime");
+              const [
+                objectsVersion,
+                scriptStudioVersion,
+                readerVersion,
+                bookmarksVersion,
+                profileRuntimeVersion,
+              ] = await Promise.all([
+                readObjects
+                  ? readable(() =>
+                      contentObjects.workspaceChangeBatchVersion({
+                        tenantId: before.tenantId,
+                        objectIds,
+                      }),
+                    )
+                  : Promise.resolve(previous!.objectsVersion),
+                readStudio
+                  ? readable(() =>
+                      contentStudio.workspaceChangeBatchVersion({
+                        tenantId: before.tenantId,
+                        productionIds: scriptIds,
+                      }),
+                    )
+                  : Promise.resolve(previous!.scriptStudioVersion),
+                readReader
+                  ? readable(() =>
+                      contentReader.workspaceChangeBatchVersion({
+                        tenantId: before.tenantId,
+                        principalId: before.principalId,
+                        refs: readerRefs,
+                      }),
+                    )
+                  : Promise.resolve(previous!.readerVersion),
+                readBookmarks
+                  ? readable(() =>
+                      contentBrowser.workspaceChangeSummary({
+                        tenantId: before.tenantId,
+                        ownerPrincipalId: before.principalId,
+                      }),
+                    )
+                  : Promise.resolve(previous!.bookmarksVersion),
+                readProfileRuntime
+                  ? readable(async () => {
+                      const snapshot = await profiles.readChangeMetadata(
+                        actor,
+                        assertActive,
+                      );
+                      return JSON.stringify([
+                        snapshot.human.revision,
+                        snapshot.human.available,
+                        snapshot.agent.id,
+                        snapshot.agent.revision,
+                        snapshot.agent.available,
+                      ]);
+                    })
+                  : Promise.resolve(previous!.profileRuntimeVersion),
+              ]);
+              assertActive();
+              // In Team mode, verify platform access revision once at end so
+              // an in-flight revoke cannot publish stale metadata.
+              const after = identity
+                ? await platform.workspaceChangeVersion(actor, {
+                    cachedAgentId: before.agentId,
+                  })
+                : before;
+              assertActive();
+              const intact = before.accessVersion === after.accessVersion;
+              const finalObjects = intact ? String(objectsVersion) : "revoked";
+              const finalStudio = intact ? String(scriptStudioVersion) : "revoked";
+              const finalReader = intact ? String(readerVersion) : "revoked";
+              const finalBookmarks = intact ? String(bookmarksVersion) : "revoked";
+              const finalProfileRuntime = intact
+                ? String(profileRuntimeVersion)
+                : "revoked";
+              const domainVersions: Record<WorkspaceChangeDomain, string> = {
+                platform: after.domainVersions.platform,
+                notifications: after.domainVersions.notifications,
+                profile: createHash("sha256")
+                  .update(
+                    JSON.stringify([
+                      after.domainVersions.profile,
+                      finalProfileRuntime,
+                    ]),
+                  )
+                  .digest("hex"),
+                objects: finalObjects,
+                "script-studio": finalStudio,
+                reader: finalReader,
+                bookmarks: finalBookmarks,
+                runtime: "",
+                ocr: "",
+              };
+              if (intact) {
+                observerCache.set(access, {
+                  agentId: after.agentId ?? null,
+                  platformResult: after,
+                  refsKey,
+                  objectsVersion: finalObjects,
+                  scriptStudioVersion: finalStudio,
+                  readerVersion: finalReader,
+                  bookmarksVersion: finalBookmarks,
+                  profileRuntimeVersion: finalProfileRuntime,
+                });
+              } else {
+                observerCache.delete(access);
               }
-            };
-            const mapBounded = async <T, R>(
-              items: readonly T[],
-              concurrency: number,
-              worker: (item: T) => Promise<R>,
-            ): Promise<R[]> => {
-              const results = new Array<R>(items.length);
-              let nextIndex = 0;
-              const workers = Array.from(
-                { length: Math.min(concurrency, items.length) },
-                async () => {
-                  while (nextIndex < items.length) {
-                    const currentIndex = nextIndex++;
-                    results[currentIndex] = await worker(items[currentIndex]!);
-                  }
-                },
-              );
-              await Promise.all(workers);
-              return results;
-            };
-            const [originals, bookmarks, profile] = await Promise.all([
-              mapBounded(before.contentRefs, 4, async (ref) => {
-                const [primary, reader] = await Promise.all([
-                  ref.appId === "morphz.objects"
-                    ? readable(() =>
-                        contentObjects.workspaceChangeVersion({
-                          credential: actor.credential,
-                          objectId: ref.objectId,
-                        }),
-                      )
-                    : ref.appId === "morphz.script-studio"
-                      ? readable(() =>
-                          contentStudio.readProductionHead({
-                            credential: actor.credential,
-                            productionId: ref.objectId,
-                          }),
-                        )
-                      : ref.appId === "morphz.reader"
-                        ? readable(() =>
-                            contentReader.readBookHead({
-                              credential: actor.credential,
-                              bookId: ref.objectId,
-                            }),
-                          )
-                        : Promise.resolve(null),
-                  readable(() =>
-                    contentReader.workspaceChangeVersion({
-                      credential: actor.credential,
-                      ...ref,
+              return {
+                version: createHash("sha256")
+                  .update(
+                    JSON.stringify({
+                      platform: after.version,
+                      ...(intact
+                        ? {
+                            objects: finalObjects,
+                            scriptStudio: finalStudio,
+                            reader: finalReader,
+                            bookmarks: finalBookmarks,
+                            profileRuntime: finalProfileRuntime,
+                          }
+                        : {}),
                     }),
-                  ),
-                ]);
-                return [ref.appId, ref.objectId, primary, reader];
-              }),
-              readable(() => contentBrowser.workspaceChangeVersion(actor)),
-              readable(async () => {
-                const snapshot = await profiles.readChangeMetadata(
-                  actor,
-                  assertActive,
-                );
-                return [
-                  snapshot.human.revision,
-                  snapshot.human.available,
-                  snapshot.agent.id,
-                  snapshot.agent.revision,
-                  snapshot.agent.available,
-                ];
-              }),
-            ]);
-            assertActive();
-            // A grant removed during an app read never re-publishes its old proof.
-            // Frames contain only invalidation, so a changed grant clears Client
-            // protected projections before any independent re-read.
-            // Single-owner personal workspaces cannot experience concurrent team
-            // revocation during this read, so avoid a duplicate remote roundtrip.
-            const after = identity
-              ? await platform.workspaceChangeVersion(actor)
-              : before;
-            assertActive();
-            return {
-              version: createHash("sha256")
-                .update(
-                  JSON.stringify({
-                    platform: after.version,
-                    ...(before.accessVersion === after.accessVersion
-                      ? { originals, bookmarks, profile }
-                      : {}),
-                  }),
-                )
-                .digest("hex"),
-              accessVersion: after.accessVersion,
-              projectIds: after.projectIds,
-            };
-          });
-        },
-        async readAccessVersion(
-          access: AccessContext,
-          assertActive: () => void,
-        ) {
-          return human.withSession(access, assertActive, async (actor) => {
-            const current = await platform.runtimeStatusAccessRevision(actor);
-            assertActive();
-            return current;
-          });
-        },
-      },
+                  )
+                  .digest("hex"),
+                accessVersion: after.accessVersion,
+                projectIds: after.projectIds,
+                domainVersions,
+              };
+            });
+          },
+          async readAccessVersion(
+            access: AccessContext,
+            assertActive: () => void,
+          ) {
+            return human.withSession(access, assertActive, async (actor) => {
+              const current = await platform.runtimeStatusAccessRevision(actor);
+              assertActive();
+              return current;
+            });
+          },
+        };
+      })(),
       work: { authority: human, service: work },
       content: {
         authority: human,

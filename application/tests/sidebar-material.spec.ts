@@ -77,10 +77,10 @@ test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不�
       await other.hover();
       await expect(selected).toHaveCSS("background-image", "none");
       await expect(other).toHaveCSS("background-image", "none");
-      await expect(selected).toHaveCSS("box-shadow", "none");
+      await expect(selected).not.toHaveCSS("box-shadow", "none");
       const selectedPaint = await paint(selected, sidebarFill);
       const hoveredPaint = await paint(other, sidebarFill);
-      expect(selectedPaint.rawBackground[3]).toBe(255);
+      expect(selectedPaint.rawBackground[3]).toBeGreaterThan(0);
       expect(selectedPaint.background).not.toEqual(hoveredPaint.background);
       expect(selectedPaint.contrast).toBeGreaterThanOrEqual(4.5);
       expect(hoveredPaint.contrast).toBeGreaterThanOrEqual(4.5);
@@ -179,13 +179,10 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
     document.documentElement.dataset.appearance = "dark";
     document.querySelector<HTMLElement>(".app")!.dataset.appearance = "dark";
   });
-  expect((await paint(page.locator(".sidebar"))).rawBackground).toEqual([
-    18, 18, 20, 255,
-  ]);
-  await expect(page.locator(".app")).toHaveCSS(
-    "background-color",
-    "rgb(18, 18, 20)",
-  );
+  expect((await paint(page.locator(".sidebar"))).rawBackground[3]).toBe(0);
+  const appNativeAlpha = (await paint(page.locator(".app"))).rawBackground[3]!;
+  expect(appNativeAlpha).toBeGreaterThan(0);
+  expect(appNativeAlpha).toBeLessThan(255);
   expect((await paint(page.locator(".workspace-canvas"))).rawBackground).toEqual(
     [27, 27, 31, 255],
   );
@@ -207,7 +204,7 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
   expect(inactiveSelection.background).not.toEqual(activeSelection.background);
   expect(inactiveSelection.contrast).toBeGreaterThanOrEqual(4.5);
   expect(await selected.boundingBox()).toEqual(activeBounds);
-  expect((await paint(side)).rawBackground).toEqual([18, 18, 20, 255]);
+  expect((await paint(side)).rawBackground[3]).toBe(0);
   await page.evaluate(() =>
     (window as any).__materialChange({
       material: "solid",
@@ -215,6 +212,9 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
     }),
   );
   expect((await paint(side)).rawBackground).toEqual([18, 18, 20, 255]);
+  expect((await paint(page.locator(".app"))).rawBackground).toEqual([
+    18, 18, 20, 255,
+  ]);
   await page.evaluate(() =>
     (window as any).__materialChange({
       material: "sidebar",

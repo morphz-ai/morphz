@@ -3,6 +3,8 @@
   padding: 16px 24px 32px;
   overflow: auto;
   height: 100%;
+  background-image: var(--studio-ambient-wash);
+  background-repeat: no-repeat;
 }
 .primary-panel:not([data-interaction="history"]) .reader-library {
   padding-bottom: calc(32px + max(56px, var(--exchange-overlay-height, 0px)));
@@ -181,21 +183,21 @@
   min-height: 112px;
   gap: 16px;
   padding: 16px;
-  background: var(--studio-surface);
+  background: var(--studio-card-glass);
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-card);
-  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
-    transform var(--motion-duration-fast) var(--motion-ease-out),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
-    border-color var(--motion-duration-fast) var(--motion-ease-out),
-    background var(--motion-duration-fast) var(--motion-ease-out);
+    transform var(--motion-feedback) var(--motion-ease),
+    box-shadow var(--motion-feedback) var(--motion-ease),
+    border-color var(--motion-feedback) var(--motion-ease),
+    background var(--motion-feedback) var(--motion-ease);
 }
 .reader-books li > button:hover {
   border-color: var(--studio-border-strong);
-  background: var(--studio-surface-hover);
-  box-shadow: var(--studio-elevation-card-hover), var(--studio-top-highlight);
-  transform: translateY(-1px);
+  background: var(--studio-card-glass-hover);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-2px);
 }
 [data-app-motion="reduce"] .reader-books li > button:hover {
   transform: none;
@@ -216,7 +218,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 14px;
 }
 .reader-book-info small {
   color: var(--muted);
@@ -257,8 +259,8 @@
   padding: 40px 28px;
   border-radius: var(--radius-card);
   border: 1px solid var(--studio-border);
-  background: var(--studio-surface);
-  box-shadow: var(--studio-elevation-small);
+  background: var(--studio-card-glass);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   text-align: center;
   color: var(--muted);
 }
@@ -288,14 +290,16 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 8px 14px;
   border: 1px solid var(--studio-border-strong);
-  border-radius: var(--radius-control);
-  background: var(--studio-surface-floating);
+  border-radius: var(--radius-pill);
+  background-color: var(--studio-surface-floating);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
   backdrop-filter: var(--studio-popup-blur);
   color: var(--muted);
   font-size: 12px;
-  box-shadow: var(--studio-elevation-floating), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
 }
 .reader-status button {
   padding: 4px 8px;
@@ -541,7 +545,10 @@
   font: inherit;
 }
 .reader-text table {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   font-size: 0.85em;
 }
@@ -681,17 +688,23 @@
   z-index: 160;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   width: max-content;
-  max-width: min(440px, calc(100vw - 24px));
-  max-height: calc(100vh - 24px);
+  max-width: min(460px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
   overflow-y: auto;
-  padding: 5px;
-  background: var(--studio-popup-solid);
+  padding: 6px;
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
   color: var(--studio-ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.4;
   border: 1px solid var(--studio-border-strong);
-  border-radius: 10px;
-  box-shadow: var(--studio-elevation-popover);
+  border-radius: var(--radius-card);
+  box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
 }
 .reader-selection-row {
   display: flex;
@@ -699,39 +712,78 @@
   flex-wrap: wrap;
   gap: 2px;
 }
+.reader-selection-ai-row {
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px solid var(--studio-hairline);
+}
+.reader-selection-ai-icon {
+  color: var(--studio-muted);
+  margin: 0 4px 0 6px;
+}
+.reader-selection-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--studio-border);
+  margin: 0 3px;
+  flex-shrink: 0;
+}
 .reader-selected-mark {
-  border-bottom: 1px solid var(--studio-border);
+  border-bottom: 1px solid var(--studio-hairline);
   padding-bottom: 5px;
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 .reader-selected-mark > p {
-  margin: 6px 9px 8px;
+  margin: 4px 8px 6px;
   max-height: 100px;
   overflow: auto;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.55;
   white-space: pre-wrap;
 }
 .reader-mark-colors {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
-  padding-right: 7px;
 }
-.reader-selection .reader-mark-colors button {
-  width: 29px;
-  height: 29px;
-  padding: 6px;
+.reader-selection .reader-mark-colors button,
+.app .reader-note-dialog .reader-mark-colors button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) ease;
+}
+.reader-selection .reader-mark-colors button:hover:not(:disabled),
+.app .reader-note-dialog .reader-mark-colors button:hover:not(:disabled) {
+  background: light-dark(rgba(24, 24, 27, 0.065), rgba(255, 255, 255, 0.085));
 }
 .reader-mark-colors button > span {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--mark-color);
   border: 1px solid var(--studio-border);
+  transition:
+    transform var(--motion-feedback) ease,
+    box-shadow var(--motion-feedback) ease;
 }
-.reader-mark-colors button[aria-pressed="true"] {
-  box-shadow: inset 0 0 0 1.5px currentColor;
+.reader-mark-colors button:hover:not(:disabled) > span {
+  transform: scale(1.12);
+}
+.reader-mark-colors button[aria-pressed="true"] > span {
+  box-shadow:
+    0 0 0 2px var(--studio-surface-raised),
+    0 0 0 3.5px var(--mark-color);
 }
 .reader-mark-colors [data-color="yellow"] {
   --mark-color: #e3b72c;
@@ -745,64 +797,80 @@
 .reader-mark-colors [data-color="pink"] {
   --mark-color: #cd77a7;
 }
-.reader-selection button {
+.reader-selection button:not(.reader-mark-colors button) {
   appearance: none;
   border: 0;
   background: transparent;
   color: inherit;
   font-family: inherit;
   cursor: pointer;
-  padding: 7px 9px;
-  display: flex;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 13px;
-  border-radius: 6px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  border-radius: 7px;
+  transition:
+    background-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
 }
-.reader-selection button:focus-visible {
+.reader-selection button:focus-visible,
+.app .reader-note-dialog .reader-mark-colors button:focus-visible {
   outline: 2px solid var(--studio-accent);
   outline-offset: -2px;
 }
-.reader-selection button:disabled {
+.reader-selection button:disabled,
+.app .reader-note-dialog .reader-mark-colors button:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.reader-selection button:hover {
-  background: var(--studio-accent-soft);
+.reader-selection button:not(.reader-mark-colors button):hover:not(:disabled) {
+  background: light-dark(rgba(24, 24, 27, 0.065), rgba(255, 255, 255, 0.085));
+}
+.reader-selection button[data-destructive="true"] {
+  color: var(--studio-danger);
+}
+.reader-selection button[data-destructive="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--studio-danger) 12%, transparent);
 }
 .reader-selection svg {
-  width: 17px;
-  height: 17px;
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
 }
-.reader-note-dialog {
-  --ui-dialog-width: 440px;
+@media (pointer: coarse) {
+  .reader-selection button:not(.reader-mark-colors button),
+  .reader-selection .reader-mark-colors button,
+  .app .reader-note-dialog .reader-mark-colors button {
+    min-height: 44px;
+  }
+  .reader-selection .reader-mark-colors button,
+  .app .reader-note-dialog .reader-mark-colors button {
+    min-width: 44px;
+  }
 }
-.reader-note-dialog header,
-.reader-note-dialog footer {
+.reader-note-dialog blockquote {
+  max-height: 110px;
+  overflow: auto;
+}
+.reader-note-color-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
-.reader-note-dialog header h2 {
-  margin: 0;
-  font-size: 16px;
-}
-.reader-note-dialog blockquote {
-  margin: 14px 0;
-  max-height: 110px;
-  overflow: auto;
-  color: var(--muted);
-  padding-left: 10px;
-  border-left: 2px solid var(--accent);
+.reader-note-color-label {
+  font-size: 12px;
+  color: var(--studio-muted);
 }
 .reader-note-dialog textarea {
   width: 100%;
-  min-height: 92px;
-}
-.reader-note-dialog footer {
-  justify-content: flex-end;
-  margin-top: 12px;
+  min-height: 96px;
 }
 @media (max-width: 800px) {
   .reader-panel {
@@ -810,7 +878,7 @@
     inset: 0 auto 0 0;
     width: min(270px, 85%);
     z-index: 3;
-    box-shadow: 8px 0 25px var(--studio-border);
+    box-shadow: var(--studio-elevation-floating);
   }
   .reader-library {
     padding: 12px;
@@ -1026,23 +1094,26 @@
   gap: 6px;
   padding: 6px 8px;
   max-width: calc(100vw - 32px);
-  background: var(--studio-popup-solid);
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
   color: var(--studio-ink);
   border: 1px solid var(--studio-border-strong);
-  border-radius: var(--radius-control, 8px);
-  box-shadow: var(--studio-elevation-popover);
+  border-radius: var(--radius-card);
+  box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
 }
 .reader-find-bar input,
 .pdf-find-bar input {
   width: 180px;
   max-width: 45vw;
   min-width: 0;
-  height: 28px;
-  padding: 2px 8px;
+  height: 30px;
+  padding: 4px 8px;
   font-size: 13px;
   border: 1px solid var(--studio-control-border);
-  border-radius: var(--radius-xs, 5px);
-  background: var(--studio-control-fill);
+  border-radius: var(--radius-control);
+  background: var(--studio-control-glass);
   color: var(--studio-ink);
 }
 .reader-find-bar .muted,
@@ -1097,10 +1168,41 @@
   color: var(--studio-muted);
   font-size: 13px;
 }
-.reader-quick-colors {
-  padding-right: 4px;
-  border-right: 1px solid var(--studio-border);
-  margin-right: 2px;
+
+@media (pointer: coarse) {
+  .app .pdf-toolbar-slot .pdf-controls button,
+  .app .reader-find-bar .icon-button,
+  .app .pdf-find-bar .icon-button {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .reader-find-bar input,
+  .pdf-find-bar input {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 560px) {
+  .reader-toolbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .reader-find-bar,
+  .pdf-find-bar {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .reader-find-bar input,
+  .pdf-find-bar input {
+    flex: 1 1 120px;
+    width: auto;
+    max-width: none;
+  }
+  .reader-status {
+    bottom: calc(max(64px, var(--exchange-overlay-height, 0px)) + 8px);
+  }
 }
 
 }

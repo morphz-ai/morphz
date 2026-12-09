@@ -940,7 +940,7 @@ test("Objects v4 单次原子转化每个表格历史版，坏摘要回滚结构
               .prepare("SELECT version FROM objects_schema_version")
               .get() as { version: number }
           ).version,
-          bad ? 4 : 5,
+          bad ? 4 : 6,
         );
         assert.equal(
           (
@@ -1056,7 +1056,7 @@ test(
                 )
               ).rows[0].version,
             ),
-            bad ? 4 : 5,
+            bad ? 4 : 6,
           );
           assert.equal(
             (

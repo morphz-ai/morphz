@@ -34,7 +34,7 @@ import {
   positionTextQuote,
   textQuoteRegion,
 } from "./text-quote-layout.js";
-import { Button, Textarea } from "./components/ui/index.js";
+import { Button, PopoverSurface, Textarea } from "./components/ui/index.js";
 
 type CommentPoint = QuotePoint & { above?: boolean; start?: boolean };
 const markerSize = 18;
@@ -457,7 +457,7 @@ export function TextQuoteProvider({
         createPortal(
           <>
             {(!disabled || !discussionDisabled) && !editing && offer && (
-              <div
+              <PopoverSurface
                 ref={offerPanel}
                 data-quote-ui="true"
                 className="text-quote-select"
@@ -470,7 +470,7 @@ export function TextQuoteProvider({
                   disabled={disabled}
                   onClick={() => comment(offer)}
                 >
-                  <MessageSquarePlus size={15} />
+                  <MessageSquarePlus size={14} />
                   加入对话
                 </Button>
                 {!discussionDisabled && (
@@ -482,11 +482,11 @@ export function TextQuoteProvider({
                       setEditing(null);
                     }}
                   >
-                    <MessageCircle size={15} />
+                    <MessageCircle size={14} />
                     讨论
                   </Button>
                 )}
-              </div>
+              </PopoverSurface>
             )}
             {discussionPanel}
             {markers.map((m) => (
@@ -825,7 +825,7 @@ function SentTextQuote({
           全文
         </Button>
       </div>
-      <div
+      <PopoverSurface
         id={id}
         className="sent-text-quote-preview"
         ref={panel}
@@ -847,7 +847,8 @@ function SentTextQuote({
         <header>
           <small>{quoteSourceLabel(quote.source)}</small>
           <Button
-            unstyled
+            variant="ghost"
+            size="icon-sm"
             aria-label="关闭引用全文"
             onClick={closeToTrigger}
           >
@@ -860,7 +861,7 @@ function SentTextQuote({
             {quote.discussionReply.text}
           </div>
         )}
-      </div>
+      </PopoverSurface>
       {quote.comment && (
         <p className="text-quote-comment" {...commentSource}>
           {quote.comment}

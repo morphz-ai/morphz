@@ -4,7 +4,7 @@ import {
   type AccessContext,
   DomainError,
 } from "../../../packages/core/src/model.js";
-import type { PlatformActor, PlatformStore } from "../../platform/src/store.js";
+import type { PlatformStore } from "../../platform/src/store.js";
 import type { HumanPlatformAuthority } from "./human-platform-authority.js";
 export const notificationControlSchema = z.discriminatedUnion("action", [
   z
@@ -25,15 +25,15 @@ export const notificationControlSchema = z.discriminatedUnion("action", [
     .strict(),
 ]);
 type Saved = Awaited<ReturnType<PlatformStore["readNotificationState"]>>;
+type Candidates = Awaited<ReturnType<PlatformStore["notificationCandidates"]>>;
 export class Notifications {
   constructor(
     private platform: PlatformStore,
     private authority: HumanPlatformAuthority,
   ) {}
-  private async projection(actor: PlatformActor, saved: Saved) {
+  private projectItems(saved: Saved, candidates: Candidates) {
     const read = new Set(saved.read);
-    const candidates = await this.platform.notificationCandidates(actor);
-    const items = candidates.map((candidate) => {
+    return candidates.map((candidate) => {
       const current =
         candidate.phase_kind === "human"
           ? [
@@ -65,22 +65,29 @@ export class Notifications {
         read: read.has(id),
       };
     });
-    return { items };
   }
-  private async view(actor: PlatformActor, saved: Saved) {
-    const { items } = await this.projection(actor, saved);
+  private formatView(
+    mode: Saved["mode"],
+    revision: number,
+    items: ReturnType<Notifications["projectItems"]>,
+  ) {
     return {
-      mode: saved.mode,
-      revision: saved.revision,
+      mode,
+      revision,
       items,
-      unread:
-        saved.mode === "all" ? items.filter((item) => !item.read).length : 0,
+      unread: mode === "all" ? items.filter((item) => !item.read).length : 0,
     };
   }
   async snapshot(access: AccessContext, assertActive: () => void = () => {}) {
-    return this.authority.withSession(access, assertActive, async (actor) =>
-      this.view(actor, await this.platform.readNotificationState(actor)),
-    );
+    return this.authority.withSession(access, assertActive, async (actor) => {
+      const { saved, candidates } =
+        await this.platform.readNotificationsSnapshot(actor);
+      return this.formatView(
+        saved.mode,
+        saved.revision,
+        this.projectItems(saved, candidates),
+      );
+    });
   }
   async control(
     access: AccessContext,
@@ -89,19 +96,32 @@ export class Notifications {
   ) {
     const command = notificationControlSchema.parse(input);
     return this.authority.withSession(access, assertActive, async (actor) => {
-      const saved = await this.platform.readNotificationState(actor);
       if (command.action === "read") {
-        const { items } = await this.projection(actor, saved);
+        const { saved, candidates } =
+          await this.platform.readNotificationsSnapshot(actor);
+        const items = this.projectItems(saved, candidates);
         const visible = new Set(items.map((item) => item.id));
         if (
           command.ids.some((id) => !visible.has(id) && !saved.read.includes(id))
         )
           throw new DomainError("forbidden", "通知已变化或无权访问。");
-        await this.platform.updateNotificationState(actor, {
+        const revision = await this.platform.updateNotificationState(actor, {
           ...command,
         });
-      } else await this.platform.updateNotificationState(actor, command);
-      return this.view(actor, await this.platform.readNotificationState(actor));
+        const newlyRead = new Set(command.ids);
+        const nextItems = items.map((item) =>
+          item.read || newlyRead.has(item.id) ? { ...item, read: true } : item,
+        );
+        return this.formatView(saved.mode, revision, nextItems);
+      }
+      await this.platform.updateNotificationState(actor, command);
+      const { saved, candidates } =
+        await this.platform.readNotificationsSnapshot(actor);
+      return this.formatView(
+        saved.mode,
+        saved.revision,
+        this.projectItems(saved, candidates),
+      );
     });
   }
 }

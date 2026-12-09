@@ -8,6 +8,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { readFile, stat } from "node:fs/promises";
 import { resolve, relative, isAbsolute, extname } from "node:path";
 import { z, ZodError } from "zod";
@@ -70,9 +71,93 @@ async function cognitiveJsonBody(req: IncomingMessage, limit: number) {
   }
   return JSON.parse(text) as unknown;
 }
+const requestByResponse = new WeakMap<ServerResponse, IncomingMessage>();
+
+function etagMatches(
+  header: string | string[] | undefined,
+  etag: string,
+): boolean {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  const normalizedTarget = etag.startsWith("W/") ? etag.slice(2) : etag;
+  for (const part of raw.split(",")) {
+    const candidate = part.trim();
+    if (!candidate) continue;
+    if (candidate === "*") return true;
+    const normalizedCandidate = candidate.startsWith("W/")
+      ? candidate.slice(2)
+      : candidate;
+    if (normalizedCandidate === normalizedTarget) return true;
+  }
+  return false;
+}
+
+function isCompressibleMime(mime: string | undefined): boolean {
+  if (!mime) return false;
+  const base = mime.split(";")[0]!.trim().toLowerCase();
+  return (
+    base === "application/json" ||
+    base === "text/html" ||
+    base === "text/css" ||
+    base === "text/javascript" ||
+    base === "application/javascript" ||
+    base === "application/wasm" ||
+    base === "image/svg+xml" ||
+    base === "text/plain"
+  );
+}
+
+function sendBody(
+  req: IncomingMessage | undefined,
+  res: ServerResponse,
+  status: number,
+  headers: Record<string, string>,
+  payload: string | Buffer,
+) {
+  const buf = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+  const contentType = headers["Content-Type"];
+  const compressible = isCompressibleMime(contentType);
+  const outHeaders: Record<string, string> = { ...headers };
+  if (compressible && !outHeaders.Vary) outHeaders.Vary = "Accept-Encoding";
+  let finalBuf = buf;
+  if (
+    compressible &&
+    req &&
+    req.method !== "HEAD" &&
+    status !== 304 &&
+    status !== 206 &&
+    buf.byteLength >= 1024 &&
+    !outHeaders["Content-Encoding"]
+  ) {
+    const rawAe = req.headers["accept-encoding"];
+    const ae = Array.isArray(rawAe) ? rawAe.join(",") : (rawAe ?? "");
+    if (/\bbr\b/i.test(ae)) {
+      finalBuf = brotliCompressSync(buf, {
+        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+      });
+      outHeaders["Content-Encoding"] = "br";
+    } else if (/\bgzip\b/i.test(ae)) {
+      finalBuf = gzipSync(buf, { level: 6 });
+      outHeaders["Content-Encoding"] = "gzip";
+    }
+  }
+  if (!outHeaders["Content-Length"] && req?.method !== "HEAD") {
+    outHeaders["Content-Length"] = String(finalBuf.byteLength);
+  } else if (req?.method === "HEAD" && !outHeaders["Content-Length"]) {
+    outHeaders["Content-Length"] = String(buf.byteLength);
+  }
+  res.writeHead(status, outHeaders);
+  res.end(req?.method === "HEAD" ? undefined : finalBuf);
+}
+
 function json(res: ServerResponse, status: number, value: unknown) {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(value));
+  sendBody(
+    requestByResponse.get(res),
+    res,
+    status,
+    { "Content-Type": "application/json; charset=utf-8" },
+    JSON.stringify(value),
+  );
 }
 function executionScope(url: URL) {
   if (url.searchParams.has("runtime")) {
@@ -202,6 +287,7 @@ export function createAppServer(
   ]);
   const streams = new Set<() => void>();
   const server = createServer(async (req, res) => {
+    requestByResponse.set(res, req);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cache-Control", "no-store");
@@ -263,9 +349,12 @@ export function createAppServer(
         json(res, 200, { connected: true });
         return;
       }
-      const authentication = await options.identity?.authenticateShared(
-        req.headers.cookie,
-      );
+      const needsSharedAuth =
+        url.pathname.startsWith("/api/") &&
+        !["/api/health", "/api/host-tools/call"].includes(url.pathname);
+      const authentication = needsSharedAuth
+        ? await options.identity?.authenticateShared(req.headers.cookie)
+        : undefined;
       const access = authentication?.access ?? localAccess,
         requestToken = cloudProxyCsrf ?? authentication?.csrf ?? token;
       if (
@@ -439,8 +528,18 @@ export function createAppServer(
           const request = { artifactId, revision };
           const original =
             await business.readPlatformReaderOriginalMetadata(request);
-          const size = original.byteLength;
+          const etag = `"${original.sha256}"`;
           const range = req.headers.range;
+          if (!range && etagMatches(req.headers["if-none-match"], etag)) {
+            assertIdentity();
+            res.writeHead(304, {
+              ETag: etag,
+              "Cache-Control": "private, no-cache",
+            });
+            res.end();
+            return;
+          }
+          const size = original.byteLength;
           const match =
             range === undefined ? null : /^bytes=(\d+)-(\d*)$/.exec(range);
           if (
@@ -462,7 +561,8 @@ export function createAppServer(
             "Content-Type": "application/pdf",
             "Content-Length": String(end - start),
             "Accept-Ranges": "bytes",
-            ETag: `"${original.sha256}"`,
+            "Cache-Control": "private, no-cache",
+            ETag: etag,
             ...(match
               ? { "Content-Range": `bytes ${start}-${end - 1}/${size}` }
               : {}),
@@ -569,13 +669,24 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/platform/bootstrap") {
-          platformQuery(url, []);
           const includeStartup = req.headers["x-morphz-startup"] === "1";
+          const q = includeStartup
+            ? platformQuery(url, ["projectId", "conversationId"])
+            : platformQuery(url, []);
+          const projectId = q.value("projectId");
+          const conversationId = q.value("conversationId");
+          const scopeHint =
+            includeStartup && projectId && conversationId
+              ? { projectId, conversationId }
+              : undefined;
           json(
             res,
             200,
             includeStartup
-              ? await business.platformBootstrapWithStartup(requestToken)
+              ? await business.platformBootstrapWithStartup(
+                  requestToken,
+                  scopeHint,
+                )
               : business.platformBootstrap(requestToken),
           );
           return;
@@ -593,9 +704,21 @@ export function createAppServer(
             variant: query.value("variant"),
           });
           assertIdentity();
+          const etag = `"${createHash("sha256").update(file.bytes).digest("hex")}"`;
+          if (etagMatches(req.headers["if-none-match"], etag)) {
+            res.writeHead(304, {
+              ETag: etag,
+              "Cache-Control": "private, no-cache",
+              "X-Content-Type-Options": "nosniff",
+            });
+            res.end();
+            return;
+          }
           res.writeHead(200, {
             "Content-Type": file.mime,
-            "Cache-Control": "private, no-store",
+            "Content-Length": String(file.bytes.byteLength),
+            "Cache-Control": "private, no-cache",
+            ETag: etag,
             "X-Content-Type-Options": "nosniff",
           });
           res.end(file.bytes);
@@ -1450,8 +1573,13 @@ export function createAppServer(
           const html = await business.applicationView(view[1]);
           res.setHeader("Content-Security-Policy", applicationViewPolicy);
           res.setHeader("Permissions-Policy", applicationViewPermissions);
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(html);
+          sendBody(
+            req,
+            res,
+            200,
+            { "Content-Type": "text/html; charset=utf-8" },
+            html,
+          );
           return;
         }
         const asset = /^\/api\/(assets|attachments)\/([a-f0-9]{64})$/.exec(
@@ -1471,9 +1599,21 @@ export function createAppServer(
               }
             : undefined;
           const file = await business.asset(asset[2], attachment, source);
+          const etag = `"${asset[2]}"`;
+          if (etagMatches(req.headers["if-none-match"], etag)) {
+            res.writeHead(304, {
+              ETag: etag,
+              "Cache-Control": "private, no-cache",
+              "X-Content-Type-Options": "nosniff",
+            });
+            res.end();
+            return;
+          }
           res.writeHead(200, {
             "Content-Type": file.mime,
-            "Cache-Control": "private, no-store",
+            "Content-Length": String(file.bytes.byteLength),
+            "Cache-Control": "private, no-cache",
+            ETag: etag,
             "X-Content-Type-Options": "nosniff",
           });
           res.end(file.bytes);
@@ -1608,7 +1748,8 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/platform/workspace/stream") {
-          platformQuery(url, []);
+          const query = platformQuery(url, ["domains"]);
+          const includeDomains = query.value("domains") === "1";
           const controller = new AbortController();
           let closed = false,
             dispose: (() => void) | undefined;
@@ -1656,6 +1797,7 @@ export function createAppServer(
               send,
               close,
               controller.signal,
+              { includeDomains },
             );
             if (closed) dispose();
           } catch (error) {
@@ -1758,7 +1900,7 @@ export function createAppServer(
           };
           const heartbeat = setInterval(() => {
             if (!closed && res.headersSent) res.write(": keepalive\n\n");
-          }, 1000);
+          }, 15_000);
           res.on("close", close);
           streams.add(close);
           const send = (value: ConversationStream) => {
@@ -2711,14 +2853,23 @@ export function createAppServer(
           url.pathname.startsWith("/assets/") ||
           url.pathname.startsWith("/pdfjs/") ||
           url.pathname.startsWith("/ocr-runtime/");
-        res.writeHead(200, {
-          "Content-Type":
-            resourceMime[extname(target)] ?? "application/octet-stream",
-          ...(immutableAsset
-            ? { "Cache-Control": "public, max-age=31536000, immutable" }
-            : {}),
-        });
-        res.end(req.method === "HEAD" ? undefined : file);
+        const fileExt = extname(target).toLowerCase();
+        const cacheControl = immutableAsset
+          ? "public, max-age=31536000, immutable"
+          : fileExt === ".html"
+            ? "no-cache, no-store, must-revalidate"
+            : "no-cache";
+        sendBody(
+          req,
+          res,
+          200,
+          {
+            "Content-Type":
+              resourceMime[fileExt] ?? "application/octet-stream",
+            "Cache-Control": cacheControl,
+          },
+          file,
+        );
       } catch {
         json(res, 404, {
           message:

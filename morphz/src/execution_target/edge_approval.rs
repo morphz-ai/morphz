@@ -335,14 +335,8 @@ impl EdgeApprovalCoordinator {
             }
         }
 
-        let original_worker_id = latest_job
-            .claimed_by
-            .clone()
-            .unwrap_or_else(|| "runtime".to_string());
-        let original_claim_token = latest_job
-            .claim_token
-            .clone()
-            .ok_or("Running Edge Execution Job is missing its claim token for approval park")?;
+        let (original_worker_id, original_claim_token) =
+            resolve_escalation_original_claim(&latest_job, &context.job)?;
 
         let action = serde_json::to_value(&escalation.requirement.action)?;
         let requested = serde_json::to_value(&escalation.requirement.requested)?;
@@ -415,6 +409,23 @@ impl EdgeApprovalCoordinator {
             )?;
         if created || approval.status.is_pending() {
             self.bus.dispatch_persisted(request_event).await?;
+            if !created && approval.status == ApprovalStatus::PendingHuman {
+                if let Some(escalation_event) = self
+                    .store
+                    .query(crate::memory::QueryFilter {
+                        event_id: Some(format!(
+                            "approval_escalated_{}_pending_human",
+                            approval.id
+                        )),
+                        ..crate::memory::QueryFilter::default()
+                    })
+                    .await?
+                    .into_iter()
+                    .next()
+                {
+                    self.bus.dispatch_persisted(escalation_event).await?;
+                }
+            }
         }
 
         if approval.status.is_pending() {
@@ -735,5 +746,107 @@ impl EdgeApprovalCoordinator {
             )
             .into()),
         }
+    }
+}
+
+fn resolve_escalation_original_claim(
+    latest_job: &crate::memory::ExecutionJobRecord,
+    context_job: &crate::memory::ExecutionJobRecord,
+) -> Result<(String, String), TargetExecutionError> {
+    let original_worker_id = latest_job
+        .claimed_by
+        .clone()
+        .or_else(|| context_job.claimed_by.clone())
+        .unwrap_or_else(|| "runtime".to_string());
+    let original_claim_token = match latest_job.status {
+        ExecutionJobStatus::Running => latest_job
+            .claim_token
+            .clone()
+            .ok_or("Running Edge Execution Job is missing its claim token for approval park")?,
+        ExecutionJobStatus::WaitingApproval => latest_job
+            .claim_token
+            .clone()
+            .or_else(|| context_job.claim_token.clone())
+            .ok_or(
+                "WaitingApproval Edge Execution Job is missing an original claim token for replay",
+            )?,
+        status => {
+            return Err(format!(
+                "Edge Execution Job '{}' in state {} cannot request or replay approval",
+                latest_job.id,
+                status.as_str()
+            )
+            .into());
+        }
+    };
+    Ok((original_worker_id, original_claim_token))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_escalation_original_claim;
+    use crate::memory::{ExecutionJobRecord, ExecutionJobStatus, ExecutionRetrySafety};
+    use chrono::Utc;
+
+    fn sample_job(
+        status: ExecutionJobStatus,
+        claimed_by: Option<&str>,
+        claim_token: Option<&str>,
+    ) -> ExecutionJobRecord {
+        let now = Utc::now();
+        ExecutionJobRecord {
+            id: "job-1".to_string(),
+            revision: 1,
+            activation_id: "act-1".to_string(),
+            thread_id: "thread-1".to_string(),
+            agent_id: "agent-1".to_string(),
+            context_id: "ctx-1".to_string(),
+            session_id: "sess-1".to_string(),
+            initiating_principal_id: None,
+            target_id: "edge-1".to_string(),
+            tool_call_id: "call-1".to_string(),
+            tool_name: "exec".to_string(),
+            request: serde_json::json!({"command": "echo ok"}),
+            status,
+            retry_safety: ExecutionRetrySafety::Idempotent,
+            claimed_by: claimed_by.map(ToOwned::to_owned),
+            claim_token: claim_token.map(ToOwned::to_owned),
+            lease_expires_at: None,
+            heartbeat_at: None,
+            approval_ref: None,
+            side_effect_started_at: None,
+            cancel_requested_at: None,
+            cancel_reason: None,
+            progress_ref: None,
+            checkpoint_generation: None,
+            checkpoint_due_at: None,
+            result_event_id: None,
+            result_refs: Vec::new(),
+            error: None,
+            exit_code: None,
+            created_at: now,
+            started_at: None,
+            updated_at: now,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn round7_waiting_approval_edge_replay_falls_back_to_context_job_claim() {
+        let context_job = sample_job(
+            ExecutionJobStatus::Running,
+            Some("edge-worker-1"),
+            Some("claim-token-1"),
+        );
+        let waiting_latest = sample_job(ExecutionJobStatus::WaitingApproval, None, None);
+
+        let (worker_id, claim_token) =
+            resolve_escalation_original_claim(&waiting_latest, &context_job)
+                .expect("WaitingApproval replay should reuse context.job claim token");
+        assert_eq!(worker_id, "edge-worker-1");
+        assert_eq!(claim_token, "claim-token-1");
+
+        let queued_latest = sample_job(ExecutionJobStatus::Queued, None, None);
+        assert!(resolve_escalation_original_claim(&queued_latest, &context_job).is_err());
     }
 }

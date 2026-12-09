@@ -13,6 +13,7 @@ import {
   type ProfileUpdate,
 } from "../../../packages/core/src/profile.js";
 import { applicationCall, RequestError } from "./application-transport.js";
+import { profileStartupCache } from "./cache/workspace-caches.js";
 import { createRefreshDrain } from "./refresh-drain.js";
 import type { WorkspaceClient } from "./client.js";
 import {
@@ -42,13 +43,22 @@ export function useProfile(client: WorkspaceClient) {
   }>({ key, agent: new Set(), human: new Set() });
   if (textActivation.current.key !== key)
     textActivation.current = { key, agent: new Set(), human: new Set() };
+  const profileRevision =
+    client.domainChangeRevisions?.profile ?? client.workspaceChangeRevision;
+  const profileRevisionRef = useRef(profileRevision);
+  profileRevisionRef.current = profileRevision;
   const [state, setState] = useState<{
     key: string;
     snapshot?: ProfileSnapshot;
     loading: boolean;
     error: string;
     accessDenied?: boolean;
-  }>({ key, loading: true, error: "" });
+  }>(() => {
+    const prefilled = profileStartupCache.get(key);
+    return prefilled
+      ? { key, snapshot: prefilled, loading: false, error: "" }
+      : { key, loading: true, error: "" };
+  });
   const [media, setMedia] = useState<{
     key: string;
     signature?: string;
@@ -118,6 +128,13 @@ export function useProfile(client: WorkspaceClient) {
     return pending;
   }, [key, identityGeneration, client.online]);
   useEffect(() => {
+    const prefilled = profileStartupCache.get(key);
+    if (prefilled && profileRevisionRef.current === 0) {
+      if (client.online) profileStartupCache.delete(key);
+      setState({ key, snapshot: prefilled, loading: false, error: "" });
+      return;
+    }
+    if (prefilled) profileStartupCache.delete(key);
     setState({ key, loading: true, error: "" });
     if (client.online) void refresh().catch(() => {});
     return () => {
@@ -162,25 +179,48 @@ export function useProfile(client: WorkspaceClient) {
       });
       return { original: images[0]!, poster: images[1]! };
     };
-    void Promise.allSettled([read("human"), read("agent")]).then(
-      ([human, agent]) => {
-        if (!cancelled && current.current === key) {
-          mediaFailed.current =
-            human.status === "rejected" || agent.status === "rejected";
-          setMedia({
+    mediaFailed.current = false;
+    setMedia((previous) => ({
+      key,
+      signature: avatarSignature,
+      attempt: mediaAttempt,
+      human:
+        previous.key === key && previous.signature === avatarSignature
+          ? previous.human
+          : undefined,
+      agent:
+        previous.key === key && previous.signature === avatarSignature
+          ? previous.agent
+          : undefined,
+      error: "",
+    }));
+    const handleSubject = (subject: ProfileSubject) => {
+      void read(subject)
+        .then((urls) => {
+          if (cancelled || current.current !== key) return;
+          setMedia((previous) => ({
+            ...previous,
             key,
             signature: avatarSignature,
             attempt: mediaAttempt,
-            human: human.status === "fulfilled" ? human.value : undefined,
-            agent: agent.status === "fulfilled" ? agent.value : undefined,
-            error:
-              human.status === "rejected" || agent.status === "rejected"
-                ? "头像暂时无法读取，请重试。"
-                : "",
-          });
-        }
-      },
-    );
+            [subject]: urls,
+          }));
+        })
+        .catch(() => {
+          if (cancelled || current.current !== key) return;
+          mediaFailed.current = true;
+          setMedia((previous) => ({
+            ...previous,
+            key,
+            signature: avatarSignature,
+            attempt: mediaAttempt,
+            [subject]: undefined,
+            error: "头像暂时无法读取，请重试。",
+          }));
+        });
+    };
+    handleSubject("human");
+    handleSubject("agent");
     return () => {
       cancelled = true;
       created.forEach((url) => URL.revokeObjectURL(url));
@@ -244,7 +284,7 @@ export function useProfile(client: WorkspaceClient) {
     const requestKey = key;
     invalidation.current = {
       key,
-      revision: client.workspaceChangeRevision,
+      revision: profileRevision,
       drain: createRefreshDrain(async () => {
         if (current.current !== requestKey) return false;
         await transport.current.refresh();
@@ -254,14 +294,14 @@ export function useProfile(client: WorkspaceClient) {
   }
   useEffect(() => {
     const pending = invalidation.current!;
-    if (!client.online || pending.revision === client.workspaceChangeRevision)
+    if (!client.online || pending.revision === profileRevision)
       return;
-    pending.revision = client.workspaceChangeRevision;
+    pending.revision = profileRevision;
     // A hint never supplies Profile data. Re-read its live authority and let
     // autosave retain local intent; serialize with write read-back so a
     // background refresh cannot supersede confirmation of a real save.
     void pending.drain.request().catch(() => {});
-  }, [key, client.online, client.workspaceChangeRevision]);
+  }, [key, client.online, profileRevision]);
   if (auto.current?.key !== key) {
     auto.current?.controller.dispose();
     const requestKey = key;

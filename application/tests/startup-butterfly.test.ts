@@ -1,0 +1,887 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import react from "@vitejs/plugin-react";
+import { chromium, expect, type Browser } from "@playwright/test";
+import { createServer, transformWithOxc, type ViteDevServer } from "vite";
+import { resourceMime } from "../packages/core/src/resource-policy.js";
+import { isColdStartErrorCode } from "../apps/web/src/startup-preload.js";
+import {
+  DESKTOP_CLOUD_MODE_HINT_KEY,
+  isLoopbackHost,
+  shouldShowImmediateSplash,
+  writeDesktopCloudModeHint,
+} from "../apps/web/src/StartupButterflyStage.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
+
+test("shouldShowImmediateSplash differentiates desktop local/cloud hints and remote/loopback web hosts", () => {
+  assert.equal(isLoopbackHost("localhost"), true);
+  assert.equal(isLoopbackHost("127.0.0.1"), true);
+  assert.equal(isLoopbackHost("::1"), true);
+  assert.equal(isLoopbackHost("[::1]"), true);
+  assert.equal(isLoopbackHost("app.localhost"), true);
+  assert.equal(isLoopbackHost("morphz.ai"), false);
+
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+  };
+  try {
+    // Desktop local defaults to false (300ms grace period), desktop cloud returns true (0ms)
+    (globalThis as { window: unknown }).window = {
+      morphzDesktop: {},
+      location: { hostname: "127.0.0.1" },
+      localStorage: storage,
+    };
+    assert.equal(shouldShowImmediateSplash(), false);
+    assert.equal(shouldShowImmediateSplash("local"), false);
+    assert.equal(shouldShowImmediateSplash("cloud"), true);
+    writeDesktopCloudModeHint("cloud");
+    assert.equal(store.get(DESKTOP_CLOUD_MODE_HINT_KEY), "cloud");
+    assert.equal(shouldShowImmediateSplash(), true);
+    writeDesktopCloudModeHint("local");
+    assert.equal(shouldShowImmediateSplash(), false);
+
+    // Web mode skips loopback (uses 300ms grace period) and enables 0ms immediate splash on morphz.ai
+    (globalThis as { window: unknown }).window = {
+      location: { hostname: "127.0.0.1" },
+      localStorage: storage,
+    };
+    assert.equal(shouldShowImmediateSplash(), false);
+    (globalThis as { window: unknown }).window = {
+      location: { hostname: "morphz.ai" },
+      localStorage: storage,
+    };
+    assert.equal(shouldShowImmediateSplash(), true);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test("resourceMime serves .webp wing textures with image/webp and isColdStartErrorCode covers transient wake errors", () => {
+  assert.equal(resourceMime[".webp"], "image/webp");
+
+  for (const coldCode of [
+    "runtime_parking",
+    "cloud_runtime_unavailable",
+    "edge_runtime_sleeping",
+    "runtime_not_ready",
+    "workspace_unavailable",
+    "runtime_response_lost",
+    "startup_timeout",
+  ]) {
+    assert.equal(
+      isColdStartErrorCode(coldCode),
+      true,
+      `expected ${coldCode} to trigger seamless cold-start auto-retry`,
+    );
+  }
+
+  for (const nonColdCode of ["", "unauthorized", "forbidden", "invalid", undefined]) {
+    assert.equal(isColdStartErrorCode(nonColdCode), false);
+  }
+});
+
+function stageFixtureSource(): string {
+  return `
+import React, { useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  StartupSplashOverlay,
+  StartupSplashPresence,
+  STARTUP_SPLASH_DELAY_MS,
+  useStartupSplashActive,
+} from "/src/StartupButterflyStage.tsx";
+import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+import { SettingsDialog } from "/src/SettingsDialog.tsx";
+import { interfacePreferences } from "/src/interface-preferences.ts";
+import { DesktopCloudMenu } from "/src/DesktopCloudMenu.tsx";
+import { AppearanceMenu } from "/src/AppearanceControls.tsx";
+import { Notifications } from "/src/Notifications.tsx";
+${currentAppCSSImports()}
+
+window.morphzDesktop = {
+  cloud: {
+    state: async () => ({
+      mode: "local",
+      lockedToArgs: false,
+      hasSession: true,
+      cloudApiOrigin: "https://morphz.cloud",
+      workspaceOrigin: "https://morphz.ai",
+      account: {
+        githubLogin: "shafreeck",
+        githubId: 418483,
+        inviteRequired: false,
+        workspaceAgentId: "u-418483",
+      },
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      loginFlow: null,
+      error: null,
+      edge: {
+        state: "off",
+        enabled: true,
+        workspaceDir: "/Users/test/.morphz/workspace",
+        lockWorkspace: false,
+        credentialPath: null,
+        nodeId: null,
+        holderPid: null,
+        holderWorkspace: null,
+        error: null,
+      },
+    }),
+    onState: () => () => {},
+  },
+};
+
+const mockNotificationsClient = {
+  online: false,
+  workspaceConnection: "disconnected",
+  boot: null,
+  domainChangeRevisions: { notifications: 0 },
+  workspaceChangeRevision: 0,
+};
+
+const mockSettingsClient = {
+  online: true,
+  workspaceConnection: "connected",
+  boot: {
+    capabilities: {
+      teamAuthentication: false,
+      modelSettings: false,
+      cloudWorkspaceProjection: false,
+    },
+  },
+  domainChangeRevisions: { notifications: 0 },
+  workspaceChangeRevision: 0,
+  refresh: async () => {},
+};
+
+function Fixture() {
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [status, setStatus] = useState("正在加载工作空间…");
+  const [mode, setMode] = useState("cloud");
+  const [enable3D, setEnable3D] = useState(true);
+  const [immediate, setImmediate] = useState(false);
+  const [prefs, setPrefs] = useState(() =>
+    interfacePreferences({ appearance: "dark" }),
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [systemReducedMotion, setSystemReducedMotion] = useState(false);
+  React.useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!mq) return;
+    const sync = () => setSystemReducedMotion(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  const splashActive = useStartupSplashActive();
+  const effectiveDark = prefs.appearance !== "light";
+  const ambientBackdropMode =
+    prefs.ambientBackdrop !== "solid"
+      ? prefs.ambientBackdrop
+      : undefined;
+  const ambientBackdropTheme = ambientBackdropMode
+    ? effectiveDark
+      ? "dark"
+      : "light"
+    : undefined;
+  return (
+    <>
+      <div
+        className="app"
+        data-color-mode={effectiveDark ? "dark" : "light"}
+        data-appearance={prefs.appearance}
+        data-ambient-backdrop={ambientBackdropMode}
+        data-ambient-theme={ambientBackdropTheme}
+        style={{ height: "100vh", display: "flex", flexDirection: "column" }}
+      >
+        <aside className="sidebar" style={{ width: 280 }}>
+          <div className="sidebar-header">
+            <div className="sidebar-tools">
+              <DesktopCloudMenu
+                state={{
+                  mode,
+                  lockedToArgs: false,
+                  hasSession: true,
+                  cloudApiOrigin: "https://morphz.cloud",
+                  workspaceOrigin: "https://morphz.ai",
+                  account: { githubLogin: "shafreeck", githubId: 418483, inviteRequired: false, workspaceAgentId: "u-418483" },
+                  expiresAt: "2027-01-01T00:00:00.000Z",
+                  loginFlow: null,
+                  error: null,
+                  edge: {
+                    state: "off",
+                    enabled: true,
+                    workspaceDir: "/Users/test/.morphz/workspace",
+                    lockWorkspace: false,
+                    credentialPath: null,
+                    nodeId: null,
+                    holderPid: null,
+                    holderWorkspace: null,
+                    error: null,
+                  },
+                }}
+                onOpenSettings={() => {}}
+                onHide={() => {}}
+              />
+              <AppearanceMenu
+                prefs={prefs}
+                onPreference={(update) =>
+                  setPrefs((prev) => interfacePreferences({ ...prev, ...update }))
+                }
+                onSettings={() => setSettingsOpen(true)}
+              />
+              <Notifications
+                client={mockNotificationsClient}
+                onOpen={() => {}}
+                onSettings={() => {}}
+              />
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 8 }}>
+            <button type="button" onClick={() => setMode((m) => (m === "cloud" ? "local" : "cloud"))}>切换图标模式</button>
+            <button
+              type="button"
+              onClick={() => {
+                setReady(false);
+                setLoading(true);
+                window.setTimeout(() => {
+                  setReady(true);
+                  setLoading(false);
+                }, 80);
+              }}
+            >
+              模拟快开
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus("正在加载工作空间…");
+                setEnable3D(true);
+                setImmediate(false);
+                setReady(false);
+                setLoading(true);
+              }}
+            >
+              重新慢速加载
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus("正在唤醒云端工作空间，请稍候…");
+                setEnable3D(true);
+                setImmediate(true);
+                setReady(false);
+                setLoading(true);
+              }}
+            >
+              模拟桌面云端即刻开屏
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus("正在唤醒云端工作空间，请稍候…");
+                setEnable3D(false);
+                setImmediate(true);
+                setReady(false);
+                setLoading(true);
+              }}
+            >
+              模拟网页云端纯净开屏
+            </button>
+            <button type="button" onClick={() => setSettingsOpen(true)}>
+              打开外观设置
+            </button>
+          </div>
+        </aside>
+        {loading && (
+          <div className="startup-workspace-shell" data-desktop="mac">
+            <StartupSplashPresence
+              statusText={status}
+              isMacDesktop
+              enable3D={enable3D}
+              immediate={immediate}
+            />
+          </div>
+        )}
+        {settingsOpen && (
+          <SettingsDialog
+            client={mockSettingsClient}
+            initialSection="appearance"
+            prefs={prefs}
+            onPreference={(update) =>
+              setPrefs((prev) => interfacePreferences({ ...prev, ...update }))
+            }
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
+        {ambientBackdropMode && (
+          <CosmicButterflyBackdrop
+            enabled
+            variant={ambientBackdropMode}
+            theme={ambientBackdropTheme ?? "dark"}
+            butterflyScale={prefs.butterflyScale}
+            reducedMotion={prefs.motion === "reduce" || systemReducedMotion}
+            suspended={splashActive}
+          />
+        )}
+      </div>
+      <div style={{ position: "fixed", top: 12, right: 12, zIndex: 999, display: "flex", gap: 8 }}>
+        <button type="button" onClick={() => setStatus("正在唤醒云端工作空间，请稍候…")}>切换唤醒文案</button>
+        <button
+          type="button"
+          onClick={() => {
+            setReady(true);
+            setLoading(false);
+          }}
+        >
+          数据就绪交叉淡出
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setReady(false);
+            setLoading(false);
+          }}
+        >
+          切到阻塞错误
+        </button>
+      </div>
+      <StartupSplashOverlay ready={ready} delayMs={STARTUP_SPLASH_DELAY_MS} minVisibleMs={350} exitMs={280} />
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<Fixture />);
+`;
+}
+
+test(
+  "StartupButterflyStage renders cleanly with fallback/reduced-motion safety and DesktopCloudMenu uses MinimalCloudIcon + Monitor",
+  { timeout: 180_000 },
+  async () => {
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert.ok(
+      existsSync(executable || chromium.executablePath()),
+      "an installed test browser is required; no skip fallback",
+    );
+    const cache = mkdtempSync(join(tmpdir(), "morphz-startup-butterfly-"));
+    let server: ViteDevServer | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createServer({
+        configFile: false,
+        css: { postcss: mountedAppPostcss() },
+        root: resolve("apps/web"),
+        cacheDir: cache,
+        logLevel: "error",
+        resolve: {
+          dedupe: ["react", "react-dom"],
+          alias: [
+            {
+              find: /^react$/,
+              replacement: resolve("node_modules/react/index.js"),
+            },
+            {
+              find: /^react\/jsx-runtime$/,
+              replacement: resolve("node_modules/react/jsx-runtime.js"),
+            },
+            {
+              find: /^react\/jsx-dev-runtime$/,
+              replacement: resolve("node_modules/react/jsx-dev-runtime.js"),
+            },
+          ],
+        },
+        optimizeDeps: {
+          entries: [
+            resolve("apps/web/src/StartupButterflyStage.tsx"),
+            resolve("apps/web/src/DesktopCloudMenu.tsx"),
+          ],
+          include: [
+            "react",
+            "react-dom",
+            "react-dom/client",
+            "react/jsx-runtime",
+            "react/jsx-dev-runtime",
+          ],
+        },
+        plugins: [
+          {
+            name: "startup-butterfly-fixture",
+            resolveId(id) {
+              if (id === "/__startup-butterfly.tsx") return "\0" + id;
+            },
+            load(id) {
+              if (id === "\0/__startup-butterfly.tsx") {
+                return transformWithOxc(stageFixtureSource(), id.slice(1));
+              }
+            },
+            configureServer(vite) {
+              vite.middlewares.use(async (request, response, next) => {
+                if (request.url !== "/__startup-butterfly") return next();
+                response.setHeader("Content-Type", "text/html");
+                response.end(
+                  await vite.transformIndexHtml(
+                    request.url,
+                    '<!doctype html><html data-color-mode="dark" data-appearance="dark"><head><base href="/"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module" src="/__startup-butterfly.tsx"></script></body></html>',
+                  ),
+                );
+              });
+            },
+          },
+          react(),
+        ],
+        server: {
+          host: "127.0.0.1",
+          port: 0,
+          hmr: false,
+          fs: { allow: [resolve("..")] },
+        },
+      });
+      await server.listen();
+      await server.environments.client!.transformRequest(
+        "/__startup-butterfly.tsx",
+      );
+      await server.environments.client!.waitForRequestsIdle();
+      const address = server.httpServer!.address();
+      assert.ok(address && typeof address !== "string");
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: executable || undefined,
+      });
+
+      const pageErrors: string[] = [];
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+      });
+      const page = await context.newPage();
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+
+      await page.goto(`http://127.0.0.1:${address.port}/__startup-butterfly`);
+      const shell = page.locator(".startup-workspace-shell");
+      const overlay = page.locator(".startup-splash-overlay");
+      const stage = page.locator(".startup-butterfly-stage");
+
+      // 1. Grace period: passive shell is visible right away, butterfly overlay is NOT shown yet (<300ms)
+      await expect(shell).toBeVisible();
+      await page.waitForTimeout(100);
+      await expect(overlay).toHaveCount(0);
+
+      // 2. After 300ms delay threshold, butterfly overlay fades in fullscreen over the 1280x800 viewport
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      await expect(stage).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-wordmark")).toHaveText("Morphz");
+      const wordmarkFontSize = await stage
+        .locator(".startup-butterfly-wordmark")
+        .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+      assert.ok(wordmarkFontSize >= 40, `expected hero wordmark >= 40px, got ${wordmarkFontSize}`);
+      await expect(page.getByRole("status")).toContainText("正在加载工作空间…");
+      const overlayBox = await overlay.boundingBox();
+      assert.deepEqual(
+        { width: overlayBox?.width, height: overlayBox?.height },
+        { width: 1280, height: 800 },
+      );
+      await expect(overlay.locator(".sidebar, .startup-sidebar-skeleton, .startup-inspector")).toHaveCount(0);
+
+      // Update status caption cleanly (as during silent cold-start retry)
+      await page.getByRole("button", { name: "切换唤醒文案" }).click();
+      await expect(page.getByRole("status")).toContainText(
+        "正在唤醒云端工作空间，请稍候…",
+      );
+
+      // 3. Ready crossfade: transitions to exiting (pointer-events: none) then unmounts
+      await page.getByRole("button", { name: "数据就绪交叉淡出" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "exiting", { timeout: 2000 });
+      assert.equal(
+        await overlay.evaluate((el) => getComputedStyle(el).pointerEvents),
+        "none",
+      );
+      await expect(overlay).toHaveCount(0, { timeout: 2000 });
+
+      // 4. Fast path (<300ms): overlay never mounts, zero flash
+      await page.evaluate(() => {
+        (window as unknown as { __splashSeen: number }).__splashSeen = 0;
+        const obs = new MutationObserver(() => {
+          if (document.querySelector(".startup-splash-overlay")) {
+            (window as unknown as { __splashSeen: number }).__splashSeen += 1;
+          }
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+        (window as unknown as { __splashObs: MutationObserver }).__splashObs = obs;
+      });
+      await page.getByRole("button", { name: "模拟快开" }).click();
+      await page.waitForTimeout(500);
+      const splashSeenDuringFastOpen = await page.evaluate(() => {
+        (window as unknown as { __splashObs: MutationObserver }).__splashObs.disconnect();
+        return (window as unknown as { __splashSeen: number }).__splashSeen;
+      });
+      assert.equal(splashSeenDuringFastOpen, 0);
+
+      // 5. Desktop cloud mode (enable3D=true, immediate=true) renders 0ms immediate 3D overlay
+      await page.getByRole("button", { name: "模拟桌面云端即刻开屏" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      await expect(overlay).toHaveAttribute("data-immediate", "true");
+      await expect(stage).toHaveAttribute("data-mode", "3d");
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+
+      // 6. Web cloud mode (enable3D=false, immediate=true) renders 0ms ambient hero without Three.js canvas
+      await page.getByRole("button", { name: "模拟网页云端纯净开屏" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      await expect(overlay).toHaveAttribute("data-immediate", "true");
+      await expect(stage).toHaveAttribute("data-mode", "ambient");
+      await expect(stage.locator("canvas")).toHaveCount(0);
+      await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-wordmark")).toBeVisible();
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+
+      // 7. Reduced motion fallback + immediate dismiss on blocking error (ready=false)
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.getByRole("button", { name: "重新慢速加载" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      await expect(stage).toHaveAttribute("data-fallback", "true");
+      await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-wordmark")).toBeVisible();
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+
+      // 6. DesktopCloudMenu uses 18x18 CloudWorkspaceIcon + Monitor
+      const trigger = page.locator(".desktop-cloud-trigger");
+      const cloudSvg = trigger.locator('svg[data-icon="cloud-workspace"]');
+      await expect(cloudSvg).toHaveCount(1);
+      const cloudBox = await cloudSvg.boundingBox();
+      assert.equal(Math.round(cloudBox?.width ?? 0), 18);
+      assert.equal(Math.round(cloudBox?.height ?? 0), 18);
+
+      await page.getByRole("button", { name: "切换图标模式" }).click();
+      await expect(trigger.locator('svg[data-icon="cloud-workspace"]')).toHaveCount(0);
+      const monitorSvg = trigger.locator("svg");
+      await expect(monitorSvg).toHaveCount(1);
+      const monitorBox = await monitorSvg.boundingBox();
+      assert.equal(Math.round(monitorBox?.width ?? 0), 18);
+      assert.equal(Math.round(monitorBox?.height ?? 0), 18);
+
+      // 8. Ambient Backdrop + quick AppearanceMenu popover + butterfly scale slider:
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const backdrop = page.locator(".cosmic-backdrop");
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
+      await expect(backdrop).toHaveAttribute("data-suspended", "false");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "stars");
+
+      // Open quick AppearanceMenu popover right from the sidebar trigger
+      await page.getByRole("button", { name: "外观设置", exact: true }).click();
+      const quickMenu = page.locator(".appearance-menu");
+      await expect(quickMenu).toBeVisible();
+      const quickBackdropGroup = quickMenu.locator('[role="group"][aria-label="背景"]');
+      await expect(quickBackdropGroup.getByRole("button", { name: "光影", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
+
+      // Select "蝴蝶" inside quick menu: slider appears immediately at "默认" without reset button
+      await quickBackdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
+      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1");
+      const quickSlider = quickMenu.getByRole("slider", { name: "蝴蝶大小" });
+      await expect(quickSlider).toBeVisible();
+      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("默认");
+      await expect(quickMenu.getByRole("button", { name: "恢复默认蝴蝶大小" })).toHaveCount(0);
+
+      // Adjust butterfly size slider live without remounting the WebGL canvas DOM node
+      await page.evaluate(() => {
+        (window as unknown as { __canvasRef: Element | null }).__canvasRef =
+          document.querySelector(".cosmic-backdrop-canvas");
+      });
+      await quickSlider.fill("1.45");
+      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("145%");
+      await expect(quickMenu.getByRole("button", { name: "恢复默认蝴蝶大小" })).toBeVisible();
+      await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
+      const sameCanvasMounted = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasRef: Element | null }).__canvasRef
+        );
+      });
+      assert.equal(sameCanvasMounted, true, "butterfly size slider must update live without remounting WebGL canvas");
+
+      // Select "纯色" in quick menu -> hides slider & removes backdrop; restore "光影" -> close popover
+      await quickBackdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
+      await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+      await quickBackdropGroup.getByRole("button", { name: "光影", exact: true }).click();
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await page.keyboard.press("Escape");
+      await expect(quickMenu).toBeHidden();
+
+      // Open Appearance Settings dialog and verify synced 3-way segmented control ("背景") + slider
+      await page.getByRole("button", { name: "打开外观设置" }).click();
+      const settingsDialog = page.getByRole("dialog");
+      const backdropGroup = settingsDialog.locator('[role="group"][aria-label="背景"]');
+      await expect(backdropGroup.getByRole("button", { name: "光影", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+      // Switch to "纯色": removes backdrop cleanly
+      await backdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
+
+      // Switch to "蝴蝶": mounts WebGL cosmos variant and synced 145% slider, then one-click reset back to "默认"
+      await backdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
+      await expect(settingsDialog.getByRole("slider", { name: "蝴蝶大小" })).toBeVisible();
+      const resetButton = settingsDialog.getByRole("button", { name: "恢复默认蝴蝶大小" });
+      await expect(resetButton).toBeVisible();
+      await page.evaluate(() => {
+        (window as unknown as { __canvasRef2: Element | null }).__canvasRef2 =
+          document.querySelector(".cosmic-backdrop-canvas");
+      });
+      await resetButton.click();
+      await expect(settingsDialog.locator(".appearance-butterfly-scale output")).toHaveText("默认");
+      await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1");
+      await expect(resetButton).toHaveCount(0);
+      const sameCanvasAfterReset = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasRef2: Element | null }).__canvasRef2
+        );
+      });
+      assert.equal(sameCanvasAfterReset, true, "clicking 恢复默认蝴蝶大小 must not remount WebGL canvas");
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
+      await expect(backdrop).toHaveAttribute("data-suspended", "false");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
+
+      // Test window blur / focus pause lifecycle without errors
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        window.dispatchEvent(new Event("focus"));
+      });
+
+      // Reduced motion keeps static starfield frosted look without running WebGL canvas loop
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "true");
+      await expect(backdrop.locator(".cosmic-backdrop-nebula")).toHaveCount(1);
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
+      // Switching to light mode keeps "蝴蝶" active with daylight theme & zero WebGL remount,
+      // and "光影" also remains active in light mode with GPU daylight lighting & zero WebGL remount
+      await page.evaluate(() => {
+        (window as unknown as { __canvasLightRef: Element | null }).__canvasLightRef =
+          document.querySelector(".cosmic-backdrop-canvas");
+      });
+      await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "亮色" }).click();
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-theme", "light");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "light");
+      const sameCanvasLight = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasLightRef: Element | null }).__canvasLightRef
+        );
+      });
+      assert.equal(sameCanvasLight, true, "switching to light mode under butterfly must preserve WebGL canvas");
+
+      // Switching to "光影" in light mode renders GPU daylight backdrop with zero WebGL remount back to dark mode
+      await backdropGroup.getByRole("button", { name: "光影", exact: true }).click();
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-theme", "light");
+      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "stars");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "light");
+      await page.evaluate(() => {
+        (window as unknown as { __canvasLightStarsRef: Element | null }).__canvasLightStarsRef =
+          document.querySelector(".cosmic-backdrop-canvas");
+      });
+      await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-theme", "dark");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "dark");
+      const sameCanvasStarsDark = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasLightStarsRef: Element | null }).__canvasLightStarsRef
+        );
+      });
+      assert.equal(sameCanvasStarsDark, true, "switching between light and dark under 光影 must preserve WebGL canvas");
+
+      // Selecting "纯色" in light mode removes backdrop cleanly, then restore dark + cosmos
+      await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "亮色" }).click();
+      await backdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
+      await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
+      await backdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
+      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-theme", "dark");
+
+      // Close SettingsDialog before triggering splash overlay
+      await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+
+      // Suspended while splash overlay is active (unmounts WebGL canvas so splash has sole WebGL context)
+      await page.getByRole("button", { name: "模拟桌面云端即刻开屏" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      await expect(backdrop).toHaveAttribute("data-suspended", "true");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+      await expect(backdrop).toHaveAttribute("data-suspended", "false");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
+      // Switching live from "cosmos" back to "stars" swaps canvas cleanly without context error
+      await page.getByRole("button", { name: "打开外观设置" }).click();
+      await backdropGroup.getByRole("button", { name: "光影", exact: true }).click();
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await browser?.close().catch(() => {});
+      await server?.close().catch(() => {});
+      rmSync(cache, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Default stars backdrop reuses exact Three.js starfield without requesting butterfly textures",
+  { timeout: 120_000 },
+  async () => {
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert.ok(
+      existsSync(executable || chromium.executablePath()),
+      "an installed test browser is required; no skip fallback",
+    );
+    const cache = mkdtempSync(join(tmpdir(), "morphz-stars-only-"));
+    let server: ViteDevServer | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createServer({
+        configFile: false,
+        css: { postcss: mountedAppPostcss() },
+        root: resolve("apps/web"),
+        cacheDir: cache,
+        logLevel: "error",
+        resolve: {
+          dedupe: ["react", "react-dom"],
+          alias: [
+            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
+            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
+            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
+          ],
+        },
+        optimizeDeps: {
+          entries: [resolve("apps/web/src/CosmicButterflyBackdrop.tsx")],
+          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
+        },
+        plugins: [
+          {
+            name: "stars-zero-three-fixture",
+            resolveId(id) {
+              if (id === "/__stars-only.tsx") return "\0" + id;
+            },
+            load(id) {
+              if (id === "\0/__stars-only.tsx") {
+                return transformWithOxc(
+                  `
+                  import React from "react";
+                  import { createRoot } from "react-dom/client";
+                  import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+                  ${currentAppCSSImports()}
+                  createRoot(document.getElementById("root")).render(
+                    <div
+                      className="app"
+                      data-color-mode="light"
+                      data-ambient-backdrop="stars"
+                      data-ambient-theme="light"
+                      style={{ height: "100vh" }}
+                    >
+                      <CosmicButterflyBackdrop enabled variant="stars" theme="light" reducedMotion={false} suspended={false} />
+                    </div>
+                  );
+                  `,
+                  id.slice(1),
+                );
+              }
+            },
+            configureServer(vite) {
+              vite.middlewares.use(async (req, res, next) => {
+                if (req.url?.split("?")[0] !== "/__stars-only") return next();
+                res.setHeader("Content-Type", "text/html");
+                res.end(
+                  await vite.transformIndexHtml(
+                    req.url!,
+                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__stars-only.tsx"></script></body></html>',
+                  ),
+                );
+              });
+            },
+          },
+          react(),
+        ],
+        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
+      });
+      await server.listen();
+      const address = server.httpServer!.address();
+      assert.ok(address && typeof address !== "string");
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: executable || undefined,
+      });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const requestedUrls: string[] = [];
+      page.on("request", (req) => requestedUrls.push(req.url()));
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+
+      await page.goto(`http://127.0.0.1:${address.port}/__stars-only`);
+      const backdrop = page.locator(".cosmic-backdrop");
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-theme", "light");
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
+      const wingTextureRequests = requestedUrls.filter((u) =>
+        /wing-fore|wing-hind|RoomEnvironment/i.test(u),
+      );
+      assert.deepEqual(
+        wingTextureRequests,
+        [],
+        `expected zero butterfly texture/env requests in stars mode, got ${wingTextureRequests.join(", ")}`,
+      );
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await browser?.close().catch(() => {});
+      await server?.close().catch(() => {});
+      rmSync(cache, { recursive: true, force: true });
+    }
+  },
+);

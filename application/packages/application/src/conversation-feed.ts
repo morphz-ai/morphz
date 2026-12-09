@@ -359,12 +359,12 @@ export class ConversationFeed {
         response.body,
         controller.signal,
       )) {
-        await this.options.authorize();
-        if (!this.active(id, c) || c.ioAbort !== controller) return;
         const frame = raw as {
           type?: unknown;
           laneActivity?: unknown;
         } | null;
+        if (frame?.type !== "output.delta") await this.options.authorize();
+        if (!this.active(id, c) || c.ioAbort !== controller) return;
         const lane =
           this.options.readScope?.lane && this.options.readScope.lane !== "main"
             ? this.options.readScope.lane

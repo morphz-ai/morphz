@@ -14,8 +14,7 @@
 .script-dialog :is(button, input, select, textarea) {
   font: inherit;
 }
-.script-studio :is(button, select),
-.script-dialog :is(button, select) {
+.script-studio :is(button, select) {
   min-height: 30px;
 }
 .script-studio button svg {
@@ -138,6 +137,8 @@
   overflow: auto;
   min-height: 0;
   flex: 1;
+  background-image: var(--studio-ambient-wash);
+  background-repeat: no-repeat;
 }
 .primary-panel:not([data-interaction="history"]) .script-library {
   padding-bottom: calc(16px + max(56px, var(--exchange-overlay-height, 0px)));
@@ -192,22 +193,22 @@
   padding: 16px;
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-card);
-  background: var(--studio-surface);
+  background: var(--studio-card-glass);
   color: var(--ink);
   text-align: left;
   white-space: normal;
-  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
-    transform var(--motion-duration-fast) var(--motion-ease-out),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
-    border-color var(--motion-duration-fast) var(--motion-ease-out),
-    background var(--motion-duration-fast) var(--motion-ease-out);
+    transform var(--motion-feedback) var(--motion-ease),
+    box-shadow var(--motion-feedback) var(--motion-ease),
+    border-color var(--motion-feedback) var(--motion-ease),
+    background var(--motion-feedback) var(--motion-ease);
 }
 .script-studio .script-library-card:hover {
-  background: var(--studio-surface-hover);
+  background: var(--studio-card-glass-hover);
   border-color: var(--studio-border-strong);
-  box-shadow: var(--studio-elevation-card-hover), var(--studio-top-highlight);
-  transform: translateY(-1px);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-2px);
 }
 [data-app-motion="reduce"] .script-studio .script-library-card:hover {
   transform: none;
@@ -273,7 +274,7 @@
   width: min(280px, 85%);
   z-index: 5;
   background: var(--paper);
-  box-shadow: var(--elevation-medium);
+  box-shadow: var(--studio-elevation-card-hover);
 }
 .script-directory {
   display: flex;
@@ -336,9 +337,9 @@
 }
 .script-outline .script-tree-row[aria-current="true"],
 .script-nav-entry:has(> .script-tree-row[aria-current="true"]) {
-  background: var(--selection);
-  color: var(--ink);
-  box-shadow: inset 2px 0 var(--accent, var(--ink));
+  background: var(--nav-selected);
+  color: var(--studio-ink);
+  box-shadow: var(--nav-selected-outline);
   font-weight: 600;
 }
 .script-outline :is(.script-tree-row, .script-nav-disclosure) > span {
@@ -611,8 +612,8 @@
   background: transparent;
   color: var(--muted);
   transition:
-    background var(--motion-duration-fast) var(--motion-ease-out),
-    color var(--motion-duration-fast) var(--motion-ease-out);
+    background var(--motion-feedback) var(--motion-ease),
+    color var(--motion-feedback) var(--motion-ease);
 }
 .script-guide {
   display: inline-flex;
@@ -647,9 +648,9 @@
   margin: 4px 0;
 }
 .script-tabs button[aria-selected="true"] {
-  color: var(--ink);
-  background: var(--studio-canvas);
-  box-shadow: var(--studio-elevation-small);
+  color: var(--studio-ink);
+  background: var(--studio-control-glass);
+  box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
   font-weight: 560;
 }
 .script-review-form,
@@ -681,7 +682,7 @@
   max-width: 100%;
   padding: 6px 8px;
   border: 1px solid var(--control-border);
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   color: var(--ink);
   background: var(--surface-control);
 }
@@ -699,7 +700,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: var(--reading-font-size, 15px);
+  font-size: calc(15px + var(--reading-increment, 0px));
 }
 .script-studio .script-edit-fields > input[aria-label="文稿标题"] {
   padding: 0 0 8px;
@@ -711,7 +712,7 @@
 }
 .script-studio .script-history > pre {
   margin: 8px 0;
-  font-size: var(--reading-font-size, 15px);
+  font-size: calc(15px + var(--reading-increment, 0px));
   line-height: 1.9;
 }
 .script-history > label {
@@ -739,8 +740,8 @@
 }
 .script-studio fieldset,
 .script-dialog fieldset {
-  border: 1px solid var(--hairline);
-  border-radius: 5px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-control);
   margin: 10px 0;
   padding: 10px;
   min-width: 0;
@@ -763,6 +764,14 @@
   align-items: center;
   gap: 7px;
   margin: 7px 0;
+}
+.script-dialog .script-checkbox {
+  color: var(--studio-ink);
+  font-size: 13px;
+  margin: 0;
+}
+.script-dialog .script-checkbox:has(> input:disabled) {
+  color: var(--studio-muted);
 }
 .script-checkbox input {
   margin: 0;
@@ -933,7 +942,7 @@
 }
 .script-studio .script-candidate-body pre {
   margin: 0;
-  font-size: var(--reading-font-size, 15px);
+  font-size: calc(15px + var(--reading-increment, 0px));
   line-height: 1.9;
 }
 .script-candidate-inspection > details {
@@ -1064,6 +1073,9 @@
   margin: calc(-1 * var(--ui-space-1));
   scroll-padding-block: 8px 64px;
 }
+.script-dialog > form > .field {
+  margin: 0;
+}
 .script-dialog > form > * {
   flex-shrink: 0;
 }
@@ -1076,8 +1088,15 @@
   position: sticky;
   bottom: 0;
   z-index: 1;
-  padding-block: 0;
-  background: var(--surface-dialog);
+  background: var(--studio-surface-dialog);
+}
+.script-dialog:not(.script-dialog-compact) > form > footer {
+  padding-top: 10px;
+  padding-bottom: 2px;
+  border-top: 1px solid var(--studio-border);
+}
+.script-dialog-compact > form > footer {
+  padding-top: 2px;
   border-top: 0;
 }
 .script-dialog [role="alert"] {
@@ -1092,10 +1111,9 @@
   max-height: 200px;
   overflow: auto;
   background: var(--soft);
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-control);
   padding: 10px;
-}
-.script-dialog .script-settings > details > label {
-  margin: 10px 0;
 }
 @container (max-width: 680px) {
   .script-main {
@@ -1133,17 +1151,35 @@
   }
 }
 @media (pointer: coarse) {
-  .script-outline :is(.script-tree-row, .script-nav-disclosure),
-  .script-outline :is(.script-nav-add, .script-episode-toggle) {
+  .script-outline :is(.script-tree-row, .script-nav-disclosure) {
     min-height: 44px;
     height: auto;
   }
+  .script-outline :is(.script-nav-add, .script-episode-toggle) {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .script-studio :is(input:not([type="checkbox"]), textarea, select) {
+    font-size: 16px;
+  }
+}
+@media (max-width: 560px) {
+  .script-toolbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .script-dependency,
+  .script-export-toolbar {
+    flex-wrap: wrap;
+  }
 }
 .script-export-items {
-  max-height: min(50vh, 28rem);
+  max-height: min(50dvh, 28rem);
   overflow: auto;
   display: grid;
-  gap: var(--space-2, 8px);
+  gap: var(--ui-space-2, 8px);
 }
 .script-export-record {
   padding: 10px 0;

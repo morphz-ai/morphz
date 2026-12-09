@@ -14,7 +14,9 @@ use morphz::orchestrator::context::{
     FrameRecallDirection, FrameRecallRequest, RecallSearchRequest,
 };
 use morphz::permission::{ApprovalPolicy, PermissionMode, ReviewerKind, SandboxMode};
-use morphz::provider::auth::{OAuthFlowKind, OAuthLoginCompletion, OAuthLoginProgress};
+use morphz::provider::auth::{
+    OAuthCallbackMode, OAuthFlowKind, OAuthLoginCompletion, OAuthLoginProgress,
+};
 use morphz::provider::build_configured_client;
 use morphz::provider::control::ProviderAccountControlAction;
 use morphz::provider::routing::EffectiveProviderCatalog;
@@ -33,8 +35,60 @@ use morphz::web::{Server, ServerDefaults};
 use std::io::IsTerminal;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::{fmt, EnvFilter};
+
+static STDERR_LOGS_SILENCED: AtomicBool = AtomicBool::new(false);
+
+struct ConditionalStderrWriter;
+
+struct ConditionalStderrHandle {
+    silenced: bool,
+}
+
+impl<'a> MakeWriter<'a> for ConditionalStderrWriter {
+    type Writer = ConditionalStderrHandle;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        ConditionalStderrHandle {
+            silenced: STDERR_LOGS_SILENCED.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Write for ConditionalStderrHandle {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.silenced {
+            Ok(buf.len())
+        } else {
+            std::io::stderr().write(buf)
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.silenced {
+            Ok(())
+        } else {
+            std::io::stderr().flush()
+        }
+    }
+}
+
+struct SilenceStderrLogsGuard(bool);
+
+impl SilenceStderrLogsGuard {
+    fn activate() -> Self {
+        Self(STDERR_LOGS_SILENCED.swap(true, Ordering::SeqCst))
+    }
+}
+
+impl Drop for SilenceStderrLogsGuard {
+    fn drop(&mut self) {
+        STDERR_LOGS_SILENCED.store(self.0, Ordering::SeqCst);
+    }
+}
 
 type AppError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -54,21 +108,18 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalRfc3339Time {
     }
 }
 
-fn init_logging(log_level: Option<&str>, tui_mode: bool) -> Result<(), AppError> {
+fn init_logging(
+    log_level: Option<&str>,
+    silence_stderr_by_default: bool,
+) -> Result<(), AppError> {
     let filter = match log_level {
         Some(level) => EnvFilter::try_new(level)?,
         None => EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| EnvFilter::new("info,morphz=debug")),
     };
+    STDERR_LOGS_SILENCED.store(silence_stderr_by_default, Ordering::SeqCst);
 
-    if tui_mode {
-        fmt()
-            .with_env_filter(filter)
-            .with_target(true)
-            .with_timer(LocalRfc3339Time)
-            .with_writer(std::io::sink)
-            .try_init()?;
-    } else if std::env::var("MORPHZ_LOG_FORMAT")
+    if std::env::var("MORPHZ_LOG_FORMAT")
         .ok()
         .is_some_and(|value| value.eq_ignore_ascii_case("json"))
     {
@@ -79,12 +130,14 @@ fn init_logging(log_level: Option<&str>, tui_mode: bool) -> Result<(), AppError>
             .with_timer(LocalRfc3339Time)
             .with_current_span(true)
             .with_span_list(true)
+            .with_writer(ConditionalStderrWriter)
             .try_init()?;
     } else {
         fmt()
             .with_env_filter(filter)
             .with_target(true)
             .with_timer(LocalRfc3339Time)
+            .with_writer(ConditionalStderrWriter)
             .try_init()?;
     }
     Ok(())
@@ -175,12 +228,27 @@ async fn main() -> Result<(), AppError> {
     // Resolve the host-owned environment file before `--cwd` changes the
     // process directory. A project `.env` must never be able to redirect an
     // already-exported host credential to a project-controlled endpoint.
+    if let Some(raw_home) = std::env::var_os("MORPHZ_HOME").filter(|value| !value.is_empty()) {
+        let home_path = PathBuf::from(&raw_home);
+        if home_path.is_relative() {
+            std::env::set_var("MORPHZ_HOME", absolute_path(&home_path));
+        }
+    }
+    if let Some(raw_env_file) =
+        std::env::var_os("MORPHZ_ENV_FILE").filter(|value| !value.is_empty())
+    {
+        let env_path = PathBuf::from(&raw_env_file);
+        if env_path.is_relative() {
+            std::env::set_var("MORPHZ_ENV_FILE", absolute_path(&env_path));
+        }
+    }
     let host_env_path = config::host_env_path().map(|path| absolute_path(&path));
     if let Some(cwd) = option_value(&invocation, "cwd") {
         std::env::set_current_dir(cwd)
             .map_err(|error| format!("无法切换工作目录到 '{cwd}': {error}"))?;
     }
-    init_logging(option_value(&invocation, "log-level"), tui_mode)?;
+    let silence_stderr_by_default = tui_mode && invocation.command_path() != ["setup"];
+    init_logging(option_value(&invocation, "log-level"), silence_stderr_by_default)?;
 
     if let Some(path) = host_env_path {
         if let Err(error) = config::load_env(&path.to_string_lossy()) {
@@ -208,16 +276,30 @@ async fn main() -> Result<(), AppError> {
     )?;
 
     let mut setup_oauth_account = None;
+    let mut setup_shutdown: Option<PersistentShutdown> = None;
 
     // Setup is a host-side control-plane action. It must be available before
     // database/runtime initialization and, most importantly, before a model
     // credential exists.
     if invocation.command_path() == ["setup"] && tui_mode {
-        let result = morphz::setup::run_interactive_setup_with_theme(
+        setup_shutdown = Some(PersistentShutdown::install());
+        let _silence_guard = SilenceStderrLogsGuard::activate();
+        let result = match morphz::setup::run_interactive_setup_with_theme(
             resolved.config.ui.language.resolve(),
             resolved.config.tui.theme,
         )
-        .await?;
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                drop(_silence_guard);
+                if let Some(signal) = exit_if_setup_terminated(error.as_ref()) {
+                    exit_aborted_by_shutdown_signal(signal);
+                }
+                return Err(error);
+            }
+        };
+        drop(_silence_guard);
         setup_oauth_account = result.oauth_account;
         if setup_oauth_account.is_none() {
             return Ok(());
@@ -239,15 +321,28 @@ async fn main() -> Result<(), AppError> {
         &resolved.config,
         interactive_terminal,
     ) {
+        setup_shutdown = Some(PersistentShutdown::install());
         println!("{}", resolved.config.ui.language.resolve().text(
             "No model service is configured. Opening first-run setup.\nMorphz does not automatically load a workspace .env; credentials use user-level configuration.\n",
             "尚未配置模型服务，正在进入首次启动设置。\nMorphz 不会自动读取工作目录中的 .env；凭证使用用户级配置。\n",
         ));
-        let result = morphz::setup::run_interactive_setup_with_theme(
+        let _silence_guard = SilenceStderrLogsGuard::activate();
+        let result = match morphz::setup::run_interactive_setup_with_theme(
             resolved.config.ui.language.resolve(),
             resolved.config.tui.theme,
         )
-        .await?;
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                drop(_silence_guard);
+                if let Some(signal) = exit_if_setup_terminated(error.as_ref()) {
+                    exit_aborted_by_shutdown_signal(signal);
+                }
+                return Err(error);
+            }
+        };
+        drop(_silence_guard);
         setup_oauth_account = result.oauth_account;
         // The setup wizard writes the managed user layer. Re-resolve all
         // layers so this very invocation can continue into the TUI without a
@@ -319,7 +414,13 @@ async fn main() -> Result<(), AppError> {
             .unwrap_or_else(|_| "principal-default".to_string()),
     };
     let needs_workers = command_needs_llm(&invocation);
-    let client = build_client(&invocation, &app_config, needs_workers)?;
+    let pending_setup_oauth = setup_oauth_account.is_some();
+    let client = build_client_for_mode(
+        &invocation,
+        &app_config,
+        needs_workers,
+        invocation.command_path() == ["setup"] || pending_setup_oauth,
+    )?;
     let trusted_gateway_serve = invocation.command_path() == ["serve"]
         && app_config.server.identity.mode == config::ServerIdentityMode::TrustedGateway;
     let mut runtime_builder = MorphzRuntime::builder(app_config.clone(), client)
@@ -328,29 +429,46 @@ async fn main() -> Result<(), AppError> {
     for tool in host_tools.tools {
         runtime_builder = runtime_builder.extra_tool(tool);
     }
-    let runtime = runtime_builder.build().await?;
-    let serves_runtime = matches!(
-        invocation.command_path().join(" ").as_str(),
-        "serve" | "dashboard" | "setup"
-    );
-    if needs_workers && !serves_runtime {
-        runtime.start().await?;
+    let bootstrap_runtime = async {
+        let runtime = runtime_builder.build().await?;
+        let serves_runtime = pending_setup_oauth
+            || matches!(
+                invocation.command_path().join(" ").as_str(),
+                "serve" | "dashboard" | "setup"
+            );
+        if needs_workers && !serves_runtime {
+            runtime.start().await?;
+        } else {
+            // Servers must bind their authenticated API before recovery dispatches
+            // Host tools: the Host verifies the original Thread/input through that
+            // API. Starting workers first races that authority check on every restart.
+            // Read-only commands only need the identity records, never workers.
+            ensure_cli_identity_records(&runtime, &default_agent_id, &default_context_id).await?;
+        }
+        if !trusted_gateway_serve {
+            let sdk = MorphzSdk::new(runtime.clone());
+            sdk.adopt_sessions_for_default_principal(sdk.default_principal(), true)
+                .await?;
+        }
+        Ok::<MorphzRuntime, AppError>(runtime)
+    };
+    let runtime = if let Some(shutdown) = setup_shutdown.as_mut() {
+        // `SetupTerminal` installed process-wide Unix signal handlers; keep the
+        // startup/migration gap responsive until TUI/command handlers take over.
+        tokio::select! {
+            biased;
+            signal = shutdown.recv() => exit_aborted_by_shutdown_signal(signal),
+            result = bootstrap_runtime => result?,
+        }
     } else {
-        // Servers must bind their authenticated API before recovery dispatches
-        // Host tools: the Host verifies the original Thread/input through that
-        // API. Starting workers first races that authority check on every restart.
-        // Read-only commands only need the identity records, never workers.
-        ensure_cli_identity_records(&runtime, &default_agent_id, &default_context_id).await?;
-    }
-    if !trusted_gateway_serve {
-        let sdk = MorphzSdk::new(runtime.clone());
-        sdk.adopt_sessions_for_default_principal(sdk.default_principal(), true)
-            .await?;
-    }
+        bootstrap_runtime.await?
+    };
 
     if let Some(account_id) = setup_oauth_account.as_deref() {
-        start_provider_account_login_for(&runtime, account_id, false).await?;
-        return Ok(());
+        STDERR_LOGS_SILENCED.store(false, Ordering::SeqCst);
+        let locale = app_config.ui.language.resolve();
+        return start_provider_account_login_for(&runtime, account_id, false, locale, setup_shutdown)
+            .await;
     }
 
     dispatch_runtime_command(
@@ -360,6 +478,7 @@ async fn main() -> Result<(), AppError> {
         default_agent_id,
         default_context_id,
         tui_mode,
+        setup_shutdown,
     )
     .await
 }
@@ -671,7 +790,7 @@ fn should_run_first_time_setup_with_terminal(
     app_config: &config::AppConfig,
     interactive_terminal: bool,
 ) -> bool {
-    if !interactive_terminal {
+    if !interactive_terminal || switch_enabled(invocation, "plain").unwrap_or(false) {
         return false;
     }
     let command = invocation.command_path().join(" ");
@@ -1132,12 +1251,48 @@ fn command_needs_llm(invocation: &Invocation) -> bool {
     )
 }
 
+fn command_needs_diagnostics_client(invocation: &Invocation) -> bool {
+    matches!(
+        invocation.command_path().join(" ").as_str(),
+        "provider test" | "provider account test" | "model route test" | "model refresh"
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_client(
     invocation: &Invocation,
     app_config: &config::AppConfig,
     required: bool,
 ) -> Result<Arc<dyn Client>, AppError> {
+    build_client_for_mode(
+        invocation,
+        app_config,
+        required,
+        invocation.command_path() == ["setup"],
+    )
+}
+
+fn build_client_for_mode(
+    invocation: &Invocation,
+    app_config: &config::AppConfig,
+    required: bool,
+    allow_setup_fallback: bool,
+) -> Result<Arc<dyn Client>, AppError> {
     if !required {
+        if command_needs_diagnostics_client(invocation) {
+            match morphz::provider::routing::RoutedClient::for_diagnostics(app_config) {
+                Ok(client) => return Ok(Arc::new(client)),
+                Err(_)
+                    if invocation.command_path().join(" ") == "provider test"
+                        && !app_config.providers.is_empty() =>
+                {
+                    return Ok(Arc::new(morphz::provider::routing::RoutedClient::empty(
+                        app_config.llm.clone(),
+                    )));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         return Ok(Arc::new(OfflineClient));
     }
     let configured = build_configured_client(
@@ -1147,7 +1302,7 @@ fn build_client(
     );
     let (client, selected) = match configured {
         Ok(configured) => configured,
-        Err(error) if invocation.command_path() == ["setup"] => {
+        Err(error) if allow_setup_fallback => {
             tracing::warn!(
                 error = %error,
             event_code = "app.setup.inference_unavailable",
@@ -1207,17 +1362,27 @@ async fn dispatch_runtime_command(
     default_agent_id: String,
     default_context_id: String,
     tui_mode: bool,
+    mut setup_shutdown: Option<PersistentShutdown>,
 ) -> Result<(), AppError> {
     let command = invocation.command_path().join(" ");
     match command.as_str() {
         "" => {
-            let session = select_or_create_console_session(
+            let session_future = select_or_create_console_session(
                 &runtime,
                 &invocation,
                 &default_agent_id,
                 &default_context_id,
-            )
-            .await?;
+            );
+            let session = if let Some(shutdown) = setup_shutdown.as_mut() {
+                tokio::select! {
+                    biased;
+                    signal = shutdown.recv() => exit_aborted_by_shutdown_signal(signal),
+                    result = session_future => result?,
+                }
+            } else {
+                session_future.await?
+            };
+            drop(setup_shutdown);
             let prompt = nonempty_prompt(invocation.prompt());
             let harness = option_value(&invocation, "harness")
                 .map(parse_exact_harness_ref)
@@ -1339,13 +1504,15 @@ async fn dispatch_runtime_command(
         "execution output" => show_execution_job_output(&runtime, &invocation).await,
         "execution cancel" => cancel_execution_job(&runtime, &invocation).await,
         "provider" | "provider list" => list_providers(&app_config, &invocation),
-        "provider test" => test_provider(&app_config, &invocation).await,
+        "provider test" => test_provider(&runtime, &app_config, &invocation).await,
         "provider show" => show_provider_instance(&runtime, &invocation).await,
         "provider set" => set_provider_instance(&runtime, &invocation).await,
         "provider account" | "provider account list" => {
             list_provider_accounts(&runtime, &invocation).await
         }
-        "provider account login" => start_provider_account_login(&runtime, &invocation).await,
+        "provider account login" => {
+            start_provider_account_login(&runtime, &app_config, &invocation).await
+        }
         "provider account complete" => complete_provider_account_login(&runtime, &invocation).await,
         "provider account logout" => logout_provider_account(&runtime, &invocation).await,
         "provider account set" => set_provider_account(&runtime, &invocation).await,
@@ -1369,7 +1536,17 @@ async fn dispatch_runtime_command(
         "profile show" => show_profile(&invocation),
         "profile use" => use_profile(&invocation),
         "resume" | "session resume" => {
-            let (session, prompt) = resolve_resumed_session(&runtime, &invocation).await?;
+            let session_future = resolve_resumed_session(&runtime, &invocation);
+            let (session, prompt) = if let Some(shutdown) = setup_shutdown.as_mut() {
+                tokio::select! {
+                    biased;
+                    signal = shutdown.recv() => exit_aborted_by_shutdown_signal(signal),
+                    result = session_future => result?,
+                }
+            } else {
+                session_future.await?
+            };
+            drop(setup_shutdown);
             let harness = option_value(&invocation, "harness")
                 .map(parse_exact_harness_ref)
                 .transpose()?;
@@ -1471,7 +1648,7 @@ async fn dispatch_runtime_command(
         "trajectory episode" => derive_training_episode_command(&runtime, &invocation),
         "job" | "job list" => list_jobs(&runtime, &invocation).await,
         "job cancel" => cancel_job(&runtime, &invocation).await,
-        "doctor" => doctor(&runtime, &app_config, &invocation),
+        "doctor" => doctor(&runtime, &app_config, &invocation).await,
         command => Err(format!("命令尚未实现: {command}").into()),
     }
 }
@@ -1603,6 +1780,7 @@ async fn pair_edge_node(runtime: &MorphzRuntime, invocation: &Invocation) -> Res
             node_id: option_value(invocation, "node-id").map(str::to_string),
             node_name,
             credential_path: path,
+            force: false,
         },
     )
     .await?;
@@ -2096,6 +2274,27 @@ async fn cancel_execution_job(
     Ok(())
 }
 
+fn resolve_route_entry<'a>(
+    app_config: &'a config::AppConfig,
+    alias: &str,
+) -> Option<(&'a str, &'a config::ModelRouteConfig)> {
+    let trimmed = alias.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    app_config
+        .model_routes
+        .get_key_value(trimmed)
+        .map(|(id, route)| (id.as_str(), route))
+        .or_else(|| {
+            app_config
+                .model_routes
+                .iter()
+                .find(|(_, route)| route.aliases.iter().any(|candidate| candidate == trimmed))
+                .map(|(id, route)| (id.as_str(), route))
+        })
+}
+
 fn selected_provider_id<'a>(
     app_config: &'a config::AppConfig,
     invocation: &'a Invocation,
@@ -2103,6 +2302,21 @@ fn selected_provider_id<'a>(
     option_value(invocation, "provider")
         .or_else(|| invocation.prompt_args().first().map(String::as_str))
         .or(app_config.llm.provider.as_deref())
+        .or_else(|| {
+            resolve_route_entry(app_config, &app_config.llm.model)
+                .and_then(|(_, route)| route.candidates.first())
+                .map(|candidate| candidate.provider.as_str())
+        })
+        .or_else(|| {
+            (app_config.provider_instances.len() == 1)
+                .then(|| app_config.provider_instances.keys().next().map(String::as_str))
+                .flatten()
+        })
+        .or_else(|| {
+            (app_config.providers.len() == 1)
+                .then(|| app_config.providers.keys().next().map(String::as_str))
+                .flatten()
+        })
         .ok_or_else(|| "尚未选择 Provider；请先运行 `morphz setup`".into())
 }
 
@@ -2150,32 +2364,138 @@ fn list_providers(app_config: &config::AppConfig, invocation: &Invocation) -> Re
     Ok(())
 }
 
+fn account_probe_health_rank(
+    snapshot: &morphz::provider::control::ProviderControlSnapshot,
+    account_id: &str,
+) -> u8 {
+    match snapshot.auth_accounts.get(account_id) {
+        Some(account) if account.effective_enabled && (!account.oauth || account.authenticated) => {
+            0
+        }
+        Some(account) if account.effective_enabled => 1,
+        _ => 2,
+    }
+}
+
+fn select_provider_test_account(
+    snapshot: &morphz::provider::control::ProviderControlSnapshot,
+    provider_id: &str,
+    candidate: &morphz::config::ModelRouteCandidateConfig,
+) -> (u8, Option<String>) {
+    if let Some(account_id) = candidate.account.as_deref() {
+        return (
+            account_probe_health_rank(snapshot, account_id),
+            Some(account_id.to_string()),
+        );
+    }
+    let Some(provider) = snapshot.provider_instances.get(provider_id) else {
+        return (2, None);
+    };
+    provider
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(index, account_id)| {
+            (
+                account_probe_health_rank(snapshot, account_id),
+                index,
+                account_id.as_str(),
+            )
+        })
+        .min_by_key(|(rank, index, _)| (*rank, *index))
+        .map(|(rank, _, account_id)| (rank, Some(account_id.to_string())))
+        .unwrap_or((2, None))
+}
+
+fn select_provider_test_target(
+    snapshot: &morphz::provider::control::ProviderControlSnapshot,
+    provider_id: &str,
+    preferred_model: &str,
+) -> Result<(String, Option<String>), AppError> {
+    let preferred_route = preferred_model.trim();
+    fn find_best_candidate(
+        route: &morphz::config::ModelRouteConfig,
+        snapshot: &morphz::provider::control::ProviderControlSnapshot,
+        provider_id: &str,
+    ) -> Option<(u8, u32, Option<String>)> {
+        route
+            .candidates
+            .iter()
+            .filter(|c| c.provider == provider_id)
+            .map(|c| {
+                let (rank, account) = select_provider_test_account(snapshot, provider_id, c);
+                (rank, c.priority, account)
+            })
+            .min_by_key(|(rank, priority, _)| (*rank, *priority))
+    }
+    let selected_route = (!preferred_route.is_empty())
+        .then(|| {
+            snapshot
+                .model_routes
+                .get_key_value(preferred_route)
+                .or_else(|| {
+                    snapshot.model_routes.iter().find(|(_, route)| {
+                        route.aliases.iter().any(|alias| alias == preferred_route)
+                    })
+                })
+                .and_then(|(id, route)| {
+                    find_best_candidate(route, snapshot, provider_id)
+                        .map(|(_, _, account)| (id.clone(), account))
+                })
+        })
+        .flatten()
+        .or_else(|| {
+            snapshot.model_routes.iter().find_map(|(id, route)| {
+                find_best_candidate(route, snapshot, provider_id)
+                    .map(|(_, _, account)| (id.clone(), account))
+            })
+        });
+    selected_route.ok_or_else(|| {
+        format!(
+            "Provider '{provider_id}' 没有绑定 Model Route，请运行 `morphz model route test MODEL`"
+        )
+        .into()
+    })
+}
+
 async fn test_provider(
+    runtime: &MorphzRuntime,
     app_config: &config::AppConfig,
     invocation: &Invocation,
 ) -> Result<(), AppError> {
     let provider_id = selected_provider_id(app_config, invocation)?;
-    let probe = probe_provider(app_config, provider_id, Some(&app_config.llm.model)).await?;
-    if json_output(invocation) {
-        println!("{}", serde_json::to_string_pretty(&probe)?);
-    } else {
-        println!(
-            "Provider '{}' 测试完成：protocol={}，models={}，当前模型可用={}，流式正文={}，工具调用={}",
-            probe.provider,
-            probe.protocol,
-            probe.models_discovered,
-            probe
-                .selected_model_available
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string()),
-            probe.completion_stream_verified,
-            probe.tool_call_verified,
-        );
-        if let Some(error) = &probe.catalog_error {
-            println!("模型目录不可用（不影响已通过的请求握手）：{error}");
-        }
+    if app_config.provider_instances.contains_key(provider_id) {
+        let sdk = MorphzSdk::new(runtime.clone());
+        let snapshot = sdk.provider_control_snapshot().await?;
+        let (route_id, pinned_account) = select_provider_test_target(&snapshot, provider_id, &app_config.llm.model)?;
+        let diagnostic = sdk.diagnose_model_route(&route_id, pinned_account.as_deref()).await?;
+        print_model_route_diagnostic(invocation, &diagnostic)?;
+        return Ok(());
     }
-    Ok(())
+    if app_config.providers.contains_key(provider_id) {
+        let probe = probe_provider(app_config, provider_id, Some(&app_config.llm.model)).await?;
+        if json_output(invocation) {
+            println!("{}", serde_json::to_string_pretty(&probe)?);
+        } else {
+            println!(
+                "Provider '{}' 测试完成：protocol={}，models={}，当前模型可用={}，流式正文={}，工具调用={}",
+                probe.provider,
+                probe.protocol,
+                probe.models_discovered,
+                probe
+                    .selected_model_available
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown".to_string()),
+                probe.completion_stream_verified,
+                probe.tool_call_verified,
+            );
+            if let Some(error) = &probe.catalog_error {
+                println!("模型目录不可用（不影响已通过的请求握手）：{error}");
+            }
+        }
+        return Ok(());
+    }
+    Err(format!("Provider '{provider_id}' is not defined").into())
 }
 
 async fn list_provider_accounts(
@@ -2374,63 +2694,412 @@ fn print_provider_catalog_receipt(
 
 async fn start_provider_account_login(
     runtime: &MorphzRuntime,
+    app_config: &config::AppConfig,
     invocation: &Invocation,
 ) -> Result<(), AppError> {
     let account_id = invocation
         .prompt_args()
         .first()
         .ok_or("用法: morphz provider account login ACCOUNT")?;
-    start_provider_account_login_for(runtime, account_id, json_output(invocation)).await
+    start_provider_account_login_for(
+        runtime,
+        account_id,
+        json_output(invocation),
+        app_config.ui.language.resolve(),
+        None,
+    )
+    .await
+}
+
+fn print_oauth_login_success(
+    account: &morphz::provider::auth::OAuthAccountMetadata,
+    locale: Locale,
+) {
+    println!(
+        "{}",
+        if locale.is_chinese() {
+            format!(
+                "OAuth 登录成功：account={} adapter={} subject={}",
+                account.account_id,
+                account.adapter_id,
+                account.subject.as_deref().unwrap_or("-")
+            )
+        } else {
+            format!(
+                "OAuth sign-in complete: account={} adapter={} subject={}",
+                account.account_id,
+                account.adapter_id,
+                account.subject.as_deref().unwrap_or("-")
+            )
+        }
+    );
+}
+
+struct OAuthStdinReader {
+    lines: tokio::sync::mpsc::Receiver<Result<String, std::io::Error>>,
+    #[cfg(unix)]
+    wake: Option<std::os::unix::net::UnixStream>,
+    #[cfg(unix)]
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OAuthStdinReader {
+    fn spawn() -> Self {
+        #[cfg(unix)]
+        {
+            // SAFETY: stdin fd 0 is open for process lifetime; dup gives an independent OwnedFd with FD_CLOEXEC.
+            let raw = unsafe { std::os::fd::BorrowedFd::borrow_raw(0) };
+            if let Ok(owned) = raw.try_clone_to_owned() {
+                return Self::spawn_from_fd(owned);
+            }
+        }
+        let (tx, lines) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(8);
+        let _ = std::thread::Builder::new()
+            .name("morphz-oauth-stdin".to_string())
+            .spawn(move || {
+                use std::io::BufRead;
+                let stdin = std::io::stdin();
+                let mut locked = stdin.lock();
+                loop {
+                    let mut line = String::new();
+                    match locked.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            while line.ends_with(['\n', '\r']) {
+                                line.pop();
+                            }
+                            if tx.blocking_send(Ok(line)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                            continue;
+                        }
+                        Err(error) => {
+                            let _ = tx.blocking_send(Err(error));
+                            break;
+                        }
+                    }
+                }
+            });
+        Self {
+            lines,
+            #[cfg(unix)]
+            wake: None,
+            #[cfg(unix)]
+            handle: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn spawn_from_fd(fd: std::os::fd::OwnedFd) -> Self {
+        let (tx, lines) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(8);
+        if let Ok((wake_rx, wake_tx)) = std::os::unix::net::UnixStream::pair() {
+            let handle = std::thread::Builder::new()
+                .name("morphz-oauth-stdin".to_string())
+                .spawn(move || {
+                    use std::os::fd::AsFd;
+                    let mut chunk = [0_u8; 4096];
+                    let mut pending = Vec::<u8>::new();
+                    loop {
+                        let mut fds = [
+                            nix::poll::PollFd::new(fd.as_fd(), nix::poll::PollFlags::POLLIN),
+                            nix::poll::PollFd::new(wake_rx.as_fd(), nix::poll::PollFlags::POLLIN),
+                        ];
+                        match nix::poll::poll(&mut fds, nix::poll::PollTimeout::NONE) {
+                            Ok(_) => {}
+                            Err(nix::errno::Errno::EINTR) => continue,
+                            Err(error) => {
+                                let _ = tx.blocking_send(Err(std::io::Error::from(error)));
+                                break;
+                            }
+                        }
+                        if fds[1]
+                            .revents()
+                            .is_some_and(|flags| !flags.is_empty())
+                        {
+                            break;
+                        }
+                        let Some(revents) = fds[0].revents() else {
+                            continue;
+                        };
+                        if revents.intersects(
+                            nix::poll::PollFlags::POLLIN | nix::poll::PollFlags::POLLHUP,
+                        ) {
+                            match nix::unistd::read(fd.as_fd(), &mut chunk) {
+                                Ok(0) => {
+                                    if !pending.is_empty() {
+                                        while pending.last() == Some(&b'\r') {
+                                            pending.pop();
+                                        }
+                                        let line = String::from_utf8_lossy(&pending).into_owned();
+                                        let _ = tx.blocking_send(Ok(line));
+                                    }
+                                    break;
+                                }
+                                Ok(read) => {
+                                    pending.extend_from_slice(&chunk[..read]);
+                                    while let Some(pos) =
+                                        pending.iter().position(|&byte| byte == b'\n')
+                                    {
+                                        let mut line_bytes =
+                                            pending.drain(..=pos).collect::<Vec<u8>>();
+                                        line_bytes.pop();
+                                        if line_bytes.last() == Some(&b'\r') {
+                                            line_bytes.pop();
+                                        }
+                                        let line =
+                                            String::from_utf8_lossy(&line_bytes).into_owned();
+                                        if tx.blocking_send(Ok(line)).is_err() {
+                                            return;
+                                        }
+                                    }
+                                }
+                                Err(nix::errno::Errno::EINTR) => continue,
+                                Err(error) => {
+                                    let _ = tx.blocking_send(Err(std::io::Error::from(error)));
+                                    break;
+                                }
+                            }
+                        } else if revents.intersects(
+                            nix::poll::PollFlags::POLLERR | nix::poll::PollFlags::POLLNVAL,
+                        ) {
+                            break;
+                        }
+                    }
+                })
+                .ok();
+            return Self {
+                lines,
+                wake: Some(wake_tx),
+                handle,
+            };
+        }
+        Self {
+            lines,
+            wake: None,
+            handle: None,
+        }
+    }
+
+    async fn next_line(&mut self) -> Result<Option<String>, std::io::Error> {
+        match self.lines.recv().await {
+            Some(Ok(line)) => Ok(Some(line)),
+            Some(Err(error)) => Err(error),
+            None => Ok(None),
+        }
+    }
+}
+
+impl Drop for OAuthStdinReader {
+    fn drop(&mut self) {
+        self.lines.close();
+        #[cfg(unix)]
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.shutdown(std::net::Shutdown::Both);
+        }
+        #[cfg(unix)]
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 async fn start_provider_account_login_for(
     runtime: &MorphzRuntime,
     account_id: &str,
     json: bool,
+    locale: Locale,
+    setup_shutdown: Option<PersistentShutdown>,
 ) -> Result<(), AppError> {
-    let challenge = MorphzSdk::new(runtime.clone())
-        .start_provider_oauth_login(account_id)
-        .await?;
+    let mut shutdown = setup_shutdown.unwrap_or_else(PersistentShutdown::install);
+    let sdk = MorphzSdk::new(runtime.clone());
+    let challenge = tokio::select! {
+        biased;
+        signal = shutdown.recv() => exit_aborted_by_shutdown_signal(signal),
+        result = sdk.start_provider_oauth_login(account_id) => result?,
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&challenge)?);
         return Ok(());
     }
-    println!("OAuth 登录已创建：{}", challenge.login_id);
+    println!(
+        "{}",
+        if locale.is_chinese() {
+            format!("OAuth 登录已创建：{}", challenge.login_id)
+        } else {
+            format!("OAuth login started: {}", challenge.login_id)
+        }
+    );
     match challenge.flow {
         OAuthFlowKind::AuthorizationCodePkce => {
             let url = challenge
                 .authorization_url
                 .as_deref()
-                .ok_or("OAuth Adapter 未返回授权地址")?;
-            println!("请在浏览器完成授权：\n{url}");
+                .ok_or("OAuth Adapter did not return an authorization URL")?;
+            println!(
+                "{}\n{url}",
+                locale.text(
+                    "Open this URL in your browser to authorize:",
+                    "请在浏览器完成授权："
+                )
+            );
             if let Err(error) = open_dashboard_browser(url) {
                 tracing::warn!(event_code = "app.oauth.browser_open_failed", %error, "Failed to open the OAuth authorization URL automatically");
             }
-            println!(
-                "授权后运行：morphz provider account complete {} --code CODE --state STATE",
-                challenge.login_id
-            );
+            if challenge.callback_mode == OAuthCallbackMode::Loopback {
+                println!(
+                    "{}",
+                    locale.text(
+                        "Waiting for the browser callback (or paste the redirected URL and press Enter, Ctrl+C to cancel)...",
+                        "正在等待浏览器回调（也可直接粘贴回调完整 URL 并回车，按 Ctrl+C 取消）..."
+                    )
+                );
+            } else {
+                println!(
+                    "{}",
+                    locale.text(
+                        "Paste the redirected callback URL (or code/state) and press Enter (Ctrl+C to cancel):",
+                        "完成授权后请粘贴回调完整 URL 并回车（按 Ctrl+C 取消）："
+                    )
+                );
+            }
+            let mut stdin_lines = OAuthStdinReader::spawn();
+            let mut stdin_open = true;
+            let poll_secs = u64::from(challenge.poll_interval_secs.max(1));
+            let mut poll_tick = tokio::time::interval(std::time::Duration::from_secs(poll_secs));
+            poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            poll_tick.tick().await;
+            loop {
+                tokio::select! {
+                    signal = shutdown.recv() => {
+                        let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
+                        exit_aborted_by_shutdown_signal(signal);
+                    }
+                    _ = poll_tick.tick(), if challenge.callback_mode == OAuthCallbackMode::Loopback => {
+                        match sdk
+                            .continue_provider_oauth_login(&challenge.login_id, OAuthLoginCompletion::Poll)
+                            .await
+                        {
+                            Ok(OAuthLoginProgress::Complete { account }) => {
+                                print_oauth_login_success(&account, locale);
+                                return Ok(());
+                            }
+                            Ok(OAuthLoginProgress::Pending { .. }) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    line_res = stdin_lines.next_line(), if stdin_open => {
+                        match line_res {
+                            Ok(Some(line)) => {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                match sdk
+                                    .continue_provider_oauth_login(
+                                        &challenge.login_id,
+                                        OAuthLoginCompletion::AuthorizationResponse {
+                                            response: trimmed.to_string(),
+                                        },
+                                    )
+                                    .await
+                                {
+                                    Ok(OAuthLoginProgress::Complete { account }) => {
+                                        print_oauth_login_success(&account, locale);
+                                        return Ok(());
+                                    }
+                                    Ok(OAuthLoginProgress::Pending { .. }) => {}
+                                    Err(error)
+                                        if runtime
+                                            .provider_oauth_login_exists(&challenge.login_id)
+                                            .unwrap_or(false) =>
+                                    {
+                                        eprintln!(
+                                            "{}",
+                                            if locale.is_chinese() {
+                                                format!("回调校验失败：{error}；请重新粘贴或等待浏览器回调。")
+                                            } else {
+                                                format!("Callback submission failed: {error}. Paste again or wait for the browser callback.")
+                                            }
+                                        );
+                                    }
+                                    Err(error) => return Err(error.into()),
+                                }
+                            }
+                            Ok(None) | Err(_) => {
+                                stdin_open = false;
+                                if challenge.callback_mode != OAuthCallbackMode::Loopback {
+                                    let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
+                                    return Err(locale
+                                        .text(
+                                            "Standard input closed before an OAuth callback was submitted",
+                                            "在提交 OAuth 回调前标准输入已关闭",
+                                        )
+                                        .into());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         OAuthFlowKind::DeviceCode => {
             let url = challenge
                 .verification_uri_complete
                 .as_deref()
                 .or(challenge.verification_uri.as_deref())
-                .ok_or("OAuth Adapter 未返回设备授权地址")?;
-            println!("请打开：{url}");
+                .ok_or("OAuth Adapter did not return a device verification URL")?;
+            println!(
+                "{}\n{url}",
+                locale.text("Open this URL in your browser:", "请打开：")
+            );
             if let Some(code) = challenge.user_code.as_deref() {
-                println!("设备码：{code}");
+                println!(
+                    "{}",
+                    if locale.is_chinese() {
+                        format!("设备码：{code}")
+                    } else {
+                        format!("Device code: {code}")
+                    }
+                );
             }
             if let Err(error) = open_dashboard_browser(url) {
                 tracing::warn!(event_code = "app.oauth.device_browser_open_failed", %error, "Failed to open the OAuth device-authorization URL automatically");
             }
             println!(
-                "完成授权后运行：morphz provider account complete {} --poll",
-                challenge.login_id
+                "{}",
+                locale.text(
+                    "Waiting for device authorization (press Ctrl+C to cancel)...",
+                    "正在等待设备授权完成（按 Ctrl+C 取消）..."
+                )
             );
+            let mut next_delay = u64::from(challenge.poll_interval_secs.max(1));
+            loop {
+                tokio::select! {
+                    signal = shutdown.recv() => {
+                        let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
+                        exit_aborted_by_shutdown_signal(signal);
+                    }
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(next_delay)) => {
+                        match sdk
+                            .continue_provider_oauth_login(&challenge.login_id, OAuthLoginCompletion::Poll)
+                            .await
+                        {
+                            Ok(OAuthLoginProgress::Complete { account }) => {
+                                print_oauth_login_success(&account, locale);
+                                return Ok(());
+                            }
+                            Ok(OAuthLoginProgress::Pending { retry_after_secs }) => {
+                                next_delay = u64::from(retry_after_secs.max(1));
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                }
+            }
         }
     }
-    Ok(())
 }
 
 async fn complete_provider_account_login(
@@ -4184,6 +4853,34 @@ fn print_objective_mutation(mutation: ObjectiveMutation) -> Result<(), AppError>
     Ok(())
 }
 
+#[derive(Debug, Default)]
+struct ObjectiveMonitorDeliveryState {
+    terminal_delivery: bool,
+    terminal_observed_at: Option<std::time::Instant>,
+}
+
+impl ObjectiveMonitorDeliveryState {
+    fn record_terminal_delivery(&mut self) {
+        self.terminal_delivery = true;
+    }
+
+    fn evaluate(
+        &mut self,
+        stopped: bool,
+        now: std::time::Instant,
+        grace: std::time::Duration,
+    ) -> bool {
+        if stopped {
+            let observed_at = *self.terminal_observed_at.get_or_insert(now);
+            self.terminal_delivery || now.saturating_duration_since(observed_at) >= grace
+        } else {
+            self.terminal_delivery = false;
+            self.terminal_observed_at = None;
+            false
+        }
+    }
+}
+
 async fn monitor_objective(
     runtime: &MorphzRuntime,
     objective_id: &str,
@@ -4191,15 +4888,67 @@ async fn monitor_objective(
     events: &mut RuntimeEventStream,
 ) -> Result<(), AppError> {
     const TERMINAL_DELIVERY_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-    let mut poll = tokio::time::interval(std::time::Duration::from_millis(250));
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut terminal_observed_at: Option<std::time::Instant> = None;
+    let mut durable_changes = runtime.subscribe_event_changes()?;
+    let mut durable_changes_open = true;
+    let mut delivery_state = ObjectiveMonitorDeliveryState::default();
+    let mut needs_refresh = true;
+    let mut objective: Option<morphz::memory::ObjectiveRecord> = None;
 
     loop {
-        let mut terminal_delivery = false;
+        if needs_refresh || objective.is_none() {
+            objective = Some(
+                runtime
+                    .get_objective(objective_id)
+                    .await?
+                    .ok_or_else(|| format!("Objective '{objective_id}' 在运行中丢失"))?,
+            );
+            needs_refresh = false;
+        }
+        let current = objective.as_ref().expect("objective refreshed above");
+        let stopped = current.status.is_terminal()
+            || matches!(
+                current.status,
+                ObjectiveStatus::Paused | ObjectiveStatus::Blocked
+            );
+        // Prefer the semantic delivery boundary. If a terminal
+        // objective_update cancelled every successor Activation before a
+        // Final/NoReply could be emitted, the durable Objective remains
+        // authoritative and ends the CLI after a short delivery grace.
+        // While `!stopped`, always clear prior terminal deliveries so an
+        // intermediate multi-turn reply cannot skip the final turn's delivery.
+        if delivery_state.evaluate(stopped, std::time::Instant::now(), TERMINAL_DELIVERY_GRACE) {
+            eprintln!(
+                "[Objective 结束监控] {}  status={}  revision={}",
+                current.id,
+                current.status.as_str(),
+                current.revision
+            );
+            return Ok(());
+        }
+        if !stopped && !durable_changes_open {
+            return Err("Objective 持久化变更通知通道已关闭".into());
+        }
+
+        let terminal_observed_at = delivery_state.terminal_observed_at;
+        let grace_wait = async {
+            match terminal_observed_at {
+                Some(observed_at) => {
+                    tokio::time::sleep(TERMINAL_DELIVERY_GRACE.saturating_sub(observed_at.elapsed()))
+                        .await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(grace_wait);
         tokio::select! {
             event = events.recv() => {
                 let event = event.ok_or("Objective 事件通道已关闭")?;
+                if event.topic.starts_with("objective/")
+                    && event.payload.get("objective_id").and_then(serde_json::Value::as_str)
+                        == Some(objective_id)
+                {
+                    needs_refresh = true;
+                }
                 let Some((event_session, text, kind)) = console_message_from_event(&event) else {
                     continue;
                 };
@@ -4233,50 +4982,53 @@ async fn monitor_objective(
                             .map_err(|error| format!("审批失败: {error}"))?;
                     }
                 }
-                terminal_delivery = matches!(
-                    kind,
-                    ConsoleMessageKind::Final | ConsoleMessageKind::NoReply
-                );
+                if matches!(kind, ConsoleMessageKind::Final | ConsoleMessageKind::NoReply) {
+                    delivery_state.record_terminal_delivery();
+                    needs_refresh = true;
+                }
             }
-            _ = poll.tick() => {}
-        }
-
-        let objective = runtime
-            .get_objective(objective_id)
-            .await?
-            .ok_or_else(|| format!("Objective '{objective_id}' 在运行中丢失"))?;
-        let stopped = objective.status.is_terminal()
-            || matches!(
-                objective.status,
-                ObjectiveStatus::Paused | ObjectiveStatus::Blocked
-            );
-        if stopped {
-            let observed_at = *terminal_observed_at.get_or_insert_with(std::time::Instant::now);
-            // Prefer the semantic delivery boundary. If a terminal
-            // objective_update cancelled every successor Activation before a
-            // Final/NoReply could be emitted, the durable Objective remains
-            // authoritative and ends the CLI after a short delivery grace.
-            if terminal_delivery || observed_at.elapsed() >= TERMINAL_DELIVERY_GRACE {
-                eprintln!(
-                    "[Objective 结束监控] {}  status={}  revision={}",
-                    objective.id,
-                    objective.status.as_str(),
-                    objective.revision
-                );
-                return Ok(());
+            changed = durable_changes.changed(), if durable_changes_open => {
+                match changed {
+                    Ok(()) => needs_refresh = true,
+                    Err(_) => {
+                        if !stopped {
+                            return Err("Objective 持久化变更通知通道已关闭".into());
+                        }
+                        durable_changes_open = false;
+                    }
+                }
             }
-        } else {
-            terminal_observed_at = None;
+            _ = &mut grace_wait => {
+                needs_refresh = true;
+            }
         }
     }
 }
 
 async fn list_jobs(runtime: &MorphzRuntime, invocation: &Invocation) -> Result<(), AppError> {
-    let jobs = runtime.list_delegations().await?;
+    let page = runtime
+        .delegation_page(&morphz::memory::delegation_page::DelegationPageQuery {
+            include_terminal: true,
+            cursor: option_value(invocation, "cursor").map(str::to_string),
+            limit: option_value(invocation, "limit")
+                .map(str::parse::<usize>)
+                .transpose()?
+                .unwrap_or(100)
+                .clamp(1, 200),
+            ..Default::default()
+        })
+        .await?;
     if json_output(invocation) {
-        println!("{}", serde_json::to_string_pretty(&jobs)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "delegations": page.delegations,
+                "has_more": page.has_more,
+                "next_cursor": page.next_cursor,
+            }))?
+        );
     } else {
-        for job in jobs {
+        for job in &page.delegations {
             println!(
                 "{}  [{}]  {} -> {}  {}",
                 job.id,
@@ -4289,6 +5041,14 @@ async fn list_jobs(runtime: &MorphzRuntime, invocation: &Invocation) -> Result<(
                     .take(100)
                     .collect::<String>()
             );
+        }
+        if page.has_more {
+            if let Some(cursor) = page.next_cursor.as_deref() {
+                println!(
+                    "... 当前页最多显示 {} 条；下一页请运行：morphz job list --cursor {cursor}",
+                    page.delegations.len()
+                );
+            }
         }
     }
     Ok(())
@@ -4304,7 +5064,79 @@ async fn cancel_job(runtime: &MorphzRuntime, invocation: &Invocation) -> Result<
     Ok(())
 }
 
-fn doctor(
+#[cfg_attr(not(test), allow(dead_code))]
+fn doctor_provider_summary_with_account(
+    app_config: &config::AppConfig,
+) -> (&'static str, String, Option<(String, String)>) {
+    let has_model_config = app_config.llm.provider.is_some()
+        || !app_config.model_routes.is_empty()
+        || !app_config.provider_instances.is_empty()
+        || !app_config.llm.model.trim().is_empty();
+    if !has_model_config {
+        return ("missing", "run `morphz setup`".to_string(), None);
+    }
+    let explicit_provider = app_config.llm.provider.as_deref();
+    match morphz::provider::routing::RoutedClient::validate_configured_primary(app_config) {
+        Ok((selected, account_id)) => (
+            "ok",
+            format!(
+                "{}/{} ({})",
+                selected.id,
+                selected.model,
+                selected.protocol.as_str()
+            ),
+            Some((selected.id, account_id)),
+        ),
+        Err(error) => (
+            "error",
+            match explicit_provider {
+                Some(provider) => format!("{provider}: {error}"),
+                None => error.to_string(),
+            },
+            None,
+        ),
+    }
+}
+
+async fn doctor_provider_summary_for_runtime(
+    runtime: &MorphzRuntime,
+    app_config: &config::AppConfig,
+) -> (&'static str, String) {
+    let has_model_config = app_config.llm.provider.is_some()
+        || !app_config.model_routes.is_empty()
+        || !app_config.provider_instances.is_empty()
+        || !app_config.llm.model.trim().is_empty();
+    if !has_model_config {
+        return ("missing", "run `morphz setup`".to_string());
+    }
+    let explicit_provider = app_config.llm.provider.as_deref();
+    match runtime.validate_primary_provider(app_config).await {
+        Ok((selected, _account_id)) => (
+            "ok",
+            format!(
+                "{}/{} ({})",
+                selected.id,
+                selected.model,
+                selected.protocol.as_str()
+            ),
+        ),
+        Err(error) => (
+            "error",
+            match explicit_provider {
+                Some(provider) => format!("{provider}: {error}"),
+                None => error.to_string(),
+            },
+        ),
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn doctor_provider_summary(app_config: &config::AppConfig) -> (&'static str, String) {
+    let (status, summary, _) = doctor_provider_summary_with_account(app_config);
+    (status, summary)
+}
+
+async fn doctor(
     runtime: &MorphzRuntime,
     app_config: &config::AppConfig,
     invocation: &Invocation,
@@ -4319,22 +5151,7 @@ fn doctor(
         EnforcementStatus::Unavailable => "missing",
     };
     let (provider_status, provider_summary) =
-        if let Some(provider) = app_config.llm.provider.as_deref() {
-            match build_configured_client(app_config, Some(provider), None) {
-                Ok((_, selected)) => (
-                    "ok",
-                    format!(
-                        "{}/{} ({})",
-                        selected.id,
-                        selected.model,
-                        selected.protocol.as_str()
-                    ),
-                ),
-                Err(error) => ("error", format!("{provider}: {error}")),
-            }
-        } else {
-            ("missing", "run `morphz setup`".to_string())
-        };
+        doctor_provider_summary_for_runtime(runtime, app_config).await;
     let tools = runtime.tool_names();
     let failures = doctor_failures(sandbox_mode, native_sandbox.status, provider_status);
 
@@ -4411,6 +5228,7 @@ async fn run_once(
     let sdk = MorphzSdk::new(runtime.clone());
     let principal = sdk.default_principal();
     let mut events = runtime.subscribe("*", 256);
+    let mut durable_changes = runtime.subscribe_event_changes()?;
     let receipt = sdk
         .send_message(
             &principal,
@@ -4435,10 +5253,64 @@ async fn run_once(
     let root_turn_id = receipt.event_id;
     let mut observed_event_ids = std::collections::HashSet::new();
     let mut durable_sequence = 0_u64;
-    let mut durable_check = tokio::time::interval(std::time::Duration::from_millis(500));
-    durable_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    durable_check.tick().await;
+    let mut pending_durable_drain = true;
     loop {
+        if pending_durable_drain {
+            pending_durable_drain = false;
+            loop {
+                let prev_seq = durable_sequence;
+                let terminal_events = runtime
+                    .query_events(QueryFilter {
+                        session_id: Some(session_id.clone()),
+                        root_turn_id: Some(root_turn_id.clone()),
+                        after_sequence: Some(prev_seq),
+                        top_k: Some(256),
+                        ..Default::default()
+                    })
+                    .await?;
+                let fetched = terminal_events.len();
+                for event in terminal_events {
+                    if let Some(sequence) = event.sequence {
+                        durable_sequence = durable_sequence.max(sequence);
+                    }
+                    if !observed_event_ids.insert(event.id.clone()) {
+                        continue;
+                    }
+                    let Some((event_session, text, kind)) = console_message_from_event(&event)
+                    else {
+                        continue;
+                    };
+                    if event_session != session_id {
+                        continue;
+                    }
+                    match kind {
+                        ConsoleMessageKind::Final => {
+                            println!("{text}");
+                            return Ok(());
+                        }
+                        ConsoleMessageKind::NoReply => return Ok(()),
+                        ConsoleMessageKind::Message => print_agent_message(&text),
+                        ConsoleMessageKind::Coordination => print_session_coordination(&text),
+                        ConsoleMessageKind::Progress => {
+                            if !text.trim().is_empty() {
+                                eprintln!("[Agent 进度] {text}");
+                            }
+                        }
+                        ConsoleMessageKind::ToolCall => eprintln!("{text}"),
+                        ConsoleMessageKind::Approval => {
+                            let mut stdin = std::io::stdin().lock();
+                            let mut stderr = std::io::stderr();
+                            prompt_for_human_approval(&text, &runtime, &mut stdin, &mut stderr)
+                                .await
+                                .map_err(|error| format!("审批失败: {error}"))?;
+                        }
+                    }
+                }
+                if fetched < 256 || durable_sequence <= prev_seq {
+                    break;
+                }
+            }
+        }
         tokio::select! {
             event = events.recv() => {
                 let Some(event) = event else {
@@ -4493,52 +5365,11 @@ async fn run_once(
                     }
                 }
             }
-            _ = durable_check.tick() => {
-                let terminal_events = runtime
-                    .query_events(QueryFilter {
-                        session_id: Some(session_id.clone()),
-                        root_turn_id: Some(root_turn_id.clone()),
-                        after_sequence: Some(durable_sequence),
-                        top_k: Some(256),
-                        ..Default::default()
-                    })
-                    .await?;
-                for event in terminal_events {
-                    if let Some(sequence) = event.sequence {
-                        durable_sequence = durable_sequence.max(sequence);
-                    }
-                    if !observed_event_ids.insert(event.id.clone()) {
-                        continue;
-                    }
-                    let Some((event_session, text, kind)) = console_message_from_event(&event) else {
-                        continue;
-                    };
-                    if event_session != session_id {
-                        continue;
-                    }
-                    match kind {
-                        ConsoleMessageKind::Final => {
-                            println!("{text}");
-                            return Ok(());
-                        }
-                        ConsoleMessageKind::NoReply => return Ok(()),
-                        ConsoleMessageKind::Message => print_agent_message(&text),
-                        ConsoleMessageKind::Coordination => print_session_coordination(&text),
-                        ConsoleMessageKind::Progress => {
-                            if !text.trim().is_empty() {
-                                eprintln!("[Agent 进度] {text}");
-                            }
-                        }
-                        ConsoleMessageKind::ToolCall => eprintln!("{text}"),
-                        ConsoleMessageKind::Approval => {
-                            let mut stdin = std::io::stdin().lock();
-                            let mut stderr = std::io::stderr();
-                            prompt_for_human_approval(&text, &runtime, &mut stdin, &mut stderr)
-                                .await
-                                .map_err(|error| format!("审批失败: {error}"))?;
-                        }
-                    }
+            changed = durable_changes.changed() => {
+                if changed.is_err() {
+                    return Err("持久事件变更通知通道已关闭".into());
                 }
+                pending_durable_drain = true;
             }
         }
     }
@@ -4569,6 +5400,8 @@ async fn run_interactive(
     let waiting_for_reply = Arc::new(std::sync::Mutex::new(false));
     let event_waiting_for_reply = Arc::clone(&waiting_for_reply);
     let event_session_id = session_id.clone();
+    let mut console_events = runtime.subscribe("*", 256);
+    let mut durable_changes = runtime.subscribe_event_changes()?;
     let history = session.events(None).await.unwrap_or_default();
     let durable_sequence = Arc::new(std::sync::atomic::AtomicU64::new(
         history
@@ -4583,7 +5416,6 @@ async fn run_interactive(
             recent.insert(event.id);
         }
     }
-    let mut console_events = runtime.subscribe("*", 256);
     let local_recent_event_ids = Arc::clone(&recent_event_ids);
     let local_reply_tx = reply_tx.clone();
     tokio::spawn(async move {
@@ -4612,43 +5444,84 @@ async fn run_interactive(
     let durable_reply_tx = reply_tx;
     let durable_sequence_for_task = Arc::clone(&durable_sequence);
     tokio::spawn(async move {
+        const INITIAL_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+        const MAX_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5);
+        let mut retry_backoff: Option<std::time::Duration> = None;
+        let mut durable_notifications_open = true;
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let after_sequence =
-                durable_sequence_for_task.load(std::sync::atomic::Ordering::Acquire);
-            let events = match durable_runtime
-                .query_events(QueryFilter {
-                    session_id: Some(durable_session_id.clone()),
-                    after_sequence: Some(after_sequence),
-                    top_k: Some(256),
-                    ..Default::default()
-                })
-                .await
-            {
-                Ok(events) => events,
-                Err(error) => {
-                    tracing::warn!(event_code = "app.terminal.durable_tail_failed", %error, "Interactive terminal durable Event tail failed; retaining its cursor for retry");
-                    continue;
+            loop {
+                let prev_seq = durable_sequence_for_task.load(std::sync::atomic::Ordering::Acquire);
+                let events = match durable_runtime
+                    .query_events(QueryFilter {
+                        session_id: Some(durable_session_id.clone()),
+                        after_sequence: Some(prev_seq),
+                        top_k: Some(256),
+                        ..Default::default()
+                    })
+                    .await
+                {
+                    Ok(events) => {
+                        retry_backoff = None;
+                        events
+                    }
+                    Err(error) => {
+                        tracing::warn!(event_code = "app.terminal.durable_tail_failed", %error, "Interactive terminal durable Event tail failed; retaining its cursor for retry");
+                        retry_backoff = Some(match retry_backoff {
+                            Some(previous) => previous.saturating_mul(2).min(MAX_RETRY_BACKOFF),
+                            None => INITIAL_RETRY_BACKOFF,
+                        });
+                        break;
+                    }
+                };
+                let fetched = events.len();
+                for event in events {
+                    if let Some(sequence) = event.sequence {
+                        durable_sequence_for_task
+                            .fetch_max(sequence, std::sync::atomic::Ordering::AcqRel);
+                    }
+                    let fresh = durable_recent_event_ids
+                        .lock()
+                        .map(|mut recent| recent.insert(event.id.clone()))
+                        .unwrap_or(true);
+                    if fresh
+                        && !forward_console_event(
+                            &event,
+                            &durable_session_id,
+                            &durable_waiting_for_reply,
+                            &durable_reply_tx,
+                        )
+                    {
+                        return;
+                    }
+                }
+                let next_seq = durable_sequence_for_task.load(std::sync::atomic::Ordering::Acquire);
+                if fetched < 256 || next_seq <= prev_seq {
+                    break;
+                }
+            }
+            let retry_sleep = async {
+                match retry_backoff {
+                    Some(delay) => tokio::time::sleep(delay).await,
+                    None => std::future::pending::<()>().await,
                 }
             };
-            for event in events {
-                if let Some(sequence) = event.sequence {
-                    durable_sequence_for_task
-                        .fetch_max(sequence, std::sync::atomic::Ordering::AcqRel);
-                }
-                let fresh = durable_recent_event_ids
-                    .lock()
-                    .map(|mut recent| recent.insert(event.id.clone()))
-                    .unwrap_or(true);
-                if fresh
-                    && !forward_console_event(
-                        &event,
-                        &durable_session_id,
-                        &durable_waiting_for_reply,
-                        &durable_reply_tx,
-                    )
-                {
-                    return;
+            if retry_backoff.is_none() && !durable_notifications_open {
+                tracing::warn!(
+                    event_code = "app.terminal.durable_notifications_closed",
+                    "Interactive terminal durable change notification stream closed; stopping durable event tail"
+                );
+                return;
+            }
+            tokio::select! {
+                _ = durable_reply_tx.closed() => return,
+                _ = retry_sleep, if retry_backoff.is_some() => {}
+                changed = durable_changes.changed(), if durable_notifications_open && retry_backoff.is_none() => {
+                    if changed.is_err() {
+                        if retry_backoff.is_none() {
+                            return;
+                        }
+                        durable_notifications_open = false;
+                    }
                 }
             }
         }
@@ -4730,13 +5603,20 @@ async fn run_interactive(
                 continue;
             }
             if commands_allowed && parts.first() == Some(&"jobs") {
-                match rt.block_on(console_runtime.list_delegations()) {
-                    Ok(delegations) if delegations.is_empty() => {
+                match rt.block_on(console_runtime.delegation_page(
+                    &morphz::memory::delegation_page::DelegationPageQuery {
+                        include_terminal: true,
+                        cursor: parts.get(1).copied().map(str::to_string),
+                        limit: 100,
+                        ..Default::default()
+                    },
+                )) {
+                    Ok(page) if page.delegations.is_empty() => {
                         let _ = writeln!(stdout, "当前没有 Sub Agent 任务。");
                     }
-                    Ok(delegations) => {
+                    Ok(page) => {
                         let _ = writeln!(stdout, "--- Sub Agent 任务 ---");
-                        for delegation in delegations {
+                        for delegation in &page.delegations {
                             let task = delegation.task.replace('\n', " ");
                             let task_preview = task.chars().take(100).collect::<String>();
                             let _ = writeln!(
@@ -4748,6 +5628,15 @@ async fn run_interactive(
                                 delegation.child_session_id,
                                 task_preview
                             );
+                        }
+                        if page.has_more {
+                            if let Some(cursor) = page.next_cursor.as_deref() {
+                                let _ = writeln!(
+                                    stdout,
+                                    "... 当前页最多显示 {} 条；下一页输入：jobs {cursor}",
+                                    page.delegations.len()
+                                );
+                            }
                         }
                     }
                     Err(error) => {
@@ -5482,6 +6371,8 @@ enum ShutdownSignal {
     Interrupt,
     #[cfg(unix)]
     Terminate,
+    #[cfg(unix)]
+    Hangup,
 }
 
 impl ShutdownSignal {
@@ -5490,6 +6381,8 @@ impl ShutdownSignal {
             Self::Interrupt => "SIGINT",
             #[cfg(unix)]
             Self::Terminate => "SIGTERM",
+            #[cfg(unix)]
+            Self::Hangup => "SIGHUP",
         }
     }
 }
@@ -5497,6 +6390,103 @@ impl ShutdownSignal {
 /// Do not make process shutdown depend on Tokio joining arbitrary blocking work.
 /// Native credential APIs and terminal reads can wait indefinitely, and Tokio's
 /// Runtime destructor otherwise waits forever for its blocking pool.
+struct PersistentShutdown {
+    #[cfg(unix)]
+    sigint: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    sigterm: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    sighup: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    ctrl_c: Option<tokio::signal::windows::CtrlC>,
+}
+
+impl PersistentShutdown {
+    fn install() -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                sigint: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                    .ok(),
+                sigterm: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .ok(),
+                sighup: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            Self {
+                ctrl_c: tokio::signal::windows::ctrl_c().ok(),
+            }
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            Self {}
+        }
+    }
+
+    async fn recv(&mut self) -> ShutdownSignal {
+        #[cfg(unix)]
+        {
+            let wait_int = async {
+                match self.sigint.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_term = async {
+                match self.sigterm.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_hup = async {
+                match self.sighup.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                _ = wait_int => ShutdownSignal::Interrupt,
+                _ = wait_term => ShutdownSignal::Terminate,
+                _ = wait_hup => ShutdownSignal::Hangup,
+            }
+        }
+        #[cfg(windows)]
+        {
+            match self.ctrl_c.as_mut() {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+            ShutdownSignal::Interrupt
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            ShutdownSignal::Interrupt
+        }
+    }
+}
+
+fn exit_if_setup_terminated(error: &(dyn std::error::Error + 'static)) -> Option<ShutdownSignal> {
+    morphz::setup::setup_terminated_signal(error).map(|signal| match signal {
+        "SIGINT" => ShutdownSignal::Interrupt,
+        #[cfg(unix)]
+        "SIGTERM" => ShutdownSignal::Terminate,
+        #[cfg(unix)]
+        "SIGHUP" => ShutdownSignal::Hangup,
+        _ => ShutdownSignal::Interrupt,
+    })
+}
+
 fn exit_after_shutdown_signal(signal: ShutdownSignal) -> ! {
     tracing::info!(
         event_code = "app.shutdown.signal_received",
@@ -5504,6 +6494,23 @@ fn exit_after_shutdown_signal(signal: ShutdownSignal) -> ! {
         "Shutdown signal received; terminating Morphz without waiting for blocking workers"
     );
     std::process::exit(0)
+}
+
+fn exit_aborted_by_shutdown_signal(signal: ShutdownSignal) -> ! {
+    let code = match signal {
+        ShutdownSignal::Interrupt => 130,
+        #[cfg(unix)]
+        ShutdownSignal::Terminate => 143,
+        #[cfg(unix)]
+        ShutdownSignal::Hangup => 129,
+    };
+    tracing::info!(
+        event_code = "app.shutdown.signal_aborted",
+        signal = signal.as_str(),
+        exit_code = code,
+        "Shutdown signal aborted active flow; exiting with signal code"
+    );
+    std::process::exit(code)
 }
 
 async fn shutdown_signal() -> ShutdownSignal {
@@ -5528,9 +6535,22 @@ async fn shutdown_signal() -> ShutdownSignal {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<ShutdownSignal>();
 
+    #[cfg(unix)]
+    let hangup = async {
+        signal::unix::signal(signal::unix::SignalKind::hangup())
+            .expect("failed to install SIGHUP handler")
+            .recv()
+            .await;
+        ShutdownSignal::Hangup
+    };
+
+    #[cfg(not(unix))]
+    let hangup = std::future::pending::<ShutdownSignal>();
+
     tokio::select! {
         signal = ctrl_c => signal,
         signal = terminate => signal,
+        signal = hangup => signal,
     }
 }
 
@@ -6406,5 +7426,440 @@ mod tests {
             copied_context.seed_projection.as_deref(),
             Some("mind_snapshot")
         );
+    }
+
+    #[test]
+    fn first_run_oauth_setup_and_nested_stderr_guard_preserve_state() {
+        let parser = morphz_command_line_parser();
+        let root = parser.parse([] as [&str; 0]).unwrap();
+        let empty = AppConfig::default();
+        assert!(super::build_client_for_mode(&root, &empty, true, false).is_err());
+        assert!(super::build_client_for_mode(&root, &empty, true, true).is_ok());
+
+        let prev = super::STDERR_LOGS_SILENCED.swap(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            let _guard = super::SilenceStderrLogsGuard::activate();
+            assert!(super::STDERR_LOGS_SILENCED.load(std::sync::atomic::Ordering::SeqCst));
+        }
+        assert!(
+            super::STDERR_LOGS_SILENCED.load(std::sync::atomic::Ordering::SeqCst),
+            "nested guard drop must restore prior silenced state"
+        );
+        super::STDERR_LOGS_SILENCED.store(prev, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[test]
+    fn round4_plain_bypass_and_canonical_doctor_config() {
+        let parser = morphz_command_line_parser();
+        let plain = parser.parse(["--plain"]).unwrap();
+        let mut config = AppConfig::default();
+        assert!(!super::should_run_first_time_setup_with_terminal(
+            &plain, &config, true
+        ));
+
+        // Canonical setup output omits legacy `llm.provider` and uses [services]/[accounts]/[models].
+        config.provider_instances.insert(
+            "openai".to_string(),
+            morphz::config::ProviderInstanceConfig {
+                protocol: morphz::config::ModelProtocol::OpenaiResponses,
+                base_url: "https://api.openai.com/v1".to_string(),
+                accounts: vec!["openai-default".to_string()],
+                ..Default::default()
+            },
+        );
+        config.auth_accounts.insert(
+            "openai-default".to_string(),
+            morphz::config::AuthAccountConfig {
+                auth_adapter: "none".to_string(),
+                provider: Some("openai".to_string()),
+                ..Default::default()
+            },
+        );
+        config.model_routes.insert(
+            "gpt-5".to_string(),
+            morphz::config::ModelRouteConfig {
+                display_alias: None,
+                aliases: Vec::new(),
+                candidates: vec![morphz::config::ModelRouteCandidateConfig {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    priority: 0,
+                    account: Some("openai-default".to_string()),
+                    capabilities: Vec::new(),
+                }],
+                affinity: morphz::config::ModelRouteAffinity::Context,
+                selection: morphz::config::ModelRouteSelection::AvailableLeastRecentlyUsed,
+                fallback: false,
+            },
+        );
+        config.llm.model = "gpt-5".to_string();
+        let (status, summary) = super::doctor_provider_summary(&config);
+        assert_eq!(status, "ok", "canonical config failed doctor: {summary}");
+        assert!(summary.contains("openai"));
+    }
+
+    #[test]
+    fn round5_job_pagination_diagnostics_client_route_aliases_and_oauth_stdin_drop() {
+        let parser = morphz_command_line_parser();
+        assert!(parser.parse(["job", "--cursor", "c1", "--limit", "10"]).is_ok());
+        assert!(parser
+            .parse(["job", "list", "--cursor", "c2", "--limit", "25"])
+            .is_ok());
+
+        for args in [
+            vec!["provider", "test"],
+            vec!["provider", "account", "test", "openai-default"],
+            vec!["model", "route", "test", "gpt-5"],
+            vec!["model", "refresh"],
+        ] {
+            let inv = parser.parse(args).unwrap();
+            assert!(!command_needs_llm(&inv));
+            assert!(super::command_needs_diagnostics_client(&inv));
+        }
+
+        let mut config = AppConfig::default();
+        config.provider_instances.insert(
+            "openai".to_string(),
+            morphz::config::ProviderInstanceConfig {
+                protocol: morphz::config::ModelProtocol::OpenaiResponses,
+                base_url: "https://api.openai.com/v1".to_string(),
+                accounts: vec!["openai-default".to_string()],
+                ..Default::default()
+            },
+        );
+        config.auth_accounts.insert(
+            "openai-default".to_string(),
+            morphz::config::AuthAccountConfig {
+                auth_adapter: "none".to_string(),
+                provider: Some("openai".to_string()),
+                ..Default::default()
+            },
+        );
+        config.model_routes.insert(
+            "gpt-5".to_string(),
+            morphz::config::ModelRouteConfig {
+                display_alias: None,
+                aliases: vec!["fast-default".to_string()],
+                candidates: vec![morphz::config::ModelRouteCandidateConfig {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    priority: 0,
+                    account: Some("openai-default".to_string()),
+                    capabilities: Vec::new(),
+                }],
+                affinity: morphz::config::ModelRouteAffinity::Context,
+                selection: morphz::config::ModelRouteSelection::AvailableLeastRecentlyUsed,
+                fallback: false,
+            },
+        );
+        config.llm.provider = Some("openai".to_string());
+        config.llm.model = "fast-default".to_string();
+        let (status, summary) = super::doctor_provider_summary(&config);
+        assert_eq!(status, "ok", "doctor failed on route alias: {summary}");
+        config.llm.provider = None;
+        let test_inv = parser.parse(["provider", "test"]).unwrap();
+        assert_eq!(
+            super::selected_provider_id(&config, &test_inv).unwrap(),
+            "openai"
+        );
+
+        let reader = super::OAuthStdinReader::spawn();
+        drop(reader);
+    }
+
+    #[tokio::test]
+    async fn round6_cli_options_doctor_credentials_legacy_probe_and_oauth_pipe_reader() {
+        let parser = morphz_command_line_parser();
+        let route_test = parser
+            .parse(["model", "route", "test", "gpt-5", "--account", "acct-2"])
+            .unwrap();
+        assert_eq!(super::option_value(&route_test, "account"), Some("acct-2"));
+
+        let acct_test = parser
+            .parse(["provider", "account", "test", "acct-2", "--route", "fast"])
+            .unwrap();
+        assert_eq!(super::option_value(&acct_test, "route"), Some("fast"));
+
+        let complete_poll = parser
+            .parse(["provider", "account", "complete", "login-1", "--poll"])
+            .unwrap();
+        assert!(super::switch_enabled(&complete_poll, "poll").unwrap());
+
+        let complete_code = parser
+            .parse([
+                "provider",
+                "account",
+                "complete",
+                "login-1",
+                "--code",
+                "c123",
+                "--state",
+                "s456",
+            ])
+            .unwrap();
+        assert_eq!(super::option_value(&complete_code, "code"), Some("c123"));
+        assert_eq!(super::option_value(&complete_code, "state"), Some("s456"));
+
+        // `doctor_provider_summary` must report error when referenced credential is missing/unset.
+        let mut missing_cred = AppConfig::default();
+        missing_cred.provider_instances.insert(
+            "openai".to_string(),
+            morphz::config::ProviderInstanceConfig {
+                protocol: morphz::config::ModelProtocol::OpenaiResponses,
+                base_url: "https://api.openai.com/v1".to_string(),
+                accounts: vec!["openai-default".to_string()],
+                ..Default::default()
+            },
+        );
+        missing_cred.auth_accounts.insert(
+            "openai-default".to_string(),
+            morphz::config::AuthAccountConfig {
+                auth_adapter: "credential".to_string(),
+                credential_ref: "missing_key".to_string(),
+                provider: Some("openai".to_string()),
+                ..Default::default()
+            },
+        );
+        missing_cred.model_routes.insert(
+            "gpt-5".to_string(),
+            morphz::config::ModelRouteConfig {
+                candidates: vec![morphz::config::ModelRouteCandidateConfig {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    priority: 0,
+                    account: Some("openai-default".to_string()),
+                    capabilities: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        missing_cred.llm.model = "gpt-5".to_string();
+        let (doc_status, doc_summary) = super::doctor_provider_summary(&missing_cred);
+        assert_eq!(doc_status, "error", "expected doctor error, got {doc_summary}");
+
+        // Legacy `morphz provider test anthropic --model m` must not fail client startup without llm.provider.
+        let mut legacy = AppConfig::default();
+        legacy.providers.insert(
+            "anthropic".to_string(),
+            morphz::config::ProviderConfig {
+                protocol: morphz::config::ModelProtocol::AnthropicMessages,
+                base_url: "https://api.anthropic.com".to_string(),
+                ..Default::default()
+            },
+        );
+        let probe_inv = parser
+            .parse(["provider", "test", "anthropic", "--model", "claude-sonnet-4-5"])
+            .unwrap();
+        assert!(super::build_client_for_mode(&probe_inv, &legacy, false, false).is_ok());
+
+        // `OAuthStdinReader` must handle multi-line buffered input cleanly and drop cleanly on partial bytes.
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            let (read_fd, write_fd) = nix::unistd::pipe().unwrap();
+            let mut writer = std::fs::File::from(write_fd);
+            let mut reader = super::OAuthStdinReader::spawn_from_fd(read_fd);
+            writer.write_all(b"first\nsecond\nhalf-without-newline").unwrap();
+            writer.flush().unwrap();
+            assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("first"));
+            assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("second"));
+            // Keep `writer` alive across drop(reader) to prove half-line input does not deadlock Drop!
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                drop(reader);
+                let _ = done_tx.send(());
+            });
+            assert!(
+                done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(),
+                "OAuthStdinReader::drop deadlocked on unterminated stdin bytes"
+            );
+            drop(writer);
+        }
+    }
+
+    #[tokio::test]
+    async fn round7_cli_recall_options_runtime_doctor_provider_test_and_objective_monitor() {
+        // 1) Missing `context recall search` / `context recall frame` options parse cleanly.
+        let parser = morphz_command_line_parser();
+        let recall_search = parser
+            .parse([
+                "context",
+                "recall",
+                "search",
+                "sandbox",
+                "--since",
+                "2026-08-04T00:00:00+08:00",
+                "--until",
+                "2026-08-05T00:00:00+08:00",
+            ])
+            .unwrap();
+        assert_eq!(
+            super::option_value(&recall_search, "since"),
+            Some("2026-08-04T00:00:00+08:00")
+        );
+        assert_eq!(
+            super::option_value(&recall_search, "until"),
+            Some("2026-08-05T00:00:00+08:00")
+        );
+
+        let recall_frame = parser
+            .parse([
+                "context",
+                "recall",
+                "frame",
+                "frame-1",
+                "--depth",
+                "2",
+                "--direction",
+                "ancestors",
+                "--max-nodes",
+                "16",
+                "--include-events",
+                "--no-bodies",
+            ])
+            .unwrap();
+        assert_eq!(super::option_value(&recall_frame, "depth"), Some("2"));
+        assert_eq!(
+            super::option_value(&recall_frame, "direction"),
+            Some("ancestors")
+        );
+        assert_eq!(super::option_value(&recall_frame, "max-nodes"), Some("16"));
+        assert!(super::switch_enabled(&recall_frame, "include-events").unwrap());
+        assert!(super::switch_enabled(&recall_frame, "no-bodies").unwrap());
+
+        // 2) `doctor_provider_summary_for_runtime` resolves SecretStore-managed credentials and
+        // respects durable `provider_account_states` (`Disabled` / failover to enabled secondary).
+        let workspace = tempfile::tempdir().unwrap();
+        let secret_alias = "MORPHZ_ROUND7_DOCTOR_MANAGED_KEY";
+        let secret_store = Arc::new(
+            morphz::secret_store::SecretStore::new(
+                workspace.path().join("secrets.json"),
+                Arc::new(morphz::secret_store::HostEnvFileSecretBackend::new(
+                    workspace.path().join("secrets.env"),
+                )),
+            )
+            .unwrap(),
+        );
+        secret_store
+            .put(
+                secret_alias,
+                "sk-round7-secret",
+                morphz::secret_store::SecretScopeKind::Runtime,
+                None,
+            )
+            .unwrap();
+
+        let mut config = AppConfig::default();
+        config.permissions.workspace_root = workspace.path().to_string_lossy().into_owned();
+        config.provider_instances.insert(
+            "openai".to_string(),
+            morphz::config::ProviderInstanceConfig {
+                protocol: morphz::config::ModelProtocol::OpenaiResponses,
+                base_url: "https://api.openai.com/v1".to_string(),
+                accounts: vec!["acct-primary".to_string(), "acct-backup".to_string()],
+                ..Default::default()
+            },
+        );
+        config.credentials.insert(
+            "managed_static".to_string(),
+            morphz::config::CredentialConfig {
+                source: morphz::config::CredentialSource::Env,
+                name: Some(secret_alias.to_string()),
+                ..Default::default()
+            },
+        );
+        for account_id in ["acct-primary", "acct-backup"] {
+            config.auth_accounts.insert(
+                account_id.to_string(),
+                morphz::config::AuthAccountConfig {
+                    auth_adapter: "credential".to_string(),
+                    credential_ref: "managed_static".to_string(),
+                    provider: Some("openai".to_string()),
+                    ..Default::default()
+                },
+            );
+        }
+        config.model_routes.insert(
+            "gpt-5".to_string(),
+            morphz::config::ModelRouteConfig {
+                candidates: vec![morphz::config::ModelRouteCandidateConfig {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    priority: 0,
+                    account: None,
+                    capabilities: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        config.llm.model = "gpt-5".to_string();
+
+        // Process-env-only check would fail without SecretStore; runtime doctor must succeed.
+        assert_eq!(super::doctor_provider_summary(&config).0, "error");
+        let db_path = workspace.path().join("doctor-runtime.sqlite");
+        let runtime = MorphzRuntime::builder(config.clone(), Arc::new(OfflineClient) as Arc<dyn Client>)
+            .database_path(db_path.to_string_lossy())
+            .secret_store(Arc::clone(&secret_store))
+            .build()
+            .await
+            .unwrap();
+        let (status, summary) = super::doctor_provider_summary_for_runtime(&runtime, &config).await;
+        assert_eq!(status, "ok", "runtime doctor failed with SecretStore: {summary}");
+
+        // Disable primary account in DB -> still `ok` via backup account; disable both -> `error`.
+        runtime
+            .control_provider_account(
+                "acct-primary",
+                None,
+                morphz::provider::control::ProviderAccountControlAction::Disable,
+            )
+            .await
+            .unwrap();
+        let (fallback_status, fallback_summary) =
+            super::doctor_provider_summary_for_runtime(&runtime, &config).await;
+        assert_eq!(
+            fallback_status, "ok",
+            "expected backup account to pass doctor: {fallback_summary}"
+        );
+        runtime
+            .control_provider_account(
+                "acct-backup",
+                None,
+                morphz::provider::control::ProviderAccountControlAction::Disable,
+            )
+            .await
+            .unwrap();
+        let (disabled_status, _) =
+            super::doctor_provider_summary_for_runtime(&runtime, &config).await;
+        assert_eq!(disabled_status, "error");
+
+        // 3) `select_provider_test_target` picks healthy enabled/authenticated account over `accounts.first()`.
+        let mut snapshot = runtime.provider_control_snapshot().await.unwrap();
+        if let Some(first) = snapshot.auth_accounts.get_mut("acct-primary") {
+            first.effective_enabled = false;
+        }
+        if let Some(second) = snapshot.auth_accounts.get_mut("acct-backup") {
+            second.effective_enabled = true;
+            second.oauth = true;
+            second.authenticated = true;
+        }
+        let (selected_route, pinned_account) =
+            super::select_provider_test_target(&snapshot, "openai", "gpt-5").unwrap();
+        assert_eq!(selected_route, "gpt-5");
+        assert_eq!(pinned_account.as_deref(), Some("acct-backup"));
+
+        // 4) `ObjectiveMonitorDeliveryState` resets intermediate multi-turn deliveries when `!stopped`
+        // and still exits immediately once stopped with an authoritative final delivery.
+        let grace = std::time::Duration::from_secs(2);
+        let t0 = std::time::Instant::now();
+        let mut monitor = super::ObjectiveMonitorDeliveryState::default();
+        monitor.record_terminal_delivery(); // intermediate turn Final/NoReply while Active
+        assert!(!monitor.evaluate(false, t0, grace));
+        // Final turn arrives and objective transitions to stopped without a new delivery yet -> wait grace.
+        assert!(!monitor.evaluate(true, t0 + std::time::Duration::from_millis(50), grace));
+        assert!(monitor.evaluate(true, t0 + grace + std::time::Duration::from_millis(50), grace));
+        // Delivery right as objective reaches stopped exits immediately.
+        monitor.record_terminal_delivery();
+        assert!(monitor.evaluate(true, t0 + grace + std::time::Duration::from_millis(60), grace));
     }
 }

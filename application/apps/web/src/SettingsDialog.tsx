@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Bell,
   Cloud,
@@ -44,6 +44,7 @@ export function SettingsDialog({
   onPreference,
   onClose,
   profile,
+  onAddExecutionNode,
 }: {
   client: WorkspaceClient;
   initialSection?: SettingsSection;
@@ -51,6 +52,7 @@ export function SettingsDialog({
   onPreference: (update: Partial<InterfacePreferences>) => void;
   onClose: () => void;
   profile?: ProfileController;
+  onAddExecutionNode?: () => void;
 }) {
   const sections = [
     ...(profile
@@ -63,8 +65,16 @@ export function SettingsDialog({
     { id: "input" as const, label: "输入", icon: Keyboard },
     { id: "notifications" as const, label: "通知", icon: Bell },
     { id: "connection" as const, label: "智能体连接", icon: Plug },
-    ...(typeof window !== "undefined" && window.morphzDesktop?.cloud
-      ? [{ id: "cloud" as const, label: "云端账号", icon: Cloud }]
+    ...(typeof window !== "undefined" &&
+    (window.morphzDesktop?.cloud ||
+      client.boot?.capabilities.cloudWorkspaceProjection)
+      ? [
+          {
+            id: "cloud" as const,
+            label: window.morphzDesktop?.cloud ? "云端账号" : "执行节点",
+            icon: Cloud,
+          },
+        ]
       : []),
   ];
   const first =
@@ -79,7 +89,8 @@ export function SettingsDialog({
   const [, setProfileBusy] = useState(false);
   const busy = modelBusy || connectionBusy || notificationBusy || cloudBusy;
   const content = useRef<HTMLDivElement>(null),
-    closeButton = useRef<HTMLButtonElement>(null);
+    closeButton = useRef<HTMLButtonElement>(null),
+    titleId = useId();
   useLayoutEffect(() => {
     if (content.current) content.current.scrollTop = 0;
   }, [active]);
@@ -93,15 +104,15 @@ export function SettingsDialog({
   return (
     <Dialog
       className="settings-dialog"
-      aria-label="设置"
+      aria-labelledby={titleId}
       initialFocus={closeButton}
       fallbackFocus={visibleProfileMenuTrigger}
       busy={busy}
       onClose={onClose}
       size="xl"
     >
-      <DialogHeader className="items-center">
-        <DialogTitle>设置</DialogTitle>
+      <DialogHeader>
+        <DialogTitle id={titleId}>设置</DialogTitle>
         <DialogClose
           ref={closeButton}
           aria-label="关闭设置"
@@ -180,6 +191,9 @@ export function SettingsDialog({
             <section hidden={active !== "models"} aria-label="模型与账号">
               <ModelSettings
                 embedded
+                isCloudWorkspace={Boolean(
+                  client.boot?.capabilities.cloudWorkspaceProjection,
+                )}
                 onChanged={() => void client.refresh()}
                 onBusy={setModelBusy}
                 exitLocked={busy}
@@ -197,7 +211,11 @@ export function SettingsDialog({
               <header>
                 <h2>外观</h2>
               </header>
-              <AppearanceChoices prefs={prefs} onPreference={onPreference} />
+              <AppearanceChoices
+                prefs={prefs}
+                onPreference={onPreference}
+                showBackdropHint
+              />
               <Separator className="my-3" />
               <label className="settings-row">
                 <span>
@@ -334,10 +352,15 @@ export function SettingsDialog({
             </div>
           )}
           {typeof window !== "undefined" &&
-            window.morphzDesktop?.cloud &&
+            (window.morphzDesktop?.cloud ||
+              client.boot?.capabilities.cloudWorkspaceProjection) &&
             visited.includes("cloud") && (
               <div hidden={active !== "cloud"}>
-                <CloudWorkspaceSettings onBusy={setCloudBusy} />
+                <CloudWorkspaceSettings
+                  client={client}
+                  onBusy={setCloudBusy}
+                  onAddExecutionNode={onAddExecutionNode}
+                />
               </div>
             )}
         </div>

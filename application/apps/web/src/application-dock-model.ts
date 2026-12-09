@@ -45,11 +45,16 @@ export function authorizedApplications(
 export function pinnedApplications(
   apps: ApplicationCatalogEntry[],
   keys?: string[],
+  options?: { includeBrowser?: boolean },
 ) {
-  const pinned = keys ?? [
-    applicationKey(scriptStudioApplication),
-    applicationKey(browserApplication),
-  ];
+  const defaultKeys =
+    options?.includeBrowser === false
+      ? [applicationKey(scriptStudioApplication)]
+      : [
+          applicationKey(scriptStudioApplication),
+          applicationKey(browserApplication),
+        ];
+  const pinned = keys ?? defaultKeys;
   const catalog = new Map(apps.map((app) => [applicationKey(app), app]));
   return [...new Set(pinned)].flatMap((key) =>
     catalog.has(key) ? [catalog.get(key)!] : [],
@@ -61,11 +66,16 @@ export function pinnedApplications(
 export function pinnedPresentationApplications(
   apps: readonly ApplicationPresentationEntry[],
   keys?: readonly string[],
+  options?: { includeBrowser?: boolean },
 ) {
-  const pinned = keys ?? [
-    applicationKey(scriptStudioApplication),
-    applicationKey(browserApplication),
-  ];
+  const defaultKeys =
+    options?.includeBrowser === false
+      ? [applicationKey(scriptStudioApplication)]
+      : [
+          applicationKey(scriptStudioApplication),
+          applicationKey(browserApplication),
+        ];
+  const pinned = keys ?? defaultKeys;
   const catalog = new Map(apps.map((entry) => [entry.key, entry]));
   return [...new Set(pinned)].flatMap((key) => {
     const entry = catalog.get(key);

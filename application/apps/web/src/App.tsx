@@ -58,6 +58,7 @@ import {
   type TerminalContext,
 } from "./features/terminal/terminal-context.js";
 import { ComposerExecutionSettings } from "./ComposerExecutionSettings.js";
+import { AddExecutionNodeDialog } from "./AddExecutionNodeDialog.js";
 import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
 import { ConnectionDetails } from "./ConnectionDetails.js";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
@@ -68,9 +69,12 @@ import {
   logoutHostedWebWorkspace,
 } from "./hosted-website-navigation.js";
 import type { DesktopCloudState } from "./desktop.js";
+import { DesktopCloudMenu } from "./DesktopCloudMenu.js";
+import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
 import { useSessionEvaluation } from "./useSessionEvaluation.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
+import { CosmicButterflyBackdrop } from "./CosmicButterflyBackdrop.js";
 import { inputDispatchMode } from "./interface-preferences.js";
 import {
   draftOwner,
@@ -142,6 +146,14 @@ import {
 import { type ComposerOption } from "./ComposerOptions.js";
 import { ExchangePanel, ExchangeControls } from "./ExchangePanel.js";
 import { BrandMark } from "./BrandMark.js";
+import {
+  shouldShowImmediateSplash,
+  StartupSplashOverlay,
+  StartupSplashPresence,
+  useStartupSplashActive,
+  writeDesktopCloudModeHint,
+} from "./StartupButterflyStage.js";
+import { isColdStartErrorCode } from "./startup-preload.js";
 import { NavigationIcon } from "./NavigationIcon.js";
 import { ObjectCollection } from "./ObjectCollection.js";
 import { ProjectDirectory } from "./WorkspaceViews.js";
@@ -322,13 +334,19 @@ export function App() {
   if (client.boot) {
     storageScope(client.boot.centerId, client.boot.principalId);
   }
-  if (!nextIdentity) return <WorkspaceConnection client={client} />;
   return (
-    <WorkspaceNavigationHost
-      key={JSON.stringify(nextIdentity)}
-      client={client}
-      identity={nextIdentity}
-    />
+    <>
+      {!nextIdentity ? (
+        <WorkspaceConnection client={client} />
+      ) : (
+        <WorkspaceNavigationHost
+          key={JSON.stringify(nextIdentity)}
+          client={client}
+          identity={nextIdentity}
+        />
+      )}
+      <StartupSplashOverlay ready={Boolean(client.boot)} />
+    </>
   );
 }
 function WorkspaceConnection({
@@ -342,6 +360,49 @@ function WorkspaceConnection({
   const [inviteCode, setInviteCode] = useState("");
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudError, setCloudError] = useState("");
+  const isColdStartError = isColdStartErrorCode(client.errorCode);
+  const [coldStartRetryCycle, setColdStartRetryCycle] = useState(0);
+  const [coldStartRetryExhausted, setColdStartRetryExhausted] = useState(false);
+  const refreshRef = useRef(client.refresh);
+  refreshRef.current = client.refresh;
+
+  useEffect(() => {
+    if (!isColdStartError || client.online || client.authenticationRequired) {
+      setColdStartRetryExhausted(false);
+      return;
+    }
+    let cancelled = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const retryDelaysMs = [1500, 2500, 4000, 5000, 5000];
+    setColdStartRetryExhausted(false);
+    const schedule = () => {
+      if (cancelled) return;
+      if (attempt >= retryDelaysMs.length) {
+        setColdStartRetryExhausted(true);
+        return;
+      }
+      const delayMs = retryDelaysMs[attempt] ?? 4000;
+      attempt += 1;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        void refreshRef.current().then((ok) => {
+          if (cancelled) return;
+          if (!ok) schedule();
+        });
+      }, delayMs);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [
+    isColdStartError,
+    client.online,
+    client.authenticationRequired,
+    coldStartRetryCycle,
+  ]);
 
   useEffect(() => {
     if (!cloudBridge) return;
@@ -349,11 +410,15 @@ function WorkspaceConnection({
     void cloudBridge
       .state()
       .then((next) => {
-        if (active) setCloudState(next);
+        if (!active) return;
+        writeDesktopCloudModeHint(next.mode);
+        setCloudState(next);
       })
       .catch(() => {});
     const off = cloudBridge.onState((next) => {
-      if (active) setCloudState(next);
+      if (!active) return;
+      writeDesktopCloudModeHint(next.mode);
+      setCloudState(next);
     });
     return () => {
       active = false;
@@ -362,12 +427,15 @@ function WorkspaceConnection({
   }, [cloudBridge]);
 
   const showCloudRecovery = Boolean(cloudBridge && cloudState?.mode === "cloud");
+  const autoRetryingColdStart = isColdStartError && !coldStartRetryExhausted;
   const showBlockingCard = Boolean(
-    client.error ||
+    (client.error && !autoRetryingColdStart) ||
       cloudError ||
       (showCloudRecovery &&
         (cloudState?.loginFlow || cloudState?.account?.inviteRequired)),
   );
+  const isDesktop =
+    typeof window !== "undefined" && Boolean(window.morphzDesktop);
   const isMacDesktop =
     typeof navigator !== "undefined" &&
     /Electron\//.test(navigator.userAgent) &&
@@ -376,67 +444,19 @@ function WorkspaceConnection({
   if (!showBlockingCard) {
     return (
       <div
-        className="app without-collaboration startup-workspace-shell"
+        className="startup-workspace-shell"
         data-desktop={isMacDesktop ? "mac" : undefined}
       >
-        <aside className="sidebar" aria-label="工作空间导航">
-          <div className="sidebar-header">
-            <div className="wordmark">
-              <BrandMark />
-              <span className="wordmark-label">Morphz</span>
-            </div>
-          </div>
-          <div className="startup-sidebar-skeleton" aria-hidden="true">
-            <div className="startup-skeleton-block startup-skeleton-nav" />
-            <div className="startup-skeleton-block startup-skeleton-nav" />
-            <div className="startup-skeleton-block startup-skeleton-nav startup-skeleton-short" />
-          </div>
-        </aside>
-        <div
-          className="workspace"
-          data-inspector-mode="docked"
-          style={{ "--inspector-width": "320px" } as CSSProperties}
-        >
-          <div className="workspace-canvas">
-            <div className="topbar" aria-hidden="true">
-              <div className="startup-skeleton-block startup-skeleton-topbar" />
-            </div>
-            <div className="workspace-body">
-              <div className="primary-panel startup-primary-panel">
-                <div className="startup-conversation-status">
-                  <LoaderCircle
-                    className="connection-spinner"
-                    size={16}
-                    aria-hidden="true"
-                  />
-                  <span>正在加载工作空间…</span>
-                </div>
-                <div
-                  className="startup-composer-placeholder"
-                  aria-hidden="true"
-                >
-                  <div className="startup-composer-box" />
-                </div>
-              </div>
-            </div>
-          </div>
-          <aside
-            className="workspace-inspector startup-inspector"
-            aria-label="活动侧栏"
-          >
-            <div className="inspector-header">
-              <div
-                className="startup-skeleton-block startup-skeleton-inspector-title"
-                aria-hidden="true"
-              />
-            </div>
-            <div className="startup-inspector-skeleton" aria-hidden="true">
-              <div className="startup-skeleton-card" />
-              <div className="startup-skeleton-card" />
-              <div className="startup-skeleton-card startup-skeleton-card-short" />
-            </div>
-          </aside>
-        </div>
+        <StartupSplashPresence
+          isMacDesktop={isMacDesktop}
+          enable3D={isDesktop}
+          immediate={shouldShowImmediateSplash(cloudState?.mode)}
+          statusText={
+            autoRetryingColdStart
+              ? "正在唤醒云端工作空间，请稍候…"
+              : "正在加载工作空间…"
+          }
+        />
       </div>
     );
   }
@@ -447,14 +467,20 @@ function WorkspaceConnection({
         <BrandMark />
         <h1>Morphz</h1>
         <p className="connection-status">
-          {!client.error && (
+          {(!client.error || (isColdStartError && !coldStartRetryExhausted)) && (
             <LoaderCircle
               className="connection-spinner"
               size={16}
               aria-hidden="true"
             />
           )}
-          <span>{client.error || "正在打开工作空间…"}</span>
+          <span>
+            {isColdStartError
+              ? coldStartRetryExhausted
+                ? client.error || "云端工作空间唤醒超时，请点击重试。"
+                : "正在唤醒云端工作空间，请稍候…"
+              : client.error || "正在打开工作空间…"}
+          </span>
         </p>
         {cloudError && (
           <p className="text-xs text-destructive" role="alert">
@@ -466,7 +492,12 @@ function WorkspaceConnection({
             <Button
               variant="secondary"
               disabled={cloudBusy}
-              onClick={() => void client.refresh()}
+              onClick={() => {
+                setColdStartRetryExhausted(false);
+                void refreshRef.current().then((ok) => {
+                  if (!ok) setColdStartRetryCycle((count) => count + 1);
+                });
+              }}
             >
               重试
             </Button>
@@ -497,6 +528,7 @@ function WorkspaceConnection({
                 onClick={() => {
                   setCloudBusy(true);
                   setCloudError("");
+                  writeDesktopCloudModeHint("local");
                   void cloudBridge!
                     .switchMode("local")
                     .catch((e) =>
@@ -617,6 +649,196 @@ function WorkspaceLogin({
   const [token, setToken] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const cloudBridge =
+    typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
+  const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
+
+  useEffect(() => {
+    if (!cloudBridge) return;
+    let active = true;
+    void cloudBridge
+      .state()
+      .then((next) => {
+        if (active) setCloudState(next);
+      })
+      .catch(() => {});
+    const off = cloudBridge.onState((next) => {
+      if (active) setCloudState(next);
+    });
+    return () => {
+      active = false;
+      off();
+    };
+  }, [cloudBridge]);
+
+  const isHostedAppPath =
+    typeof window !== "undefined" &&
+    (window.location.pathname === "/app" ||
+      window.location.pathname.startsWith("/app/"));
+  const isHostedCloudWeb =
+    typeof window !== "undefined" &&
+    !window.morphzDesktop &&
+    (isHostedAppPath ||
+      window.location.hostname === "morphz.ai" ||
+      window.location.hostname === "my.morphz.ai");
+  if (cloudBridge && cloudState?.mode === "cloud") {
+    return (
+      <main className="connection-screen">
+        <BrandMark />
+        <h1>登录状态已过期</h1>
+        <p className="connection-status">
+          {cloudState.loginFlow
+            ? `请在打开的浏览器窗口中完成 GitHub 授权${cloudState.loginFlow.userCode ? `（验证码 ${cloudState.loginFlow.userCode}）` : ""}…`
+            : "请登录云端账号以继续使用，或先切回本机工作空间。"}
+        </p>
+        {(error || cloudState.error || client.error) && (
+          <p className="text-xs text-destructive" role="alert">
+            {error || cloudState.error || client.error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {!cloudState.loginFlow ? (
+            <Button
+              type="button"
+              variant="primary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  setCloudState(await cloudBridge.startLogin());
+                } catch (cause) {
+                  setError(
+                    cause instanceof Error
+                      ? cause.message
+                      : "发起云端登录失败。",
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              登录云端账号
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  setCloudState(await cloudBridge.cancelLogin());
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              取消登录
+            </Button>
+          )}
+          {!cloudState.lockedToArgs && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  writeDesktopCloudModeHint("local");
+                  setCloudState(await cloudBridge.switchMode("local"));
+                } catch (cause) {
+                  setError(
+                    cause instanceof Error
+                      ? cause.message
+                      : "切换回本机工作空间失败。",
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              切换回本机工作空间
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              try {
+                const ok = await client.refresh();
+                if (!ok) {
+                  setError(client.error || "尚未恢复登录，请先完成登录。");
+                }
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "刷新中…" : "刷新连接"}
+          </Button>
+        </div>
+      </main>
+    );
+  }
+  if (isHostedCloudWeb) {
+    const loginHref = isHostedAppPath
+      ? `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`
+      : "/login";
+    return (
+      <main className="connection-screen">
+        <BrandMark />
+        <h1>登录状态已过期</h1>
+        <p className="connection-status">
+          请登录以继续使用，未发送的草稿已保留在本地。
+        </p>
+        {(error || client.error) && (
+          <p className="text-xs text-destructive" role="alert">
+            {error || client.error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button
+            type="button"
+            variant="primary"
+            disabled={busy}
+            onClick={() => window.location.assign(loginHref)}
+          >
+            前往登录
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              try {
+                const ok = await client.refresh();
+                if (!ok) {
+                  setError(client.error || "尚未恢复登录，请先完成登录。");
+                }
+              } catch (cause) {
+                setError(
+                  cause instanceof Error
+                    ? cause.message
+                    : "尚未恢复登录，请先完成登录。",
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "刷新中…" : "刷新连接"}
+          </Button>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="connection-screen">
       <BrandMark />
@@ -688,13 +910,17 @@ function WorkspaceApp({
   const inputDictation = useExchangeDictationState();
   const { dictationControls, speechRecording, setSpeechRecording } =
     inputDictation;
+  const [dismissedNoModelBanner, setDismissedNoModelBanner] = useState(false);
   const [privateNotice, setPrivateNotice] = useState(""),
     [connectionOpen, setConnectionOpen] = useState(false),
     [settingsSection, setSettingsSection] = useState<SettingsSection | null>(
       null,
     ),
+    [addNodeDialogOpen, setAddNodeDialogOpen] = useState(false),
     [cloudState, setCloudState] = useState<DesktopCloudState | null>(null),
     [inputErrors, setInputErrors] = useState<Record<string, string>>({});
+  const [showDesktopCloudEntry, setShowDesktopCloudEntry] =
+    useShowDesktopCloudEntry();
   useEffect(() => {
     const cloudBridge =
       typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
@@ -703,11 +929,15 @@ function WorkspaceApp({
     void cloudBridge
       .state()
       .then((next) => {
-        if (active) setCloudState(next);
+        if (!active) return;
+        writeDesktopCloudModeHint(next.mode);
+        setCloudState(next);
       })
       .catch(() => {});
     const off = cloudBridge.onState((next) => {
-      if (active) setCloudState(next);
+      if (!active) return;
+      writeDesktopCloudModeHint(next.mode);
+      setCloudState(next);
     });
     return () => {
       active = false;
@@ -1077,6 +1307,7 @@ function WorkspaceApp({
     conversationId,
   });
   useEffect(() => {
+    if (client.tasksLoaded) return;
     // The shared default Session does not change when entering the task list.
     // Fetch that view now instead of waiting for the next background poll.
     if (prefs.view === "inbox") void client.refreshView();
@@ -1128,6 +1359,7 @@ function WorkspaceApp({
       searchOpen ||
       connectionOpen ||
       settingsSection !== null ||
+      addNodeDialogOpen ||
       !!creating ||
       !!cognitiveChoice ||
       nativeExportDialog ||
@@ -2487,6 +2719,92 @@ function WorkspaceApp({
     client.boot?.capabilities.modelSettings,
   ]);
   useDesktopAppearance(prefs.appearance);
+  const [ambientEnv, setAmbientEnv] = useState(() => {
+    const darkMq =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
+    const motionMq =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const transparencyMq =
+      typeof window !== "undefined" &&
+      (window.matchMedia?.("(prefers-reduced-transparency: reduce)")
+        ?.matches ||
+        window.matchMedia?.("(prefers-contrast: more)")?.matches ||
+        window.matchMedia?.("(forced-colors: active)")?.matches);
+    const ds =
+      typeof document !== "undefined" ? document.documentElement.dataset : {};
+    return {
+      systemDark: Boolean(darkMq),
+      systemReducedMotion: Boolean(motionMq),
+      transparencyBlocked: Boolean(
+        transparencyMq ||
+          ds.reducedTransparency === "true" ||
+          ds.nativeContrast === "more",
+      ),
+    };
+  });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const darkMq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const motionMq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const redTransMq = window.matchMedia?.(
+      "(prefers-reduced-transparency: reduce)",
+    );
+    const contrastMq = window.matchMedia?.("(prefers-contrast: more)");
+    const forcedMq = window.matchMedia?.("(forced-colors: active)");
+    const sync = () => {
+      const ds = document.documentElement.dataset;
+      setAmbientEnv({
+        systemDark: Boolean(darkMq?.matches),
+        systemReducedMotion: Boolean(motionMq?.matches),
+        transparencyBlocked: Boolean(
+          redTransMq?.matches ||
+            contrastMq?.matches ||
+            forcedMq?.matches ||
+            ds.reducedTransparency === "true" ||
+            ds.nativeContrast === "more",
+        ),
+      });
+    };
+    sync();
+    darkMq?.addEventListener("change", sync);
+    motionMq?.addEventListener("change", sync);
+    redTransMq?.addEventListener("change", sync);
+    contrastMq?.addEventListener("change", sync);
+    forcedMq?.addEventListener("change", sync);
+    const mo = new MutationObserver(sync);
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-reduced-transparency", "data-native-contrast"],
+    });
+    return () => {
+      darkMq?.removeEventListener("change", sync);
+      motionMq?.removeEventListener("change", sync);
+      redTransMq?.removeEventListener("change", sync);
+      contrastMq?.removeEventListener("change", sync);
+      forcedMq?.removeEventListener("change", sync);
+      mo.disconnect();
+    };
+  }, []);
+  const splashActive = useStartupSplashActive();
+  const effectiveDark =
+    prefs.appearance === "dark" ||
+    (prefs.appearance === "system" && ambientEnv.systemDark);
+  const isBrowserWorkspace =
+    applicationWorkspaceOpen &&
+    activeInstance?.applicationId === browserApplication.id;
+  const ambientBackdropMode =
+    !ambientEnv.transparencyBlocked &&
+    !isBrowserWorkspace &&
+    prefs.ambientBackdrop !== "solid"
+      ? prefs.ambientBackdrop
+      : undefined;
+  const ambientBackdropTheme = ambientBackdropMode
+    ? effectiveDark
+      ? "dark"
+      : "light"
+    : undefined;
   useLayoutEffect(() => {
     document.documentElement.dataset.appMotion = prefs.motion;
     window.dispatchEvent(new Event("morphz:motion-preference-changed"));
@@ -2982,6 +3300,13 @@ function WorkspaceApp({
   const websiteLogoutTarget = websiteContext
     ? hostedWebsiteLogoutTarget(websiteContext)
     : undefined;
+  const isCloudWorkspaceSurface = Boolean(
+    client.boot?.capabilities.cloudWorkspaceProjection ||
+      cloudState?.mode === "cloud",
+  );
+  const openAddExecutionNode = isCloudWorkspaceSurface
+    ? () => setAddNodeDialogOpen(true)
+    : undefined;
   const profileMenu = {
     name: identityLabel,
     avatarSrc: profile.media.human?.original,
@@ -2999,19 +3324,28 @@ function WorkspaceApp({
       setSettingsSection(
         client.boot!.capabilities.modelSettings ? "models" : "appearance",
       ),
-    onHome: websiteHomeHref
-      ? () => window.location.assign(websiteHomeHref)
-      : undefined,
     onCloudWorkspace:
-      typeof window !== "undefined" && window.morphzDesktop?.cloud
+      typeof window !== "undefined" &&
+      (window.morphzDesktop?.cloud ||
+        client.boot?.capabilities.cloudWorkspaceProjection)
         ? () => setSettingsSection("cloud")
         : undefined,
-    cloudLabel: cloudState?.hasSession ? "云端账号" : "登录云端账号",
-    cloudBadge: cloudState?.hasSession
-      ? cloudState.mode === "cloud"
-        ? "云端"
-        : "本机"
-      : undefined,
+    cloudLabel:
+      typeof window !== "undefined" && window.morphzDesktop?.cloud
+        ? cloudState?.hasSession
+          ? "云端账号"
+          : "登录云端账号"
+        : "执行节点",
+    cloudBadge:
+      typeof window !== "undefined" && window.morphzDesktop?.cloud
+        ? cloudState?.hasSession
+          ? cloudState.mode === "cloud"
+            ? "云端"
+            : "本机"
+          : undefined
+        : client.boot?.capabilities.cloudWorkspaceProjection
+          ? "云端"
+          : undefined,
     onLogout: client.boot!.capabilities.teamAuthentication
       ? () => void client.logout().catch((e) => setNotice(e.message))
       : websiteLogoutTarget
@@ -3153,6 +3487,8 @@ function WorkspaceApp({
       data-accent={prefs.accent}
       style={{ "--sidebar-width": `${leftSidebar.width}px` } as CSSProperties}
       data-appearance={prefs.appearance}
+      data-ambient-backdrop={ambientBackdropMode}
+      data-ambient-theme={ambientBackdropTheme}
       data-text-size={prefs.textSize}
       data-desktop={
         /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
@@ -3185,6 +3521,13 @@ function WorkspaceApp({
               >
                 <Home aria-hidden="true" />
               </a>
+            )}
+            {!websiteHomeHref && showDesktopCloudEntry && (
+              <DesktopCloudMenu
+                state={cloudState}
+                onOpenSettings={() => setSettingsSection("cloud")}
+                onHide={() => setShowDesktopCloudEntry(false)}
+              />
             )}
             <AppearanceMenu
               prefs={prefs}
@@ -3667,6 +4010,7 @@ function WorkspaceApp({
                     <TaskList
                       state={state}
                       client={client}
+                      loading={!client.tasksLoaded}
                       options={taskListOptions(prefs.taskList)}
                       onOptions={(taskList) => prefer({ taskList })}
                       onOpen={openUser}
@@ -3930,6 +4274,10 @@ function WorkspaceApp({
                       >
                         <ApplicationDock
                           compactWithExchange={!dialogueCanvas && inputVisible}
+                          hasDesktopBrowser={
+                            typeof window !== "undefined" &&
+                            Boolean(window.morphzDesktop?.browser)
+                          }
                           applications={applicationDirectory.quickEntries}
                           cognitiveChoice={{
                             scopeKey: cognitiveChoiceScopeKey,
@@ -4140,6 +4488,39 @@ function WorkspaceApp({
                           </Button>
                         </div>
                       )}
+                      {isCloudWorkspaceSurface &&
+                        client.online &&
+                        client.boot &&
+                        !client.boot.runtime.model &&
+                        client.boot.capabilities.modelSettings &&
+                        !dismissedNoModelBanner && (
+                          <div
+                            className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground mb-1.5"
+                            role="status"
+                          >
+                            <span>
+                              尚未配置默认模型，配置后即可开始对话。
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setSettingsSection("models")}
+                              >
+                                配置模型
+                              </Button>
+                              <Button
+                                unstyled
+                                className="icon-button"
+                                aria-label="关闭模型配置提示"
+                                onClick={() => setDismissedNoModelBanner(true)}
+                              >
+                                <X />
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                       <div className="composer-writing">
                         <Textarea
                           unstyled
@@ -4577,17 +4958,22 @@ function WorkspaceApp({
                                     choice,
                                   ),
                               }}
-                              capture={{
-                                title: `截图输入（按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz）`,
-                                disabled:
-                                  cognitiveInputBlocked ||
-                                  sending ||
-                                  !!draft.pendingSupplement ||
-                                  !!uploadingDrafts[contextKey] ||
-                                  !client.online ||
-                                  (draft.attachments?.length ?? 0) >= 8,
-                                onSelect: inputTools.openCapture,
-                              }}
+                              capture={
+                                typeof window !== "undefined" &&
+                                window.morphzDesktop?.capture
+                                  ? {
+                                      title: `截图输入（按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz）`,
+                                      disabled:
+                                        cognitiveInputBlocked ||
+                                        sending ||
+                                        !!draft.pendingSupplement ||
+                                        !!uploadingDrafts[contextKey] ||
+                                        !client.online ||
+                                        (draft.attachments?.length ?? 0) >= 8,
+                                      onSelect: inputTools.openCapture,
+                                    }
+                                  : undefined
+                              }
                               key={`attachments:${contextKey}`}
                               inputRef={input}
                               previewTarget={attachmentSlot}
@@ -4656,6 +5042,8 @@ function WorkspaceApp({
                         settings={
                           <ComposerExecutionSettings
                             sessionIdentity={client.boot!.csrfToken}
+                            cloudWorkspace={isCloudWorkspaceSurface}
+                            onAddExecutionNode={openAddExecutionNode}
                             current={client.boot!.runtime.model}
                             model={
                               sessionEvaluation.enabled
@@ -5041,9 +5429,14 @@ function WorkspaceApp({
           initialSection={settingsSection}
           prefs={prefs}
           onPreference={prefer}
+          onAddExecutionNode={openAddExecutionNode}
           onClose={() => setSettingsSection(null)}
         />
       )}
+      <AddExecutionNodeDialog
+        open={addNodeDialogOpen}
+        onClose={() => setAddNodeDialogOpen(false)}
+      />
       {speech &&
         (speech.modal || dictationSlot) &&
         speech.key === contextKey && (
@@ -5090,6 +5483,18 @@ function WorkspaceApp({
           onClose={() => setSearchOpen(false)}
           onOpen={openUser}
           onQuote={prepareSearchQuote}
+        />
+      )}
+      {ambientBackdropMode && (
+        <CosmicButterflyBackdrop
+          enabled
+          variant={ambientBackdropMode}
+          theme={ambientBackdropTheme ?? "dark"}
+          butterflyScale={prefs.butterflyScale}
+          reducedMotion={
+            prefs.motion === "reduce" || ambientEnv.systemReducedMotion
+          }
+          suspended={splashActive}
         />
       )}
     </div>,

@@ -3,6 +3,7 @@ import {
   constants,
   closeSync,
   fstatSync,
+  lstatSync,
   openSync,
   readSync,
   type BigIntStats,
@@ -290,6 +291,9 @@ function capability<P extends string, M extends Record<string, Request>>(
 export class CognitiveAppBindings {
   readonly #filename: string;
   readonly #readSecret: (name: string) => string | undefined;
+  #cachedSnapshot:
+    | { stat: BigIntStats; routes: readonly Route[] }
+    | undefined;
   constructor(options: {
     filename: string;
     readSecret?: (name: string) => string | undefined;
@@ -303,6 +307,38 @@ export class CognitiveAppBindings {
     this.#filename = options.filename;
     this.#readSecret = options.readSecret ?? ((name) => process.env[name]);
   }
+  #snapshot(): readonly Route[] {
+    if (
+      process.platform !== "win32" &&
+      typeof process.getuid === "function" &&
+      this.#cachedSnapshot
+    ) {
+      try {
+        const st = lstatSync(this.#filename, { bigint: true });
+        const permissions = st.mode & 0o7777n;
+        if (
+          st.isFile() &&
+          st.uid === BigInt(process.getuid()) &&
+          (permissions === 0o600n || permissions === 0o400n) &&
+          st.size <= BigInt(maxFileBytes) &&
+          unchanged(this.#cachedSnapshot.stat, st)
+        ) {
+          return this.#cachedSnapshot.routes;
+        }
+      } catch {
+        this.#cachedSnapshot = undefined;
+      }
+    }
+    try {
+      const stat = lstatSync(this.#filename, { bigint: true });
+      const routes = readSnapshot(this.#filename);
+      this.#cachedSnapshot = { stat, routes };
+      return routes;
+    } catch (error) {
+      this.#cachedSnapshot = undefined;
+      throw error;
+    }
+  }
   #resolve(
     actual: CognitiveAppBindingTuple,
     alias: string | undefined,
@@ -315,7 +351,7 @@ export class CognitiveAppBindings {
         !/^cognitive_binding_[a-f0-9]{64}$/.test(alias)
       )
         unavailable();
-      const routes = readSnapshot(this.#filename).filter(
+      const routes = this.#snapshot().filter(
         (route) =>
           key(route.entry) === key(tuple) &&
           (receipt ? route.hostBindingId === alias : route.entry.current),

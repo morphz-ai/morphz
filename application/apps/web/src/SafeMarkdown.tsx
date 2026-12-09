@@ -194,10 +194,16 @@ function Link({
                 if (!window.morphzDesktop.openLocalFile)
                   throw new Error("桌面组件需要重新启动后才能打开本地文件。");
                 let localPath = path;
-                if (relative) {
+                const cloudState = window.morphzDesktop.cloud
+                  ? await window.morphzDesktop.cloud.state().catch(() => null)
+                  : null;
+                const inCloudMode = cloudState?.mode === "cloud";
+                if (relative || inCloudMode) {
                   if (!resourceScope)
                     throw new Error(
-                      "此相对文件链接缺少原会话的执行来源，无法安全定位。",
+                      inCloudMode
+                        ? "云端模式下缺少原会话执行来源，不能打开本机路径。"
+                        : "此相对文件链接缺少原会话的执行来源，无法安全定位。",
                     );
                   const permissions = sessionPermissionsSnapshotSchema.parse(
                     await applicationCall(
@@ -209,12 +215,11 @@ function Link({
                     permissions.workspace.targetId === "target-default";
                   if (
                     !allowedLocalTarget &&
-                    window.morphzDesktop.cloud &&
+                    inCloudMode &&
+                    cloudState &&
                     permissions.workspace.targetId
                   ) {
-                    const cloudState = await window.morphzDesktop.cloud.state();
                     allowedLocalTarget =
-                      cloudState.mode === "cloud" &&
                       (cloudState.edge.state === "managed_online" ||
                         cloudState.edge.state === "attached_external") &&
                       cloudState.edge.targetId === permissions.workspace.targetId;
@@ -230,12 +235,32 @@ function Link({
                     throw new Error(
                       "原会话未连接可确认的本机执行节点，不能把远端或未知目录当作本机打开。",
                     );
-                  localPath = resolveWorkspaceFileLink(
-                    relative,
-                    permissions.workspace.workspaceRoot,
-                  );
-                  if (!localPath)
-                    throw new Error("相对文件地址无效，文件未打开。");
+                  if (relative) {
+                    localPath = resolveWorkspaceFileLink(
+                      relative,
+                      permissions.workspace.workspaceRoot,
+                    );
+                    if (!localPath)
+                      throw new Error("相对文件地址无效，文件未打开。");
+                  } else if (localPath) {
+                    const rawRoot = permissions.workspace.workspaceRoot.replace(
+                      /\\/g,
+                      "/",
+                    );
+                    const root =
+                      rawRoot === "/" ? "/" : rawRoot.replace(/\/+$/u, "");
+                    const normalized = localPath
+                      .replace(/\\/g, "/")
+                      .replace(/\/+$/u, "");
+                    const prefix = root === "/" ? "/" : `${root}/`;
+                    const insideRoot =
+                      root.length > 0 &&
+                      (normalized === root || normalized.startsWith(prefix));
+                    if (!insideRoot)
+                      throw new Error(
+                        "云端模式下仅允许打开当前本机执行节点工作目录内的文件。",
+                      );
+                  }
                 }
                 const result = await window.morphzDesktop.openLocalFile(
                   localPath!,

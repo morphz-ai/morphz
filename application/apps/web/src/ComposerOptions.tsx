@@ -15,6 +15,7 @@ export type ComposerOption = {
   icon: ReactNode;
   onSelect: () => void;
   disabled?: boolean;
+  destructive?: boolean;
   title?: string;
   pressed?: boolean;
   shortcut?: string;
@@ -124,7 +125,11 @@ export function ComposerOptions({
         top: rect.top / zoom,
         bottom: rect.bottom / zoom,
       };
-      const viewport = { width: innerWidth / zoom, height: innerHeight / zoom };
+      const vv = window.visualViewport;
+      const viewport = {
+        width: Math.min(innerWidth, vv?.width ?? innerWidth) / zoom,
+        height: Math.min(innerHeight, vv?.height ?? innerHeight) / zoom,
+      };
       const sideSpace = viewport.width - anchor.right - 16;
       const right = placement === "right" && sideSpace >= 160;
       element.style.width = matchTriggerWidth
@@ -132,7 +137,7 @@ export function ComposerOptions({
         : "";
       element.style.minWidth = matchTriggerWidth ? "0" : "";
       element.style.maxWidth = `${Math.max(1, right ? sideSpace : viewport.width - 16)}px`;
-      element.style.maxHeight = `${Math.max(80, (placement === "right" || below ? viewport.height : anchor.top) - 16)}px`;
+      element.style.maxHeight = `${Math.max(80, (right ? viewport.height : below ? viewport.height - anchor.bottom : anchor.top) - 16)}px`;
       // Anchor using stable layout dimensions, independent of reveal effects.
       const bounds = {
         width: element.offsetWidth,
@@ -147,12 +152,13 @@ export function ComposerOptions({
             ? anchor.left
             : anchor.right - bounds.width;
       element.style.left = `${Math.max(8, Math.min(left, viewport.width - bounds.width - 8))}px`;
-      element.style.top = `${Math.max(8, Math.min(placement === "right" ? anchor.bottom - bounds.height : below ? anchor.bottom + 4 : anchor.top - bounds.height - 8, viewport.height - bounds.height - 8))}px`;
+      element.style.top = `${Math.max(8, Math.min(right ? anchor.bottom - bounds.height : below ? anchor.bottom + 4 : anchor.top - bounds.height - 8, viewport.height - bounds.height - 8))}px`;
     };
     position();
     const resize = new ResizeObserver(position);
     resize.observe(element);
     if (matchTriggerWidth) resize.observe(trigger.current!);
+    window.visualViewport?.addEventListener("resize", position);
     // The shortcut group has an intrinsic width: its position can move when
     // a containing work surface resizes without changing the group itself.
     // Observe that actual layout chain too (including CSS-zoom changes), not
@@ -206,6 +212,7 @@ export function ComposerOptions({
       document.removeEventListener("focusin", outside);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
+      window.visualViewport?.removeEventListener("resize", position);
     };
   }, [
     open,
@@ -329,6 +336,7 @@ export function ComposerOptions({
             aria-pressed={singleChoice ? undefined : option.pressed}
             aria-checked={singleChoice ? !!option.pressed : undefined}
             aria-keyshortcuts={option.keyShortcut}
+            data-destructive={option.destructive ? "true" : undefined}
             disabled={option.disabled}
             onClick={() => {
               closeToTrigger();

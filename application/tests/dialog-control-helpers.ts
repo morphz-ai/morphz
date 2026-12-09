@@ -43,6 +43,42 @@ export async function assertSingleFieldDialog(dialog: Locator) {
     expect(layout.height).toBeLessThanOrEqual(120);
 }
 
+/** A standardized vertical form dialog uses a visible field label, full-width
+ * input, and a bottom right-aligned footer with Cancel + primary Submit. */
+export async function assertVerticalFieldDialog(dialog: Locator) {
+  await expect(dialog.locator("label.field:visible")).toHaveCount(1);
+  const layout = await dialog.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const header = element.querySelector("header")!.getBoundingClientRect();
+    const label = element.querySelector("label.field")!.getBoundingClientRect();
+    const input = element.querySelector("input")!.getBoundingClientRect();
+    const footer = element.querySelector("footer")!.getBoundingClientRect();
+    const buttons = [...element.querySelectorAll("footer button")].map((b) =>
+      b.getBoundingClientRect(),
+    );
+    return {
+      height: bounds.height,
+      headerToFieldGap: label.top - header.bottom,
+      fieldToFooterGap: footer.top - input.bottom,
+      inputBottom: input.bottom,
+      footerTop: footer.top,
+      buttonCount: buttons.length,
+      buttonYs: buttons.map((b) => b.top),
+      cancelRight: buttons[0]?.right ?? 0,
+      submitLeft: buttons[1]?.left ?? 0,
+    };
+  });
+  expect(layout.headerToFieldGap).toBeGreaterThanOrEqual(8);
+  expect(layout.headerToFieldGap).toBeLessThanOrEqual(20);
+  expect(layout.footerTop).toBeGreaterThanOrEqual(layout.inputBottom);
+  expect(layout.fieldToFooterGap).toBeGreaterThanOrEqual(8);
+  expect(layout.buttonCount).toBeGreaterThanOrEqual(2);
+  expect(layout.buttonYs[0]).toBeCloseTo(layout.buttonYs[1]!, 2);
+  expect(layout.cancelRight).toBeLessThanOrEqual(layout.submitLeft);
+  if (!(await dialog.locator('[role="alert"]').count()))
+    expect(layout.height).toBeLessThanOrEqual(220);
+}
+
 /** Check rendered controls across the real dialog variants, not CSS source. */
 export async function assertDialogControlMetrics(dialog: Locator, height = 32) {
   const controls = await dialog.evaluate((element) =>

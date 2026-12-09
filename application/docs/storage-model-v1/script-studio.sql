@@ -388,3 +388,13 @@ CREATE INDEX script_editor_candidates ON script_candidates(tenant_id, production
 CREATE INDEX script_editor_candidate_versions ON script_item_versions(tenant_id, item_id, candidate_id, revision);
 CREATE INDEX script_editor_reviews ON script_reviews(tenant_id, item_id, collection_ordinal, review_id);
 CREATE INDEX script_editor_exports ON script_exports(tenant_id, production_id, collection_ordinal, export_id);
+
+-- BEGIN performance-indexes-v9
+CREATE INDEX script_outbox_pending_prod ON script_outbox(tenant_id, production_id) WHERE delivered_at IS NULL;
+CREATE INDEX script_outbox_pending_kind ON script_outbox(tenant_id, event_kind, created_at, event_id) WHERE delivered_at IS NULL;
+CREATE INDEX script_reviews_open_item ON script_reviews(tenant_id, item_id, severity) WHERE resolved_at IS NULL;
+CREATE INDEX script_reviews_by_cmd ON script_reviews(tenant_id, command_id);
+CREATE INDEX script_candidates_prod_status ON script_candidates(tenant_id, production_id, status);
+CREATE INDEX script_draft_sources_by_src ON script_draft_sources(tenant_id, source_object_id);
+CREATE INDEX script_receipts_lookup ON script_command_receipts(tenant_id, input_id, operation, result_object_id);
+-- END performance-indexes-v9

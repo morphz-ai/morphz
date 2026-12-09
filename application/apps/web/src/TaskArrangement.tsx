@@ -51,7 +51,10 @@ export function TaskStatusSelect({
   );
 }
 
-export function useTaskArrangement(client: WorkspaceClient) {
+export function useTaskArrangement(
+  client: WorkspaceClient,
+  onOptimistic?: (taskId: string, changes: Changes | null) => void,
+) {
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -71,6 +74,7 @@ export function useTaskArrangement(client: WorkspaceClient) {
       Object.assign(previous, {
         [key]: key === "projectId" ? a.projectId : a.content[key],
       });
+    onOptimistic?.(a.id, changes);
     try {
       await client.execute({
         type: "arrange-task",
@@ -87,6 +91,7 @@ export function useTaskArrangement(client: WorkspaceClient) {
     } catch (e) {
       setError(e instanceof Error ? e.message : "修改未确认，请重试。");
     } finally {
+      onOptimistic?.(a.id, null);
       pending.current = false;
       setBusy(false);
     }
@@ -96,6 +101,7 @@ export function useTaskArrangement(client: WorkspaceClient) {
     pending.current = true;
     setBusy(true);
     setError("");
+    onOptimistic?.(undo.taskId, undo.changes);
     try {
       await client.execute({
         type: "arrange-task",
@@ -107,6 +113,7 @@ export function useTaskArrangement(client: WorkspaceClient) {
     } catch (e) {
       setError(e instanceof Error ? e.message : "撤销未确认。");
     } finally {
+      onOptimistic?.(undo.taskId, null);
       pending.current = false;
       setBusy(false);
     }
@@ -256,12 +263,13 @@ export function TaskProperties({
               </span>
             </>
           }
-          modelControl={
+          content={() => (
             <div className="task-date-panel">
               <div className="task-date-shortcuts" aria-label="快捷日期">
                 {[0, 1].map((offset) => (
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="sm"
                     key={offset}
                     disabled={locked}
                     onClick={() => {
@@ -278,7 +286,6 @@ export function TaskProperties({
               <label>
                 截止日期
                 <Input
-                  unstyled
                   aria-label="截止日期"
                   type="date"
                   value={task.dueDate ?? ""}
@@ -291,14 +298,15 @@ export function TaskProperties({
                 />
               </label>
               <Button
-                unstyled
+                variant="ghost"
+                size="sm"
                 disabled={locked || !task.dueDate}
                 onClick={() => change({ dueDate: null })}
               >
                 清除日期
               </Button>
             </div>
-          }
+          )}
         />
       </div>
       {showStatus && (

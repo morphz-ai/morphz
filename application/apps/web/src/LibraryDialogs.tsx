@@ -33,17 +33,6 @@ export function SearchDocuments({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const backdropPointer = useRef(false);
-  const outsidePanel = (x: number, y: number) => {
-    const bounds = dialog.current?.getBoundingClientRect();
-    return (
-      !!bounds &&
-      (x < bounds.left ||
-        x > bounds.right ||
-        y < bounds.top ||
-        y > bounds.bottom)
-    );
-  };
   const [selected, setSelected] = useState(0);
   const [query, setQuery] = useState(""),
     [projectId, setProjectId] = useState("");
@@ -229,27 +218,11 @@ export function SearchDocuments({
       ref={dialog}
       className="search-dialog"
       aria-label="搜索资料"
+      lightDismiss
       initialFocus={searchInput}
       fallbackFocus={visibleProfileMenuTrigger}
       size="lg"
       onClose={onClose}
-      onPointerDown={(e) => {
-        backdropPointer.current =
-          e.button === 0 &&
-          e.target === e.currentTarget &&
-          outsidePanel(e.clientX, e.clientY);
-      }}
-      onPointerCancel={() => {
-        backdropPointer.current = false;
-      }}
-      onClick={(e) => {
-        const dismiss =
-          backdropPointer.current &&
-          e.target === e.currentTarget &&
-          outsidePanel(e.clientX, e.clientY);
-        backdropPointer.current = false;
-        if (dismiss) onClose();
-      }}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (
@@ -306,10 +279,10 @@ export function SearchDocuments({
           />
           {query && (
             <Button
-              unstyled
               type="button"
               tabIndex={-1}
-              className="icon-button"
+              variant="ghost"
+              size="icon-sm"
               aria-label="清空搜索词"
               title="清空搜索词"
               onClick={() => {
@@ -350,9 +323,9 @@ export function SearchDocuments({
           <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
             <span>{query.trim() ? error : recentError}</span>
             <Button
-              unstyled
               type="button"
-              className="text-button"
+              variant="link"
+              size="xs"
               onClick={() => setRetryAttempt((n) => n + 1)}
             >
               重试
@@ -557,7 +530,7 @@ export function SearchDocuments({
         )}
       </div>
       {result && (offset > 0 || result.hasMore) && (
-        <footer className="flex items-center justify-between gap-2 px-3 py-2 border-t border-border">
+        <div className="search-pagination flex items-center justify-between gap-2 px-3 py-2 border-t border-border shrink-0">
           <Button
             variant="secondary"
             size="sm"
@@ -575,7 +548,7 @@ export function SearchDocuments({
           >
             下一页
           </Button>
-        </footer>
+        </div>
       )}
     </Dialog>
   );

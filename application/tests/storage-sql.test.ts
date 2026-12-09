@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
   acquireSharedPostgresPool,
+  postgresPoolIdleTimeoutMs,
   postgresPoolMax,
   postgresSql,
 } from "../packages/storage/src/sql.js";
@@ -47,12 +48,31 @@ test("postgresPoolMax 按 MORPHZ_APP_PG_POOL_MAX 有界配置连接池上限", (
   }
 });
 
+test("postgresPoolIdleTimeoutMs 默认 30_000ms 并按 MORPHZ_APP_PG_IDLE_TIMEOUT_MS 有界配置", () => {
+  const previous = process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS;
+  try {
+    delete process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS;
+    assert.equal(postgresPoolIdleTimeoutMs(), 30_000);
+    process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS = "15000";
+    assert.equal(postgresPoolIdleTimeoutMs(), 15_000);
+    for (const invalid of ["4999", "300001", "abc", "-1", "15000.5"]) {
+      process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS = invalid;
+      assert.equal(postgresPoolIdleTimeoutMs(), 30_000);
+    }
+  } finally {
+    if (previous === undefined)
+      delete process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS;
+    else process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS = previous;
+  }
+});
+
 test("acquireSharedPostgresPool 复用同连接池并在引用计数归零时幂等关闭", async () => {
   const dsn = "postgresql://user:pass@127.0.0.1:5432/morphz_shared_test";
   const a = acquireSharedPostgresPool(dsn, 4);
   const b = acquireSharedPostgresPool(dsn, 4);
   assert.equal(a.pool, b.pool);
   assert.equal(a.pool.options.max, 4);
+  assert.equal(a.pool.options.idleTimeoutMillis, 30_000);
   let endedCount = 0;
   const originalEnd = a.pool.end.bind(a.pool);
   a.pool.end = (async () => {

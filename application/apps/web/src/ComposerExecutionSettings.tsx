@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Cloud, FolderKey, Monitor } from "lucide-react";
+import { ChevronDown, Cloud, FolderKey, Monitor, Plus } from "lucide-react";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
 import type { ReasoningEffort } from "../../../packages/core/src/inference.js";
@@ -20,6 +20,8 @@ export type ComposerExecutionSettingsProps = {
   onReasoningChange(value?: ReasoningEffort): void;
   disabled?: boolean;
   continuation?: boolean;
+  cloudWorkspace?: boolean;
+  onAddExecutionNode?(): void;
   /** Existing input scope only; an unsent named draft passes no scope. */
   sessionScope?: { projectId: string; conversationId: string };
   sessionIdentity?: string;
@@ -48,6 +50,8 @@ export function ComposerExecutionSettings({
   onReasoningChange,
   disabled = false,
   continuation = false,
+  cloudWorkspace = false,
+  onAddExecutionNode,
   sessionScope,
   sessionIdentity,
   directoryCount = 0,
@@ -120,7 +124,10 @@ export function ComposerExecutionSettings({
           menuLabel="执行节点选项"
           triggerClassName="composer-target-trigger"
           menuClassName="composer-approval-menu composer-target-menu"
-          triggerDisabled={targetControls.disabled}
+          triggerDisabled={
+            targetControls.disabled &&
+            !(targetControls.targets.length === 0 && onAddExecutionNode)
+          }
           singleChoice
           align="end"
           onOpenChange={setTargetOpen}
@@ -149,34 +156,47 @@ export function ComposerExecutionSettings({
               />
             </>
           }
-          options={targetControls.targets.map((target) => ({
-            label: target.label,
-            title:
-              [
-                target.isLocalEdge && target.hostName ? target.hostName : "",
-                target.workspaceRoot ? `默认工作目录：${target.workspaceRoot}` : "",
-              ]
-                .filter(Boolean)
-                .join(" · ") || undefined,
-            icon: target.isCloud ? (
-              <Cloud
-                className="composer-target-icon"
-                data-online={target.online}
-                aria-hidden="true"
-              />
-            ) : (
-              <Monitor
-                className="composer-target-icon"
-                data-online={target.online}
-                aria-hidden="true"
-              />
-            ),
-            pressed: target.selected,
-            disabled: targetControls.disabled,
-            onSelect: () => {
-              if (!target.selected) targetControls.onSelect(target.id);
-            },
-          }))}
+          options={[
+            ...targetControls.targets.map((target) => ({
+              label: target.label,
+              title:
+                [
+                  target.isLocalEdge && target.hostName ? target.hostName : "",
+                  target.workspaceRoot
+                    ? `工作目录：${target.workspaceRoot}`
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || undefined,
+              icon: target.isCloud ? (
+                <Cloud
+                  className="composer-target-icon"
+                  data-online={target.online}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Monitor
+                  className="composer-target-icon"
+                  data-online={target.online}
+                  aria-hidden="true"
+                />
+              ),
+              pressed: target.selected,
+              disabled: targetControls.disabled,
+              onSelect: () => {
+                if (!target.selected) targetControls.onSelect(target.id);
+              },
+            })),
+            ...(onAddExecutionNode
+              ? [
+                  {
+                    label: "添加执行节点…",
+                    icon: <Plus size={14} aria-hidden="true" />,
+                    onSelect: onAddExecutionNode,
+                  },
+                ]
+              : []),
+          ]}
         />
       )}
       <ComposerOptions
@@ -279,11 +299,13 @@ export function ComposerExecutionSettings({
             open={settingsOpen || targetOpen}
             disabled={disabled}
             continuation={continuation}
+            cloudWorkspace={cloudWorkspace}
             directoryCount={directoryCount}
             directoryReady={directoryReady}
             directoryControls={permissionControls}
             onSnapshotChange={onPermissionSnapshot}
             onTargetControlsChange={setTargetControls}
+            onAddExecutionNode={onAddExecutionNode}
           />
         </>
       }

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { Client, type ClientConfig } from "pg";
@@ -51,6 +51,13 @@ let createPostgresListenClient = (config: ClientConfig): PostgresListenClient =>
   new Client(config);
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
+const notifyOrigin = randomBytes(8).toString("hex");
+
+/** Opaque ephemeral process nonce used to deduplicate in-process pg_notify echoes.
+ * Never carries credentials, SQL text, or row data. */
+export function postgresNotifyOrigin(): string {
+  return notifyOrigin;
+}
 
 export function setPostgresListenClientFactoryForTest(
   factory?: (config: ClientConfig) => PostgresListenClient,
@@ -272,8 +279,9 @@ export function observeSqlChanges(
     };
     next.on("error", lost);
     next.on("end", lost);
-    next.on("notification", (message: { channel?: string }) => {
+    next.on("notification", (message: { channel?: string; payload?: string }) => {
       if (activeHub.client !== next || !message?.channel) return;
+      if (message.payload === notifyOrigin) return;
       notifyChannel(message.channel, "commit");
     });
     try {

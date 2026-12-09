@@ -7,6 +7,20 @@ export const workspaceChangeScopeSchema = z
   .object({ kind: z.literal("workspace") })
   .strict();
 
+export const workspaceChangeDomainSchema = z.enum([
+  "platform",
+  "reader",
+  "objects",
+  "notifications",
+  "bookmarks",
+  "profile",
+  "script-studio",
+  "runtime",
+  "ocr",
+]);
+
+export type WorkspaceChangeDomain = z.infer<typeof workspaceChangeDomainSchema>;
+
 export const workspaceChangeSchema = z
   .object({
     kind: z.literal("workspace"),
@@ -16,5 +30,15 @@ export const workspaceChangeSchema = z
   })
   .strict();
 
-export type WorkspaceChange = z.infer<typeof workspaceChangeSchema>;
+export const workspaceChangeWithDomainsSchema = z
+  .object({
+    kind: z.literal("workspace"),
+    sequence: z.number().int().positive(),
+    reason: z.enum(["changed", "resync"]),
+    accessChanged: z.boolean(),
+    domains: z.array(workspaceChangeDomainSchema).optional(),
+  })
+  .strict();
+
+export type WorkspaceChange = z.infer<typeof workspaceChangeWithDomainsSchema>;
 export type WorkspaceChangeScope = z.infer<typeof workspaceChangeScopeSchema>;

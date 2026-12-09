@@ -91,17 +91,15 @@ export function ContentMetadata({
     }
   }
   const actions = (
-    <DialogFooter className={mode === "rename" ? "border-t-0 pt-0 mt-0" : undefined}>
-      {mode === "move" && (
-        <Button
-          variant="secondary"
-          className="secondary-action"
-          disabled={busy}
-          onClick={onClose}
-        >
-          取消
-        </Button>
-      )}
+    <DialogFooter>
+      <Button
+        variant="secondary"
+        className="secondary-action"
+        disabled={busy}
+        onClick={onClose}
+      >
+        取消
+      </Button>
       <Button
         type="submit"
         variant="primary"
@@ -127,7 +125,7 @@ export function ContentMetadata({
       size="sm"
     >
       <form
-        className={mode === "rename" ? undefined : "flex flex-col gap-3"}
+        className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
           void save();
@@ -138,18 +136,18 @@ export function ContentMetadata({
           <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
         </DialogHeader>
         {mode === "rename" ? (
-          <div className="dialog-input-row">
+          <label className="field">
+            内容名称
             <Input
               ref={renameInputRef}
               aria-label="内容名称"
-              placeholder="内容名称"
+              placeholder="输入内容名称"
               value={title}
               maxLength={180}
               disabled={busy}
               onChange={(e) => setTitle(e.target.value)}
             />
-            {actions}
-          </div>
+          </label>
         ) : (
           <>
             <p className="content-move-title text-[13px] font-medium text-foreground">{original.title}</p>
@@ -178,15 +176,18 @@ export function ContentMetadata({
               </Select>
             </label>
             {projectId === "new" && (
-              <Input
-                ref={newProjectInputRef}
-                aria-label="新项目名称"
-                placeholder="新项目名称"
-                value={newProjectTitle}
-                maxLength={180}
-                disabled={busy}
-                onChange={(e) => setNewProjectTitle(e.target.value)}
-              />
+              <label className="field">
+                新项目名称
+                <Input
+                  ref={newProjectInputRef}
+                  aria-label="新项目名称"
+                  placeholder="输入新项目名称"
+                  value={newProjectTitle}
+                  maxLength={180}
+                  disabled={busy}
+                  onChange={(e) => setNewProjectTitle(e.target.value)}
+                />
+              </label>
             )}
           </>
         )}
@@ -195,7 +196,7 @@ export function ContentMetadata({
             {error}
           </p>
         )}
-        {mode === "move" && actions}
+        {actions}
       </form>
     </Dialog>
   );

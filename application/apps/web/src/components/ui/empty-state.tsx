@@ -32,7 +32,7 @@ export function EmptyState({
         {title}
       </h2>
       {description && (
-        <p className="max-w-[380px] text-[12.5px] leading-relaxed text-muted-foreground">
+        <p className="max-w-[380px] text-[12px] leading-relaxed text-muted-foreground">
           {description}
         </p>
       )}

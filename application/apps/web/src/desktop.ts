@@ -206,17 +206,59 @@ declare global {
       cloud?: {
         state(): Promise<DesktopCloudState>;
         onState(callback: (state: DesktopCloudState) => void): () => void;
-        refreshState(): Promise<DesktopCloudState>;
-        startLogin(): Promise<DesktopCloudState>;
+        refreshState(accountId?: string): Promise<DesktopCloudState>;
+        startLogin(options?: { prompt?: "select_account" }): Promise<DesktopCloudState>;
         cancelLogin(): Promise<DesktopCloudState>;
-        redeemInvite(code: string): Promise<DesktopCloudState>;
-        logout(): Promise<DesktopCloudState>;
-        switchMode(mode: "local" | "cloud"): Promise<DesktopCloudState>;
-        setEdgeEnabled(enabled: boolean): Promise<DesktopCloudState>;
-        chooseEdgeWorkspace(): Promise<DesktopCloudState>;
-        setEdgeLockWorkspace(locked: boolean): Promise<DesktopCloudState>;
+        redeemInvite(code: string, accountId?: string): Promise<DesktopCloudState>;
+        logout(accountId?: string): Promise<DesktopCloudState>;
+        switchMode(
+          mode: "local" | "cloud",
+          accountId?: string,
+        ): Promise<DesktopCloudState>;
+        switchAccount?(accountId: string): Promise<DesktopCloudState>;
+        setEdgeEnabled(
+          enabled: boolean,
+          accountId?: string,
+        ): Promise<DesktopCloudState>;
+        chooseEdgeWorkspace(accountId?: string): Promise<DesktopCloudState>;
+        setEdgeLockWorkspace(
+          locked: boolean,
+          accountId?: string,
+        ): Promise<DesktopCloudState>;
         takeOverEdge(): Promise<DesktopCloudState>;
-        revokeEdgeNode(): Promise<DesktopCloudState>;
+        listEdgeNodes(
+          cursor?: string,
+          accountId?: string,
+        ): Promise<CloudEdgeNodesPage>;
+        getSandboxStatus(): Promise<CloudSandboxStatus>;
+        sandboxAction(
+          action: "enable" | "wake" | "checkpoint" | "disable",
+          body?: { instance_type?: string; reset?: boolean },
+        ): Promise<CloudSandboxStatus>;
+        createEdgePairing(options?: {
+          expires_in_seconds?: number;
+          node_name?: string;
+          workspace?: string;
+        }): Promise<{
+          code: string;
+          expiresAt: string;
+          serverUrl: string;
+          agentId: string;
+          installScriptUrl?: string;
+          installCommand?: string;
+          foregroundCommand?: string;
+          cliCommand?: string;
+        }>;
+        renameEdgeNode(
+          nodeId: string,
+          name: string | null,
+          accountId?: string,
+        ): Promise<{ nodeId: string; name: string | null }>;
+        revokeEdgeNode(
+          nodeId?: string,
+          expectedRevision?: number,
+          accountId?: string,
+        ): Promise<DesktopCloudState>;
         listEdgeLocalLeases(): Promise<DesktopEdgeLocalLease[]>;
         revokeEdgeLocalLease(leaseId: string): Promise<DesktopEdgeLocalLease[]>;
       };
@@ -233,6 +275,13 @@ export type DesktopEdgeStateKind =
   | "downloading"
   | "error";
 
+export type DesktopCloudEdgeConfig = {
+  enabled: boolean;
+  workspaceDir: string;
+  lockWorkspace: boolean;
+  credentialPath: string | null;
+};
+
 export type DesktopCloudEdgeState = {
   enabled: boolean;
   state: DesktopEdgeStateKind;
@@ -248,18 +297,29 @@ export type DesktopCloudEdgeState = {
   error: string | null;
 };
 
+export type DesktopCloudAccountInfo = {
+  githubLogin: string;
+  githubId: number;
+  inviteRequired: boolean;
+  workspaceAgentId: string;
+};
+
+export type DesktopCloudAccountSummary = {
+  id: string;
+  account: DesktopCloudAccountInfo;
+  expiresAt: string | null;
+  edge: DesktopCloudEdgeConfig;
+};
+
 export type DesktopCloudState = {
   mode: "local" | "cloud";
   lockedToArgs: boolean;
   hasSession: boolean;
+  activeAccountId?: string | null;
   workspaceOrigin: string;
   cloudApiOrigin: string;
-  account: {
-    githubLogin: string;
-    githubId: number;
-    inviteRequired: boolean;
-    workspaceAgentId: string;
-  } | null;
+  account: DesktopCloudAccountInfo | null;
+  accounts?: DesktopCloudAccountSummary[];
   loginFlow: {
     state: string;
     userCode: string;
@@ -284,4 +344,39 @@ export type DesktopEdgeLocalLease = {
   issued_at: string;
   expires_at: string;
   revoked_at: string | null;
+};
+
+export type CloudEdgeNodeSummary = {
+  id: string;
+  revision?: number;
+  name?: string | null;
+  status?: string | null;
+  platform?: string | null;
+  last_seen_at?: string | null;
+  created_at?: string | null;
+  revoked_at?: string | null;
+};
+
+export type CloudSandboxQuota = {
+  sandboxEnabled: boolean;
+  maxSandboxes: number;
+  allowedSandboxInstanceTypes: string[];
+};
+
+export type CloudSandboxStatus = {
+  available: boolean;
+  enabled: boolean;
+  running: boolean;
+  nodeId: string | null;
+  instanceType?: string | null;
+  lastError?: string | null;
+  quota?: CloudSandboxQuota;
+};
+
+export type CloudEdgeNodesPage = {
+  agentId?: string;
+  serverUrl?: string;
+  sandboxNodeId?: string | null;
+  nextCursor?: string | null;
+  nodes: CloudEdgeNodeSummary[];
 };

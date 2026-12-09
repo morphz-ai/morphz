@@ -509,7 +509,8 @@ export function ProfileEditor({
         <div className="personality-read-error" role="status">
           {profile.error || "当前资料访问已被撤回。"}
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             disabled={profile.loading}
             onClick={() => void profile.refresh().catch(() => {})}
           >
@@ -567,7 +568,7 @@ export function ProfileEditor({
             }
             onClick={() => fileInput.current?.click()}
           >
-            <Camera size={16} />
+            <Camera size={14} aria-hidden="true" />
           </Button>
           <input
             hidden
@@ -612,8 +613,9 @@ export function ProfileEditor({
           </div>
           {avatar?.media && (
             <Button
-              unstyled
-              className="personality-text-action"
+              variant="link"
+              size="xs"
+              className="personality-text-action text-muted-foreground hover:text-ink"
               disabled={!editable || busy}
               onClick={() => void clearAvatar()}
             >
@@ -834,12 +836,12 @@ export function ProfileEditor({
                 />
               </label>
               <Textarea
-                unstyled
                 id={`${id}-customStyle`}
                 aria-label="自定义讲话风格"
                 data-configured={agent.customStyle !== null}
                 maxLength={500}
                 rows={3}
+                className="mt-3"
                 hidden={!profileCustomStyleEnabled(agent)}
                 disabled={!editable || !profileCustomStyleEnabled(agent)}
                 value={agent.customStyle ?? ""}
@@ -860,7 +862,8 @@ export function ProfileEditor({
             ? "读取资料…"
             : profile.error || profile.media.error || "智能体连接后可编辑"}
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             disabled={busy || profile.loading}
             onClick={() => void profile.refresh().catch(() => {})}
           >
@@ -882,19 +885,24 @@ export function ProfileEditor({
               : ""}
       </span>
       {error && (
-        <div className="personality-error" role="alert">
+        <div
+          className="personality-error form-error flex flex-wrap items-center gap-2"
+          role="alert"
+        >
           {error}
           {conflict && (
             <span className="personality-conflict-actions">
               <Button
-                unstyled
+                variant="secondary"
+                size="sm"
                 disabled={busy}
                 onClick={() => void resolveConflict(false)}
               >
                 使用最新
               </Button>
               <Button
-                unstyled
+                variant="primary"
+                size="sm"
                 disabled={busy}
                 onClick={() => void resolveConflict(true)}
               >
@@ -903,18 +911,29 @@ export function ProfileEditor({
             </span>
           )}
           {!conflict && avatarPending.current && (
-            <Button unstyled disabled={busy} onClick={() => void upload()}>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void upload()}
+            >
               重试上传
             </Button>
           )}
           {!conflict && clearPending.current && (
-            <Button unstyled disabled={busy} onClick={() => void clearAvatar()}>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void clearAvatar()}
+            >
               重试移除
             </Button>
           )}
           {!conflict && auto.error && (
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               disabled={busy}
               onClick={() => void profile.retry(subject).catch(() => {})}
             >

@@ -163,6 +163,7 @@ export function ProfileMenu({
             label: "退出当前身份",
             text: "退出登录",
             icon: <LogOut />,
+            destructive: true,
             onSelect: onLogout,
           },
         ]

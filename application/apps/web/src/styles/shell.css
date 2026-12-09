@@ -153,6 +153,7 @@
     display: flex;
     align-items: center;
     gap: 9px;
+    min-width: 0;
     min-height: 44px;
     padding: 0 6px;
     border-radius: var(--radius-control);
@@ -161,6 +162,18 @@
     color: var(--studio-ink);
     background: transparent;
     border: 0;
+    overflow: hidden;
+  }
+
+  .wordmark > :first-child {
+    flex-shrink: 0;
+  }
+
+  .wordmark > .wordmark-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .brand-mark {
@@ -340,7 +353,7 @@
   .sidebar-project-heading,
   .project-conversation-row {
     padding: 4px 8px;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--studio-ink-secondary);
     transition: background-color var(--motion-feedback) ease;
   }
@@ -358,6 +371,7 @@
   .sidebar-project-heading[data-selected="true"],
   .project-conversation-row[data-selected="true"] {
     background: var(--nav-selected);
+    box-shadow: var(--nav-selected-outline);
     color: var(--studio-ink);
     font-weight: 550;
   }
@@ -500,6 +514,12 @@
   }
 
   .app:is(.sidebar-hidden, .application-immersive)
+    .workspace-canvas
+    > .topbar {
+    box-shadow: none;
+  }
+
+  .app:is(.sidebar-hidden, .application-immersive)
     .workspace
     > .workspace-inspector-controls {
     top: calc(
@@ -552,6 +572,7 @@
     padding-inline: 14px;
     border-radius: var(--radius-canvas) var(--radius-canvas) 0 0;
     background: var(--studio-canvas);
+    box-shadow: var(--studio-top-highlight);
     user-select: none;
     min-width: 0;
     container-type: inline-size;
@@ -978,8 +999,13 @@
   .app .subject-tabs {
     display: flex;
     align-items: center;
-    background: var(--studio-surface-subtle);
+    background: light-dark(
+      rgba(24, 24, 27, 0.05),
+      rgba(255, 255, 255, 0.06)
+    );
     border: 1px solid var(--studio-border);
+    box-shadow: inset 0 1px 2px
+      light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.28));
     border-radius: var(--radius-pill);
     gap: 2px;
   }
@@ -1009,7 +1035,7 @@
   .app .subject-tabs > button[aria-selected="true"] {
     background: var(--studio-canvas);
     color: var(--studio-ink);
-    box-shadow: var(--studio-elevation-small);
+    box-shadow: var(--studio-elevation-small), var(--studio-top-highlight);
   }
 
   .app .subject-tabs > button:hover {
@@ -1063,6 +1089,7 @@
       --sidebar-toggle-size: 44px;
     }
     .app .workspace {
+      --inspector-toolbar-height: 52px;
       --inspector-controls-height: 44px;
       --inspector-controls-space: 68px;
     }
@@ -1072,6 +1099,12 @@
     .app .icon-button {
       min-height: 44px;
       min-width: 44px;
+    }
+    .app .inspector-header > .icon-button {
+      width: 36px;
+      height: 36px;
+      min-width: 36px;
+      min-height: 36px;
     }
   }
 
@@ -1106,6 +1139,12 @@
     }
   }
 
+  @media (max-width: 560px), (max-height: 500px) {
+    .app {
+      min-height: 0;
+    }
+  }
+
   @media (max-width: 560px) {
     .app,
     .app.sidebar-hidden {
@@ -1116,7 +1155,7 @@
     .app .sidebar,
     .app.sidebar-hidden .sidebar {
       display: flex;
-      padding: 0 12px 8px;
+      padding: env(safe-area-inset-top, 0px) 12px 8px;
       border-bottom: 1px solid var(--studio-border);
       overflow: visible;
     }
@@ -1193,11 +1232,40 @@
     .space-label,
     .sidebar-section,
     .sidebar-bottom,
-    .app .sidebar-toggle {
+    .app .sidebar-toggle,
+    .app .browser-sidebar-toggle {
       display: none;
     }
     .breadcrumb {
+      display: flex;
+      flex: 1 1 auto;
+      min-width: 0;
+      align-items: center;
+      gap: 4px;
+      overflow: hidden;
+    }
+    .breadcrumb > .toolbar-title,
+    .breadcrumb > strong,
+    .breadcrumb > button {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .breadcrumb > .composer-more {
+      flex-shrink: 0;
+    }
+    .topbar:has(.page-toolbar-slot:not([hidden]))
+      .breadcrumb:not(:has(> strong), :has(> .composer-more)) {
       display: none;
+    }
+    .page-toolbar-slot {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .app .project-directory-toolbar {
+      flex-wrap: wrap;
+      row-gap: 6px;
     }
     .top-actions {
       border-left: 0;
@@ -1209,6 +1277,14 @@
       min-width: 28px;
       padding: 5px;
     }
+    @media (pointer: coarse) {
+      .app .top-actions .icon-button {
+        width: 36px;
+        min-width: 36px;
+        height: 36px;
+        min-height: 36px;
+      }
+    }
   }
 
   @media (max-width: 480px) {
@@ -1219,27 +1295,44 @@
     .breadcrumb {
       gap: 3px;
     }
+    .breadcrumb:has(> strong) > .toolbar-title,
+    .breadcrumb:has(> strong) > svg:first-of-type {
+      display: none;
+    }
   }
 
   /* Startup & Connection Screens */
+  .startup,
+  .connection-shell,
+  #root:has(> .connection-screen) {
+    background:
+      radial-gradient(
+        75% 55% at 50% 0%,
+        color-mix(in oklab, var(--studio-accent) 13%, transparent),
+        transparent 70%
+      ),
+      var(--studio-shell);
+  }
+
   .startup {
     min-height: 100dvh;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
+    text-align: center;
     gap: 12px;
     padding: 24px;
-    background: var(--studio-shell);
     color: var(--studio-ink);
   }
 
-  .connection-shell {
+  .connection-shell,
+  #root:has(> .connection-screen) {
     min-height: 100dvh;
     display: grid;
     place-items: center;
-    padding: 24px;
-    background: var(--studio-shell);
+    padding: max(24px, env(safe-area-inset-top, 0px)) 24px
+      max(24px, env(safe-area-inset-bottom, 0px));
   }
 
   .connection-screen {
@@ -1248,14 +1341,18 @@
     padding: 32px;
     display: grid;
     gap: 18px;
-    border: 1px solid var(--studio-border);
-    border-radius: 16px;
-    background: var(--studio-canvas);
+    border: 1px solid var(--studio-border-strong);
+    border-radius: 20px;
+    background-color: var(--studio-surface-dialog);
+    background-image: var(--studio-popover-sheen);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
+    backdrop-filter: var(--studio-popup-blur);
     color: var(--studio-ink);
-    box-shadow: var(--studio-elevation-floating);
+    box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
   }
 
-  .connection-shell .connection-screen {
+  .connection-shell .connection-screen,
+  #root:has(> .connection-screen) > .connection-screen {
     width: min(440px, 100%);
     margin: 0;
   }
@@ -1265,6 +1362,8 @@
     align-items: center;
     gap: 10px;
     margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .connection-spinner {
@@ -1306,105 +1405,209 @@
     box-sizing: border-box;
   }
 
-  .startup-workspace-shell .sidebar-header {
-    justify-content: flex-start;
-  }
-
-  .startup-workspace-shell .wordmark {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 8px;
-  }
-
-  .startup-workspace-shell .wordmark .brand-mark {
-    width: 24px;
-    height: 24px;
-    color: var(--studio-accent);
-  }
-
-  .startup-workspace-shell .wordmark-label {
-    font-weight: 600;
+  .startup-workspace-shell {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--studio-shell);
     color: var(--studio-ink);
+    z-index: var(--z-floating);
   }
 
-  .startup-sidebar-skeleton {
-    display: grid;
-    gap: 10px;
-    padding: 12px 6px;
+  .startup-splash-overlay {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--studio-cosmos-void);
+    color: var(--studio-cosmos-ink);
+    z-index: var(--z-toast);
+    will-change: opacity, transform;
   }
 
-  .startup-skeleton-block,
-  .startup-skeleton-card {
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--studio-ink) 6%, transparent);
-    animation: startup-pulse 1.6s ease-in-out infinite;
+  .startup-splash-overlay[data-immediate="true"][data-phase="visible"] {
+    animation: none;
+    opacity: 1;
   }
 
-  .startup-skeleton-nav {
-    height: 32px;
+  .startup-splash-overlay[data-immediate="false"][data-phase="visible"] {
+    animation: startup-splash-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
-  .startup-skeleton-short {
-    width: 72%;
+  .startup-splash-overlay[data-phase="exiting"] {
+    animation: startup-splash-exit 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    pointer-events: none;
   }
 
-  .startup-skeleton-topbar {
-    width: 140px;
-    height: 20px;
-    border-radius: 8px;
+  @keyframes startup-splash-enter {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
 
-  .startup-primary-panel {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
+  @keyframes startup-splash-exit {
+    from {
+      opacity: 1;
+      transform: scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: scale(1.018);
+    }
+  }
+
+  .startup-butterfly-stage {
+    position: relative;
+    width: 100%;
     height: 100%;
-    min-height: 0;
-    padding: 20px 24px 18px;
+    background:
+      radial-gradient(
+        ellipse 52% 42% at 50% 45%,
+        rgba(42, 138, 184, 0.11) 0%,
+        rgba(0, 0, 0, 0) 70%
+      ),
+      var(--studio-cosmos-void);
+    overflow: hidden;
   }
 
-  .startup-conversation-status {
-    margin: auto;
-    display: flex;
+  .startup-butterfly-canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    transition: opacity 460ms cubic-bezier(0.16, 1, 0.3, 1);
+    pointer-events: none;
+  }
+
+  .startup-butterfly-stage[data-ready="true"] .startup-butterfly-canvas {
+    opacity: 1;
+  }
+
+  .startup-butterfly-fallback {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(
+        ellipse 64% 52% at 50% 48%,
+        rgba(56, 189, 248, 0.16) 0%,
+        rgba(18, 42, 74, 0.22) 38%,
+        rgba(0, 0, 0, 0) 74%
+      ),
+      var(--studio-cosmos-void);
+  }
+
+  .startup-butterfly-scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(
+        ellipse 46% 24% at 50% 50%,
+        rgba(0, 0, 0, 0.36) 0%,
+        transparent 78%
+      ),
+      radial-gradient(
+        ellipse 68% 30% at 50% 96%,
+        rgba(0, 0, 0, 0.72) 0%,
+        rgba(0, 0, 0, 0.22) 55%,
+        transparent 82%
+      );
+  }
+
+  .startup-butterfly-hero {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 2;
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    color: var(--studio-muted);
-    font-size: var(--text-sm, 13px);
+    gap: clamp(14px, 1.8vw, 22px);
+    pointer-events: none;
+    user-select: none;
+    white-space: nowrap;
+    will-change: opacity, transform, filter;
+    animation: startup-brand-focus 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
-  .startup-composer-placeholder {
-    width: min(760px, 100%);
-    margin: 0 auto;
-    padding-top: 12px;
+  .startup-butterfly-hero .brand-mark {
+    width: clamp(34px, 5vw, 56px);
+    height: clamp(34px, 5vw, 56px);
+    color: var(--studio-cosmos-glow);
+    filter:
+      drop-shadow(0 6px 24px rgba(0, 0, 0, 0.85))
+      drop-shadow(0 0 22px rgba(86, 208, 222, 0.42));
+    flex-shrink: 0;
   }
 
-  .startup-composer-box {
-    height: 84px;
-    border-radius: 16px;
-    border: 1px solid var(--studio-border);
-    background: color-mix(in srgb, var(--studio-ink) 3%, transparent);
+  .startup-butterfly-wordmark {
+    font-family: "SF Pro Display", var(--font-ui);
+    font-size: clamp(44px, 6.6vw, 76px);
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.032em;
+    color: var(--studio-cosmos-wordmark);
+    text-shadow:
+      0 6px 32px rgba(0, 0, 0, 0.88),
+      0 0 42px rgba(86, 208, 222, 0.14);
   }
 
-  .startup-inspector-skeleton {
-    display: grid;
-    gap: 12px;
-    padding: 16px;
+  @keyframes startup-brand-focus {
+    from {
+      opacity: 0;
+      filter: blur(14px);
+      transform: translate(-50%, calc(-50% + 8px)) scale(0.95);
+    }
+    to {
+      opacity: 1;
+      filter: blur(0);
+      transform: translate(-50%, -50%) scale(1);
+    }
   }
 
-  .startup-skeleton-inspector-title {
-    width: 96px;
-    height: 18px;
-    border-radius: 6px;
+  .startup-butterfly-status {
+    position: absolute;
+    left: 50%;
+    bottom: clamp(26px, 5vh, 44px);
+    transform: translateX(-50%);
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: rgba(196, 214, 236, 0.56);
+    font-size: 12px;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    animation: startup-status-enter 560ms cubic-bezier(0.16, 1, 0.3, 1) 360ms
+      forwards;
   }
 
-  .startup-skeleton-card {
-    height: 76px;
+  @keyframes startup-status-enter {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
 
-  .startup-skeleton-card-short {
-    height: 54px;
-    opacity: 0.75;
+  .startup-butterfly-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--studio-cosmos-glow);
+    box-shadow: 0 0 10px rgba(86, 208, 222, 0.75);
+    animation: startup-pulse 1.6s ease-in-out infinite;
   }
 
   @keyframes startup-pulse {
@@ -1413,29 +1616,302 @@
       opacity: 0.55;
     }
     50% {
-      opacity: 0.9;
+      opacity: 0.95;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .startup-skeleton-block,
-    .startup-skeleton-card {
+    .startup-butterfly-dot,
+    .connection-spinner {
       animation: none;
+    }
+    .startup-butterfly-hero {
+      animation: none;
+    }
+    .startup-butterfly-status {
+      animation: none;
+      opacity: 1;
+    }
+    .startup-splash-overlay[data-phase="visible"] {
+      animation: startup-splash-enter 120ms ease both;
+    }
+    .startup-splash-overlay[data-phase="exiting"] {
+      animation: startup-splash-exit-reduced 140ms ease forwards;
     }
   }
 
-  @media (max-width: 1120px) {
-    .startup-workspace-shell .workspace {
-      grid-template-columns: minmax(0, 1fr);
+  :root[data-app-motion="reduce"] .startup-butterfly-dot,
+  :root[data-app-motion="reduce"] .connection-spinner {
+    animation: none;
+  }
+
+  :root[data-app-motion="reduce"] .startup-butterfly-hero {
+    animation: none;
+  }
+
+  :root[data-app-motion="reduce"] .startup-butterfly-status {
+    animation: none;
+    opacity: 1;
+  }
+
+  :root[data-app-motion="reduce"] .startup-splash-overlay[data-phase="visible"] {
+    animation: startup-splash-enter 120ms ease both;
+  }
+
+  :root[data-app-motion="reduce"] .startup-splash-overlay[data-phase="exiting"] {
+    animation: startup-splash-exit-reduced 140ms ease forwards;
+  }
+
+  @keyframes startup-splash-exit-reduced {
+    from {
+      opacity: 1;
     }
-    .startup-workspace-shell .startup-inspector {
+    to {
+      opacity: 0;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .connection-shell,
+    #root:has(> .connection-screen) {
+      padding: max(16px, env(safe-area-inset-top, 0px)) 16px
+        max(16px, env(safe-area-inset-bottom, 0px));
+    }
+    .connection-screen {
+      padding: 24px 20px;
+      gap: 14px;
+    }
+    .startup-conversation-status {
+      justify-content: center;
+      text-align: center;
+    }
+  }
+
+  /* macOS native vibrancy shell transparency & solid accessibility fallbacks */
+  :root[data-native-material="sidebar"]:where(
+      :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
+    )
+    :is(
+      .app:not([data-ambient-backdrop]),
+      .startup,
+      .connection-shell,
+      #root:has(> .connection-screen)
+    ) {
+    background: var(--studio-shell-native);
+  }
+
+  :root[data-native-material="sidebar"]:where(
+      :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
+    )
+    .app:not([data-ambient-backdrop])
+    :is(.sidebar, .workspace, .workspace > .workspace-inspector) {
+    background: transparent;
+  }
+
+  /* Optional Cosmos Butterfly Ambient Backdrop & Dark Frosted Glass Shell */
+  .cosmic-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    background: var(--studio-cosmos-void);
+  }
+
+  .cosmic-backdrop-nebula {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(
+        128deg,
+        rgba(140, 191, 255, 0.03) 0%,
+        rgba(140, 191, 255, 0) 44%
+      ),
+      var(--studio-cosmos-void);
+  }
+
+  .cosmic-backdrop[data-theme="light"] .cosmic-backdrop-nebula {
+    background:
+      radial-gradient(
+        60% 52% at 18% 16%,
+        rgba(176, 218, 255, 0.34) 0%,
+        rgba(176, 218, 255, 0) 72%
+      ),
+      radial-gradient(
+        56% 52% at 84% 84%,
+        rgba(198, 212, 248, 0.36) 0%,
+        rgba(198, 212, 248, 0) 74%
+      ),
+      linear-gradient(
+        128deg,
+        rgba(255, 255, 255, 0.72) 0%,
+        rgba(232, 242, 253, 0.42) 48%,
+        rgba(220, 232, 249, 0.56) 100%
+      ),
+      var(--studio-cosmos-void);
+  }
+
+  .cosmic-backdrop-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    opacity: 0;
+    transition: opacity 650ms var(--motion-ease);
+    pointer-events: none;
+  }
+
+  .cosmic-backdrop[data-ready="true"] .cosmic-backdrop-canvas {
+    opacity: 1;
+  }
+
+  .app[data-ambient-backdrop] {
+    background: var(--studio-cosmos-void);
+    isolation: isolate;
+  }
+
+  .app[data-ambient-backdrop] > .sidebar {
+    position: relative;
+    z-index: 1;
+    background: var(--studio-cosmos-sidebar-glass);
+    -webkit-backdrop-filter: var(--studio-cosmos-shell-blur);
+    backdrop-filter: var(--studio-cosmos-shell-blur);
+    border-right: 1px solid var(--studio-cosmos-glass-edge);
+  }
+
+  .app[data-ambient-backdrop] > .workspace {
+    position: relative;
+    z-index: 1;
+    background: transparent;
+  }
+
+  .app[data-ambient-backdrop] .workspace > .workspace-canvas {
+    background: var(--studio-cosmos-canvas-glass);
+    -webkit-backdrop-filter: var(--studio-cosmos-canvas-blur);
+    backdrop-filter: var(--studio-cosmos-canvas-blur);
+    box-shadow: var(--studio-elevation-canvas), var(--studio-cosmos-canvas-rim);
+  }
+
+  .app[data-ambient-backdrop]
+    :is(
+      .workspace-canvas > .topbar,
+      .workspace-canvas > .workspace-body,
+      .workspace > .workspace-body,
+      .composer-dock,
+      .object-paper,
+      .collaboration
+    ) {
+    background: transparent;
+  }
+
+  .app[data-ambient-backdrop]
+    .primary-panel[data-interaction="recent"]
+    .exchange-panel
+    > .conversation,
+  .app[data-ambient-backdrop] .exchange-panel > .conversation {
+    background: var(--studio-surface-glass);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .app[data-ambient-backdrop] .composer {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .app[data-ambient-backdrop] .workspace > .workspace-inspector {
+    background: var(--studio-cosmos-sidebar-glass);
+    -webkit-backdrop-filter: var(--studio-cosmos-shell-blur);
+    backdrop-filter: var(--studio-cosmos-shell-blur);
+    border-left: 1px solid var(--studio-cosmos-glass-edge);
+  }
+
+  :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
+    :is(.startup, .connection-shell, #root:has(> .connection-screen)) {
+    background: var(--studio-shell);
+  }
+
+  :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
+    .app
+    .cosmic-backdrop,
+  .app.application-browser-workspace .cosmic-backdrop {
+    display: none;
+  }
+
+  :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
+    .app[data-ambient-backdrop]
+    :is(.sidebar, .workspace-inspector) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--studio-shell);
+  }
+
+  :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
+    .app[data-ambient-backdrop]
+    .workspace > .workspace-canvas {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--studio-canvas);
+  }
+
+  @media (prefers-reduced-transparency: reduce),
+    (prefers-contrast: more),
+    (forced-colors: active) {
+    .app .cosmic-backdrop {
       display: none;
+    }
+    .app[data-ambient-backdrop]
+      :is(.sidebar, .workspace-inspector) {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background: var(--studio-shell);
+    }
+    .app[data-ambient-backdrop]
+      .workspace > .workspace-canvas {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background: var(--studio-canvas);
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    :is(.startup, .connection-shell, #root:has(> .connection-screen)),
+    :root[data-native-material="sidebar"]
+      :is(.app, .startup, .connection-shell, #root:has(> .connection-screen)),
+    :root[data-native-material="sidebar"]
+      .app
+      :is(.sidebar, .workspace, .workspace > .workspace-inspector) {
+      background: var(--studio-shell);
     }
   }
 }
 
 /* Native macOS Electron drag regions must sit outside CSS @layer to avoid
    compositor / cascade-layer interference with native window dragging. */
+.startup-splash-overlay[data-desktop="mac"][data-phase="visible"]
+  .startup-window-drag-region {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  z-index: 10;
+  -webkit-app-region: drag;
+}
+
+.startup-splash-overlay[data-desktop="mac"][data-phase="exiting"]
+  .startup-window-drag-region {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  z-index: 10;
+  -webkit-app-region: no-drag;
+  pointer-events: none;
+}
+
 .app[data-desktop="mac"] .sidebar::before,
 .app[data-desktop="mac"] .topbar,
 .app[data-desktop="mac"] .topbar::before,
@@ -1497,7 +1973,13 @@
   }
   .app.sidebar-compact
     .sidebar-tools
-    > :is(.sidebar-home-link, .appearance-trigger, .notification-trigger, .profile-controls) {
+    > :is(
+      .sidebar-home-link,
+      .desktop-cloud-trigger,
+      .appearance-trigger,
+      .notification-trigger,
+      .profile-controls
+    ) {
     display: none;
   }
 }
@@ -1571,5 +2053,23 @@
     min-width: 0;
     max-width: 140px;
     padding: 5px 6px;
+  }
+}
+
+@media (pointer: coarse) {
+  .app .topbar .application-strip {
+    height: 44px;
+  }
+  .app .topbar .application-tab > button:last-child {
+    position: relative;
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px;
+  }
+  .app .topbar .application-tab > button:last-child::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
   }
 }

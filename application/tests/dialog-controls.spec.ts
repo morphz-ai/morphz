@@ -1,23 +1,10 @@
-import { test, expect, type Locator } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { openInput } from "./interaction-helpers.js";
 import {
+  assertCompactDialogHeader,
   assertDialogControlMetrics,
-  assertSingleFieldDialog,
+  assertVerticalFieldDialog,
 } from "./dialog-control-helpers.js";
-
-async function assertControlRow(row: Locator) {
-  // Read the pair in the same rendered frame; the opening animation translates
-  // the entire dialog between two separate boundingBox round trips.
-  const { input, button } = await row.evaluate((element) => ({
-    input: element.querySelector("input")!.getBoundingClientRect().toJSON(),
-    button: element.querySelector("button")!.getBoundingClientRect().toJSON(),
-  }));
-  expect(input.height).toBeCloseTo(32, 2);
-  expect(button.height).toBeCloseTo(input.height, 2);
-  if (input.y < button.y && button.x < input.x + input.width)
-    expect(button.y).toBeGreaterThanOrEqual(input.y + input.height);
-  else expect(button.y).toBeCloseTo(input.y, 2);
-}
 
 test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键盘提交保留", async ({
   page,
@@ -29,13 +16,14 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "新建项目", exact: true });
   const field = dialog.getByLabel("项目名称", { exact: true });
+  const cancel = dialog.getByRole("button", { name: "取消", exact: true });
   const submit = dialog.getByRole("button", { name: "创建", exact: true });
   await expect(field).toBeFocused();
   await expect(submit).toBeDisabled();
-  await assertSingleFieldDialog(dialog);
-  await expect(field).toHaveAttribute("placeholder", "项目名称");
+  await assertCompactDialogHeader(dialog);
+  await assertVerticalFieldDialog(dialog);
+  await expect(field).toHaveAttribute("placeholder", "输入项目名称");
   await assertDialogControlMetrics(dialog);
-  await assertControlRow(dialog.locator(".dialog-input-row"));
   const title = "TEST 统一弹窗 " + Date.now();
   for (const appearance of ["light", "dark"]) {
     for (const accent of ["cyan", "iris", "coral", "mono"]) {
@@ -61,8 +49,7 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
           return css.outlineColor === css.borderTopColor;
         }),
       ).toBe(true);
-      await assertControlRow(dialog.locator(".dialog-input-row"));
-      await assertSingleFieldDialog(dialog);
+      await assertVerticalFieldDialog(dialog);
       await dialog.screenshot({
         path: info.outputPath(`project-${appearance}-${accent}.png`),
       });
@@ -71,8 +58,8 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
   await field.fill(title);
   for (const width of [760, 320]) {
     await page.setViewportSize({ width, height: 640 });
-    await assertControlRow(dialog.locator(".dialog-input-row"));
-    await assertSingleFieldDialog(dialog);
+    await assertVerticalFieldDialog(dialog);
+    await assertDialogControlMetrics(dialog);
     expect(
       await dialog.evaluate(
         (element) => element.scrollWidth - element.clientWidth,
@@ -90,6 +77,8 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
   await trigger.click();
   await field.fill(title);
   await field.press("Tab");
+  await expect(cancel).toBeFocused();
+  await cancel.press("Tab");
   await expect(submit).toBeFocused();
   await expect(submit).toHaveCSS("outline-width", "2px");
   await page.keyboard.press("Enter");
@@ -104,8 +93,9 @@ test("项目表单共用紧凑控件，四主题焦点不重边，窄窗与键�
     .getByRole("button", { name: "重命名项目：" + title, exact: true })
     .click();
   const rename = page.getByRole("dialog", { name: "重命名项目", exact: true });
-  await assertControlRow(rename.locator(".dialog-input-row"));
-  await assertSingleFieldDialog(rename);
+  await assertCompactDialogHeader(rename);
+  await assertVerticalFieldDialog(rename);
+  await assertDialogControlMetrics(rename);
   await page.keyboard.press("Escape");
 });
 

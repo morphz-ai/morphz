@@ -437,6 +437,137 @@ impl RoutedClient {
         }
     }
 
+    pub fn for_diagnostics(app: &AppConfig) -> Result<Self, ProviderError> {
+        let catalog = EffectiveProviderCatalog::from_config(app)?;
+        Ok(Self {
+            catalog: RwLock::new(catalog),
+            llm: RwLock::new(app.llm.clone()),
+            selected_alias: RwLock::new(app.llm.model.clone()),
+            state: Arc::new(Mutex::new(RoutingState::default())),
+            account_store: RwLock::new(None),
+            agent_binding_store: RwLock::new(None),
+            auth_manager: RwLock::new(None),
+            clients: Mutex::new(HashMap::new()),
+            prompt_counters: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn validate_configured_primary(
+        app: &AppConfig,
+    ) -> Result<(super::SelectedProvider, String), ProviderError> {
+        Self::validate_configured_primary_with_runtime(app, None, None)
+    }
+
+    pub fn validate_configured_primary_with_runtime(
+        app: &AppConfig,
+        auth_manager: Option<&ProviderAuthManager>,
+        effective_enabled_overrides: Option<&BTreeMap<String, bool>>,
+    ) -> Result<(super::SelectedProvider, String), ProviderError> {
+        let alias = app.llm.model.trim().to_string();
+        if alias.is_empty() {
+            return Err("model alias must not be empty".into());
+        }
+        let client = Self::new(app, alias)?;
+        if let Some(overrides) = effective_enabled_overrides {
+            let mut catalog = client
+                .catalog
+                .write()
+                .map_err(|_| "Provider routing table lock is poisoned".to_string())?;
+            for (account_id, enabled) in overrides {
+                if let Some(account) = catalog.auth_accounts.get_mut(account_id) {
+                    account.enabled = *enabled;
+                }
+            }
+        }
+        let binding = client.primary_binding()?;
+        let catalog = client.catalog()?;
+        let provider = catalog
+            .provider_instances
+            .get(&binding.provider_instance_id)
+            .ok_or_else(|| {
+                format!(
+                    "Attempt Binding references missing Provider Instance '{}'",
+                    binding.provider_instance_id
+                )
+            })?;
+        let account = catalog
+            .auth_accounts
+            .get(&binding.auth_account_id)
+            .ok_or_else(|| {
+                format!(
+                    "Attempt Binding references missing Auth Account '{}'",
+                    binding.auth_account_id
+                )
+            })?;
+        let credential = match account.auth_adapter.as_str() {
+            "none" => None,
+            "credential" | "api-key" | "env" | "keychain" | "command" => {
+                let cred_config = catalog
+                    .credentials
+                    .get(&account.credential_ref)
+                    .ok_or_else(|| {
+                        format!(
+                            "Auth Account '{}' references missing Credential '{}'",
+                            binding.auth_account_id, account.credential_ref
+                        )
+                    })?;
+                let resolved = if cred_config.source == CredentialSource::Env {
+                    if let Some(manager) = auth_manager {
+                        let alias = cred_config.name.as_deref().ok_or_else(|| {
+                            format!(
+                                "Credential '{}' is missing an environment variable name",
+                                account.credential_ref
+                            )
+                        })?;
+                        manager.materialize_static_credential(alias)?
+                    } else {
+                        resolve_credential(&account.credential_ref, cred_config)?
+                    }
+                } else {
+                    resolve_credential(&account.credential_ref, cred_config)?
+                };
+                if cred_config.source != CredentialSource::None && resolved.is_none() {
+                    return Err(format!(
+                        "Credential '{}' resolved no value",
+                        account.credential_ref
+                    )
+                    .into());
+                }
+                resolved
+            }
+            adapter if adapter.ends_with("-oauth") => None,
+            adapter => {
+                return Err(format!("Auth Adapter '{adapter}' is not registered").into());
+            }
+        };
+        let physical = ProviderConfig {
+            protocol: provider.protocol,
+            base_url: provider.base_url.clone(),
+            chat_token_limit_parameter: provider.chat_token_limit_parameter,
+            credential: None,
+            models: provider.models.clone(),
+            headers: provider.headers.clone(),
+            env_headers: provider.env_headers.clone(),
+        };
+        ProtocolClient::new_with_adapter_and_context(
+            &physical,
+            &provider.adapter,
+            binding.physical_model.clone(),
+            credential,
+            &app.llm,
+            BTreeMap::new(),
+        )?;
+        Ok((
+            super::SelectedProvider {
+                id: binding.provider_instance_id,
+                protocol: provider.protocol,
+                base_url: binding.endpoint,
+                model: binding.requested_alias,
+            },
+            binding.auth_account_id,
+        ))
+    }
+
     pub fn new(app: &AppConfig, selected_alias: String) -> Result<Self, ProviderError> {
         let catalog = EffectiveProviderCatalog::from_config(app)?;
         catalog.resolve_route(&selected_alias)?;

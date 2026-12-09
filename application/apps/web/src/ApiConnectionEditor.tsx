@@ -48,8 +48,9 @@ export function ApiConnectionEditor({
           <small className="muted">{protocolNames[connection.protocol]}</small>
         </div>
         <Button
-          unstyled
           type="button"
+          variant="secondary"
+          size="sm"
           className="secondary-action"
           disabled={busy}
           onClick={onReload}
@@ -69,13 +70,18 @@ export function ApiConnectionEditor({
           await onSave({ action: "api-endpoint", ...target, baseUrl });
         }}
       >
-        <label htmlFor="edit-api-base-url">API 地址（Base URL）</label>
+        <label
+          htmlFor="edit-api-base-url"
+          className="text-[12px] text-muted-foreground"
+        >
+          API 地址（Base URL）
+        </label>
         <div className="model-connection-field">
           <Input
-            unstyled
             id="edit-api-base-url"
             type="url"
             required
+            className="flex-1 basis-[180px]"
             value={baseUrl}
             disabled={busy}
             maxLength={2048}
@@ -84,8 +90,8 @@ export function ApiConnectionEditor({
             onChange={(e) => setBaseUrl(e.target.value)}
           />
           <Button
-            unstyled
             type="submit"
+            variant="secondary"
             className="secondary-action"
             disabled={
               busy ||
@@ -105,7 +111,6 @@ export function ApiConnectionEditor({
         {connection.endpointAccounts.length > 1 && (
           <label className="model-shared-confirm">
             <Checkbox
-              unstyled
               checked={endpointConfirmed}
               disabled={busy}
               onChange={(e) => setEndpointConfirmed(e.target.checked)}
@@ -128,12 +133,17 @@ export function ApiConnectionEditor({
             setKey("");
         }}
       >
-        <label htmlFor="edit-api-key">API Key</label>
+        <label
+          htmlFor="edit-api-key"
+          className="text-[12px] text-muted-foreground"
+        >
+          API Key
+        </label>
         <div className="model-connection-field">
           <Input
-            unstyled
             id="edit-api-key"
             type="password"
+            className="flex-1 basis-[180px]"
             value={key}
             disabled={busy || !connection.keyEditable}
             maxLength={16384}
@@ -143,8 +153,8 @@ export function ApiConnectionEditor({
             onChange={(e) => setKey(e.target.value)}
           />
           <Button
-            unstyled
             type="submit"
+            variant="secondary"
             className="secondary-action"
             disabled={
               busy ||
@@ -162,7 +172,6 @@ export function ApiConnectionEditor({
         {connection.keyAccounts.length > 1 && (
           <label className="model-shared-confirm">
             <Checkbox
-              unstyled
               checked={keyConfirmed}
               disabled={busy}
               onChange={(e) => setKeyConfirmed(e.target.checked)}

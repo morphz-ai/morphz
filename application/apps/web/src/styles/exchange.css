@@ -44,10 +44,11 @@
   }
 
   .primary-panel[data-interaction="recent"] .exchange-panel > .conversation {
+    border-color: var(--studio-border-strong);
     background: var(--studio-surface-glass);
     -webkit-backdrop-filter: var(--studio-material-blur);
     backdrop-filter: var(--studio-material-blur);
-    box-shadow: var(--studio-elevation-floating);
+    box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
   }
 
   .primary-panel[data-dialogue-canvas] .exchange-panel > .conversation {
@@ -102,6 +103,7 @@
   }
 
   .application-dock-slot[data-expanded],
+  .application-dock-slot:has(.application-dock[data-mobile-expanded]),
   .application-dock-slot:has(.application-dock-menu:popover-open),
   .exchange-surface:hover .application-dock-slot,
   .exchange-surface:focus-within .application-dock-slot {
@@ -165,7 +167,7 @@
     pointer-events: auto;
   }
 
-  /* Studio Composer Box (calm border separation without stacking shadows) */
+  /* Liquid Glass Composer Box */
   .composer {
     position: relative;
     display: flex;
@@ -173,9 +175,14 @@
     padding: 9px 12px 6px;
     border: 1px solid var(--studio-border-strong);
     border-radius: 16px;
-    background: var(--studio-surface-raised);
-    box-shadow: none;
-    transition: border-color var(--motion-feedback) ease;
+    background-color: var(--studio-glass-composer);
+    background-image: var(--studio-popover-sheen);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
+    backdrop-filter: var(--studio-popup-blur);
+    box-shadow: var(--studio-elevation-composer), var(--studio-glass-rim);
+    transition:
+      border-color var(--motion-feedback) ease,
+      box-shadow var(--motion-surface) var(--motion-ease);
   }
 
   .composer:focus-within {
@@ -184,6 +191,10 @@
       var(--studio-accent) 55%,
       var(--studio-border-strong)
     );
+    box-shadow:
+      var(--studio-elevation-composer),
+      var(--studio-composer-focus-ring),
+      var(--studio-glass-rim);
   }
 
   :root[data-native-contrast="more"]
@@ -202,7 +213,7 @@
     padding: 3px 4px 0;
     resize: none;
     line-height: 1.55;
-    font-size: 14.5px;
+    font-size: 14px;
     field-sizing: content;
     outline: none;
   }
@@ -215,6 +226,7 @@
   }
 
   @media (pointer: coarse) {
+    .composer textarea,
     .composer .composer-question textarea {
       font-size: 16px;
     }
@@ -262,10 +274,12 @@
     text-align: left;
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-pill);
-    background: var(--studio-surface-popover);
+    background-color: var(--studio-surface-popover);
+    background-image: var(--studio-popover-sheen);
     color: var(--studio-ink);
-    font-size: 12.5px;
-    box-shadow: var(--studio-elevation-floating), var(--studio-top-highlight);
+    font-size: 13px;
+    box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
     transition:
       background-color var(--motion-surface) var(--motion-ease),
@@ -274,7 +288,7 @@
   }
 
   .app .composer-reopen:hover:not(:disabled) {
-    background: var(--studio-surface-raised);
+    background-color: var(--studio-surface-dialog);
     border-color: var(--studio-border-strong);
   }
 
@@ -360,9 +374,11 @@
     min-width: 0;
     padding: 4px 8px;
     border-radius: var(--radius-pill);
-    border: 1px solid var(--studio-border);
-    background: var(--studio-surface-popover);
-    box-shadow: var(--studio-elevation-floating), var(--studio-top-highlight);
+    border: 1px solid var(--studio-border-strong);
+    background-color: var(--studio-surface-popover);
+    background-image: var(--studio-popover-sheen);
+    box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
   }
 
@@ -372,6 +388,11 @@
     gap: 6px;
     max-width: 100%;
     min-width: 0;
+  }
+
+  .app .application-dock-toggle[hidden],
+  .app .application-dock-collapse[hidden] {
+    display: none;
   }
 
   .application-dock-pins {
@@ -441,10 +462,19 @@
   .selection-actions {
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-card);
-    background: var(--studio-surface-popover);
+    background-color: var(--studio-surface-popover);
+    background-image: var(--studio-popover-sheen);
     color: var(--studio-ink);
-    box-shadow: var(--studio-elevation-popover);
+    box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
+  }
+
+  /* Compact exchange overflow menu hosts buttons audited by exact CSS
+     background-color ancestry contrast; keep its top-edge glass luster
+     in --studio-glass-rim without a gradient background-image layer. */
+  .exchange-view-tools .composer-options {
+    background-image: none;
   }
 
   .composer-options.application-dock-menu {
@@ -484,5 +514,185 @@
 
   .app .exchange-panel[data-resized] > .composer-dock {
     flex: 0 0 auto;
+  }
+
+  /* Mobile Application Dock: iPhone-style translucent Liquid Glass pill toggle -> expanded quick-launch bar */
+  @media (max-width: 560px) {
+    .composer-dock {
+      padding: 6px 12px max(10px, env(safe-area-inset-bottom, 0px));
+    }
+
+    .application-dock-slot {
+      padding-bottom: 6px;
+    }
+
+    .app
+      .exchange-panel
+      > .composer-dock
+      > .application-dock-slot:has(.application-dock[data-mobile-expanded]) {
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: calc(100% - 16px);
+      z-index: 6;
+      padding-bottom: 6px;
+    }
+
+    .app .application-dock[data-mobile-drawer]:not([data-mobile-expanded]) {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      background-image: none;
+      box-shadow: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .app
+      .application-dock[data-mobile-drawer]:not([data-mobile-expanded])
+      .application-dock-shortcut {
+      display: none;
+    }
+
+    .app .application-dock-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 56px;
+      min-width: 56px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--radius-pill);
+      background: transparent;
+      box-shadow: none;
+      cursor: pointer;
+    }
+
+    .application-dock-dots {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      width: 44px;
+      height: 22px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--studio-border-strong);
+      background-color: color-mix(
+        in oklab,
+        var(--studio-surface-popover) 78%,
+        transparent
+      );
+      background-image: var(--studio-popover-sheen);
+      box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
+      -webkit-backdrop-filter: var(--studio-popup-blur);
+      backdrop-filter: var(--studio-popup-blur);
+      pointer-events: none;
+      transition:
+        background-color var(--motion-feedback) ease,
+        transform var(--motion-feedback) ease;
+    }
+
+    .application-dock-dots > i {
+      display: block;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--studio-ink-secondary);
+      opacity: 0.78;
+    }
+
+    .app .application-dock-toggle:active .application-dock-dots {
+      transform: scale(0.94);
+    }
+
+    .app .application-dock[data-mobile-expanded] {
+      padding: 4px 8px;
+      animation: mobile-dock-expand var(--motion-surface) var(--motion-ease);
+    }
+
+    .app .application-dock[data-mobile-expanded] .application-dock-pins {
+      display: flex;
+      gap: 4px;
+    }
+
+    .application-dock-divider {
+      flex: 0 0 1px;
+      width: 1px;
+      height: 18px;
+      background: var(--studio-border);
+      margin-inline: 1px;
+    }
+
+    .app .application-dock-collapse {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 32px;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 9px;
+      color: var(--text-secondary);
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .app .application-dock-collapse > svg {
+      width: 16px;
+      height: 16px;
+      pointer-events: none;
+    }
+
+    .app .application-dock-collapse:hover {
+      background: var(--soft);
+      color: var(--ink);
+    }
+
+    @keyframes mobile-dock-expand {
+      from {
+        opacity: 0;
+        transform: translateY(4px) scale(0.96);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    :root[data-app-motion="reduce"] .app .application-dock[data-mobile-expanded],
+    :root[data-app-motion="reduce"]
+      .app
+      .application-dock-toggle:active
+      .application-dock-dots {
+      animation: none;
+      transform: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .app .application-dock[data-mobile-expanded],
+      .app .application-dock-toggle:active .application-dock-dots {
+        animation: none;
+        transform: none;
+      }
+    }
+  }
+
+  @media (max-width: 560px) and (pointer: coarse) {
+    .application-dock-slot:has(
+        .application-dock[data-mobile-drawer]:not([data-mobile-expanded])
+      ) {
+      padding-bottom: 0;
+    }
+
+    .app .application-dock-toggle {
+      height: 44px;
+    }
+
+    .app .application-dock-collapse {
+      flex: 0 0 44px;
+      width: 44px;
+      height: 44px;
+    }
   }
 }

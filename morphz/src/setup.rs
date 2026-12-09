@@ -9,7 +9,9 @@ use crate::provider::{
     builtin_provider_catalog, probe_protocol_client, store_keychain_credential, ProtocolClient,
 };
 use crate::tui::{
-    detect_terminal_appearance, query_terminal_appearance, Theme, USER_MESSAGE_PREFIX,
+    detect_terminal_appearance, drain_terminal_probe_events, grapheme_clusters,
+    query_terminal_appearance, register_active_terminal_session,
+    unregister_active_terminal_session, Theme, BRAND_MARK,
 };
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
@@ -30,7 +32,8 @@ use ratatui::{Frame, Terminal};
 use std::error::Error;
 use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+#[cfg(test)]
+use unicode_width::UnicodeWidthStr;
 use zeroize::Zeroizing;
 
 type SetupError = Box<dyn Error + Send + Sync>;
@@ -43,6 +46,28 @@ impl std::fmt::Display for SetupCancelled {
     }
 }
 impl Error for SetupCancelled {}
+
+#[derive(Debug)]
+struct SetupTerminated {
+    message: &'static str,
+    signal: &'static str,
+}
+impl std::fmt::Display for SetupTerminated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+impl Error for SetupTerminated {}
+
+pub fn setup_terminated_signal(error: &(dyn Error + 'static)) -> Option<&'static str> {
+    error
+        .downcast_ref::<SetupTerminated>()
+        .map(|terminated| terminated.signal)
+}
+
+fn mask_secret_bullets(value: &str) -> String {
+    "•".repeat(crate::tui::grapheme_clusters(value).len())
+}
 
 #[derive(Debug, Clone)]
 struct ProviderPreset {
@@ -132,6 +157,12 @@ impl Choice {
 struct SetupTerminal {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     events: EventStream,
+    #[cfg(unix)]
+    sigterm: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    sighup: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    sigint: Option<tokio::signal::unix::Signal>,
     step: usize,
     total_steps: usize,
     locale: Locale,
@@ -139,12 +170,17 @@ struct SetupTerminal {
     saved: bool,
 }
 
+fn is_ctrl_c(key: crossterm::event::KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+}
+
 fn is_cancel(key: crossterm::event::KeyEvent) -> bool {
-    key.code == KeyCode::Esc
-        || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+    key.code == KeyCode::Esc || is_ctrl_c(key)
 }
 
 fn restore_terminal() {
+    unregister_active_terminal_session();
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
@@ -164,7 +200,9 @@ impl SetupTerminal {
             ).into());
         }
         enable_raw_mode()?;
+        register_active_terminal_session(false, false);
         let appearance = query_terminal_appearance().unwrap_or_else(detect_terminal_appearance);
+        drain_terminal_probe_events();
         let mut stdout = io::stdout();
         if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, Hide) {
             restore_terminal();
@@ -177,14 +215,34 @@ impl SetupTerminal {
                 return Err(error.into());
             }
         };
-        let theme = if std::env::var_os("NO_COLOR").is_some() {
+        let theme = if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
             TuiTheme::NoColor
         } else {
             theme
         };
+        #[cfg(unix)]
+        let rt = tokio::runtime::Handle::try_current().ok();
+        #[cfg(unix)]
+        let sigterm = rt.as_ref().and_then(|_| {
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok()
+        });
+        #[cfg(unix)]
+        let sighup = rt.as_ref().and_then(|_| {
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok()
+        });
+        #[cfg(unix)]
+        let sigint = rt.as_ref().and_then(|_| {
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok()
+        });
         Ok(Self {
             terminal,
             events: EventStream::new(),
+            #[cfg(unix)]
+            sigterm,
+            #[cfg(unix)]
+            sighup,
+            #[cfg(unix)]
+            sigint,
             step: 1,
             total_steps: 5,
             locale,
@@ -210,12 +268,130 @@ impl SetupTerminal {
         }
     }
 
-    fn draw(&mut self, page: SetupPage<'_>) -> Result<(), SetupError> {
-        self.terminal.draw(|frame| render_setup_page(frame, page))?;
-        Ok(())
+    fn draw(&mut self, page: SetupPage<'_>) -> Result<u16, SetupError> {
+        let mut clamped_scroll = page.scroll;
+        self.terminal
+            .draw(|frame| clamped_scroll = render_setup_page(frame, page))?;
+        Ok(clamped_scroll)
+    }
+
+    async fn recv_termination_signal(&mut self) -> Result<(), SetupError> {
+        #[cfg(unix)]
+        {
+            let Self {
+                sigterm,
+                sighup,
+                sigint,
+                locale,
+                ..
+            } = self;
+            let wait_term = async {
+                match sigterm.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_hup = async {
+                match sighup.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_int = async {
+                match sigint.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let signal = tokio::select! {
+                _ = wait_term => "SIGTERM",
+                _ = wait_hup => "SIGHUP",
+                _ = wait_int => "SIGINT",
+            };
+            return Err(Box::new(SetupTerminated {
+                message: locale.text("Setup terminated", "设置已终止"),
+                signal,
+            }));
+        }
+        #[cfg(not(unix))]
+        std::future::pending().await
     }
 
     async fn next_event(&mut self) -> Result<Event, SetupError> {
+        #[cfg(unix)]
+        {
+            let Self {
+                events,
+                sigterm,
+                sighup,
+                sigint,
+                locale,
+                ..
+            } = self;
+            let wait_term = async {
+                match sigterm.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_hup = async {
+                match sighup.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_int = async {
+                match sigint.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                _ = wait_term => {
+                    return Err(Box::new(SetupTerminated {
+                        message: locale.text("Setup terminated", "设置已终止"),
+                        signal: "SIGTERM",
+                    }));
+                }
+                _ = wait_hup => {
+                    return Err(Box::new(SetupTerminated {
+                        message: locale.text("Setup terminated", "设置已终止"),
+                        signal: "SIGHUP",
+                    }));
+                }
+                _ = wait_int => {
+                    return Err(Box::new(SetupTerminated {
+                        message: locale.text("Setup terminated", "设置已终止"),
+                        signal: "SIGINT",
+                    }));
+                }
+                maybe_event = events.next() => {
+                    return maybe_event
+                        .ok_or_else(|| {
+                            locale
+                                .text(
+                                    "The setup terminal event stream was closed",
+                                    "初始化终端事件流已关闭",
+                                )
+                                .to_string()
+                        })?
+                        .map_err(Into::into);
+                }
+            }
+        }
+        #[cfg(not(unix))]
         self.events
             .next()
             .await
@@ -277,15 +453,22 @@ impl SetupTerminal {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                 {
+                    let is_repeat = key.kind == KeyEventKind::Repeat;
                     if key.code == KeyCode::Esc && state.searching {
-                        state.query.clear();
-                        state.searching = false;
-                        state.selected = 0;
+                        if !is_repeat {
+                            state.query.clear();
+                            state.searching = false;
+                            state.selected = 0;
+                        }
                     } else if is_cancel(key) {
-                        return Err(self.cancelled());
+                        if !is_repeat {
+                            return Err(self.cancelled());
+                        }
                     } else if key.code == KeyCode::Enter {
-                        if let Some(index) = indices.get(state.selected) {
-                            return Ok(*index);
+                        if !is_repeat {
+                            if let Some(index) = indices.get(state.selected) {
+                                return Ok(*index);
+                            }
                         }
                     } else {
                         state.key(key, indices.len());
@@ -309,7 +492,7 @@ impl SetupTerminal {
             let secret = kind == InputKind::Secret;
             let entered = !buffer.value.is_empty();
             let display = if secret && entered {
-                "•".repeat(buffer.value.chars().count())
+                mask_secret_bullets(&buffer.value)
             } else if entered {
                 buffer.value.to_string()
             } else {
@@ -359,9 +542,9 @@ impl SetupTerminal {
                 display,
                 entered,
                 cursor_width: if secret {
-                    buffer.value[..buffer.cursor].chars().count()
+                    crate::tui::grapheme_clusters(&buffer.value[..buffer.cursor]).len()
                 } else {
-                    UnicodeWidthStr::width(&buffer.value[..buffer.cursor])
+                    crate::tui::display_width(&buffer.value[..buffer.cursor])
                 },
                 helper,
             });
@@ -374,18 +557,22 @@ impl SetupTerminal {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                 {
+                    let is_repeat = key.kind == KeyEventKind::Repeat;
                     if is_cancel(key) {
-                        return Err(self.cancelled());
-                    }
-                    if key.code == KeyCode::Enter {
-                        let result = if buffer.value.trim().is_empty() {
-                            default.unwrap_or_default()
-                        } else {
-                            buffer.value.trim()
-                        };
-                        match validate_input(kind, result, self.locale) {
-                            Ok(()) => return Ok(result.to_string()),
-                            Err(message) => error = Some(message.to_string()),
+                        if !is_repeat {
+                            return Err(self.cancelled());
+                        }
+                    } else if key.code == KeyCode::Enter {
+                        if !is_repeat {
+                            let result = if buffer.value.trim().is_empty() {
+                                default.unwrap_or_default()
+                            } else {
+                                buffer.value.trim()
+                            };
+                            match validate_input(kind, result, self.locale) {
+                                Ok(()) => return Ok(result.to_string()),
+                                Err(message) => error = Some(message.to_string()),
+                            }
                         }
                     } else {
                         buffer.key(key);
@@ -435,7 +622,7 @@ impl SetupTerminal {
                 ).into())),
                 event = self.next_event() => {
                     if let Event::Key(key) = event? {
-                        if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) && is_cancel(key) {
+                        if key.kind == KeyEventKind::Press && is_cancel(key) {
                             return Err(self.cancelled());
                         }
                     }
@@ -453,7 +640,7 @@ impl SetupTerminal {
                 .text("Working, please wait…", "正在处理，请稍候…"),
         );
         page.body = vec![Line::from(message.to_string())];
-        self.draw(page)
+        self.draw(page).map(|_| ())
     }
 
     async fn acknowledge(
@@ -483,16 +670,29 @@ impl SetupTerminal {
                 .collect();
             page.border_color = color;
             page.scroll = scroll;
-            self.draw(page)?;
+            scroll = self.draw(page)?;
             if let Event::Key(key) = self.next_event().await? {
                 if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                     continue;
                 }
+                let is_repeat = key.kind == KeyEventKind::Repeat;
+                if self.saved && is_ctrl_c(key) {
+                    if !is_repeat {
+                        return Err(Box::new(SetupTerminated {
+                            message: self.locale.text("Setup terminated", "设置已终止"),
+                            signal: "SIGINT",
+                        }));
+                    }
+                    continue;
+                }
                 if is_cancel(key) {
-                    return Err(self.cancelled());
+                    if !is_repeat {
+                        return Err(self.cancelled());
+                    }
+                    continue;
                 }
                 match key.code {
-                    KeyCode::Enter => return Ok(()),
+                    KeyCode::Enter if !is_repeat => return Ok(()),
                     KeyCode::Up => scroll = scroll.saturating_sub(1),
                     KeyCode::Down => scroll = scroll.saturating_add(1),
                     KeyCode::PageUp => scroll = scroll.saturating_sub(5),
@@ -554,22 +754,43 @@ impl ChoiceSelection {
             KeyCode::End => self.selected = last,
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(5),
             KeyCode::PageDown => self.selected = (self.selected + 5).min(last),
-            KeyCode::Char('/') if !self.searching => self.searching = true,
+            KeyCode::Char('/')
+                if !self.searching
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+            {
+                self.searching = true
+            }
             KeyCode::Backspace if self.searching => {
-                self.query.pop();
+                if let Some(last) = crate::tui::grapheme_clusters(&self.query).into_iter().last() {
+                    let len = last.len();
+                    let new_len = self.query.len().saturating_sub(len);
+                    self.query.truncate(new_len);
+                }
                 self.selected = 0;
             }
             KeyCode::Char(c)
                 if self.searching
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    && !key.modifiers.intersects(
+                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                    ) =>
             {
                 self.query.push(c);
                 self.selected = 0;
             }
-            KeyCode::Char('k') => self.selected = self.selected.checked_sub(1).unwrap_or(last),
-            KeyCode::Char('j') => {
+            KeyCode::Char('k')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+            {
+                self.selected = self.selected.checked_sub(1).unwrap_or(last)
+            }
+            KeyCode::Char('j')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+            {
                 self.selected = if self.selected >= last {
                     0
                 } else {
@@ -595,20 +816,27 @@ impl InputBuffer {
     }
 
     fn previous(&self) -> usize {
-        self.value[..self.cursor]
-            .char_indices()
-            .next_back()
-            .map(|(index, _)| index)
-            .unwrap_or(0)
+        if self.cursor == 0 {
+            return 0;
+        }
+        let last_len = crate::tui::grapheme_clusters(&self.value[..self.cursor])
+            .into_iter()
+            .last()
+            .map(str::len)
+            .unwrap_or(1);
+        self.cursor.saturating_sub(last_len)
     }
 
     fn next(&self) -> usize {
-        self.cursor
-            + self.value[self.cursor..]
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or(0)
+        if self.cursor >= self.value.len() {
+            return self.value.len();
+        }
+        let next_len = crate::tui::grapheme_clusters(&self.value[self.cursor..])
+            .into_iter()
+            .next()
+            .map(str::len)
+            .unwrap_or(1);
+        (self.cursor + next_len).min(self.value.len())
     }
 
     fn key(&mut self, key: crossterm::event::KeyEvent) {
@@ -631,9 +859,9 @@ impl InputBuffer {
                 self.cursor = 0;
             }
             KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
             {
                 self.insert(&c.to_string())
             }
@@ -644,7 +872,9 @@ impl InputBuffer {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InputKind {
+    #[cfg_attr(not(test), allow(dead_code))]
     Text,
+    ModelId,
     Secret,
     ProviderId,
     Url,
@@ -659,6 +889,16 @@ fn validate_input(kind: InputKind, value: &str, locale: Locale) -> Result<(), &'
         ));
     }
     match kind {
+        InputKind::ModelId => {
+            if value.len() > 255 || value.trim() != value || value.chars().any(char::is_control) {
+                Err(locale.text(
+                    "Model ID must not have leading/trailing spaces, control chars, or exceed 255 bytes.",
+                    "模型标识首尾不能有空格、不能包含控制字符，且不能超过 255 字节。",
+                ))
+            } else {
+                Ok(())
+            }
+        }
         InputKind::ProviderId
             if value.len() > 200
                 || !value
@@ -689,7 +929,7 @@ fn validate_input(kind: InputKind, value: &str, locale: Locale) -> Result<(), &'
             }
         }
         InputKind::EnvName
-            if validate_env_name(value).is_err()
+            if validate_env_name_with_locale(value, locale).is_err()
                 || matches!(
                     value,
                     "HOME" | "PATH" | "USERPROFILE" | "CODEX_HOME" | "MORPHZ_HOME"
@@ -735,7 +975,7 @@ struct SetupInput {
     helper: String,
 }
 
-fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
+fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) -> u16 {
     let theme = page.theme;
     if frame.area().width < 40 || frame.area().height < 16 {
         frame.render_widget(
@@ -747,7 +987,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
             .style(Style::default().fg(theme.brand)),
             frame.area(),
         );
-        return;
+        return page.scroll;
     }
     let area = centered_setup_rect(frame.area());
     frame.render_widget(Clear, area);
@@ -761,7 +1001,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
-                USER_MESSAGE_PREFIX,
+                BRAND_MARK,
                 Style::default()
                     .fg(theme.brand)
                     .add_modifier(Modifier::BOLD),
@@ -807,6 +1047,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
     let content =
         Layout::vertical([Constraint::Length(subtitle_height), Constraint::Min(0)]).split(inner);
     frame.render_widget(subtitle, content[0]);
+    let mut clamped_scroll = page.scroll;
     if let Some(input) = page.input {
         render_setup_input(frame, content[1], input, page.border_color, theme);
     } else if let Some(choices) = page.choices {
@@ -816,8 +1057,9 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
         let max_scroll = paragraph
             .line_count(content[1].width)
             .saturating_sub(usize::from(content[1].height));
+        clamped_scroll = page.scroll.min(max_scroll.min(u16::MAX as usize) as u16);
         frame.render_widget(
-            paragraph.scroll((page.scroll.min(max_scroll.min(u16::MAX as usize) as u16), 0)),
+            paragraph.scroll((clamped_scroll, 0)),
             content[1],
         );
     }
@@ -828,6 +1070,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
             .style(Style::default().fg(theme.text_muted)),
         chunks[3],
     );
+    clamped_scroll
 }
 
 fn render_choices(
@@ -894,7 +1137,7 @@ fn render_choices(
 }
 
 fn clip_label(value: &str, width: usize) -> String {
-    if UnicodeWidthStr::width(value) <= width {
+    if crate::tui::display_width(value) <= width {
         return value.to_string();
     }
     if width == 0 {
@@ -973,29 +1216,32 @@ fn visible_input_tail(
     available: usize,
     entered: bool,
 ) -> (String, usize) {
-    let cursor_width = cursor_width.min(UnicodeWidthStr::width(display));
+    let cursor_width = cursor_width.min(crate::tui::display_width(display));
     if available == 0 {
         return (String::new(), 0);
     }
     if !entered {
         return (truncate_to_width(display, available), 0);
     }
-    // Reserve a cell for the caret. Clip both ends when editing a long value,
-    // using terminal cell widths rather than bytes (Chinese input is safe).
+    // Reserve a cell for the caret. Clip both ends along grapheme cluster
+    // boundaries using whole-cluster display widths (safe for CJK, VS16, NFD).
     let width = available - 1;
-    let mut offset = 0;
-    let mut skipped = 0;
+    let mut offset = 0usize;
+    let mut skipped = 0usize;
     if cursor_width > width {
-        for (index, character) in display.char_indices() {
+        let mut pos = 0usize;
+        for cluster in grapheme_clusters(display) {
             if cursor_width.saturating_sub(skipped) <= width.saturating_sub(1) {
                 break;
             }
-            skipped += character.width().unwrap_or(0);
-            offset = index + character.len_utf8();
+            let cluster_width = crate::tui::display_width(cluster);
+            skipped += cluster_width;
+            pos += cluster.len();
+            offset = pos;
         }
     }
     let prefix = if offset > 0 && width > 0 { "…" } else { "" };
-    let prefix_width = UnicodeWidthStr::width(prefix);
+    let prefix_width = crate::tui::display_width(prefix);
     let visible = format!(
         "{prefix}{}",
         truncate_to_width(&display[offset..], width.saturating_sub(prefix_width))
@@ -1008,18 +1254,16 @@ fn visible_input_tail(
 
 fn truncate_to_width(value: &str, available: usize) -> String {
     let mut width = 0;
-    value
-        .chars()
-        .take_while(|character| {
-            let character_width = character.width().unwrap_or(0);
-            if width + character_width > available {
-                false
-            } else {
-                width += character_width;
-                true
-            }
-        })
-        .collect()
+    let mut out = String::new();
+    for cluster in grapheme_clusters(value) {
+        let cluster_width = crate::tui::display_width(cluster);
+        if width + cluster_width > available {
+            break;
+        }
+        out.push_str(cluster);
+        width += cluster_width;
+    }
+    out
 }
 
 fn centered_setup_rect(area: Rect) -> Rect {
@@ -1188,20 +1432,33 @@ pub async fn run_interactive_setup_with_theme(
         (Some(credential), secret, None)
     };
 
-    let (model, route_id, connection_verified, verification_message) = if oauth_adapter.is_some() {
-        ui.step = 3;
-        let account_id = format!("{provider_id}-default");
-        let verification_message = if locale.is_chinese() {
-            format!(
-                "登录配置已保存，尚未登录或启用模型。接下来将启动账号登录。授权成功后，请在控制台的“模型服务”页面加载模型目录并选择启用项。\n\n以后如需重新登录，可运行：\n\n  morphz provider account login {account_id}"
+    let (model, route_id, connection_verified, review_message, verification_message) =
+        if oauth_adapter.is_some() {
+            ui.step = 3;
+            let account_id = format!("{provider_id}-default");
+            let review_message = locale
+                .text(
+                    "Saves provider and account configuration only; OAuth login starts next.",
+                    "将保存服务商与账号登录配置；下一步启动 OAuth 授权。",
+                )
+                .to_string();
+            let verification_message = if locale.is_chinese() {
+                format!(
+                    "登录配置已保存，尚未登录或启用模型。接下来将启动账号登录。授权成功后，请在控制台的“模型服务”页面加载模型目录并选择启用项。\n\n以后如需重新登录，可运行：\n\n  morphz provider account login {account_id}"
+                )
+            } else {
+                format!(
+                    "Login configuration is saved; login and model selection are not yet complete. Account login starts next. After authorization, open Model Services in Dashboard to load the catalog and enable models.\n\nTo sign in again later, run:\n\n  morphz provider account login {account_id}"
+                )
+            };
+            (
+                String::new(),
+                String::new(),
+                false,
+                review_message,
+                verification_message,
             )
         } else {
-            format!(
-                "Login configuration is saved; login and model selection are not yet complete. Account login starts next. After authorization, open Model Services in Dashboard to load the catalog and enable models.\n\nTo sign in again later, run:\n\n  morphz provider account login {account_id}"
-            )
-        };
-        (String::new(), String::new(), false, verification_message)
-    } else {
         let provider = ProviderConfig {
             protocol,
             base_url: base_url.clone(),
@@ -1307,49 +1564,75 @@ pub async fn run_interactive_setup_with_theme(
                 .text("Connection verification was skipped.", "已跳过连接验证。")
                 .into())
         };
-        let (verified, message) = match verification {
-            Err(_) if test_choice != 0 => (
-                false,
-                locale
+        let (verified, review_msg, saved_msg) = match verification {
+            Err(_) if test_choice != 0 => {
+                let msg = locale
                     .text(
                         "Verification skipped. This configuration has not been tested.",
                         "已跳过验证，此配置尚未经过连接测试。",
                     )
-                    .to_string(),
-            ),
-            Ok(probe) if probe.completion_stream_verified && probe.tool_call_verified => (
-                true,
-                locale
+                    .to_string();
+                (false, msg.clone(), msg)
+            }
+            Ok(probe) if probe.completion_stream_verified && probe.tool_call_verified => {
+                let msg = locale
                     .text(
                         "Provider connected. Streamed text and tool-call handshakes both passed.",
                         "模型服务商连接成功，流式文本与工具调用握手均已通过。",
                     )
-                    .to_string(),
-            ),
-            Ok(probe) => (
-                false,
-                if locale.is_chinese() {
-                    format!(
-                        "模型服务商可以访问，但能力握手不完整。\n\n流式文本={}\n工具调用={}\n\n如果选择保存，可使用 `morphz provider test {provider_id}` 复查。",
-                        probe.completion_stream_verified, probe.tool_call_verified
+                    .to_string();
+                (true, msg.clone(), msg)
+            }
+            Ok(probe) => {
+                let (review, saved) = if locale.is_chinese() {
+                    (
+                        format!(
+                            "模型服务商可以访问，但能力握手不完整。\n\n流式文本={}\n工具调用={}\n\n如果选择保存，可使用 `morphz model route test {model}` 复查。",
+                            probe.completion_stream_verified, probe.tool_call_verified
+                        ),
+                        format!(
+                            "配置已保存，但能力握手不完整。\n\n流式文本={}\n工具调用={}\n\n可使用 `morphz model route test {model}` 复查。",
+                            probe.completion_stream_verified, probe.tool_call_verified
+                        ),
                     )
                 } else {
-                    format!(
-                        "The provider is reachable, but capability verification is incomplete.\n\nstream={}\ntool_call={}\n\nIf you save this configuration, run `morphz provider test {provider_id}` to retry.",
-                        probe.completion_stream_verified, probe.tool_call_verified
+                    (
+                        format!(
+                            "The provider is reachable, but capability verification is incomplete.\n\nstream={}\ntool_call={}\n\nIf you save this configuration, run `morphz model route test {model}` to retry.",
+                            probe.completion_stream_verified, probe.tool_call_verified
+                        ),
+                        format!(
+                            "Configuration saved, but capability verification is incomplete.\n\nstream={}\ntool_call={}\n\nRun `morphz model route test {model}` to retry.",
+                            probe.completion_stream_verified, probe.tool_call_verified
+                        ),
                     )
-                },
-            ),
-            Err(error) => (
-                false,
-                if locale.is_chinese() {
-                    format!("能力握手失败：\n\n{error}\n\n如果选择保存，可使用 `morphz provider test {provider_id}` 复查。")
+                };
+                (false, review, saved)
+            }
+            Err(error) => {
+                let (review, saved) = if locale.is_chinese() {
+                    (
+                        format!(
+                            "能力握手失败：\n\n{error}\n\n如果选择保存，可使用 `morphz model route test {model}` 复查。"
+                        ),
+                        format!(
+                            "配置已保存，但此前能力握手失败：\n\n{error}\n\n可使用 `morphz model route test {model}` 复查。"
+                        ),
+                    )
                 } else {
-                    format!("Capability verification failed:\n\n{error}\n\nIf you save this configuration, run `morphz provider test {provider_id}` to retry.")
-                },
-            ),
+                    (
+                        format!(
+                            "Capability verification failed:\n\n{error}\n\nIf you save this configuration, run `morphz model route test {model}` to retry."
+                        ),
+                        format!(
+                            "Configuration saved; previous capability verification failed:\n\n{error}\n\nRun `morphz model route test {model}` to retry."
+                        ),
+                    )
+                };
+                (false, review, saved)
+            }
         };
-        (model.clone(), model, verified, message)
+        (model.clone(), model, verified, review_msg, saved_msg)
     };
     let account_id = if oauth_adapter.is_some() {
         format!("{provider_id}-default")
@@ -1406,7 +1689,7 @@ pub async fn run_interactive_setup_with_theme(
     let destination = crate::config::managed_model_config_path()?;
     let summary = if locale.is_chinese() {
         format!(
-            "服务商：{provider_id}\n地址：{}\n协议：{}\n模型：{}\n配置文件：{}\n\n{}",
+            "服务商：{provider_id}\n地址：{}\n协议：{}\n模型：{}\n配置文件：{}\n\n{review_message}\n\n{}",
             instance.base_url,
             protocol.as_str(),
             if model.is_empty() {
@@ -1423,7 +1706,7 @@ pub async fn run_interactive_setup_with_theme(
         )
     } else {
         format!(
-            "Provider: {provider_id}\nURL: {}\nProtocol: {}\nModel: {}\nConfiguration: {}\n\n{}",
+            "Provider: {provider_id}\nURL: {}\nProtocol: {}\nModel: {}\nConfiguration: {}\n\n{review_message}\n\n{}",
             instance.base_url,
             protocol.as_str(),
             if model.is_empty() {
@@ -1446,7 +1729,11 @@ pub async fn run_interactive_setup_with_theme(
             "确认前不会写入配置或凭证。",
         ),
         &summary,
-        ui.theme.brand,
+        if oauth_adapter.is_none() && !connection_verified {
+            ui.theme.warning
+        } else {
+            ui.theme.brand
+        },
     )
     .await?;
     let decision = ui
@@ -1483,6 +1770,11 @@ pub async fn run_interactive_setup_with_theme(
         .await?;
     if decision != 0 {
         return Err(ui.cancelled());
+    }
+    crate::config::validate_catalog_key("Provider", &provider_id)?;
+    crate::config::validate_catalog_key("Auth Account", &account_id)?;
+    if oauth_adapter.is_none() {
+        crate::config::validate_catalog_key("Model Route", &route_id)?;
     }
     if let (Some(credential), Some(secret)) = (credential.as_mut(), pending_key.as_ref()) {
         persist_credential(&mut ui, &provider_id, &default_env, credential, secret).await?;
@@ -1533,9 +1825,12 @@ pub async fn run_interactive_setup_with_theme(
                 format!("{} · {} · {}", provider_id, protocol.as_str(), route_id)
             },
             &format!(
-                "{verification_message}\n\n{}：{}",
-                locale.text("Configuration", "配置文件"),
-                config_path.display()
+                "{verification_message}\n\n{}",
+                if locale.is_chinese() {
+                    format!("配置文件：{}", config_path.display())
+                } else {
+                    format!("Configuration: {}", config_path.display())
+                }
             ),
             if connection_verified {
                 ui.theme.success
@@ -1755,10 +2050,28 @@ async fn persist_credential(
             // Do not claim that cancellation can undo an already-issued OS write.
             let account = provider_id.to_string();
             let value = secret.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                store_keychain_credential("morphz.provider", &account, value.as_str())
-            })
-            .await?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("morphz-keychain-write".to_string())
+                .spawn(move || {
+                    let _ = tx.send(store_keychain_credential(
+                        "morphz.provider",
+                        &account,
+                        value.as_str(),
+                    ));
+                })?;
+            let result = tokio::select! {
+                recv_res = rx => recv_res.map_err(|_| {
+                    locale.text(
+                        "The system credential thread exited unexpectedly",
+                        "系统凭证写入线程意外退出",
+                    )
+                })?,
+                sig = ui.recv_termination_signal() => {
+                    sig?;
+                    unreachable!();
+                }
+            };
             match result {
                 Ok(()) => {
                     credential.name = Some(provider_id.to_string());
@@ -1819,7 +2132,7 @@ async fn persist_credential(
         .name
         .as_deref()
         .ok_or("credential variable is missing")?;
-    store_host_env_credential(name, secret.as_str())?;
+    store_host_env_credential_with_locale(name, secret.as_str(), locale)?;
     // The first-run invocation resumes in the same process after Setup.
     std::env::set_var(name, secret.as_str());
     Ok(())
@@ -1836,7 +2149,7 @@ async fn select_model(ui: &mut SetupTerminal, models: &[String]) -> Result<Strin
                     "模型目录不可用，请填写模型服务商接受的精确模型名称。",
                 ),
                 None,
-                InputKind::Text,
+                InputKind::ModelId,
             )
             .await;
     }
@@ -1869,7 +2182,9 @@ async fn select_model(ui: &mut SetupTerminal, models: &[String]) -> Result<Strin
         )
         .await?;
     if selected < choices.len() - 1 {
-        Ok(models[selected].clone())
+        let chosen = models[selected].trim().to_string();
+        crate::config::validate_catalog_key("Model Route", &chosen)?;
+        Ok(chosen)
     } else {
         ui.input(
             locale.text("Model ID", "模型标识"),
@@ -1878,20 +2193,24 @@ async fn select_model(ui: &mut SetupTerminal, models: &[String]) -> Result<Strin
                 "填写模型服务商接受的精确模型名称。",
             ),
             None,
-            InputKind::Text,
+            InputKind::ModelId,
         )
         .await
     }
 }
 
+#[cfg(test)]
 fn validate_env_name(name: &str) -> Result<(), SetupError> {
+    validate_env_name_with_locale(name, Locale::detect())
+}
+
+fn validate_env_name_with_locale(name: &str, locale: Locale) -> Result<(), SetupError> {
     let mut chars = name.chars();
     let valid_start = chars
         .next()
         .is_some_and(|character| character == '_' || character.is_ascii_alphabetic());
     if !valid_start || !chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
     {
-        let locale = Locale::detect();
         return Err(if locale.is_chinese() {
             format!("'{name}' 不是合法的环境变量名").into()
         } else {
@@ -1901,43 +2220,65 @@ fn validate_env_name(name: &str) -> Result<(), SetupError> {
     Ok(())
 }
 
-fn store_host_env_credential(name: &str, secret: &str) -> Result<PathBuf, SetupError> {
-    let locale = Locale::detect();
+fn store_host_env_credential_with_locale(
+    name: &str,
+    secret: &str,
+    locale: Locale,
+) -> Result<PathBuf, SetupError> {
+    let explicit_env_file =
+        std::env::var_os("MORPHZ_ENV_FILE").is_some_and(|value| !value.is_empty());
+    if let Some(path) = crate::config::host_env_path() {
+        return store_host_env_credential_file(&path, name, secret, locale, !explicit_env_file);
+    }
     let home = morphz_home_dir().ok_or_else(|| {
         locale.text(
             "Could not determine the Morphz user configuration directory",
             "无法确定 Morphz 用户配置目录",
         )
     })?;
-    store_host_env_credential_at(&home, name, secret)
+    store_host_env_credential_file(&home.join(".env"), name, secret, locale, true)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn store_host_env_credential_at(
     home: &Path,
     name: &str,
     secret: &str,
 ) -> Result<PathBuf, SetupError> {
-    validate_env_name(name)?;
+    store_host_env_credential_file(&home.join(".env"), name, secret, Locale::detect(), true)
+}
+
+fn store_host_env_credential_file(
+    path: &Path,
+    name: &str,
+    secret: &str,
+    locale: Locale,
+    restrict_parent_dir: bool,
+) -> Result<PathBuf, SetupError> {
+    validate_env_name_with_locale(name, locale)?;
     if secret.is_empty()
         || secret
             .chars()
             .any(|character| matches!(character, '\r' | '\n'))
     {
-        return Err(Locale::detect()
+        return Err(locale
             .text(
                 "The API key cannot be empty or contain a newline",
                 "接口密钥不能为空或包含换行符",
             )
             .into());
     }
-    std::fs::create_dir_all(home)?;
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
     #[cfg(unix)]
-    {
+    if restrict_parent_dir {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
     }
-    let path = home.join(".env");
-    let existing = match std::fs::read_to_string(&path) {
+    let existing = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
@@ -1969,11 +2310,11 @@ fn store_host_env_credential_at(
     // NamedTempFile creates an unpredictable, exclusive, mode-0600 file on
     // Unix, so there is no plaintext window before chmod or symlink race.
     use std::io::Write;
-    let mut temporary = tempfile::NamedTempFile::new_in(home)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(output.as_bytes())?;
     temporary.as_file().sync_all()?;
-    temporary.persist(&path)?;
-    Ok(path)
+    temporary.persist(path)?;
+    Ok(path.to_path_buf())
 }
 
 fn quote_env_value(value: &str) -> String {
@@ -2173,7 +2514,7 @@ mod tests {
                                     scroll: 0,
                                     locale,
                                 },
-                            )
+                            );
                         })
                         .unwrap();
                     let buffer = terminal.backend().buffer();
@@ -2369,5 +2710,136 @@ mod tests {
         assert!(screen.contains("Morphz"));
         assert!(!screen.contains("INITIAL SETUP"));
         assert!(!screen.contains("STEP"));
+    }
+
+    #[test]
+    fn render_setup_page_clamps_overshot_scroll_value() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+        let mut returned_scroll = 999u16;
+        terminal
+            .draw(|frame| {
+                returned_scroll = render_setup_page(
+                    frame,
+                    SetupPage {
+                        step: 1,
+                        total_steps: 5,
+                        title: "Review",
+                        subtitle: "Summary",
+                        body: vec![Line::from("Short body")],
+                        footer: "Enter Confirm",
+                        border_color: test_theme().brand,
+                        theme: test_theme(),
+                        choices: None,
+                        scroll: 999,
+                        input: None,
+                        locale: Locale::English,
+                    },
+                );
+            })
+            .unwrap();
+        assert_eq!(returned_scroll, 0);
+    }
+
+    #[test]
+    fn round3_grapheme_width_super_modifier_and_terminated_state() {
+        let emoji_input = "⚠️".repeat(10);
+        let truncated = truncate_to_width(&emoji_input, 5);
+        assert!(
+            UnicodeWidthStr::width(truncated.as_str()) <= 5,
+            "VS16 truncation must respect terminal display width: {truncated:?}"
+        );
+        let (visible, cursor) = visible_input_tail("e\u{0301}abcdefghij", 11, 6, true);
+        assert!(UnicodeWidthStr::width(visible.as_str()) <= 6);
+        assert!(cursor <= 6);
+
+        let mut buf = InputBuffer::default();
+        buf.key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::SUPER,
+        ));
+        assert!(buf.value.is_empty());
+
+        let mut choice = ChoiceSelection::new(0, 3);
+        choice.key(
+            crossterm::event::KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            3,
+        );
+        assert_eq!(choice.selected, 0);
+
+        let sigterm = SetupTerminated {
+            message: "SIGTERM",
+            signal: "SIGTERM",
+        };
+        assert_eq!(sigterm.signal, "SIGTERM");
+        assert_eq!(setup_terminated_signal(&sigterm), Some("SIGTERM"));
+    }
+
+    #[test]
+    fn round4_grapheme_cursor_model_id_validation_and_custom_env_path() {
+        let mut buf = InputBuffer::default();
+        buf.insert("a⚠️e\u{0301}");
+        buf.key(crossterm::event::KeyEvent::new(
+            KeyCode::Left,
+            KeyModifiers::NONE,
+        ));
+        // Left must jump across the whole `e\u{0301}` grapheme cluster, not land between 'e' and '\u{0301}'.
+        assert_eq!(&buf.value[..buf.cursor], "a⚠️");
+        buf.key(crossterm::event::KeyEvent::new(
+            KeyCode::Delete,
+            KeyModifiers::NONE,
+        ));
+        assert_eq!(buf.value.as_str(), "a⚠️");
+        buf.key(crossterm::event::KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+        ));
+        assert_eq!(buf.value.as_str(), "a");
+
+        let mut choice = ChoiceSelection::new(0, 2);
+        choice.searching = true;
+        choice.query = "⚠️".to_string();
+        choice.key(
+            crossterm::event::KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+            2,
+        );
+        assert!(choice.query.is_empty());
+
+        assert!(validate_input(InputKind::ModelId, &"m".repeat(256), Locale::English).is_err());
+        assert!(validate_input(InputKind::ModelId, " leading", Locale::English).is_err());
+        assert!(validate_input(InputKind::ModelId, "gpt-5", Locale::English).is_ok());
+
+        let dir = TempDir::new().unwrap();
+        let custom_env = dir.path().join("custom.env");
+        let saved = store_host_env_credential_file(
+            &custom_env,
+            "CUSTOM_KEY",
+            "secret-val",
+            Locale::English,
+            false,
+        )
+        .unwrap();
+        assert_eq!(saved, custom_env);
+        let content = std::fs::read_to_string(&custom_env).unwrap();
+        assert!(content.contains("CUSTOM_KEY="));
+    }
+
+    #[test]
+    fn round5_secret_bullets_graphemes_and_dir_permissions() {
+        assert_eq!(mask_secret_bullets("a👨‍👩‍👧e\u{0301}"), "•••");
+
+        let dir = TempDir::new().unwrap();
+        let nested = dir.path().join("home").join(".env");
+        store_host_env_credential_file(&nested, "HOME_KEY", "secret-val", Locale::English, true)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(nested.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
     }
 }

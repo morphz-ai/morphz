@@ -19,6 +19,7 @@ import {
   applicationCall,
   applicationIdentity,
 } from "./application-transport.js";
+import { composerPopoverCache } from "./cache/workspace-caches.js";
 import { Button } from "./components/ui/index.js";
 import { Tooltip } from "./ui/Tooltip.js";
 
@@ -49,16 +50,61 @@ export function isCloudSandboxTarget(target: {
   name?: string | null;
   workspaceRoot?: string | null;
 }) {
+  const trimmed = target.name?.trim() ?? "";
   return (
-    target.name === "Cloud Sandbox" ||
-    (target.name === "Edge Workspace" && target.workspaceRoot === "/workspace")
+    trimmed === "Cloud Sandbox" ||
+    (target.workspaceRoot === "/workspace" &&
+      (trimmed === "Edge Workspace" || /^[0-9a-f]{12,64}$/iu.test(trimmed)))
   );
 }
 
 const stripLegacyLocalPrefix = (value: string) =>
   value.replace(/^本机\s*·\s*/u, "").trim() || value;
 
-const manualCloudTargetScopes = new Set<string>();
+const MANUAL_CLOUD_TARGETS_STORAGE_KEY = "morphz:manual-cloud-targets";
+
+function loadManualCloudTargetScopes(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.sessionStorage.getItem(MANUAL_CLOUD_TARGETS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((item): item is string => typeof item === "string"))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+const manualCloudTargetScopes = loadManualCloudTargetScopes();
+
+function persistManualCloudTargetScopes(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      MANUAL_CLOUD_TARGETS_STORAGE_KEY,
+      JSON.stringify(Array.from(manualCloudTargetScopes).slice(-50)),
+    );
+  } catch {}
+}
+
+function setManualCloudTargetScope(scopeKey: string, manual: boolean): void {
+  if (manual) manualCloudTargetScopes.add(scopeKey);
+  else manualCloudTargetScopes.delete(scopeKey);
+  persistManualCloudTargetScopes();
+}
+
+/**
+ * Invalidates cached session execution targets and asks mounted composer pickers
+ * to reconcile on demand after a node is bound or revoked.
+ */
+export function invalidateExecutionTargetsCache(): void {
+  composerPopoverCache.deleteByPrefix("perms:");
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("morphz:execution-targets-changed"));
+  }
+}
 const labels: Record<NonNullable<PermissionMode>, string> = {
   request_approval: "询问批准",
   auto_review: "自动审批",
@@ -75,6 +121,7 @@ const workspaceReasons: Record<string, string> = {
   no_targets: "请先配置执行节点。",
   no_ready_targets: "执行节点暂不可用。",
   explicit_selection_required: "请先选择执行节点。",
+  target_selection_required: "请先选择执行节点。",
   target_unavailable: "执行节点不可访问。",
   target_not_selected: "请先选择执行节点。",
   execution_target_required: "请先选择执行节点。",
@@ -95,22 +142,26 @@ export function ComposerSessionPermissions({
   open,
   disabled = false,
   continuation = false,
+  cloudWorkspace = false,
   directoryCount = 0,
   directoryReady = true,
   directoryControls,
   onSnapshotChange,
   onTargetControlsChange,
+  onAddExecutionNode,
 }: {
   scope?: Scope;
   identityGeneration?: string;
   open: boolean;
   disabled?: boolean;
   continuation?: boolean;
+  cloudWorkspace?: boolean;
   directoryCount?: number;
   directoryReady?: boolean;
   directoryControls?: ReactNode;
   onSnapshotChange?(snapshot: SessionPermissionsSnapshot | null): void;
   onTargetControlsChange?(controls: ComposerTargetControls | null): void;
+  onAddExecutionNode?(): void;
 }) {
   const identity = applicationIdentity();
   const key = JSON.stringify([
@@ -121,22 +172,30 @@ export function ComposerSessionPermissions({
   ]);
   const currentKey = useRef(key);
   currentKey.current = key;
-  const [view, setView] = useState<View>({
-    key,
-    snapshot: null,
-    loading: false,
-    saving: false,
-    error: "",
+  const cacheKey = `perms:${key}`;
+  const [view, setView] = useState<View>(() => {
+    const cached = composerPopoverCache.get(cacheKey) as
+      | SessionPermissionsSnapshot
+      | undefined;
+    return {
+      key,
+      snapshot: cached ?? null,
+      loading: false,
+      saving: false,
+      error: "",
+    };
   });
   const [refresh, setRefresh] = useState(0);
   const [confirmFull, setConfirmFull] = useState(false);
   const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
+  const previousManagedEdgeRef = useRef<string | null>(null);
   const autoSwitchedLocalRef = useRef<string>("");
   const approvalTrigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const confirmation = useRef<HTMLDivElement>(null);
   const mutation = useRef(false);
   const readSequence = useRef(0);
+  const reconcileTargetsRef = useRef(false);
   const mounted = useRef(false);
   const current = view.key === key ? view : null;
   const snapshot = current?.snapshot;
@@ -146,21 +205,51 @@ export function ComposerSessionPermissions({
 
   useEffect(() => {
     mounted.current = true;
+    const onTargetsChanged = () => {
+      if (!mounted.current) return;
+      reconcileTargetsRef.current = true;
+      setRefresh((n) => n + 1);
+    };
+    window.addEventListener("morphz:execution-targets-changed", onTargetsChanged);
     const cloudBridge = window.morphzDesktop?.cloud;
     if (cloudBridge) {
       void cloudBridge.state().then((next) => {
         if (mounted.current) setCloudState(next);
       }).catch(() => {});
       const off = cloudBridge.onState((next) => {
-        if (mounted.current) setCloudState(next);
+        if (!mounted.current) return;
+        setCloudState(next);
+        const managedSignature =
+          next.mode === "cloud" && next.edge.state === "managed_online"
+            ? `${next.edge.state}:${next.edge.targetId ?? ""}`
+            : null;
+        if (
+          managedSignature &&
+          managedSignature !== previousManagedEdgeRef.current
+        ) {
+          previousManagedEdgeRef.current = managedSignature;
+          composerPopoverCache.deleteByPrefix("perms:");
+          reconcileTargetsRef.current = true;
+          setRefresh((n) => n + 1);
+        } else if (!managedSignature) {
+          previousManagedEdgeRef.current = null;
+        }
       });
       return () => {
         mounted.current = false;
+        window.removeEventListener(
+          "morphz:execution-targets-changed",
+          onTargetsChanged,
+        );
         off();
       };
     }
     return () => {
       mounted.current = false;
+      window.removeEventListener(
+        "morphz:execution-targets-changed",
+        onTargetsChanged,
+      );
     };
   }, []);
 
@@ -197,12 +286,32 @@ export function ComposerSessionPermissions({
       mutation.current
     )
       return;
-    if (!open && current?.snapshot && !current.error) return;
+    const cached = composerPopoverCache.get(cacheKey) as
+      | SessionPermissionsSnapshot
+      | undefined;
+    const forceReconcile = reconcileTargetsRef.current;
+    reconcileTargetsRef.current = false;
+    if (
+      !forceReconcile &&
+      !open &&
+      ((current?.snapshot && !current.error) || (cached && refresh === 0))
+    ) {
+      if (cached && !current?.snapshot) {
+        setView({
+          key,
+          snapshot: cached,
+          loading: false,
+          saving: false,
+          error: "",
+        });
+      }
+      return;
+    }
     const sequence = ++readSequence.current;
     const controller = new AbortController();
     setView((old) => ({
       key,
-      snapshot: old.key === key ? old.snapshot : null,
+      snapshot: old.key === key ? old.snapshot : cached ?? null,
       loading: true,
       saving: false,
       error: "",
@@ -219,6 +328,7 @@ export function ComposerSessionPermissions({
           currentKey.current !== key
         )
           return;
+        composerPopoverCache.set(cacheKey, next);
         setView({
           key,
           snapshot: next,
@@ -329,6 +439,7 @@ export function ComposerSessionPermissions({
           identityGeneration,
         }),
       );
+      composerPopoverCache.set(cacheKey, next);
       if (mounted.current && currentKey.current === originatingKey)
         setView({
           key: originatingKey,
@@ -400,6 +511,7 @@ export function ComposerSessionPermissions({
           identityGeneration,
         }),
       );
+      composerPopoverCache.set(cacheKey, next);
       if (mounted.current && currentKey.current === originatingKey)
         setView({
           key: originatingKey,
@@ -557,9 +669,10 @@ export function ComposerSessionPermissions({
   );
   const currentTargetIsCloud = currentTarget
     ? isCloudSandboxTarget(currentTarget)
-    : snapshot?.workspace.targetName === "Cloud Sandbox" ||
-      (snapshot?.workspace.targetName === "Edge Workspace" &&
-        snapshot?.workspace.workspaceRoot === "/workspace");
+    : isCloudSandboxTarget({
+        name: snapshot?.workspace.targetName,
+        workspaceRoot: snapshot?.workspace.workspaceRoot,
+      });
   const targetDisplayLabel = currentTarget
     ? formatTargetLabel(currentTarget)
     : currentTargetIsCloud
@@ -588,9 +701,12 @@ export function ComposerSessionPermissions({
   onTargetControlsRef.current = onTargetControlsChange;
   const updateTargetRef = useRef(updateTarget);
   updateTargetRef.current = updateTarget;
+  const canAddExecutionNode = Boolean(onAddExecutionNode);
   const targetControlSignature = JSON.stringify([
     Boolean(onTargetControlsChange),
     continuation,
+    cloudWorkspace,
+    canAddExecutionNode,
     targetDisabled,
     localEdgeTargetId,
     snapshot?.workspace.targetId ?? null,
@@ -602,7 +718,10 @@ export function ComposerSessionPermissions({
   useEffect(() => {
     const publish = onTargetControlsRef.current;
     if (!publish) return;
-    if (continuation || selectableTargets.length === 0) {
+    if (
+      continuation ||
+      (selectableTargets.length === 0 && !(cloudWorkspace && canAddExecutionNode))
+    ) {
       publish(null);
       return;
     }
@@ -624,11 +743,16 @@ export function ComposerSessionPermissions({
       };
     });
     const selectedOption = targetOptions.find((t) => t.selected);
+    const emptyCloudEntry = targetOptions.length === 0;
     publish({
-      displayLabel: targetDisplayLabel,
+      displayLabel: emptyCloudEntry ? "添加执行节点" : targetDisplayLabel,
       selectedIsCloud: selectedOption ? selectedOption.isCloud : currentTargetIsCloud,
-      selectedOnline: selectedOption ? selectedOption.online : Boolean(snapshot?.workspace.ready),
-      disabled: targetDisabled,
+      selectedOnline: emptyCloudEntry
+        ? false
+        : selectedOption
+          ? selectedOption.online
+          : Boolean(snapshot?.workspace.ready),
+      disabled: emptyCloudEntry ? !canAddExecutionNode : targetDisabled,
       targets: targetOptions,
       onSelect: (targetId: string) => {
         if (currentKey.current !== key || targetDisabled || !scope) return;
@@ -636,9 +760,9 @@ export function ComposerSessionPermissions({
         if (!chosen || chosen.id === snapshot?.workspace.targetId) return;
         const scopeKey = `${scope.projectId}:${scope.conversationId}`;
         if (chosen.id === localEdgeTargetId) {
-          manualCloudTargetScopes.delete(scopeKey);
+          setManualCloudTargetScope(scopeKey, false);
         } else {
-          manualCloudTargetScopes.add(scopeKey);
+          setManualCloudTargetScope(scopeKey, true);
         }
         void updateTargetRef.current(chosen.id);
       },
@@ -686,14 +810,13 @@ export function ComposerSessionPermissions({
             }
             options={selectableTargets.map((target) => ({
               label: formatTargetLabel(target),
-              icon:
-                target.name === "Cloud Sandbox" ? (
-                  <Cloud size={14} aria-hidden="true" />
-                ) : target.kind === "edge_node" || target.id === "target-default" ? (
-                  <Laptop size={14} aria-hidden="true" />
-                ) : (
-                  <Cpu size={14} aria-hidden="true" />
-                ),
+              icon: isCloudSandboxTarget(target) ? (
+                <Cloud size={14} aria-hidden="true" />
+              ) : target.kind === "edge_node" || target.id === "target-default" ? (
+                <Laptop size={14} aria-hidden="true" />
+              ) : (
+                <Cpu size={14} aria-hidden="true" />
+              ),
               pressed: snapshot?.workspace.targetId === target.id,
               disabled: !!unavailable,
               onSelect: () => {
@@ -707,9 +830,9 @@ export function ComposerSessionPermissions({
                   return;
                 const scopeKey = `${scope.projectId}:${scope.conversationId}`;
                 if (target.id === localEdgeTargetId) {
-                  manualCloudTargetScopes.delete(scopeKey);
-                } else if (target.name === "Cloud Sandbox") {
-                  manualCloudTargetScopes.add(scopeKey);
+                  setManualCloudTargetScope(scopeKey, false);
+                } else if (isCloudSandboxTarget(target)) {
+                  setManualCloudTargetScope(scopeKey, true);
                 }
                 void updateTarget(target.id);
               },
@@ -721,7 +844,8 @@ export function ComposerSessionPermissions({
         <div className="composer-permission-error" role="alert">
           <span>{current.error}</span>
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             disabled={!scope || disabled || current.saving}
             onClick={() => setRefresh((value) => value + 1)}
           >
@@ -745,7 +869,8 @@ export function ComposerSessionPermissions({
           </p>
           <div className="composer-permission-actions">
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               ref={cancel}
               disabled={current?.saving}
               onClick={cancelFullAccess}
@@ -753,7 +878,8 @@ export function ComposerSessionPermissions({
               取消
             </Button>
             <Button
-              unstyled
+              variant="destructive"
+              size="sm"
               disabled={unavailable}
               onClick={() => void update("full_access", true)}
             >
@@ -781,9 +907,11 @@ export function ComposerSessionPermissions({
               <code
                 title={workspace.workspaceRoot}
                 aria-description={
-                  workspace.targetName
-                    ? `执行节点：${workspace.targetName}`
-                    : undefined
+                  currentTargetIsCloud
+                    ? "执行节点：云端沙箱"
+                    : workspace.targetName
+                      ? `执行节点：${workspace.targetName}`
+                      : undefined
                 }
               >
                 {workspace.workspaceRoot}

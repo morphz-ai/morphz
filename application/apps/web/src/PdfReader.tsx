@@ -390,7 +390,8 @@ export default function PdfReader({
   const controls = (
     <div className="pdf-controls" role="group" aria-label="PDF 阅读工具">
       <Button
-        unstyled
+        variant="ghost"
+        size="icon-sm"
         aria-label="PDF 上一页"
         disabled={number === 1}
         onClick={() => go(number - 1)}
@@ -399,8 +400,8 @@ export default function PdfReader({
       </Button>
       <label>
         <Select
-          unstyled
           aria-label="PDF 页码"
+          className="w-auto"
           value={number}
           onChange={(e) => go(Number(e.target.value))}
         >
@@ -413,7 +414,8 @@ export default function PdfReader({
         / {content.pages.length}
       </label>
       <Button
-        unstyled
+        variant="ghost"
+        size="icon-sm"
         aria-label="PDF 下一页"
         disabled={number === content.pages.length}
         onClick={() => go(number + 1)}
@@ -421,7 +423,8 @@ export default function PdfReader({
         <ChevronRight />
       </Button>
       <Button
-        unstyled
+        variant="ghost"
+        size="icon-sm"
         aria-label="缩小"
         title="缩小"
         disabled={zoomIndex <= 0}
@@ -432,7 +435,8 @@ export default function PdfReader({
         <ZoomOut />
       </Button>
       <Button
-        unstyled
+        variant="ghost"
+        size="xs"
         className="pdf-zoom-reset"
         aria-label="重置缩放"
         title="点击恢复 100%"
@@ -441,7 +445,8 @@ export default function PdfReader({
         {Math.round(zoom * 100)}%
       </Button>
       <Button
-        unstyled
+        variant="ghost"
+        size="icon-sm"
         aria-label="放大"
         title="放大"
         disabled={zoomIndex >= PDF_ZOOM_LEVELS.length - 1}
@@ -503,7 +508,18 @@ export default function PdfReader({
       />
       {toolbarTarget ? createPortal(controls, toolbarTarget) : controls}
       {findOpen && (
-        <div className="pdf-find-bar" role="search" aria-label="PDF 页内查找">
+        <div
+          className="pdf-find-bar"
+          role="search"
+          aria-label="PDF 页内查找"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setFindOpen(false);
+            }
+          }}
+        >
           <Input
             unstyled
             ref={findInputRef}

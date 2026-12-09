@@ -1457,6 +1457,70 @@ impl MorphzRuntime {
         self.inner.provider_auth_manager.adapter_descriptors()
     }
 
+    pub async fn validate_primary_provider(
+        &self,
+        app_config: &AppConfig,
+    ) -> Result<(crate::provider::SelectedProvider, String), crate::provider::ProviderError> {
+        let catalog = match EffectiveProviderCatalog::from_config(app_config) {
+            Ok(catalog) => catalog,
+            Err(_)
+                if app_config.providers.is_empty()
+                    && app_config.provider_instances.is_empty()
+                    && app_config.auth_accounts.is_empty()
+                    && app_config.model_routes.is_empty() =>
+            {
+                EffectiveProviderCatalog::empty()
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut effective_enabled = BTreeMap::new();
+        let mut revoked_accounts = std::collections::BTreeSet::new();
+        for (account_id, account_config) in &catalog.auth_accounts {
+            let state = self
+                .inner
+                .store
+                .get_provider_account_state(account_id)
+                .await
+                .map_err(|error| -> crate::provider::ProviderError { error.to_string().into() })?;
+            let enabled = state
+                .as_ref()
+                .map(|state| state.status != crate::memory::ProviderAccountStatus::Disabled)
+                .unwrap_or(account_config.enabled);
+            if state
+                .as_ref()
+                .is_some_and(|state| state.status == crate::memory::ProviderAccountStatus::Revoked)
+            {
+                revoked_accounts.insert(account_id.clone());
+            }
+            effective_enabled.insert(account_id.clone(), enabled);
+        }
+        let (selected, account_id) =
+            crate::provider::routing::RoutedClient::validate_configured_primary_with_runtime(
+                app_config,
+                Some(self.inner.provider_auth_manager.as_ref()),
+                Some(&effective_enabled),
+            )?;
+        let is_oauth = catalog
+            .auth_accounts
+            .get(&account_id)
+            .is_some_and(|account| account.auth_adapter.ends_with("-oauth"));
+        if is_oauth {
+            let authenticated = !revoked_accounts.contains(&account_id)
+                && self
+                    .inner
+                    .provider_auth_manager
+                    .account_metadata(&account_id)
+                    .is_ok();
+            if !authenticated {
+                return Err(format!(
+                    "OAuth account '{account_id}' is not signed in; run `morphz provider account login {account_id}`"
+                )
+                .into());
+            }
+        }
+        Ok((selected, account_id))
+    }
+
     /// Authoritative, secret-free Provider control-plane projection shared by
     /// SDK, CLI, HTTP and Dashboard.
     pub async fn provider_control_snapshot(&self) -> Result<ProviderControlSnapshot, RuntimeError> {

@@ -1440,6 +1440,23 @@ impl Orchestrator {
                 // because its Event was already persisted.
                 if created || approval.status.is_pending() {
                     self.bus.dispatch_persisted(request_event).await?;
+                    if !created && approval.status == ApprovalStatus::PendingHuman {
+                        if let Some(escalation_event) = self
+                            .store
+                            .query(QueryFilter {
+                                event_id: Some(format!(
+                                    "approval_escalated_{}_pending_human",
+                                    approval.id
+                                )),
+                                ..QueryFilter::default()
+                            })
+                            .await?
+                            .into_iter()
+                            .next()
+                        {
+                            self.bus.dispatch_persisted(escalation_event).await?;
+                        }
+                    }
                 }
                 if let Some(event) = self.terminal_execution_event(&job).await? {
                     return Ok(PreparedPhysicalExecution::Terminal(event));

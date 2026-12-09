@@ -26,6 +26,7 @@ import {
   DialogClose,
   DialogHeader,
   DialogTitle,
+  FieldError,
 } from "./components/ui/index.js";
 export function ExecutionDialog({
   client,
@@ -64,19 +65,17 @@ export function ExecutionDialog({
   const content = (
     <>
       {!embedded && (
-        <DialogHeader className="items-center">
+        <DialogHeader>
           <div className="flex items-baseline gap-2 min-w-0">
             <DialogTitle id="execution-title">执行记录</DialogTitle>
-            <p className="muted text-xs text-muted-foreground">{scope.threadId ? "本次执行" : "当前对话"}</p>
+            <p className="text-xs text-muted-foreground">
+              {scope.threadId ? "本次执行" : "当前对话"}
+            </p>
           </div>
           <DialogClose onClick={onClose} aria-label="关闭执行记录" />
         </DialogHeader>
       )}
-      {error && (
-        <p role="alert" className="delivery-error">
-          {error}
-        </p>
-      )}
+      {error && <FieldError>{error}</FieldError>}
       {notice && (
         <p role="status" className="execution-notice">
           {notice}
@@ -97,11 +96,12 @@ export function ExecutionDialog({
           </span>
           <Tooltip label="刷新执行记录">
             <Button
-              unstyled
+              variant="ghost"
+              size="icon-sm"
               aria-label="刷新执行记录"
               onClick={() => void refresh()}
             >
-              <RefreshCw />
+              <RefreshCw size={14} aria-hidden="true" />
             </Button>
           </Tooltip>
         </div>
@@ -273,13 +273,14 @@ export function ExecutionDialog({
                           )}
                           {producedId && (
                             <Button
-                              unstyled
+                              variant="secondary"
+                              size="sm"
                               onClick={() => {
                                 onOpen(producedId!);
                                 onClose();
                               }}
                             >
-                              <FileText />
+                              <FileText size={14} aria-hidden="true" />
                               {client.boot?.workspace.artifacts.find(
                                 (a) => a.id === producedId,
                               )?.title ??
@@ -314,7 +315,7 @@ export function ExecutionDialog({
       </div>
       {(snapshot?.nextJobCursor || snapshot?.nextApprovalCursor) && (
         <Button
-          variant="outline"
+          variant="secondary"
           size="sm"
           disabled={!!busy}
           onClick={() => void loadMore()}
@@ -334,7 +335,7 @@ export function ExecutionDialog({
       managedModal={false}
       className="library-dialog execution-dialog"
       aria-labelledby="execution-title"
-      size="lg"
+      size="xl"
       onClose={onClose}
     >
       {content}

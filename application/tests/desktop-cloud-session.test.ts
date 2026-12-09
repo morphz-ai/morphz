@@ -293,3 +293,362 @@ test("CloudSessionManager 自动迁移旧版 cloud.morphz.ai / my.morphz.ai 配�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("CloudSessionManager 对 401 自动触发冷却防抖的单飞刷新且仅在明确 401 时清除凭据", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-cloud-401-"));
+  try {
+    const userDataDir = join(root, "userData");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(userDataDir, "desktop-cloud.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        mode: "cloud",
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        tokenStorage: "plain",
+        encryptedToken: "tok-valid",
+        expiresAt: "2026-12-31T00:00:00.000Z",
+        account: {
+          githubLogin: "octocat",
+          githubId: 42,
+          inviteRequired: false,
+          workspaceAgentId: "u-42",
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    let nowMs = 1_796_800_000_000;
+    let accountStatus = 502;
+    let accountCalls = 0;
+
+    const manager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage: { isEncryptionAvailable: () => false },
+      now: () => nowMs,
+      refreshCooldownMs: 5000,
+      fetch: async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "https://morphz.ai/api/cloud/account") {
+          accountCalls += 1;
+          if (accountStatus === 401) {
+            return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+          }
+          return new Response("upstream bad gateway", { status: accountStatus });
+        }
+        return new Response("unauthorized", { status: 401 });
+      },
+    });
+
+    const authedFetch = manager.createAuthedFetch();
+    // Concurrent 401 responses trigger only ONE cooldown-debounced refresh; 502 keeps token!
+    await Promise.all([
+      authedFetch("https://morphz.ai/api/platform/boot"),
+      authedFetch("https://morphz.ai/api/platform/projects"),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(accountCalls, 1);
+    assert.equal(manager.getToken(), "tok-valid");
+
+    // Within 5s cooldown, another 401 does NOT hammer /api/cloud/account
+    await authedFetch("https://morphz.ai/api/platform/boot");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(accountCalls, 1);
+
+    // After cooldown advances, explicit 401 from /api/cloud/account clears stale token
+    nowMs += 6000;
+    accountStatus = 401;
+    await authedFetch("https://morphz.ai/api/platform/boot");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(accountCalls, 2);
+    assert.equal(manager.getToken(), null);
+    assert.equal(manager.getState().hasSession, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudSessionManager 拒绝加载过期 expiresAt 并在休眠唤醒时清理过期凭据", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-cloud-expired-"));
+  try {
+    const userDataDir = join(root, "userData");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    let nowMs = Date.parse("2026-12-10T00:00:00.000Z");
+
+    writeFileSync(
+      join(userDataDir, "desktop-cloud.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        mode: "cloud",
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        tokenStorage: "plain",
+        encryptedToken: "tok-expired",
+        expiresAt: "2026-12-09T23:59:00.000Z",
+      }),
+      { mode: 0o600 },
+    );
+
+    const expiredManager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage: { isEncryptionAvailable: () => false },
+      now: () => nowMs,
+    });
+    assert.equal(expiredManager.shouldBootCloud(), false);
+    assert.equal(expiredManager.getToken(), null);
+    assert.equal(expiredManager.getState().mode, "local");
+    assert.equal(expiredManager.consumeRestoreCloudOnLogin(), true);
+    assert.equal(expiredManager.consumeRestoreCloudOnLogin(), false);
+    assert.match(expiredManager.getState().error ?? "", /已过期/);
+
+    // Future token becomes expired after wake time jump
+    writeFileSync(
+      join(userDataDir, "desktop-cloud.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        mode: "cloud",
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        tokenStorage: "plain",
+        encryptedToken: "tok-sleep-expired",
+        expiresAt: "2026-12-10T01:00:00.000Z",
+      }),
+      { mode: 0o600 },
+    );
+    const activeManager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage: { isEncryptionAvailable: () => false },
+      now: () => nowMs,
+    });
+    assert.equal(activeManager.shouldBootCloud(), true);
+    nowMs = Date.parse("2026-12-10T02:00:00.000Z");
+    await activeManager.handleSystemResume();
+    assert.equal(activeManager.getToken(), null);
+    assert.equal(activeManager.shouldBootCloud(), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudSessionManager 并发重新登录后，迟到的旧 401 /api/cloud/account 响应不会误清刚登录的新 token", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-cloud-race-"));
+  try {
+    const userDataDir = join(root, "userData");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(userDataDir, "desktop-cloud.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        mode: "cloud",
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        tokenStorage: "plain",
+        encryptedToken: "old-token",
+        expiresAt: "2026-12-31T00:00:00.000Z",
+      }),
+      { mode: 0o600 },
+    );
+
+    let releaseOld401!: () => void;
+    const old401Gate = new Promise<void>((resolve) => {
+      releaseOld401 = resolve;
+    });
+
+    const manager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage: { isEncryptionAvailable: () => false },
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "https://morphz.ai/api/cloud/account") {
+          const auth = new Headers(init?.headers).get("authorization");
+          if (auth === "Bearer old-token") {
+            await old401Gate;
+            return new Response("expired", { status: 401 });
+          }
+          return Response.json({
+            user: { githubLogin: "octocat", githubId: 42 },
+            inviteRequired: false,
+            workspaceAgentId: "u-42",
+          });
+        }
+        return Response.json({});
+      },
+    });
+
+    const staleRefresh = manager.refreshAccount();
+    // Simulate a new login completing before the old 401 returns
+    manager.token = "fresh-new-token";
+    await manager.refreshAccount();
+    assert.equal(manager.getToken(), "fresh-new-token");
+
+    releaseOld401();
+    await staleRefresh;
+    assert.equal(manager.getToken(), "fresh-new-token");
+    assert.equal(manager.getState().hasSession, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudSessionManager 支持多账号登录、去重、配置与 token 隔离、持久化恢复及单账号退出", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-cloud-multi-"));
+  try {
+    const userDataDir = join(root, "userData");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    const safeStorage = createFakeSafeStorage();
+
+    let nextLoginStep = 1;
+    const logoutTokens: string[] = [];
+    const startBodies: Array<Record<string, unknown>> = [];
+    const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const auth = new Headers(init?.headers).get("authorization");
+      if (url === "https://morphz.ai/auth/desktop/start") {
+        startBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        const step = nextLoginStep++;
+        return Response.json({
+          authorize_url: `https://morphz.ai/auth/login?desktop_state=s${step}`,
+          state: `s${step}`,
+          poll_secret: `secret-${step}`,
+          user_code: `CODE-000${step}`,
+          expires_in_seconds: 300,
+          poll_interval_seconds: 1,
+        });
+      }
+      if (url === "https://morphz.ai/auth/desktop/poll") {
+        const parsed = JSON.parse(String(init?.body ?? "{}"));
+        if (parsed.state === "s1") {
+          return Response.json({
+            status: "complete",
+            token: "tok-alpha-1",
+            expiresAt: "2027-01-01T00:00:00.000Z",
+            user: { githubLogin: "alpha", githubId: 101 },
+            inviteRequired: false,
+          });
+        }
+        if (parsed.state === "s2") {
+          return Response.json({
+            status: "complete",
+            token: "tok-beta-1",
+            expiresAt: "2027-01-01T00:00:00.000Z",
+            user: { githubLogin: "beta", githubId: 202 },
+            inviteRequired: false,
+          });
+        }
+        return Response.json({
+          status: "complete",
+          token: "tok-alpha-2",
+          expiresAt: "2027-06-01T00:00:00.000Z",
+          user: { githubLogin: "alpha", githubId: 101 },
+          inviteRequired: false,
+        });
+      }
+      if (url === "https://morphz.ai/api/cloud/account") {
+        if (auth === "Bearer tok-alpha-1" || auth === "Bearer tok-alpha-2") {
+          return Response.json({
+            user: { githubLogin: "alpha", githubId: 101 },
+            inviteRequired: false,
+            workspaceAgentId: "u-101",
+          });
+        }
+        if (auth === "Bearer tok-beta-1") {
+          return Response.json({
+            user: { githubLogin: "beta", githubId: 202 },
+            inviteRequired: false,
+            workspaceAgentId: "u-202",
+          });
+        }
+        return new Response("unauthorized", { status: 401 });
+      }
+      if (url === "https://morphz.ai/api/pinned-check") {
+        return Response.json({ seenAuth: auth });
+      }
+      if (url === "https://morphz.ai/auth/logout") {
+        if (auth) logoutTokens.push(auth);
+        return Response.json({ ok: true });
+      }
+      return Response.json({});
+    };
+
+    const manager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      delay: async () => {},
+      fetch: fakeFetch,
+    });
+
+    // 1. Login first account (alpha) & enter cloud mode + customize edge dir
+    await manager.startLogin();
+    for (let i = 0; i < 20 && manager.getState().accounts.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    manager.setMode("cloud");
+    const alphaDir = join(root, "alpha-ws");
+    manager.updateEdgeConfig({ workspaceDir: alphaDir, lockWorkspace: true }, null, "u-101");
+
+    // 2. Login second account (beta) -> distinct account added, independent edge config
+    await manager.startLogin();
+    for (let i = 0; i < 20 && manager.getState().accounts.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const afterBeta = manager.getState();
+    assert.equal(afterBeta.accounts.length, 2);
+    assert.equal(afterBeta.activeAccountId, "u-202");
+    assert.deepEqual(startBodies, [
+      { label: "morphz-desktop" },
+      { label: "morphz-desktop", prompt: "select_account" },
+    ]);
+    assert.equal(manager.getEdgeConfig("u-101").workspaceDir, alphaDir);
+    assert.equal(manager.getEdgeConfig("u-101").lockWorkspace, true);
+    assert.equal(manager.getEdgeConfig("u-202").lockWorkspace, false);
+
+    // 3. Re-logging into alpha deduplicates instead of creating 3rd row, and preserves alpha edge config
+    await manager.startLogin();
+    for (let i = 0; i < 20 && manager.getToken("u-101") !== "tok-alpha-2"; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(manager.getState().accounts.length, 2);
+    assert.equal(manager.getEdgeConfig("u-101").workspaceDir, alphaDir);
+    assert.equal(manager.getToken("u-101"), "tok-alpha-2");
+
+    // 4. Pinned createAuthedFetch uses each account's token independently
+    const fetchBeta = manager.createAuthedFetch(undefined, "u-202");
+    const betaEcho = await (await fetchBeta("https://morphz.ai/api/pinned-check")).json();
+    assert.equal(betaEcho.seenAuth, "Bearer tok-beta-1");
+
+    // 5. Reload from disk restores schemaVersion 2 with both accounts & activeAccountId
+    const reloaded = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      fetch: fakeFetch,
+    });
+    const restored = reloaded.getState();
+    assert.equal(restored.accounts.length, 2);
+    assert.equal(restored.activeAccountId, "u-101");
+    assert.equal(reloaded.getToken("u-101"), "tok-alpha-2");
+    assert.equal(reloaded.getToken("u-202"), "tok-beta-1");
+
+    // 6. Logging out inactive account (u-202) preserves active account (u-101) & cloud mode
+    const afterInactiveLogout = await reloaded.logout("u-202");
+    assert.equal(afterInactiveLogout.accounts.length, 1);
+    assert.equal(afterInactiveLogout.activeAccountId, "u-101");
+    assert.equal(afterInactiveLogout.mode, "cloud");
+    assert.deepEqual(logoutTokens, ["Bearer tok-beta-1"]);
+
+    // 7. Re-add/verify active logout safely resets mode to local without silently jumping
+    await manager.logout("u-101");
+    const afterActiveLogout = manager.getState();
+    assert.equal(afterActiveLogout.mode, "local");
+    assert.equal(afterActiveLogout.accounts.length, 1);
+    assert.equal(afterActiveLogout.activeAccountId, "u-202");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

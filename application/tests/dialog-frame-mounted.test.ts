@@ -398,20 +398,31 @@ test(
                 part.tag === "BUTTON" && part.classes.includes("primary"),
             )!;
             close(
-              input.rect.y,
-              action.rect.y,
-              name + " compact input/action top",
-            );
-            close(
               input.rect.height,
               action.rect.height,
               name + " compact input/action height",
             );
             close(input.rect.height, 32, name + " ordinary control height");
-            assert.ok(
-              root.rect.height < 130,
-              name + " genuine two-row short form",
-            );
+            if (migration) {
+              close(
+                input.rect.y,
+                action.rect.y,
+                name + " compact input/action top",
+              );
+              assert.ok(
+                root.rect.height < 130,
+                name + " genuine two-row short form",
+              );
+            } else {
+              assert.ok(
+                action.rect.y > input.rect.y,
+                name + " standardized vertical footer below input",
+              );
+              assert.ok(
+                root.rect.height <= 220,
+                name + " bounded vertical form height",
+              );
+            }
           }
           if (name === "execution")
             assert.ok(root.classes.includes("library-dialog"));

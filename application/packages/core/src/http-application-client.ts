@@ -59,6 +59,73 @@ const contentPathId = (value: unknown) => {
   return encodeURIComponent(value);
 };
 
+const transientCloudErrorCodes = new Set([
+  "runtime_parking",
+  "cloud_runtime_unavailable",
+  "edge_runtime_sleeping",
+  "runtime_not_ready",
+  "workspace_not_ready",
+  "workspace_not_running",
+  "workspace_admission_unavailable",
+  "workspace_service_unavailable",
+  "workspace_unavailable",
+  "workspace_response_lost",
+  "runtime_response_lost",
+  "storage_busy",
+]);
+
+async function parseApplicationFailure(response: Response): Promise<{
+  message: string;
+  code: string | undefined;
+}> {
+  let message = response.status === 401 ? "登录状态已失效，请重新登录。" : "请求失败。";
+  let code: string | undefined;
+  try {
+    const failure = (await response.json()) as {
+      message?: unknown;
+      code?: unknown;
+      error?: unknown;
+    };
+    const nestedError =
+      failure?.error && typeof failure.error === "object"
+        ? (failure.error as { code?: unknown; message?: unknown })
+        : null;
+    if (typeof failure?.code === "string") code = failure.code;
+    else if (typeof nestedError?.code === "string") code = nestedError.code;
+    else if (typeof failure?.error === "string") code = failure.error;
+
+    if (typeof failure?.message === "string" && failure.message.trim()) {
+      message = failure.message;
+    } else if (
+      typeof nestedError?.message === "string" &&
+      nestedError.message.trim()
+    ) {
+      message = nestedError.message;
+    }
+  } catch {}
+  if (code && transientCloudErrorCodes.has(code)) {
+    message = "云端工作空间正在唤醒中，请稍候重试。";
+  }
+  return { message, code };
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException("aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Only new window replies use this fixed bounded UTF-8 carrier. Legacy/domain
  * HTTP response semantics stay unchanged; UI HTML retains its own 1 MB limit. */
 async function viewResponse(
@@ -199,16 +266,33 @@ export class HttpApplicationClient {
         path = cognitive!.path;
         post(params);
         break;
-      case "platform.bootstrap":
+      case "platform.bootstrap": {
         path = "/api/platform/bootstrap";
-        if (
-          params &&
-          typeof params === "object" &&
-          (params as { includeStartup?: unknown }).includeStartup === true
-        ) {
-          headers["X-Morphz-Startup"] = "1";
+        if (params && typeof params === "object") {
+          const p = params as {
+            includeStartup?: unknown;
+            projectId?: unknown;
+            conversationId?: unknown;
+          };
+          if (p.includeStartup === true) {
+            headers["X-Morphz-Startup"] = "1";
+            if (
+              typeof p.projectId === "string" &&
+              p.projectId &&
+              typeof p.conversationId === "string" &&
+              p.conversationId
+            ) {
+              path +=
+                "?" +
+                query({
+                  projectId: p.projectId,
+                  conversationId: p.conversationId,
+                });
+            }
+          }
         }
         break;
+      }
       case "profile.read":
         path = "/api/profile";
         break;
@@ -999,7 +1083,7 @@ export class HttpApplicationClient {
           "cancelled",
           originalCommandId,
         );
-      const response = await this.request(this.origin + path, {
+      let response = await this.request(this.origin + path, {
         method: verb,
         headers,
         body: data,
@@ -1008,6 +1092,30 @@ export class HttpApplicationClient {
         redirect: "error",
         cache: "no-store",
       });
+      if (
+        !response.ok &&
+        (response.status === 502 || response.status === 503) &&
+        verb === "GET" &&
+        !guarded &&
+        !options.signal?.aborted &&
+        epoch === this.epoch
+      ) {
+        const probe = await parseApplicationFailure(response.clone());
+        if (probe.code && transientCloudErrorCodes.has(probe.code)) {
+          await waitAbortable(1200, options.signal);
+          if (epoch === this.epoch && !options.signal?.aborted) {
+            response = await this.request(this.origin + path, {
+              method: verb,
+              headers,
+              body: data,
+              signal: options.signal,
+              credentials: "include",
+              redirect: "error",
+              cache: "no-store",
+            });
+          }
+        }
+      }
       if (guarded && options.signal?.aborted)
         throw new ApplicationRequestError(
           408,
@@ -1023,13 +1131,7 @@ export class HttpApplicationClient {
           originalCommandId,
         );
       if (!response.ok) {
-        let message = "请求失败。",
-          code: string | undefined;
-        try {
-          const failure = await response.json();
-          if (typeof failure?.message === "string") message = failure.message;
-          if (typeof failure?.code === "string") code = failure.code;
-        } catch {}
+        const { message, code } = await parseApplicationFailure(response);
         if (guarded && options.signal?.aborted)
           throw new ApplicationRequestError(
             408,

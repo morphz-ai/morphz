@@ -79,6 +79,24 @@ export function Dialog({
   );
   useModal(internalRef, initialFocus, open && managedModal, fallbackFocus);
 
+  useEffect(() => {
+    const dialog = internalRef.current;
+    const vv = window.visualViewport;
+    if (!open || !dialog || !vv) return;
+    const updateVisualHeight = () => {
+      dialog.style.setProperty(
+        "--modal-visual-height",
+        `${Math.max(200, Math.round(vv.height) - 24)}px`,
+      );
+    };
+    updateVisualHeight();
+    vv.addEventListener("resize", updateVisualHeight);
+    return () => {
+      vv.removeEventListener("resize", updateVisualHeight);
+      dialog.style.removeProperty("--modal-visual-height");
+    };
+  }, [open]);
+
   const notifyClose = useCallback(() => {
     if (unmountedRef.current || !openRef.current || closedNotified.current)
       return;
@@ -111,6 +129,7 @@ export function Dialog({
       lightDismiss &&
       !busy &&
       dialog &&
+      (event.pointerType !== "mouse" || event.button === 0) &&
       event.target === dialog &&
       isOutsideDialogBox(dialog, event.clientX, event.clientY),
     );

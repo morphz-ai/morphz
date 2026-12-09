@@ -1690,6 +1690,15 @@ pub(in crate::orchestrator::orchestrator) fn stamp_response_annotation_route(
     route: &ActivationRoute,
 ) {
     payload.insert("thread_generation".into(), json!(route.thread_generation));
+    payload.insert("thread_kind".into(), json!(route.thread_kind));
+    payload.insert(
+        "model_output_visibility".into(),
+        json!(if route.internal_child_handoff {
+            "internal"
+        } else {
+            "public"
+        }),
+    );
     payload.insert(
         "response_annotations".into(),
         json!(route.response_annotations),

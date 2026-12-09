@@ -161,6 +161,13 @@ export async function searchContent(
         });
       bodyTotal++;
     }
+    if (
+      !request.sort &&
+      bodyTotal >= bodyOffset + bodyLimit + 1 &&
+      (titleQuotes.size >= wantedTitleIds.size ||
+        scanned >= Math.max(200, (bodyOffset + bodyLimit) * 3))
+    )
+      break;
     const last = candidates.at(-1)!;
     after = {
       objectId: last.objectId,
@@ -193,59 +200,70 @@ export async function searchContent(
     ? selectedBodies.slice(bodyOffset, bodyOffset + bodyLimit)
     : selectedBodies;
   const projectTitles = new Map<string, string>();
-  const bodyHits: SearchHit[] = [];
   for (const row of bodyPage) {
-    // Candidates are an app-owned disposable index, never an access grant.
-    // Hydrate only this page from the exact immutable original and recheck the
-    // live catalog after reading it; a changed page must be searched again.
-    const original = await domain.objects.readObject({
-      credential: actor.credential,
-      objectId: row.objectId,
-      revision: row.revision,
-    });
-    const current = await domain.platform.content(actor, row.contentId);
-    if (
-      original.headRevision !== row.revision ||
-      original.revision !== row.revision ||
-      original.title !== row.title ||
-      original.projectId !== row.projectId ||
-      original.observedVersionRef !== String(row.revision) ||
-      current.revision !== row.catalogRevision ||
-      current.app_object_id !== row.objectId ||
-      current.instance_id !== domain.objectsInstanceId ||
-      current.observed_version_ref !== String(row.revision) ||
-      current.title !== row.title ||
-      current.project_id !== row.projectId ||
-      current.kind !== row.kind ||
-      current.availability !== "available"
-    )
-      throw new DomainError("conflict", "内容已变化，请重新搜索。");
-    let projectTitle = projectTitles.get(row.projectId);
-    if (!projectTitle) {
-      projectTitle = (await domain.platform.getProject(actor, row.projectId))
-        .title;
-      projectTitles.set(row.projectId, projectTitle);
+    if (!projectTitles.has(row.projectId)) {
+      projectTitles.set(
+        row.projectId,
+        (await domain.platform.getProject(actor, row.projectId)).title,
+      );
     }
-    const bodyTerms = terms.filter(
-      (term) => !row.title.toLocaleLowerCase().includes(term),
-    );
-    bodyHits.push({
-      artifactId: row.contentId,
-      projectId: row.projectId,
-      projectTitle,
-      title: row.title,
-      kind: row.kind,
-      revision: row.revision,
-      ...searchExcerpt(
-        contentText(original.content),
-        bodyTerms.length ? bodyTerms : terms,
-      ),
-      matchedIn: request.includeTitles && row.titleMatch ? "title" : "content",
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      source: null,
-    });
   }
+  const bodyHits: SearchHit[] = new Array(bodyPage.length);
+  let bodyCursor = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(4, bodyPage.length) }, async () => {
+      while (bodyCursor < bodyPage.length) {
+        const index = bodyCursor++;
+        const row = bodyPage[index]!;
+        // Candidates are an app-owned disposable index, never an access grant.
+        // Hydrate only this page from the exact immutable original and recheck the
+        // live catalog after reading it; a changed page must be searched again.
+        const original = await domain.objects.readObject({
+          credential: actor.credential,
+          objectId: row.objectId,
+          revision: row.revision,
+        });
+        const current = await domain.platform.content(actor, row.contentId);
+        if (
+          original.headRevision !== row.revision ||
+          original.revision !== row.revision ||
+          original.title !== row.title ||
+          original.projectId !== row.projectId ||
+          original.observedVersionRef !== String(row.revision) ||
+          current.revision !== row.catalogRevision ||
+          current.app_object_id !== row.objectId ||
+          current.instance_id !== domain.objectsInstanceId ||
+          current.observed_version_ref !== String(row.revision) ||
+          current.title !== row.title ||
+          current.project_id !== row.projectId ||
+          current.kind !== row.kind ||
+          current.availability !== "available"
+        )
+          throw new DomainError("conflict", "内容已变化，请重新搜索。");
+        const projectTitle = projectTitles.get(row.projectId)!;
+        const bodyTerms = terms.filter(
+          (term) => !row.title.toLocaleLowerCase().includes(term),
+        );
+        bodyHits[index] = {
+          artifactId: row.contentId,
+          projectId: row.projectId,
+          projectTitle,
+          title: row.title,
+          kind: row.kind,
+          revision: row.revision,
+          ...searchExcerpt(
+            contentText(original.content),
+            bodyTerms.length ? bodyTerms : terms,
+          ),
+          matchedIn:
+            request.includeTitles && row.titleMatch ? "title" : "content",
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+          source: null,
+        };
+      }
+    }),
+  );
   const titleHits = (request.includeTitles ? titles.hits : []).map((hit) => {
     const body = titleQuotes.get(hit.artifactId);
     return body ? { ...hit, ...searchExcerpt(body, terms) } : hit;

@@ -179,7 +179,10 @@ pub(super) async fn ensure_approval_in_transaction(
             && current.action == request.action
             && current.requested == request.requested
             && current.justification == request.justification
-            && (!current.status.is_pending() || current.status == request.pending_status);
+            && (!current.status.is_pending()
+                || current.status == request.pending_status
+                || (current.status == ApprovalStatus::PendingHuman
+                    && request.pending_status == ApprovalStatus::PendingAuto));
         return Ok(if immutable_match {
             ApprovalMutation::Existing(current)
         } else {
@@ -1578,6 +1581,25 @@ impl ExecutionApprovalStore for SqliteStore {
                 .await?
             {
                 let existing = approval_from_row(&existing_row)?;
+                let immutable_match = existing.id == approval.id
+                    && existing.job_id == approval.job_id
+                    && existing.request_digest == approval.request_digest
+                    && existing.policy_digest == approval.policy_digest
+                    && existing.action == approval.action
+                    && existing.requested == approval.requested
+                    && existing.justification == approval.justification
+                    && (!existing.status.is_pending()
+                        || existing.status == approval.pending_status
+                        || (existing.status == ApprovalStatus::PendingHuman
+                            && approval.pending_status == ApprovalStatus::PendingAuto));
+                if !immutable_match {
+                    tx.commit().await?;
+                    return Ok(ExecutionApprovalMutation::Conflict {
+                        job: Some(job),
+                        approval: Some(existing),
+                        reason: "Approval identity 或因果摘要已被不同请求占用".to_string(),
+                    });
+                }
                 let event_created =
                     append_event_idempotent_in_transaction(&mut tx, request_event).await?;
                 tx.commit().await?;

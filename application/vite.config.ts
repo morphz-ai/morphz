@@ -53,9 +53,50 @@ function pdfAssets() {
     },
   };
 }
+function startupPreloadPlugin(): import("vite").Plugin {
+  return {
+    name: "startup-preload-entry",
+    transformIndexHtml: {
+      order: "post",
+      handler(_html, ctx) {
+        if (!ctx.filename.endsWith("index.html")) return;
+        if (ctx.bundle) {
+          const chunk = Object.values(ctx.bundle).find(
+            (item) =>
+              item.type === "chunk" &&
+              item.isEntry &&
+              item.name === "startup-preload",
+          );
+          if (!chunk) return;
+          return [
+            {
+              tag: "script",
+              attrs: {
+                type: "module",
+                crossorigin: true,
+                src: `/${chunk.fileName}`,
+              },
+              injectTo: "head-prepend",
+            },
+          ];
+        }
+        return [
+          {
+            tag: "script",
+            attrs: {
+              type: "module",
+              src: "/src/startup-preload.ts",
+            },
+            injectTo: "head-prepend",
+          },
+        ];
+      },
+    },
+  };
+}
 export default defineConfig({
   root: "apps/web",
-  plugins: [react(), pdfAssets()],
+  plugins: [react(), pdfAssets(), startupPreloadPlugin()],
   css: {
     postcss: {
       plugins: [tailwindcss()],
@@ -72,6 +113,7 @@ export default defineConfig({
       input: {
         app: resolve("apps/web/index.html"),
         ocr: resolve("apps/web/ocr.html"),
+        "startup-preload": resolve("apps/web/src/startup-preload.ts"),
       },
     },
   },

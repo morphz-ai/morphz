@@ -7,6 +7,8 @@ import {
   Dialog,
   DialogClose,
   DialogHeader,
+  DialogTitle,
+  FieldError,
 } from "./components/ui/index.js";
 const PdfAttachment = lazy(() =>
   import("./PdfReader.js").then((m) => ({ default: m.PdfAttachment })),
@@ -74,29 +76,35 @@ function Preview({
   return (
     <Dialog
       className={`attachment-preview-dialog${isImage ? " image-preview-dialog" : ""}`}
-      style={imageSize.style}
+      style={isImage ? imageSize.style : undefined}
       aria-label={`附件预览：${a.name}`}
       lightDismiss
       size="lg"
       onClose={onClose}
     >
-      <DialogHeader className="items-center">
-        <strong className="truncate text-[14px] font-semibold">{a.name}</strong>
+      <DialogHeader>
+        <DialogTitle className="truncate">{a.name}</DialogTitle>
         <DialogClose aria-label="关闭附件预览" onClick={onClose} />
       </DialogHeader>
       {error ? (
-        <p role="alert" className="form-error">{error}</p>
+        <FieldError>{error}</FieldError>
       ) : a.mime === "application/pdf" ? (
-        <Suspense fallback={<p className="text-muted-foreground">正在打开 PDF…</p>}>
+        <Suspense
+          fallback={
+            <p className="text-xs text-muted-foreground py-4">正在打开 PDF…</p>
+          }
+        >
           <PdfAttachment url={url} />
         </Suspense>
       ) : a.mime?.startsWith("text/") ? (
-        <pre className="overflow-auto rounded-control border border-border bg-surface-subtle p-3 text-xs">{text ?? "正在读取…"}</pre>
+        <pre className="max-h-[calc(100dvh-112px)] overflow-auto rounded-control border border-border bg-surface-subtle p-3 text-xs">
+          {text ?? "正在读取…"}
+        </pre>
       ) : (
         <img
           src={url}
           alt={a.name}
-          className="max-h-[75dvh] w-auto rounded-control object-contain"
+          className="w-auto rounded-control object-contain"
           onLoad={imageSize.onLoad}
           onError={() => setError("图片不可读取，请检查连接与访问权限。")}
         />

@@ -1456,6 +1456,22 @@ impl MorphzRuntime {
         };
         self.pending_approval_view(record).await.map(Some)
     }
+
+    pub async fn get_pending_human_approval(
+        &self,
+        id: &str,
+    ) -> Result<Option<PendingHumanApproval>, RuntimeError> {
+        let Some(record) = self
+            .inner
+            .store
+            .get_approval(id)
+            .await?
+            .filter(|record| record.status == crate::memory::ApprovalStatus::PendingHuman)
+        else {
+            return Ok(None);
+        };
+        self.pending_approval_view(record).await.map(Some)
+    }
     pub(in crate::runtime) async fn pending_approval_view(
         &self,
         record: crate::memory::ApprovalRecord,

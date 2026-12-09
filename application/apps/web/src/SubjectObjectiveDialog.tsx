@@ -36,6 +36,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FieldError,
   Textarea,
 } from "./components/ui/index.js";
 
@@ -444,8 +445,9 @@ export function SubjectObjectiveDialog({
                 }
               >
                 <Button
-                  unstyled
-                  className={`icon-button${goal.pendingUserInput ? " needs-input" : ""}`}
+                  variant="ghost"
+                  size="icon"
+                  className={goal.pendingUserInput ? "needs-input" : undefined}
                   ref={
                     goal.pendingUserInput
                       ? observeSupplementAttention
@@ -456,37 +458,37 @@ export function SubjectObjectiveDialog({
                   onClick={() => void supplement()}
                 >
                   {busy === "supplement" ? (
-                    <LoaderCircle className="busy-icon" />
+                    <LoaderCircle className="busy-icon" aria-hidden="true" />
                   ) : (
-                    <MessageSquarePlus />
+                    <MessageSquarePlus aria-hidden="true" />
                   )}
                 </Button>
               </Tooltip>
               <Tooltip label="复制完整目标">
                 <Button
-                  unstyled
-                  className="icon-button"
+                  variant="ghost"
+                  size="icon"
                   aria-label="复制完整目标"
                   disabled={!bodyReady}
                   onClick={() => void copy()}
                 >
-                  <Copy />
+                  <Copy aria-hidden="true" />
                 </Button>
               </Tooltip>
               <Tooltip label={unavailable || (resumable ? "恢复" : "暂停")}>
                 <Button
-                  unstyled
-                  className="icon-button"
+                  variant="ghost"
+                  size="icon"
                   aria-label={resumable ? "恢复" : "暂停"}
                   disabled={disabled || !editable}
                   onClick={() => void control(resumable ? "resume" : "pause")}
                 >
                   {busy === "pause" || busy === "resume" ? (
-                    <LoaderCircle className="busy-icon" />
+                    <LoaderCircle className="busy-icon" aria-hidden="true" />
                   ) : resumable ? (
-                    <Play />
+                    <Play aria-hidden="true" />
                   ) : (
-                    <Pause />
+                    <Pause aria-hidden="true" />
                   )}
                 </Button>
               </Tooltip>
@@ -513,6 +515,7 @@ export function SubjectObjectiveDialog({
                   {
                     label: "删除目标",
                     icon: <Trash2 />,
+                    destructive: true,
                     disabled: disabled || goal.status === "cancelled",
                     onSelect: () => changeView("delete"),
                   },
@@ -523,20 +526,19 @@ export function SubjectObjectiveDialog({
             view !== "delete" && (
               <Tooltip label="返回目标">
                 <Button
-                  unstyled
-                  className="icon-button"
+                  variant="ghost"
+                  size="icon"
                   aria-label="返回目标"
                   disabled={!!busy}
                   onClick={() => changeView("reading")}
                 >
-                  <ArrowLeft />
+                  <ArrowLeft aria-hidden="true" />
                 </Button>
               </Tooltip>
             )
           )}
           <Tooltip label="关闭目标">
             <DialogClose
-              className="icon-button"
               aria-label="关闭目标"
               disabled={!!busy}
               onClick={onClose}
@@ -552,11 +554,7 @@ export function SubjectObjectiveDialog({
           aria-label="完整目标"
           tabIndex={0}
         >
-          {bodyError && (
-            <p role="alert" className="delivery-error">
-              {bodyError}
-            </p>
-          )}
+          {bodyError && <FieldError>{bodyError}</FieldError>}
           {!bodyReady && !bodyError && (
             <p role="status" className="muted">
               正在读取完整目标…
@@ -580,7 +578,7 @@ export function SubjectObjectiveDialog({
           </p>
           <Textarea
             ref={editor}
-            className="subject-objective-editor min-h-[min(140px,32vh)] max-h-[min(44vh,340px)] text-[14px] leading-[1.6]"
+            className="subject-objective-editor"
             aria-label="目标内容"
             value={text}
             disabled={!!busy}
@@ -661,7 +659,6 @@ export function SubjectObjectiveDialog({
           <Button
             ref={cancel}
             variant="secondary"
-            className="secondary-action"
             disabled={!!busy}
             onClick={() => changeView("reading")}
           >
@@ -669,7 +666,6 @@ export function SubjectObjectiveDialog({
           </Button>
           <Button
             variant={view === "delete" ? "destructive" : "primary"}
-            className={`primary${view === "delete" ? " danger" : ""}`}
             disabled={
               disabled ||
               (view === "edit" &&

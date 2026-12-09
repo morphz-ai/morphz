@@ -795,13 +795,14 @@ export function CommentDiscussionPanel({
           aria-expanded={directoryOpen}
           onClick={() => setDirectoryOpen(!directoryOpen)}
         >
-          <MessageCircle size={15} />
+          <MessageCircle size={14} />
           <span>讨论</span>
-          <ChevronDown size={13} />
+          <ChevronDown size={14} />
         </Button>
         <span className="discussion-header-spacer" />
         <Button
-          unstyled
+          variant="ghost"
+          size="icon-sm"
           title="关闭讨论"
           aria-label="关闭讨论"
           onClick={() => {
@@ -809,7 +810,7 @@ export function CommentDiscussionPanel({
             controller.close();
           }}
         >
-          <X size={16} />
+          <X size={14} />
         </Button>
       </header>
       {directoryOpen && (
@@ -989,7 +990,8 @@ export function CommentDiscussionPanel({
         <div className="discussion-error" role="alert">
           {view.error}
           <Button
-            unstyled
+            variant="secondary"
+            size="xs"
             onClick={() =>
               view.pending ? void controller.send() : controller.retryRead()
             }
@@ -1027,7 +1029,6 @@ export function CommentDiscussionPanel({
           {!view.submitted && (
             <label>
               <Checkbox
-                unstyled
                 checked={view.publish}
                 disabled={!!view.pending}
                 onChange={(event) => controller.publish(event.target.checked)}
@@ -1048,7 +1049,7 @@ export function CommentDiscussionPanel({
             title="发送"
             aria-label="发送讨论消息"
           >
-            <ArrowUp size={17} />
+            <ArrowUp size={16} />
           </Button>
         </div>
       </form>

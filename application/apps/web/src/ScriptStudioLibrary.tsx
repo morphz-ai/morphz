@@ -72,7 +72,8 @@ export function ScriptStudioLibrary({
         <span role="status">{directory.count ?? matches.length} 部剧本</span>
         {query && (
           <Button
-            unstyled
+            variant="ghost"
+            size="sm"
             type="button"
             className="text-button"
             onClick={() => onQuery("")}
@@ -84,7 +85,10 @@ export function ScriptStudioLibrary({
       </div>
       {directory.error && (
         <p className="script-error" role="alert">
-          {directory.error} <Button unstyled onClick={directory.retry}>重试</Button>
+          {directory.error}{" "}
+          <Button variant="secondary" size="xs" onClick={directory.retry}>
+            重试
+          </Button>
         </p>
       )}
       {matches.length ? (
@@ -114,9 +118,10 @@ export function ScriptStudioLibrary({
       ) : null}
       {directory.nextCursor && (
         <Button
-          unstyled
+          variant="outline"
+          size="sm"
           type="button"
-          className="outline-button content-load-more"
+          className="content-load-more"
           disabled={directory.busy}
           onClick={() => void directory.loadMore()}
         >

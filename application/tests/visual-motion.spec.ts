@@ -41,7 +41,7 @@ test("半开历史透出真实画布，固定和短窗口仍然悬浮，不缩�
     opacity: getComputedStyle(el).opacity,
   }));
   expect(backdrop.fill).toMatch(/rgba\(.+, 0\.[0-9]+\)/);
-  expect(backdrop.blur).toContain("blur(20px)");
+  expect(backdrop.blur).toContain("blur(24px)");
   const h = (await history.boundingBox())!;
   const m = (await main.boundingBox())!;
   const c = (await composer.boundingBox())!;

@@ -10,6 +10,8 @@ import {
   DialogClose,
   DialogHeader,
   DialogTitle,
+  Field,
+  FieldError,
   Input,
 } from "./components/ui/index.js";
 export function ConnectionDetails({
@@ -33,6 +35,9 @@ export function ConnectionDetails({
     >
       {models ? (
         <ModelSettings
+          isCloudWorkspace={Boolean(
+            client.boot?.capabilities.cloudWorkspaceProjection,
+          )}
           onChanged={() => void client.refresh()}
           onBusy={setModelBusy}
           exitLocked={modelBusy}
@@ -121,8 +126,10 @@ export function ConnectionSettings({
     setBusy(true);
     setError("");
     try {
-      await latest.current.refresh();
-      if (pending.signal.aborted) return;
+      if (!latest.current.online) {
+        await latest.current.refresh();
+        if (pending.signal.aborted) return;
+      }
       const value = await latest.current.checkConnection(pending.signal);
       if (!pending.signal.aborted) setDetails(value);
     } catch (e) {
@@ -219,31 +226,39 @@ export function ConnectionSettings({
     "activity-history": "GET /api/admin/contexts/:context/scheduler · 历史分页",
     "activity-projection": "应用内状态投影",
   };
-  return (
+  const headerContent = (
+    <>
+      {embedded ? (
+        <h2>智能体连接</h2>
+      ) : (
+        <DialogTitle>连接详情</DialogTitle>
+      )}
+      <div className="dialog-actions flex items-center gap-1.5">
+        <Button
+          ref={checkButton}
+          variant="secondary"
+          size="sm"
+          className="secondary-action"
+          disabled={busy}
+          onClick={() => void check()}
+        >
+          <RefreshCw size={14} aria-hidden="true" />
+          {busy ? "检查中…" : !client.online ? "重新连接" : "检查连接"}
+        </Button>
+        {!embedded && (
+          <DialogClose
+            ref={closeButton}
+            aria-label="关闭连接详情"
+            disabled={busy && editing}
+            onClick={onClose}
+          />
+        )}
+      </div>
+    </>
+  );
+  const bodyContent = (
     <div ref={body} className="connection-settings">
-      <DialogHeader className="items-center">
-        <DialogTitle>{embedded ? "智能体连接" : "连接详情"}</DialogTitle>
-        <div className="dialog-actions flex items-center gap-1.5">
-          <Button
-            unstyled
-            ref={checkButton}
-            className="secondary-action"
-            disabled={busy}
-            onClick={() => void check()}
-          >
-            <RefreshCw size={14} />
-            {busy ? "检查中…" : !client.online ? "重新连接" : "检查连接"}
-          </Button>
-          {!embedded && (
-            <DialogClose
-              ref={closeButton}
-              aria-label="关闭连接详情"
-              disabled={busy && editing}
-              onClick={onClose}
-            />
-          )}
-        </div>
-      </DialogHeader>
+      {embedded && <header>{headerContent}</header>}
       <dl className="connection-facts">
         <dt>应用数据</dt>
         <dd>{client.online ? "可访问" : "暂不可访问"}</dd>
@@ -263,10 +278,20 @@ export function ConnectionSettings({
         (details.state !== "connected" ||
           ["not-configured", "unavailable"].includes(details.modelState)) && (
           <p className="muted">
-            请联系此工作空间的管理员检查连接和模型配置，然后重新检查。
+            {Boolean(client.boot?.capabilities.cloudWorkspaceProjection)
+              ? details.state !== "connected"
+                ? "尚未连接到工作空间，请点击“重新检查”或稍后重试。"
+                : details.modelState === "not-configured"
+                  ? details.modelSettingsAvailable
+                    ? "尚未配置默认模型，点击下方“设置模型”即可完成配置。"
+                    : "尚未配置默认模型，请先完成模型配置。"
+                  : details.modelSettingsAvailable
+                    ? "当前默认模型暂不可用，请在下方“设置模型”中检查或切换模型。"
+                    : "当前默认模型暂不可用，请点击“重新检查”或稍后重试。"
+              : "请联系此工作空间的管理员检查连接和模型配置，然后重新检查。"}
           </p>
         )}
-      {error && <p role="alert">{error}</p>}
+      {error && <FieldError className="mt-2">{error}</FieldError>}
       {failure && (
         <details className="connection-read-failure" open>
           <summary>
@@ -305,23 +330,22 @@ export function ConnectionSettings({
             void save();
           }}
         >
-          <label>
+          <Field>
             运行服务地址
             <Input
-              unstyled
               ref={addressInput}
               type="url"
               value={endpoint}
               readOnly={!!details?.endpoint}
               required
+              className="read-only:bg-surface-subtle read-only:text-muted-foreground"
               placeholder="http://127.0.0.1:18089"
               onChange={(event) => setEndpoint(event.target.value)}
             />
-          </label>
-          <label>
+          </Field>
+          <Field>
             连接凭据
             <Input
-              unstyled
               ref={credentialInput}
               type="password"
               value={token}
@@ -330,14 +354,14 @@ export function ConnectionSettings({
               spellCheck={false}
               onChange={(event) => setToken(event.target.value)}
             />
-          </label>
+          </Field>
           <small className="muted">
             使用本机运行服务提供的连接凭据，不是模型 API Key。
           </small>
           <div className="dialog-actions">
             <Button
-              unstyled
               type="button"
+              variant="secondary"
               className="secondary-action"
               disabled={busy}
               onClick={() => {
@@ -348,8 +372,8 @@ export function ConnectionSettings({
               取消设置
             </Button>
             <Button
-              unstyled
               type="submit"
+              variant="primary"
               className="primary"
               disabled={
                 busy || !client.online || !endpoint.trim() || !token.trim()
@@ -360,16 +384,16 @@ export function ConnectionSettings({
           </div>
         </form>
       ) : (
-        <div className="connection-actions">
+        <div className="connection-actions mt-2.5">
           {client.online && details?.configurable && (
             <Button
-              unstyled
               ref={setupButton}
+              variant="secondary"
               className="secondary-action"
               disabled={busy}
               onClick={startEditing}
             >
-              <Settings2 size={14} />
+              <Settings2 size={14} aria-hidden="true" />
               {setupLabel}
             </Button>
           )}
@@ -377,13 +401,13 @@ export function ConnectionSettings({
             details?.state === "connected" &&
             details.modelSettingsAvailable && (
               <Button
-                unstyled
+                variant="secondary"
                 className="secondary-action"
                 disabled={busy}
                 title="管理账号和默认模型"
                 onClick={onModels}
               >
-                <Settings2 size={14} />
+                <Settings2 size={14} aria-hidden="true" />
                 设置模型
               </Button>
             )}
@@ -406,5 +430,12 @@ export function ConnectionSettings({
         </small>
       )}
     </div>
+  );
+  if (embedded) return bodyContent;
+  return (
+    <>
+      <DialogHeader>{headerContent}</DialogHeader>
+      {bodyContent}
+    </>
   );
 }

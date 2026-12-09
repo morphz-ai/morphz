@@ -179,8 +179,8 @@ test("全宽输入、单底栏与执行设置在明暗和窄窗口中可用", as
       await expect(tools).toHaveCSS(
         "background-color",
         theme === "dark"
-          ? "rgba(34, 34, 39, 0.94)"
-          : "rgba(255, 255, 255, 0.94)",
+          ? "rgba(22, 22, 27, 0.74)"
+          : "rgba(255, 255, 255, 0.76)",
       );
       await expect(tools).toHaveCSS("box-shadow", "none");
       const menu = await openComposerSettings(page);
@@ -202,7 +202,7 @@ test("全宽输入、单底栏与执行设置在明暗和窄窗口中可用", as
       await expect(composer.locator(".brand-mark")).toHaveCount(0);
       expect(
         await composer.evaluate((el) => getComputedStyle(el).boxShadow),
-      ).toBe("none");
+      ).not.toBe("none");
       await page.screenshot({
         path: `test-results/composer-clean-${theme}-${width}.png`,
       });

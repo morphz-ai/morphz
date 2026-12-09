@@ -355,7 +355,7 @@ export function ObjectCollection({
               {undo.mode === "rename" ? "已重命名" : "已设置项目"}：
               {undo.old.value.title}
             </span>
-            <Button unstyled disabled={busy} onClick={() => void undoChange()}>
+            <Button variant="secondary" size="xs" disabled={busy} onClick={() => void undoChange()}>
               撤销
             </Button>
             <Button
@@ -376,7 +376,7 @@ export function ObjectCollection({
         {directory.error && (
           <p className="content-search-note" role="alert">
             {directory.error}{" "}
-            <Button unstyled onClick={directory.retry}>
+            <Button variant="secondary" size="xs" onClick={directory.retry}>
               重试
             </Button>
           </p>
@@ -384,7 +384,7 @@ export function ObjectCollection({
         {directory.searchError && (
           <p className="content-search-note" role="alert">
             {directory.searchError}{" "}
-            <Button unstyled onClick={directory.retry}>
+            <Button variant="secondary" size="xs" onClick={directory.retry}>
               重试
             </Button>
           </p>
@@ -702,6 +702,18 @@ export function ObjectCollection({
             );
           })}
         </div>
+        {!visible.length &&
+          directory.busy &&
+          !directory.error &&
+          !directory.searchError && (
+            <div
+              className="empty-state mt-4 flex items-center justify-center gap-2 py-8 text-sm opacity-75"
+              role="status"
+              aria-live="polite"
+            >
+              <span>正在加载内容…</span>
+            </div>
+          )}
         {!visible.length &&
           !directory.busy &&
           !directory.error &&

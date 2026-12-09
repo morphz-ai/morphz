@@ -1,5 +1,6 @@
 import { useId, useRef } from "react";
 import { MessageSquarePlus, Send, X, LoaderCircle } from "lucide-react";
+import { Tooltip } from "./ui/Tooltip.js";
 import { Button, Textarea } from "./components/ui/index.js";
 
 /** Legacy waits did not save a question body. Say so instead of constructing
@@ -33,6 +34,7 @@ export function LegacyUserInputDialog({
   const inputId = useId();
   return (
     <section
+      tabIndex={-1}
       className="composer-question user-input-composer"
       aria-label="补充问题"
       aria-busy={reading || busy}
@@ -62,21 +64,27 @@ export function LegacyUserInputDialog({
       >
         <header>
           <MessageSquarePlus size={16} aria-hidden="true" />
-          <span className="user-input-composer-target" title={title}>
+          <span
+            tabIndex={0}
+            className="user-input-composer-target"
+            title={title}
+          >
             {title}
           </span>
-          <Button
-            unstyled
-            type="button"
-            className="icon-button"
-            aria-label="关闭，稍后回复"
-            onClick={onClose}
-          >
-            <X size={18} />
-          </Button>
+          <Tooltip label="关闭，稍后回复">
+            <Button
+              unstyled
+              type="button"
+              className="icon-button"
+              aria-label="关闭，稍后回复"
+              onClick={onClose}
+            >
+              <X size={18} aria-hidden="true" />
+            </Button>
+          </Tooltip>
         </header>
         <div className="user-input-composer-body" ref={body}>
-          <p>
+          <p className="text-xs text-muted-foreground mb-2">
             {reading
               ? "正在确认待答问题…"
               : legacy
@@ -93,6 +101,7 @@ export function LegacyUserInputDialog({
                 id={inputId}
                 rows={3}
                 maxLength={8000}
+                placeholder="输入回答…"
                 value={value}
                 disabled={!available || busy || frozen}
                 onChange={(event) => onChange(event.target.value)}
@@ -107,15 +116,14 @@ export function LegacyUserInputDialog({
           <Button
             unstyled
             type="submit"
-            className="primary"
             disabled={
               reading || busy || (!frozen && (!available || !value.trim()))
             }
           >
             {busy ? (
-              <LoaderCircle className="spin" size={15} />
+              <LoaderCircle className="spin" size={15} aria-hidden="true" />
             ) : (
-              <Send size={15} />
+              <Send size={15} aria-hidden="true" />
             )}
             {busy ? "发送中" : frozen ? "核对投递" : "发送"}
           </Button>
