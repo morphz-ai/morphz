@@ -71,7 +71,7 @@ export function SettingsDialog({
       ? [
           {
             id: "cloud" as const,
-            label: window.morphzDesktop?.cloud ? "云端账号" : "云端执行节点",
+            label: window.morphzDesktop?.cloud ? "云端账号" : "执行节点",
             icon: Cloud,
           },
         ]

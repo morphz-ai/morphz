@@ -163,7 +163,7 @@ export function ComposerExecutionSettings({
                 [
                   target.isLocalEdge && target.hostName ? target.hostName : "",
                   target.workspaceRoot
-                    ? `默认工作目录：${target.workspaceRoot}`
+                    ? `工作目录：${target.workspaceRoot}`
                     : "",
                 ]
                   .filter(Boolean)

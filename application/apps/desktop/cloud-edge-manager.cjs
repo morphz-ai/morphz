@@ -589,7 +589,7 @@ class CloudEdgeManager {
       holderPid: null,
       holderOwner: null,
       holderWorkspace: null,
-      error: "此电脑节点已在云端移除，请重新开启连接或重新配对。",
+      error: "当前电脑已在云端移除，如需继续使用请打开连接开关。",
     });
   }
 
@@ -822,7 +822,7 @@ class CloudEdgeManager {
           finish({
             ok: false,
             reason: "revoked",
-            message: "此电脑节点已在云端移除，请重新开启连接或重新配对。",
+            message: "当前电脑已在云端移除，如需继续使用请打开连接开关。",
           });
           return;
         }

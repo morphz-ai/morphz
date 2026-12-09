@@ -152,6 +152,12 @@
     overscroll-behavior: contain;
   }
 
+  html:has(dialog:modal[open]),
+  body:has(dialog:modal[open]) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
   .app .create-dialog::backdrop,
   .app .search-dialog::backdrop {
     background: var(--studio-popup-backdrop);
@@ -454,6 +460,49 @@
     flex-shrink: 0;
   }
 
+  .app .add-node-dialog {
+    container-type: inline-size;
+  }
+
+  .app .add-node-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    max-height: min(
+      680px,
+      var(--modal-max-height, calc(100dvh - 24px)),
+      var(--modal-visual-height, calc(100dvh - 24px))
+    );
+    overflow: hidden;
+  }
+
+  .app .add-node-dialog > [data-slot="dialog-header"],
+  .app .add-node-dialog > [data-slot="dialog-footer"] {
+    flex-shrink: 0;
+  }
+
+  .app .add-node-dialog > [data-slot="dialog-body"] {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    padding: 4px 2px 8px;
+  }
+
+  .app .add-node-dialog > [data-slot="dialog-footer"] {
+    margin-top: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--studio-border);
+  }
+
+  @media (max-width: 640px) {
+    .app .add-node-dialog {
+      width: calc(100vw - 24px);
+      max-width: calc(100vw - 24px);
+    }
+  }
+
   .settings-layout {
     display: grid;
     grid-template-columns: 144px minmax(0, 1fr);
@@ -512,6 +561,8 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
     padding: 2px 4px 2px 2px;
     margin: -2px;
     display: flex;
@@ -603,6 +654,13 @@
   }
 
   @media (max-width: 560px) {
+    .app .settings-dialog[open] {
+      height: min(
+        680px,
+        var(--modal-max-height, calc(100dvh - 24px)),
+        var(--modal-visual-height, calc(100dvh - 24px))
+      );
+    }
     .settings-layout {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr);

@@ -876,15 +876,15 @@ export function BrowserHost({
                       在新标签页打开
                     </a>
                   ) : (
-                    <p>该网站链接协议不受支持或包含不安全凭据，无法打开。</p>
+                    <p>该网址格式不受支持，无法打开。</p>
                   );
                 })()}
-                <p>网页内置浏览需要桌面应用。</p>
+                <p>内置浏览器仅支持桌面端。</p>
               </div>
             ))}
           {!desktop && !artifact && (
             <p>
-              内嵌浏览器与智能体协助需在桌面应用中使用；网页版可直接输入网址或点击收藏在新标签页打开。
+              内置浏览器与 Agent 协助仅支持桌面端；在网页版中点击收藏或输入网址将在新标签页打开。
             </p>
           )}
           {!artifact && startBookmarks.length > 0 && (
@@ -1020,7 +1020,7 @@ function parseExternalWebUrl(rawUrl: string): URL {
     throw new Error("仅支持打开 http 或 https 网页链接。");
   }
   if (parsed.username || parsed.password) {
-    throw new Error("不支持包含账号密码凭据的网页链接。");
+    throw new Error("不支持包含账号密码的网址。");
   }
   return parsed;
 }

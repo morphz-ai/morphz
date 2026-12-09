@@ -710,11 +710,11 @@ function WorkspaceLogin({
     return (
       <main className="connection-screen">
         <BrandMark />
-        <h1>云端登录状态已过期</h1>
+        <h1>登录状态已过期</h1>
         <p className="connection-status">
           {cloudState.loginFlow
             ? `请在打开的浏览器窗口中完成 GitHub 授权${cloudState.loginFlow.userCode ? `（验证码 ${cloudState.loginFlow.userCode}）` : ""}…`
-            : "请重新完成云端账号登录，或先切换回本机工作空间。"}
+            : "请登录云端账号以继续使用，或先切回本机工作空间。"}
         </p>
         {(error || cloudState.error || client.error) && (
           <p className="text-xs text-destructive" role="alert">
@@ -743,7 +743,7 @@ function WorkspaceLogin({
                 }
               }}
             >
-              重新登录云端账号
+              登录云端账号
             </Button>
           ) : (
             <Button
@@ -796,16 +796,14 @@ function WorkspaceLogin({
               try {
                 const ok = await client.refresh();
                 if (!ok) {
-                  setError(
-                    client.error || "重新连接失败，请重新登录云端账号。",
-                  );
+                  setError(client.error || "尚未恢复登录，请先完成登录。");
                 }
               } finally {
                 setBusy(false);
               }
             }}
           >
-            {busy ? "正在重连…" : "重新连接"}
+            {busy ? "刷新中…" : "刷新连接"}
           </Button>
         </div>
       </main>
@@ -818,9 +816,9 @@ function WorkspaceLogin({
     return (
       <main className="connection-screen">
         <BrandMark />
-        <h1>云端登录状态已过期</h1>
+        <h1>登录状态已过期</h1>
         <p className="connection-status">
-          请重新完成云端账号登录以继续访问工作空间，未发送的草稿已保留在本地。
+          请登录以继续使用，未发送的草稿已保留在本地。
         </p>
         {(error || client.error) && (
           <p className="text-xs text-destructive" role="alert">
@@ -834,7 +832,7 @@ function WorkspaceLogin({
             disabled={busy}
             onClick={() => window.location.assign(loginHref)}
           >
-            重新登录云端账号
+            前往登录
           </Button>
           <Button
             type="button"
@@ -846,22 +844,20 @@ function WorkspaceLogin({
               try {
                 const ok = await client.refresh();
                 if (!ok) {
-                  setError(
-                    client.error || "重新连接失败，请点击左侧按钮重新登录。",
-                  );
+                  setError(client.error || "尚未恢复登录，请先完成登录。");
                 }
               } catch (cause) {
                 setError(
                   cause instanceof Error
                     ? cause.message
-                    : "重新连接失败，请点击左侧按钮重新登录。",
+                    : "尚未恢复登录，请先完成登录。",
                 );
               } finally {
                 setBusy(false);
               }
             }}
           >
-            {busy ? "正在重连…" : "重新连接"}
+            {busy ? "刷新中…" : "刷新连接"}
           </Button>
         </div>
       </main>
@@ -3273,7 +3269,7 @@ function WorkspaceApp({
         ? cloudState?.hasSession
           ? "云端账号"
           : "登录云端账号"
-        : "云端执行节点",
+        : "执行节点",
     cloudBadge:
       typeof window !== "undefined" && window.morphzDesktop?.cloud
         ? cloudState?.hasSession
@@ -4427,7 +4423,7 @@ function WorkspaceApp({
                             role="status"
                           >
                             <span>
-                              当前云端工作空间尚未配置默认模型，配置后即可开始对话。
+                              尚未配置默认模型，配置后即可开始对话。
                             </span>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <Button

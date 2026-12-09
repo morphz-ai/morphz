@@ -15,7 +15,9 @@ import {
   Badge,
   Button,
   Dialog,
+  DialogBody,
   DialogClose,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   FieldError,
@@ -118,17 +120,17 @@ function formatCountdown(expiresAt: string, nowMs: number): {
 } {
   const target = Date.parse(expiresAt);
   if (!Number.isFinite(target)) {
-    return { expired: false, text: "有效期 10 分钟" };
+    return { expired: false, text: "10 分钟内有效" };
   }
   const diffSec = Math.max(0, Math.floor((target - nowMs) / 1000));
   if (diffSec <= 0) {
-    return { expired: true, text: "配对码已过期，请点击重新生成" };
+    return { expired: true, text: "命令已过期，请点击生成配对命令" };
   }
   const min = Math.floor(diffSec / 60);
   const sec = diffSec % 60;
   return {
     expired: false,
-    text: `剩余有效时间 ${min}:${String(sec).padStart(2, "0")}`,
+    text: `${min}:${String(sec).padStart(2, "0")} 后过期`,
   };
 }
 
@@ -200,11 +202,11 @@ export function CloudSandboxPanel({
       (!status.quota.sandboxEnabled || status.quota.maxSandboxes <= 0),
   );
   const badge = !status
-    ? { label: loading ? "读取中…" : "未知", variant: "outline" as const }
+    ? { label: loading ? "加载中…" : "未知", variant: "outline" as const }
     : !status.available
-      ? { label: "环境未启用", variant: "outline" as const }
+      ? { label: "暂不可用", variant: "outline" as const }
       : quotaDisabled && !status.enabled
-        ? { label: "配额未开通", variant: "outline" as const }
+        ? { label: "未开通", variant: "outline" as const }
         : status.enabled && status.running
           ? { label: "运行中", variant: "accent" as const }
           : status.enabled
@@ -217,7 +219,7 @@ export function CloudSandboxPanel({
         <div className="flex items-center gap-2">
           <Cloud size={15} aria-hidden="true" />
           <span className="text-sm font-medium text-foreground">
-            云端托管沙盒
+            云端沙盒
           </span>
           <Badge variant={badge.variant}>{badge.label}</Badge>
         </div>
@@ -232,14 +234,13 @@ export function CloudSandboxPanel({
             className={`mr-1 ${loading ? "animate-spin" : ""}`}
             aria-hidden="true"
           />
-          刷新状态
+          刷新
         </Button>
       </div>
 
       {!compact && (
         <p className="text-xs leading-relaxed text-muted-foreground">
-          云端沙盒无需在本地安装软件即可直接执行命令、读写{" "}
-          <code>/workspace</code> 与处理文件，空闲后会自动休眠以节省资源。
+          无需在本地安装软件，开启后即可在云端运行命令和处理文件，闲置一段时间后会自动休眠。
         </p>
       )}
 
@@ -250,11 +251,11 @@ export function CloudSandboxPanel({
 
       {status && !status.available ? (
         <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-          当前云端部署暂未开放托管沙盒容器，请接入本地执行节点后继续使用。
+          当前暂未开放云端沙盒，你可以接入自己的电脑作为执行节点。
         </p>
       ) : status && quotaDisabled && !status.enabled ? (
         <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-          当前账号内测配额暂未包含云端沙盒；你仍可无限接入自己的电脑节点。
+          当前账号暂未开通云端沙盒，你可以接入自己的电脑作为执行节点。
         </p>
       ) : status ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2.5 text-xs">
@@ -262,9 +263,9 @@ export function CloudSandboxPanel({
             <div className="font-medium text-foreground">
               {status.enabled
                 ? status.running
-                  ? "沙盒当前在线，可直接用于对话工具执行"
-                  : "沙盒已开启（当前处于休眠快照状态）"
-                : "尚未启用云端沙盒"}
+                  ? "已就绪，可在对话中直接使用"
+                  : "当前处于休眠状态，有任务时会自动唤醒"
+                : "开启后可直接在云端运行命令和处理文件"}
             </div>
             {status.nodeId && (
               <div className="font-mono text-[11px] text-muted-foreground break-all">
@@ -284,7 +285,7 @@ export function CloudSandboxPanel({
                 }
               >
                 <Power size={13} className="mr-1" aria-hidden="true" />
-                {acting ? "正在开启…" : "开启云端沙盒"}
+                {acting ? "开启中…" : "开启"}
               </Button>
             ) : (
               <>
@@ -298,7 +299,7 @@ export function CloudSandboxPanel({
                     }
                   >
                     <Power size={13} className="mr-1" aria-hidden="true" />
-                    {acting ? "唤醒中…" : "立即唤醒"}
+                    {acting ? "唤醒中…" : "唤醒"}
                   </Button>
                 ) : (
                   <Button
@@ -308,12 +309,12 @@ export function CloudSandboxPanel({
                     onClick={() =>
                       void runSandboxAction(
                         "checkpoint",
-                        "保存沙盒快照失败。",
+                        "保存沙盒状态失败。",
                       )
                     }
                   >
                     <Save size={13} className="mr-1" aria-hidden="true" />
-                    {acting ? "保存中…" : "保存快照"}
+                    {acting ? "保存中…" : "保存状态"}
                   </Button>
                 )}
                 <Button
@@ -371,7 +372,7 @@ function CommandCopyBox({
           )}
         </Button>
       </div>
-      <pre className="overflow-x-auto rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground select-all whitespace-pre-wrap break-all">
+      <pre className="overflow-x-hidden rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground select-all whitespace-pre-wrap break-all">
         {command}
       </pre>
     </div>
@@ -394,6 +395,10 @@ export function AddExecutionNodeDialog({
   const [nodeName, setNodeName] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [pairing, setPairing] = useState<EdgePairingResult | null>(null);
+  const [generatedParams, setGeneratedParams] = useState<{
+    nodeName: string;
+    workspace: string;
+  } | null>(null);
   const [pairingLoading, setPairingLoading] = useState(false);
   const [pairingError, setPairingError] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -416,6 +421,7 @@ export function AddExecutionNodeDialog({
         if (cleanWorkspace) body.workspace = cleanWorkspace;
         const result = await requestCloudEdgePairing(body);
         setPairing(result);
+        setGeneratedParams({ nodeName: cleanName, workspace: cleanWorkspace });
         setNowMs(Date.now());
       } catch (cause) {
         setPairingError(friendlyCloudError(cause, "生成配对命令失败。"));
@@ -478,10 +484,21 @@ export function AddExecutionNodeDialog({
     ? formatCountdown(pairing.expiresAt, nowMs)
     : null;
   const primaryCommand = pairing?.installCommand || pairing?.cliCommand || "";
+  const paramsChanged = Boolean(
+    pairing &&
+      generatedParams &&
+      (nodeName.trim() !== generatedParams.nodeName ||
+        workspace.trim() !== generatedParams.workspace),
+  );
+  const pairingButtonLabel = pairingLoading
+    ? "生成中…"
+    : paramsChanged
+      ? "更新配对命令"
+      : "生成配对命令";
 
   return (
     <Dialog
-      className="settings-dialog"
+      className="add-node-dialog"
       aria-labelledby={titleId}
       onClose={onClose}
       size="lg"
@@ -491,9 +508,9 @@ export function AddExecutionNodeDialog({
         <DialogClose aria-label="关闭添加执行节点" onClick={onClose} />
       </DialogHeader>
 
-      <div className="space-y-4 px-5 pb-5 pt-2">
+      <DialogBody className="space-y-4">
         <div
-          className="inline-flex rounded-lg border border-border bg-muted/40 p-1"
+          className="inline-flex w-fit rounded-lg border border-border bg-muted/40 p-1"
           role="tablist"
           aria-label="执行节点类型"
         >
@@ -517,7 +534,7 @@ export function AddExecutionNodeDialog({
             }}
           >
             <Laptop size={14} aria-hidden="true" />
-            添加我的电脑
+            我的电脑
           </button>
           <button
             type="button"
@@ -538,68 +555,82 @@ export function AddExecutionNodeDialog({
         {tab === "device" ? (
           <div className="space-y-3">
             <p className="text-xs leading-relaxed text-muted-foreground">
-              在你自己的 Mac 或 Linux 电脑终端执行下方一键安装命令，即可把该电脑绑定为当前云端工作空间的执行节点。默认注册为开机自启的用户级后台服务。
+              在 Mac 或 Linux 电脑的终端运行下方命令，即可将这台电脑接入 Morphz。安装后默认在后台运行并随开机启动。
             </p>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-foreground">
-                  节点名称（可选）
-                </span>
-                <Input
-                  value={nodeName}
-                  maxLength={100}
-                  placeholder="默认使用电脑主机名"
-                  disabled={pairingLoading}
-                  onChange={(e) => setNodeName(e.target.value)}
-                />
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-foreground">
-                  默认工作目录（可选）
-                </span>
-                <Input
-                  value={workspace}
-                  maxLength={512}
-                  placeholder="默认 ~/.morphz/workspace"
-                  disabled={pairingLoading}
-                  onChange={(e) => setWorkspace(e.target.value)}
-                />
-              </label>
-            </div>
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!pairingLoading) void generatePairing();
+              }}
+            >
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">
+                    设备名称（可选）
+                  </span>
+                  <Input
+                    value={nodeName}
+                    maxLength={100}
+                    placeholder="默认使用电脑名称"
+                    disabled={pairingLoading}
+                    onChange={(e) => setNodeName(e.target.value)}
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">
+                    工作目录（可选）
+                  </span>
+                  <Input
+                    value={workspace}
+                    maxLength={512}
+                    placeholder="默认 ~/.morphz/workspace"
+                    disabled={pairingLoading}
+                    onChange={(e) => setWorkspace(e.target.value)}
+                  />
+                </label>
+              </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={pairingLoading}
-                onClick={() => void generatePairing()}
-              >
-                <RefreshCw
-                  size={13}
-                  className={`mr-1 ${pairingLoading ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
-                {pairing ? "重新生成配对命令" : "生成配对命令"}
-              </Button>
-              {countdown && (
-                <span
-                  className={`text-xs ${
-                    countdown.expired
-                      ? "font-medium text-destructive"
-                      : "text-muted-foreground"
-                  }`}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant={paramsChanged ? "primary" : "outline"}
+                  disabled={pairingLoading}
                 >
-                  {countdown.text}
-                </span>
+                  <RefreshCw
+                    size={13}
+                    className={`mr-1 ${pairingLoading ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  {pairingButtonLabel}
+                </Button>
+                {countdown && (
+                  <span
+                    className={`text-xs ${
+                      countdown.expired
+                        ? "font-medium text-destructive"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {countdown.text}
+                  </span>
+                )}
+              </div>
+
+              {paramsChanged && !pairingLoading && (
+                <p className="text-xs text-muted-foreground">
+                  修改名称或工作目录后，请点击「更新配对命令」应用。
+                </p>
               )}
-            </div>
+            </form>
 
             {pairingError && <FieldError>{pairingError}</FieldError>}
 
             {primaryCommand && (
               <CommandCopyBox
-                label="终端一键安装并启动（推荐）"
+                label="终端安装命令"
                 command={primaryCommand}
                 copyId="install"
                 copiedKey={copiedKey}
@@ -615,12 +646,12 @@ export function AddExecutionNodeDialog({
                     className="mr-1.5 inline-block"
                     aria-hidden="true"
                   />
-                  查看前台调试或手动 CLI 命令
+                  其他运行方式
                 </summary>
                 <div className="mt-2.5 space-y-2.5">
                   {pairing.foregroundCommand && (
                     <CommandCopyBox
-                      label="仅本次前台运行（不注册后台服务）"
+                      label="仅前台运行（不安装为后台服务）"
                       command={pairing.foregroundCommand}
                       copyId="foreground"
                       copiedKey={copiedKey}
@@ -629,7 +660,7 @@ export function AddExecutionNodeDialog({
                   )}
                   {pairing.cliCommand && (
                     <CommandCopyBox
-                      label="已安装 morphz-edge 时的手动命令"
+                      label="已安装 morphz-edge 时直接运行"
                       command={pairing.cliCommand}
                       copyId="cli"
                       copiedKey={copiedKey}
@@ -644,32 +675,12 @@ export function AddExecutionNodeDialog({
 
             <div className="space-y-1 text-[11px] leading-relaxed text-muted-foreground">
               <div>
-                • 同一台电脑若此前已配对过，重复运行一键安装命令时会自动跳过过期配对码并直接重启后台服务。
+                • 同一台电脑若已接入过，再次运行安装命令会自动直接重启，无需再次配对。
               </div>
               <div>
-                • 日常管理可执行{" "}
-                <code>morphz-edge service status --online</code>、
-                <code>morphz-edge service restart</code> 或{" "}
-                <code>morphz-edge service stop</code>。
+                • 常用命令：<code>morphz-edge service status</code> /{" "}
+                <code>restart</code> / <code>stop</code>
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-              <Button size="sm" variant="ghost" onClick={onClose}>
-                关闭
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  invalidateExecutionTargetsCache();
-                  onNodeChanged?.();
-                  onClose();
-                }}
-              >
-                <RefreshCw size={13} className="mr-1" aria-hidden="true" />
-                我已运行，刷新节点列表
-              </Button>
             </div>
           </div>
         ) : (
@@ -679,14 +690,29 @@ export function AddExecutionNodeDialog({
                 onNodeChanged?.();
               }}
             />
-            <div className="flex justify-end pt-1">
-              <Button size="sm" variant="ghost" onClick={onClose}>
-                关闭
-              </Button>
-            </div>
           </div>
         )}
-      </div>
+      </DialogBody>
+
+      <DialogFooter>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          关闭
+        </Button>
+        {tab === "device" && (
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              invalidateExecutionTargetsCache();
+              onNodeChanged?.();
+              onClose();
+            }}
+          >
+            <RefreshCw size={13} className="mr-1" aria-hidden="true" />
+            完成并刷新
+          </Button>
+        )}
+      </DialogFooter>
     </Dialog>
   );
 }

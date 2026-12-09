@@ -32,13 +32,13 @@ import {
 } from "./components/ui/index.js";
 
 const edgeStatusLabel: Record<DesktopEdgeStateKind, string> = {
-  off: "未启用",
-  paired_stopped: "已配对，未运行",
-  managed_online: "桌面端托管在线",
-  attached_external: "已接入本机 CLI / 后台服务",
-  pairing: "正在配对…",
-  downloading: "正在下载本机执行组件…",
-  error: "节点状态异常",
+  off: "未开启",
+  paired_stopped: "未运行",
+  managed_online: "运行中",
+  attached_external: "运行中（后台服务）",
+  pairing: "连接中…",
+  downloading: "正在下载执行组件…",
+  error: "连接异常",
 };
 
 function errorMessage(cause: unknown, fallback: string) {
@@ -354,7 +354,7 @@ export function CloudWorkspaceSettings({
         />
         <Separator className="my-3" />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="settings-subheading m-0">云端已绑定执行节点</h3>
+          <h3 className="settings-subheading m-0">执行节点</h3>
           <div className="flex flex-wrap items-center gap-1.5">
             {onAddExecutionNode && (
               <Button
@@ -364,7 +364,7 @@ export function CloudWorkspaceSettings({
                 onClick={onAddExecutionNode}
               >
                 <Plus size={14} className="mr-1" aria-hidden="true" />
-                {!cloudNodes?.length ? "添加执行节点" : "添加其他电脑"}
+                添加节点
               </Button>
             )}
             <Button
@@ -383,13 +383,13 @@ export function CloudWorkspaceSettings({
           </div>
         </div>
         <p className="settings-note">
-          查看当前云端工作空间绑定的所有执行设备；可重命名或移除重复及长期离线的旧节点（同步更新可用执行节点列表）。
+          管理已接入的电脑与云端沙盒，可重命名或移除不再使用的设备。
         </p>
         {nodesError && <FieldError className="mt-2">{nodesError}</FieldError>}
         {nodesLoading && !cloudNodes ? (
-          <p className="settings-note">正在加载云端执行节点…</p>
+          <p className="settings-note">正在加载执行节点…</p>
         ) : !cloudNodes?.length ? (
-          <p className="settings-note">暂无已绑定的云端执行节点。</p>
+          <p className="settings-note">暂无已接入的执行节点。</p>
         ) : (
           <ul className="mt-2 space-y-2">
             {cloudNodes.map((node) => {
@@ -459,7 +459,7 @@ export function CloudWorkspaceSettings({
                           {isOnline ? "在线" : "离线"}
                         </Badge>
                         {isCurrentLocal && <Badge variant="default">当前电脑</Badge>}
-                        {isManagedSandbox && <Badge variant="outline">托管沙箱</Badge>}
+                        {isManagedSandbox && <Badge variant="outline">云端沙盒</Badge>}
                       </div>
                     )}
                     <div className="font-mono text-[11px] text-muted-foreground break-all">
@@ -468,9 +468,7 @@ export function CloudWorkspaceSettings({
                       {lastSeen ? ` · 最后活跃：${lastSeen}` : ""}
                     </div>
                   </div>
-                  {isManagedSandbox ? (
-                    <span className="text-muted-foreground shrink-0">云端托管</span>
-                  ) : !confirming ? (
+                  {isManagedSandbox ? null : !confirming ? (
                     <div className="flex items-center gap-1 shrink-0">
                       {!editing && (
                         <Button
@@ -540,9 +538,9 @@ export function CloudWorkspaceSettings({
   if (!cloudBridge) {
     if (isWebCloudWorkspace) {
       return (
-        <section aria-label="云端执行节点设置面板">
+        <section aria-label="执行节点设置面板">
           <header className="flex items-center justify-between gap-2">
-            <h2>云端执行节点</h2>
+            <h2>执行节点</h2>
             <Badge variant="accent">
               <Cloud size={12} className="mr-1" aria-hidden="true" />
               {webAccount ? `@${webAccount.githubLogin}` : "云端工作空间"}
@@ -554,14 +552,14 @@ export function CloudWorkspaceSettings({
                 <strong>@{webAccount.githubLogin}</strong>
                 {webAccount.workspaceAgentId && (
                   <small className="text-xs text-muted-foreground">
-                    空间标识：{webAccount.workspaceAgentId}
+                    工作空间 ID：{webAccount.workspaceAgentId}
                   </small>
                 )}
               </div>
             </div>
           )}
           <p className="settings-note">
-            查看并管理当前云端个人空间下的所有执行设备，可直接移除重复、换机或长期离线的旧节点。
+            查看当前账号下的云端沙盒和已接入设备。
           </p>
           {renderCloudNodesSection()}
         </section>
@@ -626,8 +624,7 @@ export function CloudWorkspaceSettings({
       </header>
 
       <p className="settings-note">
-        桌面端始终保留全部原生功能（截屏、语音、内嵌浏览器与本机文件打开）。切换到云端时直接通过
-        API 连接个人工作空间，并优先使用当前电脑作为默认执行节点。
+        桌面端保留截屏、语音、内置浏览器和打开本机文件等能力。切换到云端后，默认优先使用当前电脑执行任务。
       </p>
 
       {displayError && (
@@ -802,7 +799,7 @@ export function CloudWorkspaceSettings({
                 {state.lockedToArgs
                   ? "当前通过命令行参数锁定了启动地址，不可切换模式。"
                   : isCloudMode
-                    ? "当前正连接个人云端工作空间，可随时切回本机 SQLite。"
+                    ? "当前已连接云端工作空间，可随时切回本机模式。"
                     : "当前使用本机工作空间；切换到云端不会丢失本机数据。"}
               </small>
             </span>
@@ -826,7 +823,7 @@ export function CloudWorkspaceSettings({
       {state?.hasSession && !account?.inviteRequired && edge && (
         <>
           <Separator className="my-3" />
-          <h3 className="settings-subheading">本机执行节点（morphz-edge）</h3>
+          <h3 className="settings-subheading">当前电脑节点</h3>
 
           <div className="settings-row">
             <span>
@@ -852,13 +849,13 @@ export function CloudWorkspaceSettings({
           {edge.state === "attached_external" && (
             <div className="mt-2 rounded-lg border border-border bg-muted/40 p-3 text-xs space-y-2">
               <div className="text-foreground">
-                检测到已有 <strong>{edge.holderOwner || "cli"}</strong> 进程正在托管此节点
+                当前电脑已有后台服务在运行
                 {edge.holderPid ? `（PID ${edge.holderPid}）` : ""}
-                ，桌面端已自动复用同一节点凭据，不会重复配对授权。
+                ，桌面端已直接复用该连接。
               </div>
               {edge.holderWorkspace && (
                 <div className="text-muted-foreground break-all">
-                  外部进程工作目录：{edge.holderWorkspace}
+                  后台服务工作目录：{edge.holderWorkspace}
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -873,10 +870,10 @@ export function CloudWorkspaceSettings({
                     )
                   }
                 >
-                  由桌面端接管
+                  改由桌面端接管
                 </Button>
                 <span className="text-muted-foreground">
-                  优雅停止原进程并沿用同一份凭据启动桌面端托管。
+                  停止当前后台服务，改由桌面端直接管理连接。
                 </span>
               </div>
             </div>
@@ -909,13 +906,13 @@ export function CloudWorkspaceSettings({
 
           <div className="settings-row">
             <span>
-              锁定工作目录沙箱
+              限制在工作目录内
               <small>
-                开启后将强制执行节点仅可读写工作目录内文件，禁止跨目录访问。
+                开启后，任务只能读写指定工作目录内的文件，无法访问目录外的内容。
               </small>
             </span>
             <Switch
-              aria-label="锁定工作目录沙箱"
+              aria-label="限制在工作目录内"
               checked={edge.lockWorkspace}
               disabled={busy}
               onChange={(event) =>
@@ -930,8 +927,8 @@ export function CloudWorkspaceSettings({
           {edge.nodeId && (
             <div className="settings-row">
               <span>
-                设备绑定管理
-                <small>解绑将吊销当前设备节点凭证并清理本机托管配置。</small>
+                移除当前电脑
+                <small>移除后将断开当前电脑的连接，后续可随时再次开启。</small>
               </span>
               {!confirmRevoke ? (
                 <Button
@@ -941,7 +938,7 @@ export function CloudWorkspaceSettings({
                   onClick={() => setConfirmRevoke(true)}
                 >
                   <Trash2 size={14} className="mr-1" aria-hidden="true" />
-                  解绑此设备节点
+                  移除此设备
                 </Button>
               ) : (
                 <div className="flex items-center gap-2">
@@ -976,10 +973,10 @@ export function CloudWorkspaceSettings({
                           );
                         }
                         invalidateExecutionTargetsCache();
-                      }, "解绑执行节点失败。")
+                      }, "移除当前设备失败。")
                     }
                   >
-                    确认解绑
+                    确认移除
                   </Button>
                 </div>
               )}
@@ -988,7 +985,7 @@ export function CloudWorkspaceSettings({
 
           <Separator className="my-3" />
           <div className="flex items-center justify-between gap-2">
-            <h3 className="settings-subheading m-0">本机临时能力授权</h3>
+            <h3 className="settings-subheading m-0">本机临时授权</h3>
             <Button
               size="sm"
               variant="ghost"
@@ -996,15 +993,15 @@ export function CloudWorkspaceSettings({
               onClick={() => void loadLeases()}
             >
               <ShieldCheck size={14} className="mr-1" aria-hidden="true" />
-              {leasesLoaded ? "刷新列表" : "查看授权记录"}
+              {leasesLoaded ? "刷新" : "查看授权记录"}
             </Button>
           </div>
           {!leasesLoaded ? (
             <p className="settings-note">
-              所有云端发起的本机目录或工具能力授权均集中由本机 morphz-edge 签发与管控。
+              查看和管理已授予当前电脑的临时目录及操作权限。
             </p>
           ) : !leases?.length ? (
-            <p className="settings-note">暂无活跃的本机临时授权。</p>
+            <p className="settings-note">暂无本机临时授权。</p>
           ) : (
             <ul className="mt-2 space-y-2">
               {leases.map((lease) => (
