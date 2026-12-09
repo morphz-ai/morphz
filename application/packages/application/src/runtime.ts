@@ -2133,11 +2133,7 @@ export class RuntimeBridge {
             if (
               (route.evaluationOnly && raw.kind !== "evaluation") ||
               (source
-                ? source.sharedDefault !==
-                    (scope.discussionId
-                      ? grant.personalDefault &&
-                        baseScope.projectId !== baseScope.conversationId
-                      : grant.personalDefault) ||
+                ? source.sharedDefault !== grant.personalDefault ||
                   !this.platformSourceReadable(source, baseScope, access, grant)
                 : !scope.discussionId)
             )
@@ -7166,13 +7162,12 @@ export class RuntimeBridge {
     scope: { projectId: string; conversationId: string },
     grant: PlatformReadGrant,
   ) {
-    // A personal read grant may span projects. Same-project admission still
-    // uses the canonical project route; only cross-project default input uses
-    // shared transport. Match the existing Native write route, not read breadth.
+    // A personal default dialogue always uses its single canonical shared-default
+    // Runtime Session across main messages, reads, and discussion lanes.
     return this.objectSessionId(
       scope.projectId,
       scope.conversationId,
-      grant.personalDefault && scope.projectId !== scope.conversationId,
+      grant.personalDefault,
     );
   }
   private async discussionRead(path: string, access: AccessContext) {
@@ -7205,6 +7200,20 @@ export class RuntimeBridge {
       params.set("before_time_micros", String(before.createdAtMicros));
       params.set("before_id", before.id);
     }
+    let rawPage: unknown;
+    try {
+      rawPage = await this.discussionRead(`${route.path}/lanes?${params}`, access);
+    } catch (error) {
+      if (
+        !before &&
+        error instanceof DomainError &&
+        error.code === "not_found"
+      ) {
+        await route.authorize();
+        return { items: [], nextCursor: null };
+      }
+      throw error;
+    }
     const page = z
       .object({
         items: z.array(nativeDiscussionDescriptorSchema).max(50),
@@ -7215,12 +7224,7 @@ export class RuntimeBridge {
           })
           .nullable(),
       })
-      .parse(
-        await this.discussionRead(
-          `${route.path}/lanes?${params}`,
-          access,
-        ),
-      );
+      .parse(rawPage);
     await route.authorize();
     return {
       items: page.items,

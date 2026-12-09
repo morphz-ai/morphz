@@ -334,6 +334,8 @@ test("Platform-only project sends a durable Runtime input without a legacy works
         : send(404, { error: "message not found" });
     }
     if (request.method === "GET" && path.includes("/lanes")) {
+      if (!sessions.has(sessionId))
+        return send(404, { error: "session not found" });
       const items = [...acceptedRoots.values()].filter(
         (item) =>
           item.sessionId === sessionId &&
@@ -4463,6 +4465,92 @@ test("Platform-only project sends a durable Runtime input without a legacy works
     assert(
       !ordinaryHistory.inputs.some((item) => item.id === discussionId),
       "discussion-only inputs must not enter main history",
+    );
+    const emptyDiscussionProject = "unstarted-discussion-project";
+    await session().createPlatformProject({
+      commandId: randomUUID(),
+      projectId: emptyDiscussionProject,
+      title: "TEST 未建立会话的项目",
+    });
+    assert.deepEqual(
+      await session().platformCommentDiscussions({
+        projectId: emptyDiscussionProject,
+        conversationId: emptyDiscussionProject,
+        source: discussionQuote.source,
+        limit: 20,
+      }),
+      { items: [], nextCursor: null },
+      "opening or quoting on an unstarted Runtime Session must return empty discussions instead of 404",
+    );
+    await assert.rejects(
+      session().platformCommentDiscussions({
+        projectId: emptyDiscussionProject,
+        conversationId: emptyDiscussionProject,
+        source: discussionQuote.source,
+        before: { createdAtMicros: 1, id: "cursor-1" },
+        limit: 20,
+      }),
+      /当前讨论不存在或已不可读/,
+    );
+    await assert.rejects(
+      session().platformCommentDiscussion({
+        projectId: emptyDiscussionProject,
+        conversationId: emptyDiscussionProject,
+        id: randomUUID(),
+      }),
+      /当前讨论不存在或已不可读/,
+    );
+    const deskMessage = input(
+      randomUUID(),
+      spaces.deskId,
+      "TEST ordinary personal-default dialogue message",
+    );
+    await session().platformMessage({
+      ...deskMessage,
+      operation: {
+        ...deskMessage.operation,
+        conversationId: spaces.dialogueId,
+      },
+    });
+    await runtime.tick();
+    assert.deepEqual(
+      await session().platformCommentDiscussions({
+        projectId: spaces.dialogueId,
+        conversationId: spaces.dialogueId,
+        source: discussionQuote.source,
+        limit: 20,
+      }),
+      { items: [], nextCursor: null },
+      "listing discussions in personal dialogue scope must target the same canonical shared-default session",
+    );
+    const publishedDialogueDiscussion = input(
+      randomUUID(),
+      spaces.dialogueId,
+      "TEST published dialogue discussion",
+    );
+    await session().platformMessage({
+      ...publishedDialogueDiscussion,
+      operation: {
+        ...publishedDialogueDiscussion.operation,
+        conversationId: spaces.dialogueId,
+        textQuotes: [discussionQuote],
+        dispatchMode: "parallel",
+        commentDiscussion: {
+          id: publishedDialogueDiscussion.commandId,
+          publishToConversation: true,
+        },
+      },
+    });
+    await runtime.tick();
+    const dialogueHistory = await session().platformConversationHistory({
+      projectId: spaces.dialogueId,
+      conversationId: spaces.dialogueId,
+    });
+    assert(
+      dialogueHistory.inputs.some(
+        (item) => item.id === publishedDialogueDiscussion.commandId,
+      ),
+      "published discussion started in dialogue scope must share the canonical dialogue history",
     );
     for (const projectId of [spaces.dialogueId, commentProject]) {
       const candidate = input(

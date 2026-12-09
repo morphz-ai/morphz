@@ -7219,7 +7219,6 @@ export class PlatformStore {
           "对话不可发送，请刷新后重试。",
         );
       const sharedDefault =
-        conversation.project_id !== request.projectId &&
         conversation.kind === "dialogue" &&
         conversation.owner_principal_id === actor.principalId &&
         request.conversationId === conversation.project_id;

@@ -2673,6 +2673,14 @@ async function exerciseMessageRoute(store: PlatformStore) {
     }),
     { sharedDefault: true },
   );
+  assert.deepEqual(
+    await store.authorizeMessageRoute(alice, {
+      projectId: spaces.dialogueId,
+      conversationId: spaces.dialogueId,
+      targetActantId: "agent-one",
+    }),
+    { sharedDefault: true },
+  );
   await store.authorizeConversationRead(alice, {
     projectId: "route-project",
     conversationId: "route-project",
