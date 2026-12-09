@@ -17,6 +17,7 @@ const isolatedEnv = Object.fromEntries(
 const env = {
   ...isolatedEnv,
   MORPHZ_APP_EMBEDDED_FIXTURE: fixture,
+  MORPHZ_APP_E2E_FIRST_LAUNCH: "1",
   MORPHZ_APP_ENV_FILE: "",
 };
 delete env.ELECTRON_RUN_AS_NODE;
@@ -39,6 +40,24 @@ try {
   await expect(
     page.getByRole("region", { name: "认知应用工作空间" }),
   ).toBeVisible();
+  const welcome = page.getByTestId("first-launch-welcome");
+  const tour = page.getByTestId("butterfly-guided-tour");
+  await expect(welcome).toBeVisible();
+  await expect(welcome.getByRole("button", { name: "登录云端账号" })).toBeEnabled();
+  await welcome.getByRole("button", { name: "先在本地使用", exact: true }).click();
+  await expect(welcome).toHaveCount(0);
+  await expect(tour).toBeVisible();
+  await tour.getByRole("button", { name: "跳过功能引导", exact: true }).click();
+  await expect(tour).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { mode, welcomeCompleted, tourCompleted } =
+          await window.morphzDesktop.cloud.state();
+        return { mode, welcomeCompleted, tourCompleted };
+      }),
+    )
+    .toEqual({ mode: "local", welcomeCompleted: true, tourCompleted: true });
   assert.equal(page.url(), "morphz://app/");
   assert.equal(await page.evaluate(() => typeof window.require), "undefined");
   const state = await page.evaluate(async () => {
@@ -399,6 +418,8 @@ try {
   await expect(frame.locator("#status")).toContainText("权限");
   await page.reload();
   await expect(page.locator(".wordmark")).toHaveText("Morphz");
+  await expect(welcome).toHaveCount(0);
+  await expect(tour).toHaveCount(0);
   const restored = await page.evaluate(async () => {
     const reply = await window.morphzDesktop.application.invoke({
       id: crypto.randomUUID(),

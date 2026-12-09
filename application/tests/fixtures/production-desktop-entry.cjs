@@ -1,6 +1,6 @@
 // Runs the real entry against isolated data; refuses an application TCP listener.
 const { join, basename, isAbsolute } = require("node:path");
-const { lstatSync } = require("node:fs");
+const { lstatSync, mkdirSync } = require("node:fs");
 const fixture = process.env.MORPHZ_APP_EMBEDDED_FIXTURE;
 if (
   !fixture ||
@@ -11,6 +11,10 @@ if (
   throw new Error("A generated isolated fixture is required");
 process.env.MORPHZ_APP_PROFILE = join(fixture, "profile");
 process.env.MORPHZ_APP_DATA_DIR = join(fixture, "data");
+// Most production smokes exercise an established workspace. Opt in to a
+// genuinely fresh profile only when the smoke drives the onboarding UI.
+if (process.env.MORPHZ_APP_E2E_FIRST_LAUNCH !== "1")
+  mkdirSync(process.env.MORPHZ_APP_PROFILE, { recursive: true, mode: 0o700 });
 const { Server } = require("node:net");
 if (process.platform === "darwin") {
   require("electron").app.dock.setIcon = () => {

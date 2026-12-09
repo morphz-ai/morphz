@@ -28,6 +28,10 @@ if (!embedded) {
 }
 
 const root = mkdtempSync(join(tmpdir(), "morphz-platform-desktop-"));
+const profile = join(root, "profile");
+// This acceptance covers opening and reopening established project work.
+// The production embedded smoke exercises an actual first installation.
+mkdirSync(profile, { mode: 0o700 });
 const origin = `http://127.0.0.1:${port}`;
 // This smoke owns an isolated center. Never inherit a developer's configured
 // Platform, app-private PostgreSQL or cloud byte-store destinations.
@@ -56,7 +60,7 @@ service?.stderr.on("data", (chunk) => {
 });
 const electronEnv = {
   ...isolatedEnv,
-  MORPHZ_APP_PROFILE: join(root, "profile"),
+  MORPHZ_APP_PROFILE: profile,
   MORPHZ_APP_DATA_DIR: join(root, "data"),
   MORPHZ_APP_ENV_FILE: "",
 };

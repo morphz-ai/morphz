@@ -3315,11 +3315,12 @@ function WorkspaceApp({
       !cloudState.lockedToArgs,
   );
   const welcomeOpen = isFreshDesktopWelcome || previewWelcomeOpen;
+  const workspaceReadyForTour = client.boot !== null;
   useEffect(() => {
     if (
       autoTourTriggeredRef.current ||
       welcomeOpen ||
-      !client.boot ||
+      !workspaceReadyForTour ||
       typeof window === "undefined" ||
       !window.morphzDesktop?.cloud ||
       cloudState?.tourCompleted !== false ||
@@ -3327,12 +3328,17 @@ function WorkspaceApp({
     ) {
       return;
     }
-    autoTourTriggeredRef.current = true;
     const timer = window.setTimeout(() => {
+      autoTourTriggeredRef.current = true;
       setTourOpen(true);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [welcomeOpen, client.boot, cloudState?.tourCompleted, cloudState?.lockedToArgs]);
+  }, [
+    welcomeOpen,
+    workspaceReadyForTour,
+    cloudState?.tourCompleted,
+    cloudState?.lockedToArgs,
+  ]);
   async function handleChooseLocalWelcome() {
     if (previewWelcomeOpen && !isFreshDesktopWelcome) {
       setPreviewWelcomeOpen(false);

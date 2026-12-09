@@ -848,10 +848,12 @@ fn morphz_edge_executable() -> Result<PathBuf, AppError> {
     Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
 }
 
+#[cfg(unix)]
 fn service_pid_file() -> Result<PathBuf, AppError> {
     Ok(standalone_edge_state_dir()?.join("service.pid"))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn service_logs() -> Result<(PathBuf, PathBuf), AppError> {
     let state_dir = standalone_edge_state_dir()?;
     std::fs::create_dir_all(&state_dir)?;
