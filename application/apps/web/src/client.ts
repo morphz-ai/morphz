@@ -1318,7 +1318,7 @@ export function useWorkspace() {
       try {
         const signal = AbortSignal.any([
           controller.signal,
-          AbortSignal.timeout(30000),
+          AbortSignal.timeout(!current.current ? 45000 : 30000),
         ]);
         const source = await PlatformClient.connect(
           { call: applicationCall },
@@ -1920,10 +1920,27 @@ export function useWorkspace() {
           setAuthenticationRequired(true);
         }
         setOnline(false);
-        setErrorCode(e instanceof RequestError ? (e.code ?? "") : "");
-        setError(
-          e instanceof Error ? e.message : "暂时无法读取应用数据，请重试。",
-        );
+        const isStartupTimeout =
+          !current.current &&
+          !controller.signal.aborted &&
+          e instanceof Error &&
+          (e.name === "TimeoutError" || e.name === "AbortError");
+        if (isStartupTimeout) {
+          setErrorCode("startup_timeout");
+          setError("云端工作空间正在唤醒中，正在自动重试…");
+        } else if (e instanceof RequestError) {
+          const transientHttpCode =
+            !e.code && (e.status === 502 || e.status === 503 || e.status === 504)
+              ? "workspace_unavailable"
+              : (e.code ?? "");
+          setErrorCode(transientHttpCode);
+          setError(e.message);
+        } else {
+          setErrorCode("");
+          setError(
+            e instanceof Error ? e.message : "暂时无法读取应用数据，请重试。",
+          );
+        }
         return false;
       } finally {
         pendingInitialHistoryScope.current = null;

@@ -145,6 +145,8 @@ import {
 import { type ComposerOption } from "./ComposerOptions.js";
 import { ExchangePanel, ExchangeControls } from "./ExchangePanel.js";
 import { BrandMark } from "./BrandMark.js";
+import { StartupButterflyStage } from "./StartupButterflyStage.js";
+import { isColdStartErrorCode } from "./startup-preload.js";
 import { NavigationIcon } from "./NavigationIcon.js";
 import { ObjectCollection } from "./ObjectCollection.js";
 import { ProjectDirectory } from "./WorkspaceViews.js";
@@ -345,10 +347,7 @@ function WorkspaceConnection({
   const [inviteCode, setInviteCode] = useState("");
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudError, setCloudError] = useState("");
-  const isColdStartError =
-    client.errorCode === "runtime_parking" ||
-    client.errorCode === "cloud_runtime_unavailable" ||
-    client.errorCode === "edge_runtime_sleeping";
+  const isColdStartError = isColdStartErrorCode(client.errorCode);
   const [coldStartRetryCycle, setColdStartRetryCycle] = useState(0);
   const [coldStartRetryExhausted, setColdStartRetryExhausted] = useState(false);
   const refreshRef = useRef(client.refresh);
@@ -362,14 +361,15 @@ function WorkspaceConnection({
     let cancelled = false;
     let attempt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const retryDelaysMs = [1500, 2500, 4000, 5000, 5000];
     setColdStartRetryExhausted(false);
     const schedule = () => {
       if (cancelled) return;
-      if (attempt >= 3) {
+      if (attempt >= retryDelaysMs.length) {
         setColdStartRetryExhausted(true);
         return;
       }
-      const delayMs = 2000 * 2 ** attempt;
+      const delayMs = retryDelaysMs[attempt] ?? 4000;
       attempt += 1;
       timer = setTimeout(() => {
         if (cancelled) return;
@@ -410,8 +410,9 @@ function WorkspaceConnection({
   }, [cloudBridge]);
 
   const showCloudRecovery = Boolean(cloudBridge && cloudState?.mode === "cloud");
+  const autoRetryingColdStart = isColdStartError && !coldStartRetryExhausted;
   const showBlockingCard = Boolean(
-    client.error ||
+    (client.error && !autoRetryingColdStart) ||
       cloudError ||
       (showCloudRecovery &&
         (cloudState?.loginFlow || cloudState?.account?.inviteRequired)),
@@ -451,20 +452,13 @@ function WorkspaceConnection({
             </div>
             <div className="workspace-body">
               <div className="primary-panel startup-primary-panel">
-                <div className="startup-conversation-status">
-                  <LoaderCircle
-                    className="connection-spinner"
-                    size={16}
-                    aria-hidden="true"
-                  />
-                  <span>正在加载工作空间…</span>
-                </div>
-                <div
-                  className="startup-composer-placeholder"
-                  aria-hidden="true"
-                >
-                  <div className="startup-composer-box" />
-                </div>
+                <StartupButterflyStage
+                  statusText={
+                    autoRetryingColdStart
+                      ? "正在唤醒云端工作空间，请稍候…"
+                      : "正在加载工作空间…"
+                  }
+                />
               </div>
             </div>
           </div>

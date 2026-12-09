@@ -39,6 +39,20 @@ function readScopeHint(storage: Storage | undefined): StartupScopeHint | null {
   }
 }
 
+const COLD_START_ERROR_CODES = new Set([
+  "runtime_parking",
+  "cloud_runtime_unavailable",
+  "edge_runtime_sleeping",
+  "runtime_not_ready",
+  "workspace_unavailable",
+  "runtime_response_lost",
+  "startup_timeout",
+]);
+
+export function isColdStartErrorCode(code?: string): boolean {
+  return typeof code === "string" && COLD_START_ERROR_CODES.has(code);
+}
+
 async function parseErrorResponse(response: Response): Promise<{
   message: string;
   code?: string;
@@ -71,12 +85,11 @@ async function parseErrorResponse(response: Response): Promise<{
   } catch {
     /* Non-JSON error bodies fall back to generic status messages. */
   }
-  if (
-    code === "runtime_parking" ||
-    code === "cloud_runtime_unavailable" ||
-    code === "edge_runtime_sleeping"
-  ) {
-    message = "云端工作空间正在唤醒中，请稍候重试。";
+  if (!code && (response.status === 502 || response.status === 503 || response.status === 504)) {
+    code = "workspace_unavailable";
+  }
+  if (isColdStartErrorCode(code)) {
+    message = "云端工作空间正在唤醒中，请稍候…";
   }
   return { message, code };
 }

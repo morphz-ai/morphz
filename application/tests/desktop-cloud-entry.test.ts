@@ -323,9 +323,9 @@ test(
       const trigger = page.locator(".desktop-cloud-trigger");
       await expect(trigger).toBeVisible();
       await expect(trigger).toHaveAttribute("aria-label", "云端工作空间");
-      assert.equal(
-        await trigger.evaluate((el) => getComputedStyle(el).backgroundColor),
-        "rgba(0, 0, 0, 0)",
+      await expect(trigger).toHaveCSS(
+        "background-color",
+        /^(?:rgba\(\d+, \d+, \d+, 0\)|transparent)$/,
       );
 
       await trigger.click();
@@ -400,9 +400,9 @@ test(
         "aria-label",
         "云端工作空间（点击切换或管理）",
       );
-      assert.equal(
-        await trigger.evaluate((el) => getComputedStyle(el).backgroundColor),
-        "rgba(0, 0, 0, 0)",
+      await expect(trigger).toHaveCSS(
+        "background-color",
+        /^(?:rgba\(\d+, \d+, \d+, 0\)|transparent)$/,
       );
       await trigger.click();
       await expect(menu).toBeVisible();
@@ -437,9 +437,9 @@ test(
         "aria-label",
         "本机工作空间（点击切换云端）",
       );
-      assert.equal(
-        await trigger.evaluate((el) => getComputedStyle(el).backgroundColor),
-        "rgba(0, 0, 0, 0)",
+      await expect(trigger).toHaveCSS(
+        "background-color",
+        /^(?:rgba\(\d+, \d+, \d+, 0\)|transparent)$/,
       );
       await trigger.click();
       await expect(

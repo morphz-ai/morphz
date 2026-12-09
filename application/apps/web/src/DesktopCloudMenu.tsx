@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Cloud, ExternalLink, Laptop } from "lucide-react";
+import { Check, ExternalLink, Monitor } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import type { DesktopCloudState } from "./desktop.js";
 import {
@@ -8,6 +8,32 @@ import {
   FieldError,
   Separator,
 } from "./components/ui/index.js";
+
+function MinimalCloudIcon({
+  size = 16,
+  className,
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      data-icon="minimal-cloud"
+      aria-hidden="true"
+    >
+      <path d="M7 18H17A3.6 3.6 0 0 0 17.5 11A5.25 5.25 0 0 0 7.5 10A4.1 4.1 0 0 0 7 18Z" />
+    </svg>
+  );
+}
 
 function workspaceDisplayHost(origin?: string): string {
   if (!origin) return "morphz.ai";
@@ -82,9 +108,9 @@ export function DesktopCloudMenu({
 
   const triggerIcon =
     hasSession && !isCloudMode && !inviteRequired ? (
-      <Laptop size={16} aria-hidden="true" />
+      <Monitor size={16} strokeWidth={1.75} aria-hidden="true" />
     ) : (
-      <Cloud size={16} aria-hidden="true" />
+      <MinimalCloudIcon size={16} />
     );
 
   return (
@@ -123,7 +149,7 @@ export function DesktopCloudMenu({
                   )
                 }
               >
-                <Cloud size={14} aria-hidden="true" />
+                <MinimalCloudIcon size={14} />
                 使用 GitHub 登录
               </Button>
               <Separator className="my-2" />
@@ -250,7 +276,7 @@ export function DesktopCloudMenu({
                     }, "切换到云端工作空间失败。");
                   }}
                 >
-                  <Cloud size={15} className="shrink-0" aria-hidden="true" />
+                  <MinimalCloudIcon size={15} className="shrink-0" />
                   <span className="desktop-cloud-mode-copy">
                     <strong>云端工作空间</strong>
                     <small>{workspaceHost} · 多端同步</small>
@@ -280,7 +306,12 @@ export function DesktopCloudMenu({
                     }, "切换到本机工作空间失败。");
                   }}
                 >
-                  <Laptop size={15} className="shrink-0" aria-hidden="true" />
+                  <Monitor
+                    size={15}
+                    strokeWidth={1.75}
+                    className="shrink-0"
+                    aria-hidden="true"
+                  />
                   <span className="desktop-cloud-mode-copy">
                     <strong>本机工作空间</strong>
                     <small>仅保存在当前电脑</small>
