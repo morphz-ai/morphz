@@ -4,10 +4,12 @@ import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
 export type CosmicBackdropVariant = "stars" | "cosmos";
 
 export interface CosmicButterflyBackdropProps {
-  /** Active only when dark frosted backdrop is enabled and safe. */
+  /** Active only when ambient frosted backdrop is enabled and safe. */
   enabled: boolean;
-  /** "stars" mounts the exact cosmos starfield without butterfly; "cosmos" includes the 3D butterfly. */
+  /** "stars" mounts the exact cosmos starfield without butterfly; "cosmos" renders the 3D butterfly. */
   variant?: CosmicBackdropVariant;
+  /** Color theme for ambient backdrop ("stars" is dark-only; "cosmos" adapts to light/dark). */
+  theme?: "dark" | "light";
   /** User scale multiplier for ambient butterfly (0.35–1.6). */
   butterflyScale?: number;
   /** Honor reduced motion (OS or user setting): keep static void backdrop without GPU loop. */
@@ -18,12 +20,13 @@ export interface CosmicButterflyBackdropProps {
 
 /**
  * Ambient cosmic backdrop layer positioned beneath `.workspace-canvas` and `.sidebar`.
- * Reuses the exact Three.js starfield shader from `startup-butterfly-engine.ts` for both
- * `"stars"` (pure pitch-black starfield + volumetric beam) and `"cosmos"` (+ 3D butterfly).
+ * Reuses the exact Three.js scene from `startup-butterfly-engine.ts` for both
+ * `"stars"` (pure pitch-black starfield + volumetric beam) and `"cosmos"` (dark or daylight 3D butterfly).
  */
 export function CosmicButterflyBackdrop({
   enabled,
   variant = "stars",
+  theme = "dark",
   butterflyScale = 1,
   reducedMotion,
   suspended,
@@ -33,6 +36,8 @@ export function CosmicButterflyBackdrop({
   const handleRef = useRef<StartupButterflyHandle | null>(null);
   const butterflyScaleRef = useRef(butterflyScale);
   butterflyScaleRef.current = butterflyScale;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
 
@@ -69,6 +74,7 @@ export function CosmicButterflyBackdrop({
           container,
           mode: variant === "cosmos" ? "ambient" : "stars",
           butterflyScale: butterflyScaleRef.current,
+          theme: themeRef.current,
           onFirstFrame: () => {
             if (!disposed) {
               setReady(true);
@@ -109,6 +115,10 @@ export function CosmicButterflyBackdrop({
     handleRef.current?.setButterflyScale?.(butterflyScale);
   }, [butterflyScale]);
 
+  useEffect(() => {
+    handleRef.current?.setTheme?.(theme);
+  }, [theme]);
+
   if (!enabled) {
     return null;
   }
@@ -119,6 +129,7 @@ export function CosmicButterflyBackdrop({
       className="cosmic-backdrop"
       data-testid="cosmic-backdrop"
       data-variant={variant}
+      data-theme={theme}
       data-butterfly-scale={
         variant === "cosmos" ? String(butterflyScale) : undefined
       }

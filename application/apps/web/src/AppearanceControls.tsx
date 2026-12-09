@@ -3,6 +3,7 @@ import { Palette } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { Button, Separator, Slider } from "./components/ui/index.js";
 import {
+  BUTTERFLY_SCALE_DEFAULT,
   BUTTERFLY_SCALE_MAX,
   BUTTERFLY_SCALE_MIN,
   type InterfacePreferences,
@@ -21,18 +22,25 @@ export function AppearanceChoices({
   showBackdropHint = false,
 }: Props & { onAccent?: () => void; showBackdropHint?: boolean }) {
   const sliderId = useId();
+  const isDefaultButterflyScale =
+    Math.abs(prefs.butterflyScale - BUTTERFLY_SCALE_DEFAULT) < 0.001;
+  const defaultScaleRatio =
+    (BUTTERFLY_SCALE_DEFAULT - BUTTERFLY_SCALE_MIN) /
+    (BUTTERFLY_SCALE_MAX - BUTTERFLY_SCALE_MIN);
   const backdropHint = showBackdropHint
-    ? prefs.appearance === "light"
-      ? "仅在暗色模式下生效，切换至暗色后自动呈现。"
-      : prefs.ambientBackdrop === "solid"
-        ? "使用深色纯色背景，不启用半透明毛玻璃效果。"
-        : prefs.motion === "reduce"
-          ? "已开启减少动画，当前保留静态星空磨砂质感。"
-          : prefs.ambientBackdrop === "cosmos"
-            ? "在界面底层呈现 3D 动态星空与蓝闪蝶，并启用半透明毛玻璃质感。"
+    ? prefs.ambientBackdrop === "solid"
+      ? "使用纯色背景，不启用半透明毛玻璃效果。"
+      : prefs.ambientBackdrop === "stars"
+        ? prefs.appearance === "light"
+          ? "星空仅在暗色模式下生效，切换至暗色后自动呈现。"
+          : prefs.motion === "reduce"
+            ? "已开启减少动画，当前保留静态深空磨砂质感。"
             : "在界面底层呈现深空星点与半透明毛玻璃质感。"
-    : prefs.appearance === "light"
-      ? "仅在暗色模式下生效。"
+        : prefs.motion === "reduce"
+          ? "已开启减少动画，当前保留静态磨砂质感。"
+          : "在界面底层呈现 3D 动态蓝闪蝶与半透明毛玻璃质感，亮色与暗色模式均支持。"
+    : prefs.ambientBackdrop === "stars" && prefs.appearance === "light"
+      ? "星空仅在暗色模式下生效。"
       : null;
 
   return (
@@ -75,12 +83,12 @@ export function AppearanceChoices({
         ))}
       </div>
       <div className="appearance-backdrop-group">
-        <span className="section-label">暗色背景</span>
-        <div className="mode-options" role="group" aria-label="暗色背景">
+        <span className="section-label">背景</span>
+        <div className="mode-options" role="group" aria-label="背景">
           {(
             [
               ["stars", "星空"],
-              ["cosmos", "星空蝴蝶"],
+              ["cosmos", "蝴蝶"],
               ["solid", "纯色"],
             ] as const
           ).map(([value, label]) => (
@@ -99,9 +107,26 @@ export function AppearanceChoices({
           <div className="appearance-butterfly-scale">
             <div className="appearance-butterfly-scale-head">
               <label htmlFor={sliderId}>蝴蝶大小</label>
-              <output htmlFor={sliderId}>
-                {Math.round(prefs.butterflyScale * 100)}%
-              </output>
+              <span className="appearance-butterfly-scale-meta">
+                <output htmlFor={sliderId}>
+                  {isDefaultButterflyScale
+                    ? "默认 · 100%"
+                    : `${Math.round(prefs.butterflyScale * 100)}%`}
+                </output>
+                {!isDefaultButterflyScale && (
+                  <Button
+                    unstyled
+                    type="button"
+                    className="appearance-butterfly-reset"
+                    title="恢复为与开屏一致的默认大小 (100%)"
+                    onClick={() =>
+                      onPreference({ butterflyScale: BUTTERFLY_SCALE_DEFAULT })
+                    }
+                  >
+                    恢复默认
+                  </Button>
+                )}
+              </span>
             </div>
             <Slider
               id={sliderId}
@@ -116,6 +141,17 @@ export function AppearanceChoices({
                 })
               }
             />
+            <div className="appearance-butterfly-scale-ticks" aria-hidden="true">
+              <span
+                className="appearance-butterfly-default-mark"
+                data-active={isDefaultButterflyScale ? "true" : undefined}
+                style={{
+                  left: `calc(7px + (100% - 14px) * ${defaultScaleRatio})`,
+                }}
+              >
+                默认
+              </span>
+            </div>
           </div>
         )}
         {backdropHint && (

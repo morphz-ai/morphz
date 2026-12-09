@@ -1715,6 +1715,16 @@
       var(--studio-cosmos-void);
   }
 
+  .cosmic-backdrop[data-theme="light"] .cosmic-backdrop-nebula {
+    background:
+      linear-gradient(
+        128deg,
+        rgba(56, 142, 235, 0.045) 0%,
+        rgba(56, 142, 235, 0) 48%
+      ),
+      var(--studio-cosmos-void);
+  }
+
   .cosmic-backdrop-canvas {
     position: absolute;
     inset: 0;

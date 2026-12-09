@@ -4,6 +4,7 @@ export interface StartupButterflyHandle {
   dispose: () => void;
   setPaused: (paused: boolean) => void;
   setButterflyScale?: (scale: number) => void;
+  setTheme?: (theme: "dark" | "light") => void;
 }
 
 export interface MountStartupButterflyOptions {
@@ -11,6 +12,7 @@ export interface MountStartupButterflyOptions {
   container: HTMLElement;
   mode?: "splash" | "ambient" | "stars";
   butterflyScale?: number;
+  theme?: "dark" | "light";
   onFirstFrame?: () => void;
   onWebGLError?: () => void;
 }
@@ -343,7 +345,18 @@ function createCosmosStarfield(
   };
   syncShaftUniforms();
 
-  return { rnd, dustGeo, dustMat, starGeo, starMat, shaft, shaftMat, syncShaftUniforms };
+  return {
+    rnd,
+    dustPts,
+    dustGeo,
+    dustMat,
+    starPts,
+    starGeo,
+    starMat,
+    shaft,
+    shaftMat,
+    syncShaftUniforms,
+  };
 }
 
 export async function mountStartupButterflyEngine(
@@ -896,8 +909,10 @@ export async function mountStartupButterflyEngine(
 
   const {
     rnd,
+    dustPts,
     dustGeo,
     dustMat,
+    starPts,
     starGeo,
     starMat,
     shaft,
@@ -1224,6 +1239,20 @@ export async function mountStartupButterflyEngine(
     );
     compQuat.setFromRotationMatrix(mInit);
   }
+  const darkBgColor = new THREE.Color(0x000000);
+  const lightBgColor = new THREE.Color(0xf3f6fa);
+  let activeTheme: "dark" | "light" =
+    isAmbient && options.theme === "light" ? "light" : "dark";
+  const applyTheme = () => {
+    const isLight = isAmbient && activeTheme === "light";
+    scene.background = isLight ? lightBgColor : darkBgColor;
+    dustPts.visible = !isLight;
+    starPts.visible = !isLight;
+    shaft.visible = !isLight;
+    spPts.visible = !isLight;
+  };
+  applyTheme();
+
   let butterflyScale = isAmbient
     ? clamp(
         Number.isFinite(options.butterflyScale) ? options.butterflyScale! : 1,
@@ -1567,6 +1596,7 @@ export async function mountStartupButterflyEngine(
     pFL.rotation.z = -0.05 * a;
     pFR.rotation.z = 0.05 * a;
 
+    const isLightAmbient = isAmbient && activeTheme === "light";
     for (const w of wingMats) {
       w.uniforms.uCam!.value.copy(camera.position);
       w.uniforms.uCyan!.value = 0;
@@ -1590,11 +1620,13 @@ export async function mountStartupButterflyEngine(
             .applyQuaternion(camera.quaternion),
         );
       w.uniforms.uShift!.value = worldTime * 0.05;
-      w.uniforms.uGain!.value = isAmbient
-        ? 0.74
-        : t < T_SETTLE
-          ? 0.92 + 0.22 * sstep(1.9, 2.5, t) * (1 - sstep(2.6, 3.3, t))
-          : 0.92;
+      w.uniforms.uGain!.value = isLightAmbient
+        ? 0.96
+        : isAmbient
+          ? 0.74
+          : t < T_SETTLE
+            ? 0.92 + 0.22 * sstep(1.9, 2.5, t) * (1 - sstep(2.6, 3.3, t))
+            : 0.92;
       w.uniforms.uOpacity!.value = 1;
       w.depthWrite = true;
     }
@@ -1624,7 +1656,11 @@ export async function mountStartupButterflyEngine(
     arrPollenMat.uniforms.uTime!.value = Math.min(t, T_SETTLE + 1.5);
     arrPollenPts.visible = !isAmbient && t < T_SETTLE + 1.5;
 
-    const effectiveEmitRate = isAmbient ? emitRate * 0.42 : emitRate;
+    const effectiveEmitRate = isLightAmbient
+      ? 0
+      : isAmbient
+        ? emitRate * 0.42
+        : emitRate;
     if (effectiveEmitRate > 0) {
       spAcc += dt * effectiveEmitRate;
       while (spAcc >= 1) {
@@ -1651,11 +1687,16 @@ export async function mountStartupButterflyEngine(
     spAlphaBuf.needsUpdate = true;
     spSizeBuf.needsUpdate = true;
 
-    bloom.strength = isAmbient ? 0.36 : 0.55;
-    renderer.toneMappingExposure = isAmbient
-      ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
-      : 0.18 + 0.82 * seg(worldTime, 0.0, 0.7, p3io);
-    composer.render();
+    if (isLightAmbient) {
+      renderer.toneMappingExposure = 0.25 + 0.72 * seg(fadeElapsed, 0.0, 0.9, p3io);
+      renderer.render(scene, camera);
+    } else {
+      bloom.strength = isAmbient ? 0.36 : 0.55;
+      renderer.toneMappingExposure = isAmbient
+        ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
+        : 0.18 + 0.82 * seg(worldTime, 0.0, 0.7, p3io);
+      composer.render();
+    }
 
     if (!firstFrameNotified) {
       firstFrameNotified = true;
@@ -1740,6 +1781,11 @@ export async function mountStartupButterflyEngine(
     setButterflyScale(scale: number) {
       if (!isAmbient) return;
       butterflyScale = clamp(Number.isFinite(scale) ? scale : 1, 0.35, 1.6);
+    },
+    setTheme(theme: "dark" | "light") {
+      if (!isAmbient) return;
+      activeTheme = theme === "light" ? "light" : "dark";
+      applyTheme();
     },
     dispose() {
       disposed = true;
