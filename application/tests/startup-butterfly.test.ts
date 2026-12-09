@@ -900,3 +900,228 @@ test(
     }
   },
 );
+
+test(
+  "FirstLaunchWelcomeOverlay and ButterflyGuidedTour render 3D butterfly flight and complete cleanly",
+  { timeout: 120_000 },
+  async () => {
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert.ok(
+      existsSync(executable || chromium.executablePath()),
+      "an installed test browser is required; no skip fallback",
+    );
+    const cache = mkdtempSync(join(tmpdir(), "morphz-onboarding-tour-"));
+    let server: ViteDevServer | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createServer({
+        configFile: false,
+        css: { postcss: mountedAppPostcss() },
+        root: resolve("apps/web"),
+        cacheDir: cache,
+        logLevel: "error",
+        resolve: {
+          dedupe: ["react", "react-dom"],
+          alias: [
+            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
+            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
+            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
+          ],
+        },
+        optimizeDeps: {
+          entries: [
+            resolve("apps/web/src/OnboardingExperience.tsx"),
+            resolve("apps/web/src/CosmicButterflyBackdrop.tsx"),
+          ],
+          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "lucide-react"],
+        },
+        plugins: [
+          {
+            name: "onboarding-tour-fixture",
+            resolveId(id) {
+              if (id === "/__onboarding-tour.tsx") return "\0" + id;
+            },
+            load(id) {
+              if (id === "\0/__onboarding-tour.tsx") {
+                return transformWithOxc(
+                  `
+                  import React, { useState } from "react";
+                  import { createRoot } from "react-dom/client";
+                  import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+                  import { FirstLaunchWelcomeOverlay, ButterflyGuidedTour } from "/src/OnboardingExperience.tsx";
+                  import { useStartupSplashActive } from "/src/StartupButterflyStage.tsx";
+                  ${currentAppCSSImports()}
+                  window.morphzDesktop = {
+                    cloud: {
+                      state: async () => cloudSnapshot,
+                      onState: () => () => {},
+                      startLogin: async () => cloudSnapshot,
+                      completeWelcome: async () => cloudSnapshot,
+                      setTourCompleted: async () => cloudSnapshot,
+                    },
+                  };
+                  const cloudSnapshot = {
+                    mode: "local",
+                    lockedToArgs: false,
+                    hasSession: false,
+                    welcomeCompleted: false,
+                    tourCompleted: false,
+                    cloudApiOrigin: "https://morphz.cloud",
+                    workspaceOrigin: "https://morphz.ai",
+                    account: null,
+                    accounts: [],
+                    loginFlow: null,
+                    edge: {
+                      enabled: true,
+                      state: "off",
+                      nodeId: null,
+                      targetId: null,
+                      workspaceDir: "/Users/test/.morphz/workspace",
+                      lockWorkspace: false,
+                      credentialPath: null,
+                      binaryPath: null,
+                      holderPid: null,
+                      holderOwner: null,
+                      holderWorkspace: null,
+                      error: null,
+                    },
+                    error: null,
+                  };
+                  function App() {
+                    const [welcomeOpen, setWelcomeOpen] = useState(true);
+                    const [tourOpen, setTourOpen] = useState(false);
+                    const [theme, setTheme] = useState("light");
+                    const splashActive = useStartupSplashActive();
+                    return (
+                      <div
+                        className="app"
+                        data-color-mode={theme}
+                        data-appearance={theme}
+                        data-ambient-backdrop="stars"
+                        data-ambient-theme={theme}
+                        style={{ height: "100vh", width: "100vw" }}
+                      >
+                        <aside className="sidebar" style={{ width: 260 }}>
+                          <div className="sidebar-header">
+                            <span>Morphz</span>
+                            <div className="sidebar-tools">
+                              <button type="button" className="icon-button desktop-cloud-trigger" aria-label="云端工作空间">云端</button>
+                              <button type="button" className="icon-button appearance-trigger" onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}>外观</button>
+                            </div>
+                          </div>
+                          <div className="sidebar-navigation">
+                            <nav aria-label="主导航">
+                              <button type="button">对话</button>
+                              <button type="button">项目</button>
+                            </nav>
+                          </div>
+                        </aside>
+                        <main className="workspace">
+                          <div className="workspace-canvas" style={{ justifyContent: "space-between", padding: 24 }}>
+                            <div>工作画布</div>
+                            <div className="composer-dock" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                              <div className="application-dock-slot" style={{ height: 42, border: "1px solid var(--studio-border)" }}>应用托盘</div>
+                              <section id="global-composer" className="composer" style={{ height: 84, border: "1px solid var(--studio-border)" }}>输入框</section>
+                            </div>
+                          </div>
+                        </main>
+                        <CosmicButterflyBackdrop enabled variant="stars" theme={theme} reducedMotion={false} suspended={splashActive} />
+                        <FirstLaunchWelcomeOverlay
+                          open={welcomeOpen}
+                          cloudState={cloudSnapshot}
+                          enable3D
+                          onChooseLocal={() => {
+                            setWelcomeOpen(false);
+                            setTourOpen(true);
+                          }}
+                        />
+                        <ButterflyGuidedTour
+                          open={tourOpen && !welcomeOpen}
+                          theme={theme}
+                          onFinish={() => setTourOpen(false)}
+                        />
+                      </div>
+                    );
+                  }
+                  createRoot(document.getElementById("root")).render(<App />);
+                  `,
+                  id.slice(1),
+                );
+              }
+            },
+            configureServer(vite) {
+              vite.middlewares.use(async (req, res, next) => {
+                if (req.url?.split("?")[0] !== "/__onboarding-tour") return next();
+                res.setHeader("Content-Type", "text/html");
+                res.end(
+                  await vite.transformIndexHtml(
+                    req.url!,
+                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__onboarding-tour.tsx"></script></body></html>',
+                  ),
+                );
+              });
+            },
+          },
+          react(),
+        ],
+        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
+      });
+      await server.listen();
+      const address = server.httpServer!.address();
+      assert.ok(address && typeof address !== "string");
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: executable || undefined,
+      });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+
+      await page.goto(`http://127.0.0.1:${address.port}/__onboarding-tour`);
+      const welcome = page.getByTestId("first-launch-welcome");
+      await expect(welcome).toBeVisible();
+      await expect(welcome.locator('.startup-butterfly-stage[data-ready="true"]')).toBeVisible({ timeout: 10_000 });
+      await expect(welcome.getByRole("button", { name: "登录云端账号" })).toBeVisible();
+      await expect(welcome.getByRole("button", { name: "先在本地使用" })).toBeVisible();
+      // Foreground welcome claims sole WebGL context so ambient backdrop suspends
+      await expect(page.locator(".cosmic-backdrop")).toHaveAttribute("data-suspended", "true");
+
+      await welcome.getByRole("button", { name: "先在本地使用" }).click();
+      await expect(welcome).toHaveCount(0);
+
+      const tour = page.getByTestId("butterfly-guided-tour");
+      await expect(tour).toBeVisible();
+      await expect(tour).toHaveAttribute("data-step-id", "cloud-mode");
+      await expect(tour).toHaveAttribute("data-ready-3d", "true", { timeout: 10_000 });
+      await expect(tour.locator(".butterfly-tour-badge")).toHaveText("1 / 5");
+      await expect(page.locator(".cosmic-backdrop")).toHaveAttribute("data-suspended", "true");
+
+      const spotlightBefore = await tour.locator(".butterfly-tour-spotlight").boundingBox();
+      await tour.getByRole("button", { name: "下一步" }).click();
+      await expect(tour).toHaveAttribute("data-step-id", "appearance");
+      await expect(tour.locator(".butterfly-tour-badge")).toHaveText("2 / 5");
+      await expect
+        .poll(async () => Math.round((await tour.locator(".butterfly-tour-spotlight").boundingBox())?.x ?? 0))
+        .not.toBe(Math.round(spotlightBefore?.x ?? 0));
+
+      await tour.getByRole("button", { name: "上一步" }).click();
+      await expect(tour).toHaveAttribute("data-step-id", "cloud-mode");
+
+      // Walk through all remaining steps to finish
+      for (let i = 0; i < 4; i++) {
+        await tour.getByRole("button", { name: "下一步" }).click();
+      }
+      await expect(tour).toHaveAttribute("data-step-id", "apps-dock");
+      await tour.getByRole("button", { name: "开始使用" }).click();
+      await expect(tour).toHaveCount(0);
+
+      // Ambient backdrop resumes cleanly after tour completes
+      await expect(page.locator(".cosmic-backdrop")).toHaveAttribute("data-suspended", "false");
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await browser?.close().catch(() => {});
+      await server?.close().catch(() => {});
+      rmSync(cache, { recursive: true, force: true });
+    }
+  },
+);

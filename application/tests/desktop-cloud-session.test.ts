@@ -652,3 +652,61 @@ test("CloudSessionManager 支持多账号登录、去重、配置与 token 隔�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("CloudSessionManager 准确区分首次安装与老用户升级，持久化 welcomeCompleted 与 tourCompleted", () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-onboarding-state-"));
+  try {
+    const safeStorage = createFakeSafeStorage();
+
+    // 1. 全新安装初始化：welcomeCompleted=false, tourCompleted=false
+    const freshDir = join(root, "fresh");
+    mkdirSync(freshDir, { recursive: true, mode: 0o700 });
+    const freshManager = new CloudSessionManager({
+      userDataDir: freshDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      isFreshInstall: true,
+    });
+    assert.equal(freshManager.getState().welcomeCompleted, false);
+    assert.equal(freshManager.getState().tourCompleted, false);
+    assert.equal(freshManager.isWelcomePending(), true);
+
+    // 2. 选择本地并完成引导后持久化，重启仍保持 true
+    freshManager.completeWelcome("local");
+    assert.equal(freshManager.getState().welcomeCompleted, true);
+    assert.equal(freshManager.getState().tourCompleted, false);
+    assert.equal(freshManager.isWelcomePending(), false);
+
+    freshManager.setTourCompleted(true);
+    assert.equal(freshManager.getState().tourCompleted, true);
+
+    const freshReloaded = new CloudSessionManager({
+      userDataDir: freshDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      isFreshInstall: false,
+    });
+    assert.equal(freshReloaded.getState().welcomeCompleted, true);
+    assert.equal(freshReloaded.getState().tourCompleted, true);
+
+    // 3. 老用户升级（已有目录或旧版 desktop-cloud.json 缺省字段）默认均视为已完成，绝不打扰
+    const legacyDir = join(root, "legacy");
+    mkdirSync(legacyDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(legacyDir, "desktop-cloud.json"),
+      JSON.stringify({ schemaVersion: 2, mode: "local", activeAccountId: null, accounts: [] }),
+      { mode: 0o600 },
+    );
+    const legacyManager = new CloudSessionManager({
+      userDataDir: legacyDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      isFreshInstall: false,
+    });
+    assert.equal(legacyManager.getState().welcomeCompleted, true);
+    assert.equal(legacyManager.getState().tourCompleted, true);
+    assert.equal(legacyManager.isWelcomePending(), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

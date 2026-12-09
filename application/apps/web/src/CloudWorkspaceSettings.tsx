@@ -143,7 +143,7 @@ export function CloudWorkspaceSettings({
       })
       .catch((cause) => {
         if (active) {
-          setActionError(errorMessage(cause, "未能读取云端工作空间状态。"));
+          setActionError(errorMessage(cause, "未能读取云端状态。"));
         }
       });
     const unsubscribe = cloudBridge.onState((next) => {
@@ -659,7 +659,7 @@ export function CloudWorkspaceSettings({
             <h2>执行节点</h2>
             <Badge variant="accent">
               <Cloud size={12} className="mr-1" aria-hidden="true" />
-              {webAccount ? `@${webAccount.githubLogin}` : "云端工作空间"}
+              {webAccount ? `@${webAccount.githubLogin}` : "云端"}
             </Badge>
           </header>
           {webAccount && (
@@ -773,7 +773,7 @@ export function CloudWorkspaceSettings({
             ) : (
               <>
                 <Laptop size={12} className="mr-1" aria-hidden="true" />
-                本地工作空间
+                本地
               </>
             )}
           </Badge>
@@ -1017,7 +1017,7 @@ export function CloudWorkspaceSettings({
             <div className="mt-2 space-y-3 rounded-lg border border-border bg-muted/30 p-3">
               <div className="text-xs text-muted-foreground">
                 账号 <strong className="text-foreground">@{selectedAccount.githubLogin}</strong>
-                需要输入内测邀请码以激活个人云端工作空间。
+                输入邀请码即可启用云端。
               </div>
               <form
                 className="flex flex-wrap items-center gap-2"
@@ -1043,7 +1043,7 @@ export function CloudWorkspaceSettings({
                   size="sm"
                   disabled={busy || !inviteCode.trim()}
                 >
-                  激活工作空间
+                  启用云端
                 </Button>
               </form>
             </div>

@@ -1,4 +1,5 @@
 import {
+  type ReactNode,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -68,14 +69,43 @@ const splashPresenceMap = new Map<number, SplashPresenceEntry>();
 const splashListeners = new Set<() => void>();
 let cachedLatestPresence: SplashPresenceEntry | null = null;
 let splashOverlayActiveState = false;
+let foregroundButterflyClaimCount = 0;
 const splashOverlayActiveListeners = new Set<() => void>();
 
+function isForegroundButterflyBusy(): boolean {
+  return splashOverlayActiveState || foregroundButterflyClaimCount > 0;
+}
+
 function publishSplashOverlayActive(next: boolean) {
+  const before = isForegroundButterflyBusy();
   if (splashOverlayActiveState === next) return;
   splashOverlayActiveState = next;
+  if (before === isForegroundButterflyBusy()) return;
   for (const listener of splashOverlayActiveListeners) {
     listener();
   }
+}
+
+/** Coordinates fullscreen foreground WebGL owners (welcome/tour) so ambient backdrop pauses cleanly. */
+export function useForegroundButterflyClaim(active: boolean): void {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const before = isForegroundButterflyBusy();
+    foregroundButterflyClaimCount += 1;
+    if (!before) {
+      for (const listener of splashOverlayActiveListeners) {
+        listener();
+      }
+    }
+    return () => {
+      foregroundButterflyClaimCount = Math.max(0, foregroundButterflyClaimCount - 1);
+      if (!isForegroundButterflyBusy()) {
+        for (const listener of splashOverlayActiveListeners) {
+          listener();
+        }
+      }
+    };
+  }, [active]);
 }
 
 function subscribeSplashOverlayActive(listener: () => void) {
@@ -86,10 +116,10 @@ function subscribeSplashOverlayActive(listener: () => void) {
 }
 
 function getSplashOverlayActiveSnapshot() {
-  return splashOverlayActiveState;
+  return isForegroundButterflyBusy();
 }
 
-/** Reports whether the fullscreen startup splash overlay is currently mounted/exiting. */
+/** Reports whether a fullscreen startup/onboarding butterfly owns foreground WebGL focus. */
 export function useStartupSplashActive(): boolean {
   return useSyncExternalStore(
     subscribeSplashOverlayActive,
@@ -299,9 +329,11 @@ function prefersReducedMotion(): boolean {
 export function StartupButterflyStage({
   statusText,
   enable3D = true,
+  footer,
 }: {
   statusText: string;
   enable3D?: boolean;
+  footer?: ReactNode;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -394,14 +426,18 @@ export function StartupButterflyStage({
         <BrandMark />
         <span className="startup-butterfly-wordmark">Morphz</span>
       </div>
-      <div
-        className="startup-butterfly-status"
-        role="status"
-        aria-live="polite"
-      >
-        <span className="startup-butterfly-dot" aria-hidden="true" />
-        <span>{statusText}</span>
-      </div>
+      {footer ? (
+        <div className="startup-butterfly-footer">{footer}</div>
+      ) : (
+        <div
+          className="startup-butterfly-status"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="startup-butterfly-dot" aria-hidden="true" />
+          <span>{statusText}</span>
+        </div>
+      )}
     </div>
   );
 }

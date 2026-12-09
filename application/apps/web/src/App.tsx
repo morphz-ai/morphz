@@ -75,6 +75,10 @@ import { useProfile } from "./useProfile.js";
 import { useSessionEvaluation } from "./useSessionEvaluation.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
 import { CosmicButterflyBackdrop } from "./CosmicButterflyBackdrop.js";
+import {
+  ButterflyGuidedTour,
+  FirstLaunchWelcomeOverlay,
+} from "./OnboardingExperience.js";
 import { inputDispatchMode } from "./interface-preferences.js";
 import {
   draftOwner,
@@ -453,8 +457,8 @@ function WorkspaceConnection({
           immediate={shouldShowImmediateSplash(cloudState?.mode)}
           statusText={
             autoRetryingColdStart
-              ? "正在唤醒云端工作空间，请稍候…"
-              : "正在加载工作空间…"
+              ? "正在唤醒云端，请稍候…"
+              : "正在打开 Morphz…"
           }
         />
       </div>
@@ -477,8 +481,8 @@ function WorkspaceConnection({
           <span>
             {isColdStartError
               ? coldStartRetryExhausted
-                ? client.error || "云端工作空间唤醒超时，请点击重试。"
-                : "正在唤醒云端工作空间，请稍候…"
+                ? client.error || "云端唤醒超时，请点击重试。"
+                : "正在唤醒云端，请稍候…"
               : client.error || "正在打开工作空间…"}
           </span>
         </p>
@@ -533,13 +537,13 @@ function WorkspaceConnection({
                     .switchMode("local")
                     .catch((e) =>
                       setCloudError(
-                        e instanceof Error ? e.message : "切换回本机失败。",
+                        e instanceof Error ? e.message : "切回本地失败。",
                       ),
                     )
                     .finally(() => setCloudBusy(false));
                 }}
               >
-                切换回本机工作空间
+                切回本地
               </Button>
             )}
           </div>
@@ -596,7 +600,7 @@ function WorkspaceConnection({
               size="sm"
               disabled={cloudBusy || !inviteCode.trim()}
             >
-              激活工作空间
+              启用云端
             </Button>
           </form>
         )}
@@ -689,7 +693,7 @@ function WorkspaceLogin({
         <p className="connection-status">
           {cloudState.loginFlow
             ? `请在打开的浏览器窗口中完成 GitHub 授权${cloudState.loginFlow.userCode ? `（验证码 ${cloudState.loginFlow.userCode}）` : ""}…`
-            : "请登录云端账号以继续使用，或先切回本机工作空间。"}
+            : "请登录云端账号以继续使用，或先切回本地。"}
         </p>
         {(error || cloudState.error || client.error) && (
           <p className="text-xs text-destructive" role="alert">
@@ -752,14 +756,14 @@ function WorkspaceLogin({
                   setError(
                     cause instanceof Error
                       ? cause.message
-                      : "切换回本机工作空间失败。",
+                      : "切回本地失败。",
                   );
                 } finally {
                   setBusy(false);
                 }
               }}
             >
-              切换回本机工作空间
+              切回本地
             </Button>
           )}
           <Button
@@ -921,6 +925,9 @@ function WorkspaceApp({
     [inputErrors, setInputErrors] = useState<Record<string, string>>({});
   const [showDesktopCloudEntry, setShowDesktopCloudEntry] =
     useShowDesktopCloudEntry();
+  const [previewWelcomeOpen, setPreviewWelcomeOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const autoTourTriggeredRef = useRef(false);
   useEffect(() => {
     const cloudBridge =
       typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
@@ -3300,6 +3307,52 @@ function WorkspaceApp({
   const websiteLogoutTarget = websiteContext
     ? hostedWebsiteLogoutTarget(websiteContext)
     : undefined;
+  const isFreshDesktopWelcome = Boolean(
+    typeof window !== "undefined" &&
+      window.morphzDesktop?.cloud &&
+      cloudState &&
+      cloudState.welcomeCompleted === false &&
+      !cloudState.lockedToArgs,
+  );
+  const welcomeOpen = isFreshDesktopWelcome || previewWelcomeOpen;
+  useEffect(() => {
+    if (
+      autoTourTriggeredRef.current ||
+      welcomeOpen ||
+      !client.boot ||
+      typeof window === "undefined" ||
+      !window.morphzDesktop?.cloud ||
+      cloudState?.tourCompleted !== false ||
+      cloudState?.lockedToArgs
+    ) {
+      return;
+    }
+    autoTourTriggeredRef.current = true;
+    const timer = window.setTimeout(() => {
+      setTourOpen(true);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [welcomeOpen, client.boot, cloudState?.tourCompleted, cloudState?.lockedToArgs]);
+  async function handleChooseLocalWelcome() {
+    if (previewWelcomeOpen && !isFreshDesktopWelcome) {
+      setPreviewWelcomeOpen(false);
+      window.setTimeout(() => setTourOpen(true), 160);
+      return;
+    }
+    if (window.morphzDesktop?.cloud?.completeWelcome) {
+      await window.morphzDesktop.cloud.completeWelcome("local");
+    }
+    setPreviewWelcomeOpen(false);
+  }
+  function handleFinishTour() {
+    setTourOpen(false);
+    if (
+      cloudState?.tourCompleted === false &&
+      window.morphzDesktop?.cloud?.setTourCompleted
+    ) {
+      void window.morphzDesktop.cloud.setTourCompleted(true).catch(() => {});
+    }
+  }
   const isCloudWorkspaceSurface = Boolean(
     client.boot?.capabilities.cloudWorkspaceProjection ||
       cloudState?.mode === "cloud",
@@ -5432,6 +5485,12 @@ function WorkspaceApp({
           prefs={prefs}
           onPreference={prefer}
           onAddExecutionNode={openAddExecutionNode}
+          onPreviewWelcome={
+            typeof window !== "undefined" && window.morphzDesktop?.cloud
+              ? () => setPreviewWelcomeOpen(true)
+              : undefined
+          }
+          onStartTour={() => setTourOpen(true)}
           onClose={() => setSettingsSection(null)}
         />
       )}
@@ -5499,6 +5558,27 @@ function WorkspaceApp({
           suspended={splashActive}
         />
       )}
+      <FirstLaunchWelcomeOverlay
+        open={welcomeOpen}
+        cloudState={cloudState}
+        preview={previewWelcomeOpen && !isFreshDesktopWelcome}
+        isMacDesktop={
+          typeof navigator !== "undefined" &&
+          /Electron\//.test(navigator.userAgent) &&
+          mac
+        }
+        enable3D={
+          typeof window !== "undefined" && Boolean(window.morphzDesktop)
+        }
+        onChooseLocal={handleChooseLocalWelcome}
+        onCompletedCloud={() => setPreviewWelcomeOpen(false)}
+        onCancelPreview={() => setPreviewWelcomeOpen(false)}
+      />
+      <ButterflyGuidedTour
+        open={tourOpen && !welcomeOpen}
+        theme={effectiveDark ? "dark" : "light"}
+        onFinish={handleFinishTour}
+      />
     </div>,
   );
 }

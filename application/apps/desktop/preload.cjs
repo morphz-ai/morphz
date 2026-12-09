@@ -126,6 +126,10 @@ contextBridge.exposeInMainWorld(
             ipcRenderer.invoke("cloud:switch-mode", mode, accountId),
           switchAccount: (accountId) =>
             ipcRenderer.invoke("cloud:switch-account", accountId),
+          completeWelcome: (choice) =>
+            ipcRenderer.invoke("cloud:complete-welcome", choice),
+          setTourCompleted: (completed) =>
+            ipcRenderer.invoke("cloud:set-tour-completed", completed),
           setEdgeEnabled: (enabled, accountId) =>
             ipcRenderer.invoke("cloud:set-edge-enabled", enabled, accountId),
           chooseEdgeWorkspace: (accountId) =>

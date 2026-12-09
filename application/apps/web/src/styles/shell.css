@@ -1671,6 +1671,404 @@
     }
   }
 
+  /* First-Launch Welcome Butterfly Overlay & Guided 3D Butterfly Tour */
+  .welcome-butterfly-overlay {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--studio-cosmos-void);
+    color: var(--studio-cosmos-ink);
+    z-index: calc(var(--z-toast) + 1);
+    animation: startup-splash-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .welcome-butterfly-overlay[data-exiting="true"] {
+    animation: startup-splash-exit 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    pointer-events: none;
+  }
+
+  .startup-butterfly-footer {
+    position: absolute;
+    left: 50%;
+    bottom: clamp(22px, 5.2vh, 48px);
+    transform: translateX(-50%);
+    z-index: 3;
+    width: min(560px, calc(100vw - 32px));
+    display: flex;
+    justify-content: center;
+    opacity: 0;
+    animation: startup-status-enter 560ms cubic-bezier(0.16, 1, 0.3, 1) 280ms
+      forwards;
+  }
+
+  .welcome-footer-shell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    text-align: center;
+    width: 100%;
+  }
+
+  .welcome-subtitle {
+    margin: 0;
+    font-size: 14px;
+    letter-spacing: 0.04em;
+    color: rgba(218, 232, 248, 0.78);
+    text-shadow: 0 2px 14px rgba(0, 0, 0, 0.72);
+  }
+
+  .welcome-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-primary,
+  .welcome-butterfly-overlay button.welcome-action-secondary,
+  .welcome-butterfly-overlay button.welcome-action-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 18px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+    transition:
+      background 160ms var(--motion-ease),
+      border-color 160ms var(--motion-ease),
+      box-shadow 160ms var(--motion-ease),
+      transform 140ms var(--motion-ease);
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-primary {
+    color: #f4feff;
+    border: 1px solid rgba(132, 236, 248, 0.62);
+    background:
+      linear-gradient(
+        180deg,
+        rgba(96, 222, 238, 0.44) 0%,
+        rgba(36, 154, 184, 0.38) 100%
+      ),
+      rgba(12, 34, 46, 0.72);
+    box-shadow:
+      inset 0 1px 0 rgba(226, 252, 255, 0.42),
+      0 0 24px rgba(86, 208, 222, 0.22),
+      0 8px 24px rgba(0, 0, 0, 0.44);
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-primary:hover:not(:disabled) {
+    color: #ffffff;
+    border-color: rgba(158, 244, 255, 0.8);
+    background:
+      linear-gradient(
+        180deg,
+        rgba(112, 232, 246, 0.54) 0%,
+        rgba(44, 170, 200, 0.46) 100%
+      ),
+      rgba(14, 40, 54, 0.78);
+    transform: translateY(-1px);
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-secondary {
+    color: rgba(236, 244, 255, 0.92);
+    border: 1px solid rgba(204, 228, 255, 0.20);
+    background:
+      linear-gradient(
+        180deg,
+        rgba(220, 236, 255, 0.10) 0%,
+        rgba(220, 236, 255, 0.03) 100%
+      ),
+      rgba(14, 20, 32, 0.56);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 8px 24px rgba(0, 0, 0, 0.38);
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-secondary:hover:not(:disabled) {
+    color: #ffffff;
+    border-color: rgba(204, 228, 255, 0.36);
+    background:
+      linear-gradient(
+        180deg,
+        rgba(220, 236, 255, 0.16) 0%,
+        rgba(220, 236, 255, 0.06) 100%
+      ),
+      rgba(18, 26, 40, 0.64);
+    transform: translateY(-1px);
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-ghost {
+    color: rgba(200, 218, 238, 0.78);
+    border: 1px solid transparent;
+    background: rgba(14, 20, 32, 0.36);
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-ghost:hover:not(:disabled) {
+    color: #ffffff;
+    border-color: rgba(204, 228, 255, 0.18);
+    background: rgba(24, 34, 52, 0.52);
+  }
+
+  .welcome-butterfly-overlay button.welcome-action-primary:disabled,
+  .welcome-butterfly-overlay button.welcome-action-secondary:disabled,
+  .welcome-butterfly-overlay button.welcome-action-ghost:disabled {
+    opacity: 0.56;
+    cursor: default;
+  }
+
+  .welcome-login-strip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    border-radius: 16px;
+    border: 1px solid rgba(204, 228, 255, 0.16);
+    background: rgba(10, 16, 28, 0.66);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+  }
+
+  .welcome-login-text {
+    font-size: 13px;
+    color: rgba(226, 238, 252, 0.88);
+  }
+
+  .welcome-invite-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .welcome-error {
+    margin: 0;
+    font-size: 12px;
+    color: #fda4af;
+  }
+
+  .welcome-footnote {
+    margin: 0;
+    font-size: 12px;
+    color: rgba(196, 214, 236, 0.52);
+  }
+
+  .butterfly-tour-layer {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-toast) + 2);
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .butterfly-tour-spotlight {
+    position: fixed;
+    border-radius: 14px;
+    border: 1.5px solid color-mix(in oklab, var(--studio-accent) 72%, #8ef0ff);
+    box-shadow:
+      0 0 0 9999px rgba(8, 12, 20, 0.34),
+      0 0 0 4px color-mix(in oklab, var(--studio-accent) 20%, transparent),
+      0 10px 28px rgba(0, 0, 0, 0.24);
+    transition:
+      left 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      top 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      height 380ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .butterfly-tour-layer[data-theme="light"] .butterfly-tour-spotlight {
+    box-shadow:
+      0 0 0 9999px rgba(15, 23, 42, 0.16),
+      0 0 0 4px color-mix(in oklab, var(--studio-accent) 22%, transparent),
+      0 10px 28px rgba(15, 23, 42, 0.12);
+  }
+
+  .butterfly-tour-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+    z-index: 3;
+    opacity: 0;
+    transition: opacity 280ms var(--motion-ease);
+  }
+
+  .butterfly-tour-layer[data-ready-3d="true"] .butterfly-tour-canvas {
+    opacity: 1;
+  }
+
+  .butterfly-tour-card {
+    position: fixed;
+    z-index: 2;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px 18px;
+    border-radius: var(--radius-dialog);
+    border: 1px solid var(--studio-border-strong);
+    background: var(--studio-surface-popover);
+    background-image: var(--studio-popover-sheen);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
+    backdrop-filter: var(--studio-popup-blur);
+    box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
+    color: var(--studio-ink);
+    transition:
+      left 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      top 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .butterfly-tour-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .butterfly-tour-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--studio-accent);
+    background: color-mix(in oklab, var(--studio-accent) 14%, transparent);
+    border: 1px solid color-mix(in oklab, var(--studio-accent) 26%, transparent);
+  }
+
+  .butterfly-tour-card button.butterfly-tour-close {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 8px;
+    border: 0;
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--studio-muted);
+    cursor: pointer;
+  }
+
+  .butterfly-tour-card button.butterfly-tour-close:hover:not(:disabled) {
+    color: var(--studio-ink);
+    background: var(--studio-hover);
+  }
+
+  .butterfly-tour-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--studio-ink);
+  }
+
+  .butterfly-tour-desc {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--studio-ink-secondary);
+  }
+
+  .butterfly-tour-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .butterfly-tour-card button.butterfly-tour-skip {
+    font-size: 12px;
+    color: var(--studio-muted);
+    padding: 4px 8px;
+    border: 0;
+    background: transparent;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .butterfly-tour-card button.butterfly-tour-skip:hover:not(:disabled) {
+    color: var(--studio-ink);
+    background: var(--studio-hover);
+  }
+
+  .butterfly-tour-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .butterfly-tour-card button.butterfly-tour-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 30px;
+    padding: 0 12px;
+    border-radius: var(--radius-control);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--studio-ink);
+    border: 1px solid var(--studio-control-border);
+    background: var(--studio-control-glass);
+    box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
+    cursor: pointer;
+    transition:
+      background 140ms var(--motion-ease),
+      border-color 140ms var(--motion-ease),
+      color 140ms var(--motion-ease);
+  }
+
+  .butterfly-tour-card button.butterfly-tour-btn:hover:not(:disabled) {
+    color: var(--studio-ink);
+    background: var(--studio-control-glass-hover);
+    border-color: var(--studio-border-strong);
+  }
+
+  .butterfly-tour-card button.butterfly-tour-btn.butterfly-tour-btn-primary {
+    color: var(--studio-on-accent);
+    background: var(--studio-accent);
+    border-color: transparent;
+    box-shadow:
+      var(--studio-elevation-small),
+      inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  }
+
+  .butterfly-tour-card
+    button.butterfly-tour-btn.butterfly-tour-btn-primary:hover:not(:disabled) {
+    color: var(--studio-on-accent);
+    background: var(--studio-accent-strong);
+    border-color: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .butterfly-tour-spotlight,
+    .butterfly-tour-card {
+      transition: none;
+    }
+    .startup-butterfly-footer {
+      animation: none;
+      opacity: 1;
+    }
+  }
+
   @media (max-width: 560px) {
     .connection-shell,
     #root:has(> .connection-screen) {
