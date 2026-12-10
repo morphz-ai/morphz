@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const workflow = readFileSync(new URL("../../.github/workflows/application.yml", import.meta.url), "utf8");
@@ -69,16 +71,21 @@ test("every ancillary cognitive fixture selects the job's archive cache and prep
   }
 });
 
-test("CPU-only cache setup writes exactly the path selected by npm, including spaces", () => {
+test("cache setup writes exactly the path selected by npm, including spaces", (context) => {
   const command = cacheAction.split("      run: |\n")[1].trim().replace(/^ {8}/gm, "");
-  const output = execFileSync("bash", ["-euc", `
+  // GITHUB_ENV is a regular runner-owned file. /dev/stdout can point at
+  // a non-reopenable child-process socket on Linux.
+  const fixture = mkdtempSync(join(tmpdir(), "morphz-cognitive-cache-env-"));
+  context.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const githubEnv = join(fixture, "github env");
+  execFileSync("bash", ["-euc", `
     npm() {
       test "$*" = "config get cache"
       printf '%s\\n' '/fixture/runner npm cache'
     }
     ${command}
-  `], { encoding: "utf8", env: { GITHUB_ENV: "/dev/stdout" } });
-  assert.equal(output, "MORPHZ_TEST_COGNITIVE_NPM_CACHE=/fixture/runner npm cache\n");
+  `], { encoding: "utf8", env: { GITHUB_ENV: githubEnv } });
+  assert.equal(readFileSync(githubEnv, "utf8"), "MORPHZ_TEST_COGNITIVE_NPM_CACHE=/fixture/runner npm cache\n");
 });
 
 for (const name of jobs) {
