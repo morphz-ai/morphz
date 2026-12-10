@@ -701,6 +701,12 @@
       animation: mobile-sheet-up var(--motion-surface) var(--motion-ease);
     }
 
+    :root[data-keyboard-open="true"]
+      .app
+      .composer-options[data-mobile-sheet="true"] {
+      bottom: calc(var(--visual-viewport-bottom-inset, 0px) + 8px);
+    }
+
     .app .composer-options[data-mobile-sheet="true"]::before {
       content: "";
       display: block;

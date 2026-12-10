@@ -396,3 +396,253 @@ test("单行应用标签、固定资料工具区与侧栏全局操作", async ({
     "紧凑界面仍保留草稿",
   );
 });
+
+test("移动端 Safari 键盘偏移时应用固定贴合可视视口，收起后恢复全屏", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const vvTarget = new EventTarget();
+    const vvState = {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      offsetLeft: 0,
+      offsetTop: 0,
+      pageLeft: 0,
+      pageTop: 0,
+      scale: 1,
+    };
+    const fakeVV = {
+      get width() {
+        return vvState.width;
+      },
+      get height() {
+        return vvState.height;
+      },
+      get offsetLeft() {
+        return vvState.offsetLeft;
+      },
+      get offsetTop() {
+        return vvState.offsetTop;
+      },
+      get pageLeft() {
+        return vvState.pageLeft;
+      },
+      get pageTop() {
+        return vvState.pageTop;
+      },
+      get scale() {
+        return vvState.scale;
+      },
+      addEventListener: vvTarget.addEventListener.bind(vvTarget),
+      removeEventListener: vvTarget.removeEventListener.bind(vvTarget),
+      dispatchEvent: vvTarget.dispatchEvent.bind(vvTarget),
+    };
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      get: () => fakeVV,
+    });
+    (
+      window as unknown as {
+        __setTestVisualViewport: (patch: {
+          height?: number;
+          offsetTop?: number;
+          scale?: number;
+        }) => void;
+      }
+    ).__setTestVisualViewport = (patch) => {
+      if (patch.height !== undefined) vvState.height = patch.height;
+      if (patch.offsetTop !== undefined) {
+        vvState.offsetTop = patch.offsetTop;
+        vvState.pageTop = patch.offsetTop;
+      }
+      if (patch.scale !== undefined) vvState.scale = patch.scale;
+      vvTarget.dispatchEvent(new Event("resize"));
+      vvTarget.dispatchEvent(new Event("scroll"));
+    };
+  });
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+
+  for (const mode of [
+    { themeLabel: "亮色", scenery: false },
+    { themeLabel: "暗色", scenery: true },
+    { themeLabel: "亮色", scenery: true },
+  ]) {
+    await page.getByRole("button", { name: "打开导航菜单", exact: true }).click();
+    await page
+      .locator(".sidebar-header")
+      .getByRole("button", { name: "外观设置", exact: true })
+      .click();
+    const panel = page.getByRole("group", { name: "外观设置面板" });
+    await expect(panel).toBeVisible();
+    await panel
+      .getByRole("button", { name: mode.themeLabel, exact: true })
+      .click();
+    await panel
+      .getByRole("button", { name: mode.scenery ? "光影" : "纯色", exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+    await page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: "对话", exact: true })
+      .click();
+
+    const composer = page.locator(".composer-dock");
+    await expect(composer).toBeVisible();
+
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          __setTestVisualViewport: (patch: {
+            height?: number;
+            offsetTop?: number;
+            scale?: number;
+          }) => void;
+        }
+      ).__setTestVisualViewport({ height: 420, offsetTop: 320, scale: 1 });
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.documentElement;
+          const app = document.querySelector(".app")!;
+          const dock = document.querySelector(".composer-dock")!;
+          const appStyle = getComputedStyle(app);
+          const dockRect = dock.getBoundingClientRect();
+          return {
+            vh: root.style.getPropertyValue("--visual-viewport-height"),
+            topVar: root.style.getPropertyValue("--visual-viewport-offset-top"),
+            bottomVar: root.style.getPropertyValue(
+              "--visual-viewport-bottom-inset",
+            ),
+            keyboardOpen: root.dataset.keyboardOpen,
+            position: appStyle.position,
+            top: appStyle.top,
+            height: appStyle.height,
+            dockBottom: Math.round(dockRect.bottom),
+            dockTop: Math.round(dockRect.top),
+          };
+        }),
+      )
+      .toMatchObject({
+        vh: "420px",
+        topVar: "320px",
+        bottomVar: "104px",
+        keyboardOpen: "true",
+        position: "fixed",
+        top: "320px",
+        height: "420px",
+      });
+
+    const dockMetrics = await page.evaluate(() => {
+      const rect = document
+        .querySelector(".composer-dock")!
+        .getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    });
+    expect(dockMetrics.bottom).toBeGreaterThanOrEqual(726);
+    expect(dockMetrics.bottom).toBeLessThanOrEqual(742);
+    expect(dockMetrics.top).toBeGreaterThan(320);
+
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          __setTestVisualViewport: (patch: {
+            height?: number;
+            offsetTop?: number;
+            scale?: number;
+          }) => void;
+        }
+      ).__setTestVisualViewport({ height: 844, offsetTop: 0, scale: 1 });
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.documentElement;
+          const appStyle = getComputedStyle(document.querySelector(".app")!);
+          return {
+            keyboardOpen: root.dataset.keyboardOpen ?? null,
+            top: appStyle.top,
+            height: appStyle.height,
+          };
+        }),
+      )
+      .toEqual({
+        keyboardOpen: null,
+        top: "0px",
+        height: "844px",
+      });
+  }
+});
+
+test("移动端顶部与安全区之间无高光亮线，桌面浮层画布保留玻璃高光", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+
+  for (const mode of [
+    { themeLabel: "亮色", scenery: false },
+    { themeLabel: "暗色", scenery: false },
+    { themeLabel: "亮色", scenery: true },
+    { themeLabel: "暗色", scenery: true },
+  ]) {
+    await page.getByRole("button", { name: "打开导航菜单", exact: true }).click();
+    const sidebarShadow = await page.evaluate(
+      () => getComputedStyle(document.querySelector(".sidebar")!).boxShadow,
+    );
+    expect(sidebarShadow).not.toContain("inset");
+
+    await page
+      .locator(".sidebar-header")
+      .getByRole("button", { name: "外观设置", exact: true })
+      .click();
+    const panel = page.getByRole("group", { name: "外观设置面板" });
+    await expect(panel).toBeVisible();
+    await panel
+      .getByRole("button", { name: mode.themeLabel, exact: true })
+      .click();
+    await panel
+      .getByRole("button", { name: mode.scenery ? "光影" : "纯色", exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+    await page.locator(".mobile-sidebar-close").click();
+
+    const mobileChrome = await page.evaluate(() => {
+      const canvas = getComputedStyle(
+        document.querySelector(".workspace-canvas")!,
+      );
+      const topbar = getComputedStyle(
+        document.querySelector(".workspace-canvas > .topbar")!,
+      );
+      return {
+        canvasBoxShadow: canvas.boxShadow,
+        canvasBorderTopWidth: canvas.borderTopWidth,
+        topbarBoxShadow: topbar.boxShadow,
+        topbarBorderTopWidth: topbar.borderTopWidth,
+      };
+    });
+    expect(mobileChrome).toEqual({
+      canvasBoxShadow: "none",
+      canvasBorderTopWidth: "0px",
+      topbarBoxShadow: "none",
+      topbarBorderTopWidth: "0px",
+    });
+  }
+
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await expect(page.locator(".app")).toHaveAttribute(
+    "data-ambient-backdrop",
+    "scenery",
+  );
+  const desktopCanvasShadow = await page.evaluate(
+    () =>
+      getComputedStyle(document.querySelector(".workspace-canvas")!).boxShadow,
+  );
+  expect(desktopCanvasShadow).toContain("inset");
+});

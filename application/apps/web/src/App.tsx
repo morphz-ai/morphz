@@ -439,31 +439,110 @@ export function App() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     const vv = window.visualViewport;
     const root = document.documentElement;
+    let rafId: number | undefined;
+    const timers: number[] = [];
+    let wasKeyboardOpen = false;
+    const setProp = (name: string, value: string) => {
+      if (root.style.getPropertyValue(name) !== value) {
+        root.style.setProperty(name, value);
+      }
+    };
+    const clearTimers = () => {
+      if (rafId !== undefined) {
+        cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      while (timers.length > 0) {
+        window.clearTimeout(timers.pop());
+      }
+    };
+    const isEditableActive = () => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement)) return false;
+      if (active.tagName === "TEXTAREA" || active.isContentEditable) return true;
+      if (active instanceof HTMLInputElement) {
+        return ![
+          "button",
+          "checkbox",
+          "color",
+          "file",
+          "hidden",
+          "image",
+          "radio",
+          "range",
+          "reset",
+          "submit",
+        ].includes(active.type);
+      }
+      return false;
+    };
     const syncViewport = () => {
       if (window.innerWidth > 560) {
+        clearTimers();
+        wasKeyboardOpen = false;
         root.style.removeProperty("--visual-viewport-height");
+        root.style.removeProperty("--visual-viewport-offset-top");
+        root.style.removeProperty("--visual-viewport-bottom-inset");
         delete root.dataset.keyboardOpen;
         return;
       }
-      if (vv) {
-        root.style.setProperty(
-          "--visual-viewport-height",
-          `${Math.round(vv.height)}px`,
+      if (!vv) return;
+      const zoomed = (vv.scale ?? 1) > 1.05;
+      if (zoomed) {
+        root.style.removeProperty("--visual-viewport-height");
+        setProp("--visual-viewport-offset-top", "0px");
+        setProp("--visual-viewport-bottom-inset", "0px");
+      } else {
+        setProp("--visual-viewport-height", `${Math.round(vv.height)}px`);
+        setProp(
+          "--visual-viewport-offset-top",
+          `${Math.max(0, Math.round(vv.offsetTop))}px`,
         );
-        if (window.innerHeight - vv.height > 120) {
-          root.dataset.keyboardOpen = "true";
-        } else {
-          delete root.dataset.keyboardOpen;
+        setProp(
+          "--visual-viewport-bottom-inset",
+          `${Math.max(
+            0,
+            Math.round(window.innerHeight - (vv.offsetTop + vv.height)),
+          )}px`,
+        );
+      }
+      const keyboardOpen = !zoomed && window.innerHeight - vv.height > 120;
+      if (keyboardOpen) {
+        root.dataset.keyboardOpen = "true";
+      } else {
+        delete root.dataset.keyboardOpen;
+        if (wasKeyboardOpen && window.scrollY > 0 && !isEditableActive()) {
+          window.scrollTo(0, 0);
         }
       }
+      wasKeyboardOpen = keyboardOpen;
+    };
+    const onFocusChange = () => {
+      if (window.innerWidth > 560) return;
+      clearTimers();
+      syncViewport();
+      rafId = requestAnimationFrame(syncViewport);
+      timers.push(window.setTimeout(syncViewport, 80));
+      timers.push(window.setTimeout(syncViewport, 280));
     };
     syncViewport();
     vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
     window.addEventListener("resize", syncViewport);
+    window.addEventListener("scroll", syncViewport, { passive: true });
+    document.addEventListener("focusin", onFocusChange);
+    document.addEventListener("focusout", onFocusChange);
     return () => {
+      clearTimers();
       vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
       window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("scroll", syncViewport);
+      document.removeEventListener("focusin", onFocusChange);
+      document.removeEventListener("focusout", onFocusChange);
       root.style.removeProperty("--visual-viewport-height");
+      root.style.removeProperty("--visual-viewport-offset-top");
+      root.style.removeProperty("--visual-viewport-bottom-inset");
       delete root.dataset.keyboardOpen;
     };
   }, []);
@@ -1982,7 +2061,8 @@ function WorkspaceApp({
   const sessionEvaluation = useSessionEvaluation({
     enabled:
       !!client.boot?.capabilities.modelSettings &&
-      !!window.morphzDesktop?.application,
+      (!!window.morphzDesktop?.application ||
+        !!client.boot?.capabilities.cloudWorkspaceProjection),
     online: client.online && !!client.boot?.runtime.connected,
     identityGeneration: client.boot?.csrfToken ?? "",
     draftKey: contextKey,

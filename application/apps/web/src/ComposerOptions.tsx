@@ -129,10 +129,17 @@ export function ComposerOptions({
         bottom: rect.bottom / zoom,
       };
       const vv = window.visualViewport;
+      const zoomed = (vv?.scale ?? 1) > 1.05;
+      const vvTop = !zoomed && vv ? Math.max(0, vv.offsetTop) / zoom : 0;
+      const vvLeft = !zoomed && vv ? Math.max(0, vv.offsetLeft) / zoom : 0;
       const viewport = {
+        left: vvLeft,
+        top: vvTop,
         width: Math.min(innerWidth, vv?.width ?? innerWidth) / zoom,
         height: Math.min(innerHeight, vv?.height ?? innerHeight) / zoom,
       };
+      const viewportRight = viewport.left + viewport.width;
+      const viewportBottom = viewport.top + viewport.height;
       const isMobileSheet =
         mobileSheet &&
         window.matchMedia("(max-width: 560px)").matches &&
@@ -149,14 +156,16 @@ export function ComposerOptions({
         return;
       }
       delete element.dataset.mobileSheet;
-      const sideSpace = viewport.width - anchor.right - 16;
+      const sideSpace = viewportRight - anchor.right - 16;
       const right = placement === "right" && sideSpace >= 160;
       element.style.width = matchTriggerWidth
         ? `${anchor.right - anchor.left}px`
         : "";
       element.style.minWidth = matchTriggerWidth ? "0" : "";
       element.style.maxWidth = `${Math.max(1, right ? sideSpace : viewport.width - 16)}px`;
-      element.style.maxHeight = `${Math.max(80, (right ? viewport.height : below ? viewport.height - anchor.bottom : anchor.top) - 16)}px`;
+      const spaceAbove = anchor.top - viewport.top;
+      const spaceBelow = viewportBottom - anchor.bottom;
+      element.style.maxHeight = `${Math.max(80, (right ? viewport.height : below ? spaceBelow : spaceAbove) - 16)}px`;
       // Anchor using stable layout dimensions, independent of reveal effects.
       const bounds = {
         width: element.offsetWidth,
@@ -170,14 +179,15 @@ export function ComposerOptions({
           : align === "start"
             ? anchor.left
             : anchor.right - bounds.width;
-      element.style.left = `${Math.max(8, Math.min(left, viewport.width - bounds.width - 8))}px`;
-      element.style.top = `${Math.max(8, Math.min(right ? anchor.bottom - bounds.height : below ? anchor.bottom + 4 : anchor.top - bounds.height - 8, viewport.height - bounds.height - 8))}px`;
+      element.style.left = `${Math.max(viewport.left + 8, Math.min(left, viewportRight - bounds.width - 8))}px`;
+      element.style.top = `${Math.max(viewport.top + 8, Math.min(right ? anchor.bottom - bounds.height : below ? anchor.bottom + 4 : anchor.top - bounds.height - 8, viewportBottom - bounds.height - 8))}px`;
     };
     position();
     const resize = new ResizeObserver(position);
     resize.observe(element);
     if (matchTriggerWidth) resize.observe(trigger.current!);
     window.visualViewport?.addEventListener("resize", position);
+    window.visualViewport?.addEventListener("scroll", position);
     // The shortcut group has an intrinsic width: its position can move when
     // a containing work surface resizes without changing the group itself.
     // Observe that actual layout chain too (including CSS-zoom changes), not
@@ -274,6 +284,7 @@ export function ComposerOptions({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
       window.visualViewport?.removeEventListener("resize", position);
+      window.visualViewport?.removeEventListener("scroll", position);
     };
   }, [
     open,

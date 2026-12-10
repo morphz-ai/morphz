@@ -935,3 +935,288 @@ test("容量写入回执未知时停止重放；重新读取确认实际值并�
   await page.keyboard.press("Escape");
   await expect(f.input).toHaveValue("TEST 容量写入结果未知也保留正文");
 });
+
+test("Cloud Web（无桌面桥）启用会话模型持久化切换，并在移动端保持工具栏不溢出", async ({
+  page,
+  messageHost,
+}) => {
+  const persistedModel = "gpt-6.2-sol";
+  const defaultModel = "deepseek-flash";
+  let sessionDefaults: {
+    model: string | null;
+    reasoningEffort: "none" | "low" | "medium" | "high" | "max" | null;
+  } = { model: persistedModel, reasoningEffort: null };
+  let evaluationRev = 1;
+  const fingerprintFor = () =>
+    String(evaluationRev).repeat(64);
+  const evaluationUpdates: unknown[] = [];
+
+  await page.route(/\/api\/platform\/bootstrap(?:\?.*)?$/, async (route) => {
+    const { "if-none-match": _etag, ...headers } = route.request().headers();
+    const response = await route.fetch({ headers });
+    const boot = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...boot,
+        capabilities: {
+          ...boot.capabilities,
+          modelSettings: true,
+          cloudWorkspaceProjection: true,
+        },
+        ...(boot.startup
+          ? {
+              startup: {
+                ...boot.startup,
+                models: {
+                  current: defaultModel,
+                  options: [
+                    {
+                      id: defaultModel,
+                      label: defaultModel,
+                      supported_reasoning_efforts: ["none", "low", "high", "max"],
+                    },
+                    {
+                      id: persistedModel,
+                      label: persistedModel,
+                      supported_reasoning_efforts: ["none", "low", "high", "max"],
+                    },
+                  ],
+                  reasoning: {
+                    current: "low",
+                    levels: ["none", "low", "high", "max"],
+                  },
+                },
+                sessionEvaluation: boot.startup.historyScope
+                  ? {
+                      scope: {
+                        ...boot.startup.historyScope,
+                        kind: "global",
+                      },
+                      runtimeSessionId: "TEST-cloud-web-session",
+                      defaults: sessionDefaults,
+                      source: "runtime",
+                      canUpdate: true,
+                      readOnlyReason: null,
+                      fingerprint: fingerprintFor(),
+                    }
+                  : boot.startup.sessionEvaluation,
+              },
+            }
+          : {}),
+      },
+    });
+  });
+
+  await page.route(/\/api\/models(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        current: defaultModel,
+        options: [
+          {
+            id: defaultModel,
+            label: defaultModel,
+            supported_reasoning_efforts: ["none", "low", "high", "max"],
+          },
+          {
+            id: persistedModel,
+            label: persistedModel,
+            supported_reasoning_efforts: ["none", "low", "high", "max"],
+          },
+        ],
+        reasoning: {
+          current: "low",
+          levels: ["none", "low", "high", "max"],
+        },
+      },
+    }),
+  );
+
+  await page.route(/\/api\/session-evaluation(?:\?.*)?$/, (route) => {
+    const url = new URL(route.request().url());
+    const projectId = url.searchParams.get("projectId") ?? "p";
+    const conversationId = url.searchParams.get("conversationId") ?? "c";
+    return route.fulfill({
+      json: {
+        scope: { projectId, conversationId, kind: "global" },
+        runtimeSessionId: "TEST-cloud-web-session",
+        defaults: sessionDefaults,
+        source: "runtime",
+        canUpdate: true,
+        readOnlyReason: null,
+        fingerprint: fingerprintFor(),
+      },
+    });
+  });
+
+  await page.route(
+    /\/api\/session-evaluation\/update(?:\?.*)?$/,
+    async (route) => {
+      const body = route.request().postDataJSON() as {
+        projectId: string;
+        conversationId: string;
+        defaults: typeof sessionDefaults;
+        expectedFingerprint: string;
+      };
+      evaluationUpdates.push(body);
+      if (body.expectedFingerprint !== fingerprintFor()) {
+        return route.fulfill({
+          status: 409,
+          json: { message: "TEST fingerprint mismatch" },
+        });
+      }
+      sessionDefaults = structuredClone(body.defaults);
+      evaluationRev += 1;
+      return route.fulfill({
+        json: {
+          scope: {
+            projectId: body.projectId,
+            conversationId: body.conversationId,
+            kind: "global",
+          },
+          runtimeSessionId: "TEST-cloud-web-session",
+          defaults: sessionDefaults,
+          source: "runtime",
+          canUpdate: true,
+          readOnlyReason: null,
+          fingerprint: fingerprintFor(),
+        },
+      });
+    },
+  );
+
+  await page.route(/\/api\/session-context-budget(?:\?.*)?$/, (route) => {
+    const url = new URL(route.request().url());
+    const projectId = url.searchParams.get("projectId") ?? "p";
+    const conversationId = url.searchParams.get("conversationId") ?? "c";
+    return route.fulfill({
+      json: {
+        scope: { projectId, conversationId, kind: "global" },
+        source: "runtime",
+        inputTokens: 229376,
+        windowTokens: 262144,
+        outputTokens: 32768,
+        model: sessionDefaults.model ?? defaultModel,
+        capacitySource: "provider-route-model-config",
+        contextId: "TEST-cloud-context",
+        runtimeSessionId: "TEST-cloud-web-session",
+        requestedTokens: null,
+        physicalInputTokens: 229376,
+        revision: 1,
+        canUpdate: true,
+        usage: null,
+      },
+    });
+  });
+
+  const markRuntimeConnected = (value: unknown) => {
+    if (!value || typeof value !== "object") return value;
+    const obj = value as Record<string, unknown>;
+    if ("runtime" in obj && obj.runtime && typeof obj.runtime === "object") {
+      return {
+        ...obj,
+        runtime: {
+          ...(obj.runtime as Record<string, unknown>),
+          configured: true,
+          connected: true,
+          model: defaultModel,
+        },
+      };
+    }
+    return {
+      ...obj,
+      configured: true,
+      connected: true,
+      model: defaultModel,
+    };
+  };
+
+  for (const pattern of [
+    /\/api\/platform\/runtime-snapshot(?:\?.*)?$/,
+    /\/api\/platform\/runtime-navigation(?:\?.*)?$/,
+    /\/api\/platform\/projects\/[^/]+\/conversations\/[^/]+\/history(?:\?.*)?$/,
+  ]) {
+    await page.route(pattern, async (route) => {
+      const { "if-none-match": _etag, ...headers } = route.request().headers();
+      const response = await route.fetch({ headers });
+      const data = await response.json();
+      await route.fulfill({
+        response,
+        json: markRuntimeConnected(data),
+      });
+    });
+  }
+
+  try {
+    await page.goto("/");
+    expect(
+      await page.evaluate(() =>
+        Boolean((window as { morphzDesktop?: unknown }).morphzDesktop),
+      ),
+    ).toBe(false);
+    await page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: "对话", exact: true })
+      .click();
+
+    const input = await openInput(page);
+    const settingsTrigger = page.locator(".composer-settings-trigger");
+    await expect(settingsTrigger).toContainText(persistedModel);
+
+    const settings = await openComposerSettings(page);
+    const picker = settings.getByLabel("会话模型", { exact: true });
+    await expect(picker).toBeEnabled();
+    await expect(picker).toHaveValue(persistedModel);
+
+    await picker.selectOption("");
+    await expect.poll(() => evaluationUpdates.length).toBe(1);
+    expect(
+      (evaluationUpdates[0] as { defaults: typeof sessionDefaults }).defaults,
+    ).toEqual({ model: null, reasoningEffort: null });
+    await expect(settingsTrigger).toContainText(defaultModel);
+
+    await picker.selectOption(defaultModel);
+    await expect.poll(() => evaluationUpdates.length).toBe(2);
+    expect(
+      (evaluationUpdates[1] as { defaults: typeof sessionDefaults }).defaults,
+    ).toEqual({ model: defaultModel, reasoningEffort: null });
+    await expect(settingsTrigger).toContainText(defaultModel);
+
+    await page.keyboard.press("Escape");
+    await input.fill("TEST Cloud Web 模型切换生效");
+    await input.press("Enter");
+    await expect.poll(() => messageHost.deliveries().length).toBe(1);
+    const delivery = messageHost.deliveries()[0]!;
+    expect(Object.hasOwn(delivery.request, "model_alias")).toBe(false);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openInput(page);
+    const barLayout = await page.evaluate(() => {
+      const bar = document.querySelector(".composer-action-bar")!;
+      const buttons = Array.from(bar.querySelectorAll("button")).filter(
+        (btn) => btn.getClientRects().length > 0,
+      );
+      const vw = window.innerWidth;
+      return {
+        scrollWidth: bar.scrollWidth,
+        clientWidth: bar.clientWidth,
+        capacityVisible: Boolean(
+          bar
+            .querySelector(".composer-capacity-trigger")
+            ?.getClientRects().length,
+        ),
+        clipped: buttons.some((btn) => {
+          const rect = btn.getBoundingClientRect();
+          return rect.left < 0 || rect.right > vw + 1;
+        }),
+      };
+    });
+    expect(barLayout.capacityVisible).toBe(true);
+    expect(barLayout.scrollWidth).toBeLessThanOrEqual(
+      barLayout.clientWidth + 1,
+    );
+    expect(barLayout.clipped).toBe(false);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
