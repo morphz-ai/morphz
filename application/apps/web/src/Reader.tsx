@@ -1100,6 +1100,7 @@ function ReadingBook({
       target.revision !== version.revision
     )
       return;
+    flushPosition();
     jump.current = target.location;
     arriveAtEnd.current = false;
     restoredSection.current = null;
@@ -1207,8 +1208,9 @@ function ReadingBook({
   useEffect(() => {
     if (!section || !article.current || !viewport.current || !active) return;
     // A new navigation can still see the previous loaded section during this
-    // effect pass. Do not consume its jump before the requested read completes.
-    if (loadedAttempt !== retry) return;
+    // effect pass (PDF deliberately keeps the old page mounted during a read).
+    // Only the requested section and attempt may restore/persist its position.
+    if (section.id !== sectionId || loadedAttempt !== retry) return;
     const root = article.current,
       view = viewport.current;
     // Updating a highlight must not scroll the reader back to the start.
@@ -1344,7 +1346,7 @@ function ReadingBook({
       ])
         h?.delete(`${markClass}-${c}`);
     };
-  }, [section, signature, active, retry, loadedAttempt]);
+  }, [section, sectionId, signature, active, retry, loadedAttempt]);
   useEffect(() => {
     const pending = pendingMarkPoint.current;
     if (pending && visibleMarksReady) {
@@ -1451,6 +1453,7 @@ function ReadingBook({
   }
   function changeSection(id: string, location?: ReadingLocation) {
     flushPosition();
+    restoredSection.current = null;
     pendingMarkPoint.current = null;
     setSelected(null);
     jump.current =
@@ -2462,6 +2465,8 @@ function ReadingBook({
               if (
                 !active ||
                 !section ||
+                section.id !== sectionId ||
+                loadedAttempt !== retry ||
                 !article.current ||
                 restoredSection.current !== section
               )

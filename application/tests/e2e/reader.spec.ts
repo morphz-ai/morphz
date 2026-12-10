@@ -147,17 +147,20 @@ async function importBook(page: Page, source?: string) {
   );
   return name.slice(0, -3);
 }
+async function readerSection(page: Page, contentId: string, sectionId: string) {
+  const response = await page.request.get(
+    `/api/reader/section?artifactId=${encodeURIComponent(contentId)}&revision=1&sectionId=${encodeURIComponent(sectionId)}`,
+  );
+  expect(response.ok(), await response.text()).toBe(true);
+  return response.json() as Promise<ReadingSection>;
+}
 async function firstSection(page: Page, contentId: string) {
   const contents = await page.request.get(
     `/api/reader/contents?artifactId=${encodeURIComponent(contentId)}&revision=1`,
   );
   expect(contents.ok(), await contents.text()).toBe(true);
   const sections = (await contents.json()) as Array<{ id: string }>;
-  const response = await page.request.get(
-    `/api/reader/section?artifactId=${encodeURIComponent(contentId)}&revision=1&sectionId=${encodeURIComponent(sections[0]!.id)}`,
-  );
-  expect(response.ok(), await response.text()).toBe(true);
-  return response.json() as Promise<ReadingSection>;
+  return readerSection(page, contentId, sections[0]!.id);
 }
 async function visibleSourceRange(page: Page, section: ReadingSection) {
   return page.locator(".reading-app:visible .reader-text").evaluate(
@@ -1110,9 +1113,55 @@ test("PDF 保留原页，选文与页码一致，书签恢复且阅读行为不�
     .toBe(0);
   await page.getByRole("button", { name: "撤销", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("标注已恢复");
-  await page.getByRole("button", { name: "下一页", exact: true }).click();
+  await expect
+    .poll(async () => (await readerState(page, book.id)).position?.location.sectionId)
+    .toBe("page-1");
+  const sectionRoute = "**/api/reader/section?**";
+  let secondPageRequested = false;
+  let releaseSecondPage!: () => void;
+  const secondPageGate = new Promise<void>((resolve) => {
+    releaseSecondPage = resolve;
+  });
+  const latePositionWrites: string[] = [];
+  await page.route("**/api/reader/commands", async (route) => {
+    const command = route.request().postDataJSON().command;
+    if (secondPageRequested && command.action === "save-position")
+      latePositionWrites.push(command.location.sectionId);
+    await route.continue();
+  });
+  await page.route(sectionRoute, async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get("artifactId") === book.id && query.get("sectionId") === "page-2") {
+      secondPageRequested = true;
+      await secondPageGate;
+    }
+    await route.continue();
+  });
+  await page.clock.install();
+  try {
+    await page.getByRole("button", { name: "下一页", exact: true }).click();
+    await expect.poll(() => secondPageRequested).toBe(true);
+    await expect(layer).toContainText("DESIGN NOTES");
+    // A real scrollport can emit a late scroll while page 1 remains mounted
+    // behind the already-requested page 2. Drive that frame explicitly.
+    await page.locator(".reading-app:visible .reader-viewport").evaluate((view) => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+  } finally {
+    releaseSecondPage();
+  }
   await expect(layer).toContainText("durable butterfly");
+  await expect
+    .poll(async () => (await readerState(page, book.id)).position?.location.sectionId)
+    .toBe("page-2");
   await page.getByRole("button", { name: "书签与批注", exact: true }).click();
+  // Resize by opening the sidebar; bookmark only once the new visible
+  // page's text layer agrees with the actual source again.
+  await expect(layer).toContainText("durable butterfly");
+  const secondSection = await readerSection(page, book.id, "page-2");
+  await expect
+    .poll(() => visibleSourceRange(page, secondSection))
+    .not.toBeNull();
   await page.getByRole("button", { name: "保存当前位置", exact: true }).click();
   await expect
     .poll(async () => (await readerMarks(page, book.id)).marks.length)
@@ -1130,7 +1179,17 @@ test("PDF 保留原页，选文与页码一致，书签恢复且阅读行为不�
     )
     .toBe(2);
   expect((await localInputs(page)).length).toBe(before.length);
+  // Run the production scroll debounce even when the hosted runner is fast,
+  // then prove the last authoritative position is still the requested page.
+  await page.clock.runFor(750);
   await page.screenshot({ path: testInfo.outputPath("reader-pdf.png") });
+  expect(latePositionWrites.length).toBeGreaterThan(0);
+  expect(latePositionWrites).not.toContain("page-1");
+  expect((await readerState(page, book.id)).position?.location.sectionId).toBe(
+    "page-2",
+  );
+  await page.unroute(sectionRoute);
+  await page.unroute("**/api/reader/commands");
   await page.reload();
   await expect(
     page.locator(".reading-app:visible .pdf-text-layer"),
