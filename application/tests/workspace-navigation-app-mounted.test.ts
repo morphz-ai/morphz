@@ -120,10 +120,12 @@ import {spaceKind, initialWorkspace} from '${resolve("packages/core/src/model.ts
 import {scopedStorage, storageScope, draftKey} from '/src/local-preferences.ts';
 import {useModal} from '/src/useModal.ts';
 import {BrandMark} from '/src/BrandMark.tsx';
+import {resolveBrowserChromeColor, syncBrowserChromeTheme} from '/src/browser-chrome-theme.ts';
 import {
   shouldShowImmediateSplash,
   StartupSplashOverlay,
   StartupSplashPresence,
+  useStartupSplashActive,
   writeDesktopCloudModeHint,
 } from '/src/StartupButterflyStage.tsx';
 const isColdStartErrorCode=()=>false;
@@ -138,7 +140,7 @@ function boot(label='A', session=label, includeProject=false) {
  if(includeProject)workspace.projects.push({...workspace.projects[0],id:'created-project',title:'Created',kind:'project'});
  return {centerId:'center-'+label,principalId:'local-owner',csrfToken:'session-'+session,workspace,capabilities:{teamAuthentication:false},scriptLibrary:[]};
 }
-let currentBoot=boot(), auth=false, startupError='', suspend=false, publish;
+let currentBoot=boot(), auth=false, startupError='', historyPending=false, suspend=false, publish;
 let latest, oldPrivate, pending=[], suspendedRenders=0;
 const hostIds=new WeakMap();let nextHost=0;
 const events={commands:[],writes:[],liveCreated:[],privateCleanup:0,privateEffects:[],refresh:0,childLayouts:0};
@@ -147,7 +149,7 @@ Storage.prototype.setItem=function(key,value){if(key.startsWith('morphz:')&&key.
 const client={getSnapshot:()=>currentBoot,refresh:async()=>{events.refresh++;},login:async()=>{},execute(operation){
  events.commands.push(operation);return new Promise((resolve,reject)=>pending.push({resolve,reject}));
 }};
-function useWorkspace(){const [snapshot,setSnapshot]=useState({...client,boot:currentBoot,authenticationRequired:auth,error:startupError});publish=()=>setSnapshot({...client,boot:currentBoot,authenticationRequired:auth,error:startupError});return snapshot;}
+function useWorkspace(){const [snapshot,setSnapshot]=useState({...client,boot:currentBoot,authenticationRequired:auth,error:startupError,initialHistoryPending:historyPending});publish=()=>setSnapshot({...client,boot:currentBoot,authenticationRequired:auth,error:startupError,initialHistoryPending:historyPending});return snapshot;}
 ${functions.get("App")}
 ${functions.get("WorkspaceNavigationHost")}
 ${functions.get("PrivateNavigationBoundary")}
@@ -202,6 +204,8 @@ async function completeReactWork(complete) {
 window.appNavigationFixture={
  report(){return {host:latest&&hostIds.get(latest.host.navigation.navigationGeneration),generation:latest?.host.navigation.navigationGeneration.current,
   prefs:latest?.host.prefs,notice:document.querySelector('.workspace')?.getAttribute('data-notice')??'',private:!!document.querySelector('#private'),connection:!!document.querySelector('.connection-screen'),startup:!!document.querySelector('.startup-workspace-shell'),
+  splash:document.querySelector('.startup-splash-overlay')?.getAttribute('data-phase')??'',
+  chrome:document.querySelector('meta[name="theme-color"]')?.getAttribute('content')??'',
   dialog:!!document.querySelector('dialog[open]'),alert:document.querySelector('[role=alert]')?.textContent??'',
   heading:document.querySelector('.connection-screen h1')?.textContent??'',events,suspendedRenders,
   schedulerHeld:window.navigationReactScheduler.held(),heldReactTasks:window.navigationReactScheduler.pending()};},
@@ -211,6 +215,7 @@ window.appNavigationFixture={
   if(action==='create')flushSync(()=>latest.setCreating(value??'project'));
   if(action==='clear'){startupError='';render(null);}
   if(action==='offline'){startupError='connection failed';render(null);}
+  if(action==='history-pending'){historyPending=Boolean(value);render(currentBoot);}
   if(action==='restore'){startupError='';render(boot('A','A',value!==false));}
   if(action==='revoke')render(boot('A'));
   if(action==='identity')render(boot(value,value,true));
@@ -242,6 +247,8 @@ type Report = {
   private: boolean;
   connection: boolean;
   startup: boolean;
+  splash: string;
+  chrome: string;
   dialog: boolean;
   alert: string;
   heading: string;
@@ -336,7 +343,7 @@ test(
         submit: () => Promise<void>,
       ) => Promise<void>,
     ) {
-      const page = await browser!.newPage({ offline: true }),
+      const page = await browser!.newPage({ offline: true, reducedMotion: "reduce" }),
         errors: string[] = [],
         queries: string[] = [],
         failedRequests: string[] = [],
@@ -478,6 +485,25 @@ test(
           assert.equal(first.events.childLayouts, 2);
           assert.equal(first.notice, "exact child layout notice");
           assert.equal(first.prefs.subjectOpen, true);
+        }),
+    );
+    await context.test(
+      "slow initial history keeps the same authorized Host; a blocking error still unmounts private navigation and releases the splash",
+      () =>
+        scene(async (action, report) => {
+          const first = await report();
+          const waiting = await action("history-pending", true);
+          assert.equal(waiting.splash, "visible");
+          assert.equal(waiting.chrome, "#000000");
+          assert.equal(waiting.host, first.host);
+          assert.equal(waiting.private, true);
+          const offline = await action("offline");
+          assert.equal(offline.splash, "");
+          assert.equal(offline.private, false);
+          assert.equal(offline.connection, true);
+          assert.equal(offline.chrome, "#ececef");
+          assert.equal(offline.host, first.host);
+          assert.deepEqual(offline.events.commands, []);
         }),
     );
     await context.test(
