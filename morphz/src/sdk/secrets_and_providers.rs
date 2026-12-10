@@ -1,5 +1,6 @@
 use super::errors::{
-    provider_diagnostic_sdk_error, validate_product_page, SdkError, SdkErrorCode, SdkResult,
+    classify_provider_oauth_start_error, provider_diagnostic_sdk_error, validate_product_page,
+    SdkError, SdkErrorCode, SdkResult,
 };
 use super::types::OAuthProviderSetup;
 use super::MorphzSdk;
@@ -1486,7 +1487,7 @@ impl MorphzSdk {
         self.runtime
             .start_provider_oauth_login(account_id)
             .await
-            .map_err(SdkError::internal)
+            .map_err(classify_provider_oauth_start_error)
     }
 
     pub async fn start_provider_oauth_login_using(
@@ -1497,7 +1498,7 @@ impl MorphzSdk {
         self.runtime
             .start_provider_oauth_login_using(account_id, adapter_id)
             .await
-            .map_err(SdkError::internal)
+            .map_err(classify_provider_oauth_start_error)
     }
 
     pub async fn continue_provider_oauth_login(

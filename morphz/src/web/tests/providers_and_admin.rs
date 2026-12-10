@@ -3331,3 +3331,141 @@ async fn dashboard_session_policy_controls_are_scoped_persistent_and_catalog_val
         None
     );
 }
+
+struct FailingStartOAuthAdapter {
+    id: &'static str,
+    flow: OAuthFlowKind,
+    error: Arc<Mutex<String>>,
+}
+
+#[async_trait::async_trait]
+impl AuthAdapter for FailingStartOAuthAdapter {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
+    fn flow(&self) -> OAuthFlowKind {
+        self.flow
+    }
+
+    async fn start_login(&self) -> Result<AdapterLoginStart, String> {
+        Err(self.error.lock().unwrap().clone())
+    }
+
+    async fn continue_login(
+        &self,
+        _state: &Value,
+        _completion: OAuthLoginCompletion,
+    ) -> Result<AdapterLoginResult, String> {
+        unreachable!("failing start_login test adapter never continues")
+    }
+
+    async fn refresh(&self, _current: &OAuthTokenSet) -> Result<OAuthTokenSet, String> {
+        unreachable!("failing start_login test adapter never refreshes")
+    }
+
+    fn materialize(&self, _token: &OAuthTokenSet) -> Result<RequestAuthorization, String> {
+        unreachable!("failing start_login test adapter never materializes")
+    }
+}
+
+#[tokio::test]
+async fn oauth_provider_setup_surfaces_safe_classified_start_errors_and_redacts_internal_failures()
+{
+    let tmp = TempSqliteDb::new().unwrap();
+    let database_path = tmp.path().to_path_buf();
+    let error = Arc::new(Mutex::new(
+        "OpenAI rejected Codex device-code login because the Runtime server's region is not supported (unsupported_country_region_territory)."
+            .to_string(),
+    ));
+    let mut registry = AuthAdapterRegistry::default();
+    registry.register(Arc::new(FailingStartOAuthAdapter {
+        id: "codex-oauth",
+        flow: OAuthFlowKind::AuthorizationCodePkce,
+        error: Arc::clone(&error),
+    }));
+    registry.register(Arc::new(FailingStartOAuthAdapter {
+        id: "codex-device-oauth",
+        flow: OAuthFlowKind::DeviceCode,
+        error: Arc::clone(&error),
+    }));
+    let (state, runtime) =
+        test_state_at_with_workers_and_auth(&database_path, false, Some(registry)).await;
+    let initial_accounts: std::collections::BTreeSet<String> = runtime
+        .provider_control_snapshot()
+        .await
+        .unwrap()
+        .auth_accounts
+        .into_keys()
+        .collect();
+
+    let call_start = |service: &str| {
+        let state = Arc::clone(&state);
+        let service = service.to_string();
+        async move {
+            let response = handle_start_oauth_provider_setup(
+                State(state),
+                HeaderMap::new(),
+                Query(AuthQuery::default()),
+                Json(StartOAuthProviderSetupRequest { service }),
+            )
+            .await
+            .into_response();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let json: Value = serde_json::from_slice(&body).unwrap();
+            (status, json)
+        }
+    };
+
+    let (status, json) = call_start("codex-device").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(json["error"]["code"], "unavailable");
+    assert!(json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported_country_region_territory"));
+    let after_accounts: std::collections::BTreeSet<String> = runtime
+        .provider_control_snapshot()
+        .await
+        .unwrap()
+        .auth_accounts
+        .into_keys()
+        .collect();
+    assert_eq!(after_accounts, initial_accounts);
+
+    *error.lock().unwrap() =
+        "the current ChatGPT account or workspace has not enabled Codex device-code login"
+            .to_string();
+    let (status, json) = call_start("codex-device").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"]["code"], "invalid_argument");
+    assert!(json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("device-code login"));
+
+    *error.lock().unwrap() =
+        "Codex Device Authorization returned HTTP 403 Forbidden: secret-body-token".to_string();
+    let (status, json) = call_start("codex-device").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(json["error"]["code"], "unavailable");
+    let message = json["error"]["message"].as_str().unwrap();
+    assert!(message.contains("rejected the login request (HTTP 403)"));
+    assert!(!message.contains("secret-body-token"));
+
+    *error.lock().unwrap() = "unexpected internal crash: secret-body-token".to_string();
+    let (status, json) = call_start("codex").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(json["error"]["code"], "internal");
+    assert_eq!(
+        json["error"]["message"],
+        "The server could not complete the request"
+    );
+}

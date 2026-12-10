@@ -766,7 +766,7 @@ test("expired OAuth cancellation is idempotent and does not trap the dialog", as
 
 test("connect-api uses Runtime default_value_backend and cloud owner Codex uses codex-device", async () => {
   const requests: { url: string; method: string; body: any }[] = [];
-  let deviceDisabled = false;
+  let oauthFailure: { status: number; message: string } | null = null;
   let backendUnavailable = false;
   const secret = "cloud-fixture-secret";
   const server = createServer(async (req, res) => {
@@ -796,13 +796,12 @@ test("connect-api uses Runtime default_value_backend and cloud owner Codex uses 
       );
     }
     if (req.url === "/api/admin/providers/oauth/start" && req.method === "POST") {
-      if (deviceDisabled) {
-        res.writeHead(400);
+      if (oauthFailure) {
+        res.writeHead(oauthFailure.status);
         return res.end(
           JSON.stringify({
             error: {
-              message:
-                "the current ChatGPT account or workspace has not enabled Codex device-code login",
+              message: oauthFailure.message,
             },
           }),
         );
@@ -886,7 +885,11 @@ test("connect-api uses Runtime default_value_backend and cloud owner Codex uses 
     );
     assert.equal(startReq?.body.service, "codex-device");
 
-    deviceDisabled = true;
+    oauthFailure = {
+      status: 400,
+      message:
+        "the current ChatGPT account or workspace has not enabled Codex device-code login",
+    };
     await assert.rejects(
       settings.apply(
         { action: "oauth-start", service: "codex" },
@@ -894,6 +897,76 @@ test("connect-api uses Runtime default_value_backend and cloud owner Codex uses 
         () => {},
       ),
       /未开启 Codex 设备码登录/,
+    );
+
+    oauthFailure = {
+      status: 503,
+      message:
+        "OAuth provider rejected login because the Runtime server's region is not supported (unsupported_country_region_territory)",
+    };
+    await assert.rejects(
+      settings.apply(
+        { action: "oauth-start", service: "codex" },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /所在地区不受该服务商支持/,
+    );
+
+    oauthFailure = {
+      status: 503,
+      message:
+        "OAuth provider rejected the login request (HTTP 403); the Runtime server IP or region may be blocked by the provider",
+    };
+    await assert.rejects(
+      settings.apply(
+        { action: "oauth-start", service: "codex" },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /拒绝了当前运行服务的登录请求（HTTP 403）/,
+    );
+
+    oauthFailure = {
+      status: 503,
+      message:
+        "OAuth provider could not be reached from the Runtime server; check outbound network or proxy settings",
+    };
+    await assert.rejects(
+      settings.apply(
+        { action: "oauth-start", service: "codex" },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /暂时无法连接到授权服务商/,
+    );
+
+    oauthFailure = {
+      status: 503,
+      message:
+        "OAuth local callback port is already in use on this machine; close the conflicting process and retry",
+    };
+    await assert.rejects(
+      settings.apply(
+        { action: "oauth-start", service: "codex" },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /回调端口被占用/,
+    );
+
+    oauthFailure = {
+      status: 403,
+      message:
+        "OAuth provider rejected login because the Runtime server's region is not supported (unsupported_country_region_territory)",
+    };
+    await assert.rejects(
+      settings.apply(
+        { action: "oauth-start", service: "codex" },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /连接凭据无效或没有模型管理权限/,
     );
   } finally {
     server.closeAllConnections();

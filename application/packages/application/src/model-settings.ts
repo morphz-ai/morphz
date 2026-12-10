@@ -201,9 +201,19 @@ export class RuntimeModelSettings {
       if (
         !response.ok &&
         path === "/api/admin/providers/oauth/start" &&
-        method === "POST"
+        method === "POST" &&
+        response.status !== 401 &&
+        response.status !== 403
       ) {
         const detail = await response.text().catch(() => "");
+        if (
+          detail.includes("unsupported_country_region_territory") ||
+          detail.includes("region is not supported")
+        )
+          throw new DomainError(
+            "invalid",
+            "当前运行服务所在地区不受该服务商支持（例如 OpenAI 不支持香港/大陆 IP），请切换运行服务区域或配置可用地区的出站代理后重试。",
+          );
         if (
           detail.includes("device-code login") ||
           detail.includes("not enabled")
@@ -211,6 +221,24 @@ export class RuntimeModelSettings {
           throw new DomainError(
             "invalid",
             "当前 ChatGPT 账号未开启 Codex 设备码登录。请先在 ChatGPT 设置 → 安全中开启设备码授权后重试。",
+          );
+        if (
+          detail.includes("rejected the login request (HTTP 403)") ||
+          detail.includes("blocked by the provider")
+        )
+          throw new DomainError(
+            "invalid",
+            "授权服务商拒绝了当前运行服务的登录请求（HTTP 403），可能是出口 IP 或所在地区受限，请检查网络或代理配置后重试。",
+          );
+        if (detail.includes("could not be reached from the Runtime server"))
+          throw new DomainError(
+            "invalid",
+            "运行服务暂时无法连接到授权服务商，请检查出站网络或代理设置后重试。",
+          );
+        if (detail.includes("local callback port is already in use"))
+          throw new DomainError(
+            "invalid",
+            "本机 OAuth 回调端口被占用，请关闭占用该端口的程序后重试。",
           );
       }
       // Runtime/provider errors can echo keys, URLs or callback codes.
