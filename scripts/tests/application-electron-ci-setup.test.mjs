@@ -366,13 +366,36 @@ function verifyPostgres16Runner(source, job) {
 
 test("PostgreSQL 16 inventories keep their proven Ubuntu image instead of a moving alias", () => {
   const native = readFileSync(new URL("../../.github/workflows/application-native-regressions.yml", import.meta.url), "utf8");
-  for (const [source, job] of [[workflow, "storage-postgres"], [native, "linux-native-regressions"]]) {
+  for (const [source, job] of [
+    [workflow, "web-node"],
+    [workflow, "web-browser"],
+    [workflow, "storage-postgres"],
+    [workflow, "cognitive-runtime-contract"],
+    [workflow, "runtime-contract"],
+    [native, "linux-native-regressions"],
+  ]) {
     verifyPostgres16Runner(source, job);
     const body = jobSource(source, job);
     assert.throws(() => verifyPostgres16Runner(source.replace(body, body.replace("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest")), job));
+    assert.throws(() => verifyPostgres16Runner(source.replace(body, body.replace("postgresql-16 postgresql-client-16", "postgresql")), job));
   }
 });
 
+test("the Linux Runtime artifact producer and isolated browser checks use the same Ubuntu baseline", () => {
+  const native = readFileSync(new URL("../../.github/workflows/application-native-regressions.yml", import.meta.url), "utf8");
+  const verify = (source, job) =>
+    assert.match(jobSource(source, job), /^    runs-on: ubuntu-24\.04$/m);
+  for (const [source, job] of [
+    [workflow, "runtime-build"],
+    [native, "remaining-browser-regressions"],
+  ]) {
+    verify(source, job);
+    const body = jobSource(source, job);
+    assert.throws(() =>
+      verify(source.replace(body, body.replace("ubuntu-24.04", "ubuntu-latest")), job),
+    );
+  }
+});
 
 test("Intel signature and native Notes regressions keep five complete real passes", () => {
   const source = readFileSync(new URL("../../.github/workflows/application-native-regressions.yml", import.meta.url), "utf8");

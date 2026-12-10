@@ -27,7 +27,8 @@ jobs:
     needs: impact
     if: ${{ needs.impact.outputs.application == 'true' }}
     name: Build shared Linux Runtime for Application
-    runs-on: ubuntu-latest
+    # The artifact's libc must match the PostgreSQL/browser consumers.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
       artifact-id: ${{ steps.publish.outputs.artifact-id }}
@@ -67,7 +68,7 @@ jobs:
     needs: impact
     if: ${{ needs.impact.outputs.application == 'true' }}
     name: Complete Linux Node inventory (${{ matrix.shard }}/2)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       report_1: ${{ steps.coverage.outputs.report_1 }}
       report_2: ${{ steps.coverage.outputs.report_2 }}
@@ -106,7 +107,7 @@ jobs:
         run: python3 -m unittest discover -s ../scripts/tests -p test_npm_license_records.py -v
       - run: python3 ../scripts/generate-third-party-licenses.py application --check
       - run: npm run build
-      - run: sudo apt-get update && sudo apt-get install -y postgresql lsof xvfb xauth
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 lsof xvfb xauth
       - name: Verify historical SQLite cleanup safety boundaries
         run: node --test ../scripts/tests/prune-orphan-test-sqlite.test.mjs
       - name: Verify read-only CI resource diagnostics
@@ -161,7 +162,9 @@ jobs:
     needs: [impact, runtime-build]
     if: ${{ needs.impact.outputs.application == 'true' }}
     name: Complete Web browser inventory (${{ matrix.shard }}/4)
-    runs-on: ubuntu-latest
+    # Use the validated PostgreSQL and Xvfb packages on the same image as
+    # the shared Runtime; the rolling 26.04 image lost its apt package index.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -186,7 +189,7 @@ jobs:
         timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
-      - run: sudo apt-get update && sudo apt-get install -y postgresql lsof xvfb xauth
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 lsof xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npx playwright install --with-deps chrome
       # Profile and Host notification tests still launch real, private Runtimes.
@@ -475,7 +478,7 @@ jobs:
     needs: [impact, runtime-build]
     if: ${{ needs.impact.outputs.contracts == 'true' }}
     name: Cognitive application and actual Runtime contracts
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
       run:
@@ -499,7 +502,7 @@ jobs:
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - run: npm run build
-      - run: sudo apt-get update && sudo apt-get install -y postgresql
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16
       - name: Verify cognitive CI completion, omission and redaction gates
         run: npm test -- tests/ci-cognitive-runtime.test.ts
       - name: Prepare exact independent SDK and author dependencies
@@ -529,7 +532,7 @@ jobs:
     needs: [impact, runtime-build]
     if: ${{ needs.impact.outputs.contracts == 'true' }}
     name: Application and Runtime contract
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -549,7 +552,7 @@ jobs:
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - run: npm --prefix application run build
-      - run: sudo apt-get update && sudo apt-get install -y postgresql
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16
       - name: Run the actual Runtime annotation, nested-thread, Profile and notification contracts
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres,runtime

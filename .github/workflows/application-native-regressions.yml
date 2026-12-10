@@ -79,7 +79,7 @@ env:
 jobs:
   remaining-browser-regressions:
     name: Actual Runtime browser prerequisites and remaining interactions
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
       run:
