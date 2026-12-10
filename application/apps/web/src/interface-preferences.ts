@@ -3,6 +3,9 @@ import type { InputDispatchMode } from "../../../packages/core/src/model.js";
 export const BUTTERFLY_SCALE_MIN = 0.35;
 export const BUTTERFLY_SCALE_MAX = 1.6;
 export const BUTTERFLY_SCALE_DEFAULT = 1;
+export const BACKDROP_INTENSITY_MIN = 0.25;
+export const BACKDROP_INTENSITY_MAX = 1.6;
+export const BACKDROP_INTENSITY_DEFAULT = 1;
 
 /** Device-local presentation/input preferences, separate from workspace routing. */
 export type InterfacePreferences = {
@@ -10,8 +13,9 @@ export type InterfacePreferences = {
   accent: "cyan" | "iris" | "coral" | "mono";
   textSize: "standard" | "large" | "larger";
   motion: "system" | "reduce";
-  ambientBackdrop: "stars" | "cosmos" | "solid";
+  ambientBackdrop: "scenery" | "butterfly" | "solid";
   butterflyScale: number;
+  backdropIntensity: number;
   sendShortcut: "enter" | "mod-enter";
 };
 
@@ -30,6 +34,16 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
           ) * 100,
         ) / 100
       : BUTTERFLY_SCALE_DEFAULT;
+  const rawIntensity = p.backdropIntensity;
+  const backdropIntensity =
+    typeof rawIntensity === "number" && Number.isFinite(rawIntensity)
+      ? Math.round(
+          Math.min(
+            BACKDROP_INTENSITY_MAX,
+            Math.max(BACKDROP_INTENSITY_MIN, rawIntensity),
+          ) * 100,
+        ) / 100
+      : BACKDROP_INTENSITY_DEFAULT;
   return {
     appearance:
       p.appearance === "light" || p.appearance === "dark"
@@ -45,12 +59,15 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
         : "standard",
     motion: p.motion === "reduce" ? "reduce" : "system",
     // The reading and editing surfaces must not start a GPU scene unless the
-    // user picked one. Keep explicit saved choices across the default change.
+    // user picked one. Map explicit legacy scene choices to their new names.
     ambientBackdrop:
-      p.ambientBackdrop === "cosmos" || p.ambientBackdrop === "stars"
-        ? p.ambientBackdrop
-        : "solid",
+      p.ambientBackdrop === "butterfly" || p.ambientBackdrop === "cosmos"
+        ? "butterfly"
+        : p.ambientBackdrop === "scenery" || p.ambientBackdrop === "stars"
+          ? "scenery"
+          : "solid",
     butterflyScale,
+    backdropIntensity,
     sendShortcut: p.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
   };
 }

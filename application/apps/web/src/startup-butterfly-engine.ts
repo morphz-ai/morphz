@@ -1,4 +1,13 @@
-import type * as ThreeTypes from "three";
+import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import {
+  createSunlitFlowerMeadow,
+  preloadMeadowAssets,
+} from "./flower-meadow-scene.js";
+import { createNightSky } from "./night-sky-scene.js";
 
 const wingImageCache = new Map<string, Promise<HTMLImageElement>>();
 
@@ -35,36 +44,26 @@ function loadCachedWingImage(url: string): Promise<HTMLImageElement> {
 }
 
 /**
- * Fires parallel cold-cache warmup for Three.js modules and wing textures so
- * startup splash and ambient backdrop avoid a 3-stage serial waterfall.
+ * Fires parallel cold-cache warmup for butterfly wing textures so startup splash
+ * and ambient backdrop avoid sequential image fetches after JS chunks load.
  */
-export function preloadStartupButterflyAssets(): void {
+export function preloadStartupButterflyAssets(options?: {
+  theme?: "dark" | "light";
+}): void {
   if (typeof window === "undefined") return;
   const [wingForeUrl, wingHindUrl] = wingTextureUrls();
   void loadCachedWingImage(wingForeUrl).catch(() => {});
   void loadCachedWingImage(wingHindUrl).catch(() => {});
-  void import("three").catch(() => {});
-  void import("three/examples/jsm/postprocessing/EffectComposer.js").catch(
-    () => {},
-  );
-  void import("three/examples/jsm/postprocessing/RenderPass.js").catch(
-    () => {},
-  );
-  void import("three/examples/jsm/postprocessing/UnrealBloomPass.js").catch(
-    () => {},
-  );
-  void import("three/examples/jsm/postprocessing/OutputPass.js").catch(
-    () => {},
-  );
-  void import("three/examples/jsm/environments/RoomEnvironment.js").catch(
-    () => {},
-  );
+  if (options?.theme === "light") {
+    void preloadMeadowAssets();
+  }
 }
 
 export interface StartupButterflyHandle {
   dispose: () => void;
   setPaused: (paused: boolean) => void;
   setButterflyScale?: (scale: number) => void;
+  setBackdropIntensity?: (intensity: number) => void;
   setTheme?: (theme: "dark" | "light") => void;
   setTourTarget?: (screenX: number, screenY: number, perchTilt?: number) => void;
 }
@@ -72,8 +71,9 @@ export interface StartupButterflyHandle {
 export interface MountStartupButterflyOptions {
   canvas: HTMLCanvasElement;
   container: HTMLElement;
-  mode?: "splash" | "ambient" | "stars" | "tour";
+  mode?: "splash" | "ambient" | "scenery" | "tour";
   butterflyScale?: number;
+  backdropIntensity?: number;
   theme?: "dark" | "light";
   initialTourTarget?: { x: number; y: number; perchTilt?: number };
   /** Owner may withdraw an unpainted scene while its assets are loading. */
@@ -271,8 +271,7 @@ function evalCompFlap(clock: number): number {
 }
 
 function createCosmosStarfield(
-  THREE: typeof ThreeTypes,
-  scene: ThreeTypes.Scene,
+  scene: THREE.Scene,
   pr: number,
 ) {
   const rnd = mkRnd(7);
@@ -289,7 +288,7 @@ function createCosmosStarfield(
       vec3 w = (modelMatrix * vec4(p, 1.0)).xyz; vec3 rel = w - uSO; float along = dot(rel, uSD); float dist = length(rel - uSD * along);
       float lit = exp(-dist * dist / (0.5 + 0.08 * max(along, 0.0)));
       float size = base + coc; gl_PointSize = size * uPr; vSharp = base / size;
-      vA = uBright * (0.04 + 0.22 * aR.w + 2.8 * lit) * clamp(vSharp * vSharp * 2.6, 0.004, 1.0) * smoothstep(0.6, 1.8, depth);
+      vA = uBright * (0.04 + 0.22 * aR.w + 0.9 * lit) * clamp(vSharp * vSharp * 2.6, 0.004, 1.0) * smoothstep(0.6, 1.8, depth);
       gl_Position = projectionMatrix * mv;
     }`;
   const ptFS = `
@@ -350,22 +349,24 @@ function createCosmosStarfield(
       uPr: { value: pr },
     },
     vertexShader: `
-      attribute vec4 aR; uniform float uTime, uBright, uPr; varying float vA;
+      attribute vec4 aR; uniform float uTime, uBright, uPr; varying float vA; varying vec3 vC;
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         float hero = smoothstep(0.78, 1.0, aR.x);
         float twinkle = 0.72 + 0.28 * sin(uTime * (0.9 + aR.y * 2.2) + aR.w * 6.283);
         gl_PointSize = (1.1 + aR.x * aR.x * 2.1 + hero * 2.4) * max(1.0, uPr);
-        vA = uBright * twinkle * (0.28 + 0.62 * aR.x * aR.x + hero * 1.45);
+        vC = mix(vec3(0.66, 0.78, 1.0), vec3(1.0, 0.97, 0.93), smoothstep(0.2, 0.65, aR.y));
+        vC = mix(vC, vec3(1.0, 0.85, 0.68), smoothstep(0.88, 1.0, aR.y));
+        vA = uBright * twinkle * (0.18 + 0.62 * aR.x * aR.x + hero * 1.45);
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `
-      varying float vA;
+      varying float vA; varying vec3 vC;
       void main() {
         float r = length(gl_PointCoord - 0.5) * 2.0;
         if (r > 1.0) discard;
         float core = exp(-r * r * 7.5) + 0.32 * smoothstep(1.0, 0.12, r);
-        gl_FragColor = vec4(vec3(0.85, 0.94, 1.0) * core * vA, 1.0);
+        gl_FragColor = vec4(vC * core * vA, 1.0);
       }`,
   });
   const starPts = new THREE.Points(starGeo, starMat);
@@ -560,27 +561,65 @@ function createCosmosStarfield(
   };
 }
 
+function createButterflyEnvScene(): {
+  scene: THREE.Scene;
+  dispose: () => void;
+} {
+  const envScene = new THREE.Scene();
+  const panelGeo = new THREE.BoxGeometry(1, 1, 1);
+  panelGeo.deleteAttribute("uv");
+
+  const materials: THREE.MeshBasicMaterial[] = [];
+  const addPanel = (
+    color: THREE.ColorRepresentation,
+    intensity: number,
+    position: [number, number, number],
+    scale: [number, number, number],
+  ) => {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(intensity),
+    });
+    materials.push(mat);
+    const mesh = new THREE.Mesh(panelGeo, mat);
+    mesh.position.set(...position);
+    mesh.scale.set(...scale);
+    envScene.add(mesh);
+  };
+
+  // Key, fill, and back softbox panels for eye/antenna PMREM reflections without PBR shader overhead.
+  addPanel(0xe6f4ff, 6.0, [-10, 12, 8], [4, 4, 0.2]);
+  addPanel(0x9ec5ff, 3.2, [10, 6, 10], [4.5, 4.5, 0.2]);
+  addPanel(0xdff2ff, 4.0, [0, 14, -10], [5, 0.2, 5]);
+
+  return {
+    scene: envScene,
+    dispose: () => {
+      panelGeo.dispose();
+      for (const m of materials) m.dispose();
+    },
+  };
+}
+
 export async function mountStartupButterflyEngine(
   options: MountStartupButterflyOptions,
 ): Promise<StartupButterflyHandle | null> {
   const { canvas, container, mode = "splash", onFirstFrame, onWebGLError } = options;
   const shouldStart = options.shouldStart ?? (() => true);
-  const isStarsOnly = mode === "stars";
+  const isSceneryOnly = mode === "scenery";
+  if (!shouldStart()) return null;
   const isTour = mode === "tour";
-  const isAmbient = mode === "ambient" || isStarsOnly;
+  const isAmbient = mode === "ambient" || isSceneryOnly;
+
+  let backdropIntensity = clamp(
+    Number.isFinite(options.backdropIntensity) ? options.backdropIntensity! : 1,
+    0.25,
+    1.6,
+  );
 
   let disposed = false;
   let rafId = 0;
 
-  let THREE: typeof ThreeTypes;
-  let EffectComposerCtor: typeof import("three/examples/jsm/postprocessing/EffectComposer.js").EffectComposer;
-  let RenderPassCtor: typeof import("three/examples/jsm/postprocessing/RenderPass.js").RenderPass;
-  let UnrealBloomPassCtor: typeof import("three/examples/jsm/postprocessing/UnrealBloomPass.js").UnrealBloomPass;
-  let OutputPassCtor: typeof import("three/examples/jsm/postprocessing/OutputPass.js").OutputPass;
-  let RoomEnvironmentCtor:
-    | typeof import("three/examples/jsm/environments/RoomEnvironment.js").RoomEnvironment
-    | null = null;
-  const wingImagesPromise = isStarsOnly
+  const wingImagesPromise = isSceneryOnly
     ? null
     : (() => {
         const [wingForeUrl, wingHindUrl] = wingTextureUrls();
@@ -589,35 +628,13 @@ export async function mountStartupButterflyEngine(
           loadCachedWingImage(wingHindUrl),
         ]);
       })();
-  // The owner can leave while modules are loading. The eventual awaiting
-  // consumer still observes failures without an unhandled orphan promise.
+  // Asset loading can outlive a failed or retired renderer mount.
+  // Its eventual consumer still observes the original rejection.
   void wingImagesPromise?.catch(() => {});
+  const initialMeadowPromise =
+    !isTour && options.theme === "light" ? preloadMeadowAssets() : null;
 
-  try {
-    const [t, ec, rp, ub, op, re] = await Promise.all([
-      import("three"),
-      import("three/examples/jsm/postprocessing/EffectComposer.js"),
-      import("three/examples/jsm/postprocessing/RenderPass.js"),
-      import("three/examples/jsm/postprocessing/UnrealBloomPass.js"),
-      import("three/examples/jsm/postprocessing/OutputPass.js"),
-      isStarsOnly
-        ? Promise.resolve(null)
-        : import("three/examples/jsm/environments/RoomEnvironment.js"),
-    ]);
-    THREE = t;
-    EffectComposerCtor = ec.EffectComposer;
-    RenderPassCtor = rp.RenderPass;
-    UnrealBloomPassCtor = ub.UnrealBloomPass;
-    OutputPassCtor = op.OutputPass;
-    RoomEnvironmentCtor = re ? re.RoomEnvironment : null;
-  } catch {
-    if (!disposed) onWebGLError?.();
-    return null;
-  }
-
-  if (disposed || !shouldStart()) return null;
-
-  let renderer: ThreeTypes.WebGLRenderer;
+  let renderer: THREE.WebGLRenderer;
   try {
     renderer = new THREE.WebGLRenderer({
       canvas,
@@ -656,19 +673,19 @@ export async function mountStartupButterflyEngine(
     type: THREE.HalfFloatType,
     samples: 0,
   });
-  const composer = new EffectComposerCtor(renderer, rt);
+  const composer = new EffectComposer(renderer, rt);
   composer.setPixelRatio(pr);
-  composer.addPass(new RenderPassCtor(scene, camera));
-  const bloom = new UnrealBloomPassCtor(
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(
     new THREE.Vector2(800, 600),
     0.55,
     0.32,
     0.86,
   );
   composer.addPass(bloom);
-  composer.addPass(new OutputPassCtor());
+  composer.addPass(new OutputPass());
 
-  if (isStarsOnly) {
+  if (isSceneryOnly) {
     const {
       dustPts,
       dustGeo,
@@ -685,7 +702,34 @@ export async function mountStartupButterflyEngine(
       daylightMotesGeo,
       daylightMotesMat,
       syncShaftUniforms,
-    } = createCosmosStarfield(THREE, scene, pr);
+    } = createCosmosStarfield(scene, pr);
+    daylightBackdrop.visible = false;
+    daylightMotes.visible = false;
+
+    const nightSky = createNightSky(scene);
+    const flowerMeadow = createSunlitFlowerMeadow(scene, pr, { compact: true });
+    if (options.theme === "light" && initialMeadowPromise) {
+      await initialMeadowPromise;
+      if (disposed) {
+        nightSky.dispose();
+        flowerMeadow.dispose();
+        dustGeo.dispose();
+        dustMat.dispose();
+        starGeo.dispose();
+        starMat.dispose();
+        shaft.geometry.dispose();
+        shaftMat.dispose();
+        daylightGeo.dispose();
+        daylightMat.dispose();
+        daylightMotesGeo.dispose();
+        daylightMotesMat.dispose();
+        rt.dispose();
+        composer.dispose();
+        renderer.dispose();
+        return null;
+      }
+      await flowerMeadow.upgradeTextures();
+    }
 
     const darkBgColor = new THREE.Color(0x000000);
     const lightBgColor = new THREE.Color(0xf3f6fa);
@@ -696,9 +740,12 @@ export async function mountStartupButterflyEngine(
       scene.background = isLight ? lightBgColor : darkBgColor;
       dustPts.visible = !isLight;
       starPts.visible = !isLight;
-      shaft.visible = !isLight;
-      daylightBackdrop.visible = isLight;
-      daylightMotes.visible = isLight;
+      shaft.visible = false;
+      nightSky.setVisible(!isLight);
+      flowerMeadow.setVisible(isLight);
+      if (isLight) {
+        void flowerMeadow.upgradeTextures();
+      }
     };
     applyTheme();
 
@@ -714,7 +761,8 @@ export async function mountStartupButterflyEngine(
       composer.setSize(vw, vh);
       bloom.setSize(vw, vh);
       const aspect = vw / Math.max(1, vh);
-      daylightMat.uniforms.uAspect!.value = aspect;
+      nightSky.setAspect(aspect);
+      flowerMeadow.setAspect(aspect);
       camera.aspect = aspect;
       camera.fov = aspect >= 1.1 ? 34 : clamp(34 / Math.pow(aspect / 1.1, 0.48), 34, 54);
       camera.clearViewOffset();
@@ -756,22 +804,22 @@ export async function mountStartupButterflyEngine(
 
       syncShaftUniforms();
       if (activeTheme === "light") {
-        daylightMat.uniforms.uTime!.value = worldTime;
-        daylightMotesMat.uniforms.uTime!.value = worldTime;
-        daylightMotesMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
-        renderer.toneMappingExposure = 0.25 + 0.72 * seg(fadeElapsed, 0.0, 0.9, p3io);
+        flowerMeadow.update(worldTime, camera, true, backdropIntensity);
+        renderer.toneMappingExposure = 0.88 + 0.14 * seg(fadeElapsed, 0.0, 0.65, p3io);
         renderer.render(scene, camera);
       } else {
+        const starBoost = Math.pow(backdropIntensity, 0.7);
         shaftMat.uniforms.uTime!.value = worldTime;
         shaftMat.uniforms.uA!.value = 0.028 * sstep(0.05, 1.0, worldTime);
         dustMat.uniforms.uTime!.value = worldTime;
         dustMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
-        dustMat.uniforms.uBright!.value = 0.58 * sstep(0, 0.8, worldTime);
+        dustMat.uniforms.uBright!.value = 0.58 * sstep(0, 0.8, worldTime) * starBoost;
         starMat.uniforms.uTime!.value = worldTime;
-        starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime);
+        starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime) * starBoost;
 
         bloom.strength = 0.36;
         renderer.toneMappingExposure = 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io);
+        nightSky.update(worldTime, camera, true, backdropIntensity);
         composer.render();
       }
 
@@ -846,6 +894,10 @@ export async function mountStartupButterflyEngine(
         externalPaused = paused;
         syncPlayback();
       },
+      setBackdropIntensity(intensity: number) {
+        backdropIntensity = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 1.6);
+        if (!isPaused() && !rafId) kick();
+      },
       setTheme(theme: "dark" | "light") {
         activeTheme = theme === "light" ? "light" : "dark";
         applyTheme();
@@ -870,6 +922,8 @@ export async function mountStartupButterflyEngine(
         daylightMat.dispose();
         daylightMotesGeo.dispose();
         daylightMotesMat.dispose();
+        nightSky.dispose();
+        flowerMeadow.dispose();
         rt.dispose();
         composer.dispose();
         renderer.dispose();
@@ -877,7 +931,7 @@ export async function mountStartupButterflyEngine(
     };
   }
 
-  const buildWingTexture = (img: HTMLImageElement): ThreeTypes.Texture => {
+  const buildWingTexture = (img: HTMLImageElement): THREE.Texture => {
     const tex = new THREE.Texture(img);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 8;
@@ -890,12 +944,12 @@ export async function mountStartupButterflyEngine(
   ] as const);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const roomEnv = new RoomEnvironmentCtor!();
-  const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
-  roomEnv.dispose();
+  const envRig = createButterflyEnvScene();
+  const envTex = pmrem.fromScene(envRig.scene, 0.04).texture;
+  envRig.dispose();
 
-  let foreTex: ThreeTypes.Texture;
-  let hindTex: ThreeTypes.Texture;
+  let foreTex: THREE.Texture;
+  let hindTex: THREE.Texture;
   try {
     [foreTex, hindTex] = await wingTexturesPromise;
   } catch {
@@ -974,7 +1028,7 @@ export async function mountStartupButterflyEngine(
       #include <colorspace_fragment>
     }`;
 
-  const mkWingMat = (wingTex: ThreeTypes.Texture) =>
+  const mkWingMat = (wingTex: THREE.Texture) =>
     new THREE.ShaderMaterial({
       vertexShader: wingVS,
       fragmentShader: wingFS,
@@ -999,7 +1053,7 @@ export async function mountStartupButterflyEngine(
     const pos = new Float32Array(A.length * 3);
     const uvs = new Float32Array(A.length * 2);
     const nrm = new Float32Array(A.length * 3);
-    const c2: ThreeTypes.Vector2[] = [];
+    const c2: THREE.Vector2[] = [];
     for (let i = 0; i < A.length; i++) {
       const [x, y] = A[i]!;
       const w = toW(x, y);
@@ -1072,11 +1126,11 @@ export async function mountStartupButterflyEngine(
       #include <colorspace_fragment>
     }`;
 
-  const furMats: ThreeTypes.ShaderMaterial[] = [];
+  const furMats: THREE.ShaderMaterial[] = [];
   const furry = (
-    geo: ThreeTypes.BufferGeometry,
-    pos: ThreeTypes.Vector3,
-    scl: ThreeTypes.Vector3,
+    geo: THREE.BufferGeometry,
+    pos: THREE.Vector3,
+    scl: THREE.Vector3,
     len: number,
   ) => {
     for (let i = 0; i <= 12; i++) {
@@ -1155,7 +1209,7 @@ export async function mountStartupButterflyEngine(
     envMapIntensity: 0.4,
     transparent: true,
   });
-  const antGeos: ThreeTypes.BufferGeometry[] = [];
+  const antGeos: THREE.BufferGeometry[] = [];
   const knobGeo = new THREE.SphereGeometry(0.0042, 12, 8);
   for (const sx of [-1, 1]) {
     const c = new THREE.CubicBezierCurve3(
@@ -1197,7 +1251,19 @@ export async function mountStartupButterflyEngine(
     daylightMotesGeo,
     daylightMotesMat,
     syncShaftUniforms,
-  } = createCosmosStarfield(THREE, scene, pr);
+  } = createCosmosStarfield(scene, pr);
+  daylightBackdrop.visible = false;
+  daylightMotes.visible = false;
+  const nightSky = isTour ? null : createNightSky(scene);
+  const flowerMeadow = isTour
+    ? null
+    : createSunlitFlowerMeadow(scene, pr, { compact: isAmbient });
+  if (flowerMeadow && options.theme === "light" && initialMeadowPromise) {
+    await initialMeadowPromise;
+    if (!disposed) {
+      await flowerMeadow.upgradeTextures();
+    }
+  }
 
   // Start directly at F0 - 0.1 so loading screen begins mid-flight instead of a slow macro pause
   const T_START = 1.65;
@@ -1357,7 +1423,7 @@ export async function mountStartupButterflyEngine(
     fragmentShader: `uniform float uTour; uniform vec3 uTourColor; varying float vA;
       void main() { if (vA <= 0.005) discard; float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.0, r);
         if (uTour > 0.5) { gl_FragColor = vec4(uTourColor, clamp(a * vA * 0.92, 0.0, 0.92)); }
-        else { gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 1.45, 1.0); } }`,
+        else { gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 0.9, 1.0); } }`,
   });
   const spPts = new THREE.Points(spGeo, spMat);
   spPts.frustumCulled = false;
@@ -1373,7 +1439,7 @@ export async function mountStartupButterflyEngine(
   const tipWorld = new THREE.Vector3();
   let spCursor = 0;
   let spAcc = 0;
-  const emitScrollPollen = (tip: ThreeTypes.Object3D, opacityScale = 1) => {
+  const emitScrollPollen = (tip: THREE.Object3D, opacityScale = 1) => {
     tip.getWorldPosition(tipWorld);
     const i = spCursor;
     spCursor = (spCursor + 1) % MAX_SCROLL_POLLEN;
@@ -1415,7 +1481,7 @@ export async function mountStartupButterflyEngine(
     px: number,
     py: number,
     worldZ: number,
-    out: ThreeTypes.Vector3,
+    out: THREE.Vector3,
   ) => {
     camProbe.fov = fov;
     camProbe.aspect = vw / Math.max(1, vh);
@@ -1450,7 +1516,8 @@ export async function mountStartupButterflyEngine(
     bloom.setSize(vw, vh);
 
     const aspect = vw / Math.max(1, vh);
-    daylightMat.uniforms.uAspect!.value = aspect;
+    nightSky?.setAspect(aspect);
+    flowerMeadow?.setAspect(aspect);
     fov = aspect >= 1.1 ? 34 : clamp(34 / Math.pow(aspect / 1.1, 0.48), 34, 54);
     camera.aspect = aspect;
     camera.fov = fov;
@@ -1535,7 +1602,7 @@ export async function mountStartupButterflyEngine(
   const darkBgColor = new THREE.Color(0x000000);
   const lightBgColor = new THREE.Color(0xf3f6fa);
   let activeTheme: "dark" | "light" =
-    (isAmbient || isTour) && options.theme === "light" ? "light" : "dark";
+    options.theme === "light" ? "light" : "dark";
   const applyTheme = () => {
     if (isTour) {
       const isLight = activeTheme === "light";
@@ -1545,23 +1612,27 @@ export async function mountStartupButterflyEngine(
       shaft.visible = false;
       spPts.visible = true;
       arrPollenPts.visible = false;
-      daylightBackdrop.visible = false;
-      daylightMotes.visible = false;
-      (spMat.uniforms.uTourColor!.value as ThreeTypes.Vector3).set(
+      nightSky?.setVisible(false);
+      flowerMeadow?.setVisible(false);
+      (spMat.uniforms.uTourColor!.value as THREE.Vector3).set(
         isLight ? 0.14 : 0.45,
         isLight ? 0.58 : 0.88,
         isLight ? 0.92 : 1.0,
       );
       return;
     }
-    const isLight = isAmbient && activeTheme === "light";
+    const isLight = activeTheme === "light";
     scene.background = isLight ? lightBgColor : darkBgColor;
     dustPts.visible = !isLight;
     starPts.visible = !isLight;
-    shaft.visible = !isLight;
+    shaft.visible = false;
     spPts.visible = !isLight;
-    daylightBackdrop.visible = isLight;
-    daylightMotes.visible = isLight;
+    arrPollenPts.visible = false;
+    nightSky?.setVisible(!isLight);
+    flowerMeadow?.setVisible(isLight);
+    if (isLight && flowerMeadow) {
+      void flowerMeadow.upgradeTextures();
+    }
   };
   applyTheme();
 
@@ -1591,7 +1662,7 @@ export async function mountStartupButterflyEngine(
   const axisZ = new THREE.Vector3(0, 0, 1);
 
   const tourFlight = {
-    curve: null as ThreeTypes.CubicBezierCurve3 | null,
+    curve: null as THREE.CubicBezierCurve3 | null,
     duration: 1.0,
     elapsed: 0,
     active: false,
@@ -1621,7 +1692,7 @@ export async function mountStartupButterflyEngine(
   };
 
   const startTourFlight = (
-    fromWorld: ThreeTypes.Vector3,
+    fromWorld: THREE.Vector3,
     targetX: number,
     targetY: number,
     perchTilt: number,
@@ -1656,14 +1727,14 @@ export async function mountStartupButterflyEngine(
     const safeMaxY = Math.max(safeMinY + 40, vh - 64);
     screenPxToWorld(safeMarginX, safeMaxY, 0.35, safeMinWorld);
     screenPxToWorld(vw - safeMarginX, safeMinY, 0.35, safeMaxWorld);
-    const clampCtrl = (v: ThreeTypes.Vector3) => {
+    const clampCtrl = (v: THREE.Vector3) => {
       v.x = clamp(v.x, safeMinWorld.x, safeMaxWorld.x);
       v.y = clamp(v.y, safeMinWorld.y, safeMaxWorld.y);
       return v;
     };
 
-    let c1: ThreeTypes.Vector3;
-    let c2: ThreeTypes.Vector3;
+    let c1: THREE.Vector3;
+    let c2: THREE.Vector3;
 
     if (isShortHop) {
       tourFlight.duration = clamp(0.56 + dist * 0.65, 0.56, 0.78);
@@ -2274,7 +2345,7 @@ export async function mountStartupButterflyEngine(
     pFL.rotation.z = -0.05 * a;
     pFR.rotation.z = 0.05 * a;
 
-    const isLightAmbient = isAmbient && activeTheme === "light";
+    const isLightScene = !isTour && activeTheme === "light";
     for (const w of wingMats) {
       w.uniforms.uCam!.value.copy(camera.position);
       w.uniforms.uCyan!.value = 0;
@@ -2300,7 +2371,7 @@ export async function mountStartupButterflyEngine(
       w.uniforms.uShift!.value = worldTime * 0.05;
       w.uniforms.uGain!.value = isTour
         ? 0.96
-        : isLightAmbient
+        : isLightScene
           ? 0.96
           : isAmbient
             ? 0.74
@@ -2325,27 +2396,30 @@ export async function mountStartupButterflyEngine(
       ? 0.028 * sstep(0.05, 1.0, worldTime)
       : 0.045 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime));
 
+    const mainStarBoost = isAmbient ? Math.pow(backdropIntensity, 0.7) : 1;
     dustMat.uniforms.uTime!.value = worldTime;
     dustMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
-    dustMat.uniforms.uBright!.value = isAmbient
-      ? 0.58 * sstep(0, 0.8, worldTime)
-      : 0.9 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime));
+    dustMat.uniforms.uBright!.value =
+      (isAmbient
+        ? 0.58 * sstep(0, 0.8, worldTime)
+        : 0.9 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
 
     starMat.uniforms.uTime!.value = worldTime;
-    starMat.uniforms.uBright!.value = isAmbient
-      ? 0.78 * sstep(0.05, 0.8, worldTime)
-      : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime));
+    starMat.uniforms.uBright!.value =
+      (isAmbient
+        ? 0.78 * sstep(0.05, 0.8, worldTime)
+        : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime))) * mainStarBoost;
 
     arrPollenMat.uniforms.uTime!.value = Math.min(t, T_SETTLE + 1.5);
-    arrPollenPts.visible = !isAmbient && !isTour && t < T_SETTLE + 1.5;
+    arrPollenPts.visible = false;
 
-    const effectiveEmitRate = isLightAmbient
+    const effectiveEmitRate = isLightScene
       ? 0
       : isTour
         ? emitRate * 0.75
         : isAmbient
-          ? emitRate * 0.42
-          : emitRate;
+          ? emitRate * 0.21
+          : emitRate * 0.5;
     if (effectiveEmitRate > 0) {
       spAcc += dt * effectiveEmitRate;
       while (spAcc >= 1) {
@@ -2375,17 +2449,18 @@ export async function mountStartupButterflyEngine(
     if (isTour) {
       renderer.toneMappingExposure = 1.0;
       renderer.render(scene, camera);
-    } else if (isLightAmbient) {
-      daylightMat.uniforms.uTime!.value = worldTime;
-      daylightMotesMat.uniforms.uTime!.value = worldTime;
-      daylightMotesMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
-      renderer.toneMappingExposure = 0.25 + 0.72 * seg(fadeElapsed, 0.0, 0.9, p3io);
+    } else if (isLightScene) {
+      flowerMeadow?.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
+      renderer.toneMappingExposure = isAmbient
+        ? 0.88 + 0.14 * seg(fadeElapsed, 0.0, 0.65, p3io)
+        : 0.94 + 0.08 * seg(worldTime, 0.0, 0.28, p3io);
       renderer.render(scene, camera);
     } else {
       bloom.strength = isAmbient ? 0.36 : 0.55;
       renderer.toneMappingExposure = isAmbient
         ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
         : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
+      nightSky?.update(worldTime, camera, isAmbient, isAmbient ? backdropIntensity : 1);
       composer.render();
     }
 
@@ -2491,8 +2566,12 @@ export async function mountStartupButterflyEngine(
       if (!isAmbient) return;
       butterflyScale = clamp(Number.isFinite(scale) ? scale : 1, 0.35, 1.6);
     },
+    setBackdropIntensity(intensity: number) {
+      if (!isAmbient) return;
+      backdropIntensity = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 1.6);
+      if (!isPaused() && !rafId) kick();
+    },
     setTheme(theme: "dark" | "light") {
-      if (!isAmbient && !isTour) return;
       activeTheme = theme === "light" ? "light" : "dark";
       applyTheme();
       if (!isPaused() && !rafId) kick();
@@ -2556,6 +2635,8 @@ export async function mountStartupButterflyEngine(
       daylightMat.dispose();
       daylightMotesGeo.dispose();
       daylightMotesMat.dispose();
+      nightSky?.dispose();
+      flowerMeadow?.dispose();
       arrPollenGeo.dispose();
       arrPollenMat.dispose();
       spGeo.dispose();

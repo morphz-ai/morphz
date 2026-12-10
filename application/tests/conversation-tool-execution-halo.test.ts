@@ -305,7 +305,7 @@ const messages = [{
 function Fixture() {
   const [inspected, setInspected] = useState("");
   const [theme, setTheme] = useState("dark");
-  const [backdrop, setBackdrop] = useState("stars");
+  const [backdrop, setBackdrop] = useState("scenery");
   return (
     <div
       className="app"
@@ -319,8 +319,8 @@ function Fixture() {
           document.documentElement.dataset.colorMode = "light";
           document.documentElement.dataset.appearance = "light";
           setTheme("light");
-          setBackdrop("cosmos");
-        }}>light-cosmos</button>
+          setBackdrop("butterfly");
+        }}>light-butterfly</button>
         <output id="inspected-id">{inspected}</output>
       </div>
       <div className="primary-panel" data-dialogue-canvas="true">
@@ -463,7 +463,7 @@ createRoot(document.getElementById("root")!).render(<Fixture />);
 
     if (process.env.MORPHZ_HALO_SCREENSHOT_DIR) {
       await msg.screenshot({
-        path: join(process.env.MORPHZ_HALO_SCREENSHOT_DIR, "tool-halo-dark-stars.png"),
+        path: join(process.env.MORPHZ_HALO_SCREENSHOT_DIR, "tool-halo-dark-scenery.png"),
       });
     }
 

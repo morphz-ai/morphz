@@ -2147,7 +2147,7 @@ function preferencesWithoutCognitiveLocation(stable: Parsed, type: Node) {
 // or give the welcome/splash component the private Host or Client.
 function currentNavigationApp(archived: string) {
   let expected =
-    'import { StartupSplashOverlay, StartupSplashPresence, useStartupSplashActive, writeDesktopCloudModeHint } from "./StartupButterflyStage.js";\n' +
+    'import { APPEARANCE_HINT_KEY, readAppearanceHint, resolveSplashTheme, StartupSplashOverlay, StartupSplashPresence, useStartupSplashActive, writeDesktopCloudModeHint } from "./StartupButterflyStage.js";\n' +
     'import { resolveBrowserChromeColor, resolveBrowserChromeScheme, syncBrowserChromeTheme } from "./browser-chrome-theme.js";\n' +
     'import { FirstLaunchWelcomeOverlay } from "./OnboardingExperience.js";\n' +
     changed(archived, "export function App() {\n  const client = useWorkspace();", `export function App() {
@@ -2167,21 +2167,60 @@ function currentNavigationApp(archived: string) {
         const timer = window.setTimeout(() => setHistoryWaitCapped(true), 2200);
         return () => window.clearTimeout(timer);
       }, [Boolean(client.boot), client.initialHistoryPending]);
+      const [systemDark, setSystemDark] = useState(() =>
+        typeof window !== "undefined"
+          ? window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true
+          : false,
+      );
+      useEffect(() => {
+        if (typeof window === "undefined" || !window.matchMedia) return;
+        const mq = window.matchMedia("(prefers-color-scheme: dark)");
+        const sync = () => setSystemDark(mq.matches);
+        sync();
+        mq.addEventListener("change", sync);
+        return () => mq.removeEventListener("change", sync);
+      }, []);
+      const [appearanceHint, setAppearanceHint] = useState(readAppearanceHint);
+      useEffect(() => {
+        if (typeof window === "undefined") return;
+        const syncHint = () => setAppearanceHint(readAppearanceHint());
+        const storageChanged = (event: StorageEvent) => {
+          if (event.key === null || event.key === APPEARANCE_HINT_KEY) syncHint();
+        };
+        window.addEventListener("morphz:appearance-hint-changed", syncHint);
+        window.addEventListener("storage", storageChanged);
+        return () => {
+          window.removeEventListener("morphz:appearance-hint-changed", syncHint);
+          window.removeEventListener("storage", storageChanged);
+        };
+      }, []);
+      const splashTheme: "dark" | "light" = freshWelcomePending
+        ? "dark"
+        : resolveSplashTheme(appearanceHint ?? (systemDark ? "dark" : "light"));
       const splashReady =
         Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
       useLayoutEffect(() => {
         if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
-          syncBrowserChromeTheme("#000000", {
-            keepSplashPaint: true,
-            colorScheme: "dark",
-          });
+          const dark = freshWelcomePending || splashTheme === "dark";
+          syncBrowserChromeTheme(
+            resolveBrowserChromeColor({
+              splashActive: true,
+              welcomePending: freshWelcomePending,
+              effectiveDark: dark,
+            }),
+            {
+              keepSplashPaint: true,
+              colorScheme: resolveBrowserChromeScheme({
+                splashActive: true,
+                welcomePending: freshWelcomePending,
+                effectiveDark: dark,
+              }),
+            },
+          );
           return;
         }
         if (client.boot) return;
         if (client.authenticationRequired || client.error) {
-          const systemDark =
-            typeof window !== "undefined" &&
-            window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true;
           syncBrowserChromeTheme(
             resolveBrowserChromeColor({
               splashActive: false,
@@ -2199,13 +2238,27 @@ function currentNavigationApp(archived: string) {
           );
           return;
         }
-        syncBrowserChromeTheme("#000000", {
-          keepSplashPaint: true,
-          colorScheme: "dark",
-        });
+        const dark = splashTheme === "dark";
+        syncBrowserChromeTheme(
+          resolveBrowserChromeColor({
+            splashActive: true,
+            welcomePending: false,
+            effectiveDark: dark,
+          }),
+          {
+            keepSplashPaint: true,
+            colorScheme: resolveBrowserChromeScheme({
+              splashActive: true,
+              welcomePending: false,
+              effectiveDark: dark,
+            }),
+          },
+        );
       }, [
         freshWelcomePending,
         appSplashActive,
+        splashTheme,
+        systemDark,
         Boolean(client.boot),
         splashReady,
         client.authenticationRequired,
@@ -2320,7 +2373,7 @@ function currentNavigationApp(archived: string) {
           statusText="正在打开 Morphz…"
         />
       )}
-      <StartupSplashOverlay ready={splashReady} />
+      <StartupSplashOverlay ready={splashReady} theme={splashTheme} />
     </>
   );`);
   for (const [owner, prop, type] of [
@@ -4144,12 +4197,13 @@ nodeTest(
   () => currentConsumption(),
 );
 nodeTest("the presentation-only startup sibling cannot own or outlive navigation authority", () => {
-  const overlay = "<StartupSplashOverlay ready={splashReady} />";
+  const overlay = "<StartupSplashOverlay ready={splashReady} theme={splashTheme} />";
   const original = "<WorkspaceLogin client={client} />";
   for (const app of [
     changed(rawSources.app, overlay, ""),
-    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={splashReady} client={client} />"),
-    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={Boolean(nextIdentity)} />"),
+    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={splashReady} theme={splashTheme} client={client} />"),
+    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={Boolean(nextIdentity)} theme={splashTheme} />"),
+    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={splashReady} theme={nextIdentity} />"),
     changed(rawSources.app, original, `<>${original}${overlay}</>`),
     changed(rawSources.app, 'from "./StartupButterflyStage.js"', 'from "./untrusted-splash.js"'),
     changed(rawSources.app, 'from "./browser-chrome-theme.js"', 'from "./untrusted-chrome.js"'),
@@ -4158,6 +4212,8 @@ nodeTest("the presentation-only startup sibling cannot own or outlive navigation
     changed(rawSources.app, "(!client.initialHistoryPending || historyWaitCapped)", "(!client.initialHistoryPending || nextIdentity)"),
     changed(rawSources.app, "setHistoryWaitCapped(true), 2200", "setHistoryWaitCapped(true), 22000"),
     changed(rawSources.app, "splashHolding={!splashReady || appSplashActive}", "splashHolding={Boolean(nextIdentity)}"),
+    changed(rawSources.app, "useState(readAppearanceHint)", "useState(() => client.boot)"),
+    changed(rawSources.app, 'window.removeEventListener("storage", storageChanged);', ""),
     changed(rawSources.app, 'vv?.removeEventListener("resize", syncViewport);', ""),
   ]) {
     assert.throws(

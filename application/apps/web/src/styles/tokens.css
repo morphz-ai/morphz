@@ -61,7 +61,7 @@
   --ui-detail-body-line-height: 1.6;
   --ui-detail-paragraph-gap: 0.65em;
 
-  /* Startup remains black even when the workspace has a light backdrop. */
+  /* Dark startup defaults; a light startup overrides the splash tokens. */
   --studio-startup-void: #000000;
   --studio-cosmos-void: var(--studio-startup-void);
   --studio-cosmos-ink: #f4f6f9;
@@ -71,6 +71,14 @@
   --studio-splash-ink: #f4f6f9;
   --studio-splash-wordmark: #ffffff;
   --studio-splash-glow: #56d0de;
+  --studio-splash-light-void: #f3f6fa;
+  --studio-splash-light-ink: #0f172a;
+  --studio-splash-light-wordmark: #0f172a;
+  --studio-splash-light-glow: #0ea5b7;
+  --studio-splash-light-status: rgba(15, 23, 42, 0.78);
+  --studio-cosmos-welcome-primary: #f4feff;
+  --studio-cosmos-welcome-error: #fda4af;
+  --studio-cosmos-tour-accent: #8ef0ff;
   --studio-mobile-scrim: light-dark(
     rgba(15, 23, 42, 0.36),
     rgba(0, 0, 0, 0.62)
@@ -470,7 +478,7 @@
   --brand-mark-fill: var(--studio-accent);
 }
 
-.app:is([data-ambient-backdrop="stars"], [data-ambient-backdrop="cosmos"]):not([data-ambient-theme="light"]) {
+.app:is([data-ambient-backdrop="scenery"], [data-ambient-backdrop="butterfly"]):not([data-ambient-theme="light"]) {
   --studio-shell: rgba(9, 12, 19, 0.54);
   --studio-canvas: rgba(14, 18, 28, 0.58);
   --studio-surface: rgba(20, 26, 38, 0.54);
@@ -512,7 +520,7 @@
     rgba(10, 14, 22, 0.76);
 }
 
-.app:is([data-ambient-backdrop="stars"], [data-ambient-backdrop="cosmos"])[data-ambient-theme="light"] {
+.app:is([data-ambient-backdrop="scenery"], [data-ambient-backdrop="butterfly"])[data-ambient-theme="light"] {
   --studio-cosmos-void: #f3f6fa;
   --studio-cosmos-sidebar-glass: rgba(242, 245, 250, 0.62);
   --studio-cosmos-canvas-glass: linear-gradient(

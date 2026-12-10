@@ -193,7 +193,7 @@ test(
                         data-testid="fixture-root"
                         data-color-mode={theme}
                         data-appearance={theme}
-                        data-ambient-backdrop="stars"
+                        data-ambient-backdrop="scenery"
                         data-ambient-theme={theme}
                         style={{ width: "100vw", height: "100vh", display: "flex", alignItems: "flex-start", gap: 12, padding: 24 }}
                       >

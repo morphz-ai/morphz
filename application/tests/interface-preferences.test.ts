@@ -14,6 +14,7 @@ test("interface settings normalize absent and invalid stored values without chan
     motion: "system",
     ambientBackdrop: "solid",
     butterflyScale: 1,
+    backdropIntensity: 1,
     sendShortcut: "enter",
   };
   for (const stored of [
@@ -27,10 +28,11 @@ test("interface settings normalize absent and invalid stored values without chan
       motion: true,
       ambientBackdrop: "off",
       butterflyScale: "big",
+      backdropIntensity: "bright",
       sendShortcut: "auto",
     },
-    { ambientBackdrop: "aurora", butterflyScale: Number.NaN },
-    { ambientBackdrop: true, butterflyScale: Number.POSITIVE_INFINITY },
+    { ambientBackdrop: "aurora", butterflyScale: Number.NaN, backdropIntensity: Number.NaN },
+    { ambientBackdrop: true, butterflyScale: Number.POSITIVE_INFINITY, backdropIntensity: Number.NEGATIVE_INFINITY },
     { ambientBackdrop: 123 },
   ])
     assert.deepEqual(interfacePreferences(stored), defaults);
@@ -40,8 +42,9 @@ test("interface settings normalize absent and invalid stored values without chan
       accent: "iris",
       textSize: "larger",
       motion: "reduce",
-      ambientBackdrop: "cosmos",
+      ambientBackdrop: "butterfly",
       butterflyScale: 1.45,
+      backdropIntensity: 1.35,
       sendShortcut: "mod-enter",
       view: "projects",
     }),
@@ -50,19 +53,30 @@ test("interface settings normalize absent and invalid stored values without chan
       accent: "iris",
       textSize: "larger",
       motion: "reduce",
-      ambientBackdrop: "cosmos",
+      ambientBackdrop: "butterfly",
       butterflyScale: 1.45,
+      backdropIntensity: 1.35,
       sendShortcut: "mod-enter",
     },
   );
+  assert.deepEqual(interfacePreferences({ ambientBackdrop: "cosmos", butterflyScale: 1.2 }), {
+    ...defaults,
+    ambientBackdrop: "butterfly",
+    butterflyScale: 1.2,
+  });
+  assert.deepEqual(interfacePreferences({ ambientBackdrop: "stars" }), {
+    ...defaults,
+    ambientBackdrop: "scenery",
+  });
   assert.deepEqual(interfacePreferences({ ambientBackdrop: "solid", butterflyScale: 0.65 }), {
     ...defaults,
     ambientBackdrop: "solid",
     butterflyScale: 0.65,
   });
-  assert.equal(interfacePreferences({ ambientBackdrop: "stars" }).ambientBackdrop, "stars");
   assert.equal(interfacePreferences({ butterflyScale: 0.1 }).butterflyScale, 0.35);
   assert.equal(interfacePreferences({ butterflyScale: 3.0 }).butterflyScale, 1.6);
+  assert.equal(interfacePreferences({ backdropIntensity: 0.1 }).backdropIntensity, 0.25);
+  assert.equal(interfacePreferences({ backdropIntensity: 3.0 }).backdropIntensity, 1.6);
 });
 
 test("ordinary submission interrupts; only explicit Alt Enter is parallel and guards still apply", () => {

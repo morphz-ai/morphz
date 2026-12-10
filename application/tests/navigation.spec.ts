@@ -64,7 +64,76 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
   await openSettings(page, "外观");
   await page.getByRole("button", { name: "暗色", exact: true }).click();
   await page.getByRole("button", { name: "电光青", exact: true }).click();
+  const backdrop = page.getByRole("group", { name: "背景" });
+  await expect(
+    backdrop.getByRole("button", { name: "纯色", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".app")).not.toHaveAttribute(
+    "data-ambient-backdrop",
+    /.+/,
+  );
+  await backdrop.getByRole("button", { name: "光影", exact: true }).click();
   await page.keyboard.press("Escape");
+  await expect(page.locator(".app")).toHaveAttribute(
+    "data-ambient-backdrop",
+    "scenery",
+  );
+  await expect(page.locator(".app")).toHaveAttribute(
+    "data-ambient-theme",
+    "dark",
+  );
+  await expect(page.locator(".sidebar")).toHaveCSS("width", "280px");
+  await expect(page.locator(".sidebar")).toHaveCSS(
+    "background-color",
+    "rgba(10, 14, 22, 0.44)",
+  );
+  await expect(page.locator(".sidebar")).toHaveCSS("background-image", "none");
+  await expect(page.locator(".sidebar")).toHaveCSS("box-shadow", "none");
+  await expect(page.locator(".workspace")).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await expect(page.locator(".workspace-canvas")).toHaveCSS("margin", "4px");
+  await page.screenshot({
+    path: "test-results/workbench-scenery-dark.png",
+    animations: "disabled",
+  });
+  await openSettings(page, "外观");
+  await page.getByRole("button", { name: "亮色", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".app")).toHaveAttribute(
+    "data-ambient-backdrop",
+    "scenery",
+  );
+  await expect(page.locator(".app")).toHaveAttribute(
+    "data-ambient-theme",
+    "light",
+  );
+  await expect(page.locator(".sidebar")).toHaveCSS("width", "280px");
+  await expect(page.locator(".sidebar")).toHaveCSS(
+    "background-color",
+    "rgba(242, 245, 250, 0.62)",
+  );
+  await expect(page.locator(".workspace")).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await expect(page.locator(".workspace-canvas")).toHaveCSS("margin", "4px");
+  await page.screenshot({
+    path: "test-results/workbench-scenery-light.png",
+    animations: "disabled",
+  });
+  await openSettings(page, "外观");
+  await page.getByRole("button", { name: "暗色", exact: true }).click();
+  await page
+    .getByRole("group", { name: "背景" })
+    .getByRole("button", { name: "纯色", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".app")).not.toHaveAttribute(
+    "data-ambient-backdrop",
+    /.+/,
+  );
   await expect(page.locator(".sidebar")).toHaveCSS("width", "280px");
   await expect(page.locator(".sidebar")).toHaveCSS(
     "background-color",
@@ -77,6 +146,10 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
   await expect(page.locator(".workspace-canvas")).toHaveCSS(
     "background-color",
     "rgb(27, 27, 31)",
+  );
+  await expect(page.locator(".workspace-canvas")).toHaveCSS(
+    "margin",
+    "8px 8px 8px 0px",
   );
   await expect(page.locator(".sidebar")).toHaveCSS("background-image", "none");
   await expect(page.locator(".sidebar")).toHaveCSS("box-shadow", "none");
@@ -100,6 +173,16 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
     "background-color",
     "rgb(255, 255, 255)",
   );
+  await expect(page.locator(".workspace-canvas")).toHaveCSS(
+    "margin",
+    "8px 8px 8px 0px",
+  );
+  await openSettings(page, "外观");
+  await page
+    .getByRole("group", { name: "背景" })
+    .getByRole("button", { name: "光影", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
   const project = async (name: string) => {
     await page.locator(".project-link").filter({ hasText: name }).click();
     await openInput(page);

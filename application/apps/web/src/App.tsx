@@ -157,10 +157,14 @@ import {
   syncBrowserChromeTheme,
 } from "./browser-chrome-theme.js";
 import {
+  APPEARANCE_HINT_KEY,
+  readAppearanceHint,
+  resolveSplashTheme,
   shouldShowImmediateSplash,
   StartupSplashOverlay,
   StartupSplashPresence,
   useStartupSplashActive,
+  writeAppearanceHint,
   writeDesktopCloudModeHint,
 } from "./StartupButterflyStage.js";
 import { isColdStartErrorCode } from "./startup-preload.js";
@@ -334,21 +338,60 @@ export function App() {
     const timer = window.setTimeout(() => setHistoryWaitCapped(true), 2200);
     return () => window.clearTimeout(timer);
   }, [Boolean(client.boot), client.initialHistoryPending]);
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setSystemDark(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  const [appearanceHint, setAppearanceHint] = useState(readAppearanceHint);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncHint = () => setAppearanceHint(readAppearanceHint());
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key === null || event.key === APPEARANCE_HINT_KEY) syncHint();
+    };
+    window.addEventListener("morphz:appearance-hint-changed", syncHint);
+    window.addEventListener("storage", storageChanged);
+    return () => {
+      window.removeEventListener("morphz:appearance-hint-changed", syncHint);
+      window.removeEventListener("storage", storageChanged);
+    };
+  }, []);
+  const splashTheme: "dark" | "light" = freshWelcomePending
+    ? "dark"
+    : resolveSplashTheme(appearanceHint ?? (systemDark ? "dark" : "light"));
   const splashReady =
     Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
   useLayoutEffect(() => {
     if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
-      syncBrowserChromeTheme("#000000", {
-        keepSplashPaint: true,
-        colorScheme: "dark",
-      });
+      const dark = freshWelcomePending || splashTheme === "dark";
+      syncBrowserChromeTheme(
+        resolveBrowserChromeColor({
+          splashActive: true,
+          welcomePending: freshWelcomePending,
+          effectiveDark: dark,
+        }),
+        {
+          keepSplashPaint: true,
+          colorScheme: resolveBrowserChromeScheme({
+            splashActive: true,
+            welcomePending: freshWelcomePending,
+            effectiveDark: dark,
+          }),
+        },
+      );
       return;
     }
     if (client.boot) return;
     if (client.authenticationRequired || client.error) {
-      const systemDark =
-        typeof window !== "undefined" &&
-        window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true;
       syncBrowserChromeTheme(
         resolveBrowserChromeColor({
           splashActive: false,
@@ -366,13 +409,27 @@ export function App() {
       );
       return;
     }
-    syncBrowserChromeTheme("#000000", {
-      keepSplashPaint: true,
-      colorScheme: "dark",
-    });
+    const dark = splashTheme === "dark";
+    syncBrowserChromeTheme(
+      resolveBrowserChromeColor({
+        splashActive: true,
+        welcomePending: false,
+        effectiveDark: dark,
+      }),
+      {
+        keepSplashPaint: true,
+        colorScheme: resolveBrowserChromeScheme({
+          splashActive: true,
+          welcomePending: false,
+          effectiveDark: dark,
+        }),
+      },
+    );
   }, [
     freshWelcomePending,
     appSplashActive,
+    splashTheme,
+    systemDark,
     Boolean(client.boot),
     splashReady,
     client.authenticationRequired,
@@ -514,7 +571,7 @@ export function App() {
           statusText="正在打开 Morphz…"
         />
       )}
-      <StartupSplashOverlay ready={splashReady} />
+      <StartupSplashOverlay ready={splashReady} theme={splashTheme} />
     </>
   );
 }
@@ -2932,6 +2989,12 @@ function WorkspaceApp({
     client.boot?.capabilities.modelSettings,
   ]);
   useDesktopAppearance(prefs.appearance);
+  useEffect(() => {
+    writeAppearanceHint(prefs.appearance);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("morphz:appearance-hint-changed"));
+    }
+  }, [prefs.appearance]);
   const [ambientEnv, setAmbientEnv] = useState(() => {
     const darkMq =
       typeof window !== "undefined" &&
@@ -5883,6 +5946,7 @@ function WorkspaceApp({
           variant={ambientBackdropMode}
           theme={ambientBackdropTheme ?? "dark"}
           butterflyScale={prefs.butterflyScale}
+          backdropIntensity={prefs.backdropIntensity}
           reducedMotion={
             prefs.motion === "reduce" || ambientEnv.systemReducedMotion
           }

@@ -106,9 +106,39 @@ function startupPreloadPlugin(): import("vite").Plugin {
               injectTo: "head-prepend",
             },
           ];
+          const preloadedChunks = new Set<string>();
+          const collectStaticImports = (chunkFileName: string) => {
+            if (preloadedChunks.has(chunkFileName)) return;
+            const entry = ctx.bundle?.[chunkFileName];
+            if (!entry || entry.type !== "chunk") return;
+            preloadedChunks.add(entry.fileName);
+            for (const imp of entry.imports) {
+              collectStaticImports(imp);
+            }
+          };
+          const butterflyChunk = items.find(
+            (item) =>
+              item.type === "chunk" &&
+              item.fileName.includes("startup-butterfly-engine"),
+          );
+          if (butterflyChunk) {
+            collectStaticImports(butterflyChunk.fileName);
+          }
+          for (const chunkFileName of preloadedChunks) {
+            tags.push({
+              tag: "link",
+              attrs: {
+                rel: "modulepreload",
+                crossorigin: true,
+                href: `/${chunkFileName}`,
+              },
+              injectTo: "head-prepend",
+            });
+          }
           for (const item of items) {
             if (
               item.type === "chunk" &&
+              !preloadedChunks.has(item.fileName) &&
               (item.fileName.includes("startup-butterfly-engine") ||
                 item.fileName.includes("three.module"))
             ) {
@@ -132,6 +162,7 @@ function startupPreloadPlugin(): import("vite").Plugin {
                   rel: "preload",
                   as: "image",
                   crossorigin: true,
+                  fetchpriority: "high",
                   href: `/${item.fileName}`,
                 },
                 injectTo: "head-prepend",
@@ -149,6 +180,36 @@ function startupPreloadPlugin(): import("vite").Plugin {
             },
             injectTo: "head-prepend",
           },
+          {
+            tag: "link",
+            attrs: {
+              rel: "modulepreload",
+              href: "/src/startup-butterfly-engine.ts",
+            },
+            injectTo: "head-prepend",
+          },
+          {
+            tag: "link",
+            attrs: {
+              rel: "preload",
+              as: "image",
+              crossorigin: true,
+              fetchpriority: "high",
+              href: "/src/assets/wing-fore.webp",
+            },
+            injectTo: "head-prepend",
+          },
+          {
+            tag: "link",
+            attrs: {
+              rel: "preload",
+              as: "image",
+              crossorigin: true,
+              fetchpriority: "high",
+              href: "/src/assets/wing-hind.webp",
+            },
+            injectTo: "head-prepend",
+          },
         ];
       },
     },
@@ -157,6 +218,15 @@ function startupPreloadPlugin(): import("vite").Plugin {
 export default defineConfig({
   root: "apps/web",
   plugins: [developmentHtmlPreview(), react(), pdfAssets(), startupPreloadPlugin()],
+  optimizeDeps: {
+    include: [
+      "three",
+      "three/examples/jsm/postprocessing/EffectComposer.js",
+      "three/examples/jsm/postprocessing/RenderPass.js",
+      "three/examples/jsm/postprocessing/UnrealBloomPass.js",
+      "three/examples/jsm/postprocessing/OutputPass.js",
+    ],
+  },
   css: {
     postcss: {
       plugins: [tailwindcss()],

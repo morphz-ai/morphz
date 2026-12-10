@@ -13,8 +13,42 @@ export const STARTUP_SPLASH_DELAY_MS = 300;
 export const STARTUP_SPLASH_MIN_VISIBLE_MS = 850;
 export const STARTUP_SPLASH_EXIT_MS = 420;
 export const BROWSER_STARTUP_3D_DELAY_MS = 750;
+const STARTUP_SPLASH_FALLBACK_REVEAL_MS = 1800;
 export const DESKTOP_CLOUD_MODE_HINT_KEY = "morphz:desktop-cloud-mode-hint";
+export const APPEARANCE_HINT_KEY = "morphz:appearance-hint";
 const REDUCED_MOTION_EXIT_MS = 140;
+
+export function readAppearanceHint(): "system" | "light" | "dark" | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage?.getItem(APPEARANCE_HINT_KEY);
+    return raw === "light" || raw === "dark" || raw === "system" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeAppearanceHint(mode: "system" | "light" | "dark"): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage?.setItem(APPEARANCE_HINT_KEY, mode);
+  } catch {}
+}
+
+export function resolveSplashTheme(
+  appearance?: "system" | "light" | "dark" | null,
+): "light" | "dark" {
+  const mode = appearance ?? readAppearanceHint() ?? "system";
+  if (mode === "light" || mode === "dark") {
+    return mode;
+  }
+  if (typeof window !== "undefined" && window.matchMedia) {
+    return window.matchMedia("(prefers-color-scheme: dark)")?.matches === true
+      ? "dark"
+      : "light";
+  }
+  return "light";
+}
 
 export function readDesktopCloudModeHint(): "local" | "cloud" | null {
   try {
@@ -201,11 +235,13 @@ export function StartupSplashOverlay({
   delayMs = STARTUP_SPLASH_DELAY_MS,
   minVisibleMs = STARTUP_SPLASH_MIN_VISIBLE_MS,
   exitMs = STARTUP_SPLASH_EXIT_MS,
+  theme,
 }: {
   ready: boolean;
   delayMs?: number;
   minVisibleMs?: number;
   exitMs?: number;
+  theme?: "dark" | "light";
 }) {
   const presence = useSyncExternalStore(
     subscribeSplashPresence,
@@ -216,6 +252,7 @@ export function StartupSplashOverlay({
   const [phase, setPhase] = useState<"idle" | "visible" | "exiting">("idle");
   const [admitted3D, setAdmitted3D] = useState<number | null>(null);
   const shownAtRef = useRef(0);
+  const readyAtRef = useRef(0);
   const visualReadyAtRef = useRef(0);
   const [visualReadyTick, setVisualReadyTick] = useState(0);
   const lastMetaRef = useRef<SplashPresenceEntry>({
@@ -248,6 +285,11 @@ export function StartupSplashOverlay({
   }, [ready, phase, deferredOwner, admitted3D]);
 
   const effectiveDelayMs = presence?.immediate ? 0 : delayMs;
+
+  useLayoutEffect(() => {
+    if (active || !ready || phase === "idle") readyAtRef.current = 0;
+    else if (!readyAtRef.current) readyAtRef.current = performance.now();
+  }, [active, ready, phase]);
 
   useLayoutEffect(() => {
     // A blocking error owns the next frame. Never leave the old WebGL
@@ -290,17 +332,25 @@ export function StartupSplashOverlay({
       }
       const now = performance.now();
       const meta = lastMetaRef.current;
-      const showingFlight = meta.enable3D && (!meta.defer3D || admitted3D === meta.id);
+      const showingFlight =
+        meta.enable3D && (!meta.defer3D || admitted3D === meta.id);
       // Give an already-present flight a bounded chance to paint. A
       // lightweight Web hero must never make ready data wait for 3D.
       const ordinaryExitAt = shownAtRef.current + minVisibleMs;
-      const flightExitAt = meta.defer3D && showingFlight
-        ? Math.min(
-            ordinaryExitAt + 600,
-            (visualReadyAtRef.current || shownAtRef.current + 600) + minVisibleMs,
-          )
-        : ordinaryExitAt;
-      const holdMs = meta.defer3D && !showingFlight ? 0 : Math.max(0, flightExitAt - now);
+      const visualWait = meta.defer3D ? 600 : STARTUP_SPLASH_FALLBACK_REVEAL_MS;
+      const flightReadyAt = visualReadyAtRef.current;
+      // A flight already painted before the data gate opened does not
+      // restart the minimum duration just because data is now ready.
+      let flightExitAt = ordinaryExitAt;
+      if (
+        showingFlight &&
+        (meta.defer3D || !flightReadyAt || flightReadyAt > readyAtRef.current)
+      )
+        flightExitAt =
+          Math.min(flightReadyAt || shownAtRef.current + visualWait,
+            shownAtRef.current + visualWait) + minVisibleMs;
+      const holdMs =
+        meta.defer3D && !showingFlight ? 0 : Math.max(0, flightExitAt - now);
       if (holdMs <= 0) {
         setPhase("exiting");
         return;
@@ -333,11 +383,13 @@ export function StartupSplashOverlay({
   }
 
   const displayMeta = presence ?? lastMetaRef.current;
+  const resolvedTheme = theme ?? resolveSplashTheme();
 
   return (
     <div
       className="startup-splash-overlay"
       data-phase={phase}
+      data-theme={resolvedTheme}
       data-immediate={displayMeta.immediate ? "true" : "false"}
       data-desktop={displayMeta.isMacDesktop ? "mac" : undefined}
     >
@@ -352,8 +404,9 @@ export function StartupSplashOverlay({
           displayMeta.enable3D &&
           (!displayMeta.defer3D || admitted3D === displayMeta.id)
         }
-        onVisualReady={() => {
-          if (displayMeta.defer3D && admitted3D === displayMeta.id && visualReadyAtRef.current === 0) {
+        theme={resolvedTheme}
+        onFlightPaint={() => {
+          if (visualReadyAtRef.current === 0) {
             visualReadyAtRef.current = performance.now();
             setVisualReadyTick((n) => n + 1);
           }
@@ -374,6 +427,8 @@ export function StartupButterflyStage({
   enable3D = true,
   instantReveal = false,
   frozen = false,
+  theme = "dark",
+  onFlightPaint,
   onVisualReady,
   footer,
 }: {
@@ -382,6 +437,9 @@ export function StartupButterflyStage({
   instantReveal?: boolean;
   /** Hold the last rendered frame while the startup curtain fades out. */
   frozen?: boolean;
+  theme?: "dark" | "light";
+  /** Fired by the renderer on its first drawn frame, never by the fallback. */
+  onFlightPaint?: () => void;
   onVisualReady?: () => void;
   footer?: ReactNode;
 }) {
@@ -389,10 +447,14 @@ export function StartupButterflyStage({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const mountedHandle = useRef<StartupButterflyHandle | null>(null);
   const frozenRef = useRef(frozen);
+  const themeRef = useRef<"dark" | "light">(theme);
+  themeRef.current = theme;
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
   const [fallbackReveal, setFallbackReveal] = useState(false);
+  const onFlightPaintRef = useRef(onFlightPaint);
+  onFlightPaintRef.current = onFlightPaint;
   const onVisualReadyRef = useRef(onVisualReady);
   onVisualReadyRef.current = onVisualReady;
   const visualNotifiedRef = useRef(false);
@@ -427,7 +489,9 @@ export function StartupButterflyStage({
       setFallbackReveal(false);
       return;
     }
-    const timer = window.setTimeout(() => setFallbackReveal(true), 450);
+    const timer = window.setTimeout(() => {
+      setFallbackReveal(true);
+    }, STARTUP_SPLASH_FALLBACK_REVEAL_MS);
     return () => window.clearTimeout(timer);
   }, [use3D, ready]);
 
@@ -456,7 +520,7 @@ export function StartupButterflyStage({
 
     if (!use3D) {
       setReady(false);
-      return scheduleVisualReady(() => notifyVisualReadyOnce());
+      return scheduleVisualReady(notifyVisualReadyOnce);
     }
     const stage = stageRef.current;
     const canvas = canvasRef.current;
@@ -472,10 +536,12 @@ export function StartupButterflyStage({
           canvas,
           container: stage,
           shouldStart: () => !cancelled && !frozenRef.current,
+          theme: themeRef.current,
           onFirstFrame: () => {
             if (cancelled) return;
             if (stageRef.current) stageRef.current.dataset.ready = "true";
             setReady(true);
+            onFlightPaintRef.current?.();
             cancelReadySchedule = scheduleVisualReady(() => {
               if (!cancelled) notifyVisualReadyOnce();
             });
@@ -494,6 +560,7 @@ export function StartupButterflyStage({
         }
         mountedHandle.current = handle;
         handle?.setPaused(frozenRef.current);
+        handle?.setTheme?.(themeRef.current);
       })
       .catch(() => {
         if (!cancelled) {
@@ -510,10 +577,15 @@ export function StartupButterflyStage({
     };
   }, [use3D]);
 
+  useEffect(() => {
+    mountedHandle.current?.setTheme?.(theme);
+  }, [theme]);
+
   return (
     <div
       ref={stageRef}
       className="startup-butterfly-stage"
+      data-theme={theme}
       data-ready={ready ? "true" : "false"}
       data-hero-ready={heroReady ? "true" : "false"}
       data-instant={instantReveal ? "true" : undefined}
