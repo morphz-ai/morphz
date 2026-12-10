@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -47,7 +53,10 @@ test(
         resolve: {
           dedupe: ["react", "react-dom"],
           alias: [
-            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
+            {
+              find: /^react$/,
+              replacement: resolve("node_modules/react/index.js"),
+            },
             {
               find: /^react\/jsx-runtime$/,
               replacement: resolve("node_modules/react/jsx-runtime.js"),
@@ -213,7 +222,8 @@ test(
             },
             configureServer(vite) {
               vite.middlewares.use(async (req, res, next) => {
-                if (req.url?.split("?")[0] !== "/__dialogue-empty") return next();
+                if (req.url?.split("?")[0] !== "/__dialogue-empty")
+                  return next();
                 res.setHeader("Content-Type", "text/html");
                 res.end(
                   await vite.transformIndexHtml(
@@ -226,7 +236,12 @@ test(
           },
           react(),
         ],
-        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
+        server: {
+          host: "127.0.0.1",
+          port: 0,
+          hmr: false,
+          fs: { allow: [resolve("..")] },
+        },
       });
       await server.listen();
       const address = server.httpServer!.address();
@@ -235,48 +250,113 @@ test(
         headless: true,
         executablePath: executable || undefined,
       });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const page = await browser.newPage({
+        viewport: { width: 1280, height: 800 },
+      });
+      const cdp = await page.context().newCDPSession(page);
+      const media = (
+        transparency: "no-preference" | "reduce",
+        contrast: "no-preference" | "more",
+      ) =>
+        cdp.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-reduced-transparency", value: transparency },
+            { name: "prefers-contrast", value: contrast },
+            { name: "forced-colors", value: "none" },
+          ],
+        });
+      // Ordinary glass is a specific appearance, not whatever accessibility
+      // preferences Chromium inherits from the runner. Exercise both below.
+      await media("no-preference", "no-preference");
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
       await page.goto(`http://127.0.0.1:${address.port}/__dialogue-empty`);
+      const preferences = () =>
+        page.evaluate(() => ({
+          reducedTransparency: matchMedia(
+            "(prefers-reduced-transparency: reduce)",
+          ).matches,
+          highContrast: matchMedia("(prefers-contrast: more)").matches,
+        }));
+      assert.deepEqual(await preferences(), {
+        reducedTransparency: false,
+        highContrast: false,
+      });
       const empty = page.getByTestId("dialogue-empty-state");
       await expect(empty).toBeVisible();
-      await expect(empty.getByRole("heading", { name: "今天想推进什么？" })).toBeVisible();
-      await expect(empty.getByRole("button", { name: "拆解一份工作方案" })).toBeVisible();
-      await expect(empty.getByRole("button", { name: "一起起草或润色文档" })).toBeVisible();
-      await expect(empty.getByRole("button", { name: "梳理手头资料与待办" })).toBeVisible();
+      await expect(
+        empty.getByRole("heading", { name: "今天想推进什么？" }),
+      ).toBeVisible();
+      await expect(
+        empty.getByRole("button", { name: "拆解一份工作方案" }),
+      ).toBeVisible();
+      await expect(
+        empty.getByRole("button", { name: "一起起草或润色文档" }),
+      ).toBeVisible();
+      await expect(
+        empty.getByRole("button", { name: "梳理手头资料与待办" }),
+      ).toBeVisible();
 
-      const convBox = (await page.locator(".exchange-panel > .conversation").boundingBox())!;
+      const convBox = (await page
+        .locator(".exchange-panel > .conversation")
+        .boundingBox())!;
       const emptyBox = (await empty.boundingBox())!;
-      assert.ok(convBox.height > 400, `dialogue canvas should fill height, got ${convBox.height}`);
+      assert.ok(
+        convBox.height > 400,
+        `dialogue canvas should fill height, got ${convBox.height}`,
+      );
       const horizontalCenterDelta = Math.abs(
         emptyBox.x + emptyBox.width / 2 - (convBox.x + convBox.width / 2),
       );
-      assert.ok(horizontalCenterDelta < 4, `empty state not centered horizontally: delta=${horizontalCenterDelta}`);
+      assert.ok(
+        horizontalCenterDelta < 4,
+        `empty state not centered horizontally: delta=${horizontalCenterDelta}`,
+      );
 
       const darkConvBg = await page
         .locator(".exchange-panel > .conversation")
         .evaluate((el) => getComputedStyle(el).backgroundColor);
-      assert.equal(darkConvBg, "rgba(0, 0, 0, 0)", "full dialogue canvas must stay transparent in dark ambient mode");
+      assert.equal(
+        darkConvBg,
+        "rgba(0, 0, 0, 0)",
+        "full dialogue canvas must stay transparent in dark ambient mode",
+      );
 
-      await page.screenshot({ path: join(SCRATCH_SHOT_DIR, "dialogue-empty-desktop-dark.png") });
+      await page.screenshot({
+        path: join(SCRATCH_SHOT_DIR, "dialogue-empty-desktop-dark.png"),
+      });
 
       await page.getByRole("button", { name: "切主题" }).click();
-      await expect(page.getByTestId("fixture-app")).toHaveAttribute("data-appearance", "light");
+      await expect(page.getByTestId("fixture-app")).toHaveAttribute(
+        "data-appearance",
+        "light",
+      );
       const lightConvBg = await page
         .locator(".exchange-panel > .conversation")
         .evaluate((el) => getComputedStyle(el).backgroundColor);
-      assert.equal(lightConvBg, "rgba(0, 0, 0, 0)", "full dialogue canvas must stay transparent in light ambient mode");
-      await page.screenshot({ path: join(SCRATCH_SHOT_DIR, "dialogue-empty-desktop-light.png") });
+      assert.equal(
+        lightConvBg,
+        "rgba(0, 0, 0, 0)",
+        "full dialogue canvas must stay transparent in light ambient mode",
+      );
+      await page.screenshot({
+        path: join(SCRATCH_SHOT_DIR, "dialogue-empty-desktop-light.png"),
+      });
 
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(empty).toBeVisible();
       const mobileOverflow = await page.evaluate(
         () => document.documentElement.scrollWidth > window.innerWidth,
       );
-      assert.equal(mobileOverflow, false, "mobile dialogue empty state must not overflow horizontally");
-      await page.screenshot({ path: join(SCRATCH_SHOT_DIR, "dialogue-empty-mobile-light.png") });
+      assert.equal(
+        mobileOverflow,
+        false,
+        "mobile dialogue empty state must not overflow horizontally",
+      );
+      await page.screenshot({
+        path: join(SCRATCH_SHOT_DIR, "dialogue-empty-mobile-light.png"),
+      });
 
       await empty.getByRole("button", { name: "拆解一份工作方案" }).click();
       await expect(page.getByLabel("AI 输入内容")).toHaveValue(
@@ -286,11 +366,17 @@ test(
       // Non-dialogueCanvas compact mode keeps single-line empty hint without canvas hero.
       await page.getByRole("button", { name: "切模式" }).click();
       await expect(page.getByTestId("dialogue-empty-state")).toHaveCount(0);
-      await expect(page.locator(".conversation-empty")).toHaveText("暂无交流记录");
+      await expect(page.locator(".conversation-empty")).toHaveText(
+        "暂无交流记录",
+      );
       const overlayConvBg = await page
         .locator(".exchange-panel > .conversation")
         .evaluate((el) => getComputedStyle(el).backgroundColor);
-      assert.notEqual(overlayConvBg, "rgba(0, 0, 0, 0)", "non-dialogue overlay should keep tinted glass surface");
+      assert.notEqual(
+        overlayConvBg,
+        "rgba(0, 0, 0, 0)",
+        "non-dialogue overlay should keep tinted glass surface",
+      );
 
       // High-opacity frosted overlay when non-dialogue floating exchange overlays workbench cards
       await page.setViewportSize({ width: 1120, height: 760 });
@@ -315,60 +401,104 @@ test(
       });
 
       const parseAlpha = (color: string) => {
-        const match = /rgba?\(\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s]\s*[\d.]+\s*(?:[,/]\s*([\d.]+))?\s*\)/i.exec(
-          color,
-        );
+        const match =
+          /rgba?\(\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s]\s*[\d.]+\s*(?:[,/]\s*([\d.]+))?\s*\)/i.exec(
+            color,
+          );
         if (!match) return 0;
         return match[1] === undefined ? 1 : Number(match[1]);
       };
 
-      const lightOverlay = await page.evaluate(() => {
-        const conv = document.querySelector(".exchange-panel > .conversation");
-        const composer = document.querySelector(".composer");
-        if (!conv || !composer) throw new Error("missing overlay elements");
-        const csConv = getComputedStyle(conv);
-        const csComp = getComputedStyle(composer);
-        return {
-          convBg: csConv.backgroundColor,
-          convBlur: csConv.backdropFilter || csConv.getPropertyValue("-webkit-backdrop-filter") || "",
-          compBg: csComp.backgroundColor,
-        };
-      });
+      const readOverlay = () =>
+        page.evaluate(() => {
+          const conv = document.querySelector(
+            ".exchange-panel > .conversation",
+          );
+          const composer = document.querySelector(".composer");
+          if (!conv || !composer) throw new Error("missing overlay elements");
+          const csConv = getComputedStyle(conv);
+          const csComp = getComputedStyle(composer);
+          return {
+            convBg: csConv.backgroundColor,
+            convBlur:
+              csConv.backdropFilter ||
+              csConv.getPropertyValue("-webkit-backdrop-filter") ||
+              "",
+            compBg: csComp.backgroundColor,
+          };
+        });
+      const lightOverlay = await readOverlay();
       assert.ok(
         parseAlpha(lightOverlay.convBg) >= 0.9,
         `light overlay conversation alpha should be >= 0.90, got ${lightOverlay.convBg}`,
       );
-      assert.notEqual(lightOverlay.convBlur, "none", "light overlay conversation must preserve backdrop blur");
+      assert.match(
+        lightOverlay.convBlur,
+        /\bblur\([1-9]/,
+        "light overlay conversation must preserve backdrop blur",
+      );
       assert.ok(
         parseAlpha(lightOverlay.compBg) >= 0.9,
         `light overlay composer alpha should be >= 0.90, got ${lightOverlay.compBg}`,
       );
-      await page.screenshot({ path: join(SCRATCH_SHOT_DIR, "exchange-overlay-light-lighting.png") });
+      await page.screenshot({
+        path: join(SCRATCH_SHOT_DIR, "exchange-overlay-light-lighting.png"),
+      });
 
       await page.getByRole("button", { name: "切主题" }).click();
-      await expect(page.getByTestId("fixture-app")).toHaveAttribute("data-appearance", "dark");
-      const darkOverlay = await page.evaluate(() => {
-        const conv = document.querySelector(".exchange-panel > .conversation")!;
-        const composer = document.querySelector(".composer")!;
-        const csConv = getComputedStyle(conv);
-        const csComp = getComputedStyle(composer);
-        return {
-          convBg: csConv.backgroundColor,
-          convBlur: csConv.backdropFilter || csConv.getPropertyValue("-webkit-backdrop-filter") || "",
-          compBg: csComp.backgroundColor,
-        };
-      });
+      await expect(page.getByTestId("fixture-app")).toHaveAttribute(
+        "data-appearance",
+        "dark",
+      );
+      const darkOverlay = await readOverlay();
       assert.ok(
         parseAlpha(darkOverlay.convBg) >= 0.9,
         `dark overlay conversation alpha should be >= 0.90, got ${darkOverlay.convBg}`,
       );
-      assert.notEqual(darkOverlay.convBlur, "none", "dark overlay conversation must preserve backdrop blur");
+      assert.match(
+        darkOverlay.convBlur,
+        /\bblur\([1-9]/,
+        "dark overlay conversation must preserve backdrop blur",
+      );
       assert.ok(
         parseAlpha(darkOverlay.compBg) >= 0.9,
         `dark overlay composer alpha should be >= 0.90, got ${darkOverlay.compBg}`,
       );
-      await page.screenshot({ path: join(SCRATCH_SHOT_DIR, "exchange-overlay-dark-lighting.png") });
+      await page.screenshot({
+        path: join(SCRATCH_SHOT_DIR, "exchange-overlay-dark-lighting.png"),
+      });
 
+      for (const [transparency, contrast] of [
+        ["reduce", "no-preference"],
+        ["no-preference", "more"],
+      ] as const) {
+        await media(transparency, contrast);
+        assert.deepEqual(await preferences(), {
+          reducedTransparency: transparency === "reduce",
+          highContrast: contrast === "more",
+        });
+        const accessible = await readOverlay();
+        const mode =
+          transparency === "reduce" ? "reduced transparency" : "high contrast";
+        assert.equal(
+          accessible.convBlur,
+          "none",
+          `${mode}: overlay must disable backdrop blur`,
+        );
+        assert.equal(
+          parseAlpha(accessible.convBg),
+          1,
+          `${mode}: overlay must be opaque`,
+        );
+        assert.equal(
+          parseAlpha(accessible.compBg),
+          1,
+          `${mode}: composer must be opaque`,
+        );
+        await expect(page.getByLabel("AI 输入内容")).toHaveValue(
+          "帮我把接下来的目标拆解成清晰的工作方案和优先级：",
+        );
+      }
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});

@@ -651,6 +651,17 @@
   }
 }
 
+/* The ambient palette is scoped by multiple attributes. Its glass tint
+   must not win over the explicit solid surface in either system mode. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more),
+  (forced-colors: active) {
+  .app[data-ambient-backdrop][data-ambient-theme] {
+    --studio-exchange-overlay: var(--studio-popup-solid);
+    --studio-material-blur: none;
+    --studio-popup-blur: none;
+  }
+}
+
 :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
   :is(.app, .startup, .connection-screen, .selection-actions, .reader-selection, .ui-tooltip) {
   --sidebar-fill: var(--sidebar-base);
