@@ -272,7 +272,10 @@ test(
         headless: true,
         executablePath: executable || undefined,
       });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const page = await browser.newPage({
+        viewport: { width: 1280, height: 800 },
+        colorScheme: "dark",
+      });
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -292,6 +295,8 @@ test(
       await expect(loginDialog.getByText("ABCD-1234")).toBeVisible();
       await expect(loginDialog.getByRole("button", { name: "重新打开浏览器" })).toBeVisible();
       const codeActions = loginDialog.locator(".dialog-actions > button");
+      const secondary = codeActions.nth(0);
+      await expect(secondary).toHaveCSS("color", "rgb(244, 244, 245)");
       const codeLeft = (await codeActions.nth(0).boundingBox())!;
       const codeRight = (await codeActions.nth(1).boundingBox())!;
       assert.ok(
@@ -306,14 +311,11 @@ test(
         btn?.click();
       });
       await expect(page.getByTestId("fixture-root")).toHaveAttribute("data-appearance", "light");
-      await page.waitForTimeout(220);
-      const lightBtnColor = await codeActions
-        .nth(0)
-        .evaluate((el) => getComputedStyle(el).color);
-      assert.equal(
-        lightBtnColor,
+      // An appearance attribute can update before Chromium paints or
+      // completes the button's color transition, especially in loaded CI.
+      await expect(secondary, "expected dark ink on light dialog secondary button").toHaveCSS(
+        "color",
         "rgb(24, 24, 27)",
-        `expected dark ink on light dialog secondary button, got ${lightBtnColor}`,
       );
       await page.screenshot({ path: join(SCRATCH_SHOT_DIR, "cloud-login-dialog-light.png") });
 
