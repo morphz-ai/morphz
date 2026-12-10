@@ -722,3 +722,14 @@ test("main.cjs switches to the newly logged-in or invite-activated cloud account
     /ipcMain\.handle\("cloud:redeem-invite"[\s\S]*if\s*\(\s*!lockedToRemoteCenter\s*&&\s*resolvedId\s*&&\s*!resolvedEntry\?\.account\?\.inviteRequired\s*\)\s*\{[\s\S]*await\s+activateMode\("cloud",\s*\{\s*reload:\s*true,\s*accountId:\s*resolvedId\s*\}\)/,
   );
 });
+
+test("Desktop cloud navigation does not stop the owned local Runtime; quit still drains the Host before stopping it", () => {
+  const source = readFileSync(resolve("apps/desktop/main.cjs"), "utf8");
+  const activate = source.slice(
+    source.indexOf("const activateMode ="),
+    source.indexOf("cloudSession.onLoginCompleted ="),
+  );
+  assert.match(activate, /application\.replace\(nextRemote\)/);
+  assert.doesNotMatch(activate, /managedRuntime[?.]+(?:stop|shutdown)\s*\(/);
+  assert.match(source, /await host\.close\(\);\s*else await application\?\.close\(\);\s*await managedRuntime\?\.shutdown\(\);/);
+});

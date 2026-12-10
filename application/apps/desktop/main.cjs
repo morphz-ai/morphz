@@ -662,7 +662,8 @@ else {
             } else if (previousTarget && previousTarget !== nextRemote) {
               await previousTarget.close();
             }
-            await managedRuntime?.stop().catch(() => {});
+            // Changing the visible workspace does not cancel the local
+            // agent's work. Only the Desktop quit barrier owns this child.
             await cloudNetworkSession.closeAllConnections?.().catch(() => {});
             await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
             cloudSession.setMode(

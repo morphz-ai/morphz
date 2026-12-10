@@ -406,7 +406,10 @@ function uniqueReplace(
   assert.equal(text.split(before).length - 1, 1, rule);
   return text.replace(before, after);
 }
-function verifyCurrentWorkspaceChangeOwner(client: Parsed) {
+function verifyWorkspaceChangeOwner(
+  client: Parsed,
+  contract: "historical" | "current",
+) {
   const workspace = oneFunction(client, "useWorkspace");
   const direct = workspace.body!.statements;
   assert.equal(
@@ -498,9 +501,15 @@ function verifyCurrentWorkspaceChangeOwner(client: Parsed) {
     ],
     "all metadata owner writes are explicit retire, validated bootstrap, or unmount",
   );
-  assert.equal(
-    oneFunction(client, "retireChangeOwner").getText(),
-    "function retireChangeOwner() {\n    changeOwner.current = null;\n    setChangeIdentity(null);\n  }",
+  assert.deepEqual(
+    oneFunction(client, "retireChangeOwner").body!.statements.map((node) =>
+      node.getText(),
+    ),
+    [
+      "changeOwner.current = null;",
+      ...(contract === "current" ? ["latestStreamRuntime.current = null;"] : []),
+      "setChangeIdentity(null);",
+    ],
     "session retirement synchronously closes the live guard before React effect cleanup",
   );
 }
@@ -889,7 +898,7 @@ function expand(
   // Preserve the original raw/hash above; verify its current owner instead of
   // repairing Client with another historical inverse chain.
   verifyObjectInteractionConsumption(clientText, ownerText);
-  verifyCurrentWorkspaceChangeOwner(client);
+  verifyWorkspaceChangeOwner(client, "historical");
   const invalidation = client.nodes
     .filter(isCallExpression)
     .filter(
@@ -1349,7 +1358,7 @@ export function verifyCurrentObjectAnnotationsConsumption(
     "author reads original render workspace, not latest projection",
   );
   verifyObjectInteractionConsumption(clientText, ownerText);
-  verifyCurrentWorkspaceChangeOwner(client);
+  verifyWorkspaceChangeOwner(client, "current");
   const effectSymbol = client.symbols.get(
     annotationImported(client, "react", "useEffect"),
   );

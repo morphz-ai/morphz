@@ -157,7 +157,32 @@ for (const backend of ["sqlite", "postgres"] as const)
           return result;
         };
         const before = await rows();
-        const document = await f.local.cognitiveAppDocumentResource(request);
+        const prepare = f.platform.prepareCognitiveAppUiRead.bind(f.platform);
+        let gates = 0;
+        let resolutions = 0;
+        f.platform.prepareCognitiveAppUiRead = async (...args) => {
+          gates++;
+          return prepare(...args);
+        };
+        f.control.beforeResolve = async () => {
+          resolutions++;
+        };
+        const document = await f.local
+          .cognitiveAppDocumentResource(request)
+          .finally(() => {
+            f.platform.prepareCognitiveAppUiRead = prepare;
+            f.control.beforeResolve = undefined;
+          });
+        assert.equal(
+          gates,
+          4,
+          "retain the initial, Store before/after and final gates",
+        );
+        assert.equal(
+          resolutions,
+          gates,
+          "resolve the current Human once at each full gate",
+        );
         assert.deepEqual(Object.keys(document).sort(), ["bytes", "mime"]);
         assert.equal(document.mime, expected.mime);
         assert.deepEqual(document.bytes, expected.bytes);

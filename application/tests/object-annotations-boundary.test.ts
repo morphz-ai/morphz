@@ -628,6 +628,20 @@ test("current annotation invalidation allows only the owned once-per-disconnecti
       changed(client, before!, after!),
     );
 });
+test("current session retirement closes the Runtime stream projection before publishing the identity clear", () => {
+  const retire =
+    "    changeOwner.current = null;\n    latestStreamRuntime.current = null;\n    setChangeIdentity(null);";
+  for (const replacement of [
+    "    changeOwner.current = null;\n    setChangeIdentity(null);",
+    "    changeOwner.current = null;\n    setChangeIdentity(null);\n    latestStreamRuntime.current = null;",
+  ])
+    rejected(
+      app,
+      feature,
+      /session retirement synchronously closes the live guard before React effect cleanup/,
+      changed(client, retire, replacement),
+    );
+});
 test("current annotation source origins reject unused-correct plus consumed foreign namesakes", () => {
   for (const name of [
     "useObjectAnnotations",

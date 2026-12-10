@@ -101,11 +101,14 @@ async function savedSidebar(page: Page) {
 
 async function beginDrag(page: Page) {
   const handle = resizer(page);
-  await expect(handle).toBeVisible();
+  // The startup overlay can still intercept input after the restored sidebar
+  // has a visible box. Wait for hit testing before sending a raw mouse press.
+  await handle.hover();
   const rect = (await handle.boundingBox())!;
   const y = rect.y + rect.height / 2;
   await page.mouse.move(rect.x + rect.width / 2, y);
   await page.mouse.down();
+  await expect(page.locator(".sidebar-resize-shield")).toBeVisible();
   return { handle, y };
 }
 

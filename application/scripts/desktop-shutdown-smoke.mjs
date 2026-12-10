@@ -39,6 +39,8 @@ async function launch(hang = false) {
   const page = application
     .windows()
     .find((page) => page.url() === "morphz://app/");
+  await page.getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "工作台", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "认知应用工作空间" }),
   ).toBeVisible();

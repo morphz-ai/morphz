@@ -34,7 +34,9 @@ test("通知只提供全部与不提示，修改携带版本和稳定操作 ID",
   expect(commands).toHaveLength(1);
   expect(commands[0]?.expectedRevision).toBe(0);
   expect(commands[0]?.commandId).toMatch(/^[a-f0-9-]{36}$/);
+  await expect(dialog.getByRole("button", { name: "智能体连接", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   await openSettings(page, "通知");
   await expect(
     dialog.getByRole("radio", { name: "不提示", exact: true }),
@@ -184,9 +186,17 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "设置", exact: true });
   const all = dialog.getByRole("radio", { name: "全部提醒", exact: true });
+  // Closing is intentionally blocked until the native settings write settles.
+  // The radio can already be checked (including an unchanged current value).
+  const connection = dialog.getByRole("button", {
+    name: "智能体连接",
+    exact: true,
+  });
   await all.click();
   await expect(all).toBeChecked();
+  await expect(connection).toBeEnabled();
   await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   await page.locator(".notification-trigger").click();
   await page.getByRole("button", { name: "通知设置", exact: true }).click();
   await all.focus();
@@ -200,10 +210,6 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
   );
   // While the real write is pending, Settings intentionally disables category
   // controls. Test keyboard traversal once the authoritative save releases it.
-  const connection = dialog.getByRole("button", {
-    name: "智能体连接",
-    exact: true,
-  });
   await expect(connection).toBeEnabled();
   await page.keyboard.press("Shift+Tab");
   await expect(connection).toBeFocused();

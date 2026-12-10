@@ -255,6 +255,8 @@ test(
     const owner = electron
       .windows()
       .find((page) => page.url() === "morphz://app/")!;
+    await owner.getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: "工作台", exact: true }).click();
     await owner.getByRole("region", { name: "认知应用工作空间" }).waitFor();
     assert.equal(
       await electron.evaluate(

@@ -264,13 +264,34 @@ test(
           }> = [];
           const errors: string[] = [];
           const resourceRequests: string[] = [];
+          const started = performance.now();
+          const mountTimings: Array<{
+            stage: string;
+            elapsedMs: number;
+            status?: number;
+          }> = [];
+          const mark = (stage: string, status?: number) => {
+            if (mountTimings.length < 32)
+              mountTimings.push({
+                stage,
+                elapsedMs: Math.round(performance.now() - started),
+                ...(status === undefined ? {} : { status }),
+              });
+          };
+          const documentResource = (url: string) =>
+            new URL(url).pathname.startsWith("/api/cognitive-app-document/");
           page.on("request", (request) => {
-            if (
-              new URL(request.url()).pathname.startsWith(
-                "/api/cognitive-app-document/",
-              )
-            )
+            if (documentResource(request.url())) {
               resourceRequests.push(request.url());
+              mark("document-request");
+            }
+          });
+          page.on("response", (response) => {
+            if (documentResource(response.url()))
+              mark("document-response", response.status());
+          });
+          page.on("requestfinished", (request) => {
+            if (documentResource(request.url())) mark("document-bytes-finished");
           });
           page.on("pageerror", (error) => errors.push(error.message));
           const fixture = `/__morphz-test-document/${randomUUID()}`;
@@ -424,15 +445,18 @@ test(
               waitUntil: "domcontentloaded",
             });
             assert.ok(parent?.ok(), "nonce-scoped document fixture parent");
+            mark("parent-shell-loaded");
             releaseHostScript();
             await page.waitForFunction(
               () => Reflect.get(window, "documentViewFixture"),
               undefined,
               protocolObservation,
             );
+            mark("parent-fixture-ready");
             try {
               await work(page, source, resourceRequests);
             } catch (error) {
+              console.error("Actual document mount stages", mountTimings);
               console.error("Actual document component port timings", {
                 completed: portTimings,
                 active: [...activePorts.values()].map(

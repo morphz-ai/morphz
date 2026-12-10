@@ -33,16 +33,16 @@ export async function openLibrary(page: Page) {
   }
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
-  await expect(
-    page.getByRole("region", { name: "认知应用工作空间" }),
-  ).toBeVisible();
+  // New profiles open Dialogue. Wait for the actual navigation owner before
+  // choosing either the application's content button or the sidebar route.
+  const navigation = page.getByRole("navigation", { name: "主导航" });
+  await expect(navigation).toBeVisible();
   const contents = page.getByRole("button", {
     name: /^查看(?:内容库|项目内容)$/,
     exact: true,
   });
   if (!(await contents.isVisible())) {
-    await page
-      .getByRole("navigation", { name: "主导航" })
+    await navigation
       .getByRole("button", { name: "内容库", exact: true })
       .click();
     await expect(page.locator(".content-actions")).toBeVisible();

@@ -39,7 +39,7 @@ type Scope = {
       purpose: "cognitive-view-read";
       operation: "read";
       artifactRevision: number;
-      authorizedByteOwner: (actualViewer: string) => Promise<string>;
+      authorizedByteOwner: () => Promise<string>;
     }
 );
 const viewReadShape = z
@@ -103,15 +103,22 @@ export class UiPackageService {
           operation.operation !== scope.operation
         )
           throw new DomainError("forbidden", "应用包 Store 调用未获授权。");
-        if (
-          scope.purpose === "cognitive-view-read" &&
-          (operation.operation !== "read" ||
-            operation.revision !== scope.artifactRevision)
-        )
-          throw new DomainError(
-            "forbidden",
-            "认知窗口只允许读取固定界面版本。",
-          );
+        if (scope.purpose === "cognitive-view-read") {
+          if (
+            operation.operation !== "read" ||
+            operation.revision !== scope.artifactRevision
+          )
+            throw new DomainError(
+              "forbidden",
+              "认知窗口只允许读取固定界面版本。",
+            );
+          // The private gate resolves the live Human using the same original
+          // Platform credential and compares the entire admitted view, actor
+          // and installation on every Store check. Do not resolve the same
+          // Human separately just before that complete authorization.
+          const byteOwner = await scope.authorizedByteOwner();
+          return { tenantId: request.tenantId, principalId: byteOwner };
+        }
         const actor = await request.verifier.resolveActor(scope.actor);
         if (
           !actor ||
@@ -119,13 +126,6 @@ export class UiPackageService {
           actor.kind !== "human"
         )
           throw new DomainError("forbidden", "应用包操作身份已失效。");
-        if (scope.purpose === "cognitive-view-read") {
-          // Only a private, one-read scope minted after the actual window gate
-          // may use an installer's retained immutable bytes. This is not a
-          // caller owner parameter or a new grant on the generic Store API.
-          const byteOwner = await scope.authorizedByteOwner(actor.principalId);
-          return { tenantId: request.tenantId, principalId: byteOwner };
-        }
         await scope.assertAccess?.();
         return { tenantId: request.tenantId, principalId: actor.principalId };
       },
@@ -454,9 +454,10 @@ export class UiPackageService {
       artifactId: entry.artifactId,
       operation: "read",
       artifactRevision: entry.artifactRevision,
-      authorizedByteOwner: async (actualViewer) => {
-        if (actualViewer !== prepared.actor.principalId)
-          throw new DomainError("forbidden", "认知窗口读取者身份已变化。");
+      authorizedByteOwner: async () => {
+        // The byte owner always comes from the actual installation, never from
+        // the viewer or a caller-provided owner. The full equality gate also
+        // requires the current actor to be the exact admitted Human.
         const current = await assertAccess();
         return current.uiPackage.installedByPrincipalId;
       },
