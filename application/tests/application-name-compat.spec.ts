@@ -52,11 +52,11 @@ for (const legacy of [false, true])
         );
       }
       await page.goto(origin);
-      const launcher = page.getByRole("button", {
-        name: "应用启动台",
-        exact: true,
-      });
-      if (await launcher.isVisible()) await launcher.click();
+      await page
+        .getByRole("navigation", { name: "主导航" })
+        .getByRole("button", { name: "工作台", exact: true })
+        .click();
+      await page.getByRole("button", { name: "应用启动台", exact: true }).click();
       await page.getByLabel("应用包文件").setInputFiles({
         name: "compat.json",
         mimeType: "application/json",

@@ -339,6 +339,7 @@ test("内容是固定目录，不再作为应用卡片；全局输入和工作�
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
   const deskDraft = "工作台未发草稿-" + randomUUID();
+  await nav.getByRole("button", { name: "工作台", exact: true }).click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await (await openInput(page)).fill(deskDraft);
   await expect(

@@ -217,7 +217,10 @@ test("生产 Desktop 的交流选中态在窄窗和真实 200% 缩放下清晰�
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       (entry): entry is [string, string] =>
-        typeof entry[1] === "string" && entry[0] !== "ELECTRON_RUN_AS_NODE",
+        typeof entry[1] === "string" &&
+        !/^(MORPHZ_APP_|MORPHZWORK_|MORPHZ_WORK_|DOUBAO_|ELECTRON_RUN_AS_NODE$)/.test(
+          entry[0],
+        ),
     ),
   );
   const desktop = await _electron.launch({
@@ -226,6 +229,10 @@ test("生产 Desktop 的交流选中态在窄窗和真实 200% 缩放下清晰�
       ...env,
       MORPHZ_APP_EMBEDDED_FIXTURE: directory,
       MORPHZ_APP_ENV_FILE: "",
+      // This renderer test uses the real embedded app with no TCP listener.
+      // CI shares a Runtime binary with other tests; its managed port probe
+      // would otherwise be rejected by the fixture before the window opens.
+      MORPHZ_APP_DISABLE_MANAGED_RUNTIME: "1",
     },
   });
   try {

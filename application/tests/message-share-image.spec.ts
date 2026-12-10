@@ -477,11 +477,15 @@ test("分享预览冻结点击时的消息内容，刷新不重新生成；窄�
   for (const [width, zoom] of [
     [390, 1],
     [1440, 2],
-  ]) {
-    await page.setViewportSize({ width: width!, height: 960 });
+  ] as const) {
+    await page.setViewportSize({ width, height: 960 });
     await page.evaluate((scale) => {
       document.documentElement.style.zoom = String(scale);
     }, zoom);
+    // Playwright can return from the viewport update before Chromium renders
+    // its resize event. Require the open modal to have applied this exact
+    // viewport/zoom, then measure the same pixel and overflow constraints.
+    await expect(dialog).toHaveCSS("--modal-viewport-width", `${width / zoom}px`);
     const geometry = await dialog.evaluate((element) => ({
       width: element.clientWidth,
       scroll: element.scrollWidth,

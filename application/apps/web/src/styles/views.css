@@ -14124,7 +14124,7 @@ button.needs-input::before,
   margin: 0;
   padding: 2px;
   font-size: 12px;
-  background: var(--studio-surface-popover);
+  background: var(--studio-exchange-overlay);
   border-radius: 8px;
   -webkit-backdrop-filter: var(--studio-popup-blur);
   backdrop-filter: var(--studio-popup-blur);

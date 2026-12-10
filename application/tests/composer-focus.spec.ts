@@ -448,7 +448,13 @@ test("单底栏；截图归添加菜单，语音常驻，窄窗口和空记录�
 
 test("输入框和历史左右留白属于外部区域；固定时不收起", async ({ page }) => {
   await page.goto("/");
-  const input = page.getByLabel("AI 输入内容");
+  // Dialogue deliberately keeps its input visible. Workbench has dismissible
+  // input and history surfaces that own the outside-click contract below.
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "工作台", exact: true })
+    .click();
+  const input = await openInput(page);
   await input.fill("点击两侧留白也保留草稿");
   for (const side of ["left", "right"] as const) {
     const bounds = (await page.locator(".composer").boundingBox())!;

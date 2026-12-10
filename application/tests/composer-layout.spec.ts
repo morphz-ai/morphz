@@ -174,13 +174,13 @@ test("全宽输入、单底栏与执行设置在明暗和窄窗口中可用", as
       );
       expect(toolBounds.x).toBeGreaterThanOrEqual(0);
       expect(toolBounds.x + toolBounds.width).toBeLessThanOrEqual(width);
-      // The accepted fc40f907 local material belongs only to the floating
-      // controls, keeping text beneath them readable without a full-width mask.
+      // The higher-opacity exchange overlay is local to the controls. Text
+      // remains readable around them without a full-width mask.
       await expect(tools).toHaveCSS(
         "background-color",
         theme === "dark"
-          ? "rgba(22, 22, 27, 0.74)"
-          : "rgba(255, 255, 255, 0.76)",
+          ? "rgba(22, 23, 28, 0.94)"
+          : "rgba(255, 255, 255, 0.94)",
       );
       await expect(tools).toHaveCSS("box-shadow", "none");
       const menu = await openComposerSettings(page);

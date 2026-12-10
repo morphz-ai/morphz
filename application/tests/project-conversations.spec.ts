@@ -442,7 +442,9 @@ test("首位对话与工作台共享历史，场景草稿可恢复且没有全�
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
   await expect(nav.getByRole("button").first()).toHaveText("对话");
-  await page.getByLabel("AI 输入内容").fill("未发送的工作台草稿");
+  await expect(page.getByRole("region", { name: "当前对话" })).toBeVisible();
+  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await (await openInput(page)).fill("未发送的工作台草稿");
   await nav.getByRole("button", { name: "对话", exact: true }).click();
   await expect(page).toHaveTitle("对话 — Morphz");
   await expect(page.getByRole("region", { name: "当前对话" })).toBeVisible();
