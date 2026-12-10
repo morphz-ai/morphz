@@ -281,6 +281,7 @@ try {
     assert.equal(old.text, firstSource.text);
   }
   await page.getByRole("button", { name: "全部读物", exact: true }).click();
+  await expect(page.getByRole("region", { name: "阅读书库", exact: true })).toBeVisible();
   await expect.poll(() => page.workers().length).toBe(0);
   await measure("library", 0);
   // Inspect main-process external buffers separately from renderer JS retention.

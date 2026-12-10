@@ -130,22 +130,11 @@ export type CachedReaderStateEntry = {
   } | null;
 };
 
-export type CachedPdfDocumentEntry = {
+type ReaderPdfLoad = {
   promise: Promise<PDFDocumentProxy>;
-  doc?: PDFDocumentProxy;
+  dispose: () => Promise<void>;
 };
-
-function destroyPdfProxy(doc: PDFDocumentProxy): Promise<void> | undefined {
-  return (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
-}
-
-function destroyPdfEntry(entry: CachedPdfDocumentEntry): void {
-  if (entry.doc) {
-    void destroyPdfProxy(entry.doc)?.catch(() => {});
-    return;
-  }
-  void entry.promise.then((doc) => destroyPdfProxy(doc)).catch(() => {});
-}
+type CachedPdfDocumentEntry = ReaderPdfLoad & { readers: number };
 
 export type CachedBookmarkListEntry = {
   rows: Bookmark[];
@@ -190,9 +179,42 @@ export const readerBookCache = {
   contents: new LruCache<CachedReaderSectionEntry[]>(16),
   sections: new LruCache<ReadingSection>(24),
   marksBySection: new LruCache<ReadingMark[]>(32),
-  pdfDocs: new LruCache<CachedPdfDocumentEntry>(4, destroyPdfEntry),
+  pdfDocs: new LruCache<CachedPdfDocumentEntry>(4, (entry) => {
+    // Destroy the loading task itself: a pending PDF need not ever resolve.
+    void entry.dispose().catch(() => {});
+  }),
   pdfThumbnails: new LruCache<string>(24),
 };
+
+export function retainReaderPdfDocument(key: string, load: () => ReaderPdfLoad) {
+  const cache = readerBookCache.pdfDocs;
+  let entry = cache.get(key);
+  if (!entry) {
+    const created = { ...load(), readers: 0 };
+    entry = created;
+    cache.set(key, created);
+    void created.promise.catch(() => {
+      if (cache.peek(key) === created) cache.delete(key);
+    });
+  }
+  const owned = entry;
+  owned.readers++;
+  let released = false;
+  return {
+    promise: owned.promise,
+    release() {
+      if (released) return;
+      released = true;
+      if (--owned.readers !== 0) return;
+      // React can replace the original-page surface with its OCR comparison
+      // in the same commit. Share that live document, never an idle worker.
+      queueMicrotask(() => {
+        if (owned.readers === 0 && cache.peek(key) === owned)
+          cache.delete(key);
+      });
+    },
+  };
+}
 
 export const bookmarksCache = {
   savedByUrl: new LruCache<Bookmark | null>(64),

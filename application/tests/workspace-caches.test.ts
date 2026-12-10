@@ -11,6 +11,7 @@ import {
   modelCatalogCache,
   notificationsCacheState,
   readerBookCache,
+  retainReaderPdfDocument,
   scriptEditorCache,
   syncWorkspaceCacheScope,
   workspaceCacheScope,
@@ -36,21 +37,48 @@ test("LruCache promotes MRU on get and invokes onEvict strictly on eviction or r
   assert.deepEqual(evicted, ["b:2", "c:3", "a:1", "c:30"]);
 });
 
-test("readerBookCache.pdfDocs destroys evicted PDFDocumentProxy and syncWorkspaceCacheScope wipes on identity change", async () => {
+test("PDF leases preserve a shared worker for live readers and release the last owner", async () => {
+  syncWorkspaceCacheScope(null);
+  let loaded = 0;
+  let destroyed = 0;
+  const load = () => ({
+    promise: Promise.resolve({ id: ++loaded } as unknown as import("pdfjs-dist").PDFDocumentProxy),
+    async dispose() {
+      destroyed++;
+    },
+  });
+  const original = retainReaderPdfDocument("book/1", load);
+  const second = retainReaderPdfDocument("book/1", load);
+  assert.equal(original.promise, second.promise);
+  original.release();
+  await Promise.resolve();
+  assert.equal(destroyed, 0);
+  second.release();
+  const comparison = retainReaderPdfDocument("book/1", load);
+  await Promise.resolve();
+  assert.equal(comparison.promise, original.promise);
+  assert.equal(destroyed, 0, "a same-commit switch to OCR retains the live worker");
+  comparison.release();
+  comparison.release();
+  await Promise.resolve();
+  assert.equal(destroyed, 1);
+  assert.equal(readerBookCache.pdfDocs.size, 0);
+  const reopened = retainReaderPdfDocument("book/1", load);
+  assert.notEqual(reopened.promise, original.promise);
+  assert.equal(loaded, 2);
+  reopened.release();
+  await Promise.resolve();
+  assert.equal(destroyed, 2);
+});
+
+test("PDF leases cancel unresolved loading tasks on eviction and workspace identity changes", async () => {
   let destroyed = 0;
   const fakeDoc = (id: string) => ({
-    promise: Promise.resolve({
-      id,
-      async destroy() {
-        destroyed++;
-      },
-    } as unknown as import("pdfjs-dist").PDFDocumentProxy),
-    doc: {
-      id,
-      async destroy() {
-        destroyed++;
-      },
-    } as unknown as import("pdfjs-dist").PDFDocumentProxy,
+    promise: new Promise<import("pdfjs-dist").PDFDocumentProxy>(() => {}),
+    async dispose() {
+      assert.ok(id);
+      destroyed++;
+    },
   });
 
   syncWorkspaceCacheScope(
@@ -85,9 +113,10 @@ test("readerBookCache.pdfDocs destroys evicted PDFDocumentProxy and syncWorkspac
   composerPopoverCache.set("cp-1", {});
   scriptEditorCache.set("se-1", {} as never);
 
-  for (let i = 1; i <= 5; i++) {
-    readerBookCache.pdfDocs.set(`doc-${i}`, fakeDoc(`doc-${i}`));
-  }
+  const issued = Array.from({ length: 5 }, (_, index) => {
+    const id = `doc-${index + 1}`;
+    return retainReaderPdfDocument(id, () => fakeDoc(id));
+  });
   assert.equal(readerBookCache.pdfDocs.size, 4);
   assert.equal(destroyed, 1);
 
@@ -114,7 +143,11 @@ test("readerBookCache.pdfDocs destroys evicted PDFDocumentProxy and syncWorkspac
   assert.equal(composerPopoverCache.size, 0);
   assert.equal(scriptEditorCache.size, 0);
 
-  readerBookCache.pdfDocs.set("doc-6", fakeDoc("doc-6"));
+  const current = retainReaderPdfDocument("doc-5", () => fakeDoc("new doc-5"));
+  for (const old of issued) old.release();
+  await Promise.resolve();
+  assert.equal(readerBookCache.pdfDocs.peek("doc-5")?.promise, current.promise);
+  assert.equal(destroyed, 5, "a retired lease cannot dispose the replacement");
   assert.equal(syncWorkspaceCacheScope(null), true);
   assert.equal(destroyed, 6);
   assert.equal(syncWorkspaceCacheScope(null), false);

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPage } from "./PdfReader.js";
-import { readerBookCache } from "./cache/workspace-caches.js";
+import { retainReaderPdfDocument } from "./cache/workspace-caches.js";
 
 /** Lazy: the PDF engine does not increase the normal conversation startup cost. */
 export default function ReaderPdf({
+  bookKey,
   assetId,
   url,
   page,
@@ -12,6 +13,7 @@ export default function ReaderPdf({
   line,
   zoom = 1,
 }: {
+  bookKey: string;
   assetId: string;
   url?: string;
   page: number;
@@ -20,23 +22,18 @@ export default function ReaderPdf({
   zoom?: number;
 }) {
   const docUrl = url ?? `/api/assets/${assetId}`;
-  const initialEntry = readerBookCache.pdfDocs.get(docUrl);
-  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(
-    initialEntry?.doc ?? null,
-  ),
-    [error, setError] = useState("");
+  const key = JSON.stringify([bookKey, docUrl]);
+  const [loaded, setLoaded] = useState<{
+    key: string;
+    pdf?: PDFDocumentProxy;
+    error?: string;
+  }>();
+  const { pdf, error } = loaded?.key === key ? loaded : {};
   const root = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(700);
   useEffect(() => {
-    setError("");
-    const existing = readerBookCache.pdfDocs.get(docUrl);
-    if (existing?.doc) {
-      setPdf(existing.doc);
-      return;
-    }
-    setPdf(null);
     let stopped = false;
-    const entry = existing ?? (() => {
+    const lease = retainReaderPdfDocument(key, () => {
       const task = getDocument({
         url: docUrl,
         cMapUrl: "/pdfjs/cmaps/",
@@ -46,32 +43,21 @@ export default function ReaderPdf({
         useSystemFonts: false,
         verbosity: 0,
       });
-      const created: {
-        promise: Promise<PDFDocumentProxy>;
-        doc?: PDFDocumentProxy;
-      } = {
-        promise: task.promise.then((doc) => {
-          created.doc = doc;
-          return doc;
-        }),
-      };
-      readerBookCache.pdfDocs.set(docUrl, created);
-      return created;
-    })();
-    void entry.promise
+      return { promise: task.promise, dispose: () => task.destroy() };
+    });
+    void lease.promise
       .then((p) => {
-        if (!stopped) setPdf(p);
+        if (!stopped) setLoaded({ key, pdf: p });
       })
       .catch(() => {
-        if (readerBookCache.pdfDocs.peek(docUrl) === entry) {
-          readerBookCache.pdfDocs.delete(docUrl);
-        }
-        if (!stopped) setError("PDF 原页无法读取，请重新打开。");
+        if (!stopped)
+          setLoaded({ key, error: "PDF 原页无法读取，请重新打开。" });
       });
     return () => {
       stopped = true;
+      lease.release();
     };
-  }, [docUrl]);
+  }, [key, docUrl]);
   useEffect(() => {
     const observer = new ResizeObserver((entries) =>
       setWidth(Math.max(200, Math.min(1000, entries[0]!.contentRect.width))),

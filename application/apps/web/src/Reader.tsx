@@ -171,7 +171,7 @@ export function Reader(props: ReaderProps) {
       ...(query.trim() ? { query: query.trim() } : {}),
       sort: "updated",
     },
-    !(artifact && readable(artifact.content)),
+    props.active && !(artifact && readable(artifact.content)),
   );
   const loadedBooks = new Map(
     state.artifacts
@@ -2530,13 +2530,14 @@ function ReadingBook({
                         : undefined
                   }
                 >
-                  {section.ocr && isPdf && (
+                  {active && section.ocr && isPdf && (
                     <aside
                       className="reader-ocr-original"
                       aria-label="OCR 原页对照"
                     >
                       <Suspense fallback={<p>正在打开原页…</p>}>
                         <ReaderPdf
+                          bookKey={bookCacheKey}
                           assetId={pdfAssetId}
                           url={pdfUrl}
                           page={readingPage(section.id)}
@@ -2613,14 +2614,17 @@ function ReadingBook({
                     }}
                   >
                     {isPdf && !section.ocr ? (
-                      <Suspense fallback={<p role="status">正在打开 PDF…</p>}>
-                        <ReaderPdf
-                          assetId={pdfAssetId}
-                          url={pdfUrl}
-                          page={readingPage(section.id)}
-                          zoom={pdfZoom}
-                        />
-                      </Suspense>
+                      active && (
+                        <Suspense fallback={<p role="status">正在打开 PDF…</p>}>
+                          <ReaderPdf
+                            bookKey={bookCacheKey}
+                            assetId={pdfAssetId}
+                            url={pdfUrl}
+                            page={readingPage(section.id)}
+                            zoom={pdfZoom}
+                          />
+                        </Suspense>
+                      )
                     ) : (
                       <ReadingHtml html={section.html} />
                     )}
