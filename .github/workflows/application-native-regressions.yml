@@ -234,6 +234,9 @@ jobs:
         timeout-minutes: 12
       - name: Require this complete mounted resource and view pass without retries
         shell: bash
+        # Stop a stalled test step with time left to upload the complete log.
+        # The Job deadline can otherwise kill the runner before any evidence.
+        timeout-minutes: 20
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres
         run: |

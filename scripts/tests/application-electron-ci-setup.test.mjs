@@ -302,6 +302,7 @@ test("Intel mounted resource and view regression keeps five complete passes and 
     assert.doesNotMatch(job, /^    if:|continue-on-error/m);
     const step = job.split("\n      - ").find(part => part.includes("name: Require this complete mounted resource and view pass without retries"));
     assert.ok(step);
+    assert.match(step, /^        timeout-minutes: 20$/m);
     assert.match(step, /set -euo pipefail/);
     assert.match(step, /MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres/);
     assert.ok(step.includes('test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"'));
@@ -328,6 +329,7 @@ test("Intel mounted resource and view regression keeps five complete passes and 
   for (const changed of [
     job.replace("timeout-minutes: 35", "timeout-minutes: 10"),
     job.replace("timeout-minutes: 35", "timeout-minutes: 360"),
+    job.replace("timeout-minutes: 20", "timeout-minutes: 35"),
     job.replace("pass: [1, 2, 3, 4, 5]", "pass: [1]"),
     job.replace("fail-fast: false", "fail-fast: true"),
     ...files.map(file => job.replace(`tests/${file}.test.ts \\\n`, "")),
