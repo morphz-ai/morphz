@@ -287,7 +287,8 @@ class ReceiptTests(unittest.TestCase):
         jobs = workflow_jobs(source)
         build = jobs["runtime-build"]
         self.assertIn("name: Build shared Linux Runtime for Application", build)
-        self.assertIn("runs-on: ubuntu-latest", build)
+        runner = "runs-on: ubuntu-24.04"
+        self.assertIn(runner, build)
         self.assertIn("./scripts/cargo-dev.sh build --locked -p morphz --bin morphz", build)
         self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', build)
         self.assertIn("MORPHZ_BUILD_GIT_COMMIT: ${{ github.sha }}", build)
@@ -298,7 +299,7 @@ class ReceiptTests(unittest.TestCase):
         for owner in ("web-browser", "cognitive-runtime-contract", "runtime-contract"):
             job = jobs[owner]
             self.assertIn("needs: [impact, runtime-build]", job)
-            self.assertIn("runs-on: ubuntu-latest", job)
+            self.assertIn(runner, job)
             self.assertIn("uses: ./.github/actions/use-application-runtime", job)
             self.assertIn("artifact-id: ${{ needs.runtime-build.outputs.artifact-id }}", job)
             self.assertIn("sha256: ${{ needs.runtime-build.outputs.sha256 }}", job)
