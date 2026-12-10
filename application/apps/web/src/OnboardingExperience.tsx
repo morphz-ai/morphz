@@ -614,6 +614,7 @@ export function ButterflyGuidedTour({
           canvas,
           container,
           mode: "tour",
+          shouldStart: () => !cancelled,
           theme: themeRef.current,
           butterflyScale: 0.23,
           initialTourTarget: initial

@@ -29,14 +29,7 @@ function loadCachedImage(url: string): Promise<HTMLImageElement> {
     img.crossOrigin = "anonymous";
     img.decoding = "async";
     (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = "high";
-    const finish = () => resolve(img);
-    img.onload = () => {
-      if (typeof img.decode === "function") {
-        void img.decode().then(finish, finish);
-      } else {
-        finish();
-      }
-    };
+    img.onload = () => resolve(img);
     img.onerror = () => {
       meadowImageCache.delete(url);
       reject(new Error(`Failed to load meadow texture: ${url}`));
@@ -49,19 +42,18 @@ function loadCachedImage(url: string): Promise<HTMLImageElement> {
 
 /**
  * Starts parallel warmup of the viewport-matched cool pearly meadow photographic plate
- * and inline LQIP placeholder when entering the light theme without blocking Frame 1 past 300ms.
+ * and inline LQIP placeholder when entering the light theme. The renderer does
+ * not wait for these optional assets before its first frame.
  */
-export function preloadMeadowAssets(): Promise<void> {
-  if (typeof window === "undefined") return Promise.resolve();
+export function preloadMeadowAssets(): void {
+  if (typeof window === "undefined") return;
   const urls = meadowTextureUrls();
   const aspect = window.innerWidth / Math.max(1, window.innerHeight || 1);
   const isTall = plateVariantForAspect(aspect) === "tall";
   const plateUrl = isTall ? urls.plateTall : urls.plateWide;
   const lqipUrl = isTall ? MEADOW_PLATE_LQIP_TALL : MEADOW_PLATE_LQIP_WIDE;
   void loadCachedImage(lqipUrl).catch(() => {});
-  const sharpPromise = loadCachedImage(plateUrl).catch(() => {});
-  const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 300));
-  return Promise.race([sharpPromise, timeoutPromise]).then(() => undefined);
+  void loadCachedImage(plateUrl).catch(() => {});
 }
 
 function clamp(x: number, a = 0, b = 1): number {

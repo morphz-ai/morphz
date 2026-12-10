@@ -78,6 +78,7 @@ export function CosmicButterflyBackdrop({
           canvas,
           container,
           mode: variant === "butterfly" ? "ambient" : "scenery",
+          shouldStart: () => !disposed,
           butterflyScale: butterflyScaleRef.current,
           backdropIntensity: backdropIntensityRef.current,
           theme: themeRef.current,
@@ -102,6 +103,9 @@ export function CosmicButterflyBackdrop({
           }
           handle = mounted;
           handleRef.current = mounted;
+          mounted.setTheme?.(themeRef.current);
+          mounted.setButterflyScale?.(butterflyScaleRef.current);
+          mounted.setBackdropIntensity?.(backdropIntensityRef.current);
         });
       })
       .catch(() => {

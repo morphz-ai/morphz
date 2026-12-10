@@ -8,8 +8,8 @@ import tailwindcss from "@tailwindcss/postcss";
 
 /** Isolated Vite servers disable vite.config.ts, but still compile the real
  * stylesheet with the same PostCSS plugin as the application build. */
-export function mountedAppPostcss() {
-  return { plugins: [tailwindcss()] };
+export function mountedAppPostcss(options?: Parameters<typeof tailwindcss>[0]) {
+  return { plugins: [tailwindcss(options)] };
 }
 
 // Current component/algorithm fixtures share today's main CSS declarations.

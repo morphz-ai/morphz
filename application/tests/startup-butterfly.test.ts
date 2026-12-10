@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { once } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { resolve } from "node:path";
 import test from "node:test";
 import react from "@vitejs/plugin-react";
 import { chromium, expect, type Browser } from "@playwright/test";
-import { createServer, transformWithOxc, type ViteDevServer } from "vite";
+import { build, transformWithOxc } from "vite";
 import { resourceMime } from "../packages/core/src/resource-policy.js";
 import { isColdStartErrorCode } from "../apps/web/src/startup-preload.js";
 import {
@@ -23,6 +24,92 @@ import {
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
 import { pauseRunningBrowserClock } from "./fixtures/browser-clock.js";
+
+async function serveButterflyFixture(route: string, source: string, htmlAttrs = "") {
+  const entry = "/__butterfly-entry.tsx";
+  const built = await build({
+    configFile: false,
+    root: resolve("apps/web"),
+    publicDir: false,
+    css: { postcss: mountedAppPostcss({ optimize: false }) },
+    logLevel: "error",
+    build: {
+      write: false,
+      assetsInlineLimit: 0,
+      cssMinify: false,
+      modulePreload: { polyfill: false },
+      rolldownOptions: { input: entry },
+    },
+    plugins: [
+      react(),
+      {
+        name: "startup-butterfly-fixture",
+        resolveId(id) {
+          if (id === entry) return "\0" + id;
+        },
+        load(id) {
+          if (id === "\0" + entry) return transformWithOxc(source, "butterfly-fixture.tsx");
+        },
+      },
+    ],
+  });
+  const builds = Array.isArray(built) ? built : [built];
+  assert.equal(builds.length, 1);
+  const output = builds[0]!;
+  assert.ok("output" in output);
+  const script = output.output.find((chunk) => chunk.type === "chunk" && chunk.isEntry);
+  const styles = output.output.filter((file) => file.fileName.endsWith(".css"));
+  assert.ok(script && styles.length, "the actual fixture script and CSS are required");
+  assert.ok(
+    styles.some((style) =>
+      style.type === "asset" && String(style.source).includes("--studio-splash-void:"),
+    ),
+    "compiled fixture CSS must retain the real splash paint tokens",
+  );
+  for (const role of ["wing-fore", "wing-hind"]) {
+    assert.ok(
+      output.output.some((file) => file.fileName.includes(role) && file.fileName.endsWith(".webp")),
+      `the browser must fetch the actual ${role} asset`,
+    );
+  }
+  assert.ok(
+    output.output.some((chunk) => chunk.type === "chunk" && chunk.isDynamicEntry &&
+      chunk.facadeModuleId?.endsWith("/startup-butterfly-engine.ts")),
+    "the real renderer must still load in its own lazy chunk",
+  );
+  const files = new Map(output.output.map((file) => [
+    "/" + file.fileName,
+    file.type === "chunk" ? file.code : file.source,
+  ]));
+  const html = `<!doctype html><html${htmlAttrs}><head><base href="/"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">${styles.map((style) => `<link rel="stylesheet" href="/${style.fileName}">`).join("")}</head><body><div id="root"></div><script type="module" src="/${script.fileName}"></script></body></html>`;
+  // Serve actual emitted assets so the browser still performs the normal
+  // lazy import and texture requests. No dev compilation races First Frame.
+  const server = createServer((request, response) => {
+    const path = request.url?.split("?")[0] ?? "";
+    const body = path === route ? html : files.get(path);
+    if (request.method !== "GET" || body === undefined) {
+      response.writeHead(404).end();
+      return;
+    }
+    const type = path === route ? "text/html; charset=utf-8"
+      : path.endsWith(".js") ? "text/javascript; charset=utf-8"
+      : path.endsWith(".css") ? "text/css; charset=utf-8"
+      : path.endsWith(".webp") ? "image/webp" : "application/octet-stream";
+    response.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" }).end(body);
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return {
+    url: `http://127.0.0.1:${address.port}${route}`,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((done, fail) =>
+        server.close((error) => error ? fail(error) : done()),
+      );
+    },
+  };
+}
 
 test("shouldShowImmediateSplash differentiates desktop local/cloud hints and remote/loopback web hosts", () => {
   assert.equal(isLoopbackHost("localhost"), true);
@@ -416,86 +503,14 @@ test(
       existsSync(executable || chromium.executablePath()),
       "an installed test browser is required; no skip fallback",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-startup-butterfly-"));
-    let server: ViteDevServer | undefined;
+    let server: Awaited<ReturnType<typeof serveButterflyFixture>> | undefined;
     let browser: Browser | undefined;
     try {
-      server = await createServer({
-        configFile: false,
-        css: { postcss: mountedAppPostcss() },
-        root: resolve("apps/web"),
-        cacheDir: cache,
-        logLevel: "error",
-        resolve: {
-          dedupe: ["react", "react-dom"],
-          alias: [
-            {
-              find: /^react$/,
-              replacement: resolve("node_modules/react/index.js"),
-            },
-            {
-              find: /^react\/jsx-runtime$/,
-              replacement: resolve("node_modules/react/jsx-runtime.js"),
-            },
-            {
-              find: /^react\/jsx-dev-runtime$/,
-              replacement: resolve("node_modules/react/jsx-dev-runtime.js"),
-            },
-          ],
-        },
-        optimizeDeps: {
-          entries: [
-            resolve("apps/web/src/StartupButterflyStage.tsx"),
-            resolve("apps/web/src/DesktopCloudMenu.tsx"),
-          ],
-          include: [
-            "react",
-            "react-dom",
-            "react-dom/client",
-            "react/jsx-runtime",
-            "react/jsx-dev-runtime",
-          ],
-        },
-        plugins: [
-          {
-            name: "startup-butterfly-fixture",
-            resolveId(id) {
-              if (id === "/__startup-butterfly.tsx") return "\0" + id;
-            },
-            load(id) {
-              if (id === "\0/__startup-butterfly.tsx") {
-                return transformWithOxc(stageFixtureSource(), id.slice(1));
-              }
-            },
-            configureServer(vite) {
-              vite.middlewares.use(async (request, response, next) => {
-                if (request.url !== "/__startup-butterfly") return next();
-                response.setHeader("Content-Type", "text/html");
-                response.end(
-                  await vite.transformIndexHtml(
-                    request.url,
-                    '<!doctype html><html data-color-mode="dark" data-appearance="dark"><head><base href="/"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module" src="/__startup-butterfly.tsx"></script></body></html>',
-                  ),
-                );
-              });
-            },
-          },
-          react(),
-        ],
-        server: {
-          host: "127.0.0.1",
-          port: 0,
-          hmr: false,
-          fs: { allow: [resolve("..")] },
-        },
-      });
-      await server.listen();
-      await server.environments.client!.transformRequest(
-        "/__startup-butterfly.tsx",
+      server = await serveButterflyFixture(
+        "/__startup-butterfly",
+        stageFixtureSource(),
+        " data-color-mode=\"dark\" data-appearance=\"dark\"",
       );
-      await server.environments.client!.waitForRequestsIdle();
-      const address = server.httpServer!.address();
-      assert.ok(address && typeof address !== "string");
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
@@ -509,7 +524,7 @@ test(
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
       await page.clock.pauseAt(new Date("2026-10-20T00:00:00Z"));
-      await page.goto(`http://127.0.0.1:${address.port}/__startup-butterfly`);
+      await page.goto(server.url);
       const shell = page.locator(".startup-workspace-shell");
       const overlay = page.locator(".startup-splash-overlay");
       const stage = page.locator(".startup-butterfly-stage");
@@ -896,9 +911,11 @@ test(
 
       assert.deepEqual(pageErrors, []);
     } finally {
-      await browser?.close().catch(() => {});
-      await server?.close().catch(() => {});
-      rmSync(cache, { recursive: true, force: true });
+      try {
+        await browser?.close();
+      } finally {
+        await server?.close();
+      }
     }
   },
 );
@@ -912,78 +929,29 @@ test(
       existsSync(executable || chromium.executablePath()),
       "an installed test browser is required; no skip fallback",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-scenery-only-"));
-    let server: ViteDevServer | undefined;
+    let server: Awaited<ReturnType<typeof serveButterflyFixture>> | undefined;
     let browser: Browser | undefined;
     try {
-      server = await createServer({
-        configFile: false,
-        css: { postcss: mountedAppPostcss() },
-        root: resolve("apps/web"),
-        cacheDir: cache,
-        logLevel: "error",
-        resolve: {
-          dedupe: ["react", "react-dom"],
-          alias: [
-            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
-            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
-            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
-          ],
-        },
-        optimizeDeps: {
-          entries: [resolve("apps/web/src/CosmicButterflyBackdrop.tsx")],
-          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
-        },
-        plugins: [
-          {
-            name: "scenery-zero-three-fixture",
-            resolveId(id) {
-              if (id === "/__scenery-only.tsx") return "\0" + id;
-            },
-            load(id) {
-              if (id === "\0/__scenery-only.tsx") {
-                return transformWithOxc(
-                  `
-                  import React from "react";
-                  import { createRoot } from "react-dom/client";
-                  import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
-                  ${currentAppCSSImports()}
-                  createRoot(document.getElementById("root")).render(
-                    <div
-                      className="app"
-                      data-color-mode="light"
-                      data-ambient-backdrop="scenery"
-                      data-ambient-theme="light"
-                      style={{ height: "100vh" }}
-                    >
-                      <CosmicButterflyBackdrop enabled variant="scenery" theme="light" reducedMotion={false} suspended={false} />
-                    </div>
-                  );
-                  `,
-                  id.slice(1),
-                );
-              }
-            },
-            configureServer(vite) {
-              vite.middlewares.use(async (req, res, next) => {
-                if (req.url?.split("?")[0] !== "/__scenery-only") return next();
-                res.setHeader("Content-Type", "text/html");
-                res.end(
-                  await vite.transformIndexHtml(
-                    req.url!,
-                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__scenery-only.tsx"></script></body></html>',
-                  ),
-                );
-              });
-            },
-          },
-          react(),
-        ],
-        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
-      });
-      await server.listen();
-      const address = server.httpServer!.address();
-      assert.ok(address && typeof address !== "string");
+      server = await serveButterflyFixture(
+        "/__scenery-only",
+        `
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+      ${currentAppCSSImports()}
+      createRoot(document.getElementById("root")).render(
+        <div
+          className="app"
+          data-color-mode="light"
+          data-ambient-backdrop="scenery"
+          data-ambient-theme="light"
+          style={{ height: "100vh" }}
+        >
+          <CosmicButterflyBackdrop enabled variant="scenery" theme="light" reducedMotion={false} suspended={false} />
+        </div>
+      );
+      `,
+      );
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
@@ -994,7 +962,7 @@ test(
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      await page.goto(`http://127.0.0.1:${address.port}/__scenery-only`);
+      await page.goto(server.url);
       const backdrop = page.locator(".cosmic-backdrop");
       await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-theme", "light");
@@ -1011,9 +979,11 @@ test(
       );
       assert.deepEqual(pageErrors, []);
     } finally {
-      await browser?.close().catch(() => {});
-      await server?.close().catch(() => {});
-      rmSync(cache, { recursive: true, force: true });
+      try {
+        await browser?.close();
+      } finally {
+        await server?.close();
+      }
     }
   },
 );
@@ -1027,170 +997,118 @@ test(
       existsSync(executable || chromium.executablePath()),
       "an installed test browser is required; no skip fallback",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-onboarding-tour-"));
-    let server: ViteDevServer | undefined;
+    let server: Awaited<ReturnType<typeof serveButterflyFixture>> | undefined;
     let browser: Browser | undefined;
     try {
-      server = await createServer({
-        configFile: false,
-        css: { postcss: mountedAppPostcss() },
-        root: resolve("apps/web"),
-        cacheDir: cache,
-        logLevel: "error",
-        resolve: {
-          dedupe: ["react", "react-dom"],
-          alias: [
-            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
-            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
-            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
-          ],
+      server = await serveButterflyFixture(
+        "/__onboarding-tour",
+        `
+      import React, { useState } from "react";
+      import { createRoot } from "react-dom/client";
+      import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+      import { FirstLaunchWelcomeOverlay, ButterflyGuidedTour } from "/src/OnboardingExperience.tsx";
+      import { useStartupSplashActive } from "/src/StartupButterflyStage.tsx";
+      ${currentAppCSSImports()}
+      window.morphzDesktop = {
+        cloud: {
+          state: async () => cloudSnapshot,
+          onState: () => () => {},
+          startLogin: async () => cloudSnapshot,
+          completeWelcome: async () => cloudSnapshot,
+          setTourCompleted: async () => cloudSnapshot,
         },
-        optimizeDeps: {
-          entries: [
-            resolve("apps/web/src/OnboardingExperience.tsx"),
-            resolve("apps/web/src/CosmicButterflyBackdrop.tsx"),
-          ],
-          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "lucide-react"],
+      };
+      const cloudSnapshot = {
+        mode: "local",
+        lockedToArgs: false,
+        hasSession: false,
+        welcomeCompleted: false,
+        tourCompleted: false,
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        account: null,
+        accounts: [],
+        loginFlow: null,
+        edge: {
+          enabled: true,
+          state: "off",
+          nodeId: null,
+          targetId: null,
+          workspaceDir: "/Users/test/.morphz/workspace",
+          lockWorkspace: false,
+          credentialPath: null,
+          binaryPath: null,
+          holderPid: null,
+          holderOwner: null,
+          holderWorkspace: null,
+          error: null,
         },
-        plugins: [
-          {
-            name: "onboarding-tour-fixture",
-            resolveId(id) {
-              if (id === "/__onboarding-tour.tsx") return "\0" + id;
-            },
-            load(id) {
-              if (id === "\0/__onboarding-tour.tsx") {
-                return transformWithOxc(
-                  `
-                  import React, { useState } from "react";
-                  import { createRoot } from "react-dom/client";
-                  import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
-                  import { FirstLaunchWelcomeOverlay, ButterflyGuidedTour } from "/src/OnboardingExperience.tsx";
-                  import { useStartupSplashActive } from "/src/StartupButterflyStage.tsx";
-                  ${currentAppCSSImports()}
-                  window.morphzDesktop = {
-                    cloud: {
-                      state: async () => cloudSnapshot,
-                      onState: () => () => {},
-                      startLogin: async () => cloudSnapshot,
-                      completeWelcome: async () => cloudSnapshot,
-                      setTourCompleted: async () => cloudSnapshot,
-                    },
-                  };
-                  const cloudSnapshot = {
-                    mode: "local",
-                    lockedToArgs: false,
-                    hasSession: false,
-                    welcomeCompleted: false,
-                    tourCompleted: false,
-                    cloudApiOrigin: "https://morphz.cloud",
-                    workspaceOrigin: "https://morphz.ai",
-                    account: null,
-                    accounts: [],
-                    loginFlow: null,
-                    edge: {
-                      enabled: true,
-                      state: "off",
-                      nodeId: null,
-                      targetId: null,
-                      workspaceDir: "/Users/test/.morphz/workspace",
-                      lockWorkspace: false,
-                      credentialPath: null,
-                      binaryPath: null,
-                      holderPid: null,
-                      holderOwner: null,
-                      holderWorkspace: null,
-                      error: null,
-                    },
-                    error: null,
-                  };
-                  function App() {
-                    const [welcomeOpen, setWelcomeOpen] = useState(true);
-                    const [tourOpen, setTourOpen] = useState(false);
-                    const [theme, setTheme] = useState("light");
-                    const [visualReadyCount, setVisualReadyCount] = useState(0);
-                    const splashActive = useStartupSplashActive();
-                    return (
-                      <div
-                        className="app"
-                        data-testid="onboarding-test-app"
-                        data-visual-ready-count={String(visualReadyCount)}
-                        data-color-mode={theme}
-                        data-appearance={theme}
-                        data-ambient-backdrop="scenery"
-                        data-ambient-theme={theme}
-                        style={{ height: "100vh", width: "100vw" }}
-                      >
-                        <aside className="sidebar" style={{ width: 260 }}>
-                          <div className="sidebar-header">
-                            <span>Morphz</span>
-                            <div className="sidebar-tools">
-                              <button type="button" className="icon-button desktop-cloud-trigger" aria-label="云端工作空间">云端</button>
-                              <button type="button" className="icon-button appearance-trigger" onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}>外观</button>
-                            </div>
-                          </div>
-                          <div className="sidebar-navigation">
-                            <nav aria-label="主导航">
-                              <button type="button">对话</button>
-                              <button type="button">项目</button>
-                            </nav>
-                          </div>
-                        </aside>
-                        <main className="workspace">
-                          <div className="workspace-canvas" style={{ justifyContent: "space-between", padding: 24 }}>
-                            <div>工作画布</div>
-                            <div className="composer-dock" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                              <div className="application-dock-slot" style={{ height: 42, border: "1px solid var(--studio-border)" }}>应用托盘</div>
-                              <section id="global-composer" className="composer" style={{ height: 84, border: "1px solid var(--studio-border)" }}>输入框</section>
-                            </div>
-                          </div>
-                        </main>
-                        <CosmicButterflyBackdrop enabled variant="scenery" theme={theme} reducedMotion={false} suspended={splashActive} />
-                        <FirstLaunchWelcomeOverlay
-                          open={welcomeOpen}
-                          instantReveal
-                          cloudState={cloudSnapshot}
-                          enable3D
-                          onVisualReady={() => setVisualReadyCount((c) => c + 1)}
-                          onChooseLocal={() => {
-                            setWelcomeOpen(false);
-                            setTourOpen(true);
-                          }}
-                        />
-                        <ButterflyGuidedTour
-                          open={tourOpen && !welcomeOpen}
-                          theme={theme}
-                          onFinish={() => setTourOpen(false)}
-                        />
-                      </div>
-                    );
-                  }
-                  createRoot(document.getElementById("root")).render(<App />);
-                  `,
-                  id.slice(1),
-                );
-              }
-            },
-            configureServer(vite) {
-              vite.middlewares.use(async (req, res, next) => {
-                if (req.url?.split("?")[0] !== "/__onboarding-tour") return next();
-                res.setHeader("Content-Type", "text/html");
-                res.end(
-                  await vite.transformIndexHtml(
-                    req.url!,
-                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__onboarding-tour.tsx"></script></body></html>',
-                  ),
-                );
-              });
-            },
-          },
-          react(),
-        ],
-        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
-      });
-      await server.listen();
-      const address = server.httpServer!.address();
-      assert.ok(address && typeof address !== "string");
+        error: null,
+      };
+      function App() {
+        const [welcomeOpen, setWelcomeOpen] = useState(true);
+        const [tourOpen, setTourOpen] = useState(false);
+        const [theme, setTheme] = useState("light");
+        const [visualReadyCount, setVisualReadyCount] = useState(0);
+        const splashActive = useStartupSplashActive();
+        return (
+          <div
+            className="app"
+            data-testid="onboarding-test-app"
+            data-visual-ready-count={String(visualReadyCount)}
+            data-color-mode={theme}
+            data-appearance={theme}
+            data-ambient-backdrop="scenery"
+            data-ambient-theme={theme}
+            style={{ height: "100vh", width: "100vw" }}
+          >
+            <aside className="sidebar" style={{ width: 260 }}>
+              <div className="sidebar-header">
+                <span>Morphz</span>
+                <div className="sidebar-tools">
+                  <button type="button" className="icon-button desktop-cloud-trigger" aria-label="云端工作空间">云端</button>
+                  <button type="button" className="icon-button appearance-trigger" onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}>外观</button>
+                </div>
+              </div>
+              <div className="sidebar-navigation">
+                <nav aria-label="主导航">
+                  <button type="button">对话</button>
+                  <button type="button">项目</button>
+                </nav>
+              </div>
+            </aside>
+            <main className="workspace">
+              <div className="workspace-canvas" style={{ justifyContent: "space-between", padding: 24 }}>
+                <div>工作画布</div>
+                <div className="composer-dock" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div className="application-dock-slot" style={{ height: 42, border: "1px solid var(--studio-border)" }}>应用托盘</div>
+                  <section id="global-composer" className="composer" style={{ height: 84, border: "1px solid var(--studio-border)" }}>输入框</section>
+                </div>
+              </div>
+            </main>
+            <CosmicButterflyBackdrop enabled variant="scenery" theme={theme} reducedMotion={false} suspended={splashActive} />
+            <FirstLaunchWelcomeOverlay
+              open={welcomeOpen}
+              instantReveal
+              cloudState={cloudSnapshot}
+              enable3D
+              onVisualReady={() => setVisualReadyCount((c) => c + 1)}
+              onChooseLocal={() => {
+                setWelcomeOpen(false);
+                setTourOpen(true);
+              }}
+            />
+            <ButterflyGuidedTour
+              open={tourOpen && !welcomeOpen}
+              theme={theme}
+              onFinish={() => setTourOpen(false)}
+            />
+          </div>
+        );
+      }
+      createRoot(document.getElementById("root")).render(<App />);
+      `,
+      );
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
@@ -1199,7 +1117,7 @@ test(
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      await page.goto(`http://127.0.0.1:${address.port}/__onboarding-tour`);
+      await page.goto(server.url);
       const welcome = page.getByTestId("first-launch-welcome");
       await expect(welcome).toBeVisible();
       await expect(welcome.locator('.startup-butterfly-stage[data-ready="true"]')).toBeVisible({ timeout: 10_000 });
@@ -1254,9 +1172,11 @@ test(
       await expect(page.locator(".cosmic-backdrop")).toHaveAttribute("data-suspended", "false");
       assert.deepEqual(pageErrors, []);
     } finally {
-      await browser?.close().catch(() => {});
-      await server?.close().catch(() => {});
-      rmSync(cache, { recursive: true, force: true });
+      try {
+        await browser?.close();
+      } finally {
+        await server?.close();
+      }
     }
   },
 );
@@ -1289,81 +1209,32 @@ test(
       existsSync(executable || chromium.executablePath()),
       "an installed test browser is required; no skip fallback",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-hidden-frame1-"));
-    let server: ViteDevServer | undefined;
+    let server: Awaited<ReturnType<typeof serveButterflyFixture>> | undefined;
     let browser: Browser | undefined;
     try {
-      server = await createServer({
-        configFile: false,
-        css: { postcss: mountedAppPostcss() },
-        root: resolve("apps/web"),
-        cacheDir: cache,
-        logLevel: "error",
-        resolve: {
-          dedupe: ["react", "react-dom"],
-          alias: [
-            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
-            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
-            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
-          ],
-        },
-        optimizeDeps: {
-          entries: [resolve("apps/web/src/StartupButterflyStage.tsx")],
-          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
-        },
-        plugins: [
-          {
-            name: "hidden-frame1-fixture",
-            resolveId(id) {
-              if (id === "/__hidden-frame1.tsx") return "\0" + id;
-            },
-            load(id) {
-              if (id === "\0/__hidden-frame1.tsx") {
-                return transformWithOxc(
-                  `
-                  import React, { useState } from "react";
-                  import { createRoot } from "react-dom/client";
-                  import { StartupButterflyStage } from "/src/StartupButterflyStage.tsx";
-                  ${currentAppCSSImports()}
-                  function HiddenFrameFixture() {
-                    const [readyCount, setReadyCount] = useState(0);
-                    return (
-                      <div data-testid="hidden-root" data-ready-count={String(readyCount)} style={{ width: "100vw", height: "100vh" }}>
-                        <StartupButterflyStage
-                          statusText="启动中"
-                          enable3D
-                          instantReveal
-                          onVisualReady={() => setReadyCount((n) => n + 1)}
-                        />
-                      </div>
-                    );
-                  }
-                  createRoot(document.getElementById("root")).render(<HiddenFrameFixture />);
-                  `,
-                  id.slice(1),
-                );
-              }
-            },
-            configureServer(vite) {
-              vite.middlewares.use(async (req, res, next) => {
-                if (req.url?.split("?")[0] !== "/__hidden-frame1") return next();
-                res.setHeader("Content-Type", "text/html");
-                res.end(
-                  await vite.transformIndexHtml(
-                    req.url!,
-                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__hidden-frame1.tsx"></script></body></html>',
-                  ),
-                );
-              });
-            },
-          },
-          react(),
-        ],
-        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
-      });
-      await server.listen();
-      const address = server.httpServer!.address();
-      assert.ok(address && typeof address !== "string");
+      server = await serveButterflyFixture(
+        "/__hidden-frame1",
+        `
+      import React, { useState } from "react";
+      import { createRoot } from "react-dom/client";
+      import { StartupButterflyStage } from "/src/StartupButterflyStage.tsx";
+      ${currentAppCSSImports()}
+      function HiddenFrameFixture() {
+        const [readyCount, setReadyCount] = useState(0);
+        return (
+          <div data-testid="hidden-root" data-ready-count={String(readyCount)} style={{ width: "100vw", height: "100vh" }}>
+            <StartupButterflyStage
+              statusText="启动中"
+              enable3D
+              instantReveal
+              onVisualReady={() => setReadyCount((n) => n + 1)}
+            />
+          </div>
+        );
+      }
+      createRoot(document.getElementById("root")).render(<HiddenFrameFixture />);
+      `,
+      );
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
@@ -1371,6 +1242,14 @@ test(
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       await context.addInitScript(`
         (() => {
+          // The actual loaded wing images still reach texImage2D; only the
+          // optional browser decode promise is held to model a hidden stall.
+          const decode = HTMLImageElement.prototype.decode;
+          HTMLImageElement.prototype.decode = function () {
+            return /wing-(fore|hind)[^/]*\\.webp(?:$|\\?)/.test(this.src)
+              ? new Promise(() => {})
+              : decode.call(this);
+          };
           Object.defineProperty(document, "hidden", {
             configurable: true,
             get: function () { return true; }
@@ -1387,7 +1266,7 @@ test(
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      await page.goto(`http://127.0.0.1:${address.port}/__hidden-frame1`);
+      await page.goto(server.url);
       const stage = page.locator(".startup-butterfly-stage");
       await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
       await expect
@@ -1399,9 +1278,11 @@ test(
       assert.equal(canvasOpacity, "1");
       assert.deepEqual(pageErrors, []);
     } finally {
-      await browser?.close().catch(() => {});
-      await server?.close().catch(() => {});
-      rmSync(cache, { recursive: true, force: true });
+      try {
+        await browser?.close();
+      } finally {
+        await server?.close();
+      }
     }
   },
 );
@@ -1415,100 +1296,48 @@ test(
       existsSync(executable || chromium.executablePath()),
       "an installed test browser is required; no skip fallback",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-web-butterfly-"));
-    let server: ViteDevServer | undefined;
+    let server: Awaited<ReturnType<typeof serveButterflyFixture>> | undefined;
     let browser: Browser | undefined;
     try {
-      server = await createServer({
-        configFile: false,
-        css: { postcss: mountedAppPostcss() },
-        root: resolve("apps/web"),
-        cacheDir: cache,
-        logLevel: "error",
-        resolve: {
-          dedupe: ["react", "react-dom"],
-          alias: [
-            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
-            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
-            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
-          ],
-        },
-        optimizeDeps: {
-          entries: [
-            resolve("apps/web/src/StartupButterflyStage.tsx"),
-            resolve("apps/web/src/CosmicButterflyBackdrop.tsx"),
-          ],
-          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
-        },
-        plugins: [
-          {
-            name: "web-butterfly-fixture",
-            resolveId(id) {
-              if (id === "/__web-butterfly.tsx") return "\0" + id;
-            },
-            load(id) {
-              if (id === "\0/__web-butterfly.tsx") {
-                return transformWithOxc(
-                  `
-                  import React, { useState } from "react";
-                  import { createRoot } from "react-dom/client";
-                  import {
-                    BROWSER_STARTUP_3D_DELAY_MS,
-                    StartupSplashOverlay,
-                    StartupSplashPresence,
-                    useStartupSplashActive,
-                  } from "/src/StartupButterflyStage.tsx";
-                  import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
-                  ${currentAppCSSImports()}
-                  function WebButterflyFixture() {
-                    const [loading, setLoading] = useState(true);
-                    const suspended = useStartupSplashActive();
-                    React.useEffect(() => {
-                      const finish = () => setLoading(false);
-                      window.addEventListener("fixture-ready", finish);
-                      document.documentElement.dataset.flightDelay = String(BROWSER_STARTUP_3D_DELAY_MS);
-                      return () => window.removeEventListener("fixture-ready", finish);
-                    }, []);
-                    return (
-                      <div className="app" data-appearance="dark" data-ambient-backdrop="butterfly" style={{ width: "100vw", height: "100vh", position: "relative" }}>
-                        {loading && <StartupSplashPresence defer3D statusText="正在唤醒云端，请稍候…" />}
-                        <StartupSplashOverlay ready={!loading} minVisibleMs={1500} exitMs={50} />
-                        {!loading && <CosmicButterflyBackdrop
-                          enabled
-                          variant="butterfly"
-                          theme="dark"
-                          reducedMotion={false}
-                          suspended={suspended}
-                        />}
-                      </div>
-                    );
-                  }
-                  createRoot(document.getElementById("root")).render(<WebButterflyFixture />);
-                  `,
-                  id.slice(1),
-                );
-              }
-            },
-            configureServer(vite) {
-              vite.middlewares.use(async (req, res, next) => {
-                if (req.url?.split("?")[0] !== "/__web-butterfly") return next();
-                res.setHeader("Content-Type", "text/html");
-                res.end(
-                  await vite.transformIndexHtml(
-                    req.url!,
-                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__web-butterfly.tsx"></script></body></html>',
-                  ),
-                );
-              });
-            },
-          },
-          react(),
-        ],
-        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
-      });
-      await server.listen();
-      const address = server.httpServer!.address();
-      assert.ok(address && typeof address !== "string");
+      server = await serveButterflyFixture(
+        "/__web-butterfly",
+        `
+      import React, { useState } from "react";
+      import { createRoot } from "react-dom/client";
+      import {
+        BROWSER_STARTUP_3D_DELAY_MS,
+        StartupSplashOverlay,
+        StartupSplashPresence,
+        useStartupSplashActive,
+      } from "/src/StartupButterflyStage.tsx";
+      import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+      ${currentAppCSSImports()}
+      function WebButterflyFixture() {
+        const [loading, setLoading] = useState(true);
+        const suspended = useStartupSplashActive();
+        React.useEffect(() => {
+          const finish = () => setLoading(false);
+          window.addEventListener("fixture-ready", finish);
+          document.documentElement.dataset.flightDelay = String(BROWSER_STARTUP_3D_DELAY_MS);
+          return () => window.removeEventListener("fixture-ready", finish);
+        }, []);
+        return (
+          <div className="app" data-appearance="dark" data-ambient-backdrop="butterfly" style={{ width: "100vw", height: "100vh", position: "relative" }}>
+            {loading && <StartupSplashPresence defer3D statusText="正在唤醒云端，请稍候…" />}
+            <StartupSplashOverlay ready={!loading} minVisibleMs={1500} exitMs={50} />
+            {!loading && <CosmicButterflyBackdrop
+              enabled
+              variant="butterfly"
+              theme="dark"
+              reducedMotion={false}
+              suspended={suspended}
+            />}
+          </div>
+        );
+      }
+      createRoot(document.getElementById("root")).render(<WebButterflyFixture />);
+      `,
+      );
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
@@ -1518,7 +1347,7 @@ test(
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
       await page.clock.pauseAt(new Date("2026-10-20T00:00:00Z"));
-      await page.goto(`http://127.0.0.1:${address.port}/__web-butterfly`);
+      await page.goto(server.url);
 
       const overlay = page.locator(".startup-splash-overlay");
       const stage = overlay.locator(".startup-butterfly-stage");
@@ -1570,9 +1399,11 @@ test(
 
       assert.deepEqual(pageErrors, []);
     } finally {
-      await browser?.close().catch(() => {});
-      await server?.close().catch(() => {});
-      rmSync(cache, { recursive: true, force: true });
+      try {
+        await browser?.close();
+      } finally {
+        await server?.close();
+      }
     }
   },
 );
@@ -1606,96 +1437,45 @@ test(
       existsSync(executable || chromium.executablePath()),
       "an installed test browser is required; no skip fallback",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-cold-splash-"));
-    let server: ViteDevServer | undefined;
+    let server: Awaited<ReturnType<typeof serveButterflyFixture>> | undefined;
     let browser: Browser | undefined;
     try {
-      server = await createServer({
-        configFile: false,
-        css: { postcss: mountedAppPostcss() },
-        root: resolve("apps/web"),
-        cacheDir: cache,
-        logLevel: "error",
-        resolve: {
-          dedupe: ["react", "react-dom"],
-          alias: [
-            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
-            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
-            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
-          ],
-        },
-        optimizeDeps: {
-          entries: [resolve("apps/web/src/StartupButterflyStage.tsx")],
-          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
-        },
-        plugins: [
-          {
-            name: "cold-splash-fixture",
-            resolveId(id) {
-              if (id === "/__cold-splash.tsx") return "\0" + id;
-            },
-            load(id) {
-              if (id === "\0/__cold-splash.tsx") {
-                return transformWithOxc(
-                  `
-                  import React, { useEffect, useState } from "react";
-                  import { createRoot } from "react-dom/client";
-                  import {
-                    StartupSplashOverlay,
-                    StartupSplashPresence,
-                  } from "/src/StartupButterflyStage.tsx";
-                  ${currentAppCSSImports()}
-                  function ColdSplashFixture() {
-                    const [ready, setReady] = useState(false);
-                    useEffect(() => {
-                      const timer = window.setTimeout(() => setReady(true), 200);
-                      return () => window.clearTimeout(timer);
-                    }, []);
-                    return (
-                      <div style={{ width: "100vw", height: "100vh" }}>
-                        {!ready && (
-                          <StartupSplashPresence
-                            immediate
-                            enable3D
-                            statusText="正在打开 Morphz…"
-                          />
-                        )}
-                        <StartupSplashOverlay
-                          ready={ready}
-                          minVisibleMs={600}
-                          exitMs={420}
-                        />
-                      </div>
-                    );
-                  }
-                  createRoot(document.getElementById("root")).render(<ColdSplashFixture />);
-                  `,
-                  id.slice(1),
-                );
-              }
-            },
-            configureServer(vite) {
-              vite.middlewares.use(async (req, res, next) => {
-                if (req.url?.split("?")[0] !== "/__cold-splash") return next();
-                res.setHeader("Content-Type", "text/html");
-                res.end(
-                  await vite.transformIndexHtml(
-                    req.url!,
-                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__cold-splash.tsx"></script></body></html>',
-                  ),
-                );
-              });
-            },
-          },
-          react(),
-        ],
-        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
-      });
-      await server.listen();
-      await server.environments.client!.transformRequest("/__cold-splash.tsx");
-      await server.environments.client!.waitForRequestsIdle();
-      const address = server.httpServer!.address();
-      assert.ok(address && typeof address !== "string");
+      server = await serveButterflyFixture(
+        "/__cold-splash",
+        `
+      import React, { useEffect, useState } from "react";
+      import { createRoot } from "react-dom/client";
+      import {
+        StartupSplashOverlay,
+        StartupSplashPresence,
+      } from "/src/StartupButterflyStage.tsx";
+      ${currentAppCSSImports()}
+      function ColdSplashFixture() {
+        const [ready, setReady] = useState(false);
+        useEffect(() => {
+          const timer = window.setTimeout(() => setReady(true), 200);
+          return () => window.clearTimeout(timer);
+        }, []);
+        return (
+          <div style={{ width: "100vw", height: "100vh" }}>
+            {!ready && (
+              <StartupSplashPresence
+                immediate
+                enable3D
+                statusText="正在打开 Morphz…"
+              />
+            )}
+            <StartupSplashOverlay
+              ready={ready}
+              minVisibleMs={600}
+              exitMs={420}
+            />
+          </div>
+        );
+      }
+      createRoot(document.getElementById("root")).render(<ColdSplashFixture />);
+      `,
+      );
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
@@ -1743,12 +1523,22 @@ test(
       });
 
       // Warm everything except wing textures so Playwright accurately tests a 950ms cold texture delay
+      const delayedWings = new Set<string>();
       await page.route("**/*wing-*.webp", async (route) => {
+        delayedWings.add(new URL(route.request().url()).pathname);
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 950));
         await route.continue();
       });
+      let releaseMeadow!: () => void;
+      const meadowReady = new Promise<void>((done) => { releaseMeadow = done; });
+      let meadowRequestCount = 0;
+      await page.route("**/*meadow-plate-*.webp", async (route) => {
+        meadowRequestCount++;
+        await meadowReady;
+        await route.continue();
+      });
 
-      await page.goto(`http://127.0.0.1:${address.port}/__cold-splash`);
+      await page.goto(server.url);
       const overlay = page.locator(".startup-splash-overlay");
       const stage = page.locator(".startup-butterfly-stage");
       await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
@@ -1759,7 +1549,13 @@ test(
       assert.equal(await stage.getAttribute("data-ready"), "false");
       assert.equal(await stage.getAttribute("data-hero-ready"), "false");
 
-      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 5000 });
+      try {
+        await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 5000 });
+        assert.equal(delayedWings.size, 2, "both actual wing textures were delayed");
+        assert.ok(meadowRequestCount > 0, "a held optional plate did not block the actual frame");
+      } finally {
+        releaseMeadow();
+      }
       await expect(overlay).toHaveCount(0, { timeout: 5000 });
 
       const timing = await page.evaluate(
@@ -1788,9 +1584,11 @@ test(
       );
       assert.deepEqual(pageErrors, []);
     } finally {
-      await browser?.close().catch(() => {});
-      await server?.close().catch(() => {});
-      rmSync(cache, { recursive: true, force: true });
+      try {
+        await browser?.close();
+      } finally {
+        await server?.close();
+      }
     }
   },
 );

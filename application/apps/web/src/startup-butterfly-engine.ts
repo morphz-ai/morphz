@@ -25,14 +25,9 @@ function loadCachedWingImage(url: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.decoding = "async";
-    const finish = () => resolve(img);
-    img.onload = () => {
-      if (typeof img.decode === "function") {
-        void img.decode().then(finish, finish);
-      } else {
-        finish();
-      }
-    };
+    // texImage2D accepts a loaded image. Waiting for decode() here also
+    // waits for a browser decode scheduler that may stall in hidden windows.
+    img.onload = () => resolve(img);
     img.onerror = () => {
       wingImageCache.delete(url);
       reject(new Error(`Failed to load wing texture: ${url}`));
@@ -631,8 +626,20 @@ export async function mountStartupButterflyEngine(
   // Asset loading can outlive a failed or retired renderer mount.
   // Its eventual consumer still observes the original rejection.
   void wingImagesPromise?.catch(() => {});
-  const initialMeadowPromise =
-    !isTour && options.theme === "light" ? preloadMeadowAssets() : null;
+  if (!isTour && options.theme === "light") preloadMeadowAssets();
+
+  // Do not open a renderer or prefilter the environment for a flight whose
+  // required wings have not loaded and whose owner can already have exited.
+  let wingImages: [HTMLImageElement, HTMLImageElement] | null = null;
+  if (wingImagesPromise) {
+    try {
+      wingImages = await wingImagesPromise;
+    } catch {
+      if (shouldStart()) onWebGLError?.();
+      return null;
+    }
+  }
+  if (!shouldStart()) return null;
 
   let renderer: THREE.WebGLRenderer;
   try {
@@ -708,29 +715,6 @@ export async function mountStartupButterflyEngine(
 
     const nightSky = createNightSky(scene);
     const flowerMeadow = createSunlitFlowerMeadow(scene, pr, { compact: true });
-    if (options.theme === "light" && initialMeadowPromise) {
-      await initialMeadowPromise;
-      if (disposed) {
-        nightSky.dispose();
-        flowerMeadow.dispose();
-        dustGeo.dispose();
-        dustMat.dispose();
-        starGeo.dispose();
-        starMat.dispose();
-        shaft.geometry.dispose();
-        shaftMat.dispose();
-        daylightGeo.dispose();
-        daylightMat.dispose();
-        daylightMotesGeo.dispose();
-        daylightMotesMat.dispose();
-        rt.dispose();
-        composer.dispose();
-        renderer.dispose();
-        return null;
-      }
-      await flowerMeadow.upgradeTextures();
-    }
-
     const darkBgColor = new THREE.Color(0x000000);
     const lightBgColor = new THREE.Color(0xf3f6fa);
     let activeTheme: "dark" | "light" =
@@ -938,30 +922,14 @@ export async function mountStartupButterflyEngine(
     tex.needsUpdate = true;
     return tex;
   };
-  const wingTexturesPromise = wingImagesPromise!.then(([foreImg, hindImg]) => [
-    buildWingTexture(foreImg),
-    buildWingTexture(hindImg),
-  ] as const);
+  const [foreImg, hindImg] = wingImages!;
+  const foreTex = buildWingTexture(foreImg);
+  const hindTex = buildWingTexture(hindImg);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRig = createButterflyEnvScene();
   const envTex = pmrem.fromScene(envRig.scene, 0.04).texture;
   envRig.dispose();
-
-  let foreTex: THREE.Texture;
-  let hindTex: THREE.Texture;
-  try {
-    [foreTex, hindTex] = await wingTexturesPromise;
-  } catch {
-    canvas.removeEventListener("webglcontextlost", onContextLost);
-    rt.dispose();
-    pmrem.dispose();
-    envTex.dispose();
-    composer.dispose();
-    renderer.dispose();
-    if (!disposed) onWebGLError?.();
-    return null;
-  }
 
   if (disposed || !shouldStart()) {
     canvas.removeEventListener("webglcontextlost", onContextLost);
@@ -1258,13 +1226,6 @@ export async function mountStartupButterflyEngine(
   const flowerMeadow = isTour
     ? null
     : createSunlitFlowerMeadow(scene, pr, { compact: isAmbient });
-  if (flowerMeadow && options.theme === "light" && initialMeadowPromise) {
-    await initialMeadowPromise;
-    if (!disposed) {
-      await flowerMeadow.upgradeTextures();
-    }
-  }
-
   // Start directly at F0 - 0.1 so loading screen begins mid-flight instead of a slow macro pause
   const T_START = 1.65;
   const F0 = 1.75;
