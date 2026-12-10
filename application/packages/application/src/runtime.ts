@@ -96,6 +96,10 @@ import {
   type SessionPermissionsSnapshot,
   type SessionPermissionsUpdate,
 } from "../../core/src/session-permissions.js";
+import {
+  sessionTargetFileReadSchema,
+  type SessionTargetFileResult,
+} from "../../core/src/session-target-files.js";
 import { workInputRequest } from "./session-io.js";
 import { scriptGenerationSchema } from "../../core/src/script-studio.js";
 import { internalModelOutput } from "../../core/src/model-publication.js";
@@ -903,6 +907,15 @@ export class RuntimeConversationHistoryUnavailable extends Error {
     });
   }
 }
+export class SessionTargetFileError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 const terminal = new Set([
   "session/io_state",
   "chat/reply",
@@ -1084,6 +1097,224 @@ export class RuntimeBridge {
       active();
       return value;
     });
+  }
+  async readSessionTargetFile(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void = () => {},
+    signal?: AbortSignal,
+  ): Promise<SessionTargetFileResult> {
+    const request = sessionTargetFileReadSchema.parse(raw);
+    active();
+    if (
+      this.teamIdentity &&
+      access.principalId !== "morphz-service" &&
+      !this.identity!.allows(access)
+    )
+      throw new DomainError("forbidden", "Runtime 调用身份已撤销。");
+    const route = await this.permissionScope(
+      { projectId: request.projectId, conversationId: request.conversationId },
+      access,
+    );
+    const session = this.state.sessions[route.id];
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.config.token}`,
+      "Content-Type": "application/json",
+      ...(this.teamIdentity
+        ? { "X-Morphz-Principal": this.principalId(access.principalId) }
+        : {}),
+    };
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+      : AbortSignal.timeout(45_000);
+    if (
+      this.teamIdentity &&
+      session?.runtimePrincipalId &&
+      access.principalId !== "morphz-service"
+    ) {
+      const claim = await this.runtimeFetch(
+        `${this.config.url}/api/sessions/${encodeURIComponent(route.id)}/principal`,
+        {
+          method: "POST",
+          headers,
+          redirect: "error",
+          signal: AbortSignal.any([
+            ...(signal ? [signal] : []),
+            AbortSignal.timeout(8_000),
+          ]),
+        },
+      ).catch((error) => {
+        if (signal?.aborted) {
+          throw new SessionTargetFileError(408, "cancelled", "读取文件已取消。");
+        }
+        throw new RuntimeTransportError(error);
+      });
+      if (!claim.ok) throw new UpstreamError(claim.status);
+    }
+    const response = await this.runtimeFetch(
+      `${this.config.url}/api/sessions/${encodeURIComponent(route.id)}/target-file/read`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          path: request.path,
+          ...(request.targetId ? { target_id: request.targetId } : {}),
+          ...(request.threadId ? { thread_id: request.threadId } : {}),
+          ...(request.rootTurnId ? { root_turn_id: request.rootTurnId } : {}),
+        }),
+        redirect: "error",
+        signal: combinedSignal,
+      },
+    ).catch((error) => {
+      if (signal?.aborted) {
+        throw new SessionTargetFileError(408, "cancelled", "读取文件已取消。");
+      }
+      throw new RuntimeTransportError(error);
+    });
+    if (!response.ok) {
+      const bodyPayload = (await response.json().catch(() => null)) as {
+        error?: { code?: string; message?: string };
+        message?: string;
+        code?: string;
+      } | null;
+      const runtimeCode = bodyPayload?.error?.code ?? bodyPayload?.code;
+      const runtimeMsg = bodyPayload?.error?.message ?? bodyPayload?.message;
+      const status = response.status;
+      if (status === 413) {
+        throw new SessionTargetFileError(
+          413,
+          runtimeCode ?? "payload_too_large",
+          runtimeMsg ?? "文件超过单次打开上限（32 MiB）。",
+        );
+      }
+      if (status === 400 || status === 403 || status === 404 || status === 409) {
+        const defaultMsg =
+          status === 403
+            ? "当前无权打开该文件路径。"
+            : status === 404
+              ? "在目标执行节点上未找到该文件。"
+              : status === 409
+                ? "文件读取过程中状态发生变化，请重试。"
+                : "文件路径或请求参数无效。";
+        throw new SessionTargetFileError(
+          status,
+          runtimeCode ?? "session_file_error",
+          runtimeMsg ?? defaultMsg,
+        );
+      }
+      if (status === 503 || status === 504) {
+        throw new SessionTargetFileError(
+          status,
+          runtimeCode ?? (status === 504 ? "timeout" : "unavailable"),
+          runtimeMsg ??
+            (status === 504
+              ? "从远程执行节点读取文件超时，请确认节点在线后重试。"
+              : "目标执行节点当前不可用，无法打开文件。"),
+        );
+      }
+      throw new UpstreamError(status, runtimeMsg);
+    }
+    const maxBytes = 32 * 1024 * 1024;
+    const headerSize = Number(response.headers.get("content-length") ?? "0");
+    if (Number.isFinite(headerSize) && headerSize > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new SessionTargetFileError(
+        413,
+        "payload_too_large",
+        "文件超过单次打开上限（32 MiB）。",
+      );
+    }
+    const reader = response.body?.getReader();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    if (reader) {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read().catch((error) => {
+            if (signal?.aborted) {
+              throw new SessionTargetFileError(
+                408,
+                "cancelled",
+                "读取文件已取消。",
+              );
+            }
+            throw new RuntimeTransportError(error);
+          });
+          if (done) break;
+          size += value.byteLength;
+          if (size > maxBytes) {
+            throw new SessionTargetFileError(
+              413,
+              "payload_too_large",
+              "文件超过单次打开上限（32 MiB）。",
+            );
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } catch (error) {
+        await reader.cancel().catch(() => {});
+        throw error;
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const buf = Buffer.concat(chunks, size);
+    const decodeHeader = (value: string | null, fallback: string) => {
+      if (!value) return fallback;
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    };
+    const fileName = decodeHeader(
+      response.headers.get("x-morphz-file-name"),
+      request.path.split(/[\\/]/).filter(Boolean).pop() ?? "file",
+    );
+    const resolvedPath = decodeHeader(
+      response.headers.get("x-morphz-file-path"),
+      request.path,
+    );
+    const targetId = decodeHeader(
+      response.headers.get("x-morphz-file-target-id"),
+      request.targetId ?? "unknown",
+    );
+    const targetName = decodeHeader(
+      response.headers.get("x-morphz-file-target-name"),
+      targetId,
+    );
+    const mediaType = decodeHeader(
+      response.headers.get("x-morphz-file-media-type"),
+      "application/octet-stream",
+    );
+    const sha256Header = response.headers.get("x-morphz-file-sha256")?.trim();
+    const sha256 =
+      sha256Header && /^[0-9a-f]{64}$/i.test(sha256Header)
+        ? sha256Header.toLowerCase()
+        : createHash("sha256").update(buf).digest("hex");
+    if (this.teamIdentity) {
+      const current = await this.permissionScope(
+        { projectId: request.projectId, conversationId: request.conversationId },
+        access,
+      );
+      if (current.id !== route.id || current.shared !== route.shared) {
+        throw new DomainError(
+          "forbidden",
+          "当前对话权限范围已变化，请重新读取。",
+        );
+      }
+    }
+    active();
+    return {
+      name: fileName,
+      resolvedPath,
+      mediaType,
+      sha256,
+      sizeBytes: buf.byteLength,
+      targetId,
+      targetName,
+      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+    };
   }
   private async readSessionPolicy(
     scope: SessionPermissionsRead,

@@ -17,9 +17,9 @@ use super::{
 };
 use crate::approval::{ApprovalAction, CapabilityDelta};
 use crate::memory::{
-    EdgeCommandStatus, EdgeExecutionStore, ExecutionJobMutation, ExecutionJobRecord,
-    ExecutionJobStatus, ExecutionJobStore, ExecutionJobTerminal, ExecutionRetrySafety,
-    ExecutionTargetKind, NewEdgeCommand, NewExecutionJob,
+    EdgeCommandRecord, EdgeCommandStatus, EdgeExecutionStore, ExecutionJobMutation,
+    ExecutionJobRecord, ExecutionJobStatus, ExecutionJobStore, ExecutionJobTerminal,
+    ExecutionRetrySafety, ExecutionTargetKind, NewEdgeCommand, NewExecutionJob,
 };
 use crate::tool::{Tool, ToolExecutionResult};
 use chrono::Utc;
@@ -67,6 +67,66 @@ impl EdgeNodeBackend {
     pub fn with_approval_coordinator(mut self, coordinator: Arc<EdgeApprovalCoordinator>) -> Self {
         self.approval_coordinator = Some(coordinator);
         self
+    }
+}
+
+fn attach_edge_execution_authority(
+    coordinator: Option<&Arc<EdgeApprovalCoordinator>>,
+    session_id: &str,
+    route: &mut serde_json::Value,
+) -> Result<(), TargetExecutionError> {
+    let Some(coordinator) = coordinator else {
+        return Ok(());
+    };
+    let grant = crate::permission::CURRENT_DURABLE_APPROVAL
+        .try_with(Clone::clone)
+        .ok()
+        .flatten();
+    let authority = coordinator.current_authority(session_id, grant);
+    if let Some(map) = route.as_object_mut() {
+        map.insert(
+            EDGE_EXECUTION_AUTHORITY_KEY.to_string(),
+            serde_json::to_value(authority)?,
+        );
+    }
+    Ok(())
+}
+
+async fn resolve_transfer_approval_wait(
+    store: &Arc<dyn EdgeExecutionStore>,
+    coordinator: Option<&Arc<EdgeApprovalCoordinator>>,
+    approval_escalations: &mut u32,
+    job: &ExecutionJobRecord,
+    target_id: &str,
+    command: &EdgeCommandRecord,
+    context_label: &str,
+) -> Result<(), TargetExecutionError> {
+    *approval_escalations = approval_escalations.saturating_add(1);
+    if *approval_escalations > 3 {
+        let reason = "Edge Node repeatedly escalated approval for artifact transfer without honoring granted authority; upgrade morphz-edge on the target node or write inside the node workspace".to_string();
+        let _ = store
+            .cancel_waiting_edge_command(&command.job_id, command.revision, reason.clone())
+            .await;
+        return Err(reason.into());
+    }
+    let Some(coordinator) = coordinator else {
+        return Err(format!(
+            "Edge Node escalated an approval request, but {context_label} has no EdgeApprovalCoordinator configured"
+        )
+        .into());
+    };
+    let raw_escalation = command
+        .route
+        .get(EDGE_PENDING_APPROVAL_ESCALATION_KEY)
+        .cloned()
+        .ok_or("Escalated Edge Command is missing approval escalation payload")?;
+    let escalation: EdgeApprovalEscalation = serde_json::from_value(raw_escalation)?;
+    match coordinator
+        .resolve_transfer_escalation(job, target_id, command, escalation)
+        .await?
+    {
+        EdgeEscalationResolution::Requeued => Ok(()),
+        EdgeEscalationResolution::Cancelled(reason) => Err(reason.into()),
     }
 }
 
@@ -221,6 +281,12 @@ impl ArtifactTransferExecutionBackend for EdgeNodeBackend {
             .provider_node_id
             .as_deref()
             .ok_or("Edge Artifact Route is missing provider_node_id")?;
+        let mut route = edge_artifact_transfer_route_from_job(job, routes)?;
+        attach_edge_execution_authority(
+            self.approval_coordinator.as_ref(),
+            &job.session_id,
+            &mut route,
+        )?;
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: job.id.clone(),
@@ -228,10 +294,11 @@ impl ArtifactTransferExecutionBackend for EdgeNodeBackend {
                 provider_node_id: provider_node_id.to_string(),
                 tool_name: crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.to_string(),
                 arguments: crate::artifact::execution_arguments_from_transfer_request(request)?,
-                route: edge_artifact_transfer_route_from_job(job, routes)?,
+                route,
             })
             .await?;
 
+        let mut approval_escalations: u32 = 0;
         loop {
             let command = self
                 .store
@@ -270,6 +337,20 @@ impl ArtifactTransferExecutionBackend for EdgeNodeBackend {
                         .unwrap_or_else(|| "Edge Artifact transfer outcome is unknown".to_string())
                         .into())
                 }
+                EdgeCommandStatus::Claimed
+                    if command.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY) =>
+                {
+                    resolve_transfer_approval_wait(
+                        &self.store,
+                        self.approval_coordinator.as_ref(),
+                        &mut approval_escalations,
+                        job,
+                        &routes.source.target_id,
+                        &command,
+                        "EdgeNodeBackend",
+                    )
+                    .await?;
+                }
                 EdgeCommandStatus::Queued
                 | EdgeCommandStatus::Claimed
                 | EdgeCommandStatus::CancelRequested => {
@@ -290,6 +371,7 @@ impl ArtifactTransferExecutionBackend for EdgeNodeBackend {
 pub struct EdgeProxyArtifactTransferBackend {
     pub(super) store: Arc<dyn EdgeExecutionStore>,
     pub(super) poll_interval: std::time::Duration,
+    pub(super) approval_coordinator: Option<Arc<EdgeApprovalCoordinator>>,
 }
 
 impl EdgeProxyArtifactTransferBackend {
@@ -297,7 +379,13 @@ impl EdgeProxyArtifactTransferBackend {
         Self {
             store,
             poll_interval: std::time::Duration::from_millis(250),
+            approval_coordinator: None,
         }
+    }
+
+    pub fn with_approval_coordinator(mut self, coordinator: Arc<EdgeApprovalCoordinator>) -> Self {
+        self.approval_coordinator = Some(coordinator);
+        self
     }
 }
 
@@ -339,6 +427,12 @@ impl ArtifactTransferExecutionBackend for EdgeProxyArtifactTransferBackend {
             .provider_node_id
             .clone()
             .ok_or("Edge-proxy Artifact Route is missing provider_node_id")?;
+        let mut route = edge_artifact_transfer_route_from_job(job, routes)?;
+        attach_edge_execution_authority(
+            self.approval_coordinator.as_ref(),
+            &job.session_id,
+            &mut route,
+        )?;
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: job.id.clone(),
@@ -346,10 +440,11 @@ impl ArtifactTransferExecutionBackend for EdgeProxyArtifactTransferBackend {
                 provider_node_id,
                 tool_name: crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.to_string(),
                 arguments: crate::artifact::execution_arguments_from_transfer_request(request)?,
-                route: edge_artifact_transfer_route_from_job(job, routes)?,
+                route,
             })
             .await?;
 
+        let mut approval_escalations: u32 = 0;
         loop {
             let command = self
                 .store
@@ -388,6 +483,20 @@ impl ArtifactTransferExecutionBackend for EdgeProxyArtifactTransferBackend {
                         })
                         .into())
                 }
+                EdgeCommandStatus::Claimed
+                    if command.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY) =>
+                {
+                    resolve_transfer_approval_wait(
+                        &self.store,
+                        self.approval_coordinator.as_ref(),
+                        &mut approval_escalations,
+                        job,
+                        &routes.destination.target_id,
+                        &command,
+                        "EdgeProxyArtifactTransferBackend",
+                    )
+                    .await?;
+                }
                 EdgeCommandStatus::Queued
                 | EdgeCommandStatus::Claimed
                 | EdgeCommandStatus::CancelRequested => {
@@ -410,6 +519,8 @@ pub struct RuntimeEdgeArtifactTransferBackend {
     pub(super) stages: crate::artifact::ArtifactTransferStageStore,
     pub(super) permissions: Arc<crate::permission::PermissionBroker>,
     pub(super) poll_interval: std::time::Duration,
+    pub(super) approval_coordinator: Option<Arc<EdgeApprovalCoordinator>>,
+    pub(super) attachment_store: Option<(Arc<dyn crate::memory::EventStore>, PathBuf)>,
 }
 
 impl RuntimeEdgeArtifactTransferBackend {
@@ -425,19 +536,38 @@ impl RuntimeEdgeArtifactTransferBackend {
             stages,
             permissions,
             poll_interval: std::time::Duration::from_millis(250),
+            approval_coordinator: None,
+            attachment_store: None,
         }
+    }
+
+    pub fn with_approval_coordinator(mut self, coordinator: Arc<EdgeApprovalCoordinator>) -> Self {
+        self.approval_coordinator = Some(coordinator);
+        self
+    }
+
+    pub fn with_message_attachment_store(
+        mut self,
+        events: Arc<dyn crate::memory::EventStore>,
+        artifact_root: PathBuf,
+    ) -> Self {
+        self.attachment_store = Some((events, artifact_root));
+        self
     }
 
     async fn wait_for_edge_receipt(
         &self,
-        job_id: &str,
+        job: &ExecutionJobRecord,
+        command_target_id: &str,
     ) -> Result<crate::artifact::ArtifactTransferReceipt, TargetExecutionError> {
+        let job_id = &job.id;
+        let mut approval_escalations: u32 = 0;
         loop {
             if self
                 .jobs
                 .get_execution_job(job_id)
                 .await?
-                .is_some_and(|job| job.cancel_requested_at.is_some())
+                .is_some_and(|current| current.cancel_requested_at.is_some())
             {
                 let _ = self.store.request_edge_command_cancel(job_id).await?;
             }
@@ -466,6 +596,20 @@ impl RuntimeEdgeArtifactTransferBackend {
                         .error
                         .unwrap_or_else(|| "Edge Artifact transfer outcome is unknown".to_string())
                         .into())
+                }
+                EdgeCommandStatus::Claimed
+                    if command.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY) =>
+                {
+                    resolve_transfer_approval_wait(
+                        &self.store,
+                        self.approval_coordinator.as_ref(),
+                        &mut approval_escalations,
+                        job,
+                        command_target_id,
+                        &command,
+                        "RuntimeEdgeArtifactTransferBackend",
+                    )
+                    .await?;
                 }
                 EdgeCommandStatus::Queued
                 | EdgeCommandStatus::Claimed
@@ -566,40 +710,121 @@ impl ArtifactTransferExecutionBackend for RuntimeEdgeArtifactTransferBackend {
         let (direction, channel, command_target, provider_node_id) = if routes.source.backend_kind
             == ExecutionTargetKind::InProcessLocal
         {
-            let source = self
-                .authorize_runtime_endpoint(request, crate::permission::FilesystemAccess::Read)
-                .await?;
-            let stage = self
-                .stages
-                .prepare_stage_path(
-                    &job.id,
-                    crate::artifact::ArtifactTransferStageKind::RuntimeSource,
+            let attachment_loaded = if crate::model_input::parse_attachment_uri(
+                &request.source.path,
+            )
+            .is_some()
+            {
+                let (events, artifact_root) = self.attachment_store.as_ref().ok_or(
+                    "Runtime Artifact transfer cannot resolve attachment URI without attachment_store",
+                )?;
+                let (_meta, loaded) = crate::model_input::load_context_attachment_by_uri(
+                    events.as_ref(),
+                    artifact_root,
+                    &job.context_id,
+                    &request.source.path,
                 )
                 .await?;
-            let staged = spool_local_artifact(&source, &stage, &self.permissions.profile()).await?;
-            if request
-                .expected_source_digest
-                .as_deref()
-                .is_some_and(|expected| expected != staged.logical_digest())
+                Some(loaded)
+            } else if crate::model_input::parse_runtime_attachment_workspace_path(
+                &request.source.path,
+                &job.session_id,
+            )
+            .is_some()
             {
-                return Err(format!(
-                    "Artifact source digest conflict: expected '{}', actual '{}'",
-                    request
+                if let Some((events, artifact_root)) = self.attachment_store.as_ref() {
+                    crate::model_input::try_load_context_attachment_by_workspace_path(
+                        events.as_ref(),
+                        artifact_root,
+                        &job.context_id,
+                        &job.session_id,
+                        &request.source.path,
+                    )
+                    .await?
+                    .map(|(_meta, loaded)| loaded)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let (payload_kind, payload_digest, payload_size_bytes) =
+                if let Some(loaded) = attachment_loaded {
+                    let stage = self
+                        .stages
+                        .prepare_stage_path(
+                            &job.id,
+                            crate::artifact::ArtifactTransferStageKind::RuntimeSource,
+                        )
+                        .await?;
+                    if let Some(parent) = stage.parent() {
+                        tokio::fs::create_dir_all(parent).await?;
+                    }
+                    tokio::fs::write(&stage, &loaded.data).await?;
+                    let digest = format!("sha256:{:x}", Sha256::digest(&loaded.data));
+                    if request
                         .expected_source_digest
                         .as_deref()
-                        .unwrap_or_default(),
-                    staged.logical_digest()
-                )
-                .into());
-            }
+                        .is_some_and(|expected| expected != digest)
+                    {
+                        return Err(format!(
+                            "Artifact source digest conflict: expected '{}', actual '{}'",
+                            request.expected_source_digest.as_deref().unwrap_or_default(),
+                            digest
+                        )
+                        .into());
+                    }
+                    (
+                        EdgeArtifactPayloadKind::File,
+                        digest,
+                        loaded.data.len() as u64,
+                    )
+                } else {
+                    let source = self
+                        .authorize_runtime_endpoint(
+                            request,
+                            crate::permission::FilesystemAccess::Read,
+                        )
+                        .await?;
+                    let stage = self
+                        .stages
+                        .prepare_stage_path(
+                            &job.id,
+                            crate::artifact::ArtifactTransferStageKind::RuntimeSource,
+                        )
+                        .await?;
+                    let staged =
+                        spool_local_artifact(&source, &stage, &self.permissions.profile()).await?;
+                    if request
+                        .expected_source_digest
+                        .as_deref()
+                        .is_some_and(|expected| expected != staged.logical_digest())
+                    {
+                        return Err(format!(
+                            "Artifact source digest conflict: expected '{}', actual '{}'",
+                            request
+                                .expected_source_digest
+                                .as_deref()
+                                .unwrap_or_default(),
+                            staged.logical_digest()
+                        )
+                        .into());
+                    }
+                    (
+                        staged.kind.into(),
+                        staged.payload_digest,
+                        staged.payload_size_bytes,
+                    )
+                };
             let edge = &routes.destination;
             (
                 EdgeArtifactDataDirection::RuntimeToEdge,
                 EdgeArtifactDataChannel {
                     direction: EdgeArtifactDataDirection::RuntimeToEdge,
-                    payload_kind: staged.kind.into(),
-                    expected_digest: Some(staged.payload_digest),
-                    size_bytes: Some(staged.payload_size_bytes),
+                    payload_kind,
+                    expected_digest: Some(payload_digest),
+                    size_bytes: Some(payload_size_bytes),
+                    max_size_bytes: None,
                 },
                 edge.target_id.clone(),
                 edge.provider_node_id
@@ -619,6 +844,7 @@ impl ArtifactTransferExecutionBackend for RuntimeEdgeArtifactTransferBackend {
                     // the Tool Receipt after materialization.
                     expected_digest: None,
                     size_bytes: None,
+                    max_size_bytes: None,
                 },
                 edge.target_id.clone(),
                 edge.provider_node_id
@@ -628,17 +854,22 @@ impl ArtifactTransferExecutionBackend for RuntimeEdgeArtifactTransferBackend {
         };
         let mut route = edge_artifact_transfer_route_from_job(job, routes)?;
         attach_edge_artifact_data_channel(&mut route, &channel)?;
+        attach_edge_execution_authority(
+            self.approval_coordinator.as_ref(),
+            &job.session_id,
+            &mut route,
+        )?;
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: job.id.clone(),
-                target_id: command_target,
+                target_id: command_target.clone(),
                 provider_node_id,
                 tool_name: crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.to_string(),
                 arguments: crate::artifact::execution_arguments_from_transfer_request(request)?,
                 route,
             })
             .await?;
-        let mut receipt = self.wait_for_edge_receipt(&job.id).await?;
+        let mut receipt = self.wait_for_edge_receipt(job, &command_target).await?;
 
         if direction == EdgeArtifactDataDirection::EdgeToRuntime {
             let logical_digest = receipt
@@ -705,6 +936,7 @@ pub struct EdgeRelayArtifactTransferBackend {
     pub(super) stages: crate::artifact::ArtifactTransferStageStore,
     pub(super) poll_interval: std::time::Duration,
     pub(super) claimant_id: String,
+    pub(super) approval_coordinator: Option<Arc<EdgeApprovalCoordinator>>,
 }
 
 impl EdgeRelayArtifactTransferBackend {
@@ -719,7 +951,13 @@ impl EdgeRelayArtifactTransferBackend {
             stages,
             poll_interval: std::time::Duration::from_millis(250),
             claimant_id: new_artifact_relay_claimant_id(),
+            approval_coordinator: None,
         }
+    }
+
+    pub fn with_approval_coordinator(mut self, coordinator: Arc<EdgeApprovalCoordinator>) -> Self {
+        self.approval_coordinator = Some(coordinator);
+        self
     }
 
     async fn create_and_claim_leg(
@@ -878,6 +1116,11 @@ impl EdgeRelayArtifactTransferBackend {
     ) -> Result<crate::artifact::ArtifactTransferReceipt, TargetExecutionError> {
         let mut command_route = edge_artifact_transfer_route_from_job(leg_job, routes)?;
         attach_edge_artifact_data_channel(&mut command_route, &channel)?;
+        attach_edge_execution_authority(
+            self.approval_coordinator.as_ref(),
+            &leg_job.session_id,
+            &mut command_route,
+        )?;
         self.edges
             .create_edge_command(NewEdgeCommand {
                 job_id: leg_job.id.clone(),
@@ -891,6 +1134,7 @@ impl EdgeRelayArtifactTransferBackend {
                 route: command_route,
             })
             .await?;
+        let mut approval_escalations: u32 = 0;
         loop {
             if self
                 .jobs
@@ -924,6 +1168,20 @@ impl EdgeRelayArtifactTransferBackend {
                     return Err(crate::artifact::ArtifactTransferCancelled.into())
                 }
                 EdgeCommandStatus::Lost => return Err("Edge relay leg outcome lost".into()),
+                EdgeCommandStatus::Claimed
+                    if command.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY) =>
+                {
+                    resolve_transfer_approval_wait(
+                        &self.edges,
+                        self.approval_coordinator.as_ref(),
+                        &mut approval_escalations,
+                        leg_job,
+                        &route.target_id,
+                        &command,
+                        "EdgeRelayArtifactTransferBackend",
+                    )
+                    .await?;
+                }
                 _ => {
                     self.edges
                         .wait_for_edge_command_change(self.poll_interval)
@@ -993,6 +1251,7 @@ impl ArtifactTransferExecutionBackend for EdgeRelayArtifactTransferBackend {
                     payload_kind: EdgeArtifactPayloadKind::Detect,
                     expected_digest: None,
                     size_bytes: None,
+                    max_size_bytes: None,
                 },
             )
             .await;
@@ -1092,6 +1351,7 @@ impl ArtifactTransferExecutionBackend for EdgeRelayArtifactTransferBackend {
                     payload_kind,
                     expected_digest: Some(payload_digest),
                     size_bytes: Some(payload_size),
+                    max_size_bytes: None,
                 },
             )
             .await;

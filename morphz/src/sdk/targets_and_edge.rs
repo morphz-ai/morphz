@@ -1407,6 +1407,24 @@ impl MorphzSdk {
         Ok(file)
     }
 
+    /// Read an authorized file on demand from the Session's resolved
+    /// Execution Target (local or remote Edge Node) without creating a grant
+    /// or model request.
+    pub async fn read_session_target_file(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        request: crate::runtime::SessionTargetFileRead,
+    ) -> SdkResult<crate::runtime::SessionTargetFileBytes> {
+        self.authorize_session(principal_id, session_id).await?;
+        let file = self
+            .runtime
+            .read_session_target_file(principal_id, session_id, request)
+            .await?;
+        self.authorize_session(principal_id, session_id).await?;
+        Ok(file)
+    }
+
     /// Read-only PTY projection. The initiating Human, Session membership and
     /// exact Context are checked before and after any physical screen read.
     pub async fn session_terminals(

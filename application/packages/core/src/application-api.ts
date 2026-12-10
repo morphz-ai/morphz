@@ -224,6 +224,7 @@ export const applicationMethods = [
   "reader.command",
   "reader.ocr",
   "execution.snapshot",
+  "session-files.read",
   "user-input.read",
   "terminal.catalog",
   "terminal.read",

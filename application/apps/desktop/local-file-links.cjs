@@ -108,4 +108,146 @@ function createLocalFileOpener({ requireMain, shell, isLocal, allowedRoots = nul
     return { action: "opened" };
   };
 }
-module.exports = { createLocalFileOpener };
+const MAX_REMOTE_FILE_BYTES = 32 * 1024 * 1024;
+const REMOTE_FILE_CACHE_DIR = "morphz-remote-files";
+const REMOTE_FILE_CACHE_LIMIT = 50;
+const SCRIPT_PREVIEW_EXTENSIONS = new Set([
+  ".py",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".fish",
+  ".ps1",
+  ".rb",
+  ".pl",
+  ".php",
+]);
+const REMOTE_REVEAL_EXTENSIONS = new Set([
+  ".app",
+  ".dmg",
+  ".pkg",
+  ".exe",
+  ".msi",
+  ".bat",
+  ".cmd",
+  ".com",
+  ".scr",
+  ".jar",
+  ".command",
+  ".workflow",
+  ".action",
+  ".bin",
+  ".run",
+  ".deb",
+  ".rpm",
+  ".appimage",
+  ".so",
+  ".dylib",
+  ".dll",
+]);
+
+function sanitizeRemoteFilename(rawName) {
+  const base = String(rawName ?? "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter(Boolean)
+    .pop() ?? "";
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f]/g, "_")
+    .replace(/^\.+/, "")
+    .trim();
+  if (!cleaned || cleaned === "." || cleaned === "..") return "file";
+  return cleaned.slice(0, 180);
+}
+
+function remoteFileExtension(name) {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return "";
+  return name.slice(dot).toLowerCase();
+}
+
+function createRemoteFileOpener({
+  requireMain,
+  shell,
+  tempDir = require("node:os").tmpdir(),
+}) {
+  const fs = require("node:fs");
+  const nodePath = require("node:path");
+  return async (event, rawPayload) => {
+    requireMain(event);
+    if (!rawPayload || typeof rawPayload !== "object") {
+      throw new Error("无效的远程文件请求。");
+    }
+    const sha256 = String(rawPayload.sha256 ?? "").trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(sha256)) {
+      throw new Error("远程文件校验摘要无效。");
+    }
+    const rawBytes = rawPayload.bytes;
+    let buf;
+    if (rawBytes instanceof Uint8Array) {
+      buf = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+    } else if (rawBytes instanceof ArrayBuffer) {
+      buf = Buffer.from(rawBytes);
+    } else if (ArrayBuffer.isView(rawBytes)) {
+      buf = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+    } else {
+      throw new Error("远程文件内容格式无效。");
+    }
+    if (buf.byteLength > MAX_REMOTE_FILE_BYTES) {
+      throw new Error("文件超过单次打开上限（32 MiB）。");
+    }
+    const safeName = sanitizeRemoteFilename(rawPayload.name);
+    const ext = remoteFileExtension(safeName);
+    if (SCRIPT_PREVIEW_EXTENSIONS.has(ext)) {
+      return { action: "preview" };
+    }
+    const cacheRoot = nodePath.join(tempDir, REMOTE_FILE_CACHE_DIR);
+    fs.mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(cacheRoot, 0o700);
+    } catch {}
+    const slotDir = nodePath.join(cacheRoot, sha256.slice(0, 16));
+    fs.mkdirSync(slotDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(slotDir, 0o700);
+    } catch {}
+    const targetPath = nodePath.join(slotDir, safeName);
+    const stagePath = nodePath.join(slotDir, `.tmp-${process.pid}-${Date.now()}`);
+    fs.writeFileSync(stagePath, buf, { mode: 0o600 });
+    fs.renameSync(stagePath, targetPath);
+    try {
+      fs.chmodSync(targetPath, 0o600);
+    } catch {}
+
+    // Prune older cache directories beyond REMOTE_FILE_CACHE_LIMIT.
+    try {
+      const entries = fs
+        .readdirSync(cacheRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name !== sha256.slice(0, 16))
+        .map((d) => {
+          const full = nodePath.join(cacheRoot, d.name);
+          const mtimeMs = fs.statSync(full).mtimeMs;
+          return { full, mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of entries.slice(REMOTE_FILE_CACHE_LIMIT - 1)) {
+        fs.rmSync(stale.full, { recursive: true, force: true });
+      }
+    } catch {}
+
+    if (REMOTE_REVEAL_EXTENSIONS.has(ext)) {
+      shell.showItemInFolder(targetPath);
+      return { action: "revealed" };
+    }
+    const openError = await shell.openPath(targetPath);
+    if (openError) {
+      throw new Error(`无法用系统应用打开文件：${openError}`);
+    }
+    return { action: "opened" };
+  };
+}
+
+module.exports = { createLocalFileOpener, createRemoteFileOpener };

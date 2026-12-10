@@ -578,7 +578,7 @@ test("cloudProxyAuth 强制代理密钥鉴权、放行跨站导航并允许个�
     assert.equal(boot.csrfToken, expectedCsrf);
     assert.equal(boot.capabilities.modelSettings, true);
 
-    // 4. Cross-site top-level GET navigation allowed with navigate mode; API calls still blocked
+    // 4. Cross-site top-level GET navigation allowed with navigate mode (or Fetch-rewritten document dest); API & subresource calls still blocked
     const navRes = await rawGet("/", {
       Host: "app.internal",
       "x-morphz-cloud-proxy-token": proxyToken,
@@ -586,6 +586,22 @@ test("cloudProxyAuth 强制代理密钥鉴权、放行跨站导航并允许个�
       "sec-fetch-mode": "navigate",
     });
     assert.equal(navRes.status, 200);
+    const rewrittenDocNav = await rawGet("/", {
+      Host: "app.internal",
+      "x-morphz-cloud-proxy-token": proxyToken,
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "document",
+    });
+    assert.equal(rewrittenDocNav.status, 200);
+    const crossSiteIframe = await rawGet("/", {
+      Host: "app.internal",
+      "x-morphz-cloud-proxy-token": proxyToken,
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "iframe",
+    });
+    assert.equal(crossSiteIframe.status, 403);
     const crossSiteApi = await rawGet("/api/platform/bootstrap", {
       Host: "app.internal",
       "x-morphz-cloud-proxy-token": proxyToken,
@@ -593,6 +609,14 @@ test("cloudProxyAuth 强制代理密钥鉴权、放行跨站导航并允许个�
       "sec-fetch-mode": "cors",
     });
     assert.equal(crossSiteApi.status, 403);
+    const crossSiteApiNavSpoof = await rawGet("/api/platform/bootstrap", {
+      Host: "app.internal",
+      "x-morphz-cloud-proxy-token": proxyToken,
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    });
+    assert.equal(crossSiteApiNavSpoof.status, 403);
 
     // 5. POST /api/connection/check exposes modelSettingsAvailable=true
     const checkRes = await fetch(origin + "/api/connection/check", {

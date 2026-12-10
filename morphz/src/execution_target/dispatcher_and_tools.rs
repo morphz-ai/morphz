@@ -39,6 +39,8 @@ pub struct ExecutionTargetDispatcher {
     pub(super) backends: RwLock<HashMap<ExecutionTargetKind, Arc<dyn ExecutionTargetBackend>>>,
     pub(super) artifact_transfer_backends:
         RwLock<HashMap<String, Arc<dyn ArtifactTransferExecutionBackend>>>,
+    pub(super) message_attachment_store:
+        Option<(Arc<dyn crate::memory::EventStore>, PathBuf, usize)>,
 }
 
 impl ExecutionTargetDispatcher {
@@ -51,7 +53,107 @@ impl ExecutionTargetDispatcher {
             authorizations,
             backends: RwLock::new(HashMap::new()),
             artifact_transfer_backends: RwLock::new(HashMap::new()),
+            message_attachment_store: None,
         }
+    }
+
+    pub fn target_store(&self) -> &Arc<dyn ExecutionTargetStore> {
+        &self.targets
+    }
+
+    pub fn with_message_attachment_store(
+        mut self,
+        events: Arc<dyn crate::memory::EventStore>,
+        artifact_root: PathBuf,
+        max_attachment_bytes: usize,
+    ) -> Self {
+        self.message_attachment_store = Some((events, artifact_root, max_attachment_bytes.max(1)));
+        self
+    }
+
+    fn parse_runtime_attachment_read(
+        arguments: &str,
+        session_id: &str,
+    ) -> Option<(crate::tool::ReadFileArgs, bool)> {
+        let invocation = super::routing_and_policy::split_target_argument(arguments).ok()?;
+        let args: crate::tool::ReadFileArgs =
+            serde_json::from_str(&invocation.tool_arguments).ok()?;
+        if crate::model_input::parse_attachment_uri(&args.path).is_some() {
+            return Some((args, true));
+        }
+        if crate::model_input::parse_runtime_attachment_workspace_path(&args.path, session_id)
+            .is_some()
+        {
+            return Some((args, false));
+        }
+        None
+    }
+
+    async fn try_execute_runtime_attachment_read(
+        &self,
+        job: &ExecutionJobRecord,
+        tool: &Arc<dyn Tool>,
+        arguments: &str,
+        target: &ExecutionTargetRecord,
+    ) -> Result<Option<Box<ToolExecutionResult>>, TargetExecutionError> {
+        if tool.name() != "read" {
+            return Ok(None);
+        }
+        let Some((args, is_uri)) = Self::parse_runtime_attachment_read(arguments, &job.session_id)
+        else {
+            return Ok(None);
+        };
+        if !is_uri
+            && target.kind == ExecutionTargetKind::InProcessLocal
+            && target.status == ExecutionTargetStatus::Online
+            && target.capabilities.iter().any(|name| name == "read")
+        {
+            return Ok(None);
+        }
+        let Some((events, artifact_root, configured_max)) = &self.message_attachment_store else {
+            return Ok(None);
+        };
+        let max_bytes = tool
+            .max_model_input_attachment_bytes()
+            .unwrap_or(*configured_max);
+        if is_uri {
+            let (_meta, loaded) = crate::model_input::load_context_attachment_by_uri(
+                events.as_ref(),
+                artifact_root,
+                &job.context_id,
+                &args.path,
+            )
+            .await?;
+            return Ok(Some(crate::tool::format_read_bytes_result(
+                &args,
+                &loaded.name,
+                loaded.data,
+                max_bytes,
+                Some(&args.path),
+            )?));
+        }
+        if let Some((_meta, loaded)) =
+            crate::model_input::try_load_context_attachment_by_workspace_path(
+                events.as_ref(),
+                artifact_root,
+                &job.context_id,
+                &job.session_id,
+                &args.path,
+            )
+            .await?
+        {
+            return Ok(Some(crate::tool::format_read_bytes_result(
+                &args,
+                &loaded.name,
+                loaded.data,
+                max_bytes,
+                None,
+            )?));
+        }
+        Ok(Some(ToolExecutionResult::text(format!(
+            "System error: read failed because file path '{}' does not exist; verify the path.",
+            args.path
+        ))))
     }
 
     pub fn register_backend(&self, backend: Arc<dyn ExecutionTargetBackend>) {
@@ -133,7 +235,11 @@ impl ExecutionTargetDispatcher {
         }
         if target.id == DEFAULT_EXECUTION_TARGET_ID
             && (!target.status.accepts_jobs()
-                || !target.capabilities.iter().any(|name| name == tool.name()))
+                || (!target.capabilities.iter().any(|name| name == tool.name())
+                    && !(tool.name() == "read"
+                        && self.message_attachment_store.is_some()
+                        && Self::parse_runtime_attachment_read(arguments, &job.session_id)
+                            .is_some_and(|(_, is_uri)| is_uri))))
         {
             return Err(Box::new(ExecutionTargetRequired));
         }
@@ -156,6 +262,12 @@ impl ExecutionTargetDispatcher {
             &job.thread_id,
         )
         .await?;
+        if let Some(result) = self
+            .try_execute_runtime_attachment_read(job, &tool, arguments, &target)
+            .await?
+        {
+            return Ok(result);
+        }
         target.provider_node_id = route.provider_node_id;
         target.kind = route.backend_kind;
         target.policy_digest = route.policy_digest;
@@ -267,6 +379,15 @@ impl ExecutionTargetDispatcher {
             .into());
         }
         if !target.capabilities.iter().any(|name| name == tool_name) {
+            if tool_name == "read"
+                && self.message_attachment_store.is_some()
+                && super::routing_and_policy::split_target_argument(arguments)
+                    .ok()
+                    .and_then(|inv| serde_json::from_str::<crate::tool::ReadFileArgs>(&inv.tool_arguments).ok())
+                    .is_some_and(|args| crate::model_input::parse_attachment_uri(&args.path).is_some())
+            {
+                return Ok(target);
+            }
             if target.id == DEFAULT_EXECUTION_TARGET_ID
                 && matches!(
                     target.metadata["availability"].as_str(),

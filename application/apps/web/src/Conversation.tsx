@@ -1310,6 +1310,8 @@ export function Conversation({
                                 resourceScope={{
                                   projectId: reply!.projectId,
                                   conversationId: reply!.conversationId,
+                                  threadId: reply?.threadId,
+                                  rootTurnId: reply?.rootId ?? undefined,
                                 }}
                                 state={state}
                                 catalog={client.contentCatalog}
@@ -1332,6 +1334,8 @@ export function Conversation({
                               resourceScope={{
                                 projectId: reply!.projectId,
                                 conversationId: reply!.conversationId,
+                                threadId: reply?.threadId,
+                                rootTurnId: reply?.rootId ?? undefined,
                               }}
                               state={state}
                               catalog={client.contentCatalog}

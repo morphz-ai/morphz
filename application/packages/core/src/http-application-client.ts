@@ -17,6 +17,7 @@ import {
   type CognitiveAppViewApplicationRequest,
   type CognitiveAppViewApplicationResponse,
 } from "./cognitive-app-view-methods.js";
+import type { SessionTargetFileResult } from "./session-target-files.js";
 export { ApplicationRequestError } from "./application-api.js";
 export type { ApplicationCallOptions as CallOptions } from "./application-api.js";
 
@@ -233,7 +234,8 @@ export class HttpApplicationClient {
       data: BodyInit | undefined,
       verb = "GET",
       wav = false,
-      avatarBytes = false;
+      avatarBytes = false,
+      sessionFileBytes = false;
     const headers: Record<string, string> = {};
     const post = (value?: unknown) => {
       verb = "POST";
@@ -316,6 +318,11 @@ export class HttpApplicationClient {
       case "profile.avatar.read":
         path = "/api/profile/avatar?" + query(fields(params));
         avatarBytes = true;
+        break;
+      case "session-files.read":
+        path = "/api/session-files/read";
+        post(params);
+        sessionFileBytes = true;
         break;
       case "runtime.snapshot":
         path = "/api/platform/runtime-snapshot";
@@ -1176,6 +1183,38 @@ export class HttpApplicationClient {
       };
       const value: unknown = view
         ? await receiveView()
+        : sessionFileBytes
+          ? (() => {
+              const decodeHeader = (name: string, fallback: string) => {
+                const raw = response.headers.get(name);
+                if (!raw) return fallback;
+                try {
+                  return decodeURIComponent(raw);
+                } catch {
+                  return raw;
+                }
+              };
+              return response.arrayBuffer().then((buffer): SessionTargetFileResult => {
+                const bytes = new Uint8Array(buffer);
+                const parsedSize = Number(response.headers.get("X-Morphz-File-Size"));
+                return {
+                  name: decodeHeader("X-Morphz-File-Name", "file"),
+                  resolvedPath: decodeHeader("X-Morphz-File-Path", ""),
+                  targetId: decodeHeader("X-Morphz-File-Target-Id", "unknown"),
+                  targetName: decodeHeader("X-Morphz-File-Target-Name", "未知节点"),
+                  sha256: response.headers.get("X-Morphz-File-Sha256") ?? "",
+                  sizeBytes:
+                    Number.isFinite(parsedSize) && parsedSize >= 0
+                      ? parsedSize
+                      : bytes.byteLength,
+                  mediaType: decodeHeader(
+                    "X-Morphz-File-Media-Type",
+                    "application/octet-stream",
+                  ),
+                  bytes,
+                };
+              });
+            })().then((res) => res)
         : avatarBytes
           ? {
               bytes: new Uint8Array(await response.arrayBuffer()),

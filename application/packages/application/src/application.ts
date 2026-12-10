@@ -80,6 +80,7 @@ import type { WorkspaceStore } from "./store.js";
 import {
   RuntimeConversationHistoryUnavailable,
   RuntimeInputAdmissionUnconfirmed,
+  SessionTargetFileError,
   type RuntimeBridge,
 } from "./runtime.js";
 import type { BrowserBroker } from "./browser.js";
@@ -325,6 +326,12 @@ export function applicationFailure(error: unknown): ApplicationFailure {
     return {
       status: 503,
       code: "runtime_history_unavailable",
+      message: error.message,
+    };
+  if (error instanceof SessionTargetFileError)
+    return {
+      status: error.status,
+      code: error.code,
       message: error.message,
     };
   if (error instanceof CognitiveAppServiceError)
@@ -3726,6 +3733,15 @@ export class ApplicationSession {
     this.active();
     return value;
   }
+  async readSessionTargetFile(raw: unknown, signal?: AbortSignal) {
+    this.active();
+    const runtime = this.runtime();
+    const value = await runtime.as(this.access, () =>
+      runtime.readSessionTargetFile(raw, this.access, () => this.active(), signal),
+    );
+    this.active();
+    return value;
+  }
   async executionSnapshot(raw: unknown) {
     const runtime = this.runtime(),
       scope = executionReadScopeSchema.parse(raw);
@@ -5256,6 +5272,8 @@ export function invokeApplication(
       return session.executionSnapshot(params);
     case "user-input.read":
       return session.readUserInputTarget(params);
+    case "session-files.read":
+      return session.readSessionTargetFile(params, signal);
     case "terminal.catalog":
       return session.terminalCatalog(params);
     case "terminal.read":

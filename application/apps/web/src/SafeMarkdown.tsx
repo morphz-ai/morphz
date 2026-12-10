@@ -1,6 +1,7 @@
 import {
   createContext,
   memo,
+  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -11,6 +12,7 @@ import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
 import { MarkdownTextBlock } from "./MarkdownTextBlock.js";
 import { Button } from "./components/ui/index.js";
+import { RemoteFilePreviewModal } from "./RemoteFilePreviewModal.js";
 import { markdownRemarkPlugins } from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
 import { resolveCellUrlSync } from "./cell-direct.js";
@@ -28,6 +30,7 @@ import {
   sessionPermissionsSnapshotSchema,
   type SessionPermissionsRead,
 } from "../../../packages/core/src/session-permissions.js";
+import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import type { PlatformContent } from "./platform-client.js";
 import {
@@ -36,12 +39,21 @@ import {
   STREAM_TEXT_DURATION,
   type StreamTextState,
 } from "./streaming-text.js";
+type MarkdownResourceScope = SessionPermissionsRead & {
+  threadId?: string;
+  rootTurnId?: string;
+};
+
 const MarkdownScope = createContext<{
   state: Workspace;
   catalog?: readonly PlatformContent[];
   onOpen: (id: string, revision?: number) => void;
   copyable: boolean;
-  resourceScope?: SessionPermissionsRead;
+  resourceScope?: MarkdownResourceScope;
+  openRemoteFile?: (request: {
+    path: string;
+    targetId?: string;
+  }) => Promise<void>;
 } | null>(null);
 const markdownComponents = {
   pre: function MarkdownPre({ children }: { children?: ReactNode }) {
@@ -155,13 +167,18 @@ function Link({
   children,
   onOpen,
   resourceScope,
+  openRemoteFile,
 }: {
   href?: string;
   children: ReactNode;
   state: Workspace;
   catalog?: readonly PlatformContent[];
   onOpen: (id: string, revision?: number) => void;
-  resourceScope?: SessionPermissionsRead;
+  resourceScope?: MarkdownResourceScope;
+  openRemoteFile?: (request: {
+    path: string;
+    targetId?: string;
+  }) => Promise<void>;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -179,9 +196,11 @@ function Link({
           title={
             target
               ? `打开内容${target.revision ? ` · v${target.revision}` : ""}`
-              : relative
-                ? `在原会话的当前执行工作目录中打开：${relative}`
-                : `在本机打开：${path}`
+              : resourceScope && !window.morphzDesktop
+                ? `点击预览或下载：${relative ?? path}`
+                : relative
+                  ? `打开工作目录文件：${relative}`
+                  : `打开文件：${path}`
           }
           onClick={async () => {
             if (busy) return;
@@ -190,86 +209,111 @@ function Link({
             try {
               if (target) await onOpen(target.id, target.revision);
               else {
-                if (!window.morphzDesktop)
-                  throw new Error("本地文件请在本机桌面应用中打开。");
-                if (!window.morphzDesktop.openLocalFile)
-                  throw new Error("桌面组件需要重新启动后才能打开本地文件。");
-                let localPath = path;
-                const cloudState = window.morphzDesktop.cloud
-                  ? await window.morphzDesktop.cloud.state().catch(() => null)
-                  : null;
-                const inCloudMode = cloudState?.mode === "cloud";
-                if (relative || inCloudMode) {
-                  if (!resourceScope)
-                    throw new Error(
-                      inCloudMode
-                        ? "云端模式下缺少原会话执行来源，不能打开本机路径。"
-                        : "此相对文件链接缺少原会话的执行来源，无法安全定位。",
-                    );
-                  const permissions = sessionPermissionsSnapshotSchema.parse(
-                    await applicationCall(
-                      "session-permissions.read",
-                      resourceScope,
-                    ),
-                  );
-                  let allowedLocalTarget =
-                    permissions.workspace.targetId === "target-default";
-                  if (
-                    !allowedLocalTarget &&
-                    inCloudMode &&
-                    cloudState &&
-                    permissions.workspace.targetId
-                  ) {
-                    allowedLocalTarget =
-                      (cloudState.edge.state === "managed_online" ||
-                        cloudState.edge.state === "attached_external") &&
-                      cloudState.edge.targetId === permissions.workspace.targetId;
-                  }
-                  if (
-                    permissions.scope.projectId !== resourceScope.projectId ||
-                    permissions.scope.conversationId !==
-                      resourceScope.conversationId ||
-                    !permissions.workspace.ready ||
-                    !allowedLocalTarget ||
-                    !permissions.workspace.workspaceRoot
-                  )
-                    throw new Error(
-                      "原会话未连接可确认的本机执行节点，不能把远端或未知目录当作本机打开。",
-                    );
-                  if (relative) {
-                    localPath = resolveWorkspaceFileLink(
-                      relative,
-                      permissions.workspace.workspaceRoot,
-                    );
-                    if (!localPath)
-                      throw new Error("相对文件地址无效，文件未打开。");
-                  } else if (localPath) {
-                    const rawRoot = permissions.workspace.workspaceRoot.replace(
-                      /\\/g,
-                      "/",
-                    );
-                    const root =
-                      rawRoot === "/" ? "/" : rawRoot.replace(/\/+$/u, "");
-                    const normalized = localPath
-                      .replace(/\\/g, "/")
-                      .replace(/\/+$/u, "");
-                    const prefix = root === "/" ? "/" : `${root}/`;
-                    const insideRoot =
-                      root.length > 0 &&
-                      (normalized === root || normalized.startsWith(prefix));
-                    if (!insideRoot)
+                const requestedPath = path ?? relative!;
+                if (window.morphzDesktop?.openLocalFile) {
+                  let localPath = path;
+                  let resolvedTargetId: string | undefined;
+                  let canOpenLocally = true;
+                  const cloudState = window.morphzDesktop.cloud
+                    ? await window.morphzDesktop.cloud.state().catch(() => null)
+                    : null;
+                  const inCloudMode = cloudState?.mode === "cloud";
+                  if (relative || inCloudMode) {
+                    if (!resourceScope) {
                       throw new Error(
-                        "云端模式下仅允许打开当前本机执行节点工作目录内的文件。",
+                        inCloudMode
+                          ? "云端模式下缺少原会话执行来源，不能打开本机路径。"
+                          : "此相对文件链接缺少原会话的执行来源，无法安全定位。",
                       );
+                    }
+                    const permissions = sessionPermissionsSnapshotSchema.parse(
+                      await applicationCall(
+                        "session-permissions.read",
+                        resourceScope,
+                      ),
+                    );
+                    resolvedTargetId = permissions.workspace.targetId ?? undefined;
+                    let allowedLocalTarget =
+                      permissions.workspace.targetId === "target-default";
+                    if (
+                      !allowedLocalTarget &&
+                      inCloudMode &&
+                      cloudState &&
+                      permissions.workspace.targetId
+                    ) {
+                      allowedLocalTarget =
+                        (cloudState.edge.state === "managed_online" ||
+                          cloudState.edge.state === "attached_external") &&
+                        cloudState.edge.targetId ===
+                          permissions.workspace.targetId;
+                    }
+                    if (
+                      permissions.scope.projectId !== resourceScope.projectId ||
+                      permissions.scope.conversationId !==
+                        resourceScope.conversationId ||
+                      !permissions.workspace.ready ||
+                      !allowedLocalTarget ||
+                      !permissions.workspace.workspaceRoot
+                    ) {
+                      canOpenLocally = false;
+                    } else if (relative) {
+                      localPath = resolveWorkspaceFileLink(
+                        relative,
+                        permissions.workspace.workspaceRoot,
+                      );
+                      if (!localPath) {
+                        throw new Error("相对文件地址无效，文件未打开。");
+                      }
+                    } else if (localPath) {
+                      const rawRoot =
+                        permissions.workspace.workspaceRoot.replace(/\\/g, "/");
+                      const root =
+                        rawRoot === "/" ? "/" : rawRoot.replace(/\/+$/u, "");
+                      const normalized = localPath
+                        .replace(/\\/g, "/")
+                        .replace(/\/+$/u, "");
+                      const prefix = root === "/" ? "/" : `${root}/`;
+                      const insideRoot =
+                        root.length > 0 &&
+                        (normalized === root || normalized.startsWith(prefix));
+                      if (!insideRoot) {
+                        canOpenLocally = false;
+                      }
+                    }
                   }
-                }
-                const result = await window.morphzDesktop.openLocalFile(
-                  localPath!,
-                );
-                if (result.action === "revealed")
-                  setError(
-                    "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。",
+                  if (canOpenLocally && localPath) {
+                    try {
+                      const result =
+                        await window.morphzDesktop.openLocalFile(localPath);
+                      if (result.action === "revealed")
+                        setError(
+                          "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。",
+                        );
+                      return;
+                    } catch (localError) {
+                      if (!resourceScope || !openRemoteFile) {
+                        throw localError;
+                      }
+                    }
+                  }
+                  if (resourceScope && openRemoteFile) {
+                    await openRemoteFile({
+                      path: requestedPath,
+                      targetId: resolvedTargetId,
+                    });
+                    return;
+                  }
+                  throw new Error(
+                    "原会话未连接可确认的本机执行节点，且缺少远程代理来源，无法打开该文件。",
                   );
+                }
+                if (resourceScope && openRemoteFile) {
+                  await openRemoteFile({ path: requestedPath });
+                  return;
+                }
+                if (!window.morphzDesktop)
+                  throw new Error("缺少原会话来源，无法打开该文件。");
+                throw new Error("桌面组件需要重新启动后才能打开本地文件。");
               }
             } catch (cause) {
               setError(resourceLinkError(cause));
@@ -394,15 +438,119 @@ export function SafeMarkdown({
   documentTitle?: string;
   streaming?: boolean;
   copyable?: boolean;
-  resourceScope?: SessionPermissionsRead;
+  resourceScope?: MarkdownResourceScope;
 }) {
+  const [previewFile, setPreviewFile] = useState<SessionTargetFileResult | null>(
+    null,
+  );
+  const [loadingPath, setLoadingPath] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<{
+    path: string;
+    message: string;
+    targetId?: string;
+  } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const closePreview = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoadingPath(null);
+    setPreviewFile(null);
+    setPreviewError(null);
+  }, []);
+
+  const openRemoteFile = useCallback(
+    async ({ path, targetId }: { path: string; targetId?: string }) => {
+      if (!resourceScope) {
+        throw new Error("缺少原会话来源，无法打开该文件。");
+      }
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setPreviewFile(null);
+      setPreviewError(null);
+      setLoadingPath(path);
+      try {
+        const file = (await applicationCall(
+          "session-files.read",
+          {
+            projectId: resourceScope.projectId,
+            conversationId: resourceScope.conversationId,
+            path,
+            ...(targetId ? { targetId } : {}),
+            ...(resourceScope.threadId
+              ? { threadId: resourceScope.threadId }
+              : {}),
+            ...(resourceScope.rootTurnId
+              ? { rootTurnId: resourceScope.rootTurnId }
+              : {}),
+          },
+          { signal: controller.signal },
+        )) as SessionTargetFileResult;
+        if (controller.signal.aborted) return;
+        if (window.morphzDesktop?.openRemoteFile) {
+          const desktopResult = await window.morphzDesktop.openRemoteFile({
+            name: file.name,
+            sha256: file.sha256,
+            mediaType: file.mediaType,
+            bytes: file.bytes,
+          });
+          if (controller.signal.aborted) return;
+          if (
+            desktopResult.action === "opened" ||
+            desktopResult.action === "revealed"
+          ) {
+            setLoadingPath(null);
+            return;
+          }
+        }
+        setLoadingPath(null);
+        setPreviewFile(file);
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        setLoadingPath(null);
+        setPreviewError({
+          path,
+          targetId,
+          message: resourceLinkError(cause),
+        });
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+      }
+    },
+    [resourceScope],
+  );
+
   return (
     <MarkdownScope.Provider
-      value={{ state, catalog, onOpen, copyable, resourceScope }}
+      value={{ state, catalog, onOpen, copyable, resourceScope, openRemoteFile }}
     >
       <MarkdownBody documentTitle={documentTitle} streaming={streaming}>
         {children}
       </MarkdownBody>
+      {previewFile || loadingPath || previewError ? (
+        <RemoteFilePreviewModal
+          file={previewFile}
+          loading={loadingPath ? { path: loadingPath } : null}
+          error={
+            previewError
+              ? { path: previewError.path, message: previewError.message }
+              : null
+          }
+          onClose={closePreview}
+          onRetry={
+            previewError
+              ? () =>
+                  void openRemoteFile({
+                    path: previewError.path,
+                    targetId: previewError.targetId,
+                  })
+              : undefined
+          }
+        />
+      ) : null}
     </MarkdownScope.Provider>
   );
 }

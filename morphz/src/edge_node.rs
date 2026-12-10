@@ -2771,6 +2771,12 @@ fn prepare_edge_proxy_artifact_transfer_command(
             EDGE_EXECUTION_SCOPE_KEY.to_string(),
             serde_json::to_value(scope)?,
         );
+    if let Some(authority) = command.route.get(EDGE_EXECUTION_AUTHORITY_KEY).cloned() {
+        route
+            .as_object_mut()
+            .ok_or("Edge Artifact proxy Route must be an object")?
+            .insert(EDGE_EXECUTION_AUTHORITY_KEY.to_string(), authority);
+    }
     let mut prepared = command.clone();
     prepared.target_id = localized.destination.target_id.clone();
     prepared.arguments = execution_arguments_from_transfer_request(&request)?;
@@ -2888,6 +2894,9 @@ fn prepare_edge_local_artifact_transfer_command(
         EDGE_EXECUTION_SCOPE_KEY.to_string(),
         serde_json::to_value(scope)?,
     );
+    if let Some(authority) = command.route.get(EDGE_EXECUTION_AUTHORITY_KEY).cloned() {
+        object.insert(EDGE_EXECUTION_AUTHORITY_KEY.to_string(), authority);
+    }
 
     let mut prepared = command.clone();
     prepared.arguments = execution_arguments_from_transfer_request(&request)?;
@@ -3964,6 +3973,7 @@ mod tests {
                     payload_kind: EdgeArtifactPayloadKind::File,
                     expected_digest: Some(content_digest.clone()),
                     size_bytes: Some(size_bytes),
+                    max_size_bytes: None,
                 },
             )
             .await
@@ -4288,6 +4298,7 @@ mod tests {
             payload_kind: EdgeArtifactPayloadKind::File,
             expected_digest: request.expected_source_digest.clone(),
             size_bytes: Some(7),
+            max_size_bytes: None,
         };
         crate::execution_target::attach_edge_artifact_data_channel(&mut route_value, &channel)
             .unwrap();
@@ -4333,6 +4344,7 @@ mod tests {
             payload_kind: EdgeArtifactPayloadKind::DirectoryArchive,
             expected_digest: Some(format!("sha256:{}", "b".repeat(64))),
             size_bytes: Some(11),
+            max_size_bytes: None,
         };
         let directory_stage = PathBuf::from("/runtime-owned/edge-local.tree");
         let directory_prepared = prepare_edge_local_artifact_transfer_command(
@@ -4393,6 +4405,7 @@ mod tests {
             payload_kind: EdgeArtifactPayloadKind::Detect,
             expected_digest: None,
             size_bytes: None,
+            max_size_bytes: None,
         };
         let (archive, payload_channel) = prepare_edge_artifact_upload(&stage, &output, &channel)
             .await

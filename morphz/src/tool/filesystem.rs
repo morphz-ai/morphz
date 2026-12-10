@@ -269,16 +269,16 @@ impl Default for ReadFileTool {
 }
 
 #[derive(Deserialize)]
-pub(in crate::tool) struct ReadFileArgs {
-    pub(in crate::tool) path: String,
-    pub(in crate::tool) offset: Option<usize>,
-    pub(in crate::tool) limit: Option<usize>,
-    pub(in crate::tool) expected_sha256: Option<String>,
-    pub(in crate::tool) start_line: Option<usize>,
-    pub(in crate::tool) end_line: Option<usize>,
-    pub(in crate::tool) query: Option<String>,
-    pub(in crate::tool) context_lines: Option<usize>,
-    pub(in crate::tool) max_matches: Option<usize>,
+pub(crate) struct ReadFileArgs {
+    pub(crate) path: String,
+    pub(crate) offset: Option<usize>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) expected_sha256: Option<String>,
+    pub(crate) start_line: Option<usize>,
+    pub(crate) end_line: Option<usize>,
+    pub(crate) query: Option<String>,
+    pub(crate) context_lines: Option<usize>,
+    pub(crate) max_matches: Option<usize>,
     #[serde(default)]
     pub(in crate::tool) approval_scope: ApprovalScope,
 }
@@ -386,7 +386,7 @@ impl Tool for ReadFileTool {
 
         ToolDefinition {
             name: "read".to_string(),
-            description: "Read a file (UTF-8 text returns a bounded page, default 8000 / max 12000 chars, SHA-256, next_offset; images return visual content with no text selectors)."
+            description: "Read a file (UTF-8 text returns a bounded page, default 8000 / max 12000 chars, SHA-256, next_offset; images return visual content with no text selectors). `path` also accepts Runtime chat attachment URIs (`morphz://attachment/<event_id>/<attachment_id>`)."
                 .to_string(),
             parameters: params_json,
         }
@@ -489,85 +489,112 @@ impl Tool for ReadFileTool {
                 )))
             }
         };
-        let sha256 = sha256_hex(&data);
-        if let Some(expected) = args.expected_sha256.as_deref() {
-            if expected != sha256 {
-                return Err(format!(
-                    "read version conflict: expected_sha256={expected}, actual_sha256={sha256}; the file changed, restart from offset 0 after inspecting the current version"
-                )
-                .into());
-            }
-        }
-        if let Some(media_type) = supported_image_media_type(&data) {
-            if args.offset.is_some()
-                || args.limit.is_some()
-                || args.start_line.is_some()
-                || args.end_line.is_some()
-                || args.query.is_some()
-                || args.context_lines.is_some()
-                || args.max_matches.is_some()
-            {
-                return Err("Image reads cannot use offset, limit, start_line, end_line, query, context_lines, or max_matches; pass only path (and optionally expected_sha256)".into());
-            }
-            if data.len() > self.max_model_input_attachment_bytes {
-                return Err(format!(
-                    "Image '{}' is {} bytes, exceeding the current per-file model-input limit of {} bytes",
-                    args.path,
-                    data.len(),
-                    self.max_model_input_attachment_bytes,
-                )
-                .into());
-            }
-            let name = absolute_path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .filter(|value| !value.is_empty())
-                .unwrap_or("image")
-                .to_string();
-            let text = serde_json::json!({
-                "kind": "model_visible_artifact",
-                "status": "loaded",
-                "path": args.path,
-                "name": name.clone(),
-                "media_type": media_type,
-                "size_bytes": data.len(),
-                "sha256": sha256,
-            })
+        let name = absolute_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("image")
             .to_string();
-            return Ok(ToolExecutionResult::with_attachments(
-                text,
-                vec![ModelAttachment {
-                    name,
-                    media_type: media_type.to_string(),
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(data),
-                }],
-            ));
-        }
+        format_read_bytes_result(
+            &args,
+            &name,
+            data,
+            self.max_model_input_attachment_bytes,
+            None,
+        )
+    }
+}
 
-        let content = String::from_utf8(data).map_err(|_| {
+pub(crate) fn format_read_bytes_result(
+    args: &ReadFileArgs,
+    display_name: &str,
+    data: Vec<u8>,
+    max_model_input_attachment_bytes: usize,
+    runtime_attachment_hint: Option<&str>,
+) -> Result<Box<ToolExecutionResult>, Box<dyn std::error::Error + Send + Sync>> {
+    let sha256 = sha256_hex(&data);
+    if let Some(expected) = args.expected_sha256.as_deref() {
+        if expected != sha256 {
+            return Err(format!(
+                "read version conflict: expected_sha256={expected}, actual_sha256={sha256}; the file changed, restart from offset 0 after inspecting the current version"
+            )
+            .into());
+        }
+    }
+    if let Some(media_type) = supported_image_media_type(&data) {
+        if args.offset.is_some()
+            || args.limit.is_some()
+            || args.start_line.is_some()
+            || args.end_line.is_some()
+            || args.query.is_some()
+            || args.context_lines.is_some()
+            || args.max_matches.is_some()
+        {
+            return Err("Image reads cannot use offset, limit, start_line, end_line, query, context_lines, or max_matches; pass only path (and optionally expected_sha256)".into());
+        }
+        if data.len() > max_model_input_attachment_bytes {
+            return Err(format!(
+                "Image '{}' is {} bytes, exceeding the current per-file model-input limit of {} bytes",
+                args.path,
+                data.len(),
+                max_model_input_attachment_bytes,
+            )
+            .into());
+        }
+        let name = if display_name.is_empty() {
+            "image".to_string()
+        } else {
+            display_name.to_string()
+        };
+        let text = serde_json::json!({
+            "kind": "model_visible_artifact",
+            "status": "loaded",
+            "path": args.path,
+            "name": name.clone(),
+            "media_type": media_type,
+            "size_bytes": data.len(),
+            "sha256": sha256,
+        })
+        .to_string();
+        return Ok(ToolExecutionResult::with_attachments(
+            text,
+            vec![ModelAttachment {
+                name,
+                media_type: media_type.to_string(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(data),
+            }],
+        ));
+    }
+
+    let content = String::from_utf8(data).map_err(|_| {
+        if let Some(uri) = runtime_attachment_hint {
+            format!(
+                "attachment '{display_name}' ({uri}) is neither UTF-8 text nor a supported JPEG, PNG, GIF, or WebP image; copy it to your execution node first using transfer(source={{target_id:\"target-default\", path:\"{uri}\"}}, destination={{target_id:\"<target_id>\", path:\"<workspace_relative_path>\"}})"
+            )
+        } else {
             format!(
                 "file '{}' is neither UTF-8 text nor a supported JPEG, PNG, GIF, or WebP image",
                 args.path
             )
-        })?;
-        let header = format!(
-            "[path={}, bytes={}, sha256={}]\n",
-            args.path,
-            content.len(),
-            sha256
-        );
-        let selected =
-            if args.query.is_none() && args.start_line.is_none() && args.end_line.is_none() {
-                content
-            } else {
-                select_file_lines(&content, &args)?
-            };
-        Ok(ToolExecutionResult::text(format!(
-            "{}{}",
-            header,
-            read_text_page(&selected, &args)?
-        )))
-    }
+        }
+    })?;
+    let header = format!(
+        "[path={}, bytes={}, sha256={}]\n",
+        args.path,
+        content.len(),
+        sha256
+    );
+    let selected =
+        if args.query.is_none() && args.start_line.is_none() && args.end_line.is_none() {
+            content
+        } else {
+            select_file_lines(&content, args)?
+        };
+    Ok(ToolExecutionResult::text(format!(
+        "{}{}",
+        header,
+        read_text_page(&selected, args)?
+    )))
 }
 
 pub(in crate::tool) fn supported_image_media_type(data: &[u8]) -> Option<&'static str> {

@@ -531,6 +531,10 @@ impl ContextEngine {
         self.session_store.clone()
     }
 
+    pub fn event_store(&self) -> Arc<dyn EventStore> {
+        Arc::clone(&self.store)
+    }
+
     pub(in crate::orchestrator::context) async fn context_id_for_session(
         &self,
         session_id: &str,

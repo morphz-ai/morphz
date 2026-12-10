@@ -905,10 +905,22 @@ pub(super) async fn handle_upload_edge_artifact(
         .size_bytes
         .is_some_and(|expected| expected != claimed_total)
         || channel
+            .max_size_bytes
+            .is_some_and(|max_size| claimed_total > max_size)
+        || channel
             .expected_digest
             .as_deref()
             .is_some_and(|expected| expected != claimed_digest)
     {
+        if channel
+            .max_size_bytes
+            .is_some_and(|max_size| claimed_total > max_size)
+        {
+            return error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Artifact upload exceeds the allowed file size limit",
+            );
+        }
         return error_response(
             StatusCode::CONFLICT,
             "upload declaration does not match the frozen channel",
@@ -1004,7 +1016,12 @@ pub(super) async fn handle_upload_edge_artifact(
         if channel
             .size_bytes
             .is_some_and(|expected| size_bytes > expected)
+            || channel
+                .max_size_bytes
+                .is_some_and(|max_size| size_bytes > max_size)
         {
+            drop(file);
+            let _ = tokio::fs::remove_file(&partial_path).await;
             return error_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Artifact upload exceeds the frozen size",
@@ -1259,6 +1276,96 @@ pub(super) async fn handle_execution_workspace_file(
         Ok(file) => ([(header::CACHE_CONTROL, "no-store")], Json(file)).into_response(),
         Err(error) => sdk_error_response(error),
     }
+}
+
+fn percent_encode_header_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let is_unreserved = byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+fn ascii_fallback_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "download".to_string()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+pub(super) async fn handle_read_session_target_file(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    Json(command): Json<crate::runtime::SessionTargetFileRead>,
+) -> Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    let file = match state
+        .sdk
+        .read_session_target_file(&principal.principal_id, &session_id, command)
+        .await
+    {
+        Ok(file) => file,
+        Err(error) => return sdk_error_response(error),
+    };
+
+    let encoded_name = percent_encode_header_value(&file.name);
+    let ascii_name = ascii_fallback_filename(&file.name);
+    let content_disposition = format!(
+        "attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded_name}"
+    );
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream")),
+            (header::CACHE_CONTROL, HeaderValue::from_static("private, no-store")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+            (header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'")),
+        ],
+        file.bytes,
+    )
+        .into_response();
+
+    let headers_mut = response.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&content_disposition) {
+        headers_mut.insert(header::CONTENT_DISPOSITION, v);
+    }
+    for (name, value) in [
+        ("x-morphz-file-name", encoded_name),
+        ("x-morphz-file-path", percent_encode_header_value(&file.resolved_path)),
+        ("x-morphz-file-target-id", percent_encode_header_value(&file.target_id)),
+        ("x-morphz-file-target-name", percent_encode_header_value(&file.target_name)),
+        ("x-morphz-file-sha256", file.sha256),
+        ("x-morphz-file-size", file.size_bytes.to_string()),
+        ("x-morphz-file-media-type", percent_encode_header_value(&file.media_type)),
+    ] {
+        if let Ok(v) = HeaderValue::from_str(&value) {
+            headers_mut.insert(header::HeaderName::from_static(name), v);
+        }
+    }
+    response
 }
 
 pub(super) async fn handle_execution_job_result(

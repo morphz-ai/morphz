@@ -817,10 +817,23 @@ impl MorphzRuntimeBuilder {
                     .as_secs()
                     .max(60),
             ));
-        let execution_targets = Arc::new(crate::execution_target::ExecutionTargetDispatcher::new(
-            Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
-            Arc::clone(&store) as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
-        ));
+        let message_attachment_root = PathBuf::from(&self.config.background_task.artifact_dir);
+        let message_attachment_root = if message_attachment_root.is_absolute() {
+            message_attachment_root
+        } else {
+            std::env::current_dir()?.join(message_attachment_root)
+        };
+        let execution_targets = Arc::new(
+            crate::execution_target::ExecutionTargetDispatcher::new(
+                Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
+                Arc::clone(&store) as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
+            )
+            .with_message_attachment_store(
+                Arc::clone(&store) as Arc<dyn EventStore>,
+                message_attachment_root.clone(),
+                self.config.model_input.max_artifact_bytes,
+            ),
+        );
         execution_targets
             .register_backend(Arc::new(crate::execution_target::InProcessLocalBackend));
         let edge_backend = Arc::new(
@@ -836,7 +849,8 @@ impl MorphzRuntimeBuilder {
         execution_targets.register_artifact_transfer_backend(Arc::new(
             crate::execution_target::EdgeProxyArtifactTransferBackend::new(
                 Arc::clone(&store) as Arc<dyn crate::memory::EdgeExecutionStore>
-            ),
+            )
+            .with_approval_coordinator(Arc::clone(&edge_approval_coordinator)),
         ));
         let artifact_transfer_stages = crate::artifact::ArtifactTransferStageStore::new(
             self.config.background_task.artifact_dir.clone(),
@@ -865,6 +879,11 @@ impl MorphzRuntimeBuilder {
                 Arc::clone(&store) as Arc<dyn crate::memory::ExecutionJobStore>,
                 artifact_transfer_stages.clone(),
                 Arc::clone(&permissions),
+            )
+            .with_approval_coordinator(Arc::clone(&edge_approval_coordinator))
+            .with_message_attachment_store(
+                Arc::clone(&store) as Arc<dyn EventStore>,
+                message_attachment_root.clone(),
             ),
         ));
         execution_targets.register_artifact_transfer_backend(Arc::new(
@@ -872,18 +891,13 @@ impl MorphzRuntimeBuilder {
                 Arc::clone(&store) as Arc<dyn crate::memory::EdgeExecutionStore>,
                 Arc::clone(&store) as Arc<dyn crate::memory::ExecutionJobStore>,
                 artifact_transfer_stages.clone(),
-            ),
+            )
+            .with_approval_coordinator(Arc::clone(&edge_approval_coordinator)),
         ));
         for backend in self.execution_target_backends {
             execution_targets.register_backend(backend);
         }
         let runtime_client = Arc::clone(&self.client);
-        let message_attachment_root = PathBuf::from(&self.config.background_task.artifact_dir);
-        let message_attachment_root = if message_attachment_root.is_absolute() {
-            message_attachment_root
-        } else {
-            std::env::current_dir()?.join(message_attachment_root)
-        };
         let orchestrator = Orchestrator::assemble_with_scheduler_kernel(
             Arc::clone(&bus),
             Arc::clone(&store) as Arc<dyn EventStore>,

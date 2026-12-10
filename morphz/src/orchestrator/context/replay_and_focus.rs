@@ -770,7 +770,7 @@ pub(in crate::orchestrator::context) fn event_text(event: &Event) -> String {
     if let Some(attachments) = attachments {
         let references = crate::model_input::public_attachment_references(attachments, &event.id);
         verified_blocks.push(format!(
-            "[Runtime-managed message attachments; workspace_path is an exact Agent-writable copy with the original filename. The immutable source remains in the Artifact Store. Use normal tools to inspect or transform the copy only when needed; no document content was pre-extracted.]\n{}",
+            "[Runtime-managed message attachments; pass `uri` (`morphz://attachment/...`) directly to `read` to inspect images or UTF-8 text on any target, or to `transfer` from `target-default` for binary documents; when `workspace_path` is present it is an exact Agent-writable local copy. The immutable source remains in the Artifact Store; no document content was pre-extracted.]\n{}",
             serde_json::Value::Array(references)
         ));
     }

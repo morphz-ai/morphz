@@ -148,7 +148,7 @@ export function ComposerExecutionSettings({
           singleChoice
           align="end"
           onOpenChange={setTargetOpen}
-          description="选择后续消息默认在哪台电脑或云端沙箱执行，点击立即切换。"
+          description="选择后续消息默认在哪台电脑或云端沙盒执行，点击立即切换。"
           triggerIcon={
             <>
               {targetControls.selectedIsCloud ? (

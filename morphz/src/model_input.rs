@@ -26,6 +26,157 @@ use crate::sdk::MessageAttachmentInput;
 
 pub type ModelInputError = Box<dyn std::error::Error + Send + Sync>;
 
+pub const ATTACHMENT_URI_PREFIX: &str = "morphz://attachment/";
+pub const ATTACHMENT_URI_SHORTHAND_PREFIX: &str = "attachment:";
+
+pub fn attachment_uri(source_event_id: &str, attachment_id: &str) -> Option<String> {
+    safe_storage_segment(source_event_id, "source_event_id").ok()?;
+    safe_storage_segment(attachment_id, "attachment_id").ok()?;
+    Some(format!(
+        "{ATTACHMENT_URI_PREFIX}{source_event_id}/{attachment_id}"
+    ))
+}
+
+pub fn parse_attachment_uri(raw: &str) -> Option<(&str, &str)> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix(ATTACHMENT_URI_PREFIX)
+        .or_else(|| trimmed.strip_prefix(ATTACHMENT_URI_SHORTHAND_PREFIX))?;
+    let (event_id, attachment_id) = rest.split_once('/')?;
+    if attachment_id.contains('/')
+        || event_id == "."
+        || event_id == ".."
+        || attachment_id == "."
+        || attachment_id == ".."
+    {
+        return None;
+    }
+    safe_storage_segment(event_id, "source_event_id").ok()?;
+    safe_storage_segment(attachment_id, "attachment_id").ok()?;
+    Some((event_id, attachment_id))
+}
+
+pub fn parse_runtime_attachment_workspace_path<'a>(
+    raw: &'a str,
+    session_id: &str,
+) -> Option<(&'a str, &'a str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('\\')
+    {
+        return None;
+    }
+    let tail = if let Some(idx) = trimmed.find("/.morphz/attachments/") {
+        &trimmed[idx + "/.morphz/attachments/".len()..]
+    } else {
+        trimmed.strip_prefix(".morphz/attachments/")?
+    };
+    let mut parts = tail.split('/');
+    let scope_key = parts.next()?;
+    let event_id = parts.next()?;
+    let digest = parts.next()?;
+    let filename = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let expected_scope = format!("{:x}", Sha256::digest(session_id.as_bytes()));
+    if scope_key != expected_scope {
+        return None;
+    }
+    safe_storage_segment(event_id, "source_event_id").ok()?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if filename.is_empty() || filename == "." || filename == ".." {
+        return None;
+    }
+    Some((event_id, digest))
+}
+
+pub async fn load_context_attachment_by_uri(
+    events: &dyn crate::memory::EventStore,
+    artifact_root: &Path,
+    context_id: &str,
+    raw_uri: &str,
+) -> Result<(Value, StoredAttachment), ModelInputError> {
+    let (event_id, attachment_id) = parse_attachment_uri(raw_uri)
+        .ok_or_else(|| format!("invalid runtime attachment URI '{raw_uri}'"))?;
+    let event = events
+        .query(crate::memory::QueryFilter {
+            context_id: Some(context_id.to_string()),
+            event_id: Some(event_id.to_string()),
+            latest_k: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            format!(
+                "attachment source event '{event_id}' was not found in context '{context_id}'"
+            )
+        })?;
+    let item = event
+        .payload
+        .get("attachments")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find(|entry| {
+                entry.get("id").and_then(Value::as_str) == Some(attachment_id)
+            })
+        })
+        .cloned()
+        .ok_or_else(|| {
+            format!("attachment '{attachment_id}' does not exist on event '{event_id}'")
+        })?;
+    let loaded = read_stored_attachment(artifact_root, &item).await?;
+    Ok((item, loaded))
+}
+
+pub async fn try_load_context_attachment_by_workspace_path(
+    events: &dyn crate::memory::EventStore,
+    artifact_root: &Path,
+    context_id: &str,
+    session_id: &str,
+    raw_path: &str,
+) -> Result<Option<(Value, StoredAttachment)>, ModelInputError> {
+    let Some((event_id, digest)) = parse_runtime_attachment_workspace_path(raw_path, session_id)
+    else {
+        return Ok(None);
+    };
+    let Some(event) = events
+        .query(crate::memory::QueryFilter {
+            context_id: Some(context_id.to_string()),
+            event_id: Some(event_id.to_string()),
+            latest_k: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let Some(item) = event
+        .payload
+        .get("attachments")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find(|entry| {
+                entry.get("sha256").and_then(Value::as_str) == Some(digest)
+                    && entry.get("workspace_path").and_then(Value::as_str) == Some(raw_path.trim())
+            })
+        })
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let loaded = read_stored_attachment(artifact_root, &item).await?;
+    Ok(Some((item, loaded)))
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModelInputUsage {
     pub attachment_count: usize,
@@ -1847,6 +1998,7 @@ pub fn public_attachment_references(items: &[Value], source_event_id: &str) -> V
     items
         .iter()
         .map(|item| {
+            let attachment_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
             let mut reference = json!({
                 "id": item.get("id"),
                 "name": item.get("name"),
@@ -1855,6 +2007,9 @@ pub fn public_attachment_references(items: &[Value], source_event_id: &str) -> V
                 "sha256": item.get("sha256"),
                 "source_event_id": source_event_id,
             });
+            if let Some(uri) = attachment_uri(source_event_id, attachment_id) {
+                reference["uri"] = Value::String(uri);
+            }
             if let Some(workspace_path) = item.get("workspace_path") {
                 reference["workspace_path"] = workspace_path.clone();
             }
@@ -2686,6 +2841,105 @@ mod tests {
         assert_eq!(recovery.orphaned_imports, 1);
         assert!(!tokio::fs::try_exists(orphan_source).await.unwrap());
         assert!(!tokio::fs::try_exists(orphan_workspace).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn attachment_uri_roundtrips_and_loads_only_within_owning_context() {
+        use crate::event::Event;
+        use crate::memory::sqlite::SqliteStore;
+        use crate::memory::EventStore as _;
+
+        assert_eq!(
+            attachment_uri("evt-1", "att-1").as_deref(),
+            Some("morphz://attachment/evt-1/att-1")
+        );
+        assert_eq!(
+            parse_attachment_uri("morphz://attachment/evt-1/att-1"),
+            Some(("evt-1", "att-1"))
+        );
+        assert_eq!(
+            parse_attachment_uri("attachment:evt-1/att-1"),
+            Some(("evt-1", "att-1"))
+        );
+        assert_eq!(parse_attachment_uri("morphz://attachment/evt-1"), None);
+        assert_eq!(parse_attachment_uri("morphz://attachment/../att-1"), None);
+        let sample_digest = "a".repeat(64);
+        let sess_scope = format!("{:x}", Sha256::digest(b"sess-1"));
+        assert_eq!(
+            parse_runtime_attachment_workspace_path(
+                &format!(
+                    "/cell-data/runtime/workspace/.morphz/attachments/{sess_scope}/evt-1/{sample_digest}/shot.png"
+                ),
+                "sess-1"
+            ),
+            Some(("evt-1", sample_digest.as_str()))
+        );
+        assert_eq!(
+            parse_runtime_attachment_workspace_path(
+                &format!(
+                    "/cell-data/runtime/workspace/.morphz/attachments/{sess_scope}/evt-1/{sample_digest}/shot.png"
+                ),
+                "sess-other"
+            ),
+            None
+        );
+
+        let root = tempfile::TempDir::new().unwrap();
+        let payload = b"\x89PNG\r\n\x1a\nattachment-uri-payload".to_vec();
+        let prepared = prepare_message_input_attachments(
+            root.path(),
+            "session-uri",
+            "evt-uri-1",
+            vec![MessageAttachmentInput {
+                name: "shot.png".to_string(),
+                media_type: "image/png".to_string(),
+                data: payload.clone(),
+            }],
+            crate::config::ModelInputConfig::default().import_limits(),
+        )
+        .await
+        .unwrap();
+        let metadata = prepared.metadata().to_vec();
+        prepared.commit().await.unwrap();
+
+        let public_refs = public_attachment_references(&metadata, "evt-uri-1");
+        let uri = public_refs[0]["uri"]
+            .as_str()
+            .expect("public_attachment_references should emit uri")
+            .to_string();
+        assert!(uri.starts_with("morphz://attachment/evt-uri-1/"));
+
+        let store = SqliteStore::new(root.path().join("uri.sqlite").to_str().unwrap())
+            .await
+            .unwrap();
+        let ev = Event::new(
+            "evt-uri-1".to_string(),
+            "user".to_string(),
+            "chat".to_string(),
+            "user_message".to_string(),
+            serde_json::Map::from_iter([
+                ("context_id".to_string(), Value::String("ctx-1".to_string())),
+                ("session_id".to_string(), Value::String("session-uri".to_string())),
+                ("attachments".to_string(), Value::Array(metadata)),
+            ]),
+        );
+        store.append(ev).await.unwrap();
+
+        let (_item, loaded) = load_context_attachment_by_uri(&store, root.path(), "ctx-1", &uri)
+            .await
+            .expect("same context should load attachment by uri");
+        assert_eq!(loaded.media_type, "image/png");
+        assert_eq!(loaded.data, payload);
+
+        let err = match load_context_attachment_by_uri(&store, root.path(), "ctx-other", &uri).await
+        {
+            Ok(_) => panic!("cross-context load unexpectedly succeeded"),
+            Err(err) => err.to_string(),
+        };
+        assert!(
+            err.contains("ctx-other"),
+            "cross-context load must fail cleanly, got: {err}"
+        );
     }
 }
 

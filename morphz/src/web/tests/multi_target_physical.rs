@@ -1520,3 +1520,743 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
     .await
     .expect("turn 2 offline inspection did not fail fast");
 }
+
+#[tokio::test]
+async fn handle_read_session_target_file_returns_binary_and_encoded_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let payload = b"# Report\nhello";
+    std::fs::write(ws.join("工作报告 2026.md"), payload).unwrap();
+
+    let mut config = AppConfig::default();
+    config.llm.provider = Some("fixture-provider".to_string());
+    config.llm.model = "fixture-model".to_string();
+    config.llm.models.push("fixture-model".to_string());
+    config.permissions.workspace_root = ws.to_string_lossy().into_owned();
+    config.permissions.mode = PermissionMode::AutoReview;
+    config.execution_targets.local_enabled = true;
+    config.background_task.artifact_dir = dir.path().join("stages").to_string_lossy().into_owned();
+
+    let runtime = MorphzRuntime::builder(config, Arc::new(ReplyClient::default()))
+        .database_path(dir.path().join("db.sqlite").to_string_lossy())
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let principal_id = runtime.identity().principal_id.clone();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-http-file-read".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "HTTP Target File".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    let (broadcast_tx, _) = broadcast::channel(16);
+    let gateway_token = api_id("target-file-gateway");
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx,
+        auth_token: Some(api_id("target-file-operator")),
+        gateway_token: Some(gateway_token.clone()),
+        default_agent_id: runtime.identity().agent_id.clone(),
+        default_context_id: runtime.identity().context_id.clone(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "target-file-fixture".into(),
+            service_token_env: "MORPHZ_API_TOKEN".into(),
+        },
+        core_config_path: None,
+        managed_config_path: None,
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    let router = Router::new()
+        .route(
+            "/api/sessions/:session_id/target-file/read",
+            post(handle_read_session_target_file),
+        )
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let _guard = AbortFixtureTasks(vec![server.abort_handle()]);
+
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "http://{address}/api/sessions/{}/target-file/read",
+            session.id()
+        ))
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .json(&json!({ "path": "工作报告 2026.md" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let headers = resp.headers().clone();
+    let bytes = resp.bytes().await.unwrap();
+    assert_eq!(bytes.as_ref(), payload);
+    assert_eq!(headers.get("content-type").unwrap(), "application/octet-stream");
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(headers.get("content-security-policy").unwrap(), "default-src 'none'");
+    assert_eq!(headers.get("cache-control").unwrap(), "private, no-store");
+    let disposition = headers.get("content-disposition").unwrap().to_str().unwrap();
+    assert!(
+        disposition.contains("filename*=UTF-8''%E5%B7%A5%E4%BD%9C%E6%8A%A5%E5%91%8A%202026.md"),
+        "unexpected content-disposition: {disposition}"
+    );
+    assert_eq!(
+        headers.get("x-morphz-file-name").unwrap().to_str().unwrap(),
+        "%E5%B7%A5%E4%BD%9C%E6%8A%A5%E5%91%8A%202026.md"
+    );
+    assert_eq!(
+        headers.get("x-morphz-file-size").unwrap().to_str().unwrap(),
+        payload.len().to_string()
+    );
+    let expected_sha = format!("{:x}", Sha256::digest(payload));
+    assert_eq!(
+        headers.get("x-morphz-file-sha256").unwrap().to_str().unwrap(),
+        expected_sha
+    );
+    assert_eq!(
+        headers.get("x-morphz-file-target-id").unwrap().to_str().unwrap(),
+        "target-default"
+    );
+    assert_eq!(
+        headers.get("x-morphz-file-media-type").unwrap().to_str().unwrap(),
+        "text%2Fmarkdown%3B%20charset%3Dutf-8"
+    );
+}
+
+#[tokio::test]
+async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes() {
+    use crate::artifact::{
+        execution_arguments_from_transfer_request, ArtifactOrigin, ArtifactOriginKind,
+        ARTIFACT_TRANSFER_TOOL_NAME,
+    };
+    use crate::event::Event;
+    use crate::execution::ExecutionJobSpec;
+    use crate::execution_target::{
+        attach_edge_artifact_data_channel, attach_artifact_transfer_routes,
+        edge_artifact_transfer_route_from_job, ArtifactTransferRouteSnapshot,
+        EdgeArtifactDataChannel, EdgeArtifactDataDirection, EdgeArtifactPayloadKind,
+        ExecutionRouteSnapshot,
+    };
+    use crate::memory::{
+        EdgeExecutionStore as _, ExecutionJobMutation, ExecutionJobStore as _,
+        ExecutionRetrySafety, ExecutionTargetRegistration, ExecutionTargetStatus,
+        ExecutionTargetStore as _, NewArtifactTransferExecution, NewEdgeCommand, NewThread,
+        NewThreadActivation, ThreadKind, ThreadSupervision,
+    };
+    const TRANSFER_EXECUTOR_KIND: &str = "artifact_transfer";
+    const TRANSFER_REQUEST_TOPIC: &str = "runtime/artifact_transfer_requested";
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(dir.path().join("db.sqlite").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let mut config = AppConfig::default();
+    config.llm.provider = Some("fixture-provider".to_string());
+    config.llm.model = "fixture-model".to_string();
+    config.llm.models.push("fixture-model".to_string());
+    config.permissions.workspace_root = dir.path().to_string_lossy().into_owned();
+    config.background_task.artifact_dir = dir.path().join("stages").to_string_lossy().into_owned();
+
+    let runtime = MorphzRuntime::builder(config, Arc::new(ReplyClient::default()))
+        .store("upload-cap-test", Arc::clone(&store) as Arc<dyn RuntimeStore>)
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let principal_id = runtime.identity().principal_id.clone();
+    let sdk = MorphzSdk::new(runtime.clone());
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-upload-cap".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Upload Cap".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    let (broadcast_tx, _) = broadcast::channel(16);
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: sdk.clone(),
+        broadcast_tx,
+        auth_token: Some(api_id("cap-operator")),
+        gateway_token: Some(api_id("cap-gateway")),
+        default_agent_id: runtime.identity().agent_id.clone(),
+        default_context_id: runtime.identity().context_id.clone(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "cap-fixture".into(),
+            service_token_env: "MORPHZ_API_TOKEN".into(),
+        },
+        core_config_path: None,
+        managed_config_path: None,
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    let router = Router::new()
+        .route("/api/edge/pair", post(handle_pair_execution_node))
+        .route(
+            "/api/edge/nodes/:node_id/challenge",
+            post(handle_create_execution_node_challenge),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/connect",
+            post(handle_connect_execution_node),
+        )
+        .route("/api/edge/nodes/:node_id/jobs/claim", post(handle_claim_edge_command))
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/artifact/upload",
+            get(handle_inspect_edge_artifact_upload).put(handle_upload_edge_artifact),
+        )
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let _guard = AbortFixtureTasks(vec![server.abort_handle()]);
+
+    let device = generate_device_identity().unwrap();
+    let gateway = EdgeGatewayClient::new(format!("http://{address}")).unwrap();
+    let code = sdk
+        .create_node_pairing_code(&principal_id, CreateNodePairingCodeCommand { expires_in_seconds: 60 })
+        .await
+        .unwrap();
+    let node = gateway
+        .pair(PairExecutionNodeCommand {
+            code: code.code,
+            node_id: None,
+            name: "Cap Node".into(),
+            device_key_fingerprint: device.fingerprint.clone(),
+            device_public_key: device.public_key.clone(),
+            protocol_version: 1,
+            platform: Some("linux-x86_64".into()),
+            capabilities: vec!["transfer_artifact".into()],
+            metadata: json!({}),
+        })
+        .await
+        .unwrap()
+        .node;
+    let credentials = EdgeNodeCredentials {
+        server_url: format!("http://{address}"),
+        node_id: node.id.clone(),
+        device_key_fingerprint: device.fingerprint,
+        device_public_key: device.public_key,
+        device_private_key_pkcs8: device.private_key_pkcs8,
+    };
+    let target_id = format!("edge-cap-{}", node.id);
+    store
+        .register_execution_target(ExecutionTargetRegistration {
+            id: target_id.clone(),
+            kind: ExecutionTargetKind::EdgeNode,
+            name: "Cap Target".into(),
+            owner_principal_id: Some(principal_id.clone()),
+            provider_node_id: Some(node.id.clone()),
+            status: ExecutionTargetStatus::Online,
+            platform: Some("linux-x86_64".into()),
+            workspace_root: Some("/remote/ws".into()),
+            capabilities: vec!["transfer_artifact".into()],
+            metadata: json!({}),
+            policy_digest: "p1".into(),
+            last_seen_at: Some(chrono::Utc::now()),
+        })
+        .await
+        .unwrap();
+
+    let source_target = store.get_execution_target(&target_id).await.unwrap().unwrap();
+    let dest_target = store
+        .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    let transfer_id = "xfer-cap-1".to_string();
+    let transfer_req = ArtifactTransferRequest {
+        transfer_id: transfer_id.clone(),
+        source: ArtifactLocation {
+            target_id: target_id.clone(),
+            workspace_identity: None,
+            path: "oversized.bin".into(),
+        },
+        destination: ArtifactLocation {
+            target_id: dest_target.id.clone(),
+            workspace_identity: None,
+            path: "file-proxy-stage".into(),
+        },
+        overwrite: ArtifactOverwritePolicy::Replace,
+        expected_source_digest: None,
+        media_type: None,
+        origin: Some(ArtifactOrigin {
+            kind: ArtifactOriginKind::User,
+            principal_id: Some(principal_id.clone()),
+            session_id: Some(session.id().to_string()),
+            producer: Some("test".into()),
+        }),
+    };
+    let arguments = execution_arguments_from_transfer_request(&transfer_req).unwrap();
+    let routes = ArtifactTransferRouteSnapshot {
+        source: ExecutionRouteSnapshot::freeze(&source_target),
+        destination: ExecutionRouteSnapshot::freeze(&dest_target),
+    };
+    let mut job_request: serde_json::Value = serde_json::from_str(&arguments).unwrap();
+    job_request
+        .as_object_mut()
+        .unwrap()
+        .insert("request".into(), serde_json::to_value(&transfer_req).unwrap());
+    attach_artifact_transfer_routes(&mut job_request, &routes).unwrap();
+
+    let event_id = "evt-upload-cap-1".to_string();
+    let thread_id = "thread-upload-cap-1".to_string();
+    let activation_id = "act-upload-cap-1".to_string();
+    let call_id = "call-upload-cap-1".to_string();
+    let request_event = Event::new(
+        event_id.clone(),
+        "Runtime-ArtifactTransfer".into(),
+        "runtime_control".into(),
+        TRANSFER_REQUEST_TOPIC.into(),
+        serde_json::Map::from_iter([
+            ("context_id".into(), json!(runtime.identity().context_id)),
+            ("session_id".into(), json!(session.id())),
+            ("principal_id".into(), json!(principal_id)),
+            ("thread_id".into(), json!(thread_id)),
+            ("activation_id".into(), json!(activation_id)),
+            ("tool_call_id".into(), json!(call_id)),
+            ("tool_name".into(), json!(ARTIFACT_TRANSFER_TOOL_NAME)),
+            ("transfer_id".into(), json!(transfer_id)),
+        ]),
+    );
+    let job = ExecutionJobSpec {
+        activation_id: activation_id.clone(),
+        thread_id: thread_id.clone(),
+        agent_id: runtime.identity().agent_id.clone(),
+        context_id: runtime.identity().context_id.clone(),
+        session_id: session.id().to_string(),
+        initiating_principal_id: Some(principal_id.clone()),
+        target_id: target_id.clone(),
+        tool_call_id: call_id,
+        tool_name: ARTIFACT_TRANSFER_TOOL_NAME.into(),
+        request: job_request,
+        retry_safety: ExecutionRetrySafety::ReconcileRequired,
+        requires_approval: false,
+    }
+    .into_new_job()
+    .unwrap();
+    let ensured = store
+        .ensure_artifact_transfer_execution(NewArtifactTransferExecution {
+            request_event,
+            thread: NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: thread_id.clone(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: session.id().to_string(),
+                initiating_principal_id: Some(principal_id.clone()),
+                root_turn_id: event_id.clone(),
+                kind: ThreadKind::Execution,
+                executor_kind: TRANSFER_EXECUTOR_KIND.into(),
+                executor_id: None,
+                target_id: Some(target_id.clone()),
+                supervision: ThreadSupervision::runtime("upload-cap-test"),
+            },
+            activation: NewThreadActivation {
+                id: activation_id,
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: session.id().to_string(),
+                initiating_principal_id: Some(principal_id),
+                trigger_event_id: event_id.clone(),
+                trigger_sequence: 0,
+                trigger_kind: TRANSFER_REQUEST_TOPIC.into(),
+                parent_activation_id: None,
+                root_turn_id: event_id,
+            },
+            job,
+        })
+        .await
+        .unwrap();
+    let claimed_job = match store
+        .claim_execution_job(
+            &ensured.job.id,
+            ensured.job.revision,
+            "runtime-cap",
+            "claim-cap-1",
+            chrono::Utc::now() + chrono::Duration::minutes(2),
+            None,
+        )
+        .await
+        .unwrap()
+    {
+        ExecutionJobMutation::Updated(j) | ExecutionJobMutation::Existing(j) => j,
+        other => panic!("unexpected claim outcome: {other:?}"),
+    };
+    let server_channel = EdgeArtifactDataChannel {
+        direction: EdgeArtifactDataDirection::EdgeToRuntime,
+        payload_kind: EdgeArtifactPayloadKind::Detect,
+        expected_digest: None,
+        size_bytes: None,
+        max_size_bytes: Some(4),
+    };
+    let mut cmd_route = edge_artifact_transfer_route_from_job(&claimed_job, &routes).unwrap();
+    attach_edge_artifact_data_channel(&mut cmd_route, &server_channel).unwrap();
+    store
+        .create_edge_command(NewEdgeCommand {
+            job_id: claimed_job.id.clone(),
+            target_id,
+            provider_node_id: node.id.clone(),
+            tool_name: ARTIFACT_TRANSFER_TOOL_NAME.into(),
+            arguments,
+            route: cmd_route,
+        })
+        .await
+        .unwrap();
+    let claimed_cmd = store
+        .claim_edge_command(
+            &node.id,
+            "worker-cap",
+            "cmd-claim-cap-1",
+            chrono::Utc::now() + chrono::Duration::seconds(30),
+            1,
+        )
+        .await
+        .unwrap()
+        .expect("expected claimed edge command");
+
+    let oversized_path = dir.path().join("oversized.bin");
+    std::fs::write(&oversized_path, b"0123456789").unwrap();
+    let unupgraded_client_channel = EdgeArtifactDataChannel {
+        direction: EdgeArtifactDataDirection::EdgeToRuntime,
+        payload_kind: EdgeArtifactPayloadKind::Detect,
+        expected_digest: None,
+        size_bytes: None,
+        max_size_bytes: None,
+    };
+    let err = gateway
+        .upload_artifact(&credentials, &claimed_cmd, &oversized_path, &unupgraded_client_channel)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("413"),
+        "expected HTTP 413 Payload Too Large when exceeding channel.max_size_bytes, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn runtime_edge_transfer_resolves_attachment_uri_and_edge_approval_escalation() {
+    use crate::artifact::{ArtifactLocation, ArtifactOverwritePolicy, ArtifactTransferRequest};
+    use crate::edge_node::{
+        generate_device_identity, EdgeGatewayClient, EdgeNodeAdvertisement, EdgeNodeCredentials,
+        EdgeNodeWorker, EdgeWorkerConfig,
+    };
+    use crate::event::Event;
+    use crate::execution_target::DEFAULT_EXECUTION_TARGET_ID;
+    use crate::memory::{
+        EdgeExecutionStore as _, EventStore as _, ExecutionJobStatus, ExecutionTargetKind,
+        ExecutionTargetRegistration, ExecutionTargetStatus,
+    };
+    use crate::model_input::{prepare_message_input_attachments, public_attachment_references};
+    use crate::permission::PermissionMode;
+    use crate::sdk::{MessageAttachmentInput, PairExecutionNodeCommand};
+
+    let dir = tempfile::tempdir().unwrap();
+    let rt_workspace = dir.path().join("rt-workspace");
+    let edge_workspace = dir.path().join("edge-workspace");
+    let outside_dir = dir.path().join("outside-edge-ws");
+    std::fs::create_dir_all(&rt_workspace).unwrap();
+    std::fs::create_dir_all(&edge_workspace).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let store = Arc::new(
+        SqliteStore::new(dir.path().join("db.sqlite").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let mut config = AppConfig::default();
+    config.llm.provider = Some("fixture-provider".to_string());
+    config.llm.model = "fixture-model".to_string();
+    config.llm.models.push("fixture-model".to_string());
+    config.permissions.mode = PermissionMode::FullAccess;
+    config.permissions.workspace_root = rt_workspace.to_string_lossy().into_owned();
+    config.background_task.artifact_dir = dir.path().join("stages").to_string_lossy().into_owned();
+
+    let runtime = MorphzRuntime::builder(config.clone(), Arc::new(ReplyClient::default()))
+        .store("attach-xfer-test", Arc::clone(&store) as Arc<dyn RuntimeStore>)
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let principal_id = runtime.identity().principal_id.clone();
+    let sdk = MorphzSdk::new(runtime.clone());
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-attach-xfer".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Attachment Transfer".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nedge-transfer-attachment-bytes".to_vec();
+    let source_event_id = "evt-attach-xfer-1".to_string();
+    let prepared = prepare_message_input_attachments(
+        &config.background_task.artifact_dir,
+        session.id(),
+        &source_event_id,
+        vec![MessageAttachmentInput {
+            name: "shot.png".into(),
+            media_type: "image/png".into(),
+            data: png_bytes.clone(),
+        }],
+        config.model_input.import_limits(),
+    )
+    .await
+    .unwrap();
+    let metadata = prepared.metadata().to_vec();
+    prepared.commit().await.unwrap();
+    let uri = public_attachment_references(&metadata, &source_event_id)[0]["uri"]
+        .as_str()
+        .expect("attachment uri")
+        .to_string();
+    let user_event = Event::new(
+        source_event_id.clone(),
+        "user".into(),
+        "chat".into(),
+        "user_message".into(),
+        serde_json::Map::from_iter([
+            ("context_id".into(), json!(runtime.identity().context_id)),
+            ("session_id".into(), json!(session.id())),
+            ("attachments".into(), json!(metadata)),
+        ]),
+    );
+    store.append(user_event).await.unwrap();
+
+    let (broadcast_tx, _) = broadcast::channel(16);
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: sdk.clone(),
+        broadcast_tx,
+        auth_token: Some(api_id("xfer-operator")),
+        gateway_token: Some(api_id("xfer-gateway")),
+        default_agent_id: runtime.identity().agent_id.clone(),
+        default_context_id: runtime.identity().context_id.clone(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "xfer-fixture".into(),
+            service_token_env: "MORPHZ_API_TOKEN".into(),
+        },
+        core_config_path: None,
+        managed_config_path: None,
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    let router = Router::new()
+        .route("/api/edge/pair", post(handle_pair_execution_node))
+        .route(
+            "/api/edge/nodes/:node_id/challenge",
+            post(handle_create_execution_node_challenge),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/connect",
+            post(handle_connect_execution_node),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/heartbeat",
+            post(handle_heartbeat_execution_node),
+        )
+        .route("/api/edge/nodes/:node_id/jobs/claim", post(handle_claim_edge_command))
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/heartbeat",
+            post(handle_heartbeat_edge_command),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/output",
+            post(handle_append_edge_command_output),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/finish",
+            post(handle_finish_edge_command),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/escalate-approval",
+            post(handle_escalate_edge_command_approval),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/artifact/download",
+            get(handle_download_edge_artifact),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/artifact/upload",
+            get(handle_inspect_edge_artifact_upload).put(handle_upload_edge_artifact),
+        )
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut tasks = AbortFixtureTasks(vec![server.abort_handle()]);
+    let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+
+    let target_id = "edge-attach-xfer".to_string();
+    let device = generate_device_identity().unwrap();
+    let gateway = EdgeGatewayClient::new(format!("http://{address}")).unwrap();
+    let code = sdk
+        .create_node_pairing_code(
+            &principal_id,
+            CreateNodePairingCodeCommand {
+                expires_in_seconds: 60,
+            },
+        )
+        .await
+        .unwrap();
+    let node = gateway
+        .pair(PairExecutionNodeCommand {
+            code: code.code,
+            node_id: None,
+            name: "Edge Xfer Node".into(),
+            device_key_fingerprint: device.fingerprint.clone(),
+            device_public_key: device.public_key.clone(),
+            protocol_version: 1,
+            platform: Some("same-machine-test".into()),
+            capabilities: vec!["write".into(), "transfer".into()],
+            metadata: json!({}),
+        })
+        .await
+        .unwrap()
+        .node;
+    let credentials = EdgeNodeCredentials {
+        server_url: format!("http://{address}"),
+        node_id: node.id.clone(),
+        device_key_fingerprint: device.fingerprint,
+        device_public_key: device.public_key,
+        device_private_key_pkcs8: device.private_key_pkcs8,
+    };
+
+    // Edge node uses PermissionMode::RequestApproval so writing outside edge_workspace triggers approval escalation.
+    let mut edge_config = AppConfig::default();
+    edge_config.permissions.mode = PermissionMode::RequestApproval;
+    edge_config.permissions.workspace_root = edge_workspace.to_string_lossy().into_owned();
+    edge_config.background_task.artifact_dir =
+        edge_workspace.join("artifacts").to_string_lossy().into_owned();
+    let node_runtime = MorphzRuntime::builder(edge_config, Arc::new(ReplyClient::default()))
+        .database_path(edge_workspace.join("edge.sqlite").to_string_lossy())
+        .secret_store(Arc::new(
+            SecretStore::new(
+                edge_workspace.join("secrets.json"),
+                Arc::new(WebTestSecretBackend::default()),
+            )
+            .unwrap(),
+        ))
+        .build()
+        .await
+        .unwrap();
+    let advertisement = EdgeNodeAdvertisement {
+        platform: Some("same-machine-test".into()),
+        capabilities: vec!["write".into(), "transfer".into()],
+        metadata: json!({}),
+        targets: vec![ExecutionTargetRegistration {
+            id: target_id.clone(),
+            owner_principal_id: Some(principal_id.clone()),
+            provider_node_id: Some(node.id.clone()),
+            kind: ExecutionTargetKind::EdgeNode,
+            name: "Edge Xfer Target".into(),
+            status: ExecutionTargetStatus::Online,
+            platform: Some("same-machine-test".into()),
+            workspace_root: Some(edge_workspace.to_string_lossy().into_owned()),
+            capabilities: vec!["write".into(), "transfer".into()],
+            metadata: json!({}),
+            policy_digest: node_runtime.execution_policy_digest(),
+            last_seen_at: Some(Utc::now()),
+        }],
+    };
+    let worker = EdgeNodeWorker::new(
+        gateway,
+        credentials,
+        advertisement,
+        node_runtime,
+        EdgeWorkerConfig {
+            worker_id: "edge-attach-worker".into(),
+            lease_seconds: 30,
+            claim_wait_seconds: 1,
+            heartbeat_interval: Duration::from_millis(50),
+            lock_workspace: false,
+        },
+    );
+    worker.advertise().await.unwrap();
+    let worker_handle =
+        tokio::spawn(async move { worker.run_until_shutdown(shutdown_rx).await.unwrap() });
+    tasks.0.push(worker_handle.abort_handle());
+
+    let destination_path = outside_dir.join("delivered.png");
+    let transfer = runtime
+        .submit_artifact_transfer(
+            &principal_id,
+            session.id(),
+            ArtifactTransferRequest {
+                transfer_id: "attach-uri-to-edge-outside-ws".into(),
+                source: ArtifactLocation {
+                    target_id: DEFAULT_EXECUTION_TARGET_ID.into(),
+                    workspace_identity: None,
+                    path: uri,
+                },
+                destination: ArtifactLocation {
+                    target_id: target_id.clone(),
+                    workspace_identity: None,
+                    path: destination_path.to_string_lossy().into_owned(),
+                },
+                overwrite: ArtifactOverwritePolicy::Replace,
+                expected_source_digest: None,
+                media_type: Some("image/png".into()),
+                origin: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let terminal = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let job = runtime
+                .get_execution_job(&transfer.job.id)
+                .await
+                .unwrap()
+                .unwrap();
+            if job.status.is_terminal() {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        terminal.status,
+        ExecutionJobStatus::Succeeded,
+        "attachment URI transfer across Edge approval escalation should succeed, got: {terminal:#?}"
+    );
+    assert_eq!(tokio::fs::read(&destination_path).await.unwrap(), png_bytes);
+    let edge_cmd = store
+        .get_edge_command(&transfer.job.id)
+        .await
+        .unwrap()
+        .expect("edge command record");
+    assert_eq!(edge_cmd.status, crate::memory::EdgeCommandStatus::Succeeded);
+
+    let _ = shutdown.send(true);
+}
