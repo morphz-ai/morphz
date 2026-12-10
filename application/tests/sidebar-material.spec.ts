@@ -3,9 +3,27 @@ import { openWorkspaceNavigation } from "./interaction-helpers.js";
 
 async function paint(surface: Locator, underlay = "#fff") {
   return surface.evaluate(async (element, underlay) => {
-    await Promise.all(
-      element.getAnimations().map((animation) => animation.finished),
-    );
+    // Theme and pointer changes can replace a transition while it is
+    // running. A cancelled animation is not the last rendered state.
+    for (;;) {
+      const activeAnimations = element
+        .getAnimations()
+        .filter(
+          (animation) =>
+            animation.playState === "running" &&
+            Number.isFinite(animation.effect?.getComputedTiming().endTime),
+        );
+      if (!activeAnimations.length) break;
+      await Promise.all(
+        activeAnimations.map((animation) =>
+          animation.finished.catch((error: unknown) => {
+            if (!(error instanceof DOMException && error.name === "AbortError"))
+              throw error;
+          }),
+        ),
+      );
+      await new Promise<void>((done) => requestAnimationFrame(() => done()));
+    }
     const style = getComputedStyle(element);
     const context = document.createElement("canvas").getContext("2d")!;
     // Let Chromium resolve CSS color syntax, including color-mix(), then
@@ -40,6 +58,32 @@ async function paint(surface: Locator, underlay = "#fff") {
     };
   }, underlay);
 }
+
+test("读色等待取消后的替换动画，而不是采样中间帧", async ({ page }) => {
+  await page.setContent('<div id="surface" style="background: #fff"></div>');
+  const surface = page.locator("#surface");
+  await surface.evaluate((element) => {
+    const getAnimations = element.getAnimations.bind(element);
+    element.getAnimations = () => {
+      const previous = element.animate(
+        [{ backgroundColor: "#fff" }, { backgroundColor: "#f00" }],
+        { duration: 60_000 },
+      );
+      // Cancel once the reader holds the old Animation, whichever frame
+      // Chromium schedules the evaluation in.
+      queueMicrotask(() => {
+        previous.cancel();
+        element.getAnimations = getAnimations;
+        element.animate(
+          [{ backgroundColor: "#0f0" }, { backgroundColor: "#00c" }],
+          { duration: 120, fill: "forwards" },
+        );
+      });
+      return [previous];
+    };
+  });
+  expect((await paint(surface)).rawBackground).toEqual([0, 0, 204, 255]);
+});
 
 test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不改变布局", async ({
   page,
