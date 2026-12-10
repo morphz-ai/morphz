@@ -2147,7 +2147,8 @@ function preferencesWithoutCognitiveLocation(stable: Parsed, type: Node) {
 // or give the welcome/splash component the private Host or Client.
 function currentNavigationApp(archived: string) {
   let expected =
-    'import { StartupSplashOverlay, writeDesktopCloudModeHint } from "./StartupButterflyStage.js";\n' +
+    'import { StartupSplashOverlay, StartupSplashPresence, useStartupSplashActive, writeDesktopCloudModeHint } from "./StartupButterflyStage.js";\n' +
+    'import { resolveBrowserChromeColor, syncBrowserChromeTheme } from "./browser-chrome-theme.js";\n' +
     'import { FirstLaunchWelcomeOverlay } from "./OnboardingExperience.js";\n' +
     changed(archived, "export function App() {\n  const client = useWorkspace();", `export function App() {
       const client = useWorkspace();
@@ -2156,6 +2157,47 @@ function currentNavigationApp(archived: string) {
       const [freshWelcomePending, setFreshWelcomePending] = useState(() =>
         Boolean(cloudBridge?.initialWelcomePending),
       );
+      const [historyWaitCapped, setHistoryWaitCapped] = useState(false);
+      const appSplashActive = useStartupSplashActive();
+      useEffect(() => {
+        if (!client.boot || !client.initialHistoryPending) {
+          setHistoryWaitCapped(false);
+          return;
+        }
+        const timer = window.setTimeout(() => setHistoryWaitCapped(true), 2200);
+        return () => window.clearTimeout(timer);
+      }, [Boolean(client.boot), client.initialHistoryPending]);
+      const splashReady =
+        Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
+      useLayoutEffect(() => {
+        if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
+          syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+          return;
+        }
+        if (client.boot) return;
+        if (client.authenticationRequired || client.error) {
+          const systemDark =
+            typeof window !== "undefined" &&
+            window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true;
+          syncBrowserChromeTheme(
+            resolveBrowserChromeColor({
+              splashActive: false,
+              welcomePending: false,
+              effectiveDark: systemDark,
+            }),
+            { keepSplashPaint: false },
+          );
+          return;
+        }
+        syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+      }, [
+        freshWelcomePending,
+        appSplashActive,
+        Boolean(client.boot),
+        splashReady,
+        client.authenticationRequired,
+        client.error,
+      ]);
       useEffect(() => {
         if (!cloudBridge) return;
         let active = true;
@@ -2176,9 +2218,6 @@ function currentNavigationApp(archived: string) {
         const root = document.documentElement;
         if (root.dataset.welcomePending) {
           delete root.dataset.welcomePending;
-        }
-        if (root.style.backgroundColor) {
-          root.style.backgroundColor = "";
         }
       }, [freshWelcomePending]);`);
   expected = changed(expected, "  if (client.authenticationRequired) {\n    return <WorkspaceLogin", `  if (freshWelcomePending) {
@@ -2227,7 +2266,14 @@ function currentNavigationApp(archived: string) {
           initialCloudState={desktopCloudState}
         />
       )}
-      <StartupSplashOverlay ready={Boolean(client.boot)} />
+      {Boolean(client.boot) && !splashReady && (
+        <StartupSplashPresence
+          immediate
+          enable3D
+          statusText="正在打开 Morphz…"
+        />
+      )}
+      <StartupSplashOverlay ready={splashReady} />
     </>
   );`);
   for (const [owner, prop, type] of [
@@ -4049,14 +4095,19 @@ nodeTest(
   () => currentConsumption(),
 );
 nodeTest("the presentation-only startup sibling cannot own or outlive navigation authority", () => {
-  const overlay = "<StartupSplashOverlay ready={Boolean(client.boot)} />";
+  const overlay = "<StartupSplashOverlay ready={splashReady} />";
   const original = "<WorkspaceLogin client={client} />";
   for (const app of [
     changed(rawSources.app, overlay, ""),
-    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={Boolean(client.boot)} client={client} />"),
+    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={splashReady} client={client} />"),
     changed(rawSources.app, overlay, "<StartupSplashOverlay ready={Boolean(nextIdentity)} />"),
     changed(rawSources.app, original, `<>${original}${overlay}</>`),
     changed(rawSources.app, 'from "./StartupButterflyStage.js"', 'from "./untrusted-splash.js"'),
+    changed(rawSources.app, 'from "./browser-chrome-theme.js"', 'from "./untrusted-chrome.js"'),
+    changed(rawSources.app, "Boolean(client.boot) && !splashReady", "Boolean(nextIdentity) && !splashReady"),
+    changed(rawSources.app, 'statusText="正在打开 Morphz…"', 'statusText="正在打开 Morphz…" client={client}'),
+    changed(rawSources.app, "(!client.initialHistoryPending || historyWaitCapped)", "(!client.initialHistoryPending || nextIdentity)"),
+    changed(rawSources.app, "setHistoryWaitCapped(true), 2200", "setHistoryWaitCapped(true), 22000"),
   ]) {
     assert.throws(
       () => currentConsumption({ ...rawSources, app }),
