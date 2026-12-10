@@ -135,7 +135,18 @@ test("文档实际授权响应迟到，同一登录撤权后不能回填原件�
     release = done;
   });
   let originalReads = 0;
+  let directoryReads = 0;
   const originalResponses: number[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    // Track the directory screen's application-filtered page, not the
+    // separate bounded workspace projection or exact reference lookups.
+    if (
+      url.pathname === "/api/platform/content" &&
+      url.searchParams.has("appIds")
+    )
+      directoryReads++;
+  });
   page.on("response", (response) => {
     if (matchesPath(new URL(response.url())))
       originalResponses.push(response.status());
@@ -164,7 +175,11 @@ test("文档实际授权响应迟到，同一登录撤权后不能回填原件�
       principalId: string;
       csrfToken: string;
     };
+    await expect(
+      page.getByRole("region", { name: "当前对话", exact: true }),
+    ).toBeVisible();
     await expect(page.locator(".library-results")).toHaveCount(0);
+    expect(directoryReads).toBe(0);
     expect(originalReads).toBe(0);
     // This case holds the explicit-open read, not a visible grid card's
     // independent preview. Set the normal scoped view preference before the
@@ -200,6 +215,7 @@ test("文档实际授权响应迟到，同一登录撤权后不能回填原件�
     await expect(listMode).toHaveAttribute("aria-pressed", "true");
     const library = page.getByRole("region", { name: "内容列表", exact: true });
     await expect(library.locator(".artifact-list")).toBeVisible();
+    expect(directoryReads).toBeGreaterThan(0);
     await expect(
       library.getByRole("button", {
         name: `打开内容：${titles[0]}`,

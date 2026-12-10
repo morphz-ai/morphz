@@ -11,8 +11,7 @@ import {
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
 
-const SCRATCH_SHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch";
+const SCRATCH_SHOT_DIR = resolve("test-results", "cloud-login-and-connection");
 
 test(
   "ProfileMenu opens direct CloudLoginDialog with '登录' label and ConnectionDetails dialog actions have >=8px spacing",

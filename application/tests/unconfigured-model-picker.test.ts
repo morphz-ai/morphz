@@ -11,8 +11,7 @@ import {
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
 
-const SCRATCH_SHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch";
+const SCRATCH_SHOT_DIR = resolve("test-results", "unconfigured-model-picker");
 
 test(
   "ComposerExecutionSettings displays 未配置模型 and guides setup across all unconfigured scenarios",

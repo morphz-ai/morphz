@@ -18,8 +18,7 @@ import {
 import { executionSnapshotJobPresentation } from "../apps/web/src/execution-presentation.js";
 import { jobSchema } from "../packages/core/src/execution.js";
 
-const SCRATCH_SHOT_DIR =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch";
+const SCRATCH_SHOT_DIR = resolve("test-results", "execution-target-presentation");
 
 test("executionTarget helpers normalize Cloud Sandbox, Edge hostnames, Managed SSH, local, and skip platform tools", () => {
   assert.equal(

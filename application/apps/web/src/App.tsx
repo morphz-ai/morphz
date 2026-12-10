@@ -4204,7 +4204,7 @@ function WorkspaceApp({
                           </Button>
                         ))}
                     </section>
-                  ) : (
+                  ) : dialogueCanvas ? null : (
                     <ObjectCollection
                       key={
                         prefs.view === "content"
