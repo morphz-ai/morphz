@@ -35,11 +35,16 @@ const preferences = (page: Page) =>
     return key ? JSON.parse(localStorage.getItem(key)!) : {};
   });
 async function startDrag(page: Page, distance: number) {
+  // Bounding boxes exist underneath a startup curtain and while a frame is
+  // moving. Unlike raw mouse coordinates, hover verifies the resizer can
+  // actually receive the starting pointer action.
+  await handle(page).hover();
   const box = (await handle(page).boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
+  await expect(page.locator(".exchange-resize-shield")).toBeVisible();
   await page.mouse.move(x, y - distance, { steps: 8 });
 }
 async function resizeTo(page: Page, height: number) {
