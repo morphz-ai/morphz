@@ -61,24 +61,58 @@ function startupPreloadPlugin(): import("vite").Plugin {
       handler(_html, ctx) {
         if (!ctx.filename.endsWith("index.html")) return;
         if (ctx.bundle) {
-          const chunk = Object.values(ctx.bundle).find(
+          const items = Object.values(ctx.bundle);
+          const preloadChunk = items.find(
             (item) =>
               item.type === "chunk" &&
               item.isEntry &&
               item.name === "startup-preload",
           );
-          if (!chunk) return;
-          return [
+          if (!preloadChunk) return;
+          const tags: import("vite").HtmlTagDescriptor[] = [
             {
               tag: "script",
               attrs: {
                 type: "module",
                 crossorigin: true,
-                src: `/${chunk.fileName}`,
+                src: `/${preloadChunk.fileName}`,
               },
               injectTo: "head-prepend",
             },
           ];
+          for (const item of items) {
+            if (
+              item.type === "chunk" &&
+              (item.fileName.includes("startup-butterfly-engine") ||
+                item.fileName.includes("three.module"))
+            ) {
+              tags.push({
+                tag: "link",
+                attrs: {
+                  rel: "modulepreload",
+                  crossorigin: true,
+                  href: `/${item.fileName}`,
+                },
+                injectTo: "head-prepend",
+              });
+            } else if (
+              item.type === "asset" &&
+              (item.fileName.includes("wing-fore") ||
+                item.fileName.includes("wing-hind"))
+            ) {
+              tags.push({
+                tag: "link",
+                attrs: {
+                  rel: "preload",
+                  as: "image",
+                  crossorigin: true,
+                  href: `/${item.fileName}`,
+                },
+                injectTo: "head-prepend",
+              });
+            }
+          }
+          return tags;
         }
         return [
           {

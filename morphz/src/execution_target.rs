@@ -47,11 +47,12 @@ pub use routing_and_policy::{
     attach_edge_artifact_data_channel, attach_route_snapshot,
     edge_artifact_data_channel_from_route, edge_artifact_transfer_route_from_job,
     edge_command_route_from_job, edge_execution_scope_from_route,
-    prepare_managed_ssh_exec_arguments, remote_artifact_transfer_approval_requirement,
-    remote_target_approval_requirement, route_snapshot_from_job, split_target_argument,
-    ArtifactTransferExecutionBackend, ArtifactTransferRouteSnapshot, EdgeArtifactDataChannel,
-    EdgeArtifactDataDirection, EdgeArtifactPayloadKind, EdgeExecutionScope, ExecutionRouteSnapshot,
-    ExecutionTargetBackend, InProcessLocalBackend, TargetExecutionContext, TargetInvocation,
+    edge_node_preflight_approval_requirement, prepare_managed_ssh_exec_arguments,
+    remote_artifact_transfer_approval_requirement, remote_target_approval_requirement,
+    route_snapshot_from_job, split_target_argument, ArtifactTransferExecutionBackend,
+    ArtifactTransferRouteSnapshot, EdgeArtifactDataChannel, EdgeArtifactDataDirection,
+    EdgeArtifactPayloadKind, EdgeExecutionScope, ExecutionRouteSnapshot, ExecutionTargetBackend,
+    InProcessLocalBackend, TargetExecutionContext, TargetInvocation,
     EDGE_ARTIFACT_DATA_CHANNEL_KEY,
 };
 

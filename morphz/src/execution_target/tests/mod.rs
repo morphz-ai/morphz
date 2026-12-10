@@ -1858,3 +1858,70 @@ async fn validate_for_tool_with_routing_rejects_offline_edge_for_target_inspecti
         "TargetInspection on an offline Edge Node must reject immediately, got: {err}"
     );
 }
+
+#[test]
+fn edge_node_preflight_allows_ordinary_commands_and_gates_secret_env_with_shell_action() {
+    let now = Utc::now();
+    let mut target = ExecutionTargetRecord {
+        id: "target-edge-1".to_string(),
+        revision: 1,
+        owner_principal_id: Some("principal-1".to_string()),
+        provider_node_id: Some("node-1".to_string()),
+        kind: ExecutionTargetKind::EdgeNode,
+        name: "Cloud Sandbox".to_string(),
+        status: ExecutionTargetStatus::Online,
+        platform: Some("linux-x86_64".to_string()),
+        workspace_root: Some("/workspace".to_string()),
+        capabilities: vec!["read".into(), "write".into(), "exec".into()],
+        metadata: serde_json::json!({}),
+        policy_digest: "policy-a".to_string(),
+        created_at: now,
+        updated_at: now,
+        last_seen_at: Some(now),
+    };
+
+    assert!(
+        edge_node_preflight_approval_requirement(&target, "read", r#"{"path":"README.md"}"#)
+            .unwrap()
+            .is_some(),
+        "older paired workers retain control-plane approval"
+    );
+    target.metadata["node_owned_tool_approval"] = serde_json::json!(true);
+    assert!(
+        edge_node_preflight_approval_requirement(&target, "read", r#"{"path":"README.md"}"#)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        edge_node_preflight_approval_requirement(&target, "exec", r#"{"command":"ls -la"}"#)
+            .unwrap()
+            .is_none()
+    );
+
+    let secret_req = edge_node_preflight_approval_requirement(
+        &target,
+        "exec",
+        r#"{
+            "command":"printf 'request fixture'",
+            "sandbox_permissions":"require_escalated",
+            "requested_permissions":{"network":true,"secret_env":["API_KEY"]},
+            "justification":"调用外部 API 需要传入 API_KEY"
+        }"#,
+    )
+    .unwrap()
+    .expect("secret_env requires preflight approval");
+    assert_eq!(secret_req.justification, "调用外部 API 需要传入 API_KEY");
+    assert_eq!(secret_req.requested.secret_env, vec!["API_KEY".to_string()]);
+    assert!(secret_req.requested.network);
+    assert!(matches!(
+        secret_req.action,
+        ApprovalAction::Shell { ref command, ref cwd }
+            if command == "printf 'request fixture'" && cwd == std::path::Path::new("/workspace")
+    ));
+    assert!(edge_node_preflight_approval_requirement(
+        &target,
+        "exec",
+        r#"{"command":"printf 'fixture'","requested_permissions":{"secret_env":["API_KEY"]}}"#
+    )
+    .is_err());
+}

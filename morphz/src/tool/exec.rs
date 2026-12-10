@@ -248,6 +248,61 @@ pub(crate) fn exec_requested_secret_env(
     validate_secret_env_names(&args.requested_permissions.secret_env)
 }
 
+/// Bind a remote secret request to the same parsed action used by the
+/// executing Tool. It does not resolve secrets or inspect the remote host.
+pub(crate) fn edge_exec_secret_requirement(
+    arguments: &str,
+    default_cwd: &Path,
+) -> Result<Option<ApprovalRequirement>, Box<dyn std::error::Error + Send + Sync>> {
+    let args: ExecuteCommandArgs = serde_json::from_str(arguments)?;
+    let secret_env = validate_secret_env_names(&args.requested_permissions.secret_env)?;
+    if secret_env.is_empty() {
+        return Ok(None);
+    }
+    if args.sandbox_permissions != SandboxPermissionMode::RequireEscalated {
+        return Err("secret_env requires sandbox_permissions=require_escalated".into());
+    }
+    if args.background && args.wait_ms.is_some() {
+        return Err("exec.background=true cannot be combined with wait_ms".into());
+    }
+    let justification = args
+        .justification
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or("require_escalated requires a non-empty justification")?;
+    let managed = prepare_managed_shell_command(&args.command, args.background)?;
+    let cwd = args
+        .cwd
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_cwd.to_path_buf());
+    Ok(Some(ApprovalRequirement {
+        action: ApprovalAction::Shell {
+            command: managed.command,
+            cwd,
+        },
+        requested: CapabilityDelta {
+            network: args.requested_permissions.network,
+            read_roots: args
+                .requested_permissions
+                .read_paths
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+            write_roots: args
+                .requested_permissions
+                .write_paths
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+            secret_env,
+        },
+        justification: justification.to_string(),
+        requested_scope: args.approval_scope,
+    }))
+}
+
 pub(in crate::tool) fn canonicalize_permission_roots(
     roots: &[PathBuf],
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error + Send + Sync>> {

@@ -216,6 +216,8 @@ export function StartupSplashOverlay({
   const [phase, setPhase] = useState<"idle" | "visible" | "exiting">("idle");
   const [admitted3D, setAdmitted3D] = useState<number | null>(null);
   const shownAtRef = useRef(0);
+  const visualReadyAtRef = useRef(0);
+  const [visualReadyTick, setVisualReadyTick] = useState(0);
   const lastMetaRef = useRef<SplashPresenceEntry>({
     id: 0,
     statusText: "正在加载工作空间…",
@@ -251,9 +253,11 @@ export function StartupSplashOverlay({
     // A blocking error owns the next frame. Never leave the old WebGL
     // surface (and its input shield) mounted until passive effects run.
     if (!active && !ready && phase !== "idle") {
+      visualReadyAtRef.current = 0;
       setPhase("idle");
     } else if (active && phase === "idle" && effectiveDelayMs <= 0) {
       shownAtRef.current = performance.now();
+      visualReadyAtRef.current = 0;
       setPhase("visible");
     }
   }, [active, ready, phase, effectiveDelayMs]);
@@ -264,12 +268,14 @@ export function StartupSplashOverlay({
         if (effectiveDelayMs <= 0) return;
         const timer = window.setTimeout(() => {
           shownAtRef.current = performance.now();
+          visualReadyAtRef.current = 0;
           setPhase("visible");
         }, effectiveDelayMs);
         return () => window.clearTimeout(timer);
       }
       if (phase === "exiting") {
         shownAtRef.current = performance.now();
+        visualReadyAtRef.current = 0;
         setPhase("visible");
       }
       return;
@@ -282,13 +288,19 @@ export function StartupSplashOverlay({
         setPhase("exiting");
         return;
       }
-      const elapsed = performance.now() - shownAtRef.current;
-    // The immediate lightweight Web hero is allowed to paint while data is
-    // loading, but never makes a ready workspace wait out a 3D hold it didn't
-    // use. Desktop and actual 3D flights retain the existing minimum.
-    const meta = lastMetaRef.current;
-    const lightweightBrowserHero = meta.defer3D && admitted3D !== meta.id;
-    const holdMs = lightweightBrowserHero ? 0 : Math.max(0, minVisibleMs - elapsed);
+      const now = performance.now();
+      const meta = lastMetaRef.current;
+      const showingFlight = meta.enable3D && (!meta.defer3D || admitted3D === meta.id);
+      // Give an already-present flight a bounded chance to paint. A
+      // lightweight Web hero must never make ready data wait for 3D.
+      const ordinaryExitAt = shownAtRef.current + minVisibleMs;
+      const flightExitAt = meta.defer3D && showingFlight
+        ? Math.min(
+            ordinaryExitAt + 600,
+            (visualReadyAtRef.current || shownAtRef.current + 600) + minVisibleMs,
+          )
+        : ordinaryExitAt;
+      const holdMs = meta.defer3D && !showingFlight ? 0 : Math.max(0, flightExitAt - now);
       if (holdMs <= 0) {
         setPhase("exiting");
         return;
@@ -303,10 +315,11 @@ export function StartupSplashOverlay({
       ? Math.min(exitMs, REDUCED_MOTION_EXIT_MS)
       : exitMs;
     const exitTimer = window.setTimeout(() => {
+      visualReadyAtRef.current = 0;
       setPhase("idle");
     }, effectiveExitMs);
     return () => window.clearTimeout(exitTimer);
-  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs, admitted3D]);
+  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs, admitted3D, visualReadyTick]);
 
   useLayoutEffect(() => {
     publishSplashOverlayActive(phase !== "idle");
@@ -333,11 +346,18 @@ export function StartupSplashOverlay({
       )}
       <StartupButterflyStage
         statusText={displayMeta.statusText}
+        key={displayMeta.id}
         frozen={phase === "exiting"}
         enable3D={
           displayMeta.enable3D &&
           (!displayMeta.defer3D || admitted3D === displayMeta.id)
         }
+        onVisualReady={() => {
+          if (displayMeta.defer3D && admitted3D === displayMeta.id && visualReadyAtRef.current === 0) {
+            visualReadyAtRef.current = performance.now();
+            setVisualReadyTick((n) => n + 1);
+          }
+        }}
       />
     </div>
   );
@@ -372,6 +392,7 @@ export function StartupButterflyStage({
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
+  const [fallbackReveal, setFallbackReveal] = useState(false);
   const onVisualReadyRef = useRef(onVisualReady);
   onVisualReadyRef.current = onVisualReady;
   const visualNotifiedRef = useRef(false);
@@ -399,6 +420,16 @@ export function StartupButterflyStage({
   }, []);
 
   const use3D = enable3D && !reducedMotion && !webglFailed;
+  const heroReady = !use3D || ready || fallbackReveal;
+
+  useEffect(() => {
+    if (!use3D || ready) {
+      setFallbackReveal(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setFallbackReveal(true), 450);
+    return () => window.clearTimeout(timer);
+  }, [use3D, ready]);
 
   useLayoutEffect(() => {
     frozenRef.current = frozen;
@@ -484,6 +515,7 @@ export function StartupButterflyStage({
       ref={stageRef}
       className="startup-butterfly-stage"
       data-ready={ready ? "true" : "false"}
+      data-hero-ready={heroReady ? "true" : "false"}
       data-instant={instantReveal ? "true" : undefined}
       data-mode={use3D ? "3d" : "ambient"}
       data-fallback={use3D ? "false" : "true"}

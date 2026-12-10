@@ -19,6 +19,78 @@ import {
   DialogTitle,
 } from "./components/ui/index.js";
 
+const TOOL_LABELS: Record<string, string> = {
+  read: "读取文件",
+  read_file: "读取文件",
+  write: "写入文件",
+  write_file: "写入文件",
+  edit: "编辑文件",
+  edit_file: "编辑文件",
+  list_files: "查看目录",
+  search: "搜索文件内容",
+  list_skills: "查看技能列表",
+  exec: "执行命令",
+  transfer_artifact: "跨节点传输文件",
+};
+
+function approvalToolLabel(tool: string): string {
+  return TOOL_LABELS[tool] ?? tool;
+}
+
+export function formatApprovalOperation(
+  action: ExecutionSnapshot["approvals"][number]["request"]["action"],
+): { label: string; text: string } {
+  if (action.kind === "shell" && typeof action.command === "string") {
+    return { label: "执行命令", text: action.command };
+  }
+  if (action.kind === "tool_operation" && typeof action.tool === "string") {
+    const operation = String(action.operation ?? "");
+    const target = action.target ? String(action.target) : "";
+    const mapped =
+      operation === "execute_on_remote_target" ||
+      operation === "read_file" ||
+      operation === "write_file" ||
+      operation === "edit_file"
+        ? approvalToolLabel(action.tool)
+        : `${approvalToolLabel(action.tool)} · ${operation}`;
+    return {
+      label: "操作",
+      text: target ? `${mapped} · ${target}` : mapped,
+    };
+  }
+  return { label: "操作", text: JSON.stringify(action) };
+}
+
+export function formatApprovalJustification(justification: string): string {
+  const trimmed = justification.trim();
+  const localPathMatch =
+    /^tool\s+([a-zA-Z0-9_.-]+)\s+requires\s+(read|write)\s+access\s+to\s+'([^']+)'/iu.exec(
+      trimmed,
+    );
+  if (localPathMatch) {
+    const [, tool, access, targetPath] = localPathMatch;
+    return `工具 ${approvalToolLabel(tool!)} 需要${access!.toLowerCase() === "write" ? "写入" : "读取"}工作区外路径：${targetPath}`;
+  }
+  const legacyRemoteMatch =
+    /^the current Thread is using physical capability '([^']+)' on non-local Execution Target '[^']+' \(([^)]+)\)/iu.exec(
+      trimmed,
+    );
+  if (legacyRemoteMatch) {
+    const [, tool, targetName] = legacyRemoteMatch;
+    return `在执行节点「${targetName}」使用「${approvalToolLabel(tool!)}」能力，需要你的批准。`;
+  }
+  const conciseRemoteMatch =
+    /^(?:Runtime|Provider Node)\s+'([^']+)'(?:\s+command\s+`([^`]*)`|\s+on\s+'([^']+)')?\s+on Execution Target\s+'[^']+'\s+\(([^)]+)\)\s+requires approval$/iu.exec(
+      trimmed,
+    );
+  if (conciseRemoteMatch) {
+    const [, tool, cmd, path, targetName] = conciseRemoteMatch;
+    const detail = cmd ? `（${cmd}）` : path ? `（${path}）` : "";
+    return `在执行节点「${targetName}」请求${approvalToolLabel(tool!)}${detail}，需要你的批准。`;
+  }
+  return justification;
+}
+
 export function ApprovalDetails({
   approval,
   reusable = false,
@@ -32,6 +104,10 @@ export function ApprovalDetails({
 }) {
   const action = approval.request.action;
   const requested = approval.request.requested;
+  const operationSummary = formatApprovalOperation(action);
+  const justificationText = formatApprovalJustification(
+    approval.request.justification,
+  );
   const knownScope = Object.entries(requested).every(([key, value]) =>
     key === "network"
       ? typeof value === "boolean"
@@ -47,17 +123,10 @@ export function ApprovalDetails({
           需要你的批准
         </h3>
       )}
-      <p>{approval.request.justification}</p>
+      <p>{justificationText}</p>
       <div className="approval-operation">
-        <span>操作</span>
-        <code>
-          {action.kind === "shell" && typeof action.command === "string"
-            ? action.command
-            : action.kind === "tool_operation" &&
-                typeof action.tool === "string"
-              ? `${action.tool} · ${String(action.operation)}${action.target ? ` · ${String(action.target)}` : ""}`
-              : JSON.stringify(action)}
-        </code>
+        <span>{operationSummary.label}</span>
+        <code>{operationSummary.text}</code>
       </div>
       {action.cwd != null && (
         <div className="approval-operation">

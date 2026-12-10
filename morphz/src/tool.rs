@@ -214,8 +214,8 @@ pub use self::core::{
 };
 pub use self::exec::ExecuteCommandTool;
 pub(crate) use self::exec::{
-    exec_requested_secret_env, managed_exec_background_request, terminate_process_tree,
-    validate_secret_env_names,
+    edge_exec_secret_requirement, exec_requested_secret_env, managed_exec_background_request,
+    terminate_process_tree, validate_secret_env_names,
 };
 pub use self::filesystem::{EditFileTool, ListFilesTool, ReadFileTool, SearchTool, WriteFileTool};
 pub use self::messaging::{SendMessageTool, SessionSignalTool};

@@ -238,6 +238,12 @@ impl Orchestrator {
                 .full_access()
         }) {
             None
+        } else if target.kind == crate::memory::ExecutionTargetKind::EdgeNode {
+            crate::execution_target::edge_node_preflight_approval_requirement(
+                &target,
+                tool.name(),
+                &invocation.tool_arguments,
+            )?
         } else {
             Some(crate::execution_target::remote_target_approval_requirement(
                 &target,
@@ -1258,6 +1264,12 @@ impl Orchestrator {
             Ok(merge_artifact_transfer_requirements(local, remote))
         } else if target.kind == crate::memory::ExecutionTargetKind::InProcessLocal {
             tool.approval_requirement(&invocation.tool_arguments)
+        } else if target.kind == crate::memory::ExecutionTargetKind::EdgeNode {
+            crate::execution_target::edge_node_preflight_approval_requirement(
+                &target,
+                tool.name(),
+                &invocation.tool_arguments,
+            )
         } else {
             crate::execution_target::remote_target_approval_requirement(
                 &target,

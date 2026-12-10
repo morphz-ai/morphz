@@ -62,3 +62,55 @@ test("unknown or malformed capability fields are shown raw, never summarized as 
     for (const key of Object.keys(requested)) assert.ok(summary.includes(key));
   }
 });
+
+test("tool_operation and boilerplate justifications render readable Chinese labels while preserving agent justifications", () => {
+  const remoteHtml = renderToStaticMarkup(
+    createElement(ApprovalDetails, {
+      approval: {
+        requested_at: "2026-09-13T00:00:00Z",
+        fingerprint: "b".repeat(64),
+        request: {
+          approval_id: "approval-remote-format",
+          session_id: "fixture-session",
+          context_id: "fixture-context",
+          justification:
+            "the current Thread is using physical capability 'exec' on non-local Execution Target 'target-node_1' (Cloud Sandbox) for the first time; Provider Node will execute through the frozen Route",
+          action: {
+            kind: "tool_operation",
+            tool: "read",
+            operation: "execute_on_remote_target",
+            target: "/etc/hosts",
+          },
+          requested: { network: false, read_roots: ["/etc/hosts"] },
+        },
+      },
+    }),
+  );
+  assert.ok(remoteHtml.includes("读取文件 · /etc/hosts"), remoteHtml);
+  assert.ok(remoteHtml.includes("在执行节点「Cloud Sandbox」使用「执行命令」能力"), remoteHtml);
+  assert.ok(remoteHtml.includes("execute_on_remote_target"), "raw details keep exact action");
+
+  const agentAuthoredHtml = renderToStaticMarkup(
+    createElement(ApprovalDetails, {
+      approval: {
+        requested_at: "2026-09-13T00:00:00Z",
+        fingerprint: "c".repeat(64),
+        request: {
+          approval_id: "approval-agent-justification",
+          session_id: "fixture-session",
+          context_id: "fixture-context",
+          justification: "需要传入 API_KEY 调用外部接口",
+          action: {
+            kind: "shell",
+            command: "curl -s https://example.com",
+            cwd: "/workspace",
+          },
+          requested: { network: true, secret_env: ["API_KEY"] },
+        },
+      },
+    }),
+  );
+  assert.ok(agentAuthoredHtml.includes("执行命令"));
+  assert.ok(agentAuthoredHtml.includes("curl -s https://example.com"));
+  assert.ok(agentAuthoredHtml.includes("需要传入 API_KEY 调用外部接口"));
+});

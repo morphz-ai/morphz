@@ -1170,6 +1170,10 @@
       border-bottom: 1px solid var(--studio-border);
       overflow: visible;
     }
+    .app[data-ambient-backdrop] > .sidebar {
+      border-right: 0;
+      border-bottom: 1px solid var(--studio-cosmos-glass-edge);
+    }
     .app[data-desktop="mac"] .sidebar::before {
       width: 100%;
     }
@@ -1492,6 +1496,20 @@
       ),
       var(--studio-startup-void);
     overflow: hidden;
+  }
+
+  .startup-butterfly-stage[data-mode="3d"][data-hero-ready="false"] {
+    background: #000000;
+  }
+
+  .startup-butterfly-stage[data-mode="3d"][data-hero-ready="false"]
+    :is(
+      .startup-butterfly-scrim,
+      .startup-butterfly-hero,
+      .startup-butterfly-status
+    ) {
+    opacity: 0;
+    animation: none;
   }
 
   .startup-butterfly-canvas {

@@ -152,6 +152,10 @@ import { type ComposerOption } from "./ComposerOptions.js";
 import { ExchangePanel, ExchangeControls } from "./ExchangePanel.js";
 import { BrandMark } from "./BrandMark.js";
 import {
+  resolveBrowserChromeColor,
+  syncBrowserChromeTheme,
+} from "./browser-chrome-theme.js";
+import {
   shouldShowImmediateSplash,
   StartupSplashOverlay,
   StartupSplashPresence,
@@ -319,6 +323,47 @@ export function App() {
   const [freshWelcomePending, setFreshWelcomePending] = useState(() =>
     Boolean(cloudBridge?.initialWelcomePending),
   );
+  const [historyWaitCapped, setHistoryWaitCapped] = useState(false);
+  const appSplashActive = useStartupSplashActive();
+  useEffect(() => {
+    if (!client.boot || !client.initialHistoryPending) {
+      setHistoryWaitCapped(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setHistoryWaitCapped(true), 2200);
+    return () => window.clearTimeout(timer);
+  }, [Boolean(client.boot), client.initialHistoryPending]);
+  const splashReady =
+    Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
+  useLayoutEffect(() => {
+    if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
+      syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+      return;
+    }
+    if (client.boot) return;
+    if (client.authenticationRequired || client.error) {
+      const systemDark =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true;
+      syncBrowserChromeTheme(
+        resolveBrowserChromeColor({
+          splashActive: false,
+          welcomePending: false,
+          effectiveDark: systemDark,
+        }),
+        { keepSplashPaint: false },
+      );
+      return;
+    }
+    syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+  }, [
+    freshWelcomePending,
+    appSplashActive,
+    Boolean(client.boot),
+    splashReady,
+    client.authenticationRequired,
+    client.error,
+  ]);
   useEffect(() => {
     if (!cloudBridge) return;
     let active = true;
@@ -345,9 +390,6 @@ export function App() {
     const root = document.documentElement;
     if (root.dataset.welcomePending) {
       delete root.dataset.welcomePending;
-    }
-    if (root.style.backgroundColor) {
-      root.style.backgroundColor = "";
     }
   }, [freshWelcomePending]);
   // Retain identity metadata only. Permission refresh still immediately removes
@@ -417,7 +459,14 @@ export function App() {
           initialCloudState={desktopCloudState}
         />
       )}
-      <StartupSplashOverlay ready={Boolean(client.boot)} />
+      {Boolean(client.boot) && !splashReady && (
+        <StartupSplashPresence
+          immediate
+          enable3D
+          statusText="正在打开 Morphz…"
+        />
+      )}
+      <StartupSplashOverlay ready={splashReady} />
     </>
   );
 }
@@ -2897,6 +2946,17 @@ function WorkspaceApp({
       ? "dark"
       : "light"
     : undefined;
+  useLayoutEffect(() => {
+    syncBrowserChromeTheme(
+      resolveBrowserChromeColor({
+        splashActive,
+        welcomePending: previewWelcomeOpen,
+        ambientBackdropMode,
+        effectiveDark,
+      }),
+      { keepSplashPaint: splashActive || previewWelcomeOpen },
+    );
+  }, [splashActive, previewWelcomeOpen, ambientBackdropMode, effectiveDark]);
   useLayoutEffect(() => {
     document.documentElement.dataset.appMotion = prefs.motion;
     window.dispatchEvent(new Event("morphz:motion-preference-changed"));

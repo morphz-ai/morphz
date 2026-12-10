@@ -879,6 +879,7 @@ pub async fn start_edge_node(
         metadata: serde_json::json!({
             "backend": "edge_node",
             "protocol_version": 1,
+            "node_owned_tool_approval": true,
             "workspace_identity": target_id,
         }),
         policy_digest: runtime.execution_policy_digest(),
