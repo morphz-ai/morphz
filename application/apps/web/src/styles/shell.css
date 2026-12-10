@@ -1427,13 +1427,23 @@
     z-index: var(--z-floating);
   }
 
+  html[data-welcome-pending="true"],
+  html[data-welcome-pending="true"] body {
+    background: #000000;
+    color: #f4f6f9;
+  }
+
   .startup-splash-overlay {
     position: fixed;
     inset: 0;
     width: 100vw;
     height: 100dvh;
     overflow: hidden;
-    background: var(--studio-cosmos-void);
+    --studio-cosmos-void: #000000;
+    --studio-cosmos-ink: #f4f6f9;
+    --studio-cosmos-wordmark: #ffffff;
+    --studio-cosmos-glow: #56d0de;
+    background: #000000;
     color: var(--studio-cosmos-ink);
     z-index: var(--z-toast);
     will-change: opacity, transform;
@@ -1477,13 +1487,17 @@
     position: relative;
     width: 100%;
     height: 100%;
+    --studio-cosmos-void: #000000;
+    --studio-cosmos-ink: #f4f6f9;
+    --studio-cosmos-wordmark: #ffffff;
+    --studio-cosmos-glow: #56d0de;
     background:
       radial-gradient(
         ellipse 52% 42% at 50% 45%,
-        rgba(42, 138, 184, 0.11) 0%,
+        rgba(42, 138, 184, 0.14) 0%,
         rgba(0, 0, 0, 0) 70%
       ),
-      var(--studio-cosmos-void);
+      #000000;
     overflow: hidden;
   }
 
@@ -1494,12 +1508,16 @@
     width: 100%;
     height: 100%;
     opacity: 0;
-    transition: opacity 460ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1);
     pointer-events: none;
   }
 
   .startup-butterfly-stage[data-ready="true"] .startup-butterfly-canvas {
     opacity: 1;
+  }
+
+  .startup-butterfly-stage[data-instant="true"] .startup-butterfly-canvas {
+    transition: none;
   }
 
   .startup-butterfly-fallback {
@@ -1689,10 +1707,30 @@
     width: 100vw;
     height: 100dvh;
     overflow: hidden;
-    background: var(--studio-cosmos-void);
+    --studio-cosmos-void: #000000;
+    --studio-cosmos-ink: #f4f6f9;
+    --studio-cosmos-wordmark: #ffffff;
+    --studio-cosmos-glow: #56d0de;
+    background: #000000;
     color: var(--studio-cosmos-ink);
     z-index: calc(var(--z-toast) + 1);
-    animation: startup-splash-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: startup-splash-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .welcome-butterfly-overlay[data-instant="true"]:not([data-exiting="true"]) {
+    animation: none;
+    opacity: 1;
+  }
+
+  .welcome-butterfly-overlay[data-instant="true"] .startup-butterfly-hero {
+    animation: none;
+    opacity: 1;
+    filter: none;
+  }
+
+  .welcome-butterfly-overlay[data-instant="true"] .startup-butterfly-footer {
+    animation: none;
+    opacity: 1;
   }
 
   .welcome-butterfly-overlay[data-exiting="true"] {
@@ -1710,7 +1748,7 @@
     display: flex;
     justify-content: center;
     opacity: 0;
-    animation: startup-status-enter 560ms cubic-bezier(0.16, 1, 0.3, 1) 280ms
+    animation: startup-status-enter 380ms cubic-bezier(0.16, 1, 0.3, 1) 120ms
       forwards;
   }
 
@@ -2218,11 +2256,20 @@
   }
 
   .app[data-ambient-backdrop]
-    .primary-panel[data-interaction="recent"]
+    .primary-panel:not([data-dialogue-canvas])
     .exchange-panel
-    > .conversation,
-  .app[data-ambient-backdrop] .exchange-panel > .conversation {
-    background: var(--studio-surface-glass);
+    > .conversation {
+    background: var(--studio-exchange-overlay);
+    -webkit-backdrop-filter: var(--studio-material-blur);
+    backdrop-filter: var(--studio-material-blur);
+    box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
+  }
+
+  .app[data-ambient-backdrop]
+    .primary-panel[data-dialogue-canvas]
+    .exchange-panel
+    > .conversation {
+    background: transparent;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -2230,6 +2277,14 @@
   .app[data-ambient-backdrop] .composer {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
+  }
+
+  .app[data-ambient-backdrop]
+    .primary-panel:not([data-dialogue-canvas])
+    .composer {
+    background-color: var(--studio-exchange-overlay);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
+    backdrop-filter: var(--studio-popup-blur);
   }
 
   .app[data-ambient-backdrop] .workspace > .workspace-inspector {

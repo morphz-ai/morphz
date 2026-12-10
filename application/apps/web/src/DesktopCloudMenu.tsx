@@ -285,10 +285,11 @@ export function DesktopCloudMenu({
                   className="w-full justify-center"
                   disabled={busy}
                   onClick={() =>
-                    void runAction(
-                      () => cloudBridge.startLogin(),
-                      "未能发起云端登录。",
-                    )
+                    void runAction(async () => {
+                      clearStartupScopeHint();
+                      writeDesktopCloudModeHint("cloud");
+                      await cloudBridge.startLogin();
+                    }, "未能发起云端登录。")
                   }
                 >
                   <CloudWorkspaceIcon size={15} />
@@ -347,10 +348,11 @@ export function DesktopCloudMenu({
                 className="desktop-cloud-action"
                 disabled={busy}
                 onClick={() =>
-                  void runAction(
-                    () => cloudBridge.startLogin({ prompt: "select_account" }),
-                    "未能发起云端登录。",
-                  )
+                  void runAction(async () => {
+                    clearStartupScopeHint();
+                    writeDesktopCloudModeHint("cloud");
+                    await cloudBridge.startLogin({ prompt: "select_account" });
+                  }, "未能发起云端登录。")
                 }
               >
                 <Plus
@@ -463,10 +465,11 @@ export function DesktopCloudMenu({
                 className="desktop-cloud-action"
                 disabled={busy}
                 onClick={() =>
-                  void runAction(
-                    () => cloudBridge.startLogin({ prompt: "select_account" }),
-                    "未能发起云端登录。",
-                  )
+                  void runAction(async () => {
+                    clearStartupScopeHint();
+                    writeDesktopCloudModeHint("cloud");
+                    await cloudBridge.startLogin({ prompt: "select_account" });
+                  }, "未能发起云端登录。")
                 }
               >
                 <Plus

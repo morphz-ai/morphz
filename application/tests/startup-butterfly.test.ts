@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -1003,10 +1003,13 @@ test(
                     const [welcomeOpen, setWelcomeOpen] = useState(true);
                     const [tourOpen, setTourOpen] = useState(false);
                     const [theme, setTheme] = useState("light");
+                    const [visualReadyCount, setVisualReadyCount] = useState(0);
                     const splashActive = useStartupSplashActive();
                     return (
                       <div
                         className="app"
+                        data-testid="onboarding-test-app"
+                        data-visual-ready-count={String(visualReadyCount)}
                         data-color-mode={theme}
                         data-appearance={theme}
                         data-ambient-backdrop="stars"
@@ -1040,8 +1043,10 @@ test(
                         <CosmicButterflyBackdrop enabled variant="stars" theme={theme} reducedMotion={false} suspended={splashActive} />
                         <FirstLaunchWelcomeOverlay
                           open={welcomeOpen}
+                          instantReveal
                           cloudState={cloudSnapshot}
                           enable3D
+                          onVisualReady={() => setVisualReadyCount((c) => c + 1)}
                           onChooseLocal={() => {
                             setWelcomeOpen(false);
                             setTourOpen(true);
@@ -1093,6 +1098,19 @@ test(
       const welcome = page.getByTestId("first-launch-welcome");
       await expect(welcome).toBeVisible();
       await expect(welcome.locator('.startup-butterfly-stage[data-ready="true"]')).toBeVisible({ timeout: 10_000 });
+      await expect
+        .poll(async () => page.getByTestId("onboarding-test-app").getAttribute("data-visual-ready-count"))
+        .toBe("1");
+      const welcomeBg = await welcome.evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert.equal(welcomeBg, "rgb(0, 0, 0)");
+      const stageBg = await welcome
+        .locator(".startup-butterfly-stage")
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert.equal(stageBg, "rgb(0, 0, 0)");
+      const canvasOpacity = await welcome
+        .locator(".startup-butterfly-canvas")
+        .evaluate((el) => getComputedStyle(el).opacity);
+      assert.equal(canvasOpacity, "1");
       await expect(welcome.getByRole("button", { name: "登录云端账号" })).toBeVisible();
       await expect(welcome.getByRole("button", { name: "先在本地使用" })).toBeVisible();
       // Foreground welcome claims sole WebGL context so ambient backdrop suspends
@@ -1129,6 +1147,145 @@ test(
 
       // Ambient backdrop resumes cleanly after tour completes
       await expect(page.locator(".cosmic-backdrop")).toHaveAttribute("data-suspended", "false");
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await browser?.close().catch(() => {});
+      await server?.close().catch(() => {});
+      rmSync(cache, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "StartupButterflyStage renders Frame 1 and triggers onVisualReady even when document.hidden is true and rAF is suspended",
+  { timeout: 180_000 },
+  async () => {
+    const engineSource = readFileSync(
+      resolve("apps/web/src/startup-butterfly-engine.ts"),
+      "utf8",
+    );
+    assert.match(
+      engineSource,
+      /document\.hidden && !firstFrameNotified[\s\S]*step\(lastNow\)/,
+    );
+    assert.match(
+      engineSource,
+      /disposed \|\| externalPaused \|\| \(firstFrameNotified && isPaused\(\)\)/,
+    );
+
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert.ok(
+      existsSync(executable || chromium.executablePath()),
+      "an installed test browser is required; no skip fallback",
+    );
+    const cache = mkdtempSync(join(tmpdir(), "morphz-hidden-frame1-"));
+    let server: ViteDevServer | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createServer({
+        configFile: false,
+        css: { postcss: mountedAppPostcss() },
+        root: resolve("apps/web"),
+        cacheDir: cache,
+        logLevel: "error",
+        resolve: {
+          dedupe: ["react", "react-dom"],
+          alias: [
+            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
+            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
+            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
+          ],
+        },
+        optimizeDeps: {
+          entries: [resolve("apps/web/src/StartupButterflyStage.tsx")],
+          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
+        },
+        plugins: [
+          {
+            name: "hidden-frame1-fixture",
+            resolveId(id) {
+              if (id === "/__hidden-frame1.tsx") return "\0" + id;
+            },
+            load(id) {
+              if (id === "\0/__hidden-frame1.tsx") {
+                return transformWithOxc(
+                  `
+                  import React, { useState } from "react";
+                  import { createRoot } from "react-dom/client";
+                  import { StartupButterflyStage } from "/src/StartupButterflyStage.tsx";
+                  ${currentAppCSSImports()}
+                  function HiddenFrameFixture() {
+                    const [readyCount, setReadyCount] = useState(0);
+                    return (
+                      <div data-testid="hidden-root" data-ready-count={String(readyCount)} style={{ width: "100vw", height: "100vh" }}>
+                        <StartupButterflyStage
+                          statusText="启动中"
+                          enable3D
+                          instantReveal
+                          onVisualReady={() => setReadyCount((n) => n + 1)}
+                        />
+                      </div>
+                    );
+                  }
+                  createRoot(document.getElementById("root")).render(<HiddenFrameFixture />);
+                  `,
+                  id.slice(1),
+                );
+              }
+            },
+            configureServer(vite) {
+              vite.middlewares.use(async (req, res, next) => {
+                if (req.url?.split("?")[0] !== "/__hidden-frame1") return next();
+                res.setHeader("Content-Type", "text/html");
+                res.end(
+                  await vite.transformIndexHtml(
+                    req.url!,
+                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__hidden-frame1.tsx"></script></body></html>',
+                  ),
+                );
+              });
+            },
+          },
+          react(),
+        ],
+        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
+      });
+      await server.listen();
+      const address = server.httpServer!.address();
+      assert.ok(address && typeof address !== "string");
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: executable || undefined,
+      });
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await context.addInitScript(`
+        (() => {
+          Object.defineProperty(document, "hidden", {
+            configurable: true,
+            get: function () { return true; }
+          });
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            get: function () { return "hidden"; }
+          });
+          window.requestAnimationFrame = function () { return 0; };
+          window.cancelAnimationFrame = function () {};
+        })();
+      `);
+      const page = await context.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+
+      await page.goto(`http://127.0.0.1:${address.port}/__hidden-frame1`);
+      const stage = page.locator(".startup-butterfly-stage");
+      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await expect
+        .poll(async () => page.getByTestId("hidden-root").getAttribute("data-ready-count"))
+        .toBe("1");
+      const canvasOpacity = await stage
+        .locator(".startup-butterfly-canvas")
+        .evaluate((el) => getComputedStyle(el).opacity);
+      assert.equal(canvasOpacity, "1");
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});

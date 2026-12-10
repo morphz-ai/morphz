@@ -26,7 +26,7 @@ import {
   type MessageActionProps,
 } from "./message-action-presentation.js";
 import { ResponseWaiting } from "./ResponseWaiting.js";
-import type { ActivityThread } from "./execution-activity.js";
+import type { ActivityStatus, ActivityThread } from "./execution-activity.js";
 import { ConversationSearch } from "./ConversationSearch.js";
 import { inputIntents } from "../../../packages/core/src/input-intent.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
@@ -78,6 +78,7 @@ import {
 import { scriptKindLabels } from "../../../packages/core/src/script-studio.js";
 import type { WorkspaceClient } from "./client.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
+import { BrandMark } from "./BrandMark.js";
 import { Button } from "./components/ui/index.js";
 import { AttachmentPreview } from "./AttachmentPreview.js";
 import {
@@ -108,6 +109,21 @@ import {
 } from "./features/exchange/useConversationViewport.js";
 
 export type { ExchangePosition } from "./features/exchange/useConversationViewport.js";
+
+const DIALOGUE_STARTER_PROMPTS = [
+  {
+    label: "拆解一份工作方案",
+    prompt: "帮我把接下来的目标拆解成清晰的工作方案和优先级：",
+  },
+  {
+    label: "一起起草或润色文档",
+    prompt: "帮我起草一份文档，主题和背景如下：",
+  },
+  {
+    label: "梳理手头资料与待办",
+    prompt: "帮我梳理下面这些信息和资料，提炼重点并列出下一步待办：",
+  },
+] as const;
 
 /** The conversation shares the primary column with objects and the global composer. */
 export function Conversation({
@@ -143,7 +159,11 @@ export function Conversation({
   onLoadEarlierHistory,
   searchProjectId,
   notice,
+  dialogueCanvas = false,
+  onPickStarterPrompt,
 }: {
+  dialogueCanvas?: boolean;
+  onPickStarterPrompt?: (prompt: string) => void;
   searchProjectId?: string;
   notice?: ReactNode;
   onOpenQuote?: (quote: TextQuote) => void;
@@ -914,7 +934,6 @@ export function Conversation({
               const recordStatus = item
                 ? inputExecutionRecordStatus(runtime, item, client.online)
                 : undefined;
-              const inspectable = !!recordStatus && !!onInspect;
               const WorkStatusIcon =
                 workStatus?.kind === "paused"
                   ? Pause
@@ -965,6 +984,12 @@ export function Conversation({
                   ((streamConnected && hasActiveLiveTool) ||
                     hasCompletedLiveToolWhileRunning),
               );
+              const inspectStatus: ActivityStatus | undefined =
+                recordStatus ??
+                (liveToolExecution
+                  ? { kind: "running", label: "执行中" }
+                  : undefined);
+              const inspectable = !!inspectStatus && !!onInspect;
               const approvals = item
                 ? (runtime.attention?.approvals.filter(
                     (a) => a.scope.inputId === item.id,
@@ -1056,7 +1081,10 @@ export function Conversation({
                     }
                     data-execution-inspectable={inspectable || undefined}
                     data-execution-record={
-                      (!activeBranch && inspectable && recordStatus?.kind) ||
+                      (!activeBranch &&
+                        !liveToolExecution &&
+                        inspectable &&
+                        recordStatus?.kind) ||
                       undefined
                     }
                     data-supplement-target={targets.length > 0 || undefined}
@@ -1081,9 +1109,11 @@ export function Conversation({
                     aria-description={
                       activeBranch
                         ? "这条消息的后台执行仍在进行"
-                        : recordStatus
-                          ? `这条消息有关联执行活动：${recordStatus.label}`
-                          : undefined
+                        : liveToolExecution
+                          ? "这条消息的工具执行仍在进行"
+                          : recordStatus
+                            ? `这条消息有关联执行活动：${recordStatus.label}`
+                            : undefined
                     }
                     data-streaming={reply?.streaming || undefined}
                     data-stream-active={
@@ -1316,10 +1346,10 @@ export function Conversation({
                         )}
                       </div>
                     )}
-                    {item && inspectable && recordStatus && (
+                    {item && inspectable && inspectStatus && (
                       <MessageActivityLink
-                        status={recordStatus}
-                        live={activeBranch}
+                        status={inspectStatus}
+                        live={activeBranch || liveToolExecution}
                         onOpen={() => onInspect?.(item.id)}
                       />
                     )}
@@ -1586,6 +1616,39 @@ export function Conversation({
                 </Fragment>
               );
             },
+          )}
+        </div>
+      ) : dialogueCanvas && !focused ? (
+        <div
+          className="conversation-empty conversation-empty-canvas"
+          data-testid="dialogue-empty-state"
+        >
+          <div className="conversation-empty-emblem" aria-hidden="true">
+            <BrandMark />
+          </div>
+          <h2 className="conversation-empty-title">今天想推进什么？</h2>
+          <p className="conversation-empty-subtitle">
+            直接说出想法、附带文件或截图，或打开下方工具一起协作。
+          </p>
+          {onPickStarterPrompt && (
+            <div
+              className="conversation-empty-starters"
+              role="group"
+              aria-label="快速开始建议"
+            >
+              {DIALOGUE_STARTER_PROMPTS.map((starter) => (
+                <Button
+                  key={starter.label}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="conversation-starter-chip h-auto min-h-8 rounded-full px-3.5 py-1.5 text-[12px] font-normal text-ink-secondary hover:text-ink motion-safe:hover:-translate-y-px"
+                  onClick={() => onPickStarterPrompt(starter.prompt)}
+                >
+                  {starter.label}
+                </Button>
+              ))}
+            </div>
           )}
         </div>
       ) : (

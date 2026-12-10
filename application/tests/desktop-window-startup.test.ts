@@ -35,6 +35,14 @@ const { trustedMainURL } = require("../apps/desktop/security.cjs") as {
 const { rendererURL } = require("../apps/desktop/development.cjs") as {
   rendererURL(center: string, hot: boolean, packaged: boolean): string;
 };
+const { shouldUseMockKeychain } = require("../apps/desktop/configuration.cjs") as {
+  shouldUseMockKeychain(options?: {
+    platform?: string;
+    isPackaged?: boolean;
+    packageMeta?: { morphzDevelopmentBundle?: boolean; morphzSigningMode?: string } | null;
+    env?: Record<string, string | undefined>;
+  }): boolean;
+};
 const restoreURL = "morphz://app/__desktop_restore";
 const mainURL = "morphz://app/";
 const failureURL = "morphz://app" + failurePath;
@@ -827,4 +835,61 @@ test("默认remote配置仍加载内置morphz主页面，不把center origin当r
   await failed.createWindow();
   assertVisibleFallback(failed.windows[0]!);
   assert.ok(!failed.windows[0]!.html.includes(center));
+});
+
+test("shouldUseMockKeychain 仅在 macOS 非正式签名构建上启用模拟钥匙串，Developer ID 签名自动禁用", () => {
+  assert.equal(
+    shouldUseMockKeychain({ platform: "darwin", isPackaged: false }),
+    true,
+  );
+  assert.equal(
+    shouldUseMockKeychain({
+      platform: "darwin",
+      isPackaged: true,
+      packageMeta: { morphzDevelopmentBundle: true },
+    }),
+    true,
+  );
+  assert.equal(
+    shouldUseMockKeychain({
+      platform: "darwin",
+      isPackaged: true,
+      packageMeta: { morphzSigningMode: "adhoc" },
+    }),
+    true,
+  );
+  assert.equal(
+    shouldUseMockKeychain({
+      platform: "darwin",
+      isPackaged: true,
+      packageMeta: { morphzSigningMode: "developer-id" },
+    }),
+    false,
+  );
+  assert.equal(
+    shouldUseMockKeychain({
+      platform: "darwin",
+      isPackaged: true,
+      packageMeta: null,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldUseMockKeychain({
+      platform: "darwin",
+      isPackaged: true,
+      packageMeta: { morphzSigningMode: "adhoc" },
+      env: { MORPHZ_FORCE_MACOS_KEYCHAIN: "1" },
+    }),
+    false,
+  );
+  assert.equal(
+    shouldUseMockKeychain({ platform: "linux", isPackaged: false }),
+    false,
+  );
+  assert.equal(
+    shouldUseMockKeychain({ platform: "win32", isPackaged: false }),
+    false,
+  );
+  assert.match(mainSource, /appendSwitch\?\.\("use-mock-keychain"\)/);
 });

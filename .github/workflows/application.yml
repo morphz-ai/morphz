@@ -571,6 +571,8 @@ jobs:
         env:
           MORPHZ_TEST_EVIDENCE_DIRECTORY: ${{ runner.temp }}/morphz-runtime-contract-evidence
         run: npm --prefix application run test:runtime-ipc
+      - name: Verify managed Desktop Runtime cold start and ownership on Linux
+        run: node --test application/scripts/managed-runtime-acceptance.test.mjs
       - run: npm --prefix application run test:continuation-runtime
       - run: npm --prefix application run test:runtime-identity
       - run: npm --prefix application run test:platform-task-runtime

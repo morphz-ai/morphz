@@ -7,6 +7,9 @@ use std::path::PathBuf;
 #[path = "../../../morphz/src/cli.rs"]
 mod cli;
 #[allow(dead_code)]
+#[path = "../../../morphz/src/edge_command_schema.rs"]
+mod edge_command_schema;
+#[allow(dead_code)]
 #[path = "../../../morphz/src/i18n.rs"]
 mod i18n;
 mod render;

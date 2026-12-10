@@ -59,6 +59,7 @@ test("cognitive growth cannot erase or reorder the historical projection lifetim
     "platform.current = null;",
     "conversationHistory.clear();",
     "catalogCache.current = null;",
+    "latestStreamRuntime.current = null;",
     "scriptOverviews.current.clear();",
     "pendingScriptOverviews.current.clear();",
     "scriptEditorReads.clear();",

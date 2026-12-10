@@ -16,17 +16,22 @@ import { parseWireJson } from "../../../../packages/cognitive-app-sdk/src/protoc
  * resource loading or navigation. Real adapters must authorize the fixed view
  * against the current Human/session/binding before and after each await and
  * honor abort. Schema validation alone never supplies that authority. */
-export interface CognitiveBrowserChannelPorts {
+type BrowserRequestPort = (
+  request: BrowserRequest,
+  context: BrowserContext,
+  signal: AbortSignal,
+) => Promise<unknown>;
+
+export type CognitiveBrowserChannelPorts = {
   frame: { postMessage(message: unknown, targetOrigin: string): void };
   current(): boolean;
   authorize(context: BrowserContext, signal: AbortSignal): Promise<void>;
-  request(
-    request: BrowserRequest,
-    context: BrowserContext,
-    signal: AbortSignal,
-  ): Promise<unknown>;
   onRetire?(): void;
-}
+} & (
+  | { request: BrowserRequestPort; authorizedRequest?: never }
+  // A trusted adapter checks the exact view before and after the work.
+  | { authorizedRequest: BrowserRequestPort; request?: never }
+);
 export type CognitiveBrowserPresentation = Pick<
   BrowserContext,
   "theme" | "presentation"
@@ -385,10 +390,16 @@ export function createCognitiveBrowserChannel(
           await earlierInitialization;
           if (!stillPending()) return;
         }
-        await ports.authorize(start, item.controller.signal);
-        if (!stillPending()) return;
+        if (!ports.authorizedRequest) {
+          await ports.authorize(start, item.controller.signal);
+          if (!stillPending()) return;
+        }
         mutationStarted = saveRevision !== null;
-        const raw = await ports.request(request, start, item.controller.signal);
+        const raw = await (ports.authorizedRequest ?? ports.request)(
+          request,
+          start,
+          item.controller.signal,
+        );
         if (!stillPending()) return;
         let result: ReturnType<typeof parseBrowserResult>;
         let end = start;
@@ -410,8 +421,10 @@ export function createCognitiveBrowserChannel(
         }
         // A save authorizes its exact acknowledged CAS, not a later "latest"
         // read. All other results retain the original view premise.
-        await ports.authorize(end, item.controller.signal);
-        if (!stillPending()) return;
+        if (!ports.authorizedRequest) {
+          await ports.authorize(end, item.controller.signal);
+          if (!stillPending()) return;
+        }
         pending.delete(item.requestId);
         clearTimeout(item.timer);
         if (request.method === "saveState") {

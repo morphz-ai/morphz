@@ -36,16 +36,14 @@ try {
   const page = app.windows().find((page) => page.url() === "morphz://app/");
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await expect(page.locator(".wordmark")).toHaveText("Morphz");
-  await expect(
-    page.getByRole("region", { name: "认知应用工作空间" }),
-  ).toBeVisible();
   const welcome = page.getByTestId("first-launch-welcome");
   const tour = page.getByTestId("butterfly-guided-tour");
   await expect(welcome).toBeVisible();
   await expect(welcome.getByRole("button", { name: "登录云端账号" })).toBeEnabled();
   await welcome.getByRole("button", { name: "先在本地使用", exact: true }).click();
   await expect(welcome).toHaveCount(0);
+  await expect(page.locator(".wordmark")).toHaveText("Morphz");
+  await expect(page.getByRole("region", { name: "当前对话" })).toBeVisible();
   await expect(tour).toBeVisible();
   await tour.getByRole("button", { name: "跳过功能引导", exact: true }).click();
   await expect(tour).toHaveCount(0);
@@ -382,6 +380,9 @@ try {
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "工作台", exact: true })
     .click();
+  await expect(
+    page.getByRole("region", { name: "认知应用工作空间" }),
+  ).toBeVisible();
   await page.getByRole("tab", { name: "内嵌沙箱验收" }).click();
   const frame = page.frameLocator('iframe[title="内嵌沙箱验收应用界面"]');
   await expect(frame.locator("#status")).toContainText("已连接");

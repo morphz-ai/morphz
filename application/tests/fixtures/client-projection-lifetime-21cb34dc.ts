@@ -40,7 +40,7 @@ export const cognitiveProjectionClear = originalProjectionClear
   )
   .replace(
     "catalogCache.current = null;",
-    "catalogCache.current = null;\n    if (navigationReadController.current !== keepRead)\n      navigationReadController.current?.abort();",
+    "catalogCache.current = null;\n    latestStreamRuntime.current = null;\n    if (navigationReadController.current !== keepRead)\n      navigationReadController.current?.abort();",
   )
   .replace(
     "setContentCounts([]);",

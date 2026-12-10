@@ -8,7 +8,10 @@ const STARTUP_SCOPE_HINT_KEY = "morphz:startup-scope-hint";
 const SCOPE_ID_PATTERN = /^[0-9a-zA-Z_-]{8,64}$/;
 
 type PreloadWindow = Window & {
-  morphzDesktop?: { application?: unknown };
+  morphzDesktop?: {
+    application?: unknown;
+    cloud?: { initialWelcomePending?: boolean };
+  };
   localStorage?: Storage;
 };
 
@@ -160,5 +163,8 @@ export function startStartupPreload(
 }
 
 if (typeof window !== "undefined") {
+  if ((window as PreloadWindow).morphzDesktop?.cloud?.initialWelcomePending) {
+    void import("./startup-butterfly-engine.js").catch(() => {});
+  }
   startStartupPreload();
 }

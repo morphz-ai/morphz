@@ -70,6 +70,7 @@ import {
 } from "./hosted-website-navigation.js";
 import type { DesktopCloudState } from "./desktop.js";
 import { DesktopCloudMenu } from "./DesktopCloudMenu.js";
+import { CloudLoginDialog } from "./CloudLoginDialog.js";
 import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
 import { useSessionEvaluation } from "./useSessionEvaluation.js";
@@ -311,6 +312,44 @@ const labels: Record<View, string> = {
 };
 export function App() {
   const client = useWorkspace();
+  const cloudBridge =
+    typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
+  const [desktopCloudState, setDesktopCloudState] =
+    useState<DesktopCloudState | null>(null);
+  const [freshWelcomePending, setFreshWelcomePending] = useState(() =>
+    Boolean(cloudBridge?.initialWelcomePending),
+  );
+  useEffect(() => {
+    if (!cloudBridge) return;
+    let active = true;
+    const syncCloudState = (next: DesktopCloudState) => {
+      if (!active) return;
+      writeDesktopCloudModeHint(next.mode);
+      setDesktopCloudState(next);
+      setFreshWelcomePending(
+        Boolean(!next.lockedToArgs && next.welcomeCompleted === false),
+      );
+    };
+    void cloudBridge
+      .state()
+      .then(syncCloudState)
+      .catch(() => {});
+    const off = cloudBridge.onState(syncCloudState);
+    return () => {
+      active = false;
+      off();
+    };
+  }, [cloudBridge]);
+  useEffect(() => {
+    if (freshWelcomePending || typeof document === "undefined") return;
+    const root = document.documentElement;
+    if (root.dataset.welcomePending) {
+      delete root.dataset.welcomePending;
+    }
+    if (root.style.backgroundColor) {
+      root.style.backgroundColor = "";
+    }
+  }, [freshWelcomePending]);
   // Retain identity metadata only. Permission refresh still immediately removes
   // the protected Boot and unmounts the complete private WorkspaceApp tree.
   const currentIdentity = client.boot
@@ -332,6 +371,34 @@ export function App() {
     identity?.csrfToken !== nextIdentity?.csrfToken
   )
     setIdentity(nextIdentity);
+  if (freshWelcomePending) {
+    const isMacDesktop =
+      typeof navigator !== "undefined" &&
+      /Electron\//.test(navigator.userAgent) &&
+      /Mac|iPhone|iPad/.test(navigator.platform);
+    return (
+      <FirstLaunchWelcomeOverlay
+        open
+        instantReveal
+        cloudState={desktopCloudState}
+        isMacDesktop={isMacDesktop}
+        enable3D={
+          typeof window !== "undefined" && Boolean(window.morphzDesktop)
+        }
+        onVisualReady={() => {
+          window.morphzDesktop?.signalStartupReady?.();
+        }}
+        onChooseLocal={async () => {
+          if (cloudBridge?.completeWelcome) {
+            const updated = await cloudBridge.completeWelcome("local");
+            setDesktopCloudState(updated);
+          }
+          setFreshWelcomePending(false);
+          void client.refresh();
+        }}
+      />
+    );
+  }
   if (client.authenticationRequired) {
     return <WorkspaceLogin client={client} />;
   }
@@ -347,6 +414,7 @@ export function App() {
           key={JSON.stringify(nextIdentity)}
           client={client}
           identity={nextIdentity}
+          initialCloudState={desktopCloudState}
         />
       )}
       <StartupSplashOverlay ready={Boolean(client.boot)} />
@@ -611,9 +679,11 @@ function WorkspaceConnection({
 function WorkspaceNavigationHost({
   client,
   identity,
+  initialCloudState,
 }: {
   client: ReturnType<typeof useWorkspace>;
   identity: NavigationIdentity;
+  initialCloudState?: DesktopCloudState | null;
 }) {
   const host = useWorkspaceNavigationHost({
     identity,
@@ -623,7 +693,11 @@ function WorkspaceNavigationHost({
     <>
       <NavigationHostLifetime host={host} />
       {client.boot ? (
-        <PrivateNavigationBoundary client={client} host={host} />
+        <PrivateNavigationBoundary
+          client={client}
+          host={host}
+          initialCloudState={initialCloudState}
+        />
       ) : (
         <WorkspaceConnection client={client} />
       )}
@@ -633,15 +707,22 @@ function WorkspaceNavigationHost({
 function PrivateNavigationBoundary({
   client,
   host,
+  initialCloudState,
 }: {
   client: ReturnType<typeof useWorkspace>;
   host: NavigationHost;
+  initialCloudState?: DesktopCloudState | null;
 }) {
   const origin = useWorkspaceNavigationOrigin(host);
   return (
     <>
       <NavigationOriginLifetime origin={origin} />
-      <WorkspaceApp client={client} host={host} origin={origin} />
+      <WorkspaceApp
+        client={client}
+        host={host}
+        origin={origin}
+        initialCloudState={initialCloudState}
+      />
     </>
   );
 }
@@ -888,10 +969,12 @@ function WorkspaceApp({
   client,
   host,
   origin,
+  initialCloudState = null,
 }: {
   client: ReturnType<typeof useWorkspace>;
   host: NavigationHost;
   origin: NavigationOrigin;
+  initialCloudState?: DesktopCloudState | null;
 }) {
   const questionDialogs = useRef<UserInputDialogHandle>(null);
   const [questionComposerSlot, setQuestionComposerSlot] =
@@ -921,11 +1004,14 @@ function WorkspaceApp({
       null,
     ),
     [addNodeDialogOpen, setAddNodeDialogOpen] = useState(false),
-    [cloudState, setCloudState] = useState<DesktopCloudState | null>(null),
+    [cloudState, setCloudState] = useState<DesktopCloudState | null>(
+      initialCloudState,
+    ),
     [inputErrors, setInputErrors] = useState<Record<string, string>>({});
   const [showDesktopCloudEntry, setShowDesktopCloudEntry] =
     useShowDesktopCloudEntry();
   const [previewWelcomeOpen, setPreviewWelcomeOpen] = useState(false);
+  const [cloudLoginOpen, setCloudLoginOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const autoTourTriggeredRef = useRef(false);
   useEffect(() => {
@@ -3307,14 +3393,7 @@ function WorkspaceApp({
   const websiteLogoutTarget = websiteContext
     ? hostedWebsiteLogoutTarget(websiteContext)
     : undefined;
-  const isFreshDesktopWelcome = Boolean(
-    typeof window !== "undefined" &&
-      window.morphzDesktop?.cloud &&
-      cloudState &&
-      cloudState.welcomeCompleted === false &&
-      !cloudState.lockedToArgs,
-  );
-  const welcomeOpen = isFreshDesktopWelcome || previewWelcomeOpen;
+  const welcomeOpen = previewWelcomeOpen;
   const workspaceReadyForTour = client.boot !== null;
   useEffect(() => {
     if (
@@ -3340,15 +3419,8 @@ function WorkspaceApp({
     cloudState?.lockedToArgs,
   ]);
   async function handleChooseLocalWelcome() {
-    if (previewWelcomeOpen && !isFreshDesktopWelcome) {
-      setPreviewWelcomeOpen(false);
-      window.setTimeout(() => setTourOpen(true), 160);
-      return;
-    }
-    if (window.morphzDesktop?.cloud?.completeWelcome) {
-      await window.morphzDesktop.cloud.completeWelcome("local");
-    }
     setPreviewWelcomeOpen(false);
+    window.setTimeout(() => setTourOpen(true), 160);
   }
   function handleFinishTour() {
     setTourOpen(false);
@@ -3387,13 +3459,21 @@ function WorkspaceApp({
       typeof window !== "undefined" &&
       (window.morphzDesktop?.cloud ||
         client.boot?.capabilities.cloudWorkspaceProjection)
-        ? () => setSettingsSection("cloud")
+        ? window.morphzDesktop?.cloud && !cloudState?.hasSession
+          ? () => setCloudLoginOpen(true)
+          : () => setSettingsSection("cloud")
         : undefined,
+    cloudActionKind:
+      typeof window !== "undefined" &&
+      window.morphzDesktop?.cloud &&
+      !cloudState?.hasSession
+        ? ("login" as const)
+        : ("cloud" as const),
     cloudLabel:
       typeof window !== "undefined" && window.morphzDesktop?.cloud
         ? cloudState?.hasSession
           ? "云端账号"
-          : "登录云端账号"
+          : "登录"
         : "执行节点",
     cloudBadge:
       typeof window !== "undefined" && window.morphzDesktop?.cloud
@@ -4211,6 +4291,22 @@ function WorkspaceApp({
                 ) : conversationVisible ? (
                   <Conversation
                     searchProjectId={project.id}
+                    dialogueCanvas={dialogueCanvas}
+                    onPickStarterPrompt={
+                      projectStatus(project) === "active" &&
+                      !selectedConversation?.archivedAt
+                        ? (prompt) => {
+                            setDraft(contextKey, { ...draft, body: prompt });
+                            requestAnimationFrame(() => {
+                              const textarea = input.current;
+                              if (!textarea) return;
+                              textarea.focus({ preventScroll: true });
+                              const end = textarea.value.length;
+                              textarea.setSelectionRange(end, end);
+                            });
+                          }
+                        : undefined
+                    }
                     notice={
                       client.historyError?.projectId ===
                         conversationProjectId &&
@@ -5567,7 +5663,7 @@ function WorkspaceApp({
       <FirstLaunchWelcomeOverlay
         open={welcomeOpen}
         cloudState={cloudState}
-        preview={previewWelcomeOpen && !isFreshDesktopWelcome}
+        preview={previewWelcomeOpen}
         isMacDesktop={
           typeof navigator !== "undefined" &&
           /Electron\//.test(navigator.userAgent) &&
@@ -5585,6 +5681,13 @@ function WorkspaceApp({
         theme={effectiveDark ? "dark" : "light"}
         onFinish={handleFinishTour}
       />
+      {cloudLoginOpen && (
+        <CloudLoginDialog
+          open={cloudLoginOpen}
+          state={cloudState}
+          onClose={() => setCloudLoginOpen(false)}
+        />
+      )}
     </div>,
   );
 }

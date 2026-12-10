@@ -101,6 +101,7 @@
 .ui-tooltip {
   --studio-shell: light-dark(#ececef, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
+  --studio-mask-solid: #000000;
   --studio-surface: light-dark(#f8f8fa, #222227);
   --studio-surface-subtle: light-dark(#f0f0f5, #2a2a31);
   --studio-hover: light-dark(#e4e4e9, #2e2e35);
@@ -132,6 +133,10 @@
   --studio-surface-glass: light-dark(
     rgba(255, 255, 255, 0.78),
     rgba(24, 24, 29, 0.78)
+  );
+  --studio-exchange-overlay: light-dark(
+    rgba(255, 255, 255, 0.94),
+    rgba(22, 23, 28, 0.94)
   );
   --studio-glass-composer: light-dark(
     rgba(255, 255, 255, 0.78),
@@ -454,6 +459,7 @@
   --studio-hairline: rgba(204, 228, 255, 0.07);
   --studio-border-strong: rgba(204, 228, 255, 0.16);
   --studio-surface-glass: rgba(14, 19, 30, 0.46);
+  --studio-exchange-overlay: rgba(13, 18, 28, 0.94);
   --studio-glass-composer: rgba(12, 17, 27, 0.62);
   --studio-surface-dialog: rgba(13, 18, 28, 0.76);
   --studio-surface-popover: rgba(14, 19, 30, 0.76);
@@ -506,6 +512,7 @@
   --studio-hairline: rgba(15, 23, 42, 0.065);
   --studio-border-strong: rgba(15, 23, 42, 0.15);
   --studio-surface-glass: rgba(255, 255, 255, 0.56);
+  --studio-exchange-overlay: rgba(252, 253, 255, 0.94);
   --studio-glass-composer: rgba(255, 255, 255, 0.78);
   --studio-surface-dialog: rgba(255, 255, 255, 0.86);
   --studio-surface-popover: rgba(255, 255, 255, 0.84);
@@ -572,6 +579,7 @@
   .reader-selection,
   .ui-tooltip {
     --studio-surface-glass: var(--studio-surface-raised);
+    --studio-exchange-overlay: var(--studio-popup-solid);
     --studio-glass-composer: var(--studio-surface-raised);
     --studio-surface-menu: var(--studio-surface-raised);
     --studio-material-blur: none;
@@ -610,6 +618,7 @@
     --studio-hairline: var(--studio-border);
     --studio-border-strong: var(--studio-ink);
     --studio-surface-glass: var(--studio-surface-raised);
+    --studio-exchange-overlay: var(--studio-popup-solid);
     --studio-glass-composer: var(--studio-surface-raised);
     --studio-surface-menu: var(--studio-surface-raised);
     --studio-material-blur: none;
@@ -644,6 +653,7 @@
   :is(.app, .startup, .connection-screen, .selection-actions, .reader-selection, .ui-tooltip) {
   --sidebar-fill: var(--sidebar-base);
   --studio-surface-glass: var(--studio-surface-raised);
+  --studio-exchange-overlay: var(--studio-popup-solid);
   --studio-glass-composer: var(--studio-surface-raised);
   --studio-surface-menu: var(--studio-surface-raised);
   --studio-material-blur: none;
@@ -689,6 +699,7 @@
 :root:has(.application-browser-workspace)
   :is(.selection-actions, .reader-selection, .ui-tooltip) {
   --studio-glass-composer: var(--studio-surface-raised);
+  --studio-exchange-overlay: var(--studio-popup-solid);
   --studio-surface-dialog: var(--studio-popup-solid);
   --studio-surface-popover: var(--studio-popup-solid);
   --studio-surface-floating: var(--studio-popup-solid);

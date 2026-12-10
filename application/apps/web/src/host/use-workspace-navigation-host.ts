@@ -65,7 +65,7 @@ export type Preferences = InterfacePreferences & {
 };
 const defaultPrefs: Preferences = {
   ...interfacePreferences({}),
-  view: "desk",
+  view: "dialogue",
   projectId: "first-project",
   artifactId: null,
   artifactRevision: null,

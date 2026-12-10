@@ -8936,8 +8936,8 @@ summary:focus-visible {
     var(--execution-halo-base) 64% 100%
   );
   mask:
-    linear-gradient(var(--studio-canvas) 0 0) content-box,
-    linear-gradient(var(--studio-canvas) 0 0);
+    linear-gradient(var(--studio-mask-solid) 0 0) content-box,
+    linear-gradient(var(--studio-mask-solid) 0 0);
   mask-composite: exclude;
   animation: execution-halo-orbit 3.6s linear infinite;
 }
@@ -13891,7 +13891,8 @@ button.needs-input::before,
   box-shadow: none;
 }
 .app .exchange-panel > .exchange-controls-slot .exchange-view-tools {
-  background: var(--studio-surface-popover);
+  background: var(--studio-exchange-overlay);
+  border: 1px solid var(--studio-border);
   border-radius: 8px;
   -webkit-backdrop-filter: var(--studio-popup-blur);
   backdrop-filter: var(--studio-popup-blur);

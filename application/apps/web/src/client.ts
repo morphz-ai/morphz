@@ -2055,7 +2055,6 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
-    latestStreamRuntime.current = null;
     scriptOverviews.current.clear();
     pendingScriptOverviews.current.clear();
     navigationCacheKey.current = "";
@@ -2092,7 +2091,6 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
-    latestStreamRuntime.current = null;
     scriptOverviews.current.clear();
     pendingScriptOverviews.current.clear();
     navigationCacheKey.current = "";

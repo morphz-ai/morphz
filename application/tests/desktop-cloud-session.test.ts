@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { CloudSessionManager } = require("../apps/desktop/cloud-session.cjs");
@@ -709,4 +709,16 @@ test("CloudSessionManager 准确区分首次安装与老用户升级，持久化
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("main.cjs switches to the newly logged-in or invite-activated cloud account automatically even when currently in local mode", () => {
+  const mainSource = readFileSync(resolve("apps/desktop/main.cjs"), "utf8");
+  assert.match(
+    mainSource,
+    /cloudSession\.onLoginCompleted\s*=\s*async[\s\S]*if\s*\(\s*!lockedToRemoteCenter\s*&&\s*loggedInId\s*&&\s*!inviteRequired\s*\)\s*\{\s*await\s+activateMode\("cloud",\s*\{\s*reload:\s*true,\s*accountId:\s*loggedInId\s*\}\)/,
+  );
+  assert.match(
+    mainSource,
+    /ipcMain\.handle\("cloud:redeem-invite"[\s\S]*if\s*\(\s*!lockedToRemoteCenter\s*&&\s*resolvedId\s*&&\s*!resolvedEntry\?\.account\?\.inviteRequired\s*\)\s*\{[\s\S]*await\s+activateMode\("cloud",\s*\{\s*reload:\s*true,\s*accountId:\s*resolvedId\s*\}\)/,
+  );
 });

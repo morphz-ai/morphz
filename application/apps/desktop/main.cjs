@@ -3,6 +3,7 @@ const {
   normalizeApplicationEnvironment,
   desktopProfile,
   persistentPartition,
+  shouldUseMockKeychain,
 } = require("./configuration.cjs");
 normalizeApplicationEnvironment();
 const {
@@ -49,6 +50,7 @@ const { registerDesktopShutdown } = require("./shutdown.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
 const { CloudSessionManager } = require("./cloud-session.cjs");
 const { CloudEdgeManager } = require("./cloud-edge-manager.cjs");
+const { ManagedRuntimeManager } = require("./managed-runtime.cjs");
 const {
   restorePath,
   emptyPage,
@@ -62,10 +64,20 @@ const {
   errorSummary,
 } = require("./startup-page.cjs");
 const { prepareApplicationModules } = require("./startup-modules.cjs");
-const developmentBundle =
-  app.isPackaged &&
-  require(join(app.getAppPath(), "package.json")).morphzDevelopmentBundle ===
-    true;
+const appPackageMeta = app.isPackaged
+  ? require(join(app.getAppPath(), "package.json"))
+  : null;
+const developmentBundle = appPackageMeta?.morphzDevelopmentBundle === true;
+if (
+  shouldUseMockKeychain({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    packageMeta: appPackageMeta,
+    env: process.env,
+  })
+) {
+  app.commandLine?.appendSwitch?.("use-mock-keychain");
+}
 app.setName("Morphz");
 app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
@@ -103,6 +115,7 @@ else {
   let connection;
   let cloudSession;
   let cloudEdgeManager;
+  let managedRuntime;
   let preferences;
   let scriptExports;
   let messageImages;
@@ -159,6 +172,9 @@ else {
     // Set translucency before Electron creates the native/compositor surfaces.
     // Converting an opaque window later can leave stale sidebar tiles behind.
     const appearanceOptions = windowAppearanceOptions(nativeTheme);
+    const welcomePending =
+      typeof cloudSession !== "undefined" &&
+      Boolean(cloudSession?.isWelcomePending?.());
     window = new BrowserWindow({
       title: "Morphz",
       width: 1380,
@@ -182,7 +198,10 @@ else {
         webviewTag: true,
         preload: join(__dirname, "preload.cjs"),
         partition: appPartition,
-        additionalArguments: ["--morphz-application-bridge"],
+        additionalArguments: [
+          "--morphz-application-bridge",
+          ...(welcomePending ? ["--morphz-welcome-pending"] : []),
+        ],
       },
     });
     const createdWindow = window;
@@ -287,10 +306,78 @@ else {
           );
         }
         phase = "main-page";
-        await createdWindow.loadURL(uiURL + "/");
-        if (!isCurrent()) return;
-        if (!trustedMainURL(createdWindow.webContents.getURL(), uiURL))
+        let waitForVisualReady = Promise.resolve();
+        let startVisualReadyTimeout = () => {};
+        let cancelVisualReadyWait = () => {};
+        if (welcomePending && typeof ipcMain !== "undefined") {
+          const loadStartedAt = Date.now();
+          let loadDoneAt = null;
+          waitForVisualReady = new Promise((resolveReady) => {
+            let settled = false;
+            let timer;
+            const cleanup = () => {
+              if (timer) clearTimeout(timer);
+              ipcMain.removeListener("desktop:startup-ready", onReady);
+              createdWindow.removeListener?.("closed", onClosed);
+            };
+            const finish = (reason = "timeout") => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              if (process?.env?.MORPHZ_LOG_STARTUP_TIMING === "1") {
+                const finishedAt = Date.now();
+                const resolvedLoadDoneAt = loadDoneAt ?? finishedAt;
+                console.log(
+                  `[startup-timing] reason=${reason} ms=${finishedAt - loadStartedAt} loadMs=${resolvedLoadDoneAt - loadStartedAt} renderMs=${Math.max(0, finishedAt - resolvedLoadDoneAt)}`,
+                );
+              }
+              resolveReady();
+            };
+            const onReady = (event) => {
+              const contents = createdWindow.webContents;
+              if (
+                !isCurrent() ||
+                event.sender !== contents ||
+                event.senderFrame !== contents.mainFrame ||
+                !trustedMainURL(event.senderFrame.url, uiURL)
+              ) {
+                return;
+              }
+              finish("signal");
+            };
+            const onClosed = () => finish("closed");
+            startVisualReadyTimeout = () => {
+              if (loadDoneAt === null) loadDoneAt = Date.now();
+              if (settled || timer) return;
+              timer = setTimeout(() => finish("timeout"), 2500);
+            };
+            cancelVisualReadyWait = () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolveReady();
+            };
+            ipcMain.on("desktop:startup-ready", onReady);
+            createdWindow.once("closed", onClosed);
+          });
+        }
+        try {
+          await createdWindow.loadURL(uiURL + "/");
+        } catch (loadError) {
+          cancelVisualReadyWait();
+          throw loadError;
+        }
+        if (!isCurrent()) {
+          cancelVisualReadyWait();
+          return;
+        }
+        if (!trustedMainURL(createdWindow.webContents.getURL(), uiURL)) {
+          cancelVisualReadyWait();
           throw new Error("正式界面未进入受信任的主页面。");
+        }
+        startVisualReadyTimeout();
+        await waitForVisualReady;
+        if (!isCurrent()) return;
         // The migration page is implementation detail, never a Back destination.
         // This affects only this main frame, not browser guests or stored data.
         createdWindow.webContents.navigationHistory.clear();
@@ -389,6 +476,10 @@ else {
           pushCloudState(cloudSession.getState(edgeState));
         },
       });
+      managedRuntime = new ManagedRuntimeManager({
+        resourcesPath: process.resourcesPath,
+        env: process.env,
+      });
 
       const onPowerResume = async () => {
         if (connection?.mode !== "cloud") return;
@@ -438,6 +529,21 @@ else {
             session.fromPartition("morphz-runtime-network", { cache: false }),
           ),
         );
+      };
+
+      const openLocalRuntimeHost = async (
+        directory,
+        { waitForRuntime = true } = {},
+      ) => {
+        const preparedRuntime = await managedRuntime.prepare(directory);
+        const opened = await openLocalHost(directory);
+        if (preparedRuntime.managed) {
+          void managedRuntime.startPrepared(preparedRuntime).catch(() => {});
+          if (waitForRuntime) {
+            await managedRuntime.whenReady({ timeoutMs: 4000 });
+          }
+        }
+        return opened;
       };
 
       const createRemoteConnection = async (origin, requestFetch) => {
@@ -493,10 +599,14 @@ else {
         );
       } else {
         connection = { mode: "local", directory: localDirectory };
-        host = await openLocalHost(localDirectory);
+        host = await openLocalRuntimeHost(localDirectory, {
+          waitForRuntime: !cloudSession.isWelcomePending(),
+        });
         initialTarget = host.connection;
       }
 
+      // A new managed Runtime receives its default in its own fresh config.
+      // Connecting an existing Runtime never grants an implicit model write.
       application = createSwitchableConnection(initialTarget);
 
       let modeSwitchQueue = Promise.resolve();
@@ -552,6 +662,7 @@ else {
             } else if (previousTarget && previousTarget !== nextRemote) {
               await previousTarget.close();
             }
+            await managedRuntime?.stop().catch(() => {});
             await cloudNetworkSession.closeAllConnections?.().catch(() => {});
             await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
             cloudSession.setMode(
@@ -583,7 +694,10 @@ else {
           } else {
             await cloudEdgeManager.stopForAccountSwitch();
             const nextHost =
-              previousHost ?? (await openLocalHost(localDirectory));
+              previousHost ??
+              (await openLocalRuntimeHost(localDirectory, {
+                waitForRuntime: true,
+              }));
             if (!previousHost && previousTarget && previousTarget !== nextHost.connection) {
               await previousTarget.close();
             }
@@ -616,17 +730,11 @@ else {
         const wasWelcomePending =
           typeof cloudSession.isWelcomePending === "function" &&
           cloudSession.isWelcomePending();
+        cloudSession.consumeRestoreCloudOnLogin();
         if (!inviteRequired && wasWelcomePending) {
           cloudSession.completeWelcome("cloud", cloudEdgeManager.getEdgeState());
         }
-        if (
-          !lockedToRemoteCenter &&
-          loggedInId &&
-          !inviteRequired &&
-          (connection?.mode === "cloud" ||
-            wasWelcomePending ||
-            cloudSession.consumeRestoreCloudOnLogin())
-        ) {
+        if (!lockedToRemoteCenter && loggedInId && !inviteRequired) {
           await activateMode("cloud", { reload: true, accountId: loggedInId });
         }
       };
@@ -840,10 +948,9 @@ else {
           (item) => item.id === resolvedId,
         );
         if (
+          !lockedToRemoteCenter &&
           resolvedId &&
-          !resolvedEntry?.account?.inviteRequired &&
-          ((connection?.mode === "cloud" && resolvedId === activeCloudAccountId) ||
-            wasWelcomePending)
+          !resolvedEntry?.account?.inviteRequired
         ) {
           if (wasWelcomePending) {
             cloudSession.completeWelcome("cloud", cloudEdgeManager.getEdgeState());
@@ -852,9 +959,20 @@ else {
         }
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
       });
-      ipcMain.handle("cloud:complete-welcome", (event, choice) => {
+      ipcMain.handle("cloud:complete-welcome", async (event, choice) => {
         requireMain(event);
         const modeChoice = choice === "cloud" ? "cloud" : "local";
+        if (modeChoice === "local" && !lockedToRemoteCenter) {
+          const ready = await managedRuntime?.whenReady({ timeoutMs: 5000 });
+          if (ready && application) {
+            try {
+              const boot = await application.call("platform.bootstrap");
+              await application.call("connection.check", undefined, {
+                identityGeneration: boot.csrfToken,
+              });
+            } catch {}
+          }
+        }
         return cloudSession.completeWelcome(
           modeChoice,
           cloudEdgeManager.getEdgeState(),
@@ -1097,6 +1215,7 @@ else {
       return createWindow();
     })
     .catch(async (error) => {
+      await managedRuntime?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown().catch(() => {});
       if (host) await host.close();
       else application?.close();
@@ -1133,6 +1252,7 @@ else {
       await cloudEdgeManager?.shutdown();
       if (host) await host.close();
       else await application?.close();
+      await managedRuntime?.shutdown();
     },
     flush: async () => {
       const appSession = session.fromPartition(appPartition);

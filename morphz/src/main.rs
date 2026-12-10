@@ -155,8 +155,8 @@ async fn main() -> Result<(), AppError> {
     let locale = locale_from_cli_args(&args)
         .or_else(|| bootstrap_config_language(&args).map(UiLanguage::resolve))
         .unwrap_or_else(Locale::detect);
-    let invocation = morphz_command_line_parser_for(locale)
-        .parse(args)
+    let (invocation, matches) = morphz_command_line_parser_for(locale)
+        .parse_with_matches(args)
         .unwrap_or_else(|error| error.exit());
 
     if invocation.command_path() == ["version"] {
@@ -238,6 +238,31 @@ async fn main() -> Result<(), AppError> {
         if env_path.is_relative() {
             std::env::set_var("MORPHZ_ENV_FILE", absolute_path(&env_path));
         }
+    }
+    if invocation.command_path().first().map(String::as_str) == Some("edge")
+        && !matches!(
+            invocation.command_path().get(1).map(String::as_str),
+            Some("pairing-code" | "nodes" | "revoke")
+        )
+    {
+        let edge_matches = matches
+            .subcommand_matches("edge")
+            .expect("Clap matched edge subcommand");
+        let ctx = morphz::edge_cli::EdgeCliRuntimeContext {
+            entrypoint: morphz::edge_cli::EdgeCliEntrypoint::MorphzSubcommand,
+            config: matches.get_one::<String>("config-file").cloned(),
+            profile: matches.get_one::<String>("profile").cloned(),
+            cwd: matches.get_one::<String>("cwd").cloned(),
+            log_level: matches.get_one::<String>("log-level").cloned(),
+            format_json: matches
+                .get_one::<String>("format")
+                .is_some_and(|value| value == "json"),
+            set_overrides: invocation
+                .option("set")
+                .map(|option| option.occurrences().iter().flatten().cloned().collect())
+                .unwrap_or_default(),
+        };
+        return morphz::edge_cli::run_edge_matches(edge_matches, ctx).await;
     }
     let host_env_path = config::host_env_path().map(|path| absolute_path(&path));
     if let Some(cwd) = option_value(&invocation, "cwd") {
@@ -1479,15 +1504,9 @@ async fn dispatch_runtime_command(
             server.shutdown(std::time::Duration::from_secs(5)).await;
             exit_after_shutdown_signal(signal)
         }
-        "edge pair" => pair_edge_node(&runtime, &invocation).await,
-        "edge run" => run_edge_node(runtime, &app_config, &invocation).await,
-        "edge rotate-key" => rotate_edge_node_key(&runtime, &invocation).await,
         "edge pairing-code" => create_edge_pairing_code(&runtime, &invocation).await,
         "edge nodes" => list_edge_nodes(&runtime, &invocation).await,
         "edge revoke" => revoke_edge_node(&runtime, &invocation).await,
-        "edge local-leases" => list_edge_local_leases(&invocation),
-        "edge revoke-local-lease" => revoke_edge_local_lease(&invocation),
-        "edge" | "edge status" => show_edge_node_status(&invocation),
         "target" | "target list" => list_execution_targets(&runtime, &invocation).await,
         "target show" => show_execution_target(&runtime, &invocation).await,
         "target enable" => {
@@ -1761,56 +1780,6 @@ fn derive_training_episode_command(
     Ok(())
 }
 
-fn edge_credential_path(invocation: &Invocation) -> Result<PathBuf, AppError> {
-    option_value(invocation, "credential-file")
-        .map(PathBuf::from)
-        .map(Ok)
-        .unwrap_or_else(|| morphz::edge_node::EdgeNodeCredentials::default_path())
-}
-
-async fn pair_edge_node(runtime: &MorphzRuntime, invocation: &Invocation) -> Result<(), AppError> {
-    let server_url =
-        option_value(invocation, "server-url").ok_or("morphz edge pair 缺少 --server-url")?;
-    let pairing_code =
-        option_value(invocation, "pairing-code").ok_or("morphz edge pair 缺少 --pairing-code")?;
-    let node_name = option_value(invocation, "node-name")
-        .map(str::to_string)
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .unwrap_or_else(|| "Morphz Edge Node".to_string());
-    let path = edge_credential_path(invocation)?;
-    let paired = morphz::edge_app::pair_edge_node(
-        runtime,
-        morphz::edge_app::PairEdgeNodeOptions {
-            server_url: server_url.to_string(),
-            pairing_code: pairing_code.to_string(),
-            node_id: option_value(invocation, "node-id").map(str::to_string),
-            node_name,
-            credential_path: path,
-            force: false,
-        },
-    )
-    .await?;
-    println!(
-        "Paired Edge Node '{}' ({})\nCredentials: {}",
-        paired.node.name,
-        paired.node.id,
-        paired.credential_path.display()
-    );
-    Ok(())
-}
-
-fn show_edge_node_status(invocation: &Invocation) -> Result<(), AppError> {
-    let path = edge_credential_path(invocation)?;
-    let status = morphz::edge_app::edge_node_status(&path)?;
-    println!(
-        "Edge Node: {}\nGateway: {}\nCredentials: {}",
-        status.node_id,
-        status.server_url,
-        status.credential_path.display()
-    );
-    Ok(())
-}
-
 async fn create_edge_pairing_code(
     runtime: &MorphzRuntime,
     invocation: &Invocation,
@@ -1884,86 +1853,6 @@ async fn revoke_edge_node(
         .await?;
     println!("{}", serde_json::to_string_pretty(&node)?);
     Ok(())
-}
-
-fn list_edge_local_leases(invocation: &Invocation) -> Result<(), AppError> {
-    let leases = morphz::edge_app::list_edge_local_leases(&edge_credential_path(invocation)?)?;
-    if json_output(invocation) {
-        println!("{}", serde_json::to_string_pretty(&leases)?);
-    } else if leases.is_empty() {
-        println!("No Provider-local Capability Leases.");
-    } else {
-        for lease in leases {
-            println!(
-                "{}\t{}\t{}\t{}\t{}",
-                lease.id,
-                lease.target_id,
-                lease.thread_id,
-                lease.capability,
-                if lease.revoked_at.is_some() {
-                    "revoked"
-                } else {
-                    "active"
-                }
-            );
-        }
-    }
-    Ok(())
-}
-
-fn revoke_edge_local_lease(invocation: &Invocation) -> Result<(), AppError> {
-    let lease_id = invocation
-        .prompt_args()
-        .first()
-        .ok_or("edge revoke-local-lease 缺少 LEASE_ID")?;
-    if !morphz::edge_app::revoke_edge_local_lease(&edge_credential_path(invocation)?, lease_id)? {
-        return Err(format!("Provider-local Capability Lease '{lease_id}' 不存在").into());
-    }
-    println!("Revoked Provider-local Capability Lease: {lease_id}");
-    Ok(())
-}
-
-async fn rotate_edge_node_key(
-    runtime: &MorphzRuntime,
-    invocation: &Invocation,
-) -> Result<(), AppError> {
-    let path = edge_credential_path(invocation)?;
-    let status = morphz::edge_app::rotate_edge_node_key(runtime, &path).await?;
-    println!(
-        "Rotated Edge Node device key: {}\nCredentials: {}",
-        status.node_id,
-        status.credential_path.display()
-    );
-    Ok(())
-}
-
-async fn run_edge_node(
-    runtime: MorphzRuntime,
-    app_config: &config::AppConfig,
-    invocation: &Invocation,
-) -> Result<(), AppError> {
-    let running = morphz::edge_app::start_edge_node(
-        runtime,
-        app_config,
-        morphz::edge_app::RunEdgeNodeOptions {
-            credential_path: edge_credential_path(invocation)?,
-            target_id: option_value(invocation, "target-id").map(str::to_string),
-            target_name: option_value(invocation, "target-name").map(str::to_string),
-            workers: option_value(invocation, "workers")
-                .map(str::parse::<usize>)
-                .transpose()?,
-            owner: None,
-            lock_workspace: false,
-        },
-    )
-    .await?;
-    println!(
-        "Edge Node {} is online; target={} workers={} (Ctrl+C to stop)",
-        running.node_id, running.target_id, running.worker_count
-    );
-    let signal = shutdown_signal().await;
-    running.shutdown().await?;
-    exit_after_shutdown_signal(signal)
 }
 
 fn required_revision(invocation: &Invocation) -> Result<u64, AppError> {

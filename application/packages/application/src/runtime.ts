@@ -7976,7 +7976,39 @@ export class RuntimeBridge {
         this.deliveriesByInputId.get(inputId)?.delivery.platformSource;
       return source?.projectId === projectId && owns(source);
     };
-    const threads = (current?.threads ?? []).slice(0, limit).flatMap((thread) => {
+    const parseRank = (value: string | undefined) => {
+      if (!value) return Number.NEGATIVE_INFINITY;
+      const timestamp = Date.parse(value);
+      return Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY;
+    };
+    const threadSortTime = (
+      thread: NonNullable<typeof current>["threads"][number],
+    ) =>
+      parseRank(
+        thread.outcome?.terminalKind === thread.lifecycle
+          ? thread.outcome.createdAt
+          : thread.updatedAt,
+      );
+    const compareThreadsNewest = (
+      a: NonNullable<typeof current>["threads"][number],
+      b: NonNullable<typeof current>["threads"][number],
+    ) =>
+      threadSortTime(b) - threadSortTime(a) ||
+      parseRank(b.updatedAt) - parseRank(a.updatedAt) ||
+      a.id.localeCompare(b.id);
+    const allThreads = current?.threads ?? [];
+    const openThreads = allThreads
+      .filter((thread) => thread.lifecycle === "open")
+      .sort(compareThreadsNewest);
+    const terminalThreads = allThreads
+      .filter((thread) => thread.lifecycle !== "open")
+      .sort(
+        (a, b) =>
+          Number(b.kind === "execution") - Number(a.kind === "execution") ||
+          compareThreadsNewest(a, b),
+      );
+    const orderedThreads = [...openThreads, ...terminalThreads];
+    const threads = orderedThreads.slice(0, limit).flatMap((thread) => {
       if (thread.projectId && thread.inputId) {
         if (!canReadInput(thread.projectId, thread.inputId)) return [];
         const author = this.deliveriesByInputId.get(thread.inputId)?.delivery.platformSource?.author;
@@ -8000,7 +8032,19 @@ export class RuntimeBridge {
       const { continuation: _continuation, continuationSource: _source, ...readOnly } = thread;
       return [{ projectId: binding?.projectId ?? rootProject ?? session.projectId, value: readOnly }];
     });
-    const objectives = (current?.objectives ?? []).slice(0, limit).filter((goal) => canReadInput(goal.projectId, goal.inputId));
+    const allObjectives = current?.objectives ?? [];
+    const compareObjectivesNewest = (
+      a: (typeof allObjectives)[number],
+      b: (typeof allObjectives)[number],
+    ) => parseRank(b.updatedAt) - parseRank(a.updatedAt) || a.id.localeCompare(b.id);
+    const openObjectives = allObjectives
+      .filter((goal) => ["active", "paused", "blocked"].includes(goal.status))
+      .sort(compareObjectivesNewest);
+    const terminalObjectives = allObjectives
+      .filter((goal) => !["active", "paused", "blocked"].includes(goal.status))
+      .sort(compareObjectivesNewest);
+    const orderedObjectives = [...openObjectives, ...terminalObjectives];
+    const objectives = orderedObjectives.slice(0, limit).filter((goal) => canReadInput(goal.projectId, goal.inputId));
     const schedules = (current?.schedules ?? []).slice(0, limit).filter((schedule) => {
       const source = this.activitySources.get(schedule.inputId);
       return source?.projectId === schedule.projectId && source.conversationId === schedule.conversationId &&
@@ -8017,24 +8061,40 @@ export class RuntimeBridge {
     const status = this.platformStatus();
     const attentionAvailable = status.connected && this.attention.available;
     const deliveryOverflow = liveKeys.length > limit;
+    const priorityContexts = new Set<string>([
+      ...deliveries.map((entry) => this.contextId(entry.projectId)),
+      ...threads.map((entry) => entry.value.contextId ?? this.contextId(entry.projectId)),
+      ...objectives.map((entry) => entry.contextId ?? this.contextId(entry.projectId)),
+      ...schedules.map((entry) => entry.contextId),
+      ...attention.map((entry) => this.contextId(entry.scope.projectId)),
+    ]);
+    const orderedReadScopes = current?.readScopes
+      ? [
+          ...current.readScopes.filter((scope) => priorityContexts.has(scope.contextId)),
+          ...current.readScopes.filter((scope) => !priorityContexts.has(scope.contextId)),
+        ]
+      : undefined;
     const activity = current && {
       available: current.available,
+      ...(current.historyVersion !== undefined ? { historyVersion: current.historyVersion } : {}),
       truncated: current.truncated,
       openWorkComplete: current.openWorkComplete,
       limit: current.limit,
-      objectivesTruncated: current.objectivesTruncated || (current.objectives?.length ?? 0) > limit,
+      objectivesTruncated: current.objectivesTruncated || allObjectives.length > limit,
       schedulesAvailable: current.schedulesAvailable,
       schedulesTruncated: current.schedulesTruncated || (current.schedules?.length ?? 0) > limit,
       delegationsAvailable: current.delegationsAvailable,
       delegationsTruncated: current.delegationsTruncated,
-      readScopes: current.readScopes?.slice(0, limit),
+      readScopes: orderedReadScopes?.slice(0, limit),
     };
-    const activityOverflow = (current?.threads.length ?? 0) > limit ||
+    const activityOverflow = allThreads.length > limit ||
       (current?.readScopes?.length ?? 0) > limit;
     return { projects, project: (allowed: ReadonlySet<string>) => {
       let budget = runtimeStatusFrameBytes - 512;
       let deliveryBytesTruncated = false, activityBytesTruncated = false,
-        attentionBytesTruncated = false;
+        attentionBytesTruncated = false,
+        openThreadBytesTruncated = false,
+        openObjectiveBytesTruncated = false;
       const fit = (value: unknown) => {
         const bytes = Buffer.byteLength(JSON.stringify(value)) + 1;
         if (bytes > budget) return false;
@@ -8062,18 +8122,43 @@ export class RuntimeBridge {
         activityBytesTruncated = true;
         return false;
       };
-      const visible = includeActivity ? threads.filter(({ projectId, value }) => allowed.has(projectId) && fitsActivity(value)).map(({ value }) => value) : [];
+      const visible = includeActivity
+        ? threads
+            .filter(({ projectId, value }) => {
+              if (!allowed.has(projectId)) return false;
+              if (fitsActivity(value)) return true;
+              if (value.lifecycle === "open") openThreadBytesTruncated = true;
+              return false;
+            })
+            .map(({ value }) => value)
+        : [];
       const threadIds = new Set(visible.map((t) => t.id));
       const contexts = new Set([...allowed].map((id) => this.contextId(id)));
       for (const thread of visible) if (thread.contextId) contexts.add(thread.contextId);
-      const limitedGoals = includeActivity ? objectives.filter((goal) => allowed.has(goal.projectId)).map((goal) => ({
-        ...goal,
-        controlAllowed: this.activitySources.get(goal.inputId)?.author.principalId === access.principalId,
-        threadIds: goal.threadIds.filter((id) => threadIds.has(id)),
-      })).filter(fitsActivity) : [];
+      const limitedGoals = includeActivity
+        ? objectives
+            .filter((goal) => allowed.has(goal.projectId))
+            .map((goal) => ({
+              ...goal,
+              controlAllowed: this.activitySources.get(goal.inputId)?.author.principalId === access.principalId,
+              threadIds: goal.threadIds.filter((id) => threadIds.has(id)),
+            }))
+            .filter((goal) => {
+              if (fitsActivity(goal)) return true;
+              if (["active", "paused", "blocked"].includes(goal.status))
+                openObjectiveBytesTruncated = true;
+              return false;
+            })
+        : [];
       const limitedSchedules = includeActivity ? schedules.filter((s) => allowed.has(s.projectId) && fitsActivity(s)) : [];
       const deliveryIncomplete = deliveryOverflow || deliveryBytesTruncated;
-      const activityIncomplete = activityOverflow || activityBytesTruncated || deliveryIncomplete || activity?.objectivesTruncated;
+      const openWorkIncomplete =
+        openThreads.length > limit ||
+        openObjectives.length > limit ||
+        (current?.readScopes?.length ?? 0) > limit ||
+        openThreadBytesTruncated ||
+        openObjectiveBytesTruncated ||
+        deliveryIncomplete;
       const runtime: ConversationRuntime = {
         ...(availableStatus ? status : { ...status, harnesses: null, retainedHarnesses: null, model: "", error: "运行状态超出传输预算，请查看对应页面。" }),
         attention: {
@@ -8084,8 +8169,8 @@ export class RuntimeBridge {
         ...(includeActivity && activity ? { activity: {
           ...activity,
           truncated: activity.truncated || activityOverflow || activityBytesTruncated,
-          ...(activityIncomplete ? { openWorkComplete: false } : {}),
-          ...(activityOverflow || activityBytesTruncated || (current?.objectives?.length ?? 0) > limit || (current?.schedules?.length ?? 0) > limit ? { projectionLimited: true as const } : {}),
+          ...(openWorkIncomplete ? { openWorkComplete: false } : {}),
+          ...(activityOverflow || activityBytesTruncated || allObjectives.length > limit || (current?.schedules?.length ?? 0) > limit ? { projectionLimited: true as const } : {}),
           ...(activityBytesTruncated ? { objectivesTruncated: true, schedulesTruncated: true } : {}),
           readScopes: activity.readScopes?.filter(({ contextId }) => contexts.has(contextId)),
           threads: visible,
@@ -9621,6 +9706,44 @@ export class RuntimeBridge {
               contextId,
             );
         }
+      }
+      // Spend remaining bounded root-lookup budget on the newest terminal
+      // executions first (while keeping the authoritative projection push order).
+      const terminalCandidates = snapshots.flatMap(({ contextId, history }) =>
+        history.threads
+          .filter(
+            ({ thread }) =>
+              sessionsById.has(thread.session_id) &&
+              thread.context_id === contextId &&
+              thread.lifecycle !== "open",
+          )
+          .map((value) => ({ contextId, value })),
+      );
+      const parseRawRank = (stamp: string | undefined) => {
+        if (!stamp) return Number.NEGATIVE_INFINITY;
+        const parsed = Date.parse(stamp);
+        return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+      };
+      terminalCandidates.sort((left, right) => {
+        const leftExec = Number(left.value.thread.kind === "execution");
+        const rightExec = Number(right.value.thread.kind === "execution");
+        if (rightExec !== leftExec) return rightExec - leftExec;
+        const leftTime = parseRawRank(
+          left.value.outcome?.created_at ?? left.value.thread.updated_at,
+        );
+        const rightTime = parseRawRank(
+          right.value.outcome?.created_at ?? right.value.thread.updated_at,
+        );
+        return (
+          rightTime - leftTime ||
+          parseRawRank(right.value.thread.updated_at) -
+            parseRawRank(left.value.thread.updated_at) ||
+          left.value.thread.id.localeCompare(right.value.thread.id)
+        );
+      });
+      for (const { contextId, value } of terminalCandidates) {
+        if (lookupBudget <= 0) break;
+        await resolveThreadRoot(value, contextId);
       }
       for (const {
         contextId,

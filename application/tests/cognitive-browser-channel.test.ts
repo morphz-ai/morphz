@@ -152,7 +152,7 @@ function defaultResult(request: BrowserRequest, ctx: BrowserContext): unknown {
   }
 }
 async function fixture(
-  overrides: Partial<Omit<CognitiveBrowserChannelPorts, "frame">> = {},
+  overrides: Partial<Omit<Extract<CognitiveBrowserChannelPorts, {request: unknown}>, "frame">> = {},
   ctx = context(),
 ) {
   const messages: ReturnType<typeof parseBrowserMessage>[] = [];

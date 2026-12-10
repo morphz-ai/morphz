@@ -60,8 +60,23 @@ function persistentPartition(profile, suffix, exists = existsSync) {
   );
 }
 
+function shouldUseMockKeychain({
+  platform = process.platform,
+  isPackaged = false,
+  packageMeta = null,
+  env = process.env,
+} = {}) {
+  if (platform !== "darwin") return false;
+  if (env?.MORPHZ_FORCE_MACOS_KEYCHAIN === "1") return false;
+  if (!isPackaged) return true;
+  if (packageMeta?.morphzDevelopmentBundle === true) return true;
+  if (packageMeta?.morphzSigningMode === "adhoc") return true;
+  return false;
+}
+
 module.exports = {
   normalizeApplicationEnvironment,
   desktopProfile,
   persistentPartition,
+  shouldUseMockKeychain,
 };

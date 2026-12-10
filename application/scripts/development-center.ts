@@ -153,7 +153,7 @@ assert.equal(config.url, `http://127.0.0.1:${runtimePort}`);
 assert.equal(config.identityMode, undefined);
 const host = prepareHostTools(work, workPort, config.namespace);
 const runtimeConfig = join(runtimeHome, "morphz.toml");
-const toml = `[llm]\nprovider = "development"\nmodel = ${JSON.stringify(route.model)}\nreasoning_effort = "low"\n[providers.development]\nprotocol = ${JSON.stringify(provider.protocol)}\nbase_url = ${JSON.stringify(endpoint.href)}\ncredential = "development"\n[credentials.development]\nsource = "env"\nname = "MORPHZ_APP_DEVELOPMENT_MODEL_KEY"\n[permissions]\nworkspace_root = ${JSON.stringify(workspace)}\n[background_task]\nartifact_dir = ${JSON.stringify(join(workspace, "artifacts"))}\n`;
+const toml = `[llm]\nprovider = "development"\nmodel = ${JSON.stringify(route.model)}\nreasoning_effort = "low"\n[orchestrator]\nresponse_annotations = "on"\n[providers.development]\nprotocol = ${JSON.stringify(provider.protocol)}\nbase_url = ${JSON.stringify(endpoint.href)}\ncredential = "development"\n[credentials.development]\nsource = "env"\nname = "MORPHZ_APP_DEVELOPMENT_MODEL_KEY"\n[permissions]\nworkspace_root = ${JSON.stringify(workspace)}\n[background_task]\nartifact_dir = ${JSON.stringify(join(workspace, "artifacts"))}\n`;
 // Runtime migrates legacy provider sections into its own models.toml on boot.
 // Preserve both files, then verify the effective model over its read-only API.
 if (existsSync(runtimeConfig)) privateText(runtimeConfig);

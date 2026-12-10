@@ -588,3 +588,505 @@ test("LocalApplicationConnection and HTTP /api/platform/runtime/stream emit runt
     await x.close();
   }
 });
+
+test("capturePlatformRuntimeStatus and runtime-status stream prioritize open threads and preserve historyVersion across 50+ terminal history rows", async () => {
+  const x = await streamFixture();
+  const internal = x.runtime as unknown as {
+    contextId(projectId: string): string;
+    request(path: string, method?: string, body?: unknown): Promise<unknown>;
+    activityHistoryVersion: number;
+  };
+  const contextId = internal.contextId("visible");
+  const originalRequest = internal.request.bind(x.runtime);
+  internal.request = async (path, method, body) => {
+    const pathname = new URL(path, "http://fixture.invalid").pathname;
+    if (/^\/api\/admin\/contexts\/[^/]+\/scheduler$/.test(pathname)) {
+      const url = new URL(path, "http://fixture.invalid");
+      const includeTerminal = url.searchParams.get("include_terminal") === "true";
+      const terminalThreads = Array.from({ length: 50 }, (_, index) => ({
+        source: {
+          event_id: `root-historic-${index}`,
+          context_id: contextId,
+          session_id: "visible-session",
+          root_turn_id: `root-historic-${index}`,
+          activation_id: null,
+        },
+        phase: "completed",
+        intent: `历史任务 ${index}`,
+        thread: {
+          id: `thread-historic-${index}`,
+          kind: "execution",
+          session_id: "visible-session",
+          context_id: contextId,
+          root_turn_id: `root-historic-${index}`,
+          initiating_principal_id: localAccess.principalId,
+          lifecycle: "completed",
+          control_state: "active",
+          revision: 1,
+          created_at: "2026-12-08T10:00:00.000Z",
+          updated_at: `2026-12-08T10:${String(index).padStart(2, "0")}:00.000Z`,
+        },
+      }));
+      const openThread = {
+        source: {
+          event_id: "root-live",
+          context_id: contextId,
+          session_id: "visible-session",
+          root_turn_id: "root-live",
+          activation_id: null,
+        },
+        phase: "running",
+        intent: "分析本机磁盘占用",
+        thread: {
+          id: "thread-live",
+          kind: "execution",
+          session_id: "visible-session",
+          context_id: contextId,
+          root_turn_id: "root-live",
+          initiating_principal_id: localAccess.principalId,
+          lifecycle: "open",
+          control_state: "active",
+          revision: 2,
+          created_at: "2026-12-08T12:00:00.000Z",
+          updated_at: "2026-12-08T12:00:00.000Z",
+        },
+      };
+      return {
+        context_id: contextId,
+        detail_bounds: {
+          limit: 50,
+          has_more_threads: false,
+          has_more_objectives: false,
+          has_more_schedules: false,
+        },
+        threads: includeTerminal ? terminalThreads : [openThread],
+        objectives: [],
+        schedules: [],
+      };
+    }
+    return originalRequest(path, method, body);
+  };
+  const frames: RuntimeStatusFrame[] = [];
+  const session = x.application.session(localAccess, () => {});
+  x.runtime.start();
+  const dispose = await session.observeRuntimeStatus(
+    (frame) => frames.push(runtimeStatusFrameSchema.parse(frame)),
+    () => {},
+  );
+  try {
+    await until(
+      () => frames.some((f) => f.runtime.connected),
+      "connected frame missing",
+    );
+    await x.runtime.tick();
+    await until(
+      () => x.peer.active() > 0,
+      "runtime change observer websocket did not open",
+    );
+    (x.runtime as unknown as { activityHistoryVersion: number }).activityHistoryVersion = 7;
+    await x.runtime.refreshPlatformActivity(localAccess, ["visible"]);
+    const expectedHistoryVersion = (
+      x.runtime as unknown as { activityHistoryVersion: number }
+    ).activityHistoryVersion;
+    assert.ok(expectedHistoryVersion >= 7);
+    await until(
+      () =>
+        frames.some(
+          (f) =>
+            f.runtime.activity?.available === true &&
+            f.runtime.activity.historyVersion === expectedHistoryVersion &&
+            f.runtime.activity.threads.some((t) => t.id === "thread-live"),
+        ),
+      "runtime-status stream must include open thread and historyVersion even with 50 terminal threads",
+    );
+    const projected = x.runtime
+      .capturePlatformRuntimeStatus(localAccess, [])
+      .project(new Set(["visible"]));
+    const activity = projected.runtime.activity!;
+    assert.equal(activity.available, true);
+    assert.equal(activity.openWorkComplete, true);
+    assert.equal(activity.truncated, true);
+    assert.equal(activity.projectionLimited, true);
+    assert.equal(activity.historyVersion, expectedHistoryVersion);
+    assert.equal(activity.threads[0]?.id, "thread-live");
+    assert.equal(activity.threads[0]?.lifecycle, "open");
+    assert.equal(activity.threads[0]?.phase, "running");
+    assert.ok(
+      activity.readScopes?.some(
+        (scope) => scope.contextId === contextId && scope.currentAvailable,
+      ),
+    );
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(projected.runtime)) < runtimeStatusFrameBytes,
+    );
+  } finally {
+    dispose();
+    await x.close();
+  }
+});
+
+test("capturePlatformRuntimeStatus and cold-start refreshActivity prioritize newest execution history over oldest ASC rows", async () => {
+  const x = await streamFixture();
+  const internal = x.runtime as unknown as {
+    contextId(projectId: string): string;
+    objectSessionId(projectId: string, conversationId: string, sharedDefault: boolean): string;
+    request(path: string, method?: string, body?: unknown): Promise<unknown>;
+    state: { activity?: { threads: Array<{ id: string; projectId: string | null; inputId: string | null }> } };
+  };
+  internal.objectSessionId = () => "visible-session";
+  const contextId = internal.contextId("visible");
+  const originalRequest = internal.request.bind(x.runtime);
+  const lookedUpEventIds: string[] = [];
+
+  // 24 terminal threads returned in Rust's created_at ASC order:
+  // 0..7   => Dec 08 (4 dialogue_turn + 4 execution)
+  // 8..15  => Dec 09 (execution)
+  // 16..23 => Dec 10 (execution)
+  // Plus 16 extra Dec 08 dialogue_turn rows (total 40 > runtimeStatusPageRows=32)
+  const historicRows = [
+    ...Array.from({ length: 16 }, (_, index) => ({
+      id: `thread-dec08-old-chat-${index}`,
+      kind: "dialogue_turn",
+      stamp: `2026-12-08T01:${String(index).padStart(2, "0")}:00.000Z`,
+    })),
+    ...Array.from({ length: 8 }, (_, index) => ({
+      id: `thread-dec08-exec-${index}`,
+      kind: "execution",
+      stamp: `2026-12-08T09:${String(index).padStart(2, "0")}:00.000Z`,
+    })),
+    ...Array.from({ length: 8 }, (_, index) => ({
+      id: `thread-dec09-exec-${index}`,
+      kind: "execution",
+      stamp: `2026-12-09T10:${String(index).padStart(2, "0")}:00.000Z`,
+    })),
+    ...Array.from({ length: 8 }, (_, index) => ({
+      id: `thread-dec10-exec-${index}`,
+      kind: "execution",
+      stamp: `2026-12-10T09:${String(index).padStart(2, "0")}:00.000Z`,
+    })),
+  ];
+
+  const rowMap = new Map(historicRows.map((row) => [row.id, row]));
+  internal.request = async (path, method, body) => {
+    const pathname = new URL(path, "http://fixture.invalid").pathname;
+    if (/^\/api\/admin\/contexts\/[^/]+\/scheduler$/.test(pathname)) {
+      const url = new URL(path, "http://fixture.invalid");
+      const includeTerminal = url.searchParams.get("include_terminal") === "true";
+      const terminalThreads = historicRows.map((row) => ({
+        source: {
+          event_id: `root-${row.id}`,
+          context_id: contextId,
+          session_id: "visible-session",
+          root_turn_id: `root-${row.id}`,
+          activation_id: null,
+        },
+        phase: "idle",
+        intent: `任务 ${row.id}`,
+        thread: {
+          id: row.id,
+          kind: row.kind,
+          session_id: "visible-session",
+          context_id: contextId,
+          root_turn_id: `root-${row.id}`,
+          initiating_principal_id: localAccess.principalId,
+          lifecycle: "completed",
+          control_state: "active",
+          revision: 1,
+          created_at: row.stamp,
+          updated_at: row.stamp,
+        },
+        outcome: {
+          terminal_kind: "completed",
+          disposition: "replied",
+          summary: null,
+          created_at: row.stamp,
+        },
+      }));
+      const openThread = {
+        source: {
+          event_id: "root-live",
+          context_id: contextId,
+          session_id: "visible-session",
+          root_turn_id: "root-live",
+          activation_id: null,
+        },
+        phase: "running",
+        intent: "清理 Docker 与 Epic Games 释放磁盘",
+        thread: {
+          id: "thread-live",
+          kind: "execution",
+          session_id: "visible-session",
+          context_id: contextId,
+          root_turn_id: "root-live",
+          initiating_principal_id: localAccess.principalId,
+          lifecycle: "open",
+          control_state: "active",
+          revision: 2,
+          created_at: "2026-12-10T09:37:00.000Z",
+          updated_at: "2026-12-10T09:37:00.000Z",
+        },
+      };
+      return {
+        context_id: contextId,
+        detail_bounds: {
+          limit: 50,
+          has_more_threads: false,
+          has_more_objectives: false,
+          has_more_schedules: false,
+        },
+        threads: includeTerminal ? terminalThreads : [openThread],
+        objectives: [],
+        schedules: [],
+      };
+    }
+    const eventMatch = /^\/api\/sessions\/visible-session\/events\/([^/]+)$/.exec(pathname);
+    if (eventMatch) {
+      const eventId = decodeURIComponent(eventMatch[1]!);
+      lookedUpEventIds.push(eventId);
+      const threadId = eventId.replace(/^root-/, "");
+      const row = rowMap.get(threadId);
+      const encodeStored = (value: unknown): unknown => {
+        if (value === null) return { type: "null" };
+        if (typeof value === "boolean") return { type: "boolean", value };
+        if (typeof value === "string") return { type: "string", value };
+        if (typeof value === "number") return { type: "number", value: String(value) };
+        if (Array.isArray(value)) return { type: "array", value: value.map(encodeStored) };
+        return {
+          type: "object",
+          value: Object.fromEntries(
+            Object.entries(value as Record<string, unknown>)
+              .filter(([, item]) => item !== undefined)
+              .map(([k, v]) => [k, encodeStored(v)]),
+          ),
+        };
+      };
+      const inputId = `input-${threadId}`;
+      const stamp = row?.stamp ?? "2026-12-10T09:37:00.000Z";
+      return {
+        event: {
+          id: eventId,
+          sequence: 1,
+          timestamp: stamp,
+          actor: "Human",
+          type: "user_message",
+          topic: "chat/user_message",
+          payload: {
+            session_id: "visible-session",
+            context_id: contextId,
+            client_message_id: inputId,
+            session_io: {
+              request: {
+                client_message_id: inputId,
+                client_metadata: encodeStored({
+                  kind: "morphz.platform-input",
+                  version: 1,
+                  source: {
+                    projectId: "visible",
+                    conversationId: "visible",
+                    targetActantId: "morphz-agent",
+                    author: localAccess,
+                    createdAt: stamp,
+                    body: `输入 ${threadId}`,
+                    sharedDefault: false,
+                  },
+                }),
+                message: {
+                  content: {
+                    encoding: "json",
+                    value: encodeStored({
+                      input_id: inputId,
+                      workspace_id: "visible",
+                      author_actant_id: localAccess.actantId,
+                    }),
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+    }
+    return originalRequest(path, method, body);
+  };
+  try {
+    await x.runtime.refreshPlatformActivity(localAccess, ["visible"]);
+    // Cold-start lookupBudget = 16 must resolve all Dec 10 and Dec 09 execution
+    // roots first instead of spending the budget on oldest Dec 08 dialogue rows.
+    assert.equal(lookedUpEventIds.length, 16);
+    assert.ok(
+      lookedUpEventIds.every(
+        (id) => id.includes("dec10-exec-") || id.includes("dec09-exec-"),
+      ),
+      `expected 16 newest execution root lookups, got ${JSON.stringify(lookedUpEventIds)}`,
+    );
+
+    const projected = x.runtime
+      .capturePlatformRuntimeStatus(localAccess, [])
+      .project(new Set(["visible"]));
+    const ids = projected.runtime.activity!.threads.map((thread) => thread.id);
+    assert.equal(ids[0], "thread-live");
+    assert.equal(ids.length, runtimeStatusPageRows);
+    for (let i = 0; i < 8; i++) {
+      assert.ok(ids.includes(`thread-dec10-exec-${i}`), `missing Dec 10 thread ${i}`);
+      assert.ok(ids.includes(`thread-dec09-exec-${i}`), `missing Dec 09 thread ${i}`);
+      assert.ok(ids.includes(`thread-dec08-exec-${i}`), `missing Dec 08 exec thread ${i}`);
+    }
+    // 1 open + 24 execution = 25, remaining 7 slots come from newest Dec 08 chat rows (15..9)
+    assert.ok(
+      !ids.includes("thread-dec08-old-chat-0"),
+      "oldest Dec 08 row should be sliced off first, never Dec 09/10 executions",
+    );
+    const dec10 = projected.runtime.activity!.threads.find(
+      (thread) => thread.id === "thread-dec10-exec-7",
+    );
+    assert.equal(dec10?.projectId, "visible");
+    assert.equal(dec10?.inputId, "input-thread-dec10-exec-7");
+  } finally {
+    await x.close();
+  }
+});
+
+test("RuntimeBridge publishes truthful handoffs on scoped Runtime hints without polling a runnable thread", async () => {
+  const x = await streamFixture();
+  const internal = x.runtime as unknown as {
+    contextId(projectId: string): string;
+    request(path: string, method?: string, body?: unknown): Promise<unknown>;
+  };
+
+  let currentPhase = "running";
+  let currentLifecycle = "open";
+  let currentControlState = "active";
+  let currentRevision = 1;
+  let schedulerCurrentReads = 0;
+  const contextId = internal.contextId("visible");
+  const originalRequest = internal.request.bind(x.runtime);
+  internal.request = async (path, method, body) => {
+    const pathname = new URL(path, "http://fixture.invalid").pathname;
+    if (/^\/api\/admin\/contexts\/[^/]+\/scheduler$/.test(pathname)) {
+      const url = new URL(path, "http://fixture.invalid");
+      const includeTerminal = url.searchParams.get("include_terminal") === "true";
+      if (!includeTerminal) schedulerCurrentReads++;
+      return {
+        context_id: contextId,
+        detail_bounds: {
+          limit: 200,
+          has_more_threads: false,
+          has_more_objectives: false,
+          has_more_schedules: false,
+        },
+        threads: includeTerminal
+          ? []
+          : [
+              {
+                source: {
+                  event_id: "root-live",
+                  context_id: contextId,
+                  session_id: "visible-session",
+                  root_turn_id: "root-live",
+                  activation_id: null,
+                },
+                phase: currentPhase,
+                intent: "清理 Docker 与 Epic Games 释放磁盘",
+                thread: {
+                  id: "thread-live",
+                  kind: "execution",
+                  session_id: "visible-session",
+                  context_id: contextId,
+                  root_turn_id: "root-live",
+                  initiating_principal_id: localAccess.principalId,
+                  lifecycle: currentLifecycle,
+                  control_state: currentControlState,
+                  revision: currentRevision,
+                  created_at: "2026-12-10T09:37:00.000Z",
+                  updated_at: "2026-12-10T09:37:00.000Z",
+                },
+              },
+            ],
+        objectives: [],
+        schedules: [],
+      };
+    }
+    return originalRequest(path, method, body);
+  };
+
+  const frames: RuntimeStatusFrame[] = [];
+  const session = x.application.session(localAccess, () => {});
+  x.runtime.start();
+  const dispose = await session.observeRuntimeStatus(
+    (frame) => frames.push(runtimeStatusFrameSchema.parse(frame)),
+    () => {},
+  );
+  try {
+    await until(
+      () => frames.some((f) => f.runtime.connected),
+      "connected frame missing",
+    );
+    await x.runtime.tick();
+    await until(
+      () => x.peer.active() > 0,
+      "observer ws did not open",
+    );
+    await x.runtime.refreshPlatformActivity(localAccess, ["visible"]);
+    await until(
+      () =>
+        frames.some(
+          (f) =>
+            f.runtime.activity?.threads.find((t) => t.id === "thread-live")
+              ?.phase === "running",
+        ),
+      "initial running frame missing",
+    );
+
+    const latest = () =>
+      frames.at(-1)?.runtime.activity?.threads.find((t) => t.id === "thread-live");
+    // A terminal result can leave another activation queued. That is not
+    // running yet, and the hint itself cannot attest otherwise.
+    currentPhase = "runnable";
+    currentRevision++;
+    x.peer.append("visible-session", "runtime/thread_result", { thread_id: "thread-live" });
+    await until(
+      () => latest()?.phase === "runnable" && latest()?.revision === currentRevision,
+      "verified runnable state must not be rewritten as running",
+    );
+    const settledReads = schedulerCurrentReads;
+    await pause(1450);
+    assert.equal(
+      schedulerCurrentReads,
+      settledReads,
+      "no periodic reads while authoritative state remains runnable",
+    );
+
+    // A new, scoped activation hint arrives after admission. It wakes the
+    // single current-state owner; the native read is still the authority.
+    currentPhase = "running";
+    currentRevision++;
+    x.peer.append("visible-session", "runtime/thread_activation_state", {
+      thread_id: "thread-live",
+      status: "running",
+    });
+    await until(
+      () => latest()?.phase === "running" && latest()?.revision === currentRevision,
+      "the committed running state must remain observable without a poller",
+    );
+    assert.equal(schedulerCurrentReads, settledReads + 1);
+
+    currentPhase = "runnable";
+    currentControlState = "paused";
+    currentRevision++;
+    x.peer.append("visible-session", "runtime/execution", {
+      thread_id: "thread-live",
+    });
+    await until(
+      () => {
+        const latest = frames
+          .at(-1)
+          ?.runtime.activity?.threads.find((t) => t.id === "thread-live");
+        return latest?.controlState === "paused" && latest.phase === "runnable";
+      },
+      "paused thread must publish its native state",
+    );
+  } finally {
+    dispose();
+    await x.close();
+  }
+});

@@ -559,10 +559,24 @@ test(
               ),
             );
             await action(page, "captureFrame");
-            await guest.evaluate(() =>
-              Reflect.get(window, "documentViewAuthor").save(),
+            const beforeSave = (await report(page)).calls.length;
+            await Promise.all([
+              authorPhase(page, "saved"),
+              guest.evaluate(() =>
+                Reflect.get(window, "documentViewAuthor").save(),
+              ),
+            ]);
+            assert.deepEqual(
+              (await report(page)).calls.slice(beforeSave).map((call: any) => [
+                call.method, call.parameters.expectedViewRevision,
+              ]),
+              [
+                ["cognitive-app-views.read-ui", 1],
+                ["cognitive-app-views.save", 1],
+                ["cognitive-app-views.read-ui", 2],
+              ],
+              "the real document saves exactly once between the two native authority checks",
             );
-            await authorPhase(page, "saved");
             assert.deepEqual(
               await guest.evaluate(
                 () => Reflect.get(window, "documentViewAuthor").outcomes.save,

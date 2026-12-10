@@ -50,6 +50,10 @@ const VALUE_OPTIONS: &[&str] = &[
     "target-id",
     "target-name",
     "workers",
+    "workspace",
+    "receipt-file",
+    "owner",
+    "expected-server-url",
     "status",
     "scope",
     "scope-id",
@@ -100,6 +104,13 @@ const SWITCH_OPTIONS: &[&str] = &[
     "poll",
     "include-events",
     "no-bodies",
+    "lock-workspace",
+    "full-access",
+    "re-pair",
+    "json",
+    "force",
+    "migrate-url",
+    "online",
 ];
 
 const TOP_LEVEL_COMMANDS: &[&str] = &[
@@ -216,7 +227,7 @@ pub struct CommandLineParser {
 }
 
 impl CommandLineParser {
-    pub fn parse<I, S>(&self, args: I) -> Result<Invocation, ClapError>
+    pub fn parse_with_matches<I, S>(&self, args: I) -> Result<(Invocation, ArgMatches), ClapError>
     where
         I: IntoIterator<Item = S>,
         S: Into<OsString>,
@@ -251,7 +262,16 @@ impl CommandLineParser {
             }
         }
 
-        Ok(invocation)
+        Ok((invocation, matches))
+    }
+
+    pub fn parse<I, S>(&self, args: I) -> Result<Invocation, ClapError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.parse_with_matches(args)
+            .map(|(invocation, _)| invocation)
     }
 }
 
@@ -458,7 +478,8 @@ fn global_args(locale: Locale) -> Vec<Arg> {
                 "Load an explicit trusted configuration file",
                 "加载指定的可信配置文件",
             ),
-        ),
+        )
+        .alias("config"),
         value_arg(
             "profile",
             "profile",
@@ -821,6 +842,8 @@ fn edge_command(locale: Locale) -> Command {
             "Pair and run an outbound Execution Node",
             "配对并运行主动出站的执行节点",
         ))
+        .args(crate::edge_command_schema::edge_shared_global_args())
+        .subcommands(crate::edge_command_schema::edge_execution_subcommands())
         .subcommands([
             output_examples(
                 locale,
@@ -848,14 +871,13 @@ fn edge_command(locale: Locale) -> Command {
             output_examples(
                 locale,
                 Command::new("revoke")
-                    .about(locale.text(
-                        "Revoke one paired Execution Node",
-                        "撤销一个已配对执行节点",
-                    ))
-                    .arg(prompt_arg("NODE_ID", 1, Some(1)).help(locale.text(
-                        "Execution Node ID",
-                        "执行节点标识",
-                    )))
+                    .about(
+                        locale.text("Revoke one paired Execution Node", "撤销一个已配对执行节点"),
+                    )
+                    .arg(
+                        prompt_arg("NODE_ID", 1, Some(1))
+                            .help(locale.text("Execution Node ID", "执行节点标识")),
+                    )
                     .arg(
                         local_value_arg(
                             "revision",
@@ -867,138 +889,6 @@ fn edge_command(locale: Locale) -> Command {
                     ),
                 "Example:\n  morphz edge revoke node_123 --revision=4",
             ),
-            output_examples(
-                locale,
-                Command::new("local-leases")
-                    .about(locale.text(
-                        "List Provider-local capability leases for this Node",
-                        "列出当前节点本地保存的能力租约",
-                    ))
-                    .arg(local_value_arg(
-                        "credential-file",
-                        "credential-file",
-                        "FILE",
-                        locale.text("Paired device credential file", "已配对设备的凭证文件"),
-                    )),
-                "Example:\n  morphz edge local-leases --format=json",
-            ),
-            output_examples(
-                locale,
-                Command::new("revoke-local-lease")
-                    .about(locale.text(
-                        "Revoke one Provider-local capability lease",
-                        "撤销一个节点本地能力租约",
-                    ))
-                    .arg(prompt_arg("LEASE_ID", 1, Some(1)).help(locale.text(
-                        "Provider-local capability lease ID",
-                        "节点本地能力租约标识",
-                    )))
-                    .arg(local_value_arg(
-                        "credential-file",
-                        "credential-file",
-                        "FILE",
-                        locale.text("Paired device credential file", "已配对设备的凭证文件"),
-                    )),
-                "Example:\n  morphz edge revoke-local-lease edge_local_lease_xxx",
-            ),
-            output_examples(
-                locale,
-                Command::new("pair")
-                    .about(locale.text(
-                        "Pair this device with a Morphz Gateway",
-                        "将此设备与 Morphz 网关配对",
-                    ))
-                    .arg(local_value_arg(
-                        "server-url",
-                        "server-url",
-                        "URL",
-                        locale.text("Morphz Gateway base URL", "Morphz 网关基础地址"),
-                    ).required(true))
-                    .arg(local_value_arg(
-                        "pairing-code",
-                        "pairing-code",
-                        "CODE",
-                        locale.text("Short-lived pairing code", "短期一次性配对码"),
-                    ).required(true))
-                    .arg(local_value_arg(
-                        "node-name",
-                        "node-name",
-                        "NAME",
-                        locale.text("Human-readable device name", "设备显示名称"),
-                    ))
-                    .arg(local_value_arg(
-                        "node-id",
-                        "node-id",
-                        "ID",
-                        locale.text("Optional stable Node ID", "可选的稳定节点标识"),
-                    ))
-                    .arg(local_value_arg(
-                        "credential-file",
-                        "credential-file",
-                        "FILE",
-                        locale.text("Device credential output file", "设备凭证输出文件"),
-                    )),
-                "Examples:\n  morphz edge pair --server-url=https://agent.example.com --pairing-code=pair_xxx\n  morphz edge pair --server-url=http://127.0.0.1:18804 --pairing-code=pair_xxx --node-name=my-mac",
-            ),
-            output_examples(
-                locale,
-                Command::new("run")
-                    .about(locale.text(
-                        "Run the authenticated outbound Edge worker",
-                        "运行经过认证的主动出站边缘执行器",
-                    ))
-                    .arg(local_value_arg(
-                        "credential-file",
-                        "credential-file",
-                        "FILE",
-                        locale.text("Paired device credential file", "已配对设备的凭证文件"),
-                    ))
-                    .arg(local_value_arg(
-                        "target-id",
-                        "target-id",
-                        "ID",
-                        locale.text("Published Target ID", "发布的执行节点标识"),
-                    ))
-                    .arg(local_value_arg(
-                        "target-name",
-                        "target-name",
-                        "NAME",
-                        locale.text("Published Target display name", "发布的执行节点名称"),
-                    ))
-                    .arg(local_value_arg(
-                        "workers",
-                        "workers",
-                        "N",
-                        locale.text("Concurrent local workers", "本地并发执行器数量"),
-                    )),
-                "Examples:\n  morphz edge run\n  morphz edge run --target-id=target-my-mac-morphz --workers=4",
-            ),
-            output_examples(
-                locale,
-                Command::new("rotate-key")
-                    .about(locale.text(
-                        "Rotate this Node's device identity key",
-                        "轮换此执行节点的设备身份密钥",
-                    ))
-                    .arg(local_value_arg(
-                        "credential-file",
-                        "credential-file",
-                        "FILE",
-                        locale.text("Paired device credential file", "已配对设备的凭证文件"),
-                    )),
-                "Example:\n  morphz edge rotate-key",
-            ),
-            Command::new("status")
-                .about(locale.text(
-                    "Show the paired Node credential and local Target identity",
-                    "显示已配对节点和本地执行节点身份",
-                ))
-                .arg(local_value_arg(
-                    "credential-file",
-                    "credential-file",
-                    "FILE",
-                    locale.text("Paired device credential file", "已配对设备的凭证文件"),
-                )),
         ])
 }
 
@@ -2590,6 +2480,9 @@ fn matched_values(matches: &ArgMatches, name: &str) -> Option<Vec<String>> {
     if let Ok(Some(values)) = matches.try_get_many::<String>(name) {
         return Some(values.cloned().collect());
     }
+    if let Ok(Some(values)) = matches.try_get_many::<usize>(name) {
+        return Some(values.map(ToString::to_string).collect());
+    }
     matches
         .subcommand()
         .and_then(|(_, child)| matched_values(child, name))
@@ -3253,5 +3146,141 @@ mod tests {
         assert!(rendered.contains("用户界面语言"));
         assert!(!rendered.contains("S-Expression Cognitive Machine runtime"));
         assert!(!rendered.contains("Usage:"));
+    }
+
+    #[test]
+    fn morphz_command_debug_asserts_pass_in_all_locales() {
+        morphz_command_for(Locale::English).debug_assert();
+        morphz_command_for(Locale::SimplifiedChinese).debug_assert();
+    }
+
+    #[test]
+    fn morphz_edge_exposes_every_standalone_edge_command_and_option() {
+        let standalone = crate::edge_command_schema::standalone_edge_command();
+        let morphz = morphz_command_for(Locale::English);
+        let sub_edge = morphz
+            .find_subcommand("edge")
+            .expect("morphz must have an edge subcommand");
+
+        let morphz_root_arg_ids: std::collections::BTreeSet<&str> = morphz
+            .get_arguments()
+            .map(|arg| arg.get_id().as_str())
+            .collect();
+        for global_id in ["profile", "cwd", "log-level", "format", "config-file"] {
+            assert!(
+                morphz_root_arg_ids.contains(global_id),
+                "missing global arg '{global_id}' on morphz root"
+            );
+        }
+
+        fn assert_subcommand_parity(expected: &Command, actual: &Command, path: &str) {
+            let actual_arg_ids: std::collections::BTreeSet<&str> = actual
+                .get_arguments()
+                .map(|arg| arg.get_id().as_str())
+                .collect();
+            for arg in expected.get_arguments() {
+                let id = arg.get_id().as_str();
+                if matches!(
+                    id,
+                    "help" | "version" | "config" | "profile" | "cwd" | "log-level" | "format"
+                ) {
+                    continue;
+                }
+                assert!(
+                    actual_arg_ids.contains(id),
+                    "missing arg '{id}' on morphz {path}"
+                );
+            }
+            for child in expected.get_subcommands() {
+                let child_name = child.get_name();
+                let actual_child = actual.find_subcommand(child_name).unwrap_or_else(|| {
+                    panic!("missing subcommand '{child_name}' under morphz {path}")
+                });
+                assert_subcommand_parity(child, actual_child, &format!("{path} {child_name}"));
+            }
+        }
+
+        assert_subcommand_parity(&standalone, sub_edge, "edge");
+        assert!(sub_edge.find_subcommand("pairing-code").is_some());
+        assert!(sub_edge.find_subcommand("nodes").is_some());
+        assert!(sub_edge.find_subcommand("revoke").is_some());
+
+        let (inv_run, matches_run) = morphz_command_line_parser()
+            .parse_with_matches([
+                "edge",
+                "--credential-file",
+                "/tmp/c.json",
+                "--workspace",
+                "/tmp/w",
+                "--lock-workspace",
+                "run",
+                "--owner",
+                "desktop",
+                "--target-name",
+                "Desk",
+                "--workers",
+                "3",
+            ])
+            .unwrap();
+        assert_eq!(inv_run.command_path(), ["edge", "run"]);
+        assert_eq!(inv_run.option("workers").unwrap().last_value(), Some("3"));
+        let edge_matches = matches_run.subcommand_matches("edge").unwrap();
+        assert_eq!(
+            edge_matches
+                .get_one::<String>("workspace")
+                .map(String::as_str),
+            Some("/tmp/w")
+        );
+        assert!(edge_matches.get_flag("lock-workspace"));
+
+        let (inv_lock, _) = morphz_command_line_parser()
+            .parse_with_matches([
+                "edge",
+                "--credential-file",
+                "/tmp/c.json",
+                "lock-status",
+                "--json",
+            ])
+            .unwrap();
+        assert_eq!(inv_lock.command_path(), ["edge", "lock-status"]);
+
+        let (inv_leases, matches_leases) = morphz_command_line_parser()
+            .parse_with_matches([
+                "edge",
+                "--config",
+                "/tmp/a.toml",
+                "local-leases",
+                "--format=json",
+            ])
+            .unwrap();
+        assert_eq!(inv_leases.command_path(), ["edge", "local-leases"]);
+        assert_eq!(
+            matches_leases
+                .get_one::<String>("config-file")
+                .map(String::as_str),
+            Some("/tmp/a.toml")
+        );
+        assert_eq!(
+            matches_leases
+                .get_one::<String>("format")
+                .map(String::as_str),
+            Some("json")
+        );
+
+        let (inv_svc, _) = morphz_command_line_parser()
+            .parse_with_matches([
+                "edge",
+                "service",
+                "install",
+                "--receipt-file",
+                "/tmp/r.json",
+            ])
+            .unwrap();
+        assert_eq!(inv_svc.command_path(), ["edge", "service", "install"]);
+
+        let (inv_pair_code, _) = morphz_command_line_parser()
+            .parse_with_matches(["edge", "pairing-code", "--ttl=180"])
+            .unwrap();
+        assert_eq!(inv_pair_code.command_path(), ["edge", "pairing-code"]);
     }
 }

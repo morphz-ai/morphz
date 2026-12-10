@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  executionActivityGroupStatus,
+  executionActivityThreadAvailable,
+} from "../apps/web/src/execution-activity.js";
+import {
   applyLiveRuntimeProjection,
   buildStructuralNavigationKey,
   mergeRuntimeDeliveries,
@@ -310,6 +314,63 @@ test("client.ts scopes the Runtime status stream to a live hosted identity", () 
     clientSource,
     /subscribeRuntimeStatus\(\(frame\) => \{\s*if \(!owned\(\)\) return;/,
   );
+  assert.match(clientSource, /onClosed: \(\) => \{\s*if \(owned\(\)\) latestStreamRuntime\.current = null;/);
+  assert.match(clientSource, /frame\.accessGeneration === accessGeneration &&/);
   // Stale-activity behavior after navigation conflicts is exercised by the
   // mounted runtime-navigation-client tests, including the retry count.
+});
+
+test("applyLiveRuntimeProjection retains historyVersion when omitted and keeps open running thread available for ExecutionSidebar", () => {
+  const base = baseRuntime();
+  const openThread = base.activity!.threads[0]!;
+  const terminalThreads = Array.from({ length: 50 }, (_, index) => ({
+    ...openThread,
+    id: `thread-historic-${index}`,
+    lifecycle: "completed",
+    phase: "completed",
+  }));
+  const accepted = baseRuntime({
+    activity: {
+      ...base.activity!,
+      historyVersion: 7,
+      threads: [openThread, ...terminalThreads],
+    },
+  });
+  const pushedNoVersion = baseRuntime({
+    activity: {
+      ...base.activity!,
+      projectionLimited: true,
+      truncated: true,
+      openWorkComplete: true,
+      threads: [openThread, ...terminalThreads.slice(0, 31)],
+    },
+  });
+  const merged = applyLiveRuntimeProjection({ runtime: accepted }, pushedNoVersion).runtime;
+  assert.equal(merged.activity?.historyVersion, 7);
+  assert.ok(merged.activity?.threads.some((t) => t.id === openThread.id));
+  const currentThread = merged.activity!.threads.find((t) => t.id === openThread.id)!;
+  const available = executionActivityThreadAvailable(currentThread, merged);
+  assert.equal(available, true);
+  assert.deepEqual(
+    executionActivityGroupStatus(
+      currentThread,
+      merged.activity!.threads,
+      (value) => executionActivityThreadAvailable(value, merged),
+      merged.attention,
+    ),
+    { kind: "running", label: "执行中" },
+  );
+
+  const pushedNewVersion = baseRuntime({
+    activity: {
+      ...base.activity!,
+      historyVersion: 8,
+      threads: [openThread],
+    },
+  });
+  assert.equal(
+    applyLiveRuntimeProjection({ runtime: accepted }, pushedNewVersion).runtime.activity
+      ?.historyVersion,
+    8,
+  );
 });

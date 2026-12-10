@@ -585,7 +585,7 @@ test("UNIT composed channel and router publish their own saved CAS, then gate th
     frame,
     current: () => true,
     authorize: f.router.authorize,
-    request: f.router.request,
+    authorizedRequest: f.router.request,
   });
   await channel.receive({
     source: frame,
@@ -599,6 +599,7 @@ test("UNIT composed channel and router publish their own saved CAS, then gate th
     throw new Error("Missing init");
   const state = { object: { ...object }, view: "reader" };
   const requestId = crypto.randomUUID();
+  const start = f.calls.length;
   await channel.receive({
     source: frame,
     origin: "null",
@@ -618,6 +619,11 @@ test("UNIT composed channel and router publish their own saved CAS, then gate th
     throw new Error("Missing save");
   assert.equal(saved.ok, true);
   if (saved.ok) assert.deepEqual(saved.result, { revision: 2, state });
+  assert.deepEqual(
+    f.calls.slice(start).map(({ method, parameters }) => [method, parameters.expectedViewRevision]),
+    [["cognitive-app-views.read-ui", 1], ["cognitive-app-views.save", 1], ["cognitive-app-views.read-ui", 2]],
+    "one exact authorization on each side of the save; the channel must not repeat either read",
+  );
   const updated = messages.at(-1)!;
   assert.equal(updated.type, "morphz-cognitive-ui/v1:init");
   if (updated.type !== "morphz-cognitive-ui/v1:init")

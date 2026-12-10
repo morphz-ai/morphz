@@ -455,6 +455,28 @@ test("the complete browser inventory uses the actual Runtime built from this che
   verifyBrowserRuntime(workflow);
 });
 
+function verifyManagedRuntimeAcceptance(application, runtime) {
+  const command = "run: node --test application/scripts/managed-runtime-acceptance.test.mjs";
+  for (const [source, jobName, prerequisite] of [
+    [application, "runtime-contract", "uses: ./.github/actions/use-application-runtime"],
+    [runtime, "native-sandbox-macos", "name: Verify native sandbox boundary"],
+  ]) {
+    const steps = jobSource(source, jobName).split("\n      - ");
+    const buildOrHandoff = steps.findIndex((step) => step.includes(prerequisite));
+    const nativeTest = steps.findIndex((step) => step.trimEnd().endsWith(command));
+    assert.ok(buildOrHandoff >= 0 && nativeTest > buildOrHandoff, `${jobName} must run the real cold-start test after acquiring the native binary`);
+    assert.doesNotMatch(steps[nativeTest], /\bif:|continue-on-error|\|\||--test-name-pattern/);
+  }
+}
+
+test("both CI workflows run the complete managed Runtime acceptance against their actual binaries", () => {
+  const runtime = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  verifyManagedRuntimeAcceptance(workflow, runtime);
+  const command = "node --test application/scripts/managed-runtime-acceptance.test.mjs";
+  assert.throws(() => verifyManagedRuntimeAcceptance(workflow.replace(command, "true"), runtime));
+  assert.throws(() => verifyManagedRuntimeAcceptance(workflow, runtime.replace(command, command + " || true")));
+});
+
 test("omitting or ignoring the Runtime build or a shard's verified handoff fails the gate", () => {
   const web = jobSource(workflow, "web-browser");
   const command = "./scripts/cargo-dev.sh build --locked -p morphz --bin morphz";

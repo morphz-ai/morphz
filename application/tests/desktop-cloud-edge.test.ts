@@ -1059,3 +1059,153 @@ test("CloudEdgeManager 在多账号切换时通过 stopForAccountSwitch 清理�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("CloudEdgeManager 在包内仅存在单二进制 morphz 时自动使用 edge 子命令完成全部操作", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-unified-bin-"));
+  try {
+    const userDataDir = join(root, "userData");
+    const homeDir = join(root, "home");
+    const resourcesPath = join(root, "resources");
+    const binDir = join(resourcesPath, "bin");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    mkdirSync(join(homeDir, ".morphz", "edge"), { recursive: true, mode: 0o700 });
+    mkdirSync(binDir, { recursive: true });
+
+    const singleBin = join(
+      binDir,
+      process.platform === "win32" ? "morphz.exe" : "morphz",
+    );
+    writeFileSync(singleBin, "#!/bin/sh\n", { mode: 0o755 });
+
+    writeFileSync(
+      join(userDataDir, "desktop-cloud.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        mode: "cloud",
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        tokenStorage: "plain",
+        encryptedToken: "tok-single-1",
+        account: {
+          githubLogin: "octocat",
+          githubId: 77,
+          inviteRequired: false,
+          workspaceAgentId: "u-77",
+        },
+        edge: {
+          enabled: true,
+          workspaceDir: join(root, "ws-single"),
+          lockWorkspace: false,
+          credentialPath: null,
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const session = new CloudSessionManager({
+      userDataDir,
+      homeDir,
+      safeStorage: createFakeSafeStorage(),
+    });
+
+    const execCalls: Array<{ bin: string; args: string[] }> = [];
+    const spawnCalls: Array<{ bin: string; args: string[] }> = [];
+    let pairedCredPath = "";
+
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      resourcesPath,
+      env: {},
+      fetch: async (url: string) => {
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
+          return Response.json({
+            agentId: "u-77",
+            serverUrl: "https://morphz.cloud/edge",
+            nodes: [],
+          });
+        }
+        if (url === "https://morphz.ai/api/cloud/edge-pairing") {
+          return Response.json({
+            code: "pair_unified_1",
+            serverUrl: "https://morphz.cloud/edge",
+          });
+        }
+        return Response.json({});
+      },
+      execFileAsync: async (bin: string, args: string[]) => {
+        execCalls.push({ bin, args });
+        if (args[0] === "edge" && args[1] === "lock-status" && args[2] === "--help") {
+          return { stdout: "Inspect lock", stderr: "" };
+        }
+        if (args[0] === "edge" && args.includes("pair")) {
+          const credIdx = args.indexOf("--credential-file");
+          pairedCredPath = credIdx >= 0 ? args[credIdx + 1]! : "";
+          writeFileSync(
+            pairedCredPath,
+            JSON.stringify({
+              node_id: "node-single-1",
+              server_url: "https://morphz.cloud/edge",
+              device_private_key_pkcs8: "single-pkcs8",
+            }),
+            { mode: 0o600 },
+          );
+          return { stdout: "Paired", stderr: "" };
+        }
+        if (args[0] === "edge" && args.includes("lock-status")) {
+          return {
+            stdout: JSON.stringify({
+              paired: true,
+              node_id: "node-single-1",
+              server_url: "https://morphz.cloud/edge",
+              running: false,
+              holder: null,
+            }),
+            stderr: "",
+          };
+        }
+        if (args[0] === "edge" && args.includes("local-leases")) {
+          return { stdout: "[]", stderr: "" };
+        }
+        if (args[0] === "edge" && args.includes("revoke-local-lease")) {
+          return { stdout: "Revoked", stderr: "" };
+        }
+        throw new Error(`unexpected execFile call: ${bin} ${args.join(" ")}`);
+      },
+      spawn: (bin: string, args: string[]) => {
+        spawnCalls.push({ bin, args });
+        const child = createFakeChild(66777);
+        queueMicrotask(() => {
+          child.stdout.emit(
+            "data",
+            "Morphz Edge node-single-1 is online; target=target-node-single-1-workspace (Ctrl+C to stop)\n",
+          );
+        });
+        return child;
+      },
+    });
+
+    const state = await manager.reconcile();
+    assert.equal(state.state, "managed_online");
+    assert.equal(state.binaryPath, singleBin);
+    assert.equal(state.nodeId, "node-single-1");
+
+    await manager.listLocalLeases();
+    await manager.revokeLocalLease("lease_abc_1");
+
+    assert.equal(execCalls[0]?.bin, singleBin);
+    assert.deepEqual(execCalls[0]?.args, ["edge", "lock-status", "--help"]);
+    assert.equal(execCalls.some((c) => c.args[0] === "edge" && c.args[1] === "--credential-file" && c.args.includes("pair")), true);
+    assert.equal(execCalls.some((c) => c.args[0] === "edge" && c.args.includes("lock-status") && c.args.includes("--json")), true);
+    assert.equal(execCalls.some((c) => c.args[0] === "edge" && c.args.includes("local-leases") && c.args.includes("--json")), true);
+    assert.equal(execCalls.some((c) => c.args[0] === "edge" && c.args.includes("revoke-local-lease") && c.args.includes("lease_abc_1")), true);
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(spawnCalls[0]?.bin, singleBin);
+    assert.equal(spawnCalls[0]?.args[0], "edge");
+    assert.equal(spawnCalls[0]?.args.includes("run"), true);
+
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

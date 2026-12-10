@@ -343,7 +343,7 @@ type Preferences=InterfacePreferences&{
  pinnedInputs?:Record<string,boolean>;selectedConversations?:Record<string,string>;
  localFile?:{projectId:string;reference:LocalFileView["reference"]};
 };
-const defaultPrefs:Preferences={...interfacePreferences({}),view:"desk",projectId:"first-project",
+const defaultPrefs:Preferences={...interfacePreferences({}),view:"dialogue",projectId:"first-project",
  artifactId:null,artifactRevision:null,collaboration:false,subjectOpen:false,composer:true,
  conversation:null,sidebar:true,projectOpen:false};
 function hostRegistrations(){

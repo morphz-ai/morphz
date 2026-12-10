@@ -170,7 +170,9 @@ export function createCognitiveDocumentConsumer(options: {
         guarded(() => router.authorize(context, signal), signal).then(
           () => undefined,
         ),
-      request: (request, context, signal) =>
+      // The Router already performs both native view reads. The channel keeps
+      // its own cancellation and deadline checks around this owned operation.
+      authorizedRequest: (request, context, signal) =>
         guarded(() => router.request(request, context, signal), signal),
       onRetire: retire,
     },
