@@ -7,6 +7,7 @@ import {
   chmod,
   mkdtemp,
   readdir,
+  realpath,
   rm,
   stat,
   writeFile,
@@ -21,6 +22,13 @@ const execute = promisify(execFile);
 const own = (env, key) => Object.hasOwn(env, key);
 const failure = (message) =>
   new Error(`PostgreSQL test preparation: ${message}`);
+const safeFailureCodes = new Set([
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOENT",
+  "EACCES",
+  "ENOSPC",
+]);
 const nonblank = (env, key) => {
   if (own(env, key) && !env[key]?.trim())
     throw failure(`${key} must not be blank`);
@@ -161,7 +169,10 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
   if (process.getuid?.() === 0)
     throw failure("temporary initdb must run as a non-root user");
   interrupted(signal);
-  const directory = await mkdtemp(join(tmpdir(), "morphz-test-postgres-"));
+  // macOS may spell the test root as either /var or /private/var. Verify
+  // ownership against the actual directory, not the caller's symlink spelling.
+  const root = await realpath(tmpdir());
+  const directory = await mkdtemp(join(root, "morphz-test-postgres-"));
   const data = join(directory, "data"),
     log = join(directory, "postgres.log");
   let closing;
@@ -187,12 +198,14 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
       }
       await rm(directory, { recursive: true, force: true });
     })());
+  let stage = "fixture-directory";
   try {
     await chmod(directory, 0o700);
     const port = await freePort();
     const password = randomBytes(32).toString("hex");
     const passwordFile = join(directory, "password");
     await writeFile(passwordFile, `${password}\n`, { flag: "wx", mode: 0o600 });
+    stage = "initdb";
     await execute(
       found.initdb,
       [
@@ -207,38 +220,54 @@ export async function prepareTestPostgres({ env = process.env, signal } = {}) {
       ],
       { env: childEnv, signal, timeout: 20_000 },
     );
+    stage = "server-configuration";
     await appendFile(
       join(data, "postgresql.conf"),
       `\nlisten_addresses = '127.0.0.1'\nport = ${port}\nunix_socket_directories = ''\n`,
     );
+    stage = "server-start";
     await execute(
       found.pg_ctl,
       ["-D", data, "-l", log, "-w", "-t", "15", "start"],
       { env: childEnv, signal, timeout: 20_000 },
     );
     const base = `postgresql://morphz_test:${password}@127.0.0.1:${port}/`;
+    stage = "ownership-query";
     const rows = await query(
       `${base}postgres?sslmode=disable`,
       "SELECT current_setting('data_directory') AS directory, current_user AS role",
       signal,
     );
-    if (rows[0]?.directory !== data || rows[0]?.role !== "morphz_test")
+    if (
+      typeof rows[0]?.directory !== "string" ||
+      rows[0]?.role !== "morphz_test" ||
+      (await realpath(rows[0].directory)) !== data
+    )
       throw failure("temporary server ownership check failed");
+    stage = "create-test-database";
     await query(
       `${base}postgres?sslmode=disable`,
       "CREATE DATABASE morphz_test",
       signal,
     );
     childEnv.MORPHZ_TEST_POSTGRES_URL = `${base}morphz_test?sslmode=disable`;
+    stage = "test-database-query";
     await query(childEnv.MORPHZ_TEST_POSTGRES_URL, "SELECT 1 AS ready", signal);
     interrupted(signal);
     return { env: childEnv, mode: "ephemeral", directory, close };
-  } catch {
+  } catch (error) {
     await close();
+    const reason = error?.killed
+      ? "deadline-or-signal"
+      : typeof error?.code === "number"
+        ? "tool-exit"
+        : safeFailureCodes.has(error?.code)
+          ? error.code
+          : "preflight-failed";
     throw failure(
       signal?.aborted
         ? "interrupted"
-        : "temporary cluster initialization/start/query failed (tool output withheld)",
+        : `temporary cluster initialization/start/query failed: ${stage} (${reason}; tool output withheld)`,
     );
   }
 }

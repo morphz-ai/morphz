@@ -163,28 +163,31 @@ export function PdfPage({
       canvas.current.style.width = `${viewport.width}px`;
       canvas.current.style.height = `${viewport.height}px`;
       layer.current.style.setProperty("--total-scale-factor", String(scale));
+      // Give the text layer ownership from the start. A fast page/width change
+      // must cancel the previous PDF worker stream, including extraction that
+      // has not yielded its first chunk. getTextContent() buffers the whole
+      // stream and gives this effect no handle to cancel that work.
+      const textLayer = new TextLayer({
+        textContentSource: page.streamTextContent(),
+        container: layer.current,
+        viewport,
+      });
+      text = textLayer;
       render = page.render({
         canvas: canvas.current,
         viewport,
         transform: [ratio, 0, 0, ratio, 0, 0],
       });
-      const textRendering = (async () => {
-        const textContentSource = await page.getTextContent();
-        if (stopped || !layer.current) return;
-        text = new TextLayer({
-          textContentSource,
-          container: layer.current,
-          viewport,
-        });
-        await text.render();
-      })();
-      // Attach both rejection handlers immediately: resizing may cancel the
-      // canvas while getTextContent is still pending.
+      // Attach both rejection handlers even if initiating the text task throws.
+      const textRendering = (async () => textLayer.render())();
       await Promise.all([render.promise, textRendering]);
       if (!stopped) setReady(true);
     })().catch(() => {
-      if (!stopped)
+      if (!stopped) {
+        render?.cancel();
+        text?.cancel();
         setError("这一页未能渲染。可切换页码，或使用下方提取文字。");
+      }
     });
     return () => {
       stopped = true;

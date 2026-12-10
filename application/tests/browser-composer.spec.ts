@@ -645,9 +645,13 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
         );
         const notice = reading.querySelector<HTMLElement>(".workspace-notice");
         const text = notice?.querySelector<HTMLElement>('[role="alert"]');
+        const zoom =
+          (panel as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom ||
+          1;
         return {
           aria: Number(handle.getAttribute("aria-valuenow")),
           actual: reading.getBoundingClientRect().height,
+          logicalHeight: reading.getBoundingClientRect().height / zoom,
           reading: reading.getBoundingClientRect().toJSON(),
           panel: panel.getBoundingClientRect().toJSON(),
           handle: handle.getBoundingClientRect().toJSON(),
@@ -676,9 +680,9 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
       await expect(async () => {
         snapshot = await readingSnapshot();
         expect(
-          snapshot.actual,
+          Math.round(snapshot.logicalHeight),
           "同一布局快照中的实际阅读高度与ARIA必须一致",
-        ).toBeCloseTo(snapshot.aria, 0);
+        ).toBe(snapshot.aria);
       }).toPass({ timeout: 5000 });
       return snapshot;
     };

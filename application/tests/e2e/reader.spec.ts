@@ -1144,6 +1144,23 @@ test("PDF 保留原页，选文与页码一致，书签恢复且阅读行为不�
   await expect(
     page.locator(".reading-app:visible .pdf-text-layer"),
   ).toHaveCount(1);
+  // Turn back through a resize without waiting for the intermediate render.
+  // Old canvas/text work must not publish readiness or text for page 2.
+  const nextPage = page.getByRole("button", { name: "下一页", exact: true });
+  const previousPage = page.getByRole("button", { name: "上一页", exact: true });
+  await previousPage.click();
+  await expect(page.locator(".reading-app:visible .pdf-page")).toHaveAttribute(
+    "aria-label",
+    "PDF 第 1 页",
+  );
+  await page.setViewportSize({ width: 760, height: 820 });
+  await nextPage.click();
+  const finalPage = page.locator(".reading-app:visible .pdf-page");
+  await expect(finalPage).toHaveAttribute("aria-label", "PDF 第 2 页");
+  await expect(finalPage).toHaveAttribute("aria-busy", "false");
+  await expect(layer).toHaveCount(1);
+  await expect(layer).toContainText("durable butterfly");
+  await expect(layer).not.toContainText("DESIGN NOTES");
   expect(errors).toEqual([]);
   // No selection, same input and page identity as the renderer. A page turn
   // must never silently reuse the previous page's quote or selection.

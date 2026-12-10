@@ -59,9 +59,13 @@ export default function ReaderPdf({
     };
   }, [key, docUrl]);
   useEffect(() => {
-    const observer = new ResizeObserver((entries) =>
-      setWidth(Math.max(200, Math.min(1000, entries[0]!.contentRect.width))),
-    );
+    const observer = new ResizeObserver(([entry]) => {
+      const measured = entry?.contentRect.width ?? 0;
+      // Retain the last useful canvas across temporary hiding and sub-pixel
+      // layout noise. Every actual width change still cancels and redraws it.
+      if (measured > 0)
+        setWidth(Math.max(200, Math.min(1000, Math.floor(measured))));
+    });
     if (root.current) observer.observe(root.current);
     return () => observer.disconnect();
   }, []);

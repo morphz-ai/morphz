@@ -44,6 +44,8 @@ const env = {
 };
 delete env.ELECTRON_RUN_AS_NODE;
 let app, page, cdp, poller, pendingPoll;
+let roundPhase = { round: 0, stage: "launch", pageNumber: 0 };
+let failedPage;
 const samples = [],
   errors = [];
 const began = Date.now();
@@ -71,6 +73,7 @@ const save = () =>
         peaks,
         samples,
         errors,
+        ...(failedPage ? { failedPage } : {}),
       },
       null,
       2,
@@ -212,6 +215,7 @@ try {
   for (let round = 0; round < rounds; round++) {
     const start = Date.now(),
       pageNumber = (round % contents.length) + 1;
+    roundPhase = { round: round + 1, stage: "select-page", pageNumber };
     await page.getByRole("button", { name: "目录", exact: true }).click();
     await page
       .getByRole("complementary", { name: "阅读目录", exact: true })
@@ -222,16 +226,19 @@ try {
       exact: true,
     });
     if (await close.isVisible()) await close.click();
+    roundPhase.stage = "await-canvas-and-text";
     await expect(
       page.locator(".reading-app:visible .pdf-page"),
     ).toHaveAttribute("aria-busy", "false");
     // Open/close another surface without replacing the book or its reading state.
+    roundPhase.stage = "switch-reading-tab";
     await page.getByRole("button", { name: "应用启动台", exact: true }).click();
     await page.getByRole("tab", { name: "阅读", exact: true }).click();
     await expect(
       page.locator(".reading-app:visible .pdf-page"),
     ).toHaveAttribute("aria-label", `PDF 第 ${pageNumber} 页`);
     if (models) {
+      roundPhase.stage = "ocr-and-cleanup";
       const bound = {
         artifactId: book.id,
         revision: book.revision,
@@ -272,6 +279,7 @@ try {
     }
     await measure(`round-${round + 1}`, Date.now() - start);
   }
+  roundPhase.stage = "release-and-restart";
   if (firstSource) {
     const old = await invoke("reader.read", {
       artifactId: book.id,
@@ -362,6 +370,25 @@ try {
   );
 } catch (error) {
   errors.push(error.stack ?? String(error));
+  failedPage = { ...roundPhase };
+  if (page && !page.isClosed()) {
+    // Shape only: never include selected text, asset identifiers or paths.
+    const state = await page
+      .evaluate(() => {
+        const root = document.querySelector(".reading-app .pdf-page");
+        const canvas = root?.querySelector("canvas");
+        return {
+          visibility: document.visibilityState,
+          busy: root?.getAttribute("aria-busy"),
+          width: root?.getBoundingClientRect().width,
+          canvas: canvas && { width: canvas.width, height: canvas.height },
+          textSpans: root?.querySelectorAll(".pdf-text-layer span").length,
+          alert: !!document.querySelector('.reading-app [role="alert"]'),
+        };
+      })
+      .catch(() => null);
+    failedPage.state = state;
+  }
   await page
     ?.screenshot({ path: join(fixture, "failure.png") })
     .catch(() => {});

@@ -1028,7 +1028,7 @@ for (const appearance of ["light", "dark"] as const)
             accent,
           );
         await expect(body).toHaveText(target.title);
-        const layout = await dialog.evaluate((node) => {
+        const measureLayout = () => dialog.evaluate((node) => {
           const scale =
             Number.parseFloat(getComputedStyle(document.body).zoom) || 1;
           const actions = [
@@ -1071,6 +1071,7 @@ for (const appearance of ["light", "dark"] as const)
               rect.bottom <= innerHeight + 1 &&
               rect.left >= 0 &&
               rect.right <= innerWidth + 1,
+            bounds: rect.toJSON(),
             readableWidth:
               rect.width / scale >= Math.min(280, innerWidth / scale - 32) - 1,
             headerVisible: header.top >= 0,
@@ -1084,20 +1085,28 @@ for (const appearance of ["light", "dark"] as const)
             }),
           };
         });
-        expect(layout.gap).toBeGreaterThanOrEqual(0);
-        expect(layout.gap).toBeLessThanOrEqual(4);
-        for (const height of layout.heights) expect(height).toBeCloseTo(32, 2);
-        expect(layout.headerHasStatus).toBe(true);
-        expect(layout.statusWhiteSpace).toBe("normal");
-        expect(layout.bodyFont).toBe("14px");
-        expect(layout.bodyLine).toBe("22.4px");
-        expect(layout.bodyPadding).toBe("8px");
-        expect(layout.footerCount).toBe(0);
-        expect(layout.iconOnly).toBe(true);
-        expect(layout.horizontalOverflow).toBe(false);
-        expect(layout.bounded).toBe(true);
-        expect(layout.readableWidth).toBe(true);
-        expect(layout.headerVisible && layout.toolbarVisible).toBe(true);
+        // Explicit viewport/zoom edits publish the new modal coordinates via
+        // ResizeObserver. All geometry must agree in one settled snapshot.
+        await expect(async () => {
+          const layout = await measureLayout();
+          expect(layout.gap).toBeGreaterThanOrEqual(0);
+          expect(layout.gap).toBeLessThanOrEqual(4);
+          for (const height of layout.heights) expect(height).toBeCloseTo(32, 2);
+          expect(layout.headerHasStatus).toBe(true);
+          expect(layout.statusWhiteSpace).toBe("normal");
+          expect(layout.bodyFont).toBe("14px");
+          expect(layout.bodyLine).toBe("22.4px");
+          expect(layout.bodyPadding).toBe("8px");
+          expect(layout.footerCount).toBe(0);
+          expect(layout.iconOnly).toBe(true);
+          expect(layout.horizontalOverflow).toBe(false);
+          expect(
+            layout.bounded,
+            `settled ${appearance}/${accent}, ${width}px at ${zoom}×: ${JSON.stringify(layout.bounds)}`,
+          ).toBe(true);
+          expect(layout.readableWidth).toBe(true);
+          expect(layout.headerVisible && layout.toolbarVisible).toBe(true);
+        }).toPass({ timeout: 5000 });
         if (accent === "cyan")
           await dialog.screenshot({
             path: info.outputPath(

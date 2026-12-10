@@ -5,6 +5,7 @@ import {
   chmod,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -347,6 +348,41 @@ test(
         },
       );
       await context.test(
+        "symlink spelling of the fixture temp root preserves actual database ownership",
+        async () => {
+          const owned = await mkdtemp(join(tmpdir(), "morphz-pg-root-alias-"));
+          const alias = join(owned, "tmp");
+          try {
+            await symlink(owned, alias, "dir");
+            const script = `
+              import { prepareTestPostgres } from "./scripts/test-postgres.mjs";
+              const prepared = await prepareTestPostgres();
+              try {
+                console.log(JSON.stringify({ directory: prepared.directory, mode: prepared.mode }));
+              } finally {
+                await prepared.close();
+              }
+            `;
+            const { stdout } = await promisify(execFile)(
+              process.execPath,
+              ["--input-type=module", "-e", script],
+              {
+                cwd: root,
+                env: automaticEnv({ TMPDIR: alias, TMP: alias, TEMP: alias }),
+                timeout: 30_000,
+              },
+            );
+            const child = JSON.parse(stdout);
+            assert.equal(child.mode, "ephemeral");
+            assert.equal(dirname(child.directory), await realpath(owned));
+            assert.equal(existsSync(child.directory), false);
+            assert.ok(existsSync(directory), "the previous live fixture is untouched");
+          } finally {
+            await rm(owned, { recursive: true, force: true });
+          }
+        },
+      );
+      await context.test(
         "explicit connection gets real SELECT preflight without replacement, ownership or cleanup mutations",
         async () => {
           const env = {
@@ -458,7 +494,9 @@ test(
                   env: automaticEnv({ MORPHZ_TEST_POSTGRES_BIN_DIR: tools }),
                 }),
                 (error: Error) =>
-                  error.message.includes("initialization/start/query failed") &&
+                  error.message.includes(`initialization/start/query failed: ${
+                    { initdb: "initdb", start: "server-start", query: "ownership-query" }[stage]
+                  }`) &&
                   !error.message.includes("private-tool-output"),
               );
               const data = JSON.parse(await readFile(record, "utf8")) as string;
