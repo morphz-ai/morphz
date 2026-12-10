@@ -438,9 +438,19 @@ test("响应注解开关持久显示、键盘操作、失败不假成功，保�
   await expect(toggle).toBeVisible();
   const row = dialog.locator(".model-annotations-setting");
   expect(await row.evaluate((e) => getComputedStyle(e).display)).toBe("flex");
-  const rowBox = await row.boundingBox(),
-    toggleBox = await toggle.boundingBox();
-  expect(toggleBox!.x).toBeGreaterThan(rowBox!.x + rowBox!.width - 48);
+  // Read both rectangles in one paint. A resize between separate protocol
+  // calls can pair the wide row with the narrow switch.
+  await expect
+    .poll(() =>
+      row.evaluate((element) => {
+        const control = element.querySelector('[role="switch"]');
+        if (!control) return Infinity;
+        const rowBox = element.getBoundingClientRect();
+        if (rowBox.right > innerWidth) return Infinity;
+        return rowBox.right - control.getBoundingClientRect().x;
+      }),
+    )
+    .toBeLessThan(48);
   expect(await row.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
   expect(await row.evaluate((e) => getComputedStyle(e).fontSize)).toBe("13px");
   expect(
