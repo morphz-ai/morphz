@@ -3,6 +3,9 @@ import { Palette, RotateCcw } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { Button, Separator, Slider } from "./components/ui/index.js";
 import {
+  BACKDROP_INTENSITY_DEFAULT,
+  BACKDROP_INTENSITY_MAX,
+  BACKDROP_INTENSITY_MIN,
   BUTTERFLY_SCALE_DEFAULT,
   BUTTERFLY_SCALE_MAX,
   BUTTERFLY_SCALE_MIN,
@@ -14,6 +17,90 @@ type Props = {
   onPreference: (update: Partial<InterfacePreferences>) => void;
 };
 
+function AppearanceRangeSlider({
+  controlKey,
+  label,
+  min,
+  max,
+  step = 0.05,
+  defaultValue,
+  value,
+  resetLabel,
+  resetTitle,
+  onChange,
+  onReset,
+}: {
+  controlKey: string;
+  label: string;
+  min: number;
+  max: number;
+  step?: number;
+  defaultValue: number;
+  value: number;
+  resetLabel: string;
+  resetTitle: string;
+  onChange: (next: number) => void;
+  onReset: () => void;
+}) {
+  const sliderId = useId();
+  const isDefault = Math.abs(value - defaultValue) < 0.001;
+  const defaultRatio = (defaultValue - min) / (max - min);
+  const progress = ((value - min) / (max - min)) * 100;
+  const valueLabel = isDefault ? "默认" : `${Math.round(value * 100)}%`;
+
+  return (
+    <div className="appearance-butterfly-scale" data-control={controlKey}>
+      <div className="appearance-butterfly-scale-head">
+        <label className="section-label" htmlFor={sliderId}>
+          {label}
+        </label>
+        <span className="appearance-butterfly-scale-meta">
+          {!isDefault && (
+            <Button
+              unstyled
+              type="button"
+              className="appearance-butterfly-reset"
+              aria-label={resetLabel}
+              title={resetTitle}
+              onClick={onReset}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+            </Button>
+          )}
+          <output htmlFor={sliderId} data-custom={!isDefault || undefined}>
+            {valueLabel}
+          </output>
+        </span>
+      </div>
+      <div
+        className="appearance-butterfly-rail"
+        style={
+          {
+            "--butterfly-range-progress": `${progress}%`,
+            "--butterfly-default-ratio": String(defaultRatio),
+          } as CSSProperties
+        }
+      >
+        <span
+          className="appearance-butterfly-detent"
+          data-active={isDefault ? "true" : undefined}
+          aria-hidden="true"
+        />
+        <Slider
+          unstyled
+          id={sliderId}
+          aria-label={label}
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(event) => onChange(Number(event.target.value))}
+        />
+      </div>
+    </div>
+  );
+}
+
 /** The quick menu and Settings edit the same values and use the same controls. */
 export function AppearanceChoices({
   prefs,
@@ -21,23 +108,10 @@ export function AppearanceChoices({
   onAccent,
   showBackdropHint = false,
 }: Props & { onAccent?: () => void; showBackdropHint?: boolean }) {
-  const sliderId = useId();
-  const isDefaultButterflyScale =
-    Math.abs(prefs.butterflyScale - BUTTERFLY_SCALE_DEFAULT) < 0.001;
-  const defaultScaleRatio =
-    (BUTTERFLY_SCALE_DEFAULT - BUTTERFLY_SCALE_MIN) /
-    (BUTTERFLY_SCALE_MAX - BUTTERFLY_SCALE_MIN);
-  const scaleProgress =
-    ((prefs.butterflyScale - BUTTERFLY_SCALE_MIN) /
-      (BUTTERFLY_SCALE_MAX - BUTTERFLY_SCALE_MIN)) *
-    100;
-  const scaleLabel = isDefaultButterflyScale
-    ? "默认"
-    : `${Math.round(prefs.butterflyScale * 100)}%`;
   const backdropHint = showBackdropHint
     ? prefs.ambientBackdrop === "solid"
       ? "使用纯色背景，不启用半透明毛玻璃效果。"
-      : prefs.ambientBackdrop === "stars"
+      : prefs.ambientBackdrop === "scenery"
         ? prefs.motion === "reduce"
           ? "已开启减少动画，当前保留静态光影磨砂质感。"
           : "在界面底层呈现柔和光影与半透明毛玻璃质感，亮色与暗色模式均支持。"
@@ -90,8 +164,8 @@ export function AppearanceChoices({
         <div className="mode-options" role="group" aria-label="背景">
           {(
             [
-              ["stars", "光影"],
-              ["cosmos", "蝴蝶"],
+              ["scenery", "光影"],
+              ["butterfly", "蝴蝶"],
               ["solid", "纯色"],
             ] as const
           ).map(([value, label]) => (
@@ -106,65 +180,37 @@ export function AppearanceChoices({
             </Button>
           ))}
         </div>
-        {prefs.ambientBackdrop === "cosmos" && (
-          <div className="appearance-butterfly-scale">
-            <div className="appearance-butterfly-scale-head">
-              <label className="section-label" htmlFor={sliderId}>
-                蝴蝶大小
-              </label>
-              <span className="appearance-butterfly-scale-meta">
-                {!isDefaultButterflyScale && (
-                  <Button
-                    unstyled
-                    type="button"
-                    className="appearance-butterfly-reset"
-                    aria-label="恢复默认蝴蝶大小"
-                    title="恢复为与开屏一致的默认大小 (100%)"
-                    onClick={() =>
-                      onPreference({ butterflyScale: BUTTERFLY_SCALE_DEFAULT })
-                    }
-                  >
-                    <RotateCcw size={12} aria-hidden="true" />
-                  </Button>
-                )}
-                <output
-                  htmlFor={sliderId}
-                  data-custom={!isDefaultButterflyScale || undefined}
-                >
-                  {scaleLabel}
-                </output>
-              </span>
-            </div>
-            <div
-              className="appearance-butterfly-rail"
-              style={
-                {
-                  "--butterfly-range-progress": `${scaleProgress}%`,
-                  "--butterfly-default-ratio": String(defaultScaleRatio),
-                } as CSSProperties
-              }
-            >
-              <span
-                className="appearance-butterfly-detent"
-                data-active={isDefaultButterflyScale ? "true" : undefined}
-                aria-hidden="true"
-              />
-              <Slider
-                unstyled
-                id={sliderId}
-                aria-label="蝴蝶大小"
-                min={BUTTERFLY_SCALE_MIN}
-                max={BUTTERFLY_SCALE_MAX}
-                step={0.05}
-                value={prefs.butterflyScale}
-                onChange={(event) =>
-                  onPreference({
-                    butterflyScale: Number(event.target.value),
-                  })
-                }
-              />
-            </div>
-          </div>
+        {prefs.ambientBackdrop !== "solid" && (
+          <AppearanceRangeSlider
+            controlKey="backdrop-intensity"
+            label="背景强度"
+            min={BACKDROP_INTENSITY_MIN}
+            max={BACKDROP_INTENSITY_MAX}
+            defaultValue={BACKDROP_INTENSITY_DEFAULT}
+            value={prefs.backdropIntensity}
+            resetLabel="恢复默认背景强度"
+            resetTitle="恢复为默认背景强度 (100%)"
+            onChange={(next) => onPreference({ backdropIntensity: next })}
+            onReset={() =>
+              onPreference({ backdropIntensity: BACKDROP_INTENSITY_DEFAULT })
+            }
+          />
+        )}
+        {prefs.ambientBackdrop === "butterfly" && (
+          <AppearanceRangeSlider
+            controlKey="butterfly-scale"
+            label="蝴蝶大小"
+            min={BUTTERFLY_SCALE_MIN}
+            max={BUTTERFLY_SCALE_MAX}
+            defaultValue={BUTTERFLY_SCALE_DEFAULT}
+            value={prefs.butterflyScale}
+            resetLabel="恢复默认蝴蝶大小"
+            resetTitle="恢复为与开屏一致的默认大小 (100%)"
+            onChange={(next) => onPreference({ butterflyScale: next })}
+            onReset={() =>
+              onPreference({ butterflyScale: BUTTERFLY_SCALE_DEFAULT })
+            }
+          />
         )}
         {backdropHint && (
           <p className="appearance-backdrop-hint">{backdropHint}</p>

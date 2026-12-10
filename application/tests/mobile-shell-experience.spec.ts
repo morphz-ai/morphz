@@ -281,68 +281,105 @@ test.describe("移动端全新浏览与交互体验", () => {
     await expect(previewDialog).toBeHidden();
   });
 
-  test("亮色模式下暗色开屏动画强制保持 color-scheme: dark 并全屏覆盖安全区", async ({
-    page,
-  }) => {
-    await page.emulateMedia({ colorScheme: "light" });
+  for (const mode of ["light", "dark"] as const) {
+    test(`${mode} 模式下开屏蝴蝶动画跟随主题融色，并完整提供 PWA standalone 清单与图标`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: mode });
 
-    let releaseBootstrap!: () => void;
-    const bootstrapGate = new Promise<void>((resolve) => {
-      releaseBootstrap = resolve;
-    });
-    let intercepted = false;
-    await page.route("**/api/platform/bootstrap*", async (route) => {
-      if (!intercepted) {
-        intercepted = true;
-        await bootstrapGate;
-      }
-      await route.continue();
-    });
+      let releaseBootstrap!: () => void;
+      const bootstrapGate = new Promise<void>((resolve) => {
+        releaseBootstrap = resolve;
+      });
+      let intercepted = false;
+      await page.route("**/api/platform/bootstrap*", async (route) => {
+        if (!intercepted) {
+          intercepted = true;
+          await bootstrapGate;
+        }
+        await route.continue();
+      });
 
-    await page.goto("/", { waitUntil: "domcontentloaded" });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
 
-    const splashOverlay = page.locator(".startup-splash-overlay");
-    await expect(splashOverlay).toBeVisible();
+      const splashOverlay = page.locator(".startup-splash-overlay");
+      await expect(splashOverlay).toBeVisible();
 
-    const splashState = await page.evaluate(() => {
-      const overlay = document.querySelector(".startup-splash-overlay");
-      const rect = overlay?.getBoundingClientRect();
-      return {
-        startupPaint: document.documentElement.dataset.startupPaint ?? null,
-        metaColorScheme:
-          document
-            .querySelector('meta[name="color-scheme"]')
-            ?.getAttribute("content") ?? null,
-        computedColorScheme: getComputedStyle(document.documentElement)
-          .colorScheme,
-        width: rect?.width ?? 0,
-        height: rect?.height ?? 0,
-      };
-    });
-
-    expect(splashState.startupPaint).toBe("splash");
-    expect(splashState.metaColorScheme).toBe("dark");
-    expect(splashState.computedColorScheme).toContain("dark");
-    expect(splashState.width).toBeGreaterThanOrEqual(389);
-    expect(splashState.height).toBeGreaterThanOrEqual(843);
-
-    releaseBootstrap();
-    await expect(splashOverlay).toHaveCount(0, { timeout: 10000 });
-    await expect(page.locator(".topbar")).toBeVisible();
-
-    await expect
-      .poll(() =>
-        page.evaluate(() => ({
+      const splashState = await page.evaluate(() => {
+        const overlay = document.querySelector(".startup-splash-overlay");
+        const rect = overlay?.getBoundingClientRect();
+        const manifestLink = document.querySelector<HTMLLinkElement>(
+          'link[rel="manifest"]',
+        );
+        const touchIconLink = document.querySelector<HTMLLinkElement>(
+          'link[rel="apple-touch-icon"]',
+        );
+        return {
           startupPaint: document.documentElement.dataset.startupPaint ?? null,
+          splashTheme: document.documentElement.dataset.splashTheme ?? null,
+          overlayTheme: overlay?.getAttribute("data-theme") ?? null,
           metaColorScheme:
             document
               .querySelector('meta[name="color-scheme"]')
               ?.getAttribute("content") ?? null,
-        })),
-      )
-      .toEqual({
-        startupPaint: null,
-        metaColorScheme: "light",
+          computedColorScheme: getComputedStyle(document.documentElement)
+            .colorScheme,
+          width: rect?.width ?? 0,
+          height: rect?.height ?? 0,
+          manifestHref: manifestLink?.getAttribute("href") ?? null,
+          touchIconHref: touchIconLink?.getAttribute("href") ?? null,
+        };
       });
-  });
+
+      expect(splashState.startupPaint).toBe("splash");
+      expect(splashState.splashTheme).toBe(mode);
+      expect(splashState.overlayTheme).toBe(mode);
+      expect(splashState.metaColorScheme).toBe(mode);
+      expect(splashState.computedColorScheme).toContain(mode);
+      expect(splashState.width).toBeGreaterThanOrEqual(389);
+      expect(splashState.height).toBeGreaterThanOrEqual(843);
+      expect(splashState.manifestHref).toBe("/assets/pwa/manifest-v1.webmanifest");
+      expect(splashState.touchIconHref).toBe("/assets/pwa/apple-touch-icon.png");
+
+      const manifestResponse = await page.request.get(
+        "/assets/pwa/manifest-v1.webmanifest",
+      );
+      expect(manifestResponse.status()).toBe(200);
+      const manifestJson = (await manifestResponse.json()) as {
+        display?: string;
+        start_url?: string;
+        icons?: Array<{ src?: string; sizes?: string }>;
+      };
+      expect(manifestJson.display).toBe("standalone");
+      expect(manifestJson.start_url).toBe("/app/");
+      expect(manifestJson.icons?.length).toBeGreaterThanOrEqual(2);
+
+      const touchIconResponse = await page.request.get(
+        "/assets/pwa/apple-touch-icon.png",
+      );
+      expect(touchIconResponse.status()).toBe(200);
+      expect(touchIconResponse.headers()["content-type"]).toContain("image/png");
+
+      releaseBootstrap();
+      await expect(splashOverlay).toHaveCount(0, { timeout: 10000 });
+      await expect(page.locator(".topbar")).toBeVisible();
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            startupPaint: document.documentElement.dataset.startupPaint ?? null,
+            splashTheme: document.documentElement.dataset.splashTheme ?? null,
+            metaColorScheme:
+              document
+                .querySelector('meta[name="color-scheme"]')
+                ?.getAttribute("content") ?? null,
+          })),
+        )
+        .toEqual({
+          startupPaint: null,
+          splashTheme: null,
+          metaColorScheme: mode,
+        });
+    });
+  }
 });

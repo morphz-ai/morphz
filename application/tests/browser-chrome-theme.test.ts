@@ -11,8 +11,17 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
     resolveBrowserChromeColor({
       splashActive: true,
       welcomePending: false,
-      ambientBackdropMode: "cosmos",
+      ambientBackdropMode: "butterfly",
       effectiveDark: false,
+    }),
+    "#f3f6fa",
+  );
+  assert.equal(
+    resolveBrowserChromeColor({
+      splashActive: true,
+      welcomePending: false,
+      ambientBackdropMode: "butterfly",
+      effectiveDark: true,
     }),
     "#000000",
   );
@@ -29,7 +38,7 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
     resolveBrowserChromeColor({
       splashActive: false,
       welcomePending: false,
-      ambientBackdropMode: "cosmos",
+      ambientBackdropMode: "butterfly",
       effectiveDark: true,
     }),
     "#050811",
@@ -38,7 +47,7 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
     resolveBrowserChromeColor({
       splashActive: false,
       welcomePending: false,
-      ambientBackdropMode: "stars",
+      ambientBackdropMode: "scenery",
       effectiveDark: false,
     }),
     "#edf5fc",
@@ -63,12 +72,20 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
   );
 });
 
-test("resolveBrowserChromeScheme keeps dark during splash/welcome and tracks light/dark otherwise", () => {
+test("resolveBrowserChromeScheme tracks light/dark splash and keeps dark during welcomePending", () => {
   assert.equal(
     resolveBrowserChromeScheme({
       splashActive: true,
       welcomePending: false,
       effectiveDark: false,
+    }),
+    "light",
+  );
+  assert.equal(
+    resolveBrowserChromeScheme({
+      splashActive: true,
+      welcomePending: false,
+      effectiveDark: true,
     }),
     "dark",
   );
@@ -103,7 +120,7 @@ test("syncBrowserChromeTheme updates color-scheme, theme-color, background color
   const schemeMeta = { name: "color-scheme", content: "dark" };
   const doc = {
     documentElement: {
-      dataset: { startupPaint: "splash" } as Record<string, string>,
+      dataset: { startupPaint: "splash", splashTheme: "dark" } as Record<string, string>,
       style: { backgroundColor: "#000000", colorScheme: "dark" },
     },
     body: {
@@ -130,14 +147,29 @@ test("syncBrowserChromeTheme updates color-scheme, theme-color, background color
   assert.equal(themeMeta.content, "#edf5fc");
   assert.equal(schemeMeta.content, "light");
   assert.equal(doc.documentElement.dataset.startupPaint, undefined);
+  assert.equal(doc.documentElement.dataset.splashTheme, undefined);
   assert.equal(doc.documentElement.style.colorScheme, "light");
   assert.equal(doc.documentElement.style.backgroundColor, "#edf5fc");
   assert.equal(doc.body.style.backgroundColor, "#edf5fc");
+
+  syncBrowserChromeTheme(
+    "#f3f6fa",
+    { keepSplashPaint: true, colorScheme: "light" },
+    doc,
+  );
+  assert.equal(themeMeta.content, "#f3f6fa");
+  assert.equal(schemeMeta.content, "light");
+  assert.equal(doc.documentElement.dataset.startupPaint, "splash");
+  assert.equal(doc.documentElement.dataset.splashTheme, "light");
+  assert.equal(doc.documentElement.style.colorScheme, "light");
+  assert.equal(doc.documentElement.style.backgroundColor, "#f3f6fa");
+  assert.equal(doc.body.style.backgroundColor, "#f3f6fa");
 
   syncBrowserChromeTheme("#000000", { keepSplashPaint: true }, doc);
   assert.equal(themeMeta.content, "#000000");
   assert.equal(schemeMeta.content, "dark");
   assert.equal(doc.documentElement.dataset.startupPaint, "splash");
+  assert.equal(doc.documentElement.dataset.splashTheme, "dark");
   assert.equal(doc.documentElement.style.colorScheme, "dark");
   assert.equal(doc.documentElement.style.backgroundColor, "#000000");
   assert.equal(doc.body.style.backgroundColor, "#000000");

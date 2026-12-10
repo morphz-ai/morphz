@@ -304,7 +304,7 @@ const messages = [{
 function Fixture() {
   const [inspected, setInspected] = useState("");
   const [theme, setTheme] = useState("dark");
-  const [backdrop, setBackdrop] = useState("stars");
+  const [backdrop, setBackdrop] = useState("scenery");
   return (
     <div
       className="app"
@@ -318,8 +318,8 @@ function Fixture() {
           document.documentElement.dataset.colorMode = "light";
           document.documentElement.dataset.appearance = "light";
           setTheme("light");
-          setBackdrop("cosmos");
-        }}>light-cosmos</button>
+          setBackdrop("butterfly");
+        }}>light-butterfly</button>
         <output id="inspected-id">{inspected}</output>
       </div>
       <div className="primary-panel" data-dialogue-canvas="true">
@@ -419,15 +419,29 @@ createRoot(document.getElementById("root")!).render(<Fixture />);
           },
         ],
       },
+      optimizeDeps: {
+        entries: [resolve("apps/web/src/Conversation.tsx")],
+        include: [
+          "react",
+          "react-dom",
+          "react-dom/client",
+          "react/jsx-runtime",
+          "react/jsx-dev-runtime",
+          "lucide-react",
+        ],
+      },
       plugins: [fixturePlugin],
-      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
+      server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve(".")] } },
     });
     context.after(() => server.close());
     await server.listen();
     const addr = server.httpServer?.address();
     assert.ok(addr && typeof addr === "object");
 
-    const browser = await chromium.launch({ headless: true });
+    const browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || undefined,
+    });
     context.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 960, height: 640 } });
     const pageErrors: string[] = [];
@@ -459,7 +473,7 @@ createRoot(document.getElementById("root")!).render(<Fixture />);
 
     if (process.env.MORPHZ_HALO_SCREENSHOT_DIR) {
       await msg.screenshot({
-        path: join(process.env.MORPHZ_HALO_SCREENSHOT_DIR, "tool-halo-dark-stars.png"),
+        path: join(process.env.MORPHZ_HALO_SCREENSHOT_DIR, "tool-halo-dark-scenery.png"),
       });
     }
 

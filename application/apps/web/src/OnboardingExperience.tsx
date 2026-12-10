@@ -492,6 +492,7 @@ export function FirstLaunchWelcomeOverlay({
       )}
       <StartupButterflyStage
         statusText=""
+        theme="dark"
         enable3D={enable3D}
         instantReveal={instantReveal}
         onVisualReady={onVisualReady}

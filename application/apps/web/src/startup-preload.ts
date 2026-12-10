@@ -189,6 +189,28 @@ export function startStartupPreload(
 
 if (typeof window !== "undefined") {
   const win = window as PreloadWindow;
+  let resolvedSplashTheme: "dark" | "light" = "light";
+  if (document.documentElement?.dataset) {
+    let storedAppearance: string | null = null;
+    try {
+      storedAppearance = win.localStorage?.getItem("morphz:appearance-hint") ?? null;
+    } catch {}
+    const systemDark =
+      window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true;
+    const forceWelcomeDark = Boolean(win.morphzDesktop?.cloud?.initialWelcomePending);
+    resolvedSplashTheme = forceWelcomeDark
+      ? "dark"
+      : storedAppearance === "dark"
+        ? "dark"
+        : storedAppearance === "light"
+          ? "light"
+          : systemDark
+            ? "dark"
+            : "light";
+    if (document.documentElement.dataset.startupPaint === "splash") {
+      document.documentElement.dataset.splashTheme = resolvedSplashTheme;
+    }
+  }
   const reducedMotion =
     document.documentElement?.dataset?.appMotion === "reduce" ||
     window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
@@ -206,7 +228,9 @@ if (typeof window !== "undefined") {
       desktopCloudHint);
   if (shouldWarmButterfly) {
     void import("./startup-butterfly-engine.js")
-      .then((mod) => mod.preloadStartupButterflyAssets?.())
+      .then((mod) =>
+        mod.preloadStartupButterflyAssets?.({ theme: resolvedSplashTheme }),
+      )
       .catch(() => {});
   }
   startStartupPreload();

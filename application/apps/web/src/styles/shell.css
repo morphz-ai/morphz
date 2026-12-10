@@ -1148,6 +1148,12 @@
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
     }
+    @media (display-mode: standalone) {
+      .app,
+      .app.sidebar-hidden {
+        height: var(--visual-viewport-height, 100vh);
+      }
+    }
     .app:not([data-mobile-nav-open="true"]) > .sidebar,
     .app.sidebar-hidden:not([data-mobile-nav-open="true"]) > .sidebar {
       display: none;
@@ -1570,6 +1576,21 @@
     bottom: 0;
   }
 
+  .startup-splash-overlay[data-theme="light"] {
+    color-scheme: light;
+    --studio-cosmos-void: var(--studio-splash-light-void);
+    --studio-cosmos-ink: var(--studio-splash-light-ink);
+    --studio-cosmos-wordmark: var(--studio-splash-light-wordmark);
+    --studio-cosmos-glow: var(--studio-splash-light-glow);
+    background: var(--studio-splash-light-void);
+    color: var(--studio-splash-light-ink);
+  }
+
+  .startup-splash-overlay[data-theme="light"]::before,
+  .startup-splash-overlay[data-theme="light"]::after {
+    background: var(--studio-splash-light-void);
+  }
+
   .startup-splash-overlay[data-immediate="true"][data-phase="visible"] {
     animation: none;
     opacity: 1;
@@ -1686,6 +1707,75 @@
       );
   }
 
+  .startup-butterfly-stage[data-theme="light"] {
+    --studio-cosmos-void: var(--studio-splash-light-void);
+    --studio-cosmos-ink: var(--studio-splash-light-ink);
+    --studio-cosmos-wordmark: var(--studio-splash-light-wordmark);
+    --studio-cosmos-glow: var(--studio-splash-light-glow);
+    background:
+      radial-gradient(
+        60% 52% at 18% 16%,
+        rgba(176, 218, 255, 0.34) 0%,
+        rgba(176, 218, 255, 0) 72%
+      ),
+      radial-gradient(
+        56% 52% at 84% 84%,
+        rgba(198, 212, 248, 0.36) 0%,
+        rgba(198, 212, 248, 0) 74%
+      ),
+      linear-gradient(
+        128deg,
+        rgba(255, 255, 255, 0.72) 0%,
+        rgba(232, 242, 253, 0.42) 48%,
+        rgba(220, 232, 249, 0.56) 100%
+      ),
+      var(--studio-splash-light-void);
+  }
+
+  .startup-butterfly-stage[data-theme="light"][data-mode="3d"][data-hero-ready="false"] {
+    background: var(--studio-splash-light-void);
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-fallback {
+    background:
+      radial-gradient(
+        ellipse 64% 52% at 50% 48%,
+        rgba(56, 189, 248, 0.16) 0%,
+        rgba(186, 220, 252, 0.24) 42%,
+        rgba(243, 246, 250, 0) 76%
+      ),
+      var(--studio-splash-light-void);
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-scrim {
+    background:
+      radial-gradient(
+        ellipse 48% 26% at 50% 50%,
+        rgba(255, 255, 255, 0.38) 0%,
+        transparent 78%
+      ),
+      radial-gradient(
+        ellipse 68% 30% at 50% 96%,
+        rgba(243, 246, 250, 0.72) 0%,
+        rgba(243, 246, 250, 0.2) 55%,
+        transparent 82%
+      );
+  }
+
+  .startup-butterfly-stage[data-theme="light"]
+    .startup-butterfly-hero
+    .brand-mark {
+    filter: drop-shadow(0 4px 16px rgba(14, 165, 183, 0.28));
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-wordmark {
+    text-shadow: 0 2px 18px rgba(255, 255, 255, 0.85);
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-status {
+    color: var(--studio-splash-light-status);
+  }
+
   .startup-butterfly-hero {
     position: absolute;
     left: 50%;
@@ -1789,7 +1879,76 @@
     .connection-spinner {
       animation: none;
     }
-    .startup-butterfly-hero {
+    .startup-butterfly-stage[data-theme="light"] {
+    --studio-cosmos-void: var(--studio-splash-light-void);
+    --studio-cosmos-ink: var(--studio-splash-light-ink);
+    --studio-cosmos-wordmark: var(--studio-splash-light-wordmark);
+    --studio-cosmos-glow: var(--studio-splash-light-glow);
+    background:
+      radial-gradient(
+        60% 52% at 18% 16%,
+        rgba(176, 218, 255, 0.34) 0%,
+        rgba(176, 218, 255, 0) 72%
+      ),
+      radial-gradient(
+        56% 52% at 84% 84%,
+        rgba(198, 212, 248, 0.36) 0%,
+        rgba(198, 212, 248, 0) 74%
+      ),
+      linear-gradient(
+        128deg,
+        rgba(255, 255, 255, 0.72) 0%,
+        rgba(232, 242, 253, 0.42) 48%,
+        rgba(220, 232, 249, 0.56) 100%
+      ),
+      var(--studio-splash-light-void);
+  }
+
+  .startup-butterfly-stage[data-theme="light"][data-mode="3d"][data-hero-ready="false"] {
+    background: var(--studio-splash-light-void);
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-fallback {
+    background:
+      radial-gradient(
+        ellipse 64% 52% at 50% 48%,
+        rgba(56, 189, 248, 0.16) 0%,
+        rgba(186, 220, 252, 0.24) 42%,
+        rgba(243, 246, 250, 0) 76%
+      ),
+      var(--studio-splash-light-void);
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-scrim {
+    background:
+      radial-gradient(
+        ellipse 48% 26% at 50% 50%,
+        rgba(255, 255, 255, 0.38) 0%,
+        transparent 78%
+      ),
+      radial-gradient(
+        ellipse 68% 30% at 50% 96%,
+        rgba(243, 246, 250, 0.72) 0%,
+        rgba(243, 246, 250, 0.2) 55%,
+        transparent 82%
+      );
+  }
+
+  .startup-butterfly-stage[data-theme="light"]
+    .startup-butterfly-hero
+    .brand-mark {
+    filter: drop-shadow(0 4px 16px rgba(14, 165, 183, 0.28));
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-wordmark {
+    text-shadow: 0 2px 18px rgba(255, 255, 255, 0.85);
+  }
+
+  .startup-butterfly-stage[data-theme="light"] .startup-butterfly-status {
+    color: var(--studio-splash-light-status);
+  }
+
+  .startup-butterfly-hero {
       animation: none;
     }
     .startup-butterfly-status {
@@ -2376,6 +2535,14 @@
     -webkit-backdrop-filter: var(--studio-cosmos-canvas-blur);
     backdrop-filter: var(--studio-cosmos-canvas-blur);
     box-shadow: var(--studio-elevation-canvas), var(--studio-cosmos-canvas-rim);
+  }
+
+  @media (min-width: 561px) {
+    .app[data-ambient-backdrop]:not(.sidebar-hidden, .application-immersive)
+      .workspace
+      > .workspace-canvas {
+      margin: 4px;
+    }
   }
 
   .app[data-ambient-backdrop]

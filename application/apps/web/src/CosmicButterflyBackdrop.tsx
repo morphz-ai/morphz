@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
 
-export type CosmicBackdropVariant = "stars" | "cosmos";
+export type CosmicBackdropVariant = "scenery" | "butterfly";
 
 export interface CosmicButterflyBackdropProps {
   /** Active only when ambient frosted backdrop is enabled and safe. */
   enabled: boolean;
-  /** "stars" mounts the ambient lighting backdrop without butterfly; "cosmos" adds the 3D butterfly. */
+  /** "scenery" mounts the ambient lighting backdrop without butterfly; "butterfly" adds the 3D butterfly. */
   variant?: CosmicBackdropVariant;
-  /** Color theme for ambient backdrop; both "stars" and "cosmos" adapt cleanly to light/dark. */
+  /** Color theme for ambient backdrop; both "scenery" and "butterfly" adapt cleanly to light/dark. */
   theme?: "dark" | "light";
   /** User scale multiplier for ambient butterfly (0.35–1.6). */
   butterflyScale?: number;
+  /** User intensity multiplier for ambient backdrop (0.25–1.6). */
+  backdropIntensity?: number;
   /** Honor reduced motion (OS or user setting): keep static void backdrop without GPU loop. */
   reducedMotion: boolean;
   /** Pause/unmount WebGL canvas while startup splash stage owns screen focus. */
@@ -21,13 +23,14 @@ export interface CosmicButterflyBackdropProps {
 /**
  * Ambient cosmic backdrop layer positioned beneath `.workspace-canvas` and `.sidebar`.
  * Reuses the exact Three.js GPU scene from `startup-butterfly-engine.ts` for both
- * `"stars"` (ambient light & shadow / starfield) and `"cosmos"` (with 3D butterfly), in dark and light mode.
+ * `"scenery"` (ambient light & shadow / starfield) and `"butterfly"` (with 3D butterfly), in dark and light mode.
  */
 export function CosmicButterflyBackdrop({
   enabled,
-  variant = "stars",
+  variant = "scenery",
   theme = "dark",
   butterflyScale = 1,
+  backdropIntensity = 1,
   reducedMotion,
   suspended,
 }: CosmicButterflyBackdropProps) {
@@ -36,6 +39,8 @@ export function CosmicButterflyBackdrop({
   const handleRef = useRef<StartupButterflyHandle | null>(null);
   const butterflyScaleRef = useRef(butterflyScale);
   butterflyScaleRef.current = butterflyScale;
+  const backdropIntensityRef = useRef(backdropIntensity);
+  backdropIntensityRef.current = backdropIntensity;
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const [webglFailed, setWebglFailed] = useState(false);
@@ -44,7 +49,7 @@ export function CosmicButterflyBackdrop({
   const shouldRenderCanvas =
     enabled && !reducedMotion && !suspended && !webglFailed;
 
-  // Reset webgl failure state when switching variants so users can retry cosmos/stars
+  // Reset webgl failure state when switching variants so users can retry butterfly/scenery
   useEffect(() => {
     setWebglFailed(false);
   }, [variant]);
@@ -72,8 +77,9 @@ export function CosmicButterflyBackdrop({
         return mountStartupButterflyEngine({
           canvas,
           container,
-          mode: variant === "cosmos" ? "ambient" : "stars",
+          mode: variant === "butterfly" ? "ambient" : "scenery",
           butterflyScale: butterflyScaleRef.current,
+          backdropIntensity: backdropIntensityRef.current,
           theme: themeRef.current,
           onFirstFrame: () => {
             if (!disposed) {
@@ -116,6 +122,10 @@ export function CosmicButterflyBackdrop({
   }, [butterflyScale]);
 
   useEffect(() => {
+    handleRef.current?.setBackdropIntensity?.(backdropIntensity);
+  }, [backdropIntensity]);
+
+  useEffect(() => {
     handleRef.current?.setTheme?.(theme);
   }, [theme]);
 
@@ -131,8 +141,9 @@ export function CosmicButterflyBackdrop({
       data-variant={variant}
       data-theme={theme}
       data-butterfly-scale={
-        variant === "cosmos" ? String(butterflyScale) : undefined
+        variant === "butterfly" ? String(butterflyScale) : undefined
       }
+      data-backdrop-intensity={String(backdropIntensity)}
       data-ready={ready ? "true" : "false"}
       data-reduced-motion={reducedMotion ? "true" : "false"}
       data-suspended={suspended ? "true" : "false"}

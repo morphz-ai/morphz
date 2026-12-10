@@ -6,27 +6,67 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#000000" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="color-scheme" content="light dark" />
     <meta
-      name="apple-mobile-web-app-status-bar-style"
-      content="black-translucent"
+      name="theme-color"
+      content="#f3f6fa"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#000000"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Morphz" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="manifest" href="/assets/pwa/manifest-v1.webmanifest" />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="/assets/pwa/apple-touch-icon.png"
     />
     <style>
-      html[data-startup-paint="splash"]:not([data-native-material="sidebar"]) {
-        color-scheme: dark;
-        background: #000000;
-        color: #f4f6f9;
+      html[data-startup-paint="splash"]:not([data-native-material="sidebar"]),
+      html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
+        body {
+        color-scheme: light;
+        background: #f3f6fa;
+        color: #0f172a;
         min-height: 100%;
         min-height: 100lvh;
       }
-      html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
+      @media (prefers-color-scheme: dark) {
+        html[data-startup-paint="splash"]:not([data-native-material="sidebar"]),
+        html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
+          body {
+          color-scheme: dark;
+          background: #000000;
+          color: #f4f6f9;
+        }
+      }
+      html[data-startup-paint="splash"][data-splash-theme="light"]:not(
+          [data-native-material="sidebar"]
+        ),
+      html[data-startup-paint="splash"][data-splash-theme="light"]:not(
+          [data-native-material="sidebar"]
+        )
         body {
+        color-scheme: light;
+        background: #f3f6fa;
+        color: #0f172a;
+      }
+      html[data-startup-paint="splash"][data-splash-theme="dark"]:not(
+          [data-native-material="sidebar"]
+        ),
+      html[data-startup-paint="splash"][data-splash-theme="dark"]:not(
+          [data-native-material="sidebar"]
+        )
+        body {
+        color-scheme: dark;
         background: #000000;
         color: #f4f6f9;
-        min-height: 100%;
-        min-height: 100lvh;
       }
     </style>
     <link rel="icon" type="image/png" href="/morphz.png" />

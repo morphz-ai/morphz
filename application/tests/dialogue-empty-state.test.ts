@@ -144,7 +144,7 @@ test(
                         data-testid="fixture-app"
                         data-color-mode={theme}
                         data-appearance={theme}
-                        data-ambient-backdrop="stars"
+                        data-ambient-backdrop="scenery"
                         data-ambient-theme={theme}
                         style={{ width: "100vw", height: "100vh", display: "flex", overflow: "hidden" }}
                       >

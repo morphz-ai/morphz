@@ -9,9 +9,13 @@ import { createServer, transformWithOxc, type ViteDevServer } from "vite";
 import { resourceMime } from "../packages/core/src/resource-policy.js";
 import { isColdStartErrorCode } from "../apps/web/src/startup-preload.js";
 import {
+  APPEARANCE_HINT_KEY,
   DESKTOP_CLOUD_MODE_HINT_KEY,
   isLoopbackHost,
+  readAppearanceHint,
+  resolveSplashTheme,
   shouldShowImmediateSplash,
+  writeAppearanceHint,
   writeDesktopCloudModeHint,
 } from "../apps/web/src/StartupButterflyStage.js";
 import {
@@ -71,8 +75,38 @@ test("shouldShowImmediateSplash differentiates desktop local/cloud hints and rem
   }
 });
 
-test("resourceMime serves .webp wing textures with image/webp and isColdStartErrorCode covers transient wake errors", () => {
+test("resourceMime serves .webp wing textures with image/webp, .webmanifest manifest+json, and isColdStartErrorCode covers transient wake errors", () => {
   assert.equal(resourceMime[".webp"], "image/webp");
+  assert.equal(resourceMime[".webmanifest"], "application/manifest+json; charset=utf-8");
+
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+  };
+  try {
+    (globalThis as { window: unknown }).window = {
+      localStorage: storage,
+      matchMedia: () => ({ matches: false }),
+    };
+    assert.equal(readAppearanceHint(), null);
+    assert.equal(resolveSplashTheme(), "light");
+    writeAppearanceHint("dark");
+    assert.equal(store.get(APPEARANCE_HINT_KEY), "dark");
+    assert.equal(readAppearanceHint(), "dark");
+    assert.equal(resolveSplashTheme(), "dark");
+    writeAppearanceHint("system");
+    assert.equal(resolveSplashTheme(), "light");
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window: unknown }).window = originalWindow;
+    }
+  }
 
   for (const coldCode of [
     "runtime_parking",
@@ -336,6 +370,7 @@ function Fixture() {
             variant={ambientBackdropMode}
             theme={ambientBackdropTheme ?? "dark"}
             butterflyScale={prefs.butterflyScale}
+            backdropIntensity={prefs.backdropIntensity}
             reducedMotion={prefs.motion === "reduce" || systemReducedMotion}
             suspended={splashActive}
           />
@@ -582,12 +617,12 @@ test(
       await page.emulateMedia({ reducedMotion: "no-preference" });
       const backdrop = page.locator(".cosmic-backdrop");
       await expect(backdrop).toHaveCount(1);
-      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-ready", "true");
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
-      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "stars");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "scenery");
 
       // Open quick AppearanceMenu popover right from the sidebar trigger
       await page.getByRole("button", { name: "外观设置", exact: true }).click();
@@ -596,14 +631,45 @@ test(
       const quickBackdropGroup = quickMenu.locator('[role="group"][aria-label="背景"]');
       await expect(quickBackdropGroup.getByRole("button", { name: "光影", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
+      await expect(backdrop).toHaveAttribute("data-backdrop-intensity", "1");
+      const quickIntensitySlider = quickMenu.getByRole("slider", { name: "背景强度" });
+      await expect(quickIntensitySlider).toBeVisible();
+      await expect(quickMenu.locator('.appearance-butterfly-scale[data-control="backdrop-intensity"] output')).toHaveText("默认");
+      await page.evaluate(() => {
+        (window as unknown as { __canvasIntensityRef: Element | null }).__canvasIntensityRef =
+          document.querySelector(".cosmic-backdrop-canvas");
+      });
+      await quickIntensitySlider.fill("0.55");
+      await expect(quickMenu.locator('.appearance-butterfly-scale[data-control="backdrop-intensity"] output')).toHaveText("55%");
+      const resetIntensityBtn = quickMenu.getByRole("button", { name: "恢复默认背景强度" });
+      await expect(resetIntensityBtn).toBeVisible();
+      await expect(backdrop).toHaveAttribute("data-backdrop-intensity", "0.55");
+      const sameCanvasAfterIntensity = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasIntensityRef: Element | null }).__canvasIntensityRef
+        );
+      });
+      assert.equal(sameCanvasAfterIntensity, true, "backdrop intensity slider must update live without remounting WebGL canvas");
+      await resetIntensityBtn.click();
+      await expect(quickMenu.locator('.appearance-butterfly-scale[data-control="backdrop-intensity"] output')).toHaveText("默认");
+      await expect(backdrop).toHaveAttribute("data-backdrop-intensity", "1");
+      await expect(resetIntensityBtn).toHaveCount(0);
+      const sameCanvasAfterIntensityReset = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasIntensityRef: Element | null }).__canvasIntensityRef
+        );
+      });
+      assert.equal(sameCanvasAfterIntensityReset, true, "resetting backdrop intensity must not remount WebGL canvas");
 
       // Select "蝴蝶" inside quick menu: slider appears immediately at "默认" without reset button
       await quickBackdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
-      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-variant", "butterfly");
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1");
       const quickSlider = quickMenu.getByRole("slider", { name: "蝴蝶大小" });
       await expect(quickSlider).toBeVisible();
-      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("默认");
+      await expect(quickMenu.locator('.appearance-butterfly-scale[data-control="butterfly-scale"] output')).toHaveText("默认");
       await expect(quickMenu.getByRole("button", { name: "恢复默认蝴蝶大小" })).toHaveCount(0);
 
       // Adjust butterfly size slider live without remounting the WebGL canvas DOM node
@@ -612,7 +678,7 @@ test(
           document.querySelector(".cosmic-backdrop-canvas");
       });
       await quickSlider.fill("1.45");
-      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("145%");
+      await expect(quickMenu.locator('.appearance-butterfly-scale[data-control="butterfly-scale"] output')).toHaveText("145%");
       await expect(quickMenu.getByRole("button", { name: "恢复默认蝴蝶大小" })).toBeVisible();
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
       const sameCanvasMounted = await page.evaluate(() => {
@@ -623,12 +689,13 @@ test(
       });
       assert.equal(sameCanvasMounted, true, "butterfly size slider must update live without remounting WebGL canvas");
 
-      // Select "纯色" in quick menu -> hides slider & removes backdrop; restore "光影" -> close popover
+      // Select "纯色" in quick menu -> hides sliders & removes backdrop; restore "光影" -> close popover
       await quickBackdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
+      await expect(quickMenu.getByRole("slider", { name: "背景强度" })).toHaveCount(0);
       await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
       await quickBackdropGroup.getByRole("button", { name: "光影", exact: true }).click();
-      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await page.keyboard.press("Escape");
       await expect(quickMenu).toBeHidden();
 
@@ -643,10 +710,10 @@ test(
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
       await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
 
-      // Switch to "蝴蝶": mounts WebGL cosmos variant and synced 145% slider, then one-click reset back to "默认"
+      // Switch to "蝴蝶": mounts WebGL butterfly variant and synced 145% slider, then one-click reset back to "默认"
       await backdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
       await expect(backdrop).toHaveCount(1);
-      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-variant", "butterfly");
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
       await expect(settingsDialog.getByRole("slider", { name: "蝴蝶大小" })).toBeVisible();
       const resetButton = settingsDialog.getByRole("button", { name: "恢复默认蝴蝶大小" });
@@ -656,7 +723,7 @@ test(
           document.querySelector(".cosmic-backdrop-canvas");
       });
       await resetButton.click();
-      await expect(settingsDialog.locator(".appearance-butterfly-scale output")).toHaveText("默认");
+      await expect(settingsDialog.locator('.appearance-butterfly-scale[data-control="butterfly-scale"] output')).toHaveText("默认");
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1");
       await expect(resetButton).toHaveCount(0);
       const sameCanvasAfterReset = await page.evaluate(() => {
@@ -669,7 +736,7 @@ test(
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
-      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "butterfly");
 
       // Test window blur / focus pause lifecycle without errors
       await page.evaluate(() => {
@@ -694,9 +761,9 @@ test(
       });
       await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "亮色" }).click();
       await expect(backdrop).toHaveCount(1);
-      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-variant", "butterfly");
       await expect(backdrop).toHaveAttribute("data-theme", "light");
-      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "butterfly");
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "light");
       const sameCanvasLight = await page.evaluate(() => {
         return (
@@ -709,10 +776,10 @@ test(
       // Switching to "光影" in light mode renders GPU daylight backdrop with zero WebGL remount back to dark mode
       await backdropGroup.getByRole("button", { name: "光影", exact: true }).click();
       await expect(backdrop).toHaveCount(1);
-      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-theme", "light");
       await expect(backdrop).toHaveAttribute("data-ready", "true");
-      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "stars");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "scenery");
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "light");
       await page.evaluate(() => {
         (window as unknown as { __canvasLightStarsRef: Element | null }).__canvasLightStarsRef =
@@ -720,7 +787,7 @@ test(
       });
       await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
       await expect(backdrop).toHaveCount(1);
-      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-theme", "dark");
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "dark");
       const sameCanvasStarsDark = await page.evaluate(() => {
@@ -731,14 +798,14 @@ test(
       });
       assert.equal(sameCanvasStarsDark, true, "switching between light and dark under 光影 must preserve WebGL canvas");
 
-      // Selecting "纯色" in light mode removes backdrop cleanly, then restore dark + cosmos
+      // Selecting "纯色" in light mode removes backdrop cleanly, then restore dark + butterfly
       await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "亮色" }).click();
       await backdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
       await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
       await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
       await backdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
-      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-variant", "butterfly");
       await expect(backdrop).toHaveAttribute("data-theme", "dark");
 
       // Close SettingsDialog before triggering splash overlay
@@ -755,10 +822,10 @@ test(
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
-      // Switching live from "cosmos" back to "stars" swaps canvas cleanly without context error
+      // Switching live from "butterfly" back to "scenery" swaps canvas cleanly without context error
       await page.getByRole("button", { name: "打开外观设置" }).click();
       await backdropGroup.getByRole("button", { name: "光影", exact: true }).click();
-      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-ready", "true");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
@@ -772,7 +839,7 @@ test(
 );
 
 test(
-  "Default stars backdrop reuses exact Three.js starfield without requesting butterfly textures",
+  "Default scenery backdrop reuses exact Three.js starfield without requesting butterfly textures",
   { timeout: 120_000 },
   async () => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
@@ -780,7 +847,7 @@ test(
       existsSync(executable || chromium.executablePath()),
       "an installed test browser is required; no skip fallback",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-stars-only-"));
+    const cache = mkdtempSync(join(tmpdir(), "morphz-scenery-only-"));
     let server: ViteDevServer | undefined;
     let browser: Browser | undefined;
     try {
@@ -804,12 +871,12 @@ test(
         },
         plugins: [
           {
-            name: "stars-zero-three-fixture",
+            name: "scenery-zero-three-fixture",
             resolveId(id) {
-              if (id === "/__stars-only.tsx") return "\0" + id;
+              if (id === "/__scenery-only.tsx") return "\0" + id;
             },
             load(id) {
-              if (id === "\0/__stars-only.tsx") {
+              if (id === "\0/__scenery-only.tsx") {
                 return transformWithOxc(
                   `
                   import React from "react";
@@ -820,11 +887,11 @@ test(
                     <div
                       className="app"
                       data-color-mode="light"
-                      data-ambient-backdrop="stars"
+                      data-ambient-backdrop="scenery"
                       data-ambient-theme="light"
                       style={{ height: "100vh" }}
                     >
-                      <CosmicButterflyBackdrop enabled variant="stars" theme="light" reducedMotion={false} suspended={false} />
+                      <CosmicButterflyBackdrop enabled variant="scenery" theme="light" reducedMotion={false} suspended={false} />
                     </div>
                   );
                   `,
@@ -834,12 +901,12 @@ test(
             },
             configureServer(vite) {
               vite.middlewares.use(async (req, res, next) => {
-                if (req.url?.split("?")[0] !== "/__stars-only") return next();
+                if (req.url?.split("?")[0] !== "/__scenery-only") return next();
                 res.setHeader("Content-Type", "text/html");
                 res.end(
                   await vite.transformIndexHtml(
                     req.url!,
-                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__stars-only.tsx"></script></body></html>',
+                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__scenery-only.tsx"></script></body></html>',
                   ),
                 );
               });
@@ -862,9 +929,9 @@ test(
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      await page.goto(`http://127.0.0.1:${address.port}/__stars-only`);
+      await page.goto(`http://127.0.0.1:${address.port}/__scenery-only`);
       const backdrop = page.locator(".cosmic-backdrop");
-      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-theme", "light");
       await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
@@ -875,7 +942,7 @@ test(
       assert.deepEqual(
         wingTextureRequests,
         [],
-        `expected zero butterfly texture/env requests in stars mode, got ${wingTextureRequests.join(", ")}`,
+        `expected zero butterfly texture/env requests in scenery mode, got ${wingTextureRequests.join(", ")}`,
       );
       assert.deepEqual(pageErrors, []);
     } finally {
@@ -985,7 +1052,7 @@ test(
                         data-visual-ready-count={String(visualReadyCount)}
                         data-color-mode={theme}
                         data-appearance={theme}
-                        data-ambient-backdrop="stars"
+                        data-ambient-backdrop="scenery"
                         data-ambient-theme={theme}
                         style={{ height: "100vh", width: "100vw" }}
                       >
@@ -1013,7 +1080,7 @@ test(
                             </div>
                           </div>
                         </main>
-                        <CosmicButterflyBackdrop enabled variant="stars" theme={theme} reducedMotion={false} suspended={splashActive} />
+                        <CosmicButterflyBackdrop enabled variant="scenery" theme={theme} reducedMotion={false} suspended={splashActive} />
                         <FirstLaunchWelcomeOverlay
                           open={welcomeOpen}
                           instantReveal
@@ -1329,13 +1396,13 @@ test(
                   function WebButterflyFixture() {
                     const [loading, setLoading] = useState(true);
                     return (
-                      <div className="app" data-appearance="dark" data-ambient-backdrop="cosmos" style={{ width: "100vw", height: "100vh", position: "relative" }}>
+                      <div className="app" data-appearance="dark" data-ambient-backdrop="butterfly" style={{ width: "100vw", height: "100vh", position: "relative" }}>
                         <button type="button" style={{ position: "relative", zIndex: 10 }} onClick={() => setLoading(false)}>完成加载</button>
                         {loading && <StartupSplashPresence statusText="正在唤醒云端，请稍候…" />}
                         <StartupSplashOverlay ready={!loading} minVisibleMs={50} exitMs={50} />
                         <CosmicButterflyBackdrop
                           enabled
-                          variant="cosmos"
+                          variant="butterfly"
                           theme="dark"
                           reducedMotion={false}
                           suspended={false}
@@ -1401,6 +1468,224 @@ test(
       const backdrop = page.locator('[data-testid="cosmic-backdrop"]');
       await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
 
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await browser?.close().catch(() => {});
+      await server?.close().catch(() => {});
+      rmSync(cache, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Cold-cache wing delay does not flash empty fallback at 450ms and honors full minVisibleMs after butterfly Frame 1",
+  { timeout: 120_000 },
+  async () => {
+    const engineSource = readFileSync(
+      resolve("apps/web/src/startup-butterfly-engine.ts"),
+      "utf8",
+    );
+    assert.equal(
+      /import\(["']three/.test(engineSource),
+      false,
+      "startup-butterfly-engine.ts must use static top-level Three.js imports to eliminate multi-hop waterfall",
+    );
+    assert.equal(
+      engineSource.includes("RoomEnvironment"),
+      false,
+      "startup-butterfly-engine.ts must not fetch external RoomEnvironment",
+    );
+    assert.match(engineSource, /^import \* as THREE from "three";/m);
+    assert.match(
+      engineSource,
+      /^import \{ EffectComposer \} from "three\/examples\/jsm\/postprocessing\/EffectComposer\.js";/m,
+    );
+
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert.ok(
+      existsSync(executable || chromium.executablePath()),
+      "an installed test browser is required; no skip fallback",
+    );
+    const cache = mkdtempSync(join(tmpdir(), "morphz-cold-splash-"));
+    let server: ViteDevServer | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createServer({
+        configFile: false,
+        css: { postcss: mountedAppPostcss() },
+        root: resolve("apps/web"),
+        cacheDir: cache,
+        logLevel: "error",
+        resolve: {
+          dedupe: ["react", "react-dom"],
+          alias: [
+            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
+            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
+            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
+          ],
+        },
+        optimizeDeps: {
+          entries: [resolve("apps/web/src/StartupButterflyStage.tsx")],
+          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
+        },
+        plugins: [
+          {
+            name: "cold-splash-fixture",
+            resolveId(id) {
+              if (id === "/__cold-splash.tsx") return "\0" + id;
+            },
+            load(id) {
+              if (id === "\0/__cold-splash.tsx") {
+                return transformWithOxc(
+                  `
+                  import React, { useEffect, useState } from "react";
+                  import { createRoot } from "react-dom/client";
+                  import {
+                    StartupSplashOverlay,
+                    StartupSplashPresence,
+                  } from "/src/StartupButterflyStage.tsx";
+                  ${currentAppCSSImports()}
+                  function ColdSplashFixture() {
+                    const [ready, setReady] = useState(false);
+                    useEffect(() => {
+                      const timer = window.setTimeout(() => setReady(true), 200);
+                      return () => window.clearTimeout(timer);
+                    }, []);
+                    return (
+                      <div style={{ width: "100vw", height: "100vh" }}>
+                        {!ready && (
+                          <StartupSplashPresence
+                            immediate
+                            enable3D
+                            statusText="正在打开 Morphz…"
+                          />
+                        )}
+                        <StartupSplashOverlay
+                          ready={ready}
+                          minVisibleMs={600}
+                          exitMs={420}
+                        />
+                      </div>
+                    );
+                  }
+                  createRoot(document.getElementById("root")).render(<ColdSplashFixture />);
+                  `,
+                  id.slice(1),
+                );
+              }
+            },
+            configureServer(vite) {
+              vite.middlewares.use(async (req, res, next) => {
+                if (req.url?.split("?")[0] !== "/__cold-splash") return next();
+                res.setHeader("Content-Type", "text/html");
+                res.end(
+                  await vite.transformIndexHtml(
+                    req.url!,
+                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__cold-splash.tsx"></script></body></html>',
+                  ),
+                );
+              });
+            },
+          },
+          react(),
+        ],
+        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
+      });
+      await server.listen();
+      await server.environments.client!.transformRequest("/__cold-splash.tsx");
+      await server.environments.client!.waitForRequestsIdle();
+      const address = server.httpServer!.address();
+      assert.ok(address && typeof address !== "string");
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: executable || undefined,
+      });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+
+      // Measure exact in-page transition timestamps with zero polling lag
+      await page.addInitScript(() => {
+        const timing = {
+          visibleAt: 0,
+          readyAt: 0,
+          heroReadyBeforeStageReady: false,
+          exitingAt: 0,
+          unmountedAt: 0,
+        };
+        (window as unknown as { __coldSplashTiming: typeof timing }).__coldSplashTiming = timing;
+        const obs = new MutationObserver(() => {
+          const overlay = document.querySelector(".startup-splash-overlay") as HTMLElement | null;
+          const stage = document.querySelector(".startup-butterfly-stage") as HTMLElement | null;
+          const now = performance.now();
+          if (overlay?.dataset.phase === "visible" && timing.visibleAt === 0) {
+            timing.visibleAt = now;
+          }
+          if (stage?.dataset.heroReady === "true" && timing.readyAt === 0 && stage?.dataset.ready !== "true") {
+            timing.heroReadyBeforeStageReady = true;
+          }
+          if (stage?.dataset.ready === "true" && timing.readyAt === 0) {
+            timing.readyAt = now;
+          }
+          if (overlay?.dataset.phase === "exiting" && timing.exitingAt === 0) {
+            timing.exitingAt = now;
+          }
+          if (!overlay && timing.visibleAt > 0 && timing.unmountedAt === 0) {
+            timing.unmountedAt = now;
+          }
+        });
+        obs.observe(document, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-phase", "data-ready", "data-hero-ready"],
+        });
+      });
+
+      // Warm everything except wing textures so Playwright accurately tests a 950ms cold texture delay
+      await page.route("**/*wing-*.webp", async (route) => {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 950));
+        await route.continue();
+      });
+
+      await page.goto(`http://127.0.0.1:${address.port}/__cold-splash`);
+      const overlay = page.locator(".startup-splash-overlay");
+      const stage = page.locator(".startup-butterfly-stage");
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      await expect(stage).toHaveAttribute("data-mode", "3d");
+
+      // Past old 450ms fallbackReveal threshold: must still wait for 3D butterfly without exposing empty wordmark
+      await page.waitForTimeout(550);
+      assert.equal(await stage.getAttribute("data-ready"), "false");
+      assert.equal(await stage.getAttribute("data-hero-ready"), "false");
+
+      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 5000 });
+      await expect(overlay).toHaveCount(0, { timeout: 5000 });
+
+      const timing = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __coldSplashTiming: {
+                visibleAt: number;
+                readyAt: number;
+                heroReadyBeforeStageReady: boolean;
+                exitingAt: number;
+                unmountedAt: number;
+              };
+            }
+          ).__coldSplashTiming,
+      );
+      assert.equal(
+        timing.heroReadyBeforeStageReady,
+        false,
+        "hero must not flash visible before 3D Frame 1 during 950ms wing load",
+      );
+      const shownDurationMs = timing.exitingAt - timing.readyAt;
+      assert.ok(
+        shownDurationMs >= 550,
+        `expected butterfly splash to stay visible for full ~600ms after Frame 1, exited after ${shownDurationMs.toFixed(1)}ms`,
+      );
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});
