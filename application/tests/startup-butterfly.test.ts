@@ -479,6 +479,23 @@ test(
       const shell = page.locator(".startup-workspace-shell");
       const overlay = page.locator(".startup-splash-overlay");
       const stage = page.locator(".startup-butterfly-stage");
+      async function showBlockingError() {
+        // The error path must release the overlay without a single fade,
+        // hold or animation timer. Keep the page clock frozen and measure
+        // that contract independently of slow CI IPC and GL teardown.
+        await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 200));
+        try {
+          const before = await page.evaluate(() => performance.now());
+          await page.getByRole("button", { name: "切到阻塞错误", exact: true }).evaluate(
+            (button: HTMLButtonElement) => button.click(),
+          );
+          await expect(shell).toHaveCount(0);
+          await expect(overlay).toHaveCount(0);
+          assert.equal(await page.evaluate(() => performance.now()), before);
+        } finally {
+          await page.clock.resume();
+        }
+      }
 
       // 1. Measure the actual 300ms boundary without charging runner or
       // Playwright scheduling delay to the app's own clock.
@@ -589,8 +606,7 @@ test(
       await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
       await expect(overlay).toHaveAttribute("data-immediate", "true");
       await expect(stage).toHaveAttribute("data-mode", "3d");
-      await page.getByRole("button", { name: "切到阻塞错误" }).click();
-      await expect(overlay).toHaveCount(0, { timeout: 400 });
+      await showBlockingError();
 
       // 6. Web cloud mode (enable3D=false, immediate=true) renders 0ms ambient hero without Three.js canvas
       await page.getByRole("button", { name: "模拟网页云端纯净开屏" }).click();
@@ -600,8 +616,7 @@ test(
       await expect(stage.locator("canvas")).toHaveCount(0);
       await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
       await expect(stage.locator(".startup-butterfly-wordmark")).toBeVisible();
-      await page.getByRole("button", { name: "切到阻塞错误" }).click();
-      await expect(overlay).toHaveCount(0, { timeout: 400 });
+      await showBlockingError();
 
       // 7. Reduced motion fallback + immediate dismiss on blocking error (ready=false)
       await page.emulateMedia({ reducedMotion: "reduce" });
@@ -610,8 +625,7 @@ test(
       await expect(stage).toHaveAttribute("data-fallback", "true");
       await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
       await expect(stage.locator(".startup-butterfly-wordmark")).toBeVisible();
-      await page.getByRole("button", { name: "切到阻塞错误" }).click();
-      await expect(overlay).toHaveCount(0, { timeout: 400 });
+      await showBlockingError();
 
       // 6. DesktopCloudMenu uses 18x18 CloudWorkspaceIcon + Monitor
       const trigger = page.locator(".desktop-cloud-trigger");
@@ -801,8 +815,7 @@ test(
       await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
       await expect(backdrop).toHaveAttribute("data-suspended", "true");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
-      await page.getByRole("button", { name: "切到阻塞错误" }).click();
-      await expect(overlay).toHaveCount(0, { timeout: 400 });
+      await showBlockingError();
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 

@@ -248,11 +248,15 @@ export function StartupSplashOverlay({
   const effectiveDelayMs = presence?.immediate ? 0 : delayMs;
 
   useLayoutEffect(() => {
-    if (active && phase === "idle" && effectiveDelayMs <= 0) {
+    // A blocking error owns the next frame. Never leave the old WebGL
+    // surface (and its input shield) mounted until passive effects run.
+    if (!active && !ready && phase !== "idle") {
+      setPhase("idle");
+    } else if (active && phase === "idle" && effectiveDelayMs <= 0) {
       shownAtRef.current = performance.now();
       setPhase("visible");
     }
-  }, [active, phase, effectiveDelayMs]);
+  }, [active, ready, phase, effectiveDelayMs]);
 
   useEffect(() => {
     if (active) {
@@ -271,12 +275,7 @@ export function StartupSplashOverlay({
       return;
     }
 
-    if (phase === "idle") return;
-
-    if (!ready) {
-      setPhase("idle");
-      return;
-    }
+    if (phase === "idle" || !ready) return;
 
     if (phase === "visible") {
       if (prefersReducedMotion()) {
