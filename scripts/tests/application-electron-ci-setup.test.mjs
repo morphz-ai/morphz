@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { prepareTestElectron } from "../setup-test-electron.mjs";
 
 const workflow = readFileSync(
   new URL("../../.github/workflows/application.yml", import.meta.url),
@@ -17,6 +18,7 @@ const jobs = [
 ];
 const macPostgres = "uses: ./.github/actions/setup-macos-test-postgres";
 const macChromium = "uses: ./.github/actions/setup-macos-test-chromium";
+const electronSetup = "uses: ./.github/actions/setup-test-electron";
 
 function verifyIntelTestDependencies(job) {
   assert.match(job, /^    runs-on: macos-26-intel$/m);
@@ -42,28 +44,22 @@ function jobSource(source, name) {
   return next === -1 ? tail : tail.slice(0, next);
 }
 
-function installer(name) {
-  return `node ${name === "runtime-contract" ? "application/" : ""}node_modules/electron/install.js`;
+function verifyElectronDependency(job, consumer) {
+  const dependencies = job.indexOf("npm ci");
+  const prepare = job.indexOf(electronSetup);
+  assert.ok(dependencies >= 0 && prepare > dependencies && consumer > prepare);
+  const steps = job.split("\n      - ").filter((step) => step.includes(electronSetup));
+  assert.equal(steps.length, 1, "one installer owner");
+  assert.match(steps[0], /^        timeout-minutes: 8$/m);
+  assert.doesNotMatch(steps[0], /\bif:|continue-on-error|\|\|\s*true/);
 }
 
 function verify(source) {
   for (const name of jobs) {
     const job = jobSource(source, name);
-    const command = installer(name);
-    const prepare = job.indexOf(command);
-    const dependencies = job.indexOf("npm ci");
     const tests = name === "web-browser" ? job.indexOf("npm run test:e2e") :
       job.search(/\bnpm(?: --prefix application)? test\b/);
-    assert.ok(
-      dependencies >= 0 && prepare > dependencies && tests > prepare,
-      `${name}: install Electron after npm ci and before parallel test consumers`,
-    );
-    assert.equal(job.split(command).length, 2, `${name}: one installer owner`);
-    const step = job.slice(
-      job.lastIndexOf("      - ", prepare),
-      job.indexOf("\n      - ", prepare),
-    );
-    assert.doesNotMatch(step, /continue-on-error|\|\|\s*true/);
+    verifyElectronDependency(job, tests);
   }
   for (const name of ["web-node", "storage-postgres"]) {
     const job = jobSource(source, name);
@@ -85,14 +81,70 @@ function verify(source) {
 test("every managed application CI job prepares pinned Electron before parallel imports", () =>
   verify(workflow));
 
+test("Electron preparation caches only the locked archive, scoped to OS and architecture", () => {
+  const action = readFileSync(new URL("../../.github/actions/setup-test-electron/action.yml", import.meta.url), "utf8");
+  assert.match(action, /key: morphz-ci-electron-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ hashFiles\('application\/package-lock\.json'\) \}\}/);
+  assert.match(action, /path: \$\{\{ runner\.temp \}\}\/morphz-ci-electron/);
+  assert.match(action, /electron_config_cache: \$\{\{ runner\.temp \}\}\/morphz-ci-electron/);
+  assert.match(action, /run: node "\$GITHUB_WORKSPACE\/scripts\/setup-test-electron\.mjs"/);
+  assert.doesNotMatch(action, /restore-keys|continue-on-error|\bif:/);
+});
+
+const fetchFailure = {
+  status: 1,
+  stderr: "TypeError: fetch failed\n    at async FetchDownloader.download (FetchDownloader.js:46:30)",
+};
+test("Electron installs after up to two transport failures and verifies the result once", async () => {
+  for (const failure of [
+    fetchFailure,
+    { status: 1, stderr: "HTTPError: Response code 503\n    at FetchDownloader.download" },
+  ]) {
+    let attempted = 0;
+    let verified = 0;
+    const delays = [];
+    const executable = await prepareTestElectron({
+      install: () => ++attempted < 3 ? failure : { status: 0 },
+      verify: () => { verified++; return "verified-electron"; },
+      wait: async (ms) => { delays.push(ms); },
+      report: () => {},
+    });
+    assert.equal(executable, "verified-electron");
+    assert.equal(attempted, 3);
+    assert.equal(verified, 1);
+    assert.deepEqual(delays, [2000, 4000]);
+  }
+});
+
+test("Electron transport exhaustion, timeout, checksum or broken installation cannot pass", async () => {
+  const timeout = new Error("native installer timeout");
+  for (const [failure, attempts, message] of [
+    [fetchFailure, 3, /fetch failed/],
+    [{ status: 1, stderr: "HTTPError: Response code 404\n    at FetchDownloader.download" }, 1, /404/],
+    [{ status: 1, stderr: "Checksum mismatch" }, 1, /Checksum mismatch/],
+    [{ error: timeout }, 1, /installer timeout/],
+  ]) {
+    let attempted = 0;
+    await assert.rejects(prepareTestElectron({
+      install: () => { attempted++; return failure; },
+      verify: () => assert.fail("cannot verify a failed install"),
+      wait: async () => {},
+      report: () => {},
+    }), message);
+    assert.equal(attempted, attempts);
+  }
+  await assert.rejects(prepareTestElectron({
+    install: () => ({ status: 0 }),
+    verify: () => { throw new Error("executable invalid"); },
+  }), /executable invalid/);
+});
+
 for (const name of jobs) {
   test(`${name}: missing, late or ignored Electron preparation is rejected`, () => {
-    const job = jobSource(workflow, name),
-      command = installer(name);
+    const job = jobSource(workflow, name);
     for (const changed of [
-      job.replace(command, "echo missing"),
-      job.replace(command, "echo too-late") + `\n      - run: ${command}\n`,
-      job.replace(command, `${command} || true`),
+      job.replace(electronSetup, "run: echo missing"),
+      job.replace(electronSetup, "run: echo too-late") + `\n      - ${electronSetup}\n        timeout-minutes: 8\n`,
+      job.replace(electronSetup, `${electronSetup}\n        continue-on-error: true`),
     ])
       assert.throws(() => verify(workflow.replace(job, changed)));
   });
@@ -158,7 +210,7 @@ test("Runtime's reusable source diagnostics never select an Electron lane from t
   assert.throws(() => verifyExplicitNativeOwner(ci, native.replace("  workflow_call:\n", "")));
   assert.match(native, /branches: \[fix\/full-application-regressions-20261021\]/);
   const job = jobSource(native, "linux-native-regressions");
-  assert.ok(job.indexOf("node node_modules/electron/install.js") < job.indexOf("xvfb-run -a npm test"));
+  verifyElectronDependency(job, job.indexOf("xvfb-run -a npm test"));
   assert.doesNotMatch(job, /continue-on-error|\|\|\s*true/);
 });
 
@@ -274,7 +326,7 @@ test("Intel signature and native Notes regressions keep five complete real passe
     assert.match(job, /for round in 1 2 3 4 5; do/);
     assert.match(job, /MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres/);
     assert.match(job, /npm test -- --test-concurrency=1 tests\/desktop-bundle-native\.test\.ts tests\/cognitive-notes-native-production\.test\.ts/);
-    assert.ok(job.indexOf("node node_modules/electron/install.js") < job.indexOf("npm test"));
+    verifyElectronDependency(job, job.indexOf("npm test"));
     assert.ok(job.indexOf("scripts/prepare-cognitive-author-dependencies.ts") < job.indexOf("npm test"));
     assert.doesNotMatch(job, /continue-on-error|\|\|\s*true|--test-name-pattern|--test-skip-pattern/);
   }
@@ -315,8 +367,10 @@ test("Intel mounted resource and view regression keeps five complete passes and 
     assert.ok(step.includes('["failed", "cancelled", "skipped", "todo"]'));
     assert.doesNotMatch(step, /\|\s*tee/);
     for (const file of files) assert.ok(step.includes(`tests/${file}.test.ts \\\n`));
-    for (const prerequisite of ["npm ci --prefix ../dashboard", "node node_modules/electron/install.js"])
-      assert.ok(job.indexOf(prerequisite) >= 0 && job.indexOf(prerequisite) < job.indexOf("npm test"));
+    assert.ok(job.indexOf("npm ci --prefix ../dashboard") >= 0 &&
+      job.indexOf("npm ci --prefix ../dashboard") < job.indexOf("npm test"));
+    verifyElectronDependency(job, job.indexOf("npm test"));
+    assert.match(job, /if: \$\{\{ always\(\) && steps\.mounted-tests\.outcome != 'skipped' && steps\.mounted-tests\.outcome != '' \}\}/);
     assert.doesNotMatch(step, /--test-name-pattern|--test-skip-pattern|--grep|--shard|--retries|continue-on-error|\bif:|\|\||\buntil\b/);
     const gate = jobSource(candidate, "macos-mounted-resource-regressions");
     assert.match(gate, /needs: macos-mounted-resource-passes/);

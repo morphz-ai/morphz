@@ -32,7 +32,10 @@ jobs:
         run: |
           printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           npm ci
-          node node_modules/electron/install.js
+      - uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
+      - name: Prepare independent SDK and browser
+        run: |
           npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
           npx playwright install --with-deps chrome
       - name: Build the exact production UI with hidden source maps

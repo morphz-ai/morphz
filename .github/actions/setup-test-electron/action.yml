@@ -1,0 +1,17 @@
+name: Prepare locked Electron for native tests
+description: Cache only the pinned archive and allow bounded recovery during its download.
+runs:
+  using: composite
+  steps:
+    - name: Restore the platform-specific Electron archive cache
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      with:
+        path: ${{ runner.temp }}/morphz-ci-electron
+        key: morphz-ci-electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('application/package-lock.json') }}
+    - name: Install and verify the exact npm-locked executable
+      shell: bash
+      env:
+        electron_config_cache: ${{ runner.temp }}/morphz-ci-electron
+      run: node "$GITHUB_WORKSPACE/scripts/setup-test-electron.mjs"

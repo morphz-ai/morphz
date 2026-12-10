@@ -98,7 +98,8 @@ jobs:
       - name: Verify independent SDK cache preparation in every full-test job
         run: node --test ../scripts/tests/application-cognitive-ci-setup.test.mjs ../scripts/tests/application-electron-ci-setup.test.mjs ../scripts/tests/application-runtime-ci-coverage.test.mjs
       - name: Prepare pinned Electron before parallel test imports
-        run: node node_modules/electron/install.js
+        uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
       - run: npm audit --omit=dev --audit-level=low
@@ -183,7 +184,8 @@ jobs:
         run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Prepare pinned Electron before parallel test imports
-        run: node node_modules/electron/install.js
+        uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
       - run: sudo apt-get update && sudo apt-get install -y postgresql lsof xvfb xauth
@@ -281,7 +283,8 @@ jobs:
       - name: Prepare actual Dashboard components used by the shared Node inventory
         run: npm ci --prefix ../dashboard
       - name: Prepare pinned Electron before parallel test imports
-        run: node node_modules/electron/install.js
+        uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 xvfb xauth
@@ -336,7 +339,8 @@ jobs:
         run: npm ci --prefix ../dashboard
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
-      - run: node node_modules/electron/install.js
+      - uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - run: npm run build
       - uses: ./.github/actions/setup-macos-test-postgres
         timeout-minutes: 8
@@ -391,7 +395,8 @@ jobs:
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
       # Download the pinned runtime before timed UI tests, not on first launch.
-      - run: node node_modules/electron/install.js
+      - uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - run: npm run build
       - uses: ./.github/actions/setup-macos-test-postgres
         timeout-minutes: 8
@@ -494,7 +499,8 @@ jobs:
         run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Prepare pinned Electron before the managed Node test entry
-        run: node node_modules/electron/install.js
+        uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - run: npm run build
       - run: sudo apt-get update && sudo apt-get install -y postgresql
       - name: Verify cognitive CI completion, omission and redaction gates
@@ -543,7 +549,8 @@ jobs:
           cache-dependency-path: application/package-lock.json
       - run: npm ci --prefix application
       - name: Prepare pinned Electron before the managed Node test entry
-        run: node application/node_modules/electron/install.js
+        uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - run: npm --prefix application run build
       - run: sudo apt-get update && sudo apt-get install -y postgresql
       - name: Run the actual Runtime annotation, nested-thread, Profile and notification contracts

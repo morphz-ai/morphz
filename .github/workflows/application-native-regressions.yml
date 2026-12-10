@@ -142,7 +142,8 @@ jobs:
       - name: Select isolated cognitive dependency cache
         run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
-      - run: node node_modules/electron/install.js
+      - uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 xvfb xauth
       - run: npx playwright install --with-deps chromium
@@ -227,12 +228,14 @@ jobs:
             dashboard/package-lock.json
       - run: npm ci
       - run: npm ci --prefix ../dashboard
-      - run: node node_modules/electron/install.js
+      - uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - uses: ./.github/actions/setup-macos-test-postgres
         timeout-minutes: 8
       - uses: ./.github/actions/setup-macos-test-chromium
         timeout-minutes: 12
       - name: Require this complete mounted resource and view pass without retries
+        id: mounted-tests
         shell: bash
         # Stop a stalled test step with time left to upload the complete log.
         # The Job deadline can otherwise kill the runner before any evidence.
@@ -281,7 +284,7 @@ jobs:
               print("MOUNTED_RESOURCE_FILE " + json.dumps({"name": path.name, "sha256": digest.hexdigest(), "bytes": path.stat().st_size}, sort_keys=True), flush=True)
           PYTHON
       - uses: ./.github/actions/upload-ci-artifact
-        if: always()
+        if: ${{ always() && steps.mounted-tests.outcome != 'skipped' && steps.mounted-tests.outcome != '' }}
         with:
           name: intel-mounted-resource-pass-${{ matrix.pass }}
           path: |
@@ -322,7 +325,8 @@ jobs:
       - name: Select isolated cognitive dependency cache
         run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
-      - run: node node_modules/electron/install.js
+      - uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
       - uses: ./.github/actions/setup-macos-test-postgres
         timeout-minutes: 8
@@ -367,7 +371,8 @@ jobs:
           cache: npm
           cache-dependency-path: application/package-lock.json
       - run: npm ci
-      - run: node node_modules/electron/install.js
+      - uses: ./.github/actions/setup-test-electron
+        timeout-minutes: 8
       - run: npm run build
       - name: Verify Reader OCR stage and failure-evidence contracts
         run: node --test ../scripts/tests/application-reader-ocr-smoke.test.mjs
