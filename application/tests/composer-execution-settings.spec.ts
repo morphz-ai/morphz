@@ -248,6 +248,15 @@ test("模型在首行、强度紧邻滑轨，审批与目录同排；390×540 �
     ).toBeDisabled();
     await expect(directory).toHaveAccessibleName(/工作目录/);
     await expect(settings.locator("details")).not.toHaveAttribute("open", "");
+    // The mobile sheet keeps its real reveal animation. Measure the fully
+    // placed panel, not the last translated fraction of a pixel on CI.
+    await settings.evaluate((element) =>
+      Promise.all(
+        element.getAnimations().map((animation) =>
+          animation.finished.catch(() => undefined),
+        ),
+      ),
+    );
     const geometry = await settings.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       return {

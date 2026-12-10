@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import {
   navigateWorkspace,
   openWorkspaceNavigation,
@@ -282,7 +282,7 @@ test("个人菜单有真实客户端功能但不虚构账号操作，连接与�
   }
 });
 
-test("各主页面在亮暗及窄窗保留统一侧栏操作，连接异常仍可恢复", async ({
+test("各主页面在亮暗及窄窗保留统一侧栏操作", async ({
   page,
 }) => {
   const { client, spaces } = await prepare(page);
@@ -355,15 +355,30 @@ test("各主页面在亮暗及窄窗保留统一侧栏操作，连接异常仍�
   ).toContainText("尚未连接");
   await page.keyboard.press("Escape");
   await expect(mobileMenuTrigger(page)).toBeFocused();
+});
+
+test("工作空间前台断线显示真实异常，可从设置重新连接", async ({ page }) => {
+  await prepare(page);
   await page.setViewportSize({ width: 760, height: 540 });
-  await page.route("**/api/platform/bootstrap", (route) =>
-    route.fulfill({ status: 503, json: { message: "TEST 断线" } }),
+  await page.goto("/");
+  await expect(page.locator(".sidebar-bottom .profile-status")).toHaveText(
+    "智能体未连接",
   );
+  const bootstrapPath = (url: URL) =>
+    url.pathname === "/api/platform/bootstrap";
+  const failBootstrap = (route: Route) =>
+    route.fulfill({ status: 503, json: { message: "TEST 断线" } });
+  await page.route(bootstrapPath, failBootstrap);
   const interrupted = page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname === "/api/platform/bootstrap" &&
-      response.status() === 503,
+      bootstrapPath(new URL(response.url())) && response.status() === 503,
   );
+  // The production wake handler deliberately ignores hidden pages. Make
+  // this scenario a real foreground wake even when Xvfb has another surface.
+  await page.bringToFront();
+  await expect
+    .poll(() => page.evaluate(() => document.visibilityState))
+    .toBe("visible");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await interrupted;
   await expect(
@@ -376,9 +391,20 @@ test("各主页面在亮暗及窄窗保留统一侧栏操作，连接异常仍�
     page.locator(".sidebar-bottom .profile-status"),
   ).toBeInViewport();
   await openSettings(page, "智能体连接");
+  const retry = page.getByRole("button", { name: "重新连接", exact: true });
+  await expect(retry).toBeInViewport();
+  await page.unroute(bootstrapPath, failBootstrap);
+  const recovered = page.waitForResponse(
+    (response) => bootstrapPath(new URL(response.url())) && response.ok(),
+  );
+  await retry.click();
+  await recovered;
   await expect(
-    page.getByRole("button", { name: "重新连接", exact: true }),
-  ).toBeInViewport();
+    page.getByRole("button", { name: "检查连接", exact: true }),
+  ).toBeEnabled();
+  await expect(page.locator(".sidebar-bottom .profile-status")).not.toHaveText(
+    "应用连接中断",
+  );
 });
 
 test("设置表单的长账号名和模型 ID 不挤压动作，窄窗操作可达", async ({
