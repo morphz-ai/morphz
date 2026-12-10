@@ -211,10 +211,16 @@ export async function openNotesNativeEmbedded(
     await page
       .getByRole("heading", { name: "登录 Morphz", exact: true })
       .waitFor();
-    await page
-      .getByLabel("登录凭据", { exact: true })
-      .fill(notesProductionLoginToken);
-    await page.getByRole("button", { name: "登录", exact: true }).click();
+    const credentialField = page.getByLabel("登录凭据", { exact: true });
+    await credentialField.fill(notesProductionLoginToken);
+    await expect(credentialField).toBeFocused();
+    const submit = page.getByRole("button", { name: "登录", exact: true });
+    await expect(submit).toBeVisible();
+    await expect(submit).toBeEnabled();
+    // Exercise the real keyboard submit and its production form/IPC handler.
+    // This fixture requires identity, not compositor frames for pointer
+    // actionability while another Electron fixture owns the virtual display.
+    await credentialField.press("Enter");
     await expect(
       page.getByRole("heading", { name: "登录 Morphz", exact: true }),
     ).toHaveCount(0);
