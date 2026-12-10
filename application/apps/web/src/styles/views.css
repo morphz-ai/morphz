@@ -3388,7 +3388,8 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .conversation-return {
   position: sticky;
-  bottom: 12px;
+  /* The reading pane already reserves the measured Dock clearance. */
+  bottom: 0;
   z-index: 4;
   height: 0;
   display: flex;
@@ -3417,10 +3418,6 @@ body:has(dialog[open]) .cognitive-application-frame {
 @media (max-width: 560px) {
   .app .new-exchange {
     bottom: 2px;
-  }
-  .conversation-return {
-    bottom: 28px;
-    z-index: 5;
   }
 }
 .composer-writing {
