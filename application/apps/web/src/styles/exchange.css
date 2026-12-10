@@ -187,7 +187,8 @@
   .app .exchange-panel .composer-dock:has(.composer-action-bar) {
     display: flex;
     flex-direction: column;
-    flex: 0 1 auto;
+    /* The reading pane may shrink to fit a short window, not the input tools. */
+    flex: 0 0 auto;
     min-height: 0;
   }
 

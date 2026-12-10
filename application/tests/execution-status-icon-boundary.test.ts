@@ -309,7 +309,10 @@ const templates = parse({
   SidebarTargetFact:
     'const target = t.executionTarget ? executionTargetLabel(t.executionTarget) : "";',
   SidebarTargetRow: `const view = <>{t.executionTarget && (
-    <>{" · "}<span className="execution-target-meta" title={executionTargetDescription(t.executionTarget)}>{target}</span></>
+    <span className="execution-activity-target" title={executionTargetDescription(t.executionTarget)}>
+      <ExecutionTargetIcon target={t.executionTarget} />
+      <span className="execution-target-meta">{target}</span>
+    </span>
   )}</>;`,
   SidebarTargetDetail: `const view = <>{thread?.executionTarget && (
     <p className="execution-target" title={executionTargetDescription(thread.executionTarget)}>
@@ -504,15 +507,17 @@ function withoutReviewedTarget(parsed: Parsed, owner: "Sidebar" | "Dialog") {
     for (const call of calls)
       assert.equal(parsed.symbols.get(call.expression), symbol);
   }
-  const icon = one(
-    parsed.nodes
-      .filter(isJsxSelfClosingElement)
-      .filter((node) => node.tagName.getText() === "ExecutionTargetIcon"),
+  const icons = parsed.nodes
+    .filter(isJsxSelfClosingElement)
+    .filter((node) => node.tagName.getText() === "ExecutionTargetIcon");
+  assert.equal(icons.length, owner === "Sidebar" ? 2 : 1);
+  const iconSymbol = imported(
+    parsed,
+    "./execution-target.js",
+    "ExecutionTargetIcon",
   );
-  assert.equal(
-    parsed.symbols.get(icon.tagName),
-    imported(parsed, "./execution-target.js", "ExecutionTargetIcon"),
-  );
+  for (const icon of icons)
+    assert.equal(parsed.symbols.get(icon.tagName), iconSymbol);
   const sourceText = parsed.source.getText();
   if (owner === "Sidebar") {
     const target = declaration("target");
@@ -526,8 +531,11 @@ function withoutReviewedTarget(parsed: Parsed, owner: "Sidebar" | "Dialog") {
     remove(target.parent.parent);
     const targetSymbol = parsed.symbols.get(target.name);
     assert.notEqual(targetSymbol, undefined);
-    const row = content("execution-target-meta", "SidebarTargetRow");
-    assert.equal(row.parent, element("execution-activity-meta"));
+    const row = content("execution-activity-target", "SidebarTargetRow");
+    assert.equal(row.parent, element("execution-activity-body"));
+    assert.equal(element("execution-activity-meta").parent, row.parent);
+    const metadata = declaration("metadata");
+    assert.ok(!metadata.getText().includes("target"));
     const detail = content("execution-target", "SidebarTargetDetail");
     assert.ok(isJsxElement(detail.parent));
     assert.equal(
@@ -542,10 +550,7 @@ function withoutReviewedTarget(parsed: Parsed, owner: "Sidebar" | "Dialog") {
       "aria-label",
     );
     assert.ok(aria);
-    for (const [location, index] of [
-      [declaration("metadata"), 2],
-      [aria, 6],
-    ] as const) {
+    for (const [location, index] of [[aria, 6]] as const) {
       const arrays: Node[] = [];
       walk(location, (node) => {
         if (isArrayLiteralExpression(node)) arrays.push(node);
@@ -576,7 +581,7 @@ function withoutReviewedTarget(parsed: Parsed, owner: "Sidebar" | "Dialog") {
       }
     }
     const rowUses: Node[] = [];
-    walk(row, (node) => {
+    walk(element("execution-target-meta"), (node) => {
       if (isIdentifier(node) && node.text === "target") rowUses.push(node);
     });
     assert.equal(parsed.symbols.get(one(rowUses)), targetSymbol);
@@ -1247,6 +1252,11 @@ test("execution target presentation refuses different provenance or a missing ac
       "executionTargetLabel(thread?.executionTarget)",
     ],
     ["Sidebar", "            target,\n", ""],
+    [
+      "Sidebar",
+      "target={t.executionTarget}",
+      "target={thread?.executionTarget}",
+    ],
     [
       "Dialog",
       "target={group.thread.executionTarget}",

@@ -81,7 +81,13 @@ const entry={kind:'artifact',value:{id:'isolated-content',title:'原内容名称
 const app={format:'morphz.application.v1',id:'isolated.application',title:'原安装确认',version:'1.0.0',
   description:'明确的受控安装说明。'.repeat(6),icon:'document',permissions:['artifacts.read','input.compose'],
   harness:null,ui:{type:'sandbox',html:'<p>Not executed</p>'}};
-const image='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"><rect width="640" height="320" fill="gray"/></svg>');
+const raster=document.createElement('canvas');
+raster.width=640;
+raster.height=320;
+const rasterContext=raster.getContext('2d');
+rasterContext.fillStyle='gray';
+rasterContext.fillRect(0,0,raster.width,raster.height);
+const image=raster.toDataURL('image/png');
 const scope={projectId:project.id,conversationId:project.id,artifactId:null};
 const initial={accent:'cyan',appearance:'light',zoom:1,left:160,right:24,top:60,bottom:48,busy:false,compact:false};
 let updateFacts,updateActive,currentFacts=initial;
@@ -120,7 +126,7 @@ function Frame(){
     case 'connection':child=h(ConnectionDetails,p);break;
     case 'notifications':child=h(Notifications,{...p,open:true,hideTrigger:true,onOpen:forbid('open'),onSettings:()=>note('notification-settings'),onOpenChange:value=>{if(!value)close();}});break;
     case 'settings':child=h(SettingsDialog,{...p,initialSection:'appearance',prefs:interfacePreferences(facts),onPreference:value=>setFacts(old=>({...old,...value}))});break;
-    case 'attachment':child=h(Preview,{a:{assetId:'isolated-image',mime:'image/svg+xml',name:'原比例图片'},url:image,onClose:close});break;
+    case 'attachment':child=h(Preview,{a:{assetId:'isolated-image',mime:'image/png',name:'原比例图片'},url:image,onClose:close});break;
     case 'project-action':child=h(ProjectActionDialog,{...p,project,action:'rename',onSaved:forbid('saved')});break;
     case 'content-metadata':case 'content-move':child=h(ContentMetadata,{...p,entry,projects:state.projects,mode:active==='content-move'?'move':'rename',onSaved:forbid('saved')});break;
     case 'script':case 'fields':child=h(StudioDialog,{title:'原剧本对话框',onClose:close,compact:facts.compact},active==='fields'?h(Fields):h('form',{onSubmit:e=>e.preventDefault()},

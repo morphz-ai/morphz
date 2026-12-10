@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 const fixture = mkdtempSync(join(tmpdir(), "morphz-embedded-electron-"));
+// This smoke uses the production Desktop entry but an isolated generated
+// profile. Navigate through the same explicit reading and input-tool actions.
 const env = {
   ...Object.fromEntries(
     Object.entries(process.env).filter(
@@ -100,7 +102,26 @@ try {
     await input.focus();
     await expect(input).toBeFocused();
   };
+  const exchangeAction = async (name) => {
+    const buttons = page.getByRole("group", { name: "交流面板操作" });
+    const direct = buttons.getByRole("button", { name, exact: true });
+    if (await direct.isVisible()) {
+      await direct.click();
+      return;
+    }
+    await buttons.getByRole("button", { name: "更多交流选项" }).click();
+    await buttons
+      .getByRole("group", { name: "交流选项" })
+      .getByRole("button", { name, exact: true })
+      .click();
+  };
+  const openReading = async () => {
+    const reading = page.locator(".exchange-panel > .conversation");
+    if (!(await reading.isVisible())) await exchangeAction("查看交流记录");
+    await expect(reading).toBeVisible();
+  };
   await reopen();
+  await openReading();
   await input.fill(
     "TEST 本地持久消息，用于面板回归；不调用外部模型。\n" +
       "这是用于回看、返回最新、焦点与缩放验收的合成历史。\n".repeat(40),
@@ -116,7 +137,7 @@ try {
     name: "交流面板操作",
     exact: true,
   });
-  await expect(controls.getByRole("button")).toHaveCount(4);
+  await expect(controls.getByRole("button")).toHaveCount(5);
   const win = await app.browserWindow(page);
   mkdirSync("test-results", { recursive: true });
   for (const [width, height, zoom] of [
@@ -131,41 +152,41 @@ try {
       },
       { width, height, zoom },
     );
-    await expect(
-      page.getByRole("button", { name: "固定输入框", exact: true }),
-    ).toHaveAttribute("aria-pressed", "false");
-    for (const name of [
-      "附加文件",
-      "授权 Agent 读写目录",
-      "截图输入",
-      "语音输入",
-      "固定输入框",
-      "收起 AI 输入框",
-    ])
+    const pin = controls.getByRole("button", {
+      name: "固定输入框",
+      exact: true,
+    });
+    const more = controls.getByRole("button", { name: "更多交流选项" });
+    const compact = await more.isVisible();
+    if (compact) await more.click();
+    await expect(pin).toHaveAttribute("aria-pressed", "false");
+    if (compact) await more.click();
+    for (const name of ["新建或添加", "执行设置", "语音输入"])
       await expect(
         page.getByRole("button", { name, exact: true }),
       ).toBeInViewport();
+    for (const name of ["固定输入框", "收起 AI 输入框"]) {
+      const control = controls.getByRole("button", { name, exact: true });
+      if (await control.isVisible()) await expect(control).toBeInViewport();
+      else
+        await expect(
+          controls.getByRole("button", { name: "更多交流选项" }),
+        ).toBeInViewport();
+    }
     await expect(page.locator(".send")).toBeInViewport();
     assert.ok(
       await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 2),
     );
     assert.ok((await input.boundingBox()).height >= 60);
-    await page
-      .getByRole("button", { name: "展开完整记录", exact: true })
-      .click();
+    await exchangeAction("展开完整记录");
     await expect(page.locator(".primary-panel")).toHaveAttribute(
       "data-interaction",
       "history",
     );
-    await page
-      .getByRole("button", { name: "返回工作内容", exact: true })
-      .click();
+    await exchangeAction("返回工作内容");
     await expect(input).toHaveValue("TEST 未发送草稿，切换与缩放均保留");
     for (const mode of ["recent", "history"]) {
-      if (mode === "history")
-        await page
-          .getByRole("button", { name: "展开完整记录", exact: true })
-          .click();
+      if (mode === "history") await exchangeAction("展开完整记录");
       for (const action of ["mouse", "Enter", "Space"]) {
         const scroll = page.locator(".conversation");
         await scroll.evaluate((el) => {
@@ -174,9 +195,7 @@ try {
         const latest = page.getByRole("button", { name: /返回最新/ });
         await expect(latest).toBeVisible();
         const button = await latest.boundingBox();
-        const tools = await page
-          .locator(".composer-floating-tools")
-          .boundingBox();
+        const tools = await page.locator(".application-dock").boundingBox();
         const gap = tools.y - button.y - button.height;
         assert.ok(
           gap >= 4 && gap <= 12,
@@ -199,10 +218,7 @@ try {
           )
           .toBeLessThanOrEqual(1);
       }
-      if (mode === "history")
-        await page
-          .getByRole("button", { name: "返回工作内容", exact: true })
-          .click();
+      if (mode === "history") await exchangeAction("返回工作内容");
     }
     await page.evaluate(
       () =>
@@ -218,18 +234,23 @@ try {
       Buffer.from(png, "base64"),
     );
   }
-  await page.getByRole("button", { name: "固定输入框", exact: true }).click();
+  await exchangeAction("固定输入框");
   await page.reload();
   await reopen();
+  await openReading();
   await expect(input).toHaveValue("TEST 未发送草稿，切换与缩放均保留");
   await expect(page.locator(".conversation .human-message")).toContainText(
     "TEST 本地持久消息",
   );
   await page.getByRole("button", { name: "收起交流记录", exact: true }).click();
   await expect(page.locator(".conversation")).toHaveCount(0);
+  const finalMore = controls.getByRole("button", { name: "更多交流选项" });
+  const finalCompact = await finalMore.isVisible();
+  if (finalCompact) await finalMore.click();
   await expect(
     controls.getByRole("button", { name: "展开完整记录", exact: true }),
   ).toBeVisible();
+  if (finalCompact) await finalMore.click();
   await page
     .getByRole("button", { name: "收起 AI 输入框", exact: true })
     .click();

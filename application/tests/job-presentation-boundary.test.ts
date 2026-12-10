@@ -103,6 +103,25 @@ const templates = parse({
   Snapshot: snapshotExpected,
   Core: fixed.spans.snapshotLabelTable.raw,
   OriginalTool: fixed.spans.ToolMessage.raw,
+  // The only addition to the old technical-details tree is a header with an
+  // exact copy action. Validate it before projecting back to the old labels;
+  // keep the original field predicates, order, values and fallbacks below.
+  LiveDetailCopy: `const details = <>
+    <div className="tool-detail-header">
+      <span className="tool-detail-label">参数</span>
+      <Button unstyled className="inline-pre-copy" onClick={() => handleCopy("args", tool.arguments ?? "")}>
+        {copiedField === "args" ? (<Check size={12} aria-hidden="true" />) : (<Copy size={12} aria-hidden="true" />)}
+        <span>{copiedField === "args" ? "已复制" : "复制"}</span>
+      </Button>
+    </div>
+    <div className="tool-detail-header">
+      <span className="tool-detail-label">结果</span>
+      {tool.result && (<Button unstyled className="inline-pre-copy" onClick={() => handleCopy("result", tool.result ?? "")}>
+        {copiedField === "result" ? (<Check size={12} aria-hidden="true" />) : (<Copy size={12} aria-hidden="true" />)}
+        <span>{copiedField === "result" ? "已复制" : "复制"}</span>
+      </Button>)}
+    </div>
+  </>;`,
   LiveCall: "const presentation = liveToolPresentation(tool, state);",
   SnapshotCall:
     "const presentation = executionSnapshotJobPresentation(job, client.boot!.workspace);",
@@ -196,6 +215,42 @@ function shape(node: Node): unknown {
 }
 function same(actual: Node, expected: Node, rule: string) {
   assert.deepEqual(shape(actual), shape(expected), rule);
+}
+function sameLiveDetails(actual: Node, original: Node) {
+  const headers = (node: Node) =>
+    inside(node)
+      .filter(isJsxElement)
+      .filter((candidate) =>
+        candidate.openingElement.attributes.properties.some(
+          (attr) =>
+            isJsxAttribute(attr) &&
+            attr.name.getText() === "className" &&
+            attr.initializer?.getText() === '"tool-detail-header"',
+        ),
+      );
+  const oldRule = "live-raw-technical-details";
+  const current = headers(actual);
+  const expected = headers(templates.get("LiveDetailCopy")!.source);
+  assert.equal(current.length, 2, oldRule);
+  const labels = current.map((header, index) => {
+    same(header, expected[index]!, "live-raw-copy-headers");
+    return jsxClass(header, "tool-detail-label");
+  });
+  const from = actual.getStart();
+  let restored = actual.getText();
+  for (let index = current.length - 1; index >= 0; index--) {
+    const header = current[index]!;
+    restored =
+      restored.slice(0, header.getStart() - from) +
+      labels[index]!.getText() +
+      restored.slice(header.getEnd() - from);
+  }
+  const normalized = parse({ LiveDetails: `const details = ${restored};` });
+  same(
+    jsxClass(normalized.get("LiveDetails")!.source, "tool-details"),
+    original,
+    oldRule,
+  );
 }
 function fn(parsed: Parsed, name: string): FunctionDeclaration {
   const matches = parsed.source.statements
@@ -580,10 +635,9 @@ function validate(contents: Sources) {
     attribute(jsxClass(oldTool, "message-tool"), "data-tool-status"),
     "live-raw-status-identity",
   );
-  same(
+  sameLiveDetails(
     jsxClass(toolMessage, "tool-details"),
     jsxClass(oldTool, "tool-details"),
-    "live-raw-technical-details",
   );
   const dialog = parsed.get("Dialog")!,
     component = fn(dialog, "ExecutionDialog"),
@@ -984,6 +1038,14 @@ test("original visible status, identities and technical/prose bindings stay prec
       '{presentation.detail || "无文本输出"}',
     ),
     "live-raw-technical-details",
+  );
+  reject(
+    changed(
+      "Conversation",
+      'handleCopy("result", tool.result ?? "")',
+      'handleCopy("result", tool.arguments ?? "")',
+    ),
+    "live-raw-copy-headers",
   );
   reject(
     changed(

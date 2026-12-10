@@ -474,6 +474,10 @@ test(
             for (const page of pages) await page.keyboard.press("Escape");
           } else if (name === "speech-consent") {
             await click("dialog[open] footer button:first-child");
+          } else if (name === "attachment") {
+            // The header now includes Download; select the actual Close
+            // operation and still exercise the original coordinate hit path.
+            await click('dialog[open] button[aria-label="关闭附件预览"]');
           } else {
             await click("dialog[open] header button:last-child");
           }
