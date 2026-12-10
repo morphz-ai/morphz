@@ -252,7 +252,121 @@ async function prepared(f: Fixture) {
   return { input, request };
 }
 
+async function seedUnrelatedViewHistory(q: SqlQuery) {
+  const series = `WITH RECURSIVE history(i) AS (
+    SELECT 1 UNION ALL SELECT i+1 FROM history WHERE i<1024
+  )`;
+  // Reuse the exact installed consent and connection, but give each retained
+  // closed view its own project. Old versions and backing authorities are
+  // independent decoys; a point lookup must never read their body or state.
+  await q.change(`${series}
+    INSERT INTO projects(tenant_id,project_id,kind,owner_principal_id,title,revision,created_at,updated_at)
+    SELECT 'tenant-a','history-' || i,'project','bob','History',1,'2026','2026' FROM history`);
+  await q.change(`${series}
+    INSERT INTO app_view_instances(tenant_id,view_id,owner_principal_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at)
+    SELECT tenant_id,'history-' || i,owner_principal_id,'history-' || i,app_id,package_version,'{}',1,'closed','2026','2026'
+      FROM app_view_instances CROSS JOIN history WHERE view_id='view-bob'`);
+  await q.change(`
+    INSERT INTO cognitive_app_view_bindings(tenant_id,view_id,owner_principal_id,project_id,app_id,version,instance_id,connection_id,revision,created_at,updated_at)
+    SELECT v.tenant_id,v.view_id,v.owner_principal_id,v.project_id,b.app_id,b.version,b.instance_id,b.connection_id,1,'2026','2026'
+      FROM app_view_instances v JOIN cognitive_app_view_bindings b ON b.tenant_id=v.tenant_id AND b.view_id='view-bob'
+     WHERE v.status='closed'`);
+  await q.change(`${series}
+    INSERT INTO cognitive_app_versions(tenant_id,app_id,version,installation_id,definition_hash,definition_json,installed_by_principal_id,installed_at)
+    SELECT tenant_id,app_id,'0.0.' || i,installation_id,definition_hash,'{}',installed_by_principal_id,installed_at
+      FROM cognitive_app_versions CROSS JOIN history WHERE version='1.0.0'`);
+  await q.change(`${series}
+    INSERT INTO app_ui_packages(tenant_id,app_id,package_version,installed_by_principal_id,manifest_header,store_id,artifact_id,artifact_revision,sha256,byte_length,installed_at)
+    SELECT tenant_id,app_id,'0.0.' || i,installed_by_principal_id,'{}',store_id,'history-' || i,artifact_revision,sha256,byte_length,installed_at
+      FROM app_ui_packages CROSS JOIN history WHERE package_version='1.0.0'`);
+  await q.change(`${series}
+    INSERT INTO app_instances(tenant_id,app_id,instance_id,route_kind,node_id,route_ref,revision,state,created_at)
+    SELECT tenant_id,app_id,'history-' || i,route_kind,node_id,'history-' || i,1,'disabled',created_at
+      FROM app_instances CROSS JOIN history WHERE state='active'`);
+  await q.change(`
+    INSERT INTO cognitive_app_authorities(tenant_id,app_id,instance_id,service_id,data_authority_id)
+    SELECT tenant_id,app_id,instance_id,'service/notes','database/' || instance_id FROM app_instances WHERE state='disabled'`);
+}
+
 for (const backend of ["sqlite", "postgres"] as const) {
+  test(`real ${backend} frame gate uses indexed point reads even with retained view and package history`, async () =>
+    isolated(backend, async (f) => {
+      const { request, input } = await prepared(f);
+      await seedUnrelatedViewHistory(f.q);
+      for (const table of [
+        "app_view_instances",
+        "cognitive_app_view_bindings",
+        "cognitive_app_authorities",
+        "cognitive_app_versions",
+        "app_ui_packages",
+      ])
+        await f.q.exec(`ANALYZE ${table}`);
+      const original = Reflect.get(f.platform, "transaction");
+      const plans: { sql: string; plan: string }[] = [];
+      let installationReads = 0;
+      Reflect.set(f.platform, "transaction", function (
+        this: PlatformStore,
+        work: (q: SqlQuery) => Promise<unknown>,
+        mode?: "read" | "write",
+      ) {
+        return Reflect.apply(original, this, [
+          (q: SqlQuery) =>
+            work({
+              ...q,
+              async all<T extends Record<string, unknown>>(
+                sql: string,
+                values?: Parameters<SqlQuery["all"]>[1],
+              ) {
+                if (sql.includes("FROM app_installations WHERE")) installationReads++;
+                if (
+                  /FROM cognitive_app_view_bindings b|FROM app_ui_packages p/.test(sql)
+                ) {
+                  const explain = backend === "sqlite"
+                    ? "EXPLAIN QUERY PLAN "
+                    : "EXPLAIN (ANALYZE,COSTS OFF) ";
+                  const rows = await q.all(explain + sql, values);
+                  plans.push({
+                    sql,
+                    plan: rows.map((row) => row.detail ?? row["QUERY PLAN"]).join("\n"),
+                  });
+                }
+                return q.all<T>(sql, values);
+              },
+            }),
+          mode,
+        ]);
+      });
+      try {
+        const snapshot = await f.platform.prepareCognitiveAppUiRead(bob, request);
+        assert.deepEqual(snapshot.target.definition, input.definition);
+        assert.equal(snapshot.view.id, request.viewId);
+        assert.equal(snapshot.binding.connectionId, "connection-bob");
+      } finally {
+        Reflect.set(f.platform, "transaction", original);
+      }
+      assert.equal(installationReads, 1, "one locked installation read per gate");
+      assert.equal(
+        plans.length,
+        3,
+        "two binding snapshots around target locking, and one package read",
+      );
+      for (const { sql, plan } of plans) {
+        const aliases = sql.includes("cognitive_app_view_bindings")
+          ? ["b", "a"]
+          : ["p", "v"];
+        assert.doesNotMatch(plan, /Seq Scan|SCAN [bapv]\b|USE TEMP B-TREE/);
+        for (const alias of aliases)
+          assert.match(
+            plan,
+            new RegExp(
+              backend === "sqlite"
+                ? `SEARCH ${alias} USING`
+                : `Index (?:Only )?Scan using .* on .* ${alias} .*rows=1 loops=1`,
+            ),
+          );
+      }
+    }));
+
   test(`real bound UI byte Service permits Bob's exact view without relaxing Alice's legacy byte ACL on ${backend}`, async () =>
     isolated(backend, async (f) => {
       const { input, request } = await prepared(f);

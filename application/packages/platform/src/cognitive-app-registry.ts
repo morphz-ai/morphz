@@ -1094,11 +1094,9 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
     return result;
   }
 
-  /** Exact immutable version retained for Host recovery/state management even
-   * after consent is revoked. Not operation/dispatch authority. */
-  async function lockRetainedVersion(
+  async function lockVersionInstallation(
     request: Omit<CognitiveAppConsentRequest, "expectedGrantRevision">,
-  ): Promise<CognitiveAppVersion> {
+  ) {
     app(request.appId);
     versionId(request.version);
     if (
@@ -1114,15 +1112,26 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
         request.expectedDefinitionHash !== version.definitionHash)
     )
       fail("conflict", "应用固定定义已变化。");
-    return version;
+    return { version, installation: installationRow };
+  }
+
+  /** Exact immutable version retained for Host recovery/state management even
+   * after consent is revoked. Not operation/dispatch authority. */
+  async function lockRetainedVersion(
+    request: Omit<CognitiveAppConsentRequest, "expectedGrantRevision">,
+  ): Promise<CognitiveAppVersion> {
+    return (await lockVersionInstallation(request)).version;
   }
 
   async function lockOwnConsent(request: CognitiveAppConsentRequest): Promise<{
     version: CognitiveAppVersion;
     grant: CognitiveAppGrant;
   }> {
-    const version = await lockRetainedVersion(request);
-    await installation(request.appId);
+    const { version, installation: locked } =
+      await lockVersionInstallation(request);
+    // The first read already holds this exact installation's shared lock.
+    if (locked.state !== "active")
+      fail("forbidden", "应用安装已停用或不可用。");
     if (request.expectedGrantRevision !== undefined)
       revision(request.expectedGrantRevision);
     const grant = await ownGrant(request.appId, request.version);
@@ -1286,8 +1295,6 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
 
   const viewColumns =
     "view_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at";
-  const bindingColumns =
-    "view_id,owner_principal_id,project_id,app_id,version,instance_id,connection_id,revision,created_at,updated_at";
   function viewDto(row: ViewRow): ApplicationInstance {
     try {
       return applicationInstanceSchema.parse({
@@ -1324,8 +1331,19 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
     lock = "",
   ): Promise<CognitiveAppViewBinding | null> {
     const binding = (
-      await q.all<BindingRow>(
-        `SELECT ${bindingColumns} FROM cognitive_app_view_bindings WHERE tenant_id=? AND view_id=?${lock}`,
+      await q.all<
+        BindingRow & {
+          service_id: string | null;
+          data_authority_id: string | null;
+        }
+      >(
+        `SELECT b.view_id,b.owner_principal_id,b.project_id,b.app_id,b.version,
+                b.instance_id,b.connection_id,b.revision,b.created_at,b.updated_at,
+                a.service_id,a.data_authority_id
+           FROM cognitive_app_view_bindings b
+           LEFT JOIN cognitive_app_authorities a
+             ON a.tenant_id=b.tenant_id AND a.app_id=b.app_id AND a.instance_id=b.instance_id
+          WHERE b.tenant_id=? AND b.view_id=?${lock ? `${lock} OF b` : ""}`,
         [tenantId, row.view_id],
       )
     )[0];
@@ -1337,19 +1355,14 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
       binding.version !== row.package_version
     )
       return fail("conflict", "窗口绑定的不可变所有权不一致。");
-    const authority = (
-      await q.all<{ service_id: string; data_authority_id: string }>(
-        "SELECT service_id,data_authority_id FROM cognitive_app_authorities WHERE tenant_id=? AND app_id=? AND instance_id=?",
-        [tenantId, binding.app_id, binding.instance_id],
-      )
-    )[0];
-    if (!authority) return fail("conflict", "窗口的固定保存方不存在。");
+    if (binding.service_id === null || binding.data_authority_id === null)
+      return fail("conflict", "窗口的固定保存方不存在。");
     return {
       appId: binding.app_id,
       version: binding.version,
       instanceId: binding.instance_id,
-      serviceId: authority.service_id,
-      dataAuthorityId: authority.data_authority_id,
+      serviceId: binding.service_id,
+      dataAuthorityId: binding.data_authority_id,
       viewId: binding.view_id,
       projectId: binding.project_id,
       connectionId: binding.connection_id,
@@ -1461,13 +1474,36 @@ export function createCognitiveAppRegistry(ctx: CognitiveAppRegistryContext) {
         sha256: string;
         byte_length: number | string;
         installed_at: string;
+        version: string | null;
+        installation_id: string;
+        definition_hash: string;
+        definition_json: string;
+        version_installer: string;
+        version_installed_at: string;
       }>(
-        `SELECT app_id,package_version,installed_by_principal_id,manifest_header,store_id,artifact_id,artifact_revision,sha256,byte_length,installed_at FROM app_ui_packages WHERE tenant_id=? AND app_id=? AND package_version=?${shared}`,
+        `SELECT p.app_id,p.package_version,p.installed_by_principal_id,p.manifest_header,
+                p.store_id,p.artifact_id,p.artifact_revision,p.sha256,p.byte_length,p.installed_at,
+                v.version,v.installation_id,v.definition_hash,v.definition_json,
+                v.installed_by_principal_id AS version_installer,v.installed_at AS version_installed_at
+           FROM app_ui_packages p
+           LEFT JOIN cognitive_app_versions v
+             ON v.tenant_id=p.tenant_id AND v.app_id=p.app_id AND v.version=p.package_version
+          WHERE p.tenant_id=? AND p.app_id=? AND p.package_version=?${shared ? " FOR SHARE OF p" : ""}`,
         [tenantId, target.appId, target.version],
       )
     )[0];
     if (!row) return fail("not_found", "领域窗口的精确界面包不存在。");
-    const version = await exactVersion(target.appId, target.version);
+    if (row.version === null)
+      return fail("not_found", "应用的精确版本尚未安装。");
+    const version = definitionDto({
+      app_id: row.app_id,
+      version: row.version,
+      installation_id: row.installation_id,
+      definition_hash: row.definition_hash,
+      definition_json: row.definition_json,
+      installed_by_principal_id: row.version_installer,
+      installed_at: row.version_installed_at,
+    });
     try {
       const header = parseCognitiveAppUiHeader(
         target.definition,
