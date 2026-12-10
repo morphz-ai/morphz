@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import react from "@vitejs/plugin-react";
 import { chromium, type Page, type BrowserContext } from "@playwright/test";
-import { createServer, transformWithOxc } from "vite";
+import { build } from "esbuild";
+import { createServer as createViteServer } from "vite";
 import {
   currentAppCSSImports,
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
+import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
+import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
 import { initialWorkspace } from "../packages/core/src/model.js";
 import { FixedToolMessage } from "./fixtures/job-presentation-08215636-behavior.js";
 import type { LiveMessage } from "../packages/core/src/live-conversation.js";
@@ -78,43 +83,93 @@ test(
       : "set MORPHZ_TEST_BROWSER_EXECUTABLE or install existing Playwright Chromium capability",
   },
   async (context) => {
+    const observation = mountedFixtureObservation(context, "job-presentation");
+    observation.stage("compile Job browser fixture");
+    // Compile the real components, frozen lane and current style imports
+    // once. A cold Vite optimizer isn't part of the renderer's mount time.
+    const bundle = await build({
+      stdin: {
+        contents: source,
+        resolveDir: resolve("."),
+        sourcefile: "job-presentation-mounted.tsx",
+        loader: "tsx",
+      },
+      bundle: true,
+      platform: "browser",
+      format: "esm",
+      target: "es2023",
+      jsx: "automatic",
+      define: { "process.env.NODE_ENV": JSON.stringify("development") },
+      minify: true,
+      write: false,
+      outfile: resolve("tests/.mounted-fixture/job-presentation.js"),
+      metafile: true,
+      plugins: [mountedAppAssets()],
+    });
+    const compiled = new Set(
+      Object.keys(bundle.metafile.inputs).map((path) => resolve(path)),
+    );
+    for (const file of [
+      fixture,
+      resolve("apps/web/src/Conversation.tsx"),
+      resolve("apps/web/src/ExecutionDialog.tsx"),
+      resolve("apps/web/src/styles/app.css"),
+    ])
+      assert.ok(
+        compiled.has(file),
+        `Missing actual or frozen Job source: ${file}`,
+      );
+    const assets = new Map(
+      bundle.outputFiles.map((file) => ["/" + basename(file.path), file.contents]),
+    );
+    assert.ok(
+      assets.has("/job-presentation.js") && assets.has("/job-presentation.css"),
+    );
     const cache = mkdtempSync(join(tmpdir(), "morphz-job-mounted-cache-"));
     context.after(() => rmSync(cache, { recursive: true, force: true }));
-    const server = await createServer({
+    // Still render the actual SSR component through its existing loader; this
+    // server never handles a browser request or starts the client optimizer.
+    const ssr = await createViteServer({
       configFile: false,
       css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir: cache,
-      plugins: [
-        react(),
-        {
-          name: "isolated-job-presentation",
-          resolveId(id) {
-            if (id === "/__job.tsx") return "\0" + id;
-          },
-          async load(id) {
-            if (id === "\0/__job.tsx")
-              return transformWithOxc(source, "job.tsx");
-          },
-          configureServer(vite) {
-            vite.middlewares.use(async (request, response, next) => {
-              if (request.url?.split("?")[0] !== "/__job") return next();
-              response.setHeader("Content-Type", "text/html");
-              response.end(
-                await vite.transformIndexHtml(
-                  request.url,
-                  '<!doctype html><html><head><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module" src="/__job.tsx"></script></body></html>',
-                ),
-              );
-            });
-          },
-        },
-      ],
-      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
+      plugins: [react()],
+      optimizeDeps: { noDiscovery: true, include: [] },
+      server: { middlewareMode: true, hmr: false, ws: false },
     });
-    context.after(() => server.close());
-    await server.listen();
-    const address = server.httpServer!.address();
+    context.after(() => ssr.close());
+    const server = createServer((request, response) => {
+      const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (request.method !== "GET") return response.writeHead(405).end();
+      response.setHeader("Cache-Control", "no-store");
+      if (pathname === "/__job") {
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
+        return response.end(
+          '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/job-presentation.css"></head><body><div id="root"></div><script type="module" src="/job-presentation.js"></script></body></html>',
+        );
+      }
+      const asset = assets.get(pathname);
+      if (!asset) return response.writeHead(404).end();
+      response.setHeader(
+        "Content-Type",
+        pathname.endsWith(".css")
+          ? "text/css"
+          : pathname.endsWith(".js")
+            ? "text/javascript"
+            : "application/octet-stream",
+      );
+      response.end(asset);
+    });
+    context.after(async () => {
+      if (!server.listening) return;
+      await new Promise<void>((accept, reject) => {
+        server.close((error) => (error ? reject(error) : accept()));
+        server.closeAllConnections();
+      });
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    const address = server.address();
     assert.ok(address && typeof address !== "string");
     const url = `http://127.0.0.1:${address.port}/__job`;
     const errors: string[] = [],
@@ -128,7 +183,7 @@ test(
     await context.test(
       "actual ToolMessage SSR keeps all live states, original full details DOM and fallback bytes",
       async () => {
-        const module = await server.ssrLoadModule("/src/Conversation.tsx");
+        const module = await ssr.ssrLoadModule("/src/Conversation.tsx");
         const state = initialWorkspace("2026-10-04T00:00:00Z");
         for (const [status, label] of Object.entries({
           generating: "正在生成参数",
@@ -202,6 +257,7 @@ test(
         });
         contexts.push(isolated);
         const page = await isolated.newPage();
+        observation.observe(page, `${phase}:${lane}`);
         page.setDefaultTimeout(10000);
         page.on("pageerror", (error) => errors.push(error.message));
         page.on("request", (request) => {
@@ -211,9 +267,19 @@ test(
           )
             businessReads.push(request.url());
         });
-        await page.goto(url + "?lane=" + lane);
-        await page.waitForFunction(() => !!Reflect.get(window, "jobFixture"));
-        await page.evaluate(() => Reflect.get(window, "jobFixture").settle());
+        observation.stage(`mount ${phase}:${lane}`);
+        try {
+          const response = await page.goto(url + "?lane=" + lane, {
+            waitUntil: "domcontentloaded",
+          });
+          assert.ok(response?.ok(), "Job fixture document loaded");
+          await page.waitForFunction(() => !!Reflect.get(window, "jobFixture"));
+          await page.evaluate(() => Reflect.get(window, "jobFixture").settle());
+        } catch (error) {
+          observation.report(`mount failure ${phase}:${lane}`);
+          await Promise.all(contexts.map((item) => item.close()));
+          throw error;
+        }
         pages.push(page);
       }
       context.after(() => Promise.all(contexts.map((item) => item.close())));
@@ -566,5 +632,6 @@ test(
         assert.deepEqual(businessReads, []);
       },
     );
+    if (!context.signal.aborted) observation.complete();
   },
 );
