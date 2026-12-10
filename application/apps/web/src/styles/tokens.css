@@ -61,7 +61,9 @@
   --ui-detail-body-line-height: 1.6;
   --ui-detail-paragraph-gap: 0.65em;
 
-  --studio-cosmos-void: #000000;
+  /* Startup remains black even when the workspace has a light backdrop. */
+  --studio-startup-void: #000000;
+  --studio-cosmos-void: var(--studio-startup-void);
   --studio-cosmos-ink: #f4f6f9;
   --studio-cosmos-wordmark: #ffffff;
   --studio-cosmos-glow: #56d0de;

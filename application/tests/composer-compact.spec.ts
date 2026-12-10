@@ -1,9 +1,29 @@
 import { test, expect } from "@playwright/test";
 import { openInput } from "./interaction-helpers.js";
+import { mockPlatformConversation } from "./platform-conversation-fixture.js";
+import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 
 test("底栏仅一行；普通范围不弹空菜单，执行设置与媒体菜单保留原草稿", async ({
   page,
 }) => {
+  // Exercise the real selector, not the new disconnected setup guidance.
+  await mockPlatformConversation(page, () => ({
+    inputs: [],
+    runtime: {
+      ...disconnectedRuntime,
+      configured: true,
+      connected: true,
+      model: "test-model",
+    },
+  }));
+  await page.route("**/api/models", (route) =>
+    route.fulfill({
+      json: {
+        current: "test-model",
+        options: [{ id: "test-model", label: "test-model" }],
+      },
+    }),
+  );
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
   await nav.getByRole("button", { name: "工作台", exact: true }).click();
@@ -31,7 +51,7 @@ test("底栏仅一行；普通范围不弹空菜单，执行设置与媒体菜�
   await expect(settings).toBeVisible();
   await expect(
     settings.getByLabel("本次输入模型", { exact: true }),
-  ).toBeVisible();
+  ).toBeEnabled();
   await expect(
     settings.locator(".composer-directory-settings > summary"),
   ).toBeVisible();

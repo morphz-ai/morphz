@@ -570,11 +570,16 @@ test("只保留紧凑连接提示；详情区分应用数据与智能体，模�
   await page.screenshot({ path: "test-results/audit-connection.png" });
   await page.keyboard.press("Escape");
   await openInput(page);
-  await expect(page.getByLabel("本次输入模型")).toBeDisabled();
-  await expect(page.locator(".composer-reasoning")).toHaveAttribute(
-    "title",
-    "连接智能体后可设置推理强度。",
-  );
+  const settings = await openComposerSettings(page);
+  const guide = settings
+    .getByRole("status")
+    .filter({ hasText: "尚未连接智能体" });
+  await expect(guide).toBeVisible();
+  await expect(settings.getByLabel("本次输入模型")).toHaveCount(0);
+  await expect(settings.getByLabel("本次输入推理强度")).toHaveCount(0);
+  await guide.getByRole("button", { name: "连接详情", exact: true }).click();
+  await expect(details).toBeVisible();
+  await expect(details).toContainText("尚未连接");
 });
 
 test("推理设置区分加载、读取失败和旧服务缺少能力，不误报需要更新中心", async ({

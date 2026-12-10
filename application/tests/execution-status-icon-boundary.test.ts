@@ -6,6 +6,7 @@ import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import {
   SyntaxKind,
+  isArrayLiteralExpression,
   isArrowFunction,
   isCallExpression,
   isConditionalExpression,
@@ -305,6 +306,23 @@ const templates = parse({
     }, [threadStatus?.kind, threadSummary]);`,
   DialogCall:
     "const glyph = <ExecutionStatusIcon kind={status?.kind} size={18} />;",
+  SidebarTargetFact:
+    'const target = t.executionTarget ? executionTargetLabel(t.executionTarget) : "";',
+  SidebarTargetRow: `const view = <>{t.executionTarget && (
+    <>{" · "}<span className="execution-target-meta" title={executionTargetDescription(t.executionTarget)}>{target}</span></>
+  )}</>;`,
+  SidebarTargetDetail: `const view = <>{thread?.executionTarget && (
+    <p className="execution-target" title={executionTargetDescription(thread.executionTarget)}>
+      <ExecutionTargetIcon target={thread.executionTarget} />
+      <span>{executionTargetLabel(thread.executionTarget)}</span>
+    </p>
+  )}</>;`,
+  DialogTargetHeading: `const view = <>{group.thread.executionTarget && (
+    <small className="execution-thread-target" title={executionTargetDescription(group.thread.executionTarget)}>
+      <ExecutionTargetIcon target={group.thread.executionTarget} />
+      <span>{executionTargetLabel(group.thread.executionTarget)}</span>
+    </small>
+  )}</>;`,
 });
 const oldGlyphs = templates
   .get("Original")!
@@ -431,6 +449,147 @@ function imported(parsed: Parsed, path: string, name: string) {
   const symbol = parsed.symbols.get(matches[0]!);
   assert.notEqual(symbol, undefined);
   return symbol;
+}
+
+/** The execution-node addition reads only the same Thread's published target.
+ * Check its exact imported helpers, scope, placement, and accessibility
+ * before removing just that addition from the unchanged glyph/handoff guards. */
+function withoutReviewedTarget(parsed: Parsed, owner: "Sidebar" | "Dialog") {
+  const edits: { start: number; end: number }[] = [];
+  const remove = (node: Node) =>
+    edits.push({ start: node.getStart(), end: node.getEnd() });
+  const one = <T>(values: T[]) => {
+    assert.equal(values.length, 1);
+    return values[0]!;
+  };
+  const element = (className: string) =>
+    one(
+      parsed.nodes
+        .filter(isJsxElement)
+        .filter((node) =>
+          node.openingElement.attributes.properties.some(
+            (attr) =>
+              isJsxAttribute(attr) &&
+              attr.name.getText() === "className" &&
+              attr.initializer?.getText() === JSON.stringify(className),
+          ),
+        ),
+    );
+  const declaration = (name: string) =>
+    one(
+      parsed.nodes
+        .filter(isVariableDeclaration)
+        .filter((node) => node.name.getText() === name),
+    );
+  const content = (className: string, template: string) => {
+    let node: Node = element(className);
+    while (node.parent && !isJsxExpression(node)) node = node.parent;
+    assert.ok(isJsxExpression(node));
+    assert.deepEqual(
+      syntax(node),
+      syntax(templates.get(template)!.nodes.find(isJsxExpression)!),
+    );
+    remove(node);
+    return node;
+  };
+  for (const name of ["executionTargetLabel", "executionTargetDescription"]) {
+    const symbol = imported(parsed, "./execution-target.js", name);
+    const calls = parsed.nodes
+      .filter(isCallExpression)
+      .filter(
+        (node) =>
+          isIdentifier(node.expression) && node.expression.text === name,
+      );
+    assert.equal(calls.length, owner === "Sidebar" ? 2 : 1);
+    for (const call of calls)
+      assert.equal(parsed.symbols.get(call.expression), symbol);
+  }
+  const icon = one(
+    parsed.nodes
+      .filter(isJsxSelfClosingElement)
+      .filter((node) => node.tagName.getText() === "ExecutionTargetIcon"),
+  );
+  assert.equal(
+    parsed.symbols.get(icon.tagName),
+    imported(parsed, "./execution-target.js", "ExecutionTargetIcon"),
+  );
+  const sourceText = parsed.source.getText();
+  if (owner === "Sidebar") {
+    const target = declaration("target");
+    assert.deepEqual(
+      syntax(target),
+      syntax(
+        templates.get("SidebarTargetFact")!.nodes.find(isVariableDeclaration)!,
+      ),
+    );
+    assert.ok(isVariableStatement(target.parent.parent));
+    remove(target.parent.parent);
+    const targetSymbol = parsed.symbols.get(target.name);
+    assert.notEqual(targetSymbol, undefined);
+    const row = content("execution-target-meta", "SidebarTargetRow");
+    assert.equal(row.parent, element("execution-activity-meta"));
+    const detail = content("execution-target", "SidebarTargetDetail");
+    assert.ok(isJsxElement(detail.parent));
+    assert.equal(
+      attribute(
+        detail.parent.openingElement,
+        "className",
+      )?.initializer?.getText(),
+      '"execution-origin"',
+    );
+    const aria = attribute(
+      element("execution-activity-row").openingElement,
+      "aria-label",
+    );
+    assert.ok(aria);
+    for (const [location, index] of [
+      [declaration("metadata"), 2],
+      [aria, 6],
+    ] as const) {
+      const arrays: Node[] = [];
+      walk(location, (node) => {
+        if (isArrayLiteralExpression(node)) arrays.push(node);
+      });
+      const array = one(arrays);
+      assert.ok(isArrayLiteralExpression(array));
+      const item = array.elements[index]!;
+      assert.ok(item && isIdentifier(item) && item.text === "target");
+      assert.equal(parsed.symbols.get(item), targetSymbol);
+      const comma = sourceText.slice(item.getEnd()).match(/^\s*,/);
+      if (comma)
+        edits.push({
+          start: item.getStart(),
+          end: item.getEnd() + comma[0].length,
+        });
+      else {
+        assert.match(
+          sourceText.slice(
+            array.elements[index - 1]!.getEnd(),
+            item.getStart(),
+          ),
+          /^\s*,\s*$/,
+        );
+        edits.push({
+          start: array.elements[index - 1]!.getEnd(),
+          end: item.getEnd(),
+        });
+      }
+    }
+    const rowUses: Node[] = [];
+    walk(row, (node) => {
+      if (isIdentifier(node) && node.text === "target") rowUses.push(node);
+    });
+    assert.equal(parsed.symbols.get(one(rowUses)), targetSymbol);
+  } else {
+    const heading = content("execution-thread-target", "DialogTargetHeading");
+    assert.equal(heading.parent.parent, element("execution-thread-heading"));
+  }
+  return edits
+    .sort((a, b) => b.start - a.start)
+    .reduce(
+      (source, { start, end }) => source.slice(0, start) + source.slice(end),
+      sourceText,
+    );
 }
 
 /** Restore the prior row only after checking the reviewed change to the
@@ -801,6 +960,11 @@ function inspect(sources: Sources) {
       failures.push(name);
     }
   }
+  for (const owner of ["Sidebar", "Dialog"] as const)
+    rule(`${owner}-exact-execution-target-facts`, () => {
+      const before = withoutReviewedTarget(parsed.get(owner)!, owner);
+      parsed.set(owner, parse({ [owner]: before }).get(owner)!);
+    });
   rule("Sidebar-exact-unstyled-native-button-migration", () => {
     const sidebar = parsed.get("Sidebar")!;
     const button = imported(sidebar, "./components/ui/index.js", "Button");
@@ -1074,6 +1238,30 @@ test("finite AST contract tolerates formatting, not a line-count/source-substrin
     ),
   };
   assert.deepEqual(inspect(formatted), []);
+});
+test("execution target presentation refuses different provenance or a missing accessible label", () => {
+  for (const [owner, before, after] of [
+    [
+      "Sidebar",
+      "executionTargetLabel(t.executionTarget)",
+      "executionTargetLabel(thread?.executionTarget)",
+    ],
+    ["Sidebar", "            target,\n", ""],
+    [
+      "Dialog",
+      "target={group.thread.executionTarget}",
+      "target={other.executionTarget}",
+    ],
+    ["Dialog", 'from "./execution-target.js"', 'from "./untrusted-target.js"'],
+  ] as const) {
+    assert.ok(source[owner].includes(before));
+    assert.ok(
+      inspect({
+        ...source,
+        [owner]: source[owner].replace(before, after),
+      }).includes(`${owner}-exact-execution-target-facts`),
+    );
+  }
 });
 test("new Thread controls retain exact source, revision owner, freshness and accepted refresh seam", () => {
   const control = parse({ Sidebar: source.Sidebar })

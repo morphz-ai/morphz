@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, Brain } from "lucide-react";
-import { applicationCall, applicationIdentity } from "./application-transport.js";
+import {
+  applicationCall,
+  applicationIdentity,
+} from "./application-transport.js";
 import { modelCatalogCache } from "./cache/workspace-caches.js";
 import { composerSettingsSummary } from "./composer-settings-summary.js";
 import { ComposerReasoningControl } from "./ComposerReasoningControl.js";
@@ -111,7 +114,7 @@ export function ModelPicker({
   const noModelsConfigured =
     !value &&
     ((catalog !== null && !hasOptions) ||
-      (!runtimeConnected && !current?.trim()));
+      (!runtimeConnected && !current?.trim() && !hasOptions));
   const missingDefaultOnly =
     !value && catalog !== null && hasOptions && !hasValidDefault;
   const selected = catalog?.options.find(
@@ -157,7 +160,9 @@ export function ModelPicker({
       }),
     );
   }, [catalog, value, current, reasoning?.value, onSummaryChange]);
-  const showUnconfiguredGuide = menu && noModelsConfigured;
+  // A failed request is unknown, not evidence of an empty model catalog.
+  // Keep the error and retry reachable even when the connection also drops.
+  const showUnconfiguredGuide = menu && !error && noModelsConfigured;
   const modelControl = showUnconfiguredGuide ? (
     <div
       ref={picker}
@@ -217,7 +222,7 @@ export function ModelPicker({
               : undefined
           }
           value={value}
-          disabled={disabled || !catalog}
+          disabled={disabled || !runtimeConnected || !catalog}
           onChange={(e) => onChange(e.target.value)}
         >
           <option value="">
@@ -305,7 +310,7 @@ export function ModelPicker({
           }
           label={reasoning.label}
           title={reasoningTitle}
-          disabled={disabled || !catalog?.reasoning}
+          disabled={disabled || !runtimeConnected || !catalog?.reasoning}
           invalid={invalidEffort}
         />
       )}
@@ -326,6 +331,7 @@ export function ModelPicker({
             value={reasoning.value ?? ""}
             disabled={
               disabled ||
+              !runtimeConnected ||
               !catalog?.reasoning ||
               (levels.length === 0 && !reasoning.value)
             }
