@@ -237,6 +237,13 @@ test("生产 Desktop 的交流选中态在窄窗和真实 200% 缩放下清晰�
     const page = desktop
       .windows()
       .find((page) => page.url() === "morphz://app/")!;
+    await expect(
+      page.getByRole("region", { name: "当前对话", exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole("navigation", { name: "主导航", exact: true })
+      .getByRole("button", { name: "工作台", exact: true })
+      .click();
     const input = await openInput(page);
     await input.fill("TEST 原生 Dock 验收，不发送");
     await composerAction(page, "固定输入框");

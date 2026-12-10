@@ -343,7 +343,7 @@ type Preferences=InterfacePreferences&{
  pinnedInputs?:Record<string,boolean>;selectedConversations?:Record<string,string>;
  localFile?:{projectId:string;reference:LocalFileView["reference"]};
 };
-const defaultPrefs:Preferences={...interfacePreferences({}),view:"dialogue",projectId:"first-project",
+const defaultPrefs:Preferences={...interfacePreferences({}),view:"desk",projectId:"first-project",
  artifactId:null,artifactRevision:null,collaboration:false,subjectOpen:false,composer:true,
  conversation:null,sidebar:true,projectOpen:false};
 function hostRegistrations(){
@@ -517,8 +517,20 @@ function ownership(
     "owner.ts": ownerText,
     "App.tsx": appText,
     "host.ts": hostText,
-    "host-contract.tsx": hostContract,
-    "preferences.ts": preferenceContract,
+    "host-contract.tsx": current
+      ? changed(
+          changed(
+            hostContract,
+            "<PrivateNavigationBoundary client={client} host={host}/>",
+            "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState}/>",
+          ),
+          "<WorkspaceApp client={client} host={host} origin={origin}/>",
+          "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState}/>",
+        )
+      : hostContract,
+    "preferences.ts": current
+      ? changed(preferenceContract, 'view:"desk"', 'view:"dialogue"')
+      : preferenceContract,
   });
   const ownerParsed = parsed.get("owner.ts")!;
   const { source: owner } = ownerParsed;
@@ -1869,6 +1881,15 @@ test("new Host/private lifecycle rejects lost scope/session/updater checks, dupl
       `Host counterfactual ${index}: ${hostRules[index]}`,
     );
   }
+  const workspacePort =
+    lane === "historical"
+      ? "<WorkspaceApp client={client} host={host} origin={origin} />"
+      : `<WorkspaceApp
+        client={client}
+        host={host}
+        origin={origin}
+        initialCloudState={initialCloudState}
+      />`;
   const appCases = [
     changed(
       app,
@@ -1887,8 +1908,8 @@ test("new Host/private lifecycle rejects lost scope/session/updater checks, dupl
     ),
     changed(
       app,
-      "<WorkspaceApp client={client} host={host} origin={origin} />",
-      "<WorkspaceApp client={client} host={host} origin={{...origin}} />",
+      workspacePort,
+      changed(workspacePort, "origin={origin}", "origin={{...origin}}"),
     ),
     changed(app, "if (!origin.isActive()) return;", "if (false) return;"),
   ];

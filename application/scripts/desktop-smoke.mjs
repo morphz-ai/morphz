@@ -78,13 +78,6 @@ try {
       );
   });
   try {
-    await expect(
-      window.getByRole("region", { name: "当前对话", exact: true }),
-    ).toBeVisible();
-    await window
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
     await window
       .getByRole("heading", { name: "工作台", exact: true })
       .waitFor();

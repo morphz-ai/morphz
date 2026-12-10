@@ -646,8 +646,8 @@ test("输入与阅读操作共享中性遮字底面，实底回退不改变位�
             ? "rgb(255, 255, 255)"
             : "rgb(36, 36, 41)"
           : appearance === "light"
-            ? "rgba(255, 255, 255, 0.76)"
-            : "rgba(22, 22, 27, 0.74)";
+            ? "rgba(255, 255, 255, 0.94)"
+            : "rgba(22, 23, 28, 0.94)";
         await expect(controls).toHaveCSS("background-color", fill);
         await expect(controls).toHaveCSS(
           "backdrop-filter",
@@ -672,6 +672,8 @@ test("输入与阅读操作共享中性遮字底面，实底回退不改变位�
           ).toBe(true);
         }
         await expect(controls).toHaveCSS("border-radius", "8px");
+        await expect(controls).toHaveCSS("outline-style", "solid");
+        await expect(controls).toHaveCSS("outline-width", "1px");
         for (const button of await controls.locator(":scope > button").all())
           await expect(button).toHaveCSS(
             "color",
