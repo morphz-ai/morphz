@@ -334,6 +334,7 @@ export function StartupSplashOverlay({
       )}
       <StartupButterflyStage
         statusText={displayMeta.statusText}
+        frozen={phase === "exiting"}
         enable3D={
           displayMeta.enable3D &&
           (!displayMeta.defer3D || admitted3D === displayMeta.id)
@@ -353,17 +354,22 @@ export function StartupButterflyStage({
   statusText,
   enable3D = true,
   instantReveal = false,
+  frozen = false,
   onVisualReady,
   footer,
 }: {
   statusText: string;
   enable3D?: boolean;
   instantReveal?: boolean;
+  /** Hold the last rendered frame while the startup curtain fades out. */
+  frozen?: boolean;
   onVisualReady?: () => void;
   footer?: ReactNode;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const mountedHandle = useRef<StartupButterflyHandle | null>(null);
+  const frozenRef = useRef(frozen);
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
@@ -395,6 +401,11 @@ export function StartupButterflyStage({
 
   const use3D = enable3D && !reducedMotion && !webglFailed;
 
+  useLayoutEffect(() => {
+    frozenRef.current = frozen;
+    mountedHandle.current?.setPaused(frozen);
+  }, [frozen]);
+
   useEffect(() => {
     const scheduleVisualReady = (cb: () => void) => {
       if (typeof window === "undefined") {
@@ -422,15 +433,15 @@ export function StartupButterflyStage({
     if (!stage || !canvas) return;
 
     let cancelled = false;
-    let mountedHandle: StartupButterflyHandle | null = null;
     let cancelReadySchedule: (() => void) | null = null;
 
     void import("./startup-butterfly-engine.js")
       .then(({ mountStartupButterflyEngine }) => {
-        if (cancelled) return null;
+        if (cancelled || frozenRef.current) return null;
         return mountStartupButterflyEngine({
           canvas,
           container: stage,
+          shouldStart: () => !cancelled && !frozenRef.current,
           onFirstFrame: () => {
             if (cancelled) return;
             if (stageRef.current) stageRef.current.dataset.ready = "true";
@@ -451,7 +462,8 @@ export function StartupButterflyStage({
           handle?.dispose();
           return;
         }
-        mountedHandle = handle;
+        mountedHandle.current = handle;
+        handle?.setPaused(frozenRef.current);
       })
       .catch(() => {
         if (!cancelled) {
@@ -463,8 +475,8 @@ export function StartupButterflyStage({
     return () => {
       cancelled = true;
       cancelReadySchedule?.();
-      mountedHandle?.dispose();
-      mountedHandle = null;
+      mountedHandle.current?.dispose();
+      mountedHandle.current = null;
     };
   }, [use3D]);
 

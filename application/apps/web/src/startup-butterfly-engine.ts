@@ -76,6 +76,8 @@ export interface MountStartupButterflyOptions {
   butterflyScale?: number;
   theme?: "dark" | "light";
   initialTourTarget?: { x: number; y: number; perchTilt?: number };
+  /** Owner may withdraw an unpainted scene while its assets are loading. */
+  shouldStart?: () => boolean;
   onFirstFrame?: () => void;
   onWebGLError?: () => void;
 }
@@ -562,6 +564,7 @@ export async function mountStartupButterflyEngine(
   options: MountStartupButterflyOptions,
 ): Promise<StartupButterflyHandle | null> {
   const { canvas, container, mode = "splash", onFirstFrame, onWebGLError } = options;
+  const shouldStart = options.shouldStart ?? (() => true);
   const isStarsOnly = mode === "stars";
   const isTour = mode === "tour";
   const isAmbient = mode === "ambient" || isStarsOnly;
@@ -586,6 +589,9 @@ export async function mountStartupButterflyEngine(
           loadCachedWingImage(wingHindUrl),
         ]);
       })();
+  // The owner can leave while modules are loading. The eventual awaiting
+  // consumer still observes failures without an unhandled orphan promise.
+  void wingImagesPromise?.catch(() => {});
 
   try {
     const [t, ec, rp, ub, op, re] = await Promise.all([
@@ -609,7 +615,7 @@ export async function mountStartupButterflyEngine(
     return null;
   }
 
-  if (disposed) return null;
+  if (disposed || !shouldStart()) return null;
 
   let renderer: ThreeTypes.WebGLRenderer;
   try {
@@ -893,6 +899,7 @@ export async function mountStartupButterflyEngine(
   try {
     [foreTex, hindTex] = await wingTexturesPromise;
   } catch {
+    canvas.removeEventListener("webglcontextlost", onContextLost);
     rt.dispose();
     pmrem.dispose();
     envTex.dispose();
@@ -902,7 +909,8 @@ export async function mountStartupButterflyEngine(
     return null;
   }
 
-  if (disposed) {
+  if (disposed || !shouldStart()) {
+    canvas.removeEventListener("webglcontextlost", onContextLost);
     foreTex.dispose();
     hindTex.dispose();
     rt.dispose();

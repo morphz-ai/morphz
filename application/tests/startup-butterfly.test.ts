@@ -512,16 +512,27 @@ test(
         "正在唤醒云端工作空间，请稍候…",
       );
 
-      // 3. Ready crossfade: transitions to exiting (pointer-events: none) then unmounts
-      // Capture paint in the same frame as the phase change; CI may unmount
-      // the splash before a second Protocol round trip under software WebGL.
+      // 3. Ready crossfade: drops hit testing immediately, freezes the already
+      // rendered scene and unmounts. Hold this fixture's clock for the exact
+      // fade boundary; the real software/accelerated GL scene still runs.
+      await expect(stage).toHaveAttribute("data-ready", "true");
+      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 500));
       await page.evaluate(() => {
+        const canvas = document.querySelector<HTMLCanvasElement>(".startup-butterfly-canvas")!;
+        const gl = canvas.getContext("webgl2")!;
+        const draw = gl.drawArrays;
+        let frames = 0;
+        gl.drawArrays = function (...args: Parameters<WebGL2RenderingContext["drawArrays"]>) {
+          frames++;
+          return draw.apply(this, args);
+        };
         const observer = new MutationObserver(() => {
           const node = document.querySelector(
             '.startup-splash-overlay[data-phase="exiting"]',
           );
           if (!node) return;
           Reflect.set(window, "__splashExitPointerEvents", getComputedStyle(node).pointerEvents);
+          Reflect.set(window, "__splashFrozenDraws", () => frames);
           observer.disconnect();
         });
         observer.observe(document.body, {
@@ -529,12 +540,25 @@ test(
           attributeFilter: ["data-phase"],
         });
       });
-      await page.getByRole("button", { name: "数据就绪交叉淡出" }).click();
+      await page.getByRole("button", { name: "数据就绪交叉淡出" }).evaluate(
+        (button: HTMLButtonElement) => button.click(),
+      );
       await expect.poll(
         () => page.evaluate(() => Reflect.get(window, "__splashExitPointerEvents")),
         { timeout: 2000 },
       ).toBe("none");
+      const drawsAtExit = await page.evaluate(() => Reflect.get(window, "__splashFrozenDraws")());
+      await page.clock.runFor(240);
+      await expect(overlay).toHaveAttribute("data-phase", "exiting");
+      assert.equal(
+        await page.evaluate(() => Reflect.get(window, "__splashFrozenDraws")()),
+        drawsAtExit,
+        "the existing WebGL scene must not render again during the fade",
+      );
+      await expect(stage.locator("canvas")).toHaveCount(1);
+      await page.clock.runFor(40);
       await expect(overlay).toHaveCount(0, { timeout: 2000 });
+      await page.clock.resume();
 
       // 4. Fast path (<300ms): overlay never mounts, zero flash
       await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 2000));
