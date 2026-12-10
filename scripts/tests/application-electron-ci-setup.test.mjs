@@ -19,6 +19,8 @@ const jobs = [
 const macPostgres = "uses: ./.github/actions/setup-macos-test-postgres";
 const macChromium = "uses: ./.github/actions/setup-macos-test-chromium";
 const electronSetup = "uses: ./.github/actions/setup-test-electron";
+const nodeXvfb = 'xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1280x1024x24 -noreset"';
+const webXvfb = 'xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1920x1200x24 -noreset"';
 
 function verifyIntelTestDependencies(job) {
   assert.match(job, /^    runs-on: macos-26-intel$/m);
@@ -64,16 +66,16 @@ function verify(source) {
   for (const name of ["web-node", "storage-postgres"]) {
     const job = jobSource(source, name);
     assert.match(job, /apt-get install[^\n]*\bxvfb\b[^\n]*\bxauth\b/);
-    assert.match(job, /xvfb-run -a npm test/);
+    assert.ok(job.includes(nodeXvfb + " npm test"));
     assert.ok(
-      job.indexOf("xvfb xauth") < job.indexOf("xvfb-run -a npm test"),
+      job.indexOf("xvfb xauth") < job.indexOf(nodeXvfb + " npm test"),
       `${name}: a virtual display must exist before the full native inventory`,
     );
   }
   const web = jobSource(source, "web-browser");
   assert.match(
     web,
-    /^      - run: xvfb-run -a --server-args="-screen 0 1920x1200x24" npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/4 --forbid-only\s*$/m,
+    /^      - run: xvfb-run -a --error-file=\/dev\/stderr --server-args="-screen 0 1920x1200x24 -noreset" npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/4 --forbid-only\s*$/m,
     "the complete browser inventory needs an authenticated native display too",
   );
 }
@@ -155,7 +157,8 @@ for (const name of ["web-node", "storage-postgres"]) {
     const job = jobSource(workflow, name);
     for (const changed of [
       job.replace("xvfb xauth", ""),
-      job.replace("xvfb-run -a npm test", "npm test"),
+      job.replace(nodeXvfb + " npm test", "npm test"),
+      job.replace(" -noreset", ""),
     ])
       assert.throws(() => verify(workflow.replace(job, changed)));
   });
@@ -163,10 +166,11 @@ for (const name of ["web-node", "storage-postgres"]) {
 
 test("Web browser inventory keeps its display without filtering native or performance cases", () => {
   const job = jobSource(workflow, "web-browser");
-  const command = 'xvfb-run -a --server-args="-screen 0 1920x1200x24" npm run test:e2e';
+  const command = webXvfb + " npm run test:e2e";
   for (const replacement of [
     "npm run test:e2e",
     command + " -- tests/only-one.spec.ts",
+    command.replace(" -noreset", ""),
     command.replace("xvfb-run -a", "xvfb-run -a --server-args=-ac"),
   ])
     assert.throws(() => verify(workflow.replace(job, job.replace(command, replacement))));
@@ -210,7 +214,16 @@ test("Runtime's reusable source diagnostics never select an Electron lane from t
   assert.throws(() => verifyExplicitNativeOwner(ci, native.replace("  workflow_call:\n", "")));
   assert.match(native, /branches: \[fix\/full-application-regressions-20261021\]/);
   const job = jobSource(native, "linux-native-regressions");
-  verifyElectronDependency(job, job.indexOf("xvfb-run -a npm test"));
+  const nativeCommand = nodeXvfb + " npm test";
+  verifyElectronDependency(job, job.indexOf(nativeCommand));
+  for (const mutation of [
+    nativeCommand.replace(" -noreset", ""),
+    nativeCommand.replace("--error-file=/dev/stderr ", ""),
+    nativeCommand.replace(" -noreset", " -noreset -ac"),
+  ]) {
+    const changed = job.replace(nativeCommand, mutation);
+    assert.throws(() => verifyElectronDependency(changed, changed.indexOf(nativeCommand)));
+  }
   assert.doesNotMatch(job, /continue-on-error|\|\|\s*true/);
 });
 

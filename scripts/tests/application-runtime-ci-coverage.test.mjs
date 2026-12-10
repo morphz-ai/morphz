@@ -11,6 +11,7 @@ const workflow = readFileSync(
   new URL("../../.github/workflows/application.yml", import.meta.url),
   "utf8",
 );
+const linuxNodeTest = 'xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1280x1024x24 -noreset" npm test';
 // Read the authoritative test catalog without connecting to a database,
 // starting a Runtime or treating an installed local binary as CI evidence.
 const cases = testCapabilityPlan({
@@ -529,7 +530,9 @@ function verifyCompleteWebPartitions(source) {
   const complete = jobSource(source, "web-node-complete");
   const browser = jobSource(source, "web-browser");
   const required = jobSource(source, "web");
-  assert.match(node, /^            xvfb-run -a npm test -- --test-concurrency=1 --test-shard=\$\{\{ matrix.shard \}\}\/2\s*$/m);
+  assert.ok(node.split("\n").includes(
+    '            ' + linuxNodeTest + ' -- --test-concurrency=1 --test-shard=${{ matrix.shard }}/2',
+  ));
   assert.match(node, /fail-fast: false\s+matrix:\s+shard: \[1, 2\]/);
   assert.match(node, /timeout-minutes: 90/);
   assert.match(node, /id: coverage/);
@@ -583,9 +586,9 @@ function verifyCompleteWebPartitions(source) {
 
 test("full Node and complementary browser shards cannot be cancelled behind a green required check", () => {
   verifyCompleteWebPartitions(workflow);
-  const nodeCommand = "xvfb-run -a npm test -- --test-concurrency=1 --test-shard=${{ matrix.shard }}/2";
+  const nodeCommand = linuxNodeTest + " -- --test-concurrency=1 --test-shard=${{ matrix.shard }}/2";
   for (const [before, after] of [
-    [nodeCommand, "xvfb-run -a npm test"],
+    [nodeCommand, linuxNodeTest],
     [nodeCommand, nodeCommand.replace("--test-concurrency=1", "--test-concurrency=4")],
     [nodeCommand, nodeCommand + " tests/only-one.test.ts"],
     [nodeCommand, nodeCommand + " --test-name-pattern=focused"],
@@ -765,10 +768,7 @@ function verifyStorageInventory(source) {
     );
   assert(step);
   assert.match(step, /MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres,s3/);
-  assert.match(
-    step,
-    /^          xvfb-run -a npm test -- --test-concurrency=1\s*$/m,
-  );
+  assert.ok(step.split("\n").includes("          " + linuxNodeTest + " -- --test-concurrency=1"));
   assert.doesNotMatch(
     step,
     /continue-on-error|--test-name-pattern|--test-skip-pattern|--test-only/,
