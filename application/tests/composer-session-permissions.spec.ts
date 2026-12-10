@@ -1559,3 +1559,93 @@ for (const mode of [
     expect(messageHost.deliveries()).toHaveLength(0);
   });
 }
+
+test("Safari 下点击审批选项或触发器使外层设置面板聚焦时不会误关闭菜单并可正常切换", async ({
+  page,
+  messageHost,
+}) => {
+  const f = await fixture(page, messageHost);
+  await f.approval.click();
+  const choices = page.getByRole("menu", {
+    name: "会话审批方式选项",
+    exact: true,
+  });
+  await expect(choices).toBeVisible();
+  await expect(choices).toHaveAttribute("tabindex", "-1");
+
+  const autoReview = choices.getByRole("menuitemradio", {
+    name: "自动审批",
+    exact: true,
+  });
+  // Simulate iOS/macOS Safari pointer press sequence where mousedown/focus
+  // walks up from <button> to the enclosing .composer-settings-menu[tabindex="-1"]
+  // between pointerup and mouseup/click.
+  await autoReview.dispatchEvent("pointerdown", {
+    bubbles: true,
+    cancelable: true,
+    pointerType: "touch",
+    isPrimary: true,
+  });
+  await autoReview.dispatchEvent("pointerup", {
+    bubbles: true,
+    cancelable: true,
+    pointerType: "touch",
+    isPrimary: true,
+  });
+  await f.settings.evaluate((panel) => {
+    (panel as HTMLElement).focus();
+  });
+  await expect(choices).toBeVisible();
+  await autoReview.dispatchEvent("mouseup", { bubbles: true, cancelable: true });
+  await autoReview.click();
+
+  await expect(choices).not.toBeVisible();
+  await expectApprovalMode(f.approval, "auto_review");
+  expect(f.updates().map((call) => call.params)).toEqual([
+    expect.objectContaining({
+      permissionMode: "auto_review",
+    }),
+  ]);
+
+  // Clicking the trigger while open in Safari also moves focus to the enclosing
+  // settings panel on mousedown; the menu must stay open until click toggles it off.
+  await f.approval.click();
+  await expect(choices).toBeVisible();
+  await f.approval.dispatchEvent("pointerdown", {
+    bubbles: true,
+    cancelable: true,
+    pointerType: "touch",
+    isPrimary: true,
+  });
+  await f.approval.dispatchEvent("pointerup", {
+    bubbles: true,
+    cancelable: true,
+    pointerType: "touch",
+    isPrimary: true,
+  });
+  await f.settings.evaluate((panel) => {
+    (panel as HTMLElement).focus();
+  });
+  await expect(choices).toBeVisible();
+  await f.approval.dispatchEvent("mouseup", { bubbles: true, cancelable: true });
+  await f.approval.click();
+  await expect(choices).not.toBeVisible();
+
+  // Clicking outside on the outer settings panel and keyboard Tab/Escape still dismiss.
+  await f.approval.click();
+  await expect(choices).toBeVisible();
+  await f.settings.click({ position: { x: 4, y: 4 } });
+  await expect(choices).not.toBeVisible();
+
+  await f.approval.click();
+  await expect(choices).toBeVisible();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Tab");
+  await expect(choices).not.toBeVisible();
+
+  await f.approval.click();
+  await expect(choices).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(choices).not.toBeVisible();
+  await expect(f.settings).toBeVisible();
+});
