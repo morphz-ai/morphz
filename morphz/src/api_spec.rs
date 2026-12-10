@@ -29,6 +29,7 @@ use crate::model_input::{
 use crate::permission::{PermissionMode, SandboxMode};
 use crate::runtime::{
     SessionApprovalChoice, SessionApprovalCommand, SessionApprovalPage, SessionApprovalView,
+    SessionTargetFileRead,
 };
 use crate::web::{
     ApiErrorDetail, ApiErrorEnvelope, AuthQuery, AuthTicketPurpose, CancelSessionTurnRequest,
@@ -153,6 +154,14 @@ fn operation_success_responses(
         | ("POST", "/api/objectives")
         | ("POST", "/api/sessions") => &[("201", "Created", true)],
         ("POST", "/api/artifact-transfers") => &[("202", "Accepted", true)],
+        ("POST", "/api/sessions/:session_id/target-file/read") => &[
+            ("200", "Authorized file bytes", false),
+            (
+                "503",
+                "The original execution node is currently unavailable",
+                false,
+            ),
+        ],
         ("POST", "/api/sessions/:session_id/messages") => &[
             ("202", "Message accepted for execution", true),
             ("200", "Idempotent duplicate receipt", true),
@@ -375,6 +384,7 @@ pub fn collect_schemas() -> Map<String, Value> {
     register_schema::<CustomKey>(&mut generator, &mut extra);
     register_schema::<SessionApprovalCommand>(&mut generator, &mut extra);
     register_schema::<SessionApprovalChoice>(&mut generator, &mut extra);
+    register_schema::<SessionTargetFileRead>(&mut generator, &mut extra);
 
     // HTTP Responses & Domain Models
     register_schema::<IssueAuthTicketResponse>(&mut generator, &mut extra);
@@ -686,6 +696,18 @@ fn operation_catalog() -> BTreeMap<(&'static str, &'static str), OperationMeta> 
                 query_schema: Some("AuthQuery"),
                 response_schema: None,
                 scenarios: &["core", "approvals"],
+            },
+        ),
+        (
+            ("POST", "/api/sessions/:session_id/target-file/read"),
+            OperationMeta {
+                summary: "读取会话执行节点上的文件",
+                description: "仅按需读取普通文件，单次最大 32 MiB。指定历史线程或根事件时，只读取它已绑定且当前有权访问的执行节点。成功返回原始字节及 X-Morphz-File-* 回执头。",
+                sdk_method: None,
+                request_schema: Some("SessionTargetFileRead"),
+                query_schema: None,
+                response_schema: None,
+                scenarios: &["sessions"],
             },
         ),
         (
@@ -1591,6 +1613,24 @@ pub fn generate_openapi_document() -> Value {
                         }),
                     );
                 }
+            }
+            if route.method == "POST" && route.path == "/api/sessions/:session_id/target-file/read"
+            {
+                let (media_type, schema) = if status_code == "200" {
+                    (
+                        "application/octet-stream",
+                        json!({"type": "string", "format": "binary"}),
+                    )
+                } else {
+                    (
+                        "application/json",
+                        json!({"$ref": "#/components/schemas/ApiErrorEnvelope"}),
+                    )
+                };
+                success_resp.insert(
+                    "content".to_string(),
+                    json!({ (media_type): { "schema": schema } }),
+                );
             }
             responses.insert(status_code.to_string(), Value::Object(success_resp));
         }

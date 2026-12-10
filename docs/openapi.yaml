@@ -1591,6 +1591,35 @@ components:
         - active
         - archived
       type: string
+    SessionTargetFileRead:
+      additionalProperties: false
+      properties:
+        max_bytes:
+          default: null
+          description: Defaults to 32 MiB; callers may request a smaller byte budget.
+          format: uint64
+          minimum: 0.0
+          nullable: true
+          type: integer
+        path:
+          description: Regular file on the authorized execution node; no directory listing.
+          type: string
+        root_turn_id:
+          default: null
+          nullable: true
+          type: string
+        target_id:
+          default: null
+          description: Optional explicit target, which must match any supplied Thread source.
+          nullable: true
+          type: string
+        thread_id:
+          default: null
+          nullable: true
+          type: string
+      required:
+        - path
+      type: object
     SessionTimelineCursor:
       properties:
         entry_id:
@@ -7162,6 +7191,49 @@ paths:
       x-handler: handle_control_session_schedule
       x-scenarios:
         - approvals
+  /api/sessions/{session_id}/target-file/read:
+    parameters:
+      - in: path
+        name: session_id
+        required: true
+        schema:
+          type: string
+    post:
+      description: 仅按需读取普通文件，单次最大 32 MiB。指定历史线程或根事件时，只读取它已绑定且当前有权访问的执行节点。成功返回原始字节及 X-Morphz-File-* 回执头。
+      operationId: postApiSessionsBySessionIdTargetFileRead
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionTargetFileRead"
+        required: true
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                format: binary
+                type: string
+          description: Authorized file bytes
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: The original execution node is currently unavailable
+      summary: 读取会话执行节点上的文件
+      tags:
+        - Sessions & Messaging
+      x-auth-scope: GatewayOrOperatorToken
+      x-handler: handle_read_session_target_file
+      x-scenarios:
+        - sessions
   /api/sessions/{session_id}/terminals:
     get:
       description: 由 web.rs `handle_session_terminals` 处理。

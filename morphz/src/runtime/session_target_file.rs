@@ -33,16 +33,19 @@ pub const MAX_SESSION_TARGET_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const EDGE_FILE_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 const EDGE_FILE_PROXY_POLL_STEP: std::time::Duration = std::time::Duration::from_millis(200);
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionTargetFileRead {
+    /// Regular file on the authorized execution node; no directory listing.
     pub path: String,
+    /// Optional explicit target, which must match any supplied Thread source.
     #[serde(default)]
     pub target_id: Option<String>,
     #[serde(default)]
     pub thread_id: Option<String>,
     #[serde(default)]
     pub root_turn_id: Option<String>,
+    /// Defaults to 32 MiB; callers may request a smaller byte budget.
     #[serde(default)]
     pub max_bytes: Option<u64>,
 }
