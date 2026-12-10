@@ -7,7 +7,7 @@ import {
   navigateWorkspace,
 } from "./interaction-helpers.js";
 
-test("工作台与项目拥有独立空间；白净画布、应用恢复、对话归属和窗口尺寸保持", async ({
+test("工作台与项目拥有独立空间；应用恢复、对话归属和各窗口尺寸保持", async ({
   page,
 }) => {
   await page.goto("/");
@@ -61,6 +61,89 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
   await expect(
     page.locator(".artifact-card").filter({ hasText: "导航乙文档" }),
   ).toBeVisible();
+  await openSettings(page, "外观");
+  await page.getByRole("button", { name: "亮色", exact: true }).click();
+  await page.keyboard.press("Escape");
+  const project = async (name: string) => {
+    await page.locator(".project-link").filter({ hasText: name }).click();
+    await openInput(page);
+  };
+  await project("导航甲");
+  await expect(page.locator(".object-paper > h1")).toHaveText("导航甲文档");
+  const conversation = () => composerAction(page, "查看交流记录");
+  if (await page.getByLabel("查看交流记录").isVisible()) await conversation();
+  await page.getByRole("button", { name: "当前作品", exact: true }).click();
+  await expect(
+    page.locator(".human-message").filter({ hasText: "导航甲 的对象消息" }),
+  ).toHaveCount(1);
+  await expect(
+    page.locator(".human-message").filter({ hasText: "导航乙 的对象消息" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "全部交流", exact: true }).click();
+  await expect(
+    page.locator(".human-message").filter({ hasText: "导航乙 的对象消息" }),
+  ).toHaveCount(1);
+  await nav.getByRole("button", { name: "项目", exact: true }).click();
+  await expect(page.getByRole("region", { name: "项目目录" })).toBeVisible();
+  await page.getByLabel("搜索项目", { exact: true }).fill("导航甲");
+  await expect(page.locator(".project-card")).toHaveCount(1);
+  await page.locator(".project-card").click();
+  await openLibrary(page);
+  await expect(page.getByLabel("内容范围", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".library-collection")).toHaveAttribute(
+    "aria-label",
+    "导航甲的内容",
+  );
+  await expect(page.locator(".artifact-card")).toHaveCount(1);
+  await expect(page.locator(".artifact-card")).toContainText("导航甲文档");
+  await page.reload();
+  await expect(page.locator(".artifact-card")).toHaveCount(1);
+  await page.locator(".artifact-card").click();
+  await expect(page.locator(".object-paper > h1")).toHaveText("导航甲文档");
+  await openInput(page);
+  await page.getByLabel("AI 输入内容").fill("甲项目未发送的草稿");
+  await project("导航乙");
+  await expect(page.getByLabel("AI 输入内容")).toHaveValue("");
+  await page.getByLabel("AI 输入内容").fill("乙项目未发送的草稿");
+  await project("导航甲");
+  await expect(page.getByLabel("AI 输入内容")).toHaveValue(
+    "甲项目未发送的草稿",
+  );
+  // Retain the narrow-window interaction coverage with the real scenery
+  // enabled; do not run its software renderer during the whole data setup.
+  await openSettings(page, "外观");
+  await page
+    .getByRole("group", { name: "背景" })
+    .getByRole("button", { name: "光影", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".app")).toHaveAttribute(
+    "data-ambient-backdrop",
+    "scenery",
+  );
+  for (const width of [1380, 1024, 760, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await openInput(page);
+    await expect(page.getByLabel("AI 输入内容")).toBeVisible();
+    expect(
+      await page
+        .locator(".app")
+        .evaluate((el) => el.scrollWidth > el.clientWidth + 1),
+    ).toBe(false);
+    await navigateWorkspace(page, "项目");
+    await expect(page.locator(".project-directory")).toBeVisible();
+    await page.screenshot({
+      path: `test-results/projects-${width}.png`,
+      animations: "disabled",
+    });
+    await navigateWorkspace(page, "工作台");
+  }
+});
+
+test("工作台明暗主题分别保留光影和纯色画布的材质与尺寸", async ({ page }) => {
+  await page.goto("/");
+  await openApplicationLauncher(page);
+  await openLibrary(page);
   await openSettings(page, "外观");
   await page.getByRole("button", { name: "暗色", exact: true }).click();
   await page.getByRole("button", { name: "电光青", exact: true }).click();
@@ -177,72 +260,4 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
     "margin",
     "8px 8px 8px 0px",
   );
-  await openSettings(page, "外观");
-  await page
-    .getByRole("group", { name: "背景" })
-    .getByRole("button", { name: "光影", exact: true })
-    .click();
-  await page.keyboard.press("Escape");
-  const project = async (name: string) => {
-    await page.locator(".project-link").filter({ hasText: name }).click();
-    await openInput(page);
-  };
-  await project("导航甲");
-  await expect(page.locator(".object-paper > h1")).toHaveText("导航甲文档");
-  const conversation = () => composerAction(page, "查看交流记录");
-  if (await page.getByLabel("查看交流记录").isVisible()) await conversation();
-  await page.getByRole("button", { name: "当前作品", exact: true }).click();
-  await expect(
-    page.locator(".human-message").filter({ hasText: "导航甲 的对象消息" }),
-  ).toHaveCount(1);
-  await expect(
-    page.locator(".human-message").filter({ hasText: "导航乙 的对象消息" }),
-  ).toHaveCount(0);
-  await page.getByRole("button", { name: "全部交流", exact: true }).click();
-  await expect(
-    page.locator(".human-message").filter({ hasText: "导航乙 的对象消息" }),
-  ).toHaveCount(1);
-  await nav.getByRole("button", { name: "项目", exact: true }).click();
-  await expect(page.getByRole("region", { name: "项目目录" })).toBeVisible();
-  await page.getByLabel("搜索项目", { exact: true }).fill("导航甲");
-  await expect(page.locator(".project-card")).toHaveCount(1);
-  await page.locator(".project-card").click();
-  await openLibrary(page);
-  await expect(page.getByLabel("内容范围", { exact: true })).toHaveCount(0);
-  await expect(page.locator(".library-collection")).toHaveAttribute(
-    "aria-label",
-    "导航甲的内容",
-  );
-  await expect(page.locator(".artifact-card")).toHaveCount(1);
-  await expect(page.locator(".artifact-card")).toContainText("导航甲文档");
-  await page.reload();
-  await expect(page.locator(".artifact-card")).toHaveCount(1);
-  await page.locator(".artifact-card").click();
-  await expect(page.locator(".object-paper > h1")).toHaveText("导航甲文档");
-  await openInput(page);
-  await page.getByLabel("AI 输入内容").fill("甲项目未发送的草稿");
-  await project("导航乙");
-  await expect(page.getByLabel("AI 输入内容")).toHaveValue("");
-  await page.getByLabel("AI 输入内容").fill("乙项目未发送的草稿");
-  await project("导航甲");
-  await expect(page.getByLabel("AI 输入内容")).toHaveValue(
-    "甲项目未发送的草稿",
-  );
-  for (const width of [1380, 1024, 760, 390, 320]) {
-    await page.setViewportSize({ width, height: 900 });
-    await openInput(page);
-    await expect(page.getByLabel("AI 输入内容")).toBeVisible();
-    expect(
-      await page
-        .locator(".app")
-        .evaluate((el) => el.scrollWidth > el.clientWidth + 1),
-    ).toBe(false);
-    await navigateWorkspace(page, "项目");
-    await expect(page.locator(".project-directory")).toBeVisible();
-    await page.screenshot({
-      path: `test-results/projects-${width}.png`,
-      animations: "disabled",
-    });
-    await navigateWorkspace(page, "工作台");
-  }
 });

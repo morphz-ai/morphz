@@ -9,10 +9,17 @@ import {
   type SidebarPreference,
 } from "./sidebar-layout.js";
 
+function sidebarViewportWidth() {
+  // Match the viewport used by the shell's media queries. The shell element's
+  // clientWidth can be different at CSS zoom or with rounding; mixing the two
+  // measurements lets a late resize paint expand a sidebar React contracted.
+  return window.innerWidth;
+}
+
 export function useSidebarLayout(preference: SidebarPreference) {
-  const [available, setAvailable] = useState(() => window.innerWidth);
+  const [available, setAvailable] = useState(sidebarViewportWidth);
   useLayoutEffect(() => {
-    const measure = () => setAvailable(window.innerWidth);
+    const measure = () => setAvailable(sidebarViewportWidth());
     window.addEventListener("resize", measure);
     measure();
     return () => window.removeEventListener("resize", measure);
@@ -54,7 +61,8 @@ export function SidebarResizeHandle({
     const root = handle.current?.closest<HTMLElement>(".app");
     if (!root) return;
     const gesture = drag.current;
-    const base = sidebarLayout(root.clientWidth, latest.current.preference);
+    const available = sidebarViewportWidth();
+    const base = sidebarLayout(available, latest.current.preference);
     const preferred = gesture?.moved
       ? resizeSidebar(
           gesture.startWidth + gesture.x - gesture.startX,
@@ -62,7 +70,7 @@ export function SidebarResizeHandle({
           gesture.preference,
         )
       : latest.current.preference;
-    const layout = sidebarLayout(root.clientWidth, preferred);
+    const layout = sidebarLayout(available, preferred);
     root.style.setProperty("--sidebar-width", `${layout.width}px`);
     root.classList.toggle(
       "sidebar-compact",
@@ -92,11 +100,10 @@ export function SidebarResizeHandle({
     if (handle.current?.hasPointerCapture(gesture.pointer))
       handle.current.releasePointerCapture(gesture.pointer);
     if (commit && gesture.moved && gesture.scope === latest.current.scope) {
-      const root = handle.current!.closest<HTMLElement>(".app")!;
       latest.current.onCommit(
         resizeSidebar(
           gesture.startWidth + gesture.x - gesture.startX,
-          sidebarLayout(root.clientWidth, gesture.preference).maxWidth,
+          sidebarLayout(sidebarViewportWidth(), gesture.preference).maxWidth,
           gesture.preference,
         ),
       );

@@ -122,6 +122,9 @@ import {useModal} from '/src/useModal.ts';
 import {BrandMark} from '/src/BrandMark.tsx';
 import {resolveBrowserChromeColor, resolveBrowserChromeScheme, syncBrowserChromeTheme} from '/src/browser-chrome-theme.ts';
 import {
+  APPEARANCE_HINT_KEY,
+  readAppearanceHint,
+  resolveSplashTheme,
   shouldShowImmediateSplash,
   StartupSplashOverlay,
   StartupSplashPresence,
@@ -343,7 +346,11 @@ test(
         submit: () => Promise<void>,
       ) => Promise<void>,
     ) {
-      const page = await browser!.newPage({ offline: true, reducedMotion: "reduce" }),
+      const page = await browser!.newPage({
+          offline: true,
+          colorScheme: "light",
+          reducedMotion: "reduce",
+        }),
         errors: string[] = [],
         queries: string[] = [],
         failedRequests: string[] = [],
@@ -494,7 +501,11 @@ test(
           const first = await report();
           const waiting = await action("history-pending", true);
           assert.equal(waiting.splash, "visible");
-          assert.equal(waiting.chrome, "#000000");
+          assert.equal(
+            waiting.chrome,
+            "#f3f6fa",
+            "the loading chrome follows light appearance",
+          );
           assert.equal(waiting.host, first.host);
           assert.equal(waiting.private, true);
           const offline = await action("offline");

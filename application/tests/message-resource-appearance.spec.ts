@@ -697,11 +697,17 @@ test("长资源标题在窄窗200%下省略而保留类型与版本，点击仍�
   await page.setViewportSize({ width: 650, height: 900 });
   await page.locator(".app").evaluate((element) => {
     (element as HTMLElement).style.zoom = "2";
+    // Native resize delivery may arrive after the zoom is applied. Exercise
+    // that ordering rather than depending on which repaint wins on the runner.
+    window.dispatchEvent(new Event("resize"));
   });
+  await expect(page.locator(".app")).toHaveClass(/\bsidebar-compact\b/);
   await openInput(page);
   await resource.scrollIntoViewIfNeeded();
   await expect(resource.locator(".message-resource-icon")).toBeVisible();
-  await expect(resource.locator(".message-resource-version")).toBeVisible();
+  const version = resource.locator(".message-resource-version");
+  await expect(version).toBeVisible();
+  await expect(version).toHaveText("v3");
   expect(
     await resource.locator(".message-resource-title").evaluate((element) => {
       const style = getComputedStyle(element);
@@ -711,11 +717,29 @@ test("长资源标题在窄窗200%下省略而保留类型与版本，点击仍�
       };
     }),
   ).toEqual({ ellipsis: "ellipsis", truncated: true });
+  const bubbleWidth = await message.evaluate((element) => ({
+    width: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+    children: [...element.children].map((child) => ({
+      className: child.className,
+      width: child.clientWidth,
+      scrollWidth: child.scrollWidth,
+      rightInBubble:
+        child.getBoundingClientRect().right - element.getBoundingClientRect().right,
+    })),
+  }));
   expect(
-    await message.evaluate(
-      (element) => element.scrollWidth <= element.clientWidth,
-    ),
-  ).toBe(true);
+    bubbleWidth.scrollWidth,
+    JSON.stringify(bubbleWidth),
+  ).toBeLessThanOrEqual(bubbleWidth.width);
+  const versionWidth = await version.evaluate((element) => ({
+    width: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(
+    versionWidth.scrollWidth,
+    "v3 must be fully readable at 200%",
+  ).toBeLessThanOrEqual(versionWidth.width);
   await page.screenshot({ path: info.outputPath("resource-narrow-200.png") });
   const sends: string[] = [];
   page.on("request", (request) => {

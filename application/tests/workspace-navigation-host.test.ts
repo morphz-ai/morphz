@@ -82,6 +82,7 @@ test("Host keeps original preference normalization/unknown fields and explicit s
       motion: "reduce",
       ambientBackdrop: "solid",
       butterflyScale: 1,
+      backdropIntensity: 1,
       sendShortcut: "mod-enter",
       view: "projects",
       projectId: "first-project",
