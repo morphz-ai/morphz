@@ -323,6 +323,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Verify the managed Desktop prerequisite before the long native build.
+      # An unresponsive tool download must not consume the runner indefinitely.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        timeout-minutes: 8
+        with:
+          node-version: 24.13.0
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
@@ -355,9 +361,6 @@ jobs:
           cargo test --locked -p morphz --test attempt_loop thread_evaluation_policy_committed_without_wake_is_recovered_after_restart -- --exact
       - name: Verify signed Edge installer contract
         run: sh scripts/edge/test_install.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.13.0
       - name: Verify managed Desktop Runtime cold start and ownership on macOS
         run: node --test application/scripts/managed-runtime-acceptance.test.mjs
       - name: Stage the exact native-tested macOS development Runtime

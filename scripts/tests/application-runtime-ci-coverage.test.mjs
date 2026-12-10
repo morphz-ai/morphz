@@ -467,6 +467,13 @@ function verifyManagedRuntimeAcceptance(application, runtime) {
     const nativeTest = steps.findIndex((step) => step.trimEnd().endsWith(command));
     assert.ok(buildOrHandoff >= 0 && nativeTest > buildOrHandoff, `${jobName} must run the real cold-start test after acquiring the native binary`);
     assert.doesNotMatch(steps[nativeTest], /\bif:|continue-on-error|\|\||--test-name-pattern/);
+    if (jobName === "native-sandbox-macos") {
+      const preparation = steps.findIndex((step) => /uses: actions\/setup-node@/.test(step));
+      assert.ok(preparation >= 0 && preparation < buildOrHandoff);
+      const deadline = Number(steps[preparation].match(/timeout-minutes: (\d+)/)?.[1]);
+      assert.ok(deadline > 0 && deadline <= 8);
+      assert.doesNotMatch(steps[preparation], /\bif:|continue-on-error/);
+    }
   }
 }
 
@@ -476,6 +483,9 @@ test("both CI workflows run the complete managed Runtime acceptance against thei
   const command = "node --test application/scripts/managed-runtime-acceptance.test.mjs";
   assert.throws(() => verifyManagedRuntimeAcceptance(workflow.replace(command, "true"), runtime));
   assert.throws(() => verifyManagedRuntimeAcceptance(workflow, runtime.replace(command, command + " || true")));
+  const nativeJob = jobSource(runtime, "native-sandbox-macos");
+  const noNodeDeadline = nativeJob.replace("timeout-minutes: 8\n", "");
+  assert.throws(() => verifyManagedRuntimeAcceptance(workflow, runtime.replace(nativeJob, noNodeDeadline)));
 });
 
 test("omitting or ignoring the Runtime build or a shard's verified handoff fails the gate", () => {
