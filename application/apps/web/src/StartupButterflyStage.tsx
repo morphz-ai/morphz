@@ -53,7 +53,7 @@ export function shouldShowImmediateSplash(
   if (window.morphzDesktop) {
     return (cloudMode ?? readDesktopCloudModeHint()) === "cloud";
   }
-  return !isLoopbackHost();
+  return true;
 }
 
 type SplashPresenceEntry = {
@@ -162,7 +162,7 @@ function getSplashPresenceSnapshot() {
 export function StartupSplashPresence({
   statusText,
   isMacDesktop = false,
-  enable3D = typeof window !== "undefined" && Boolean(window.morphzDesktop),
+  enable3D = true,
   immediate = shouldShowImmediateSplash(),
 }: {
   statusText: string;
@@ -217,7 +217,7 @@ export function StartupSplashOverlay({
   }>({
     statusText: "正在加载工作空间…",
     isMacDesktop: false,
-    enable3D: typeof window !== "undefined" && Boolean(window.morphzDesktop),
+    enable3D: true,
     immediate: shouldShowImmediateSplash(),
   });
 

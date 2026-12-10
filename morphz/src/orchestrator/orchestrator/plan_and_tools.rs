@@ -2642,18 +2642,95 @@ impl Orchestrator {
             }
             let tool = self.registry.get(&call.func_name);
             let timeout_secs = self.orchestrator_config.tool_timeout_secs;
+            let mut direct_runtime_attachment_read: Option<(crate::tool::ReadFileArgs, bool, usize)> =
+                None;
+            if call.func_name == "read" {
+                if let Some(tool_ref) = tool.as_ref() {
+                    if let Ok(invocation) =
+                        crate::execution_target::split_target_argument(&call.arguments)
+                    {
+                        if let Ok(args) = serde_json::from_str::<crate::tool::ReadFileArgs>(
+                            &invocation.tool_arguments,
+                        ) {
+                            let is_uri =
+                                crate::model_input::parse_attachment_uri(&args.path).is_some();
+                            let is_legacy_workspace_path = !is_uri
+                                && crate::model_input::parse_runtime_attachment_workspace_path(
+                                    &args.path, session_id,
+                                )
+                                .is_some();
+                            let intercept_legacy = if is_legacy_workspace_path {
+                                if let Some(dispatcher) = self.execution_targets.as_ref() {
+                                    let session_store = self.context_engine.session_store();
+                                    let thread_target_id = match (&activation_route, &session_store)
+                                    {
+                                        (Some(route), Some(store)) => store
+                                            .get_thread(&route.thread_id)
+                                            .await?
+                                            .and_then(|t| t.target_id),
+                                        _ => None,
+                                    };
+                                    let session_default_target = match &session_store {
+                                        Some(store) => store
+                                            .get_session(session_id)
+                                            .await?
+                                            .and_then(|s| s.default_target_id),
+                                        None => None,
+                                    };
+                                    let effective_target_id = if invocation.explicit_target {
+                                        invocation.target_id.clone()
+                                    } else if let Some(tid) = thread_target_id {
+                                        tid
+                                    } else if let Some(tid) = session_default_target {
+                                        tid
+                                    } else {
+                                        crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+                                            .to_string()
+                                    };
+                                    match dispatcher
+                                        .target_store()
+                                        .get_execution_target(&effective_target_id)
+                                        .await?
+                                    {
+                                        Some(target) => {
+                                            target.kind
+                                                != crate::memory::ExecutionTargetKind::InProcessLocal
+                                                || target.status
+                                                    != crate::memory::ExecutionTargetStatus::Online
+                                                || !target.capabilities.iter().any(|c| c == "read")
+                                        }
+                                        None => true,
+                                    }
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if is_uri || intercept_legacy {
+                                let max_bytes = tool_ref
+                                    .max_model_input_attachment_bytes()
+                                    .unwrap_or(self.model_input_config.max_artifact_bytes);
+                                direct_runtime_attachment_read =
+                                    Some((args, is_uri, max_bytes));
+                            }
+                        }
+                    }
+                }
+            }
             let mut claimed_execution_job = None;
             let mut tool_execution_job_context = None;
             let mut durable_approval_grant = None;
             let mut execution_arguments = call.arguments.clone();
-            if let (Some(tool), Some(route), Some((agent_id, thread_id))) = (
-                tool.as_ref().filter(|tool| {
-                    self.execution_jobs.is_some()
-                        && tool.execution_class() == crate::tool::ToolExecutionClass::PhysicalJob
-                }),
-                activation_route.as_ref(),
-                durable_execution_identity.as_ref(),
-            ) {
+            if direct_runtime_attachment_read.is_none() {
+                if let (Some(tool), Some(route), Some((agent_id, thread_id))) = (
+                    tool.as_ref().filter(|tool| {
+                        self.execution_jobs.is_some()
+                            && tool.execution_class() == crate::tool::ToolExecutionClass::PhysicalJob
+                    }),
+                    activation_route.as_ref(),
+                    durable_execution_identity.as_ref(),
+                ) {
                 // Physical preflight and physical execution must observe the
                 // same causal Session permission preset. The execution task
                 // below rebuilds this scope after spawning, but preflight runs
@@ -2714,6 +2791,7 @@ impl Orchestrator {
                     }
                 }
             }
+            }
             let session_id = session_id.to_string();
             let context_id = context_id.clone();
             let attempt_id = attempt_id.to_string();
@@ -2757,6 +2835,7 @@ impl Orchestrator {
             let task_internal_child_handoff = internal_child_handoff;
             let objective_supervisor = self.objective_supervisor.clone();
             let model_input_root = self.message_attachment_root.clone();
+            let attachment_event_store = self.context_engine.event_store();
             let model_input_import_limits = self.model_input_config.import_limits();
             let model_input_event_id = output_id.clone();
             let objective_evaluation = self.objective_evaluations.get_for_activation(&attempt_id);
@@ -2881,26 +2960,67 @@ impl Orchestrator {
                                                         };
                                                         let (output, tool_status) = if fence_current {
                                                             let execution = Box::pin(crate::host_tools::CURRENT_HOST_DELEGATION_STORE.scope(host_delegation_store, async {
-                                                                match tool {
-                                                                    Some(tool) => match claimed_execution_job.as_ref() {
-                                                                        Some(job) => execution_targets
-                                                                            .as_ref()
-                                                                            .ok_or("Physical Execution is missing ExecutionTargetDispatcher")?
-                                                                            .execute(
-                                                                                &job.record,
-                                                                                Arc::clone(&tool),
-                                                                                &execution_arguments,
-                                                                            )
-                                                                            .await,
-                                                                        None => tool
-                                                                            .execute_result(&execution_arguments)
-                                                                            .await,
-                                                                    },
-                                                                    None => Err(format!(
-                                                                        "unregistered tool: {}",
-                                                                        call.func_name
-                                                                    )
-                                                                    .into()),
+                                                                if let Some((args, is_uri, max_bytes)) = direct_runtime_attachment_read {
+                                                                    if is_uri {
+                                                                        let (_meta, loaded) = crate::model_input::load_context_attachment_by_uri(
+                                                                            attachment_event_store.as_ref(),
+                                                                            &model_input_root,
+                                                                            &context_id,
+                                                                            &args.path,
+                                                                        )
+                                                                        .await?;
+                                                                        crate::tool::format_read_bytes_result(
+                                                                            &args,
+                                                                            &loaded.name,
+                                                                            loaded.data,
+                                                                            max_bytes,
+                                                                            Some(&args.path),
+                                                                        )
+                                                                    } else {
+                                                                        match crate::model_input::try_load_context_attachment_by_workspace_path(
+                                                                            attachment_event_store.as_ref(),
+                                                                            &model_input_root,
+                                                                            &context_id,
+                                                                            &session_id,
+                                                                            &args.path,
+                                                                        )
+                                                                        .await?
+                                                                        {
+                                                                            Some((_meta, loaded)) => crate::tool::format_read_bytes_result(
+                                                                                &args,
+                                                                                &loaded.name,
+                                                                                loaded.data,
+                                                                                max_bytes,
+                                                                                None,
+                                                                            ),
+                                                                            None => Ok(crate::tool::ToolExecutionResult::text(format!(
+                                                                                "System error: read failed because file path '{}' does not exist; verify the path.",
+                                                                                args.path
+                                                                            ))),
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    match tool {
+                                                                        Some(tool) => match claimed_execution_job.as_ref() {
+                                                                            Some(job) => execution_targets
+                                                                                .as_ref()
+                                                                                .ok_or("Physical Execution is missing ExecutionTargetDispatcher")?
+                                                                                .execute(
+                                                                                    &job.record,
+                                                                                    Arc::clone(&tool),
+                                                                                    &execution_arguments,
+                                                                                )
+                                                                                .await,
+                                                                            None => tool
+                                                                                .execute_result(&execution_arguments)
+                                                                                .await,
+                                                                        },
+                                                                        None => Err(format!(
+                                                                            "unregistered tool: {}",
+                                                                            call.func_name
+                                                                        )
+                                                                        .into()),
+                                                                    }
                                                                 }
                                                             }));
                                                             // Physical backends own their deadline/lease semantics.

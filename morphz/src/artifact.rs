@@ -785,6 +785,11 @@ fn local_path_decision(
     if location.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID {
         return Ok(PathBuf::from(&location.path));
     }
+    if access == FilesystemAccess::Read
+        && crate::model_input::parse_attachment_uri(&location.path).is_some()
+    {
+        return Ok(PathBuf::from(&location.path));
+    }
     match permissions.profile().inspect_path(&location.path, access)? {
         PathDecision::Allowed(path) => Ok(path),
         PathDecision::Denied(reason) => Err(reason.into()),

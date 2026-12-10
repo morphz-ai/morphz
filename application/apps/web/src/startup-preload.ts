@@ -163,8 +163,26 @@ export function startStartupPreload(
 }
 
 if (typeof window !== "undefined") {
-  if ((window as PreloadWindow).morphzDesktop?.cloud?.initialWelcomePending) {
-    void import("./startup-butterfly-engine.js").catch(() => {});
+  const win = window as PreloadWindow;
+  const reducedMotion =
+    document.documentElement?.dataset?.appMotion === "reduce" ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
+  let desktopCloudHint = false;
+  if (win.morphzDesktop) {
+    try {
+      desktopCloudHint =
+        win.localStorage?.getItem("morphz:desktop-cloud-mode-hint") === "cloud";
+    } catch {}
+  }
+  const shouldWarmButterfly =
+    !reducedMotion &&
+    (!win.morphzDesktop ||
+      Boolean(win.morphzDesktop?.cloud?.initialWelcomePending) ||
+      desktopCloudHint);
+  if (shouldWarmButterfly) {
+    void import("./startup-butterfly-engine.js")
+      .then((mod) => mod.preloadStartupButterflyAssets?.())
+      .catch(() => {});
   }
   startStartupPreload();
 }

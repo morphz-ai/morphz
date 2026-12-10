@@ -261,6 +261,7 @@ pub(in crate::tool) use self::exec::prepare_managed_shell_command;
 pub(in crate::tool) use self::exec::requested_capability_delta;
 #[cfg(test)]
 pub(in crate::tool) use self::exec::RequestedExecPermissions;
+pub(crate) use self::filesystem::{format_read_bytes_result, ReadFileArgs};
 #[cfg(test)]
 pub(in crate::tool) use self::filesystem::READ_TEXT_DEFAULT_CHARS;
 #[cfg(test)]

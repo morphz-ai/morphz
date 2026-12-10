@@ -655,7 +655,7 @@ export function ComposerSessionPermissions({
   }) => {
     const cloud = isCloudSandboxTarget(target);
     const base = cloud
-      ? "云端沙箱"
+      ? "云端沙盒"
       : target.id === localEdgeTargetId
         ? "本机"
         : target.name === "Edge Workspace"
@@ -676,7 +676,7 @@ export function ComposerSessionPermissions({
   const targetDisplayLabel = currentTarget
     ? formatTargetLabel(currentTarget)
     : currentTargetIsCloud
-      ? "云端沙箱"
+      ? "云端沙盒"
       : snapshot?.workspace.targetId &&
           snapshot.workspace.targetId === localEdgeTargetId
         ? "本机"
@@ -799,7 +799,7 @@ export function ComposerSessionPermissions({
             triggerDisabled={!!unavailable || !open}
             singleChoice
             align="start"
-            description="本机节点在线时优先在本机执行；也可随时切换为云端沙箱。"
+            description="本机节点在线时优先在本机执行；也可随时切换为云端沙盒。"
             triggerIcon={
               <>
                 <span className="composer-approval-value">
@@ -908,7 +908,7 @@ export function ComposerSessionPermissions({
                 title={workspace.workspaceRoot}
                 aria-description={
                   currentTargetIsCloud
-                    ? "执行节点：云端沙箱"
+                    ? "执行节点：云端沙盒"
                     : workspace.targetName
                       ? `执行节点：${workspace.targetName}`
                       : undefined

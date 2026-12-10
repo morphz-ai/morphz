@@ -91,6 +91,8 @@ pub struct EdgeArtifactDataChannel {
     pub expected_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size_bytes: Option<u64>,
 }
 
 pub fn attach_edge_artifact_data_channel(

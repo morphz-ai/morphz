@@ -514,8 +514,9 @@ export function CloudWorkspaceSettings({
                   state.edge.nodeId === node.id,
               );
               const isManagedSandbox =
-                (sandboxNodeId !== null && sandboxNodeId === node.id) ||
-                node.name === "Cloud Sandbox";
+                sandboxNodeId !== null && sandboxNodeId === node.id;
+              const isLegacySandbox =
+                !isManagedSandbox && node.name === "Cloud Sandbox";
               const lastSeen = formatNodeTimestamp(node.last_seen_at);
               const confirming = confirmRemoveNodeId === node.id;
               const removing = removingNodeId === node.id;
@@ -576,6 +577,7 @@ export function CloudWorkspaceSettings({
                         </Badge>
                         {isCurrentLocal && <Badge variant="default">当前电脑</Badge>}
                         {isManagedSandbox && <Badge variant="outline">云端沙盒</Badge>}
+                        {isLegacySandbox && <Badge variant="outline">旧云端沙盒</Badge>}
                       </div>
                     )}
                     <div className="font-mono text-[11px] text-muted-foreground break-all">

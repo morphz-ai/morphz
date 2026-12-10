@@ -5,7 +5,8 @@ use crate::approval_authority::stable_approval_identity;
 use crate::event::InMemoryEventBus;
 use crate::memory::{
     ApprovalFilter, ApprovalMutation, ApprovalStatus, EdgeCommandMutation, EdgeCommandRecord,
-    EdgeCommandStatus, ExecutionJobMutation, ExecutionJobStatus, NewApprovalRequest, RuntimeStore,
+    EdgeCommandStatus, ExecutionJobMutation, ExecutionJobRecord, ExecutionJobStatus,
+    NewApprovalRequest, RuntimeStore,
 };
 use crate::orchestrator::orchestrator::{build_capability_lease_offer, CapabilityLeaseOfferScope};
 use crate::permission::{
@@ -309,6 +310,27 @@ impl EdgeApprovalCoordinator {
                 self.resolve_escalation_scoped(context, command, escalation),
             )
             .await
+    }
+
+    pub async fn resolve_transfer_escalation(
+        &self,
+        job: &ExecutionJobRecord,
+        target_id: &str,
+        command: &EdgeCommandRecord,
+        escalation: EdgeApprovalEscalation,
+    ) -> Result<EdgeEscalationResolution, TargetExecutionError> {
+        let target = self
+            .store
+            .get_execution_target(target_id)
+            .await?
+            .ok_or_else(|| {
+                format!("Execution Target '{target_id}' disappeared during transfer approval")
+            })?;
+        let context = TargetExecutionContext {
+            target,
+            job: job.clone(),
+        };
+        self.resolve_escalation(&context, command, escalation).await
     }
 
     async fn resolve_escalation_scoped(

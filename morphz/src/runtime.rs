@@ -15,8 +15,12 @@ mod execution_records;
 mod execution_target_info;
 mod execution_workspace;
 mod scheduler_directory_audit;
+mod session_target_file;
 mod user_input;
 pub use execution_workspace::{ExecutionWorkspaceFile, ExecutionWorkspaceRead};
+pub use session_target_file::{
+    SessionTargetFileBytes, SessionTargetFileRead, MAX_SESSION_TARGET_FILE_BYTES,
+};
 mod response_annotation_projection;
 mod session_approval;
 #[cfg(test)]

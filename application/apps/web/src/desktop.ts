@@ -116,6 +116,12 @@ declare global {
       };
       openExternal?(url: string): Promise<void>;
       openLocalFile?(path: string): Promise<{ action: "opened" | "revealed" }>;
+      openRemoteFile?(payload: {
+        name: string;
+        sha256: string;
+        mediaType: string;
+        bytes: Uint8Array;
+      }): Promise<{ action: "opened" | "revealed" | "preview" }>;
       signalStartupReady?: () => void;
       directories?: {
         choose(

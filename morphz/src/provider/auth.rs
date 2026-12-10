@@ -2142,6 +2142,31 @@ struct OAuthTokenResponse {
     error_description: String,
 }
 
+fn is_openai_unsupported_region_error(status: reqwest::StatusCode, body: &[u8]) -> bool {
+    if status != reqwest::StatusCode::FORBIDDEN {
+        return false;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let code = value
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if code.eq_ignore_ascii_case("unsupported_country_region_territory") {
+        return true;
+    }
+    let message = value
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    message.contains("country, region, or territory not supported")
+        || message.contains("unsupported_country_region_territory")
+}
+
 #[async_trait::async_trait]
 impl AuthAdapter for CodexDeviceOAuthAdapter {
     fn id(&self) -> &'static str {
@@ -2185,6 +2210,12 @@ impl AuthAdapter for CodexDeviceOAuthAdapter {
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(
                 "the current ChatGPT account or workspace has not enabled Codex device-code login. Enable Device Code in ChatGPT security settings or workspace permissions, or continue with the browser callback"
+                    .to_string(),
+            );
+        }
+        if is_openai_unsupported_region_error(status, &body) {
+            return Err(
+                "OpenAI rejected Codex device-code login because the Runtime server's region is not supported (unsupported_country_region_territory). Route Runtime outbound traffic through a supported region or deploy Runtime in a supported region."
                     .to_string(),
             );
         }
@@ -5199,6 +5230,40 @@ mod tests {
             .await
             .unwrap_err()
             .contains("cannot switch to incompatible"));
+    }
+
+    #[tokio::test]
+    async fn codex_device_oauth_reports_unsupported_region_explicitly() {
+        let app = Router::new().route(
+            "/device/usercode",
+            post(|| async {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": {
+                            "code": "unsupported_country_region_territory",
+                            "message": "Country, region, or territory not supported",
+                            "param": null,
+                            "type": "request_forbidden"
+                        }
+                    })),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let adapter = CodexDeviceOAuthAdapter::with_device_endpoints(
+            format!("http://{address}/device/usercode"),
+            format!("http://{address}/device/token"),
+            format!("http://{address}/token"),
+            "test-client",
+        );
+        let Err(error) = adapter.start_login().await else {
+            panic!("expected Codex Device OAuth to reject unsupported region");
+        };
+        assert!(error.contains("unsupported_country_region_territory"));
+        assert!(error.contains("region is not supported"));
     }
 
     #[derive(Clone, Default)]

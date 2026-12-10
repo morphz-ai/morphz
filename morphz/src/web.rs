@@ -754,6 +754,10 @@ impl Server {
                 post(handle_execution_workspace_file),
             )
             .route(
+                "/api/sessions/:session_id/target-file/read",
+                post(handle_read_session_target_file),
+            )
+            .route(
                 "/api/sessions/:session_id/terminals",
                 get(handle_session_terminals).post(handle_session_terminal_open),
             )

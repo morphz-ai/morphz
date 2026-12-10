@@ -95,6 +95,67 @@ pub(super) fn provider_diagnostic_sdk_error(error: crate::provider::ProviderErro
     }
 }
 
+pub(super) fn classify_provider_oauth_start_error(error: impl fmt::Display) -> SdkError {
+    let raw = error.to_string();
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("unsupported_country_region_territory")
+        || lower.contains("region is not supported")
+    {
+        tracing::warn!(
+            event_code = "sdk.oauth.start_region_unsupported",
+            error = %raw,
+            "OAuth login start rejected due to unsupported server region"
+        );
+        return SdkError::new(
+            SdkErrorCode::Unavailable,
+            "OAuth provider rejected login because the Runtime server's region is not supported (unsupported_country_region_territory)",
+        );
+    }
+    if lower.contains("device-code login") && lower.contains("not enabled") {
+        return SdkError::new(
+            SdkErrorCode::InvalidArgument,
+            "the current ChatGPT account or workspace has not enabled Codex device-code login. Enable Device Code in ChatGPT security settings or workspace permissions, or continue with the browser callback",
+        );
+    }
+    if lower.contains("returned http 403") {
+        tracing::warn!(
+            event_code = "sdk.oauth.start_upstream_forbidden",
+            error = %raw,
+            "OAuth provider rejected login start with HTTP 403"
+        );
+        return SdkError::new(
+            SdkErrorCode::Unavailable,
+            "OAuth provider rejected the login request (HTTP 403); the Runtime server IP or region may be blocked by the provider",
+        );
+    }
+    if lower.contains("request failed:")
+        || lower.contains("system proxy discovery failed")
+        || lower.contains("http client configuration failed")
+    {
+        tracing::warn!(
+            event_code = "sdk.oauth.start_transport_failed",
+            error = %raw,
+            "OAuth login start could not reach provider"
+        );
+        return SdkError::new(
+            SdkErrorCode::Unavailable,
+            "OAuth provider could not be reached from the Runtime server; check outbound network or proxy settings",
+        );
+    }
+    if lower.contains("failed to listen for oauth callback at http://127.0.0.1:") {
+        tracing::warn!(
+            event_code = "sdk.oauth.start_loopback_busy",
+            error = %raw,
+            "OAuth loopback callback port unavailable"
+        );
+        return SdkError::new(
+            SdkErrorCode::Unavailable,
+            "OAuth local callback port is already in use on this machine; close the conflicting process and retry",
+        );
+    }
+    SdkError::internal(raw)
+}
+
 pub(super) fn terminal_sdk_error(error: Box<dyn std::error::Error + Send + Sync>) -> SdkError {
     match error.downcast_ref::<crate::terminal::TerminalAccessError>() {
         Some(crate::terminal::TerminalAccessError::NotFound) => {

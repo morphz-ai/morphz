@@ -506,8 +506,6 @@ function WorkspaceConnection({
       (showCloudRecovery &&
         (cloudState?.loginFlow || cloudState?.account?.inviteRequired)),
   );
-  const isDesktop =
-    typeof window !== "undefined" && Boolean(window.morphzDesktop);
   const isMacDesktop =
     typeof navigator !== "undefined" &&
     /Electron\//.test(navigator.userAgent) &&
@@ -521,7 +519,7 @@ function WorkspaceConnection({
       >
         <StartupSplashPresence
           isMacDesktop={isMacDesktop}
-          enable3D={isDesktop}
+          enable3D
           immediate={shouldShowImmediateSplash(cloudState?.mode)}
           statusText={
             autoRetryingColdStart

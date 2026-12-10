@@ -303,7 +303,8 @@ export function createAppServer(
         Boolean(options.cloudProxyAuth) &&
         !url.pathname.startsWith("/api/") &&
         (req.method === "GET" || req.method === "HEAD") &&
-        req.headers["sec-fetch-mode"] === "navigate";
+        (req.headers["sec-fetch-mode"] === "navigate" ||
+          req.headers["sec-fetch-dest"] === "document");
       if (
         (req.headers.origin && !origins.has(req.headers.origin)) ||
         (req.headers["sec-fetch-site"] === "cross-site" &&
@@ -2730,6 +2731,61 @@ export function createAppServer(
             await business.readUserInputTarget(await jsonBody(req, 16384)),
           );
           return;
+        }
+        if (url.pathname === "/api/session-files/read") {
+          const contentType = (req.headers["content-type"] ?? "")
+            .split(";")[0]
+            ?.trim()
+            .toLowerCase();
+          if (contentType !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const payload = await jsonBody(req, 16384);
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            const file = await business.readSessionTargetFile(
+              payload,
+              controller.signal,
+            );
+            if (controller.signal.aborted || res.destroyed || res.writableEnded) {
+              return;
+            }
+            const encodedName = encodeURIComponent(file.name);
+            const asciiFallback =
+              file.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") ||
+              "file";
+            const buf = Buffer.from(
+              file.bytes.buffer,
+              file.bytes.byteOffset,
+              file.bytes.byteLength,
+            );
+            res.writeHead(200, {
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(buf.byteLength),
+              "Content-Disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
+              "Cache-Control": "private, no-store",
+              "X-Content-Type-Options": "nosniff",
+              "Content-Security-Policy": "default-src 'none'",
+              "Access-Control-Expose-Headers":
+                "X-Morphz-File-Name, X-Morphz-File-Path, X-Morphz-File-Target-Id, X-Morphz-File-Target-Name, X-Morphz-File-Sha256, X-Morphz-File-Size, X-Morphz-File-Media-Type, Content-Disposition",
+              "X-Morphz-File-Name": encodedName,
+              "X-Morphz-File-Path": encodeURIComponent(file.resolvedPath),
+              "X-Morphz-File-Target-Id": encodeURIComponent(file.targetId),
+              "X-Morphz-File-Target-Name": encodeURIComponent(file.targetName),
+              "X-Morphz-File-Sha256": file.sha256,
+              "X-Morphz-File-Size": String(file.sizeBytes),
+              "X-Morphz-File-Media-Type": encodeURIComponent(file.mediaType),
+            });
+            res.end(buf);
+            return;
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
         }
         if (url.pathname === "/api/executions/control") {
           if (req.headers["content-type"] !== "application/json") {

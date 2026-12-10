@@ -232,6 +232,11 @@ pub fn public_metadata(event_id: &str, metadata: &Value) -> Value {
 
 pub(crate) fn workspace_metadata(event_id: &str, metadata: &Value) -> Value {
     let mut resource = public_metadata(event_id, metadata);
+    if let Some(attachment_id) = metadata.get("id").and_then(Value::as_str) {
+        if let Some(uri) = crate::model_input::attachment_uri(event_id, attachment_id) {
+            resource["uri"] = Value::String(uri);
+        }
+    }
     if let Some(path) = metadata
         .get("workspace_path")
         .and_then(Value::as_str)
@@ -281,6 +286,11 @@ pub(crate) fn context_resources(event: &Event) -> Vec<Value> {
             && event.payload.get("source_event_id").and_then(Value::as_str) == Some(owner.as_str());
         if owner != event.id && !forwarded {
             continue;
+        }
+        if let Some(uri) = crate::model_input::attachment_uri(&owner, &attachment_id) {
+            if let Some(object) = resource.as_object_mut() {
+                object.insert("uri".into(), Value::String(uri));
+            }
         }
         let metadata = attachments.and_then(|items| {
             items.iter().find(|metadata| {

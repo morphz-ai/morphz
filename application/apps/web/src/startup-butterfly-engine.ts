@@ -1,5 +1,66 @@
 import type * as ThreeTypes from "three";
 
+const wingImageCache = new Map<string, Promise<HTMLImageElement>>();
+
+function wingTextureUrls(): readonly [string, string] {
+  return [
+    new URL("./assets/wing-fore.webp", import.meta.url).href,
+    new URL("./assets/wing-hind.webp", import.meta.url).href,
+  ];
+}
+
+function loadCachedWingImage(url: string): Promise<HTMLImageElement> {
+  const existing = wingImageCache.get(url);
+  if (existing) return existing;
+  const promise = new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.decoding = "async";
+    const finish = () => resolve(img);
+    img.onload = () => {
+      if (typeof img.decode === "function") {
+        void img.decode().then(finish, finish);
+      } else {
+        finish();
+      }
+    };
+    img.onerror = () => {
+      wingImageCache.delete(url);
+      reject(new Error(`Failed to load wing texture: ${url}`));
+    };
+    img.src = url;
+  });
+  wingImageCache.set(url, promise);
+  return promise;
+}
+
+/**
+ * Fires parallel cold-cache warmup for Three.js modules and wing textures so
+ * startup splash and ambient backdrop avoid a 3-stage serial waterfall.
+ */
+export function preloadStartupButterflyAssets(): void {
+  if (typeof window === "undefined") return;
+  const [wingForeUrl, wingHindUrl] = wingTextureUrls();
+  void loadCachedWingImage(wingForeUrl).catch(() => {});
+  void loadCachedWingImage(wingHindUrl).catch(() => {});
+  void import("three").catch(() => {});
+  void import("three/examples/jsm/postprocessing/EffectComposer.js").catch(
+    () => {},
+  );
+  void import("three/examples/jsm/postprocessing/RenderPass.js").catch(
+    () => {},
+  );
+  void import("three/examples/jsm/postprocessing/UnrealBloomPass.js").catch(
+    () => {},
+  );
+  void import("three/examples/jsm/postprocessing/OutputPass.js").catch(
+    () => {},
+  );
+  void import("three/examples/jsm/environments/RoomEnvironment.js").catch(
+    () => {},
+  );
+}
+
 export interface StartupButterflyHandle {
   dispose: () => void;
   setPaused: (paused: boolean) => void;
@@ -516,12 +577,15 @@ export async function mountStartupButterflyEngine(
   let RoomEnvironmentCtor:
     | typeof import("three/examples/jsm/environments/RoomEnvironment.js").RoomEnvironment
     | null = null;
-  const wingUrlsPromise = isStarsOnly
+  const wingImagesPromise = isStarsOnly
     ? null
-    : Promise.all([
-        import("./assets/wing-fore.webp"),
-        import("./assets/wing-hind.webp"),
-      ]);
+    : (() => {
+        const [wingForeUrl, wingHindUrl] = wingTextureUrls();
+        return Promise.all([
+          loadCachedWingImage(wingForeUrl),
+          loadCachedWingImage(wingHindUrl),
+        ]);
+      })();
 
   try {
     const [t, ec, rp, ub, op, re] = await Promise.all([
@@ -720,6 +784,12 @@ export async function mountStartupButterflyEngine(
       }
     };
 
+    const ensureFirstFrame = () => {
+      if (!firstFrameNotified && !disposed && !externalPaused) {
+        lastNow = performance.now();
+        step(lastNow);
+      }
+    };
     const kick = () => {
       if (isPaused() || rafId) return;
       lastNow = performance.now();
@@ -742,6 +812,7 @@ export async function mountStartupButterflyEngine(
     const onVisibility = () => syncPlayback();
     const onWindowBlur = () => {
       windowBlurred = true;
+      ensureFirstFrame();
       syncPlayback();
     };
     const onWindowFocus = () => {
@@ -757,9 +828,8 @@ export async function mountStartupButterflyEngine(
     window.addEventListener("focus", onWindowFocus);
 
     if (!disposed && !externalPaused) {
-      if (document.hidden && !firstFrameNotified) {
-        lastNow = performance.now();
-        step(lastNow);
+      if ((document.hidden || windowBlurred) && !firstFrameNotified) {
+        ensureFirstFrame();
       } else {
         kick();
       }
@@ -801,24 +871,17 @@ export async function mountStartupButterflyEngine(
     };
   }
 
-  const loader = new THREE.TextureLoader();
-  const loadWing = (url: string) =>
-    new Promise<ThreeTypes.Texture>((resolve, reject) => {
-      loader.load(
-        url,
-        (tex) => {
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = 8;
-          resolve(tex);
-        },
-        undefined,
-        reject,
-      );
-    });
-  const wingTexturesPromise = wingUrlsPromise!.then(
-    ([{ default: wingForeUrl }, { default: wingHindUrl }]) =>
-      Promise.all([loadWing(wingForeUrl), loadWing(wingHindUrl)]),
-  );
+  const buildWingTexture = (img: HTMLImageElement): ThreeTypes.Texture => {
+    const tex = new THREE.Texture(img);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  const wingTexturesPromise = wingImagesPromise!.then(([foreImg, hindImg]) => [
+    buildWingTexture(foreImg),
+    buildWingTexture(hindImg),
+  ] as const);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const roomEnv = new RoomEnvironmentCtor!();
@@ -2334,6 +2397,13 @@ export async function mountStartupButterflyEngine(
     }
   };
 
+  const ensureFirstFrame = () => {
+    if (!firstFrameNotified && !disposed && !externalPaused) {
+      lastNow = performance.now();
+      step(lastNow);
+    }
+  };
+
   const kick = () => {
     if (isPaused() || rafId) return;
     lastNow = performance.now();
@@ -2376,6 +2446,7 @@ export async function mountStartupButterflyEngine(
   const onWindowBlur = () => {
     if (!isAmbient) return;
     windowBlurred = true;
+    ensureFirstFrame();
     syncPlayback();
   };
 
@@ -2396,9 +2467,8 @@ export async function mountStartupButterflyEngine(
   }
 
   if (!disposed && !externalPaused) {
-    if (document.hidden && !firstFrameNotified) {
-      lastNow = performance.now();
-      step(lastNow);
+    if ((document.hidden || (isAmbient && windowBlurred)) && !firstFrameNotified) {
+      ensureFirstFrame();
     } else {
       kick();
     }

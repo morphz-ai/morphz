@@ -561,16 +561,14 @@ impl SessionHandle {
                 "agent_id": referenced.agent_id,
             }));
         }
+        let attachment_workspace_root = if self.runtime.inner.config.execution_targets.local_enabled {
+            Some(self.runtime.inner.permissions.profile().workspace_root.clone())
+        } else {
+            None
+        };
         let prepared_attachments = crate::model_input::prepare_message_input_imports_for_workspace(
             &self.runtime.inner.config.background_task.artifact_dir,
-            Some(
-                self.runtime
-                    .inner
-                    .permissions
-                    .profile()
-                    .workspace_root
-                    .as_path(),
-            ),
+            attachment_workspace_root.as_deref(),
             &self.id,
             &event_id,
             attachments,

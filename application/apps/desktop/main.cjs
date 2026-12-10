@@ -25,6 +25,7 @@ const {
   safeStorage,
 } = require("electron");
 const { join, isAbsolute } = require("node:path");
+const { tmpdir } = require("node:os");
 const { lstatSync, writeFileSync } = require("node:fs");
 const {
   trustedMainURL,
@@ -45,7 +46,10 @@ const { registerWritingBridge } = require("./writing-bridge.cjs");
 const { createDesktopRuntimeRequest } = require("./runtime-network.cjs");
 const { createScriptExportSaver } = require("./script-export.cjs");
 const { createMessageImageOutput } = require("./message-images.cjs");
-const { createLocalFileOpener } = require("./local-file-links.cjs");
+const {
+  createLocalFileOpener,
+  createRemoteFileOpener,
+} = require("./local-file-links.cjs");
 const { registerDesktopShutdown } = require("./shutdown.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
 const { CloudSessionManager } = require("./cloud-session.cjs");
@@ -902,6 +906,14 @@ else {
                 : edge?.workspaceDir;
             return typeof ws === "string" && ws.trim() ? [ws.trim()] : [];
           },
+        }),
+      );
+      ipcMain.handle(
+        "open-remote-file",
+        createRemoteFileOpener({
+          requireMain,
+          shell,
+          tempDir: tmpdir(),
         }),
       );
       ipcMain.handle("cloud:state", (event) => {

@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createServer } from "node:net";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createAppServer } from "../apps/service/src/http.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import type { SessionTargetFileResult } from "../packages/core/src/session-target-files.js";
+
+const require = createRequire(import.meta.url);
+const { createRemoteFileOpener } = require("../apps/desktop/local-file-links.cjs") as {
+  createRemoteFileOpener: (deps: {
+    requireMain: (event: unknown) => void;
+    shell: {
+      openPath: (path: string) => Promise<string>;
+      showItemInFolder: (path: string) => void;
+    };
+    tempDir: string;
+  }) => (
+    event: unknown,
+    payload: { name: string; sha256: string; mediaType: string; bytes: Uint8Array },
+  ) => Promise<{ action: "opened" | "revealed" | "preview" }>;
+};
+
+test("createRemoteFileOpener routes scripts to preview, installers to reveal, documents to openPath, and enforces validation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-remote-opener-"));
+  const opened: string[] = [];
+  const revealed: string[] = [];
+  const opener = createRemoteFileOpener({
+    requireMain: () => {},
+    shell: {
+      openPath: async (p) => {
+        opened.push(p);
+        return "";
+      },
+      showItemInFolder: (p) => {
+        revealed.push(p);
+      },
+    },
+    tempDir: dir,
+  });
+
+  try {
+    const pyBytes = new Uint8Array(Buffer.from("print('hello')\n"));
+    const pyHash = createHash("sha256").update(pyBytes).digest("hex");
+    assert.deepEqual(
+      await opener({}, { name: "analyze.py", sha256: pyHash, mediaType: "text/plain", bytes: pyBytes }),
+      { action: "preview" },
+    );
+    assert.equal(opened.length, 0);
+    assert.equal(revealed.length, 0);
+
+    const dmgBytes = new Uint8Array(Buffer.from("DMG_PAYLOAD"));
+    const dmgHash = createHash("sha256").update(dmgBytes).digest("hex");
+    assert.deepEqual(
+      await opener({}, { name: "../MorphzInstaller.dmg", sha256: dmgHash, mediaType: "application/octet-stream", bytes: dmgBytes }),
+      { action: "revealed" },
+    );
+    assert.equal(revealed.length, 1);
+    assert.equal(revealed[0]!.endsWith("/MorphzInstaller.dmg"), true);
+    assert.equal(statSync(revealed[0]!).mode & 0o777, 0o600);
+    assert.equal(readFileSync(revealed[0]!).toString(), "DMG_PAYLOAD");
+
+    const pdfBytes = new Uint8Array(Buffer.from("%PDF-1.4\n"));
+    const pdfHash = createHash("sha256").update(pdfBytes).digest("hex");
+    assert.deepEqual(
+      await opener({}, { name: "季度报告.pdf", sha256: pdfHash, mediaType: "application/pdf", bytes: pdfBytes }),
+      { action: "opened" },
+    );
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0]!.endsWith("/季度报告.pdf"), true);
+
+    await assert.rejects(
+      () => opener({}, { name: "bad.pdf", sha256: "not-a-sha256", mediaType: "application/pdf", bytes: pdfBytes }),
+      /校验摘要无效/,
+    );
+    await assert.rejects(
+      () =>
+        opener(
+          {},
+          {
+            name: "huge.bin",
+            sha256: pdfHash,
+            mediaType: "application/octet-stream",
+            bytes: new Uint8Array(32 * 1024 * 1024 + 1),
+          },
+        ),
+      /上限/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/session-files/read streams raw binary with X-Morphz-File-* headers decoded by HttpApplicationClient", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-session-file-http-"));
+  const workspace = new WorkspaceStore(join(dir, "workspace.sqlite"));
+  const payload = Buffer.from("# 中文报告\nhello", "utf8");
+  const expectedSha = createHash("sha256").update(payload).digest("hex");
+  let server: ReturnType<typeof createAppServer> | undefined;
+
+  try {
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    server = createAppServer(workspace, { port, webRoot: "/nonexistent" });
+    await new Promise<void>((resolve) => server!.listen(port, "127.0.0.1", resolve));
+
+    const origin = `http://127.0.0.1:${port}`;
+    const client = new HttpApplicationClient(origin);
+    const boot = (await client.call("platform.bootstrap")) as { csrfToken: string };
+    const options = { identityGeneration: boot.csrfToken };
+
+    const missingSession = await fetch(`${origin}/api/session-files/read`, {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        "Content-Type": "application/json",
+        "X-Morphz-Token": boot.csrfToken,
+      },
+      body: JSON.stringify({
+        projectId: "proj-1",
+        conversationId: "conv-1",
+        path: "report.md",
+      }),
+    });
+    assert.ok(
+      missingSession.status === 404 || missingSession.status === 403 || missingSession.status === 503,
+      `unexpected status ${missingSession.status}`,
+    );
+
+    // Verify HttpApplicationClient binary decoding against a conforming /api/session-files/read endpoint.
+    const { createServer: createHttpServer } = await import("node:http");
+    const mockServer = createHttpServer((req, res) => {
+      if (req.method === "POST" && req.url === "/api/session-files/read") {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": `attachment; filename="report.md"; filename*=UTF-8''${encodeURIComponent("工作报告.md")}`,
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'",
+          "Cache-Control": "private, no-store",
+          "Access-Control-Expose-Headers":
+            "X-Morphz-File-Name, X-Morphz-File-Path, X-Morphz-File-Target-Id, X-Morphz-File-Target-Name, X-Morphz-File-Sha256, X-Morphz-File-Size, X-Morphz-File-Media-Type, Content-Disposition",
+          "X-Morphz-File-Name": encodeURIComponent("工作报告.md"),
+          "X-Morphz-File-Path": encodeURIComponent("/Users/test/workspace/工作报告.md"),
+          "X-Morphz-File-Target-Id": encodeURIComponent("target-mini-m4"),
+          "X-Morphz-File-Target-Name": encodeURIComponent("mini-m4"),
+          "X-Morphz-File-Sha256": expectedSha,
+          "X-Morphz-File-Size": String(payload.byteLength),
+          "X-Morphz-File-Media-Type": encodeURIComponent("text/markdown; charset=utf-8"),
+        });
+        res.end(payload);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+    const mockPort = (mockServer.address() as { port: number }).port;
+    try {
+      const mockClient = new HttpApplicationClient(`http://127.0.0.1:${mockPort}`);
+      const file = (await mockClient.call(
+        "session-files.read",
+        {
+          projectId: "proj-1",
+          conversationId: "conv-1",
+          path: "工作报告.md",
+        },
+        options,
+      )) as SessionTargetFileResult;
+      assert.equal(file.name, "工作报告.md");
+      assert.equal(file.resolvedPath, "/Users/test/workspace/工作报告.md");
+      assert.equal(file.targetId, "target-mini-m4");
+      assert.equal(file.targetName, "mini-m4");
+      assert.equal(file.sha256, expectedSha);
+      assert.equal(file.sizeBytes, payload.byteLength);
+      assert.equal(file.mediaType, "text/markdown; charset=utf-8");
+      assert.deepEqual(Buffer.from(file.bytes), payload);
+    } finally {
+      await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
+  } finally {
+    server?.closeStreams();
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    workspace.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CloudWorkspaceSettings distinguishes active managed sandbox from removable legacy Cloud Sandbox entries", () => {
+  const source = readFileSync(
+    join(import.meta.dirname, "../apps/web/src/CloudWorkspaceSettings.tsx"),
+    "utf8",
+  );
+  assert.match(source, /const isManagedSandbox =\s*sandboxNodeId !== null && sandboxNodeId === node\.id;/);
+  assert.match(source, /const isLegacySandbox =\s*!isManagedSandbox && node\.name === "Cloud Sandbox";/);
+  assert.match(source, /旧云端沙盒/);
+});

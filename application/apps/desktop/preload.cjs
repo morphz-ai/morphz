@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld(
     }),
     openExternal: (url) => ipcRenderer.invoke("open-external", url),
     openLocalFile: (path) => ipcRenderer.invoke("open-local-file", path),
+    openRemoteFile: (payload) => ipcRenderer.invoke("open-remote-file", payload),
     capture: Object.freeze({
       select: (options) => ipcRenderer.invoke("capture:select", options),
       cancel: () => ipcRenderer.invoke("capture:cancel"),
