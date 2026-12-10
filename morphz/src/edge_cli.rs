@@ -79,6 +79,11 @@ pub fn edge_shared_global_args() -> Vec<Arg> {
             .action(ArgAction::SetTrue)
             .global(true)
             .help("Lock this Edge Node strictly inside its workspace regardless of Dashboard permission mode (or set MORPHZ_EDGE_LOCK_WORKSPACE=1)"),
+        Arg::new("no-auto-update")
+            .long("no-auto-update")
+            .action(ArgAction::SetTrue)
+            .global(true)
+            .help("Disable background idle automatic updates for morphz-edge (or set MORPHZ_EDGE_AUTO_UPDATE=0)"),
     ]
 }
 
@@ -328,6 +333,26 @@ pub fn edge_execution_subcommands() -> Vec<Command> {
                     .required(true)
                     .help("Provider-local capability lease ID"),
             ),
+        Command::new("update")
+            .about("Check for and install published morphz-edge updates")
+            .arg(
+                Arg::new("server-url")
+                    .long("server-url")
+                    .value_name("URL")
+                    .help("Morphz Edge gateway base URL (defaults to saved credentials)"),
+            )
+            .arg(
+                Arg::new("check")
+                    .long("check")
+                    .action(ArgAction::SetTrue)
+                    .help("Only check whether a newer binary is available"),
+            )
+            .arg(
+                Arg::new("json")
+                    .long("json")
+                    .action(ArgAction::SetTrue)
+                    .help("Print JSON output"),
+            ),
     ]
 }
 
@@ -534,6 +559,76 @@ pub async fn run_edge_matches(
         println!("Revoked Provider-local Capability Lease: {lease_id}");
         return Ok(());
     }
+    if command == "update" {
+        let child = matches
+            .subcommand_matches("update")
+            .expect("Clap validated the selected subcommand");
+        let check_only = child.get_flag("check");
+        let json = json_output_requested(matches, "update", &ctx);
+        let server_url = child
+            .get_one::<String>("server-url")
+            .cloned()
+            .or_else(|| {
+                EdgeNodeCredentials::load(&credential_path)
+                    .ok()
+                    .map(|creds| creds.server_url)
+            })
+            .unwrap_or_else(|| crate::edge_update::DEFAULT_EDGE_SERVER_URL.to_string());
+        let exe_path = morphz_edge_executable()?;
+        let state_dir = standalone_edge_state_dir()?;
+        let mut report = crate::edge_update::check_or_apply_manual_edge_update(
+            &exe_path,
+            &server_url,
+            &state_dir,
+            check_only,
+            true,
+        )
+        .await?;
+        if report.updated && crate::edge_update::is_standalone_edge_executable(&exe_path) {
+            if let Ok(lock_status) = inspect_edge_node_lock(&credential_path) {
+                if lock_status.running
+                    && lock_status
+                        .holder
+                        .as_ref()
+                        .is_some_and(|holder| holder.owner == "service")
+                {
+                    match service_restart(ctx.entrypoint) {
+                        Ok(()) => report.service_restarted = Some(true),
+                        Err(error) => {
+                            eprintln!("Updated binary, but failed to restart service: {error}");
+                            report.service_restarted = Some(false);
+                        }
+                    }
+                }
+            }
+        }
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            match report.status.as_str() {
+                "up_to_date" => println!(
+                    "morphz-edge ({}) is already up to date ({})",
+                    report.target,
+                    &report.current_sha256[..12]
+                ),
+                "update_available" => println!(
+                    "morphz-edge ({}) update available: {} -> {}",
+                    report.target,
+                    &report.current_sha256[..12],
+                    &report.remote_sha256[..12]
+                ),
+                "updated" => println!(
+                    "Updated morphz-edge ({}) at {}: {} -> {}",
+                    report.target,
+                    report.executable,
+                    &report.current_sha256[..12],
+                    &report.remote_sha256[..12]
+                ),
+                other => println!("morphz-edge update status: {other}"),
+            }
+        }
+        return Ok(());
+    }
 
     let cwd = matches
         .try_get_one::<String>("workspace")
@@ -673,6 +768,9 @@ pub async fn run_edge_matches(
                     workers,
                     full_access,
                     lock_workspace,
+                    auto_update: !matches.get_flag("no-auto-update")
+                        && crate::edge_update::env_auto_update_override()
+                            != Some(crate::edge_update::AutoUpdateEnvOverride::Disabled),
                     re_pair: child.get_flag("re-pair"),
                     credential_path,
                     receipt_path,
@@ -714,6 +812,9 @@ pub async fn run_edge_matches(
             let child = matches
                 .subcommand_matches("run")
                 .expect("Clap validated the selected subcommand");
+            let disable_auto_update = matches.get_flag("no-auto-update")
+                || crate::edge_update::env_auto_update_override()
+                    == Some(crate::edge_update::AutoUpdateEnvOverride::Disabled);
             let running = start_edge_node(
                 runtime,
                 &edge_config,
@@ -723,6 +824,7 @@ pub async fn run_edge_matches(
                     target_name: child.get_one::<String>("target-name").cloned(),
                     workers: child.get_one::<usize>("workers").copied(),
                     lock_workspace,
+                    disable_auto_update,
                     owner: child.get_one::<String>("owner").cloned(),
                 },
             )
@@ -735,6 +837,10 @@ pub async fn run_edge_matches(
         }
         "service-run" => {
             let (_, receipt) = service_receipt.expect("service-run loaded its receipt");
+            let disable_auto_update = !receipt.auto_update
+                || matches.get_flag("no-auto-update")
+                || crate::edge_update::env_auto_update_override()
+                    == Some(crate::edge_update::AutoUpdateEnvOverride::Disabled);
             let running = start_edge_node(
                 runtime,
                 &edge_config,
@@ -744,6 +850,7 @@ pub async fn run_edge_matches(
                     target_name: resolve_service_run_target_name(&receipt),
                     workers: Some(receipt.workers),
                     lock_workspace,
+                    disable_auto_update,
                     owner: Some("service".to_string()),
                 },
             )
@@ -866,9 +973,20 @@ async fn run_until_signal_or_exit(
         }
         res = running.wait_until_stopped() => res,
     };
+    let restart_exe = running.take_pending_exec_restart();
     drop(running);
     match outcome {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if let Some(exe_path) = restart_exe {
+                tracing::info!(
+                    executable = %exe_path.display(),
+                    event_code = "edge.auto_update.exec_replace",
+                    "Replacing running morphz-edge process with newly updated binary"
+                );
+                crate::edge_update::exec_replace_current_process(&exe_path)?;
+            }
+            Ok(())
+        }
         Err(error) => {
             if is_service && error.downcast_ref::<EdgeNodeRevoked>().is_some() {
                 return Ok(());
@@ -1013,6 +1131,9 @@ async fn handle_service_command(
             let workers = child.get_one::<usize>("workers").copied().unwrap_or(2);
             let full_access = child.get_flag("full-access");
             let lock_workspace = lock_workspace_requested(root_matches);
+            let auto_update = !root_matches.get_flag("no-auto-update")
+                && crate::edge_update::env_auto_update_override()
+                    != Some(crate::edge_update::AutoUpdateEnvOverride::Disabled);
             let receipt = init_edge_bootstrap_receipt(
                 credential_path,
                 &receipt_path,
@@ -1021,6 +1142,7 @@ async fn handle_service_command(
                 workers,
                 full_access && !lock_workspace,
                 lock_workspace,
+                auto_update,
             )?;
             println!("Initialized Edge receipt: {}", receipt_path.display());
             println!("Node: {}", receipt.node_id);
@@ -1350,6 +1472,8 @@ fn service_install(receipt_path: &Path, entrypoint: EdgeCliEntrypoint) -> Result
         let plist_str = plist_path.to_string_lossy().into_owned();
         let _ = std::process::Command::new("launchctl")
             .args(["bootout", &service_target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
         run_checked_status("launchctl", &["bootstrap", &gui_domain, &plist_str])?;
         let _ = std::process::Command::new("launchctl")
@@ -1451,6 +1575,8 @@ fn service_stop() -> Result<(), AppError> {
         let service_target = format!("gui/{uid}/{MACOS_LAUNCH_AGENT_LABEL}");
         let _ = std::process::Command::new("launchctl")
             .args(["bootout", &service_target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
         let _ = stop_pidfile_process();
         println!("Stopped morphz-edge service.");
@@ -1490,6 +1616,8 @@ fn service_restart(entrypoint: EdgeCliEntrypoint) -> Result<(), AppError> {
         let plist_str = plist_path.to_string_lossy().into_owned();
         let _ = std::process::Command::new("launchctl")
             .args(["bootout", &service_target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
         run_checked_status("launchctl", &["bootstrap", &gui_domain, &plist_str])?;
         let _ = std::process::Command::new("launchctl")
@@ -1709,7 +1837,8 @@ mod tests {
                 "local-leases",
                 "verify-credentials",
                 "service",
-                "revoke-local-lease"
+                "revoke-local-lease",
+                "update"
             ]
         );
         assert!(!commands.contains(&"pairing-code"));
@@ -1850,6 +1979,7 @@ mod tests {
             workers: 2,
             full_access: false,
             lock_workspace: false,
+            auto_update: true,
             credential_path: PathBuf::from("/var/lib/morphz-edge/credentials.json"),
         }
     }

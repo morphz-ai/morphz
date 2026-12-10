@@ -27,6 +27,7 @@ pub mod controllers;
 pub mod edge_app;
 pub mod edge_cli;
 pub mod edge_node;
+pub mod edge_update;
 pub mod event;
 pub mod execution;
 pub mod execution_target;
