@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,7 +11,7 @@ import { createVirtualFileSystem } from "typescript/unstable/fs";
 import { isFunctionDeclaration, type Node } from "typescript/unstable/ast";
 import react from "@vitejs/plugin-react";
 import { chromium, type BrowserContext, type Page } from "@playwright/test";
-import { createServer, transformWithOxc } from "vite";
+import { build, transformWithOxc } from "vite";
 import {
   currentAppCSSImports,
   mountedAppPostcss,
@@ -116,7 +118,7 @@ import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {CreateDialog as ActualCreateDialog} from '/src/features/creation/CreateDialog.tsx';
-import {FixedCreateDialog} from '/@fs/${resolve("tests/fixtures/create-dialog-778e6b93.tsx")}';
+import {FixedCreateDialog} from 'morphz-test-fixed-creation';
 import {WorkspaceTopbar} from '/src/shell/WorkspaceTopbar.tsx';
 import {scopedStorage,storageScope,draftKey,draftOwner} from '/src/local-preferences.ts';
 ${currentAppCSSImports()}
@@ -258,41 +260,85 @@ test(
   async (context) => {
     const cacheDir = mkdtempSync(join(tmpdir(), "morphz-create-dialog-cache-"));
     context.after(() => rmSync(cacheDir, { recursive: true, force: true }));
-    const server = await createServer({
+    // Both lanes exercise the exact same React, production CSS and fixture
+    // graph. Compile once before navigation rather than depending on Vite's
+    // first-client optimizer which may replace the in-flight module graph.
+    const built = await build({
       configFile: false,
       css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir,
+      mode: "development",
+      define: { "process.env.NODE_ENV": JSON.stringify("development") },
+      build: {
+        write: false,
+        minify: false,
+        cssMinify: false,
+        lib: {
+          entry: "/__creation.tsx",
+          name: "HumanCreationFixture",
+          formats: ["iife"],
+          cssFileName: "creation",
+        },
+      },
       plugins: [
         react(),
         {
           name: "isolated-full-create-dialog",
           resolveId(id) {
             if (id === "/__creation.tsx") return "\0" + id;
+            if (id === "morphz-test-fixed-creation")
+              return resolve("tests/fixtures/create-dialog-778e6b93.tsx");
           },
           async load(id) {
             if (id === "\0/__creation.tsx")
               return transformWithOxc(source, "creation.tsx");
           },
-          configureServer(vite) {
-            vite.middlewares.use(async (request, response, next) => {
-              if (request.url?.split("?")[0] !== "/__creation") return next();
-              response.setHeader("Content-Type", "text/html");
-              response.end(
-                await vite.transformIndexHtml(
-                  request.url,
-                  '<!doctype html><html><head><link rel="icon" href="data:,"></head><body><textarea id="origin" aria-label="fixture origin">原始输入选择</textarea><div id="root"></div><script type="module" src="/__creation.tsx"></script></body></html>',
-                ),
-              );
-            });
-          },
         },
       ],
-      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
     });
-    context.after(() => server.close());
-    await server.listen();
-    const address = server.httpServer!.address();
+    const builds = Array.isArray(built) ? built : [built];
+    assert.equal(builds.length, 1);
+    const compiled = builds[0]!;
+    assert.ok("output" in compiled);
+    const chunks = compiled.output.filter((item) => item.type === "chunk");
+    assert.equal(chunks.length, 1, "no live dependency optimizer at mount");
+    const css = compiled.output.find(
+      (item) => item.type === "asset" && item.fileName === "creation.css",
+    );
+    assert.ok(css?.type === "asset" && typeof css.source === "string");
+    const html = Buffer.from(
+      '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/__creation.css"></head><body><textarea id="origin" aria-label="fixture origin">原始输入选择</textarea><div id="root"></div><script src="/__creation.js"></script></body></html>',
+    );
+    const assets = new Map([
+      ["/__creation?mode=fixed", ["text/html", html] as const],
+      ["/__creation?mode=production", ["text/html", html] as const],
+      [
+        "/__creation.js",
+        ["text/javascript", Buffer.from(chunks[0]!.code)] as const,
+      ],
+      ["/__creation.css", ["text/css", Buffer.from(css.source)] as const],
+    ]);
+    const server = createServer((request, response) => {
+      const asset =
+        request.method === "GET" ? assets.get(request.url ?? "") : undefined;
+      if (!asset) {
+        response.writeHead(404).end();
+        return;
+      }
+      response.setHeader("Content-Type", asset[0] + "; charset=utf-8");
+      response.setHeader("Cache-Control", "no-store");
+      response.end(asset[1]);
+    });
+    context.after(async () => {
+      if (!server.listening) return;
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    const address = server.address();
     assert.ok(address && typeof address !== "string");
     const url = `http://127.0.0.1:${address.port}/__creation`;
     const browser = await chromium.launch({
@@ -347,16 +393,19 @@ test(
         const page = await isolated.newPage();
         page.on("pageerror", (error) => errors.push(error.message));
         page.on("request", (request) => {
-          if (
-            ["fetch", "xhr"].includes(request.resourceType()) &&
-            !request.url().includes("/@vite/")
-          )
+          if (["fetch", "xhr"].includes(request.resourceType()))
             queries.push(request.url());
         });
-        await page.goto(url + `?mode=${mode}`);
-        await page.waitForSelector(
-          kind === "project" ? "dialog[open]" : ".document-draft",
-        );
+        const load = await page.goto(url + `?mode=${mode}`);
+        assert.ok(load?.ok(), `${kind}/${mode}: immutable fixture page`);
+        try {
+          await page.waitForSelector(
+            kind === "project" ? "dialog[open]" : ".document-draft",
+          );
+        } catch (error) {
+          subtest.diagnostic(JSON.stringify({ kind, mode, phase, errors }));
+          throw error;
+        }
         await page.evaluate(() =>
           Reflect.get(window, "creationFixture").settle(),
         );
