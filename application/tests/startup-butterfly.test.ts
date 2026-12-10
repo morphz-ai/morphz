@@ -761,8 +761,15 @@ test(
 
       // 7. Reduced motion fallback + immediate dismiss on blocking error (ready=false)
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.getByRole("button", { name: "重新慢速加载" }).click();
-      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      await pauseRunningBrowserClock(page);
+      try {
+        await page.getByRole("button", { name: "重新慢速加载" }).click();
+        await expect(shell).toHaveCount(1);
+        await page.clock.runFor(300);
+        await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      } finally {
+        await page.clock.resume();
+      }
       await expect(stage).toHaveAttribute("data-fallback", "true");
       await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
       await expect(stage.locator(".startup-butterfly-wordmark")).toBeVisible();
