@@ -19,25 +19,46 @@ test(
     const markdown =
       "[打开修复版预览二维码](artifacts/24frames-wechat-header-fix-20261025.jpg)\n\n[越界](../secret.jpg) [协议](javascript:alert%281%29)";
     const source = `
-import React from 'react';import {createRoot} from 'react-dom/client';
+import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
 import {SafeMarkdown} from '/src/SafeMarkdown.tsx';import {initialWorkspace} from '/@fs/${resolve("packages/core/src/model.ts")}';
 ${currentAppCSSImports()}
-const opened=[],reads=[],fileReads=[],received=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
-window.morphzDesktop={application:{cancel(){},async invoke(envelope){
- if(envelope.method==='session-files.read' && envelope.params.threadId){
+const opened=[],reads=[],fileReads=[],received=[],pickerReads=[],cancelled=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
+let pendingTargets;
+window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(envelope){
+ if(envelope.method==='session-files.read'){
   fileReads.push(structuredClone(envelope.params));
+ }
+ if(envelope.method==='session-files.read' && envelope.params.threadId){
+  if(envelope.params.targetId && envelope.params.targetId!=='TEST-original-node'){
+   return {ok:false,error:{status:403,code:'forbidden',message:'指定的执行节点与原始线程不一致。'}};
+  }
   return {ok:true,value:{name:'original.jpg',resolvedPath:'/fixture/original.jpg',mediaType:'image/jpeg',sha256:'a'.repeat(64),sizeBytes:1,targetId:'TEST-original-node',targetName:'Original',bytes:new Uint8Array([42])}};
  }
  if(envelope.method==='session-files.read'){
   return {ok:false,error:{status:403,code:'forbidden',message:'TEST 无权在原执行节点打开文件'}};
  }
  if(envelope.method!=='session-permissions.read')throw Error('Unexpected write or read '+envelope.method);
+ if(envelope.params.projectId==='TEST-picker'){
+  pickerReads.push({id:envelope.id,scope:structuredClone(envelope.params)});
+  return new Promise(resolve=>{pendingTargets=()=>resolve({ok:true,value:{scope:{...envelope.params,kind:'conversation'},runtimeSessionId:'TEST-picker-session',permissionMode:'request_approval',sandboxMode:'workspace-write',reviewer:'user',source:'runtime',canUpdate:false,readOnlyReason:null,fingerprint:'a'.repeat(64),workspace:{targetId:null,targetName:null,workspaceRoot:null,ready:false,reason:null},targets:[{id:'TEST-other-node',name:'TEST 旧上下文节点',status:'online'}]}});});
+ }
  reads.push(structuredClone(envelope.params));
  if(mode==='forbidden')return {ok:false,error:{status:403,code:'forbidden',message:'TEST 无权读取原会话'}};
  return {ok:true,value:{scope:{...scope,kind:'conversation',...(mode==='wrong-scope'?{conversationId:'TEST-other'}:{})},runtimeSessionId:'TEST-session',permissionMode:'request_approval',sandboxMode:'workspace-write',reviewer:'user',source:'runtime',canUpdate:false,readOnlyReason:null,fingerprint:'a'.repeat(64),workspace:{targetId:mode==='remote'?'target-ssh':'target-default',targetName:'TEST node',workspaceRoot:'/tmp/TEST execution workspace',ready:true,reason:null}}};
 }},async openLocalFile(path){opened.push(path);return {action:'opened'};},async openRemoteFile(file){received.push({name:file.name,bytes:[...file.bytes]});return {action:'opened'};}};
-window.linkFixture={opened,reads,fileReads,received,mode:value=>mode=value};
-createRoot(document.getElementById('root')).render(<main className="app" style={{display:'block',padding:24}}><textarea aria-label="普通草稿" defaultValue="TEST 普通草稿不应改变"/><section className="reply-content" aria-label="原消息"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{throw Error('not a content link')}} resourceScope={scope}>{${JSON.stringify(markdown)}}</SafeMarkdown></section><section aria-label="无执行来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}}>{'[未绑定文件](artifacts/test.jpg)'}</SafeMarkdown></section><section aria-label="历史来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}} resourceScope={{...scope,threadId:'TEST-original-thread',rootTurnId:'TEST-original-root'}}>{'[历史文件](artifacts/original.jpg)'}</SafeMarkdown></section></main>);
+window.linkFixture={opened,reads,fileReads,received,pickerReads,cancelled,finishTargets:()=>pendingTargets(),mode:value=>mode=value};
+function Picker(){
+ const [conversationId,setConversationId]=useState('TEST-old');
+ window.linkFixture.switchScope=()=>setConversationId('TEST-new');
+ return <section aria-label="切换会话的预览"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}} resourceScope={{projectId:'TEST-picker',conversationId}}>{'[打开指定节点文件](morphz://file/TEST-remote?path=artifacts%2Fa.txt)'}</SafeMarkdown></section>;
+}
+createRoot(document.getElementById('root')).render(<main className="app" style={{display:'block',padding:24}}><textarea aria-label="普通草稿" defaultValue="TEST 普通草稿不应改变"/><section className="reply-content" aria-label="原消息"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{throw Error('not a content link')}} resourceScope={scope}>{${JSON.stringify(markdown)}}</SafeMarkdown></section><section aria-label="无执行来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}}>{'[未绑定文件](artifacts/test.jpg)'}</SafeMarkdown></section><section aria-label="历史来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}} resourceScope={{...scope,threadId:'TEST-original-thread',rootTurnId:'TEST-original-root'}}>{${JSON.stringify(
+      [
+        "[历史文件](artifacts/original.jpg)",
+        "[历史指定原节点](morphz://file/TEST-original-node?path=artifacts%2Foriginal.jpg)",
+        "[历史指定其他节点](morphz://file/target-default?path=artifacts%2Foriginal.jpg)",
+      ].join("\n\n"),
+    )}}</SafeMarkdown></section><Picker/></main>);
 `;
     const server = await createServer({
       configFile: false,
@@ -165,7 +186,7 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
         received,
       };
     });
-    assert.deepEqual(beforeHistory.fileReads, []);
+    assert.equal(beforeHistory.fileReads.length, 2);
     assert.deepEqual(beforeHistory.received, []);
     await history.click();
     await expect
@@ -182,6 +203,7 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
         reads: beforeHistory.reads,
         opened: beforeHistory.opened,
         fileReads: [
+          ...beforeHistory.fileReads,
           {
             projectId: "TEST-original-project",
             conversationId: "TEST-original-conversation",
@@ -192,10 +214,100 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
         ],
       },
     );
+    await page
+      .getByRole("button", { name: "历史指定原节点", exact: true })
+      .click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => Reflect.get(window, "linkFixture").received.length),
+      )
+      .toBe(2);
+    await page
+      .getByRole("button", { name: "历史指定其他节点", exact: true })
+      .click();
+    const wrongNode = page.getByRole("dialog", { name: "无法打开文件" });
+    await expect(wrongNode).toContainText("指定的执行节点与原始线程不一致");
+    await expect(wrongNode.getByRole("combobox")).toHaveCount(0);
+    await wrongNode.getByRole("button", { name: "关闭" }).last().click();
+    await expect(wrongNode).toHaveCount(0);
+    const afterHistory = await page.evaluate(() => {
+      const { reads, fileReads, opened, received } = Reflect.get(
+        window,
+        "linkFixture",
+      );
+      return {
+        reads: reads.length,
+        fileReads,
+        opened: opened.length,
+        received: received.length,
+      };
+    });
+    assert.equal(
+      afterHistory.reads,
+      beforeHistory.reads,
+      "historical previews do not load the current workspace",
+    );
+    assert.equal(
+      afterHistory.opened,
+      beforeHistory.opened,
+      "never attempt an unqualified local open",
+    );
+    assert.equal(afterHistory.received, 2);
+    assert.deepEqual(
+      afterHistory.fileReads
+        .slice(-2)
+        .map((item: Record<string, unknown>) => [
+          item.threadId,
+          item.rootTurnId,
+          item.targetId,
+        ]),
+      [
+        ["TEST-original-thread", "TEST-original-root", "TEST-original-node"],
+        ["TEST-original-thread", "TEST-original-root", "target-default"],
+      ],
+    );
     await page.getByRole("button", { name: "未绑定文件", exact: true }).click();
     await expect(
       page.getByRole("region", { name: "无执行来源" }).getByRole("alert"),
     ).toContainText("缺少原会话");
+    const pickerLink = page.getByRole("button", { name: "打开指定节点文件" });
+    assert.deepEqual(
+      await page.evaluate(() => Reflect.get(window, "linkFixture").pickerReads),
+      [],
+    );
+    await pickerLink.click();
+    const picking = page.getByRole("dialog", { name: "无法打开文件" });
+    await expect(picking).toBeVisible();
+    const [pendingPicker] = await page.evaluate(
+      () => Reflect.get(window, "linkFixture").pickerReads,
+    );
+    assert.equal(pendingPicker.scope.conversationId, "TEST-old");
+    await page.evaluate(() => Reflect.get(window, "linkFixture").switchScope());
+    await expect(picking).toHaveCount(0);
+    assert.equal(
+      await page.evaluate(
+        (id) => Reflect.get(window, "linkFixture").cancelled.includes(id),
+        pendingPicker.id,
+      ),
+      true,
+    );
+    await page.evaluate(() =>
+      Reflect.get(window, "linkFixture").finishTargets(),
+    );
+    await pickerLink.click();
+    await expect(picking).toBeVisible();
+    await expect(picking.getByText("TEST 旧上下文节点")).toHaveCount(0);
+    assert.deepEqual(
+      await page.evaluate(() =>
+        Reflect.get(window, "linkFixture").pickerReads.map(
+          (entry: { scope: { conversationId: string } }) =>
+            entry.scope.conversationId,
+        ),
+      ),
+      ["TEST-old", "TEST-new"],
+    );
+    await picking.getByRole("button", { name: "关闭" }).last().click();
+    await expect(picking).toHaveCount(0);
     assert.equal(
       await body.getByRole("button", { name: "越界", exact: true }).count(),
       0,

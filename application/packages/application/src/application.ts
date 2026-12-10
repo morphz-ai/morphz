@@ -3597,8 +3597,12 @@ export class ApplicationSession {
   }
   async addAttachment(raw: unknown) {
     this.active();
-    const { name, data } = z
-      .object({ name: z.string().min(1).max(180), data: z.unknown() })
+    const { name, mime, data } = z
+      .object({
+        name: z.string().min(1).max(180),
+        mime: z.string().max(128).optional(),
+        data: z.unknown(),
+      })
       .strict()
       .parse(raw);
     if (this.options.messageAttachments) {
@@ -3611,6 +3615,7 @@ export class ApplicationSession {
             actor,
             name,
             bytes(data, maxMessageAttachmentBytes),
+            mime,
           ),
       );
     }

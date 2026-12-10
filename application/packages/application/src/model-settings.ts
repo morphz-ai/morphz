@@ -75,6 +75,7 @@ const serviceNames: Record<string, string> = {
   anthropic: "Claude",
   claude: "Claude",
   kimi: "Kimi",
+  "kimi-ai": "Kimi (kimi.ai)",
   antigravity: "Google Antigravity",
   xai: "Grok",
 };
@@ -200,7 +201,8 @@ export class RuntimeModelSettings {
         );
       if (
         !response.ok &&
-        path === "/api/admin/providers/oauth/start" &&
+        (path === "/api/admin/providers/oauth/start" ||
+          /^\/api\/admin\/providers\/oauth\/[^/]+\/continue$/.test(path)) &&
         method === "POST" &&
         response.status !== 401 &&
         response.status !== 403
@@ -239,6 +241,15 @@ export class RuntimeModelSettings {
           throw new DomainError(
             "invalid",
             "本机 OAuth 回调端口被占用，请关闭占用该端口的程序后重试。",
+          );
+        if (
+          detail.includes("expired") ||
+          detail.includes("invalid_grant") ||
+          detail.includes("access_denied")
+        )
+          throw new DomainError(
+            "invalid",
+            "授权已失效、被拒绝或超时，请重新发起账号登录。",
           );
       }
       // Runtime/provider errors can echo keys, URLs or callback codes.
@@ -672,6 +683,7 @@ export class RuntimeModelSettings {
             expires_at: z.string(),
             poll_interval_secs: z.number().nullish(),
             flow: z.string(),
+            callback_mode: z.string().nullish(),
           })
           .parse(
             await call("/api/admin/providers/oauth/start", "POST", {
@@ -703,7 +715,9 @@ export class RuntimeModelSettings {
             userCode: challenge.user_code ?? undefined,
             expiresAt: challenge.expires_at,
             pollSeconds: Math.max(2, challenge.poll_interval_secs ?? 3),
-            manualResponse: challenge.flow === "authorization_code_pkce",
+            manualResponse:
+              challenge.flow === "authorization_code_pkce" &&
+              challenge.callback_mode !== "runtime",
           },
         };
       }

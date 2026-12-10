@@ -241,6 +241,15 @@ export function TextQuoteProvider({
           setOffer(null);
           return;
         }
+        // On touch devices, native selection handles and Copy/Translate menu
+        // already sit right around <pre> selections; avoid sandwiching the code block.
+        if (
+          window.matchMedia?.("(pointer: coarse)").matches &&
+          el?.closest("pre")
+        ) {
+          setOffer(null);
+          return;
+        }
         setOffer(selection);
       });
     };

@@ -289,6 +289,7 @@ interface OAuthConnectionState {
 const OAUTH_SETUP_PRESETS: OAuthSetupPreset[] = [
   { id: 'codex', authAdapter: 'codex-oauth' },
   { id: 'kimi', authAdapter: 'kimi-oauth' },
+  { id: 'kimi-ai', authAdapter: 'kimi-ai-oauth' },
   { id: 'anthropic', authAdapter: 'claude-oauth' },
   { id: 'antigravity', authAdapter: 'antigravity-oauth' },
   { id: 'xai', authAdapter: 'xai-oauth' },
@@ -1965,6 +1966,8 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
                   <strong>{t('providers.remoteBrowserWarning')}</strong>
                   <span>{t('providers.remoteBrowserWarningHint')}</span>
                   {oauthPreparation.preset.id === 'codex' && <code>ssh -N -L 1455:127.0.0.1:1455 &lt;user&gt;@&lt;morphz-host&gt;</code>}
+                  {oauthPreparation.preset.id === 'anthropic' && <code>ssh -N -L 54545:127.0.0.1:54545 &lt;user&gt;@&lt;morphz-host&gt;</code>}
+                  {oauthPreparation.preset.id === 'antigravity' && <code>ssh -N -L 51121:127.0.0.1:51121 &lt;user&gt;@&lt;morphz-host&gt;</code>}
                 </div>
               )}
             </section>

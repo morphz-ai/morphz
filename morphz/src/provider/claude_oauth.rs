@@ -185,43 +185,212 @@ pub(crate) fn finalize_body(mut body: Value) -> Result<Value, String> {
 }
 
 pub(crate) fn betas(body: &Value) -> String {
-    let mut values = vec![
-        "claude-code-20250219",
-        "oauth-2025-04-20",
-        "interleaved-thinking-2025-05-14",
-    ];
-    if body
-        .pointer("/thinking/display")
-        .and_then(Value::as_str)
-        .is_none()
-    {
-        values.push("redact-thinking-2026-02-12");
-    }
-    values.extend([
-        "thinking-token-count-2026-05-13",
-        "context-management-2025-06-27",
-        "prompt-caching-scope-2026-01-05",
-    ]);
     let model = body
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !uses_legacy_system_reminder(model) {
-        values.push("mid-conversation-system-2026-04-07");
+    let haiku_5_5 = is_claude_haiku_5_5(model);
+    let legacy_system = uses_legacy_system_reminder(model);
+    let thinking_kind = thinking_type(body);
+    let display = body
+        .pointer("/thinking/display")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let mut values = Vec::with_capacity(20);
+    if !haiku_5_5 {
+        values.push("claude-code-20250219");
     }
-    if body
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| !tools.is_empty())
-    {
-        values.push("advanced-tool-use-2025-11-20");
+    values.extend(["oauth-2025-04-20", "interleaved-thinking-2025-05-14"]);
+    if display.is_none() {
+        values.push("redact-thinking-2026-02-12");
     }
     values.extend([
-        "effort-2025-11-24",
-        "fallback-credit-2026-06-01",
-        "extended-cache-ttl-2025-04-11",
+        "context-management-2025-06-27",
+        "prompt-caching-scope-2026-01-05",
     ]);
+    if haiku_5_5 {
+        values.push("claude-code-20250219");
+    }
+    if !legacy_system {
+        if claude_model_has_per_turn_effort(model) {
+            values.push("per-turn-control-2026-07-01");
+        }
+        if !is_claude_sonnet_5(model) {
+            values.push("mid-conversation-tool-changes-2026-07-01");
+        }
+    } else if claude_model_has_per_turn_effort(model) {
+        values.push("per-turn-control-2026-07-01");
+    }
+    if body_has_advisor_tool(body) {
+        values.push("advisor-tool-2026-03-01");
+    }
+    values.extend([
+        "tool-provenance-2026-10-26",
+        "thinking-token-count-2026-05-13",
+    ]);
+    if body_uses_advanced_tool_use(body) {
+        values.push("advanced-tool-use-2025-11-20");
+    }
+    if !legacy_system && (claude_model_uses_progress_display(model) || messages_have_clear_at(body))
+    {
+        values.push("mid-conversation-system-clear-at-2026-08-21");
+    }
+    if (!is_claude_haiku(model) || haiku_5_5) && thinking_kind != "disabled" {
+        values.push("effort-2025-11-24");
+    }
+    if body.get("safeguards").is_some() {
+        values.push("dangerous-tool-use-2026-09-03");
+    }
+    if body.get("fallbacks").is_some() {
+        values.push("server-side-fallback-2026-06-01");
+    }
+    if body.get("fallback_credit_token").is_some() || body.get("fallbacks").is_some() {
+        values.push("fallback-credit-2026-06-01");
+    }
+    if body.pointer("/thinking/block_binding").is_some()
+        || (claude_model_uses_progress_display(model) && thinking_kind != "disabled")
+    {
+        values.push("thinking-binding-controls-2026-08-01");
+    }
+    if thinking_kind != "disabled"
+        && display.is_some_and(|value| value.eq_ignore_ascii_case("updates"))
+    {
+        values.push("thinking-display-updates-2026-08-18");
+    }
+    values.push("extended-cache-ttl-2025-04-11");
+    if body.get("thread").is_some_and(Value::is_object) {
+        values.push("message-threads-2026-08-12");
+    }
     values.join(",")
+}
+
+fn canonical_claude_model(model: &str) -> String {
+    let normalized = model.trim().to_ascii_lowercase();
+    normalized
+        .rsplit('/')
+        .next()
+        .unwrap_or(&normalized)
+        .to_string()
+}
+
+fn matches_model_variant(model: &str, prefix: &str) -> bool {
+    model == prefix
+        || model
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('['))
+}
+
+fn is_claude_haiku(model: &str) -> bool {
+    canonical_claude_model(model).contains("haiku")
+}
+
+fn is_claude_opus_5_5(model: &str) -> bool {
+    let model = canonical_claude_model(model);
+    model == "claude-opus-5-5" || model.starts_with("claude-opus-5-5[")
+}
+
+fn is_claude_sonnet_5_5(model: &str) -> bool {
+    matches_model_variant(&canonical_claude_model(model), "claude-sonnet-5-5")
+}
+
+fn is_claude_sonnet_5(model: &str) -> bool {
+    let model = canonical_claude_model(model);
+    !is_claude_sonnet_5_5(&model) && matches_model_variant(&model, "claude-sonnet-5")
+}
+
+fn is_claude_haiku_5_5(model: &str) -> bool {
+    let model = canonical_claude_model(model);
+    matches_model_variant(&model, "claude-haiku-5-5")
+        || matches_model_variant(&model, "claude-haiku-5.5")
+}
+
+fn is_claude_fable_5_1(model: &str) -> bool {
+    let model = canonical_claude_model(model);
+    model.starts_with("claude-fable-5-1") || model.starts_with("claude-fable-5.1")
+}
+
+fn is_claude_fable_5_2(model: &str) -> bool {
+    let model = canonical_claude_model(model);
+    matches_model_variant(&model, "claude-fable-5-2")
+        || matches_model_variant(&model, "claude-fable-5.2")
+}
+
+fn claude_model_has_per_turn_effort(model: &str) -> bool {
+    is_claude_opus_5_5(model)
+        || is_claude_fable_5_1(model)
+        || is_claude_fable_5_2(model)
+        || is_claude_sonnet_5_5(model)
+        || is_claude_haiku_5_5(model)
+}
+
+fn claude_model_uses_progress_display(model: &str) -> bool {
+    is_claude_opus_5_5(model)
+        || is_claude_fable_5_1(model)
+        || is_claude_fable_5_2(model)
+        || is_claude_sonnet_5(model)
+        || is_claude_sonnet_5_5(model)
+        || is_claude_haiku_5_5(model)
+}
+
+fn thinking_type(body: &Value) -> String {
+    body.pointer("/thinking/type")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn messages_have_clear_at(body: &Value) -> bool {
+    body.get("messages")
+        .and_then(Value::as_array)
+        .is_some_and(|messages| {
+            messages
+                .iter()
+                .any(|message| message.get("clear_at").is_some())
+        })
+}
+
+fn body_has_advisor_tool(body: &Value) -> bool {
+    body.get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                tool.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tool_type| {
+                        tool_type
+                            .trim()
+                            .to_ascii_lowercase()
+                            .starts_with("advisor_")
+                    })
+            })
+        })
+}
+
+fn body_uses_advanced_tool_use(body: &Value) -> bool {
+    body.get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                let is_tool_search =
+                    tool.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|tool_type| {
+                            tool_type
+                                .trim()
+                                .to_ascii_lowercase()
+                                .starts_with("tool_search_tool_")
+                        });
+                is_tool_search
+                    || tool
+                        .get("defer_loading")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    || tool.get("input_examples").is_some()
+                    || tool.get("allowed_callers").is_some()
+            })
+        })
 }
 
 pub(crate) fn session_id(body: &Value) -> Option<String> {
@@ -455,11 +624,17 @@ fn last_user_text(body: &Value) -> String {
 }
 
 fn billing_fingerprint(message: &str) -> String {
-    let chars = message.chars().collect::<Vec<_>>();
-    let mut input = String::from("59cf53e54c78");
-    for index in [4, 7, 20] {
-        input.push(chars.get(index).copied().unwrap_or('0'));
+    // Claude Code samples UTF-16 code units rather than scalar values, with
+    // isolated surrogates normalized through UTF-16 lossy decoding.
+    let units = message.encode_utf16().collect::<Vec<_>>();
+    let mut sampled = ['0' as u16; 3];
+    for (slot, index) in sampled.iter_mut().zip([4usize, 7, 20]) {
+        if let Some(&unit) = units.get(index) {
+            *slot = unit;
+        }
     }
+    let mut input = String::from("59cf53e54c78");
+    input.push_str(&String::from_utf16_lossy(&sampled));
     input.push_str(CLAUDE_CLI_VERSION);
     hex_prefix(&Sha256::digest(input.as_bytes()), 3)
 }
@@ -929,7 +1104,7 @@ mod tests {
         let (request, aliases) = adapt_request("claude-opus-5", &context, &tools, request);
 
         assert!(request["system"][0]["text"].as_str().is_some_and(
-            |text| text.starts_with("x-anthropic-billing-header: cc_version=2.1.258.")
+            |text| text.starts_with("x-anthropic-billing-header: cc_version=2.1.321.")
         ));
         assert_eq!(request["system"][1]["text"], CLAUDE_CLI_IDENTITY);
         assert_eq!(request["messages"][1]["role"], "system");
@@ -949,8 +1124,24 @@ mod tests {
         assert!(alias.starts_with("mcp__"));
         assert_eq!(aliases.reverse.get(alias).map(String::as_str), Some("read"));
         let beta = betas(&request);
-        assert!(beta.contains("mid-conversation-system-2026-04-07"));
-        assert!(beta.contains("advanced-tool-use-2025-11-20"));
+        assert!(!beta.contains("mid-conversation-system-2026-04-07"));
+        assert!(beta.contains("tool-provenance-2026-10-26"));
+        assert!(beta.contains("thinking-token-count-2026-05-13"));
+        assert!(beta.contains("mid-conversation-tool-changes-2026-07-01"));
+        assert!(!beta.contains("advanced-tool-use-2025-11-20"));
+        assert!(betas(&json!({
+            "model": "claude-opus-5",
+            "tools": [{"name": "search", "defer_loading": true}]
+        }))
+        .contains("advanced-tool-use-2025-11-20"));
+
+        let utf16_fp = billing_fingerprint("你好😀world!!ok?123456");
+        assert_eq!(utf16_fp.len(), 3);
+        let scalar_fp = {
+            let input = format!("59cf53e54c78000{}", CLAUDE_CLI_VERSION);
+            hex_prefix(&Sha256::digest(input.as_bytes()), 3)
+        };
+        assert_ne!(utf16_fp, scalar_fp);
 
         let request = finalize_body(request).unwrap();
         assert!(request["system"][0]["text"]

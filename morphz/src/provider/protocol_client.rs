@@ -675,9 +675,32 @@ impl ProtocolClient {
         if self.adapter == "claude-code" && protocol == ModelProtocol::AnthropicMessages {
             request = request
                 .header("anthropic-beta", claude_oauth::betas(body))
-                .header("x-client-request-id", claude_oauth::fresh_request_id());
+                .header("x-client-request-id", claude_oauth::fresh_request_id())
+                .header("x-claude-code-request-class", "main")
+                .header("x-claude-code-prompt-id", claude_oauth::fresh_request_id())
+                .header("x-claude-code-sandy-plover", "[]");
             if let Some(session_id) = claude_oauth::session_id(body) {
                 request = request.header("x-claude-code-session-id", session_id);
+            }
+        }
+        if self.adapter == "openai-codex" && protocol == ModelProtocol::OpenaiResponses {
+            if let Some(model) = body
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                let mut hint = format!("model={model}");
+                if let Some(tier) = body
+                    .get("service_tier")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    hint.push_str(";tier=");
+                    hint.push_str(tier);
+                }
+                request = request.header("X-Codex-Routing-Hint", hint);
             }
         }
         request

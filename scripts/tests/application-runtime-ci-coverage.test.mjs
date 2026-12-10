@@ -11,7 +11,7 @@ const workflow = readFileSync(
   new URL("../../.github/workflows/application.yml", import.meta.url),
   "utf8",
 );
-const linuxNodeTest = 'xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1280x1024x24 -noreset" npm test';
+const linuxNodeTest = "bash ../scripts/run-ci-xvfb.sh 1280x1024x24 npm test";
 // Read the authoritative test catalog without connecting to a database,
 // starting a Runtime or treating an installed local binary as CI evidence.
 const cases = testCapabilityPlan({
@@ -773,7 +773,7 @@ function verifyStorageInventory(source) {
     step,
     /continue-on-error|--test-name-pattern|--test-skip-pattern|--test-only/,
   );
-  assert.doesNotMatch(step, /^.*xvfb-run.*\|\|/m);
+  assert.doesNotMatch(step, /^.*run-ci-xvfb.*\|\|/m);
 }
 
 test("the complete PostgreSQL/cloud inventory bounds file scheduling without omitting tests or required capabilities", () => {

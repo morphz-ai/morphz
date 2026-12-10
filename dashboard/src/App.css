@@ -1589,6 +1589,18 @@ button.history-hint:disabled { cursor: wait; opacity: .7; }
 .message-body code { padding: 2px 5px; border-radius: var(--radius-xs); background: var(--surface-strong); color: var(--accent-strong); font-family: var(--mono); font-size: 12px; }
 .message-body pre { margin: 0 0 10px; padding: 11px 13px; overflow-x: hidden; border-radius: var(--radius-sm); background: var(--surface-strong); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .message-body pre code { padding: 0; background: transparent; color: var(--code-text); font-size: 11px; white-space: inherit; overflow-wrap: inherit; word-break: inherit; }
+.message-body .md-code-block { margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-strong); }
+.message-body .md-code-block > pre { margin: 0; border-radius: 0 0 var(--radius-sm) var(--radius-sm); background: transparent; }
+.message-body .md-code-block[data-collapsed="true"] > pre { max-height: 12em; overflow: hidden; }
+.md-code-header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px 5px 12px; border-radius: var(--radius-sm) var(--radius-sm) 0 0; border-bottom: 1px solid var(--border); background: color-mix(in oklab, var(--surface-strong) 92%, var(--surface)); backdrop-filter: blur(8px); }
+.md-code-meta { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: 11px; }
+.md-code-lang { font-weight: 600; color: var(--text-secondary); }
+.md-code-lines { color: var(--muted); font-variant-numeric: tabular-nums; }
+.md-code-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.md-code-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 24px; padding: 2px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); font-size: 11px; font-weight: 500; cursor: pointer; }
+.md-code-btn:hover { background: var(--surface); color: var(--text); }
+.md-code-copy { min-width: 62px; }
+.md-code-copy[data-copied="true"] { color: var(--accent); }
 .message-body hr { margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
 .message-body table { width: 100%; margin-bottom: 10px; border-collapse: collapse; font-size: 12px; }
 .message-body th, .message-body td { padding: 6px 9px; border: 1px solid var(--line); text-align: left; }

@@ -1635,6 +1635,7 @@ async fn assert_oauth_bootstrap_backend(backend_id: &str) {
     let expected = [
         ("codex", "codex-oauth", OAuthFlowKind::AuthorizationCodePkce),
         ("kimi", "kimi-oauth", OAuthFlowKind::DeviceCode),
+        ("kimi-ai", "kimi-ai-oauth", OAuthFlowKind::DeviceCode),
         (
             "anthropic",
             "claude-oauth",

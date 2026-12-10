@@ -15,7 +15,111 @@ import {
 } from "../../managed-artifact-store/src/store.js";
 import type { HumanPlatformAuthority } from "./human-platform-authority.js";
 
-function attachmentMime(name: string, bytes: Uint8Array) {
+const SAFE_MIME_RE = /^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/;
+
+const TEXT_EXTENSION_MIME: Record<string, string> = {
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  html: "text/html",
+  htm: "text/html",
+  css: "text/css",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  json: "application/json",
+  jsonl: "application/x-ndjson",
+  xml: "application/xml",
+  yaml: "application/yaml",
+  yml: "application/yaml",
+  js: "text/javascript",
+  mjs: "text/javascript",
+  cjs: "text/javascript",
+  ts: "text/typescript",
+  tsx: "text/typescript",
+  jsx: "text/jsx",
+  svg: "image/svg+xml",
+  py: "text/plain",
+  rs: "text/plain",
+  go: "text/plain",
+  java: "text/plain",
+  c: "text/plain",
+  cc: "text/plain",
+  cpp: "text/plain",
+  h: "text/plain",
+  hpp: "text/plain",
+  sh: "text/plain",
+  bash: "text/plain",
+  zsh: "text/plain",
+  sql: "text/plain",
+  toml: "text/plain",
+  ini: "text/plain",
+  conf: "text/plain",
+  log: "text/plain",
+  env: "text/plain",
+  vue: "text/plain",
+  rb: "text/plain",
+  php: "text/plain",
+  swift: "text/plain",
+  kt: "text/plain",
+};
+
+const BINARY_EXTENSION_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  pdf: "application/pdf",
+  zip: "application/zip",
+  gz: "application/gzip",
+  tgz: "application/gzip",
+  tar: "application/x-tar",
+  "7z": "application/x-7z-compressed",
+  rar: "application/vnd.rar",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  wasm: "application/wasm",
+};
+
+function isValidUtf8Text(data: Buffer): boolean {
+  if (data.includes(0)) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeDeclaredMime(declaredMime?: string): string | null {
+  if (!declaredMime) return null;
+  const trimmed = declaredMime.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (
+    !trimmed ||
+    trimmed.length > 128 ||
+    !SAFE_MIME_RE.test(trimmed) ||
+    trimmed === "application/octet-stream"
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function attachmentMime(name: string, bytes: Uint8Array, declaredMime?: string) {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const sizeIssue = messageAttachmentSizeIssue({ name, size: data.length });
   if (sizeIssue) throw new DomainError("invalid", sizeIssue);
@@ -23,35 +127,42 @@ function attachmentMime(name: string, bytes: Uint8Array) {
     /\.png$/i.test(name) &&
     data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
   )
-    return "image/png" as const;
+    return "image/png";
   if (
     /\.jpe?g$/i.test(name) &&
     data.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex"))
   )
-    return "image/jpeg" as const;
+    return "image/jpeg";
   if (
     /\.webp$/i.test(name) &&
     data.subarray(0, 4).toString() === "RIFF" &&
     data.subarray(8, 12).toString() === "WEBP"
   )
-    return "image/webp" as const;
+    return "image/webp";
+  if (
+    /\.gif$/i.test(name) &&
+    (data.subarray(0, 6).toString() === "GIF89a" ||
+      data.subarray(0, 6).toString() === "GIF87a")
+  )
+    return "image/gif";
   if (/\.pdf$/i.test(name) && data.subarray(0, 5).toString() === "%PDF-")
-    return "application/pdf" as const;
-  if (/\.(txt|md|markdown)$/i.test(name)) {
-    try {
-      new TextDecoder("utf-8", { fatal: true }).decode(data);
-    } catch {
-      throw new DomainError("invalid", "请使用 UTF-8 文本文件。");
-    }
-    if (data.includes(0)) throw new DomainError("invalid", "这不是文本文件。");
-    return /\.txt$/i.test(name)
-      ? ("text/plain" as const)
-      : ("text/markdown" as const);
+    return "application/pdf";
+
+  const extMatch = /\.([a-z0-9]+)$/i.exec(name.trim());
+  const ext = extMatch?.[1]?.toLowerCase() ?? "";
+  if (ext && ext in TEXT_EXTENSION_MIME) {
+    return isValidUtf8Text(data)
+      ? TEXT_EXTENSION_MIME[ext]!
+      : "application/octet-stream";
   }
-  throw new DomainError(
-    "invalid",
-    "支持 PNG、JPEG、WebP、PDF、TXT 和 Markdown 附件。",
-  );
+  if (ext && ext in BINARY_EXTENSION_MIME) {
+    return BINARY_EXTENSION_MIME[ext]!;
+  }
+  const normalizedDeclared = normalizeDeclaredMime(declaredMime);
+  if (normalizedDeclared) {
+    return normalizedDeclared;
+  }
+  return isValidUtf8Text(data) ? "text/plain" : "application/octet-stream";
 }
 
 type Issued = StorePrincipal & {
@@ -164,9 +275,14 @@ export class MessageAttachmentService {
     return identity.principalId;
   }
 
-  async upload(actor: PlatformActor, name: string, bytes: Uint8Array) {
+  async upload(
+    actor: PlatformActor,
+    name: string,
+    bytes: Uint8Array,
+    declaredMime?: string,
+  ) {
     const principalId = await this.principal(actor);
-    const mime = attachmentMime(name, bytes);
+    const mime = attachmentMime(name, bytes, declaredMime);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const assetId = createHash("sha256")
       .update(`${mime}\0${sha256}`)

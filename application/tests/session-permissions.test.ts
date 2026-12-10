@@ -837,12 +837,10 @@ test("个人云端工作空间在 reason 为 target_selection_required 时自动
   });
   const domains = await openApplicationDomainsHost(directory, store);
   try {
-    const { RuntimeBridge } = await import(
-      "../packages/application/src/runtime.js"
-    );
-    const { Application } = await import(
-      "../packages/application/src/application.js"
-    );
+    const { RuntimeBridge } =
+      await import("../packages/application/src/runtime.js");
+    const { Application } =
+      await import("../packages/application/src/application.js");
     const namespace = randomUUID();
     const patchCalls: Array<{ path: string; body: unknown }> = [];
     let defaultTargetId: string | null = null;
@@ -983,12 +981,10 @@ test("personal cloud workspace prefers an online local Edge node over Cloud Sand
   });
   const domains = await openApplicationDomainsHost(directory, store);
   try {
-    const { RuntimeBridge } = await import(
-      "../packages/application/src/runtime.js"
-    );
-    const { Application } = await import(
-      "../packages/application/src/application.js"
-    );
+    const { RuntimeBridge } =
+      await import("../packages/application/src/runtime.js");
+    const { Application } =
+      await import("../packages/application/src/application.js");
     const namespace = randomUUID();
     const patchCalls: Array<{ path: string; body: unknown }> = [];
     let defaultTargetId: string | null = null;
@@ -1175,9 +1171,7 @@ test("个人云端代理开启 allowCloudOwnerModelSettings 且持 cloudProxyAut
       internalHosts: ["app.internal"],
     },
   });
-  await new Promise<void>((resolve) =>
-    server.listen(0, "127.0.0.1", resolve),
-  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
   const origin = `http://127.0.0.1:${port}`;
   try {
@@ -1266,18 +1260,18 @@ test("readSessionPermissions 与 readSessionEvaluation 并发读取互不阻塞�
 });
 
 test("personal cloud workspace falls back to Cloud Sandbox when local Edge node is offline", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "morphz-cloud-fallback-target-"));
+  const directory = mkdtempSync(
+    join(tmpdir(), "morphz-cloud-fallback-target-"),
+  );
   const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
     mode: "transport",
   });
   const domains = await openApplicationDomainsHost(directory, store);
   try {
-    const { RuntimeBridge } = await import(
-      "../packages/application/src/runtime.js"
-    );
-    const { Application } = await import(
-      "../packages/application/src/application.js"
-    );
+    const { RuntimeBridge } =
+      await import("../packages/application/src/runtime.js");
+    const { Application } =
+      await import("../packages/application/src/application.js");
     const namespace = randomUUID();
     const patchCalls: Array<{ path: string; body: unknown }> = [];
     let defaultTargetId: string | null = null;
@@ -1409,18 +1403,18 @@ test("personal cloud workspace falls back to Cloud Sandbox when local Edge node 
 });
 
 test("sessionPermissions 过滤已移除（revoked）的节点目标并在其仍为当前有效目标时标记不可用", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "morphz-revoked-target-filter-"));
+  const directory = mkdtempSync(
+    join(tmpdir(), "morphz-revoked-target-filter-"),
+  );
   const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
     mode: "transport",
   });
   const domains = await openApplicationDomainsHost(directory, store);
   try {
-    const { RuntimeBridge } = await import(
-      "../packages/application/src/runtime.js"
-    );
-    const { Application } = await import(
-      "../packages/application/src/application.js"
-    );
+    const { RuntimeBridge } =
+      await import("../packages/application/src/runtime.js");
+    const { Application } =
+      await import("../packages/application/src/application.js");
     const namespace = randomUUID();
     const cloudBridge = new RuntimeBridge(
       store,
@@ -1562,12 +1556,10 @@ test("readSessionPermissions 与 updateSessionPermissions 优先解析 Cloud San
   });
   const domains = await openApplicationDomainsHost(directory, store);
   try {
-    const { RuntimeBridge } = await import(
-      "../packages/application/src/runtime.js"
-    );
-    const { Application } = await import(
-      "../packages/application/src/application.js"
-    );
+    const { RuntimeBridge } =
+      await import("../packages/application/src/runtime.js");
+    const { Application } =
+      await import("../packages/application/src/application.js");
     const namespace = randomUUID();
     let defaultTargetId: string | null = "target-node_sb_polluted-workspace";
     const cloudBridge = new RuntimeBridge(
@@ -1684,7 +1676,10 @@ test("readSessionPermissions 与 updateSessionPermissions 优先解析 Cloud San
         projectId: dialogueId,
         conversationId: dialogueId,
       });
-      assert.equal(first.workspace.targetId, "target-node_sb_polluted-workspace");
+      assert.equal(
+        first.workspace.targetId,
+        "target-node_sb_polluted-workspace",
+      );
       assert.equal(first.workspace.targetName, "Cloud Sandbox");
       assert.deepEqual(
         first.targets.map((target) => ({
@@ -1739,18 +1734,18 @@ test("readSessionPermissions 与 updateSessionPermissions 优先解析 Cloud San
 });
 
 test("当 /api/edge/nodes 瞬时失败时，/workspace 下十六进制容器 ID 仍兜底识别为 Cloud Sandbox", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "morphz-perms-sandbox-fallback-"));
+  const directory = mkdtempSync(
+    join(tmpdir(), "morphz-perms-sandbox-fallback-"),
+  );
   const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
     mode: "transport",
   });
   const domains = await openApplicationDomainsHost(directory, store);
   try {
-    const { RuntimeBridge } = await import(
-      "../packages/application/src/runtime.js"
-    );
-    const { Application } = await import(
-      "../packages/application/src/application.js"
-    );
+    const { RuntimeBridge } =
+      await import("../packages/application/src/runtime.js");
+    const { Application } =
+      await import("../packages/application/src/application.js");
     const namespace = randomUUID();
     const containerId =
       "b9814f0c9c1627960bc03d66a3512714b65701b621dac54dbfc3d8d0a6cd8e18";
@@ -1829,7 +1824,10 @@ test("当 /api/edge/nodes 瞬时失败时，/workspace 下十六进制容器 ID 
         projectId: dialogueId,
         conversationId: dialogueId,
       });
-      assert.equal(snapshot.workspace.targetId, "target-node_sb_down-workspace");
+      assert.equal(
+        snapshot.workspace.targetId,
+        "target-node_sb_down-workspace",
+      );
       assert.equal(snapshot.workspace.targetName, "Cloud Sandbox");
       assert.equal(snapshot.targets[0]?.name, "Cloud Sandbox");
     } finally {
@@ -1840,4 +1838,324 @@ test("当 /api/edge/nodes 瞬时失败时，/workspace 下十六进制容器 ID 
     store.close();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("云端会话在休眠沙盒或未选中状态下自动绑定单个云端沙盒（本地在线优先且不覆盖已有选择）", async () => {
+  const scenarios = [
+    {
+      name: "休眠容器哈希沙盒自动绑定",
+      reason: "no_ready_targets",
+      initialTargetId: null as string | null,
+      targets: [
+        {
+          id: "target-sb-1",
+          name: "a1b2c3d4e5f6a7b8c9d0",
+          kind: "edge_node",
+          provider_node_id: "node_sb_sleep",
+          status: "offline",
+          workspace_root: "/workspace",
+        },
+      ],
+      expectedBound: "target-sb-1",
+    },
+    {
+      name: "同时存在在线本地节点与沙盒时优先绑定在线本地节点",
+      reason: "explicit_selection_required",
+      initialTargetId: null as string | null,
+      targets: [
+        {
+          id: "target-sb-1",
+          name: "Cloud Sandbox",
+          kind: "edge_node",
+          provider_node_id: "node_sb",
+          status: "online",
+          workspace_root: "/workspace",
+        },
+        {
+          id: "target-local-1",
+          name: "Mac Studio",
+          kind: "edge_node",
+          provider_node_id: "node_local",
+          status: "online",
+          workspace_root: "/Users/me",
+        },
+      ],
+      expectedBound: "target-local-1",
+    },
+    {
+      name: "已有选中目标时不覆盖",
+      reason: "ready",
+      initialTargetId: "target-local-1",
+      targets: [
+        {
+          id: "target-local-1",
+          name: "Mac Studio",
+          kind: "edge_node",
+          provider_node_id: "node_local",
+          status: "online",
+          workspace_root: "/Users/me",
+        },
+      ],
+      expectedBound: "target-local-1",
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const directory = mkdtempSync(join(tmpdir(), "morphz-perms-autobind-"));
+    const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
+      mode: "transport",
+    });
+    const domains = await openApplicationDomainsHost(directory, store);
+    try {
+      const { RuntimeBridge } =
+        await import("../packages/application/src/runtime.js");
+      const { Application } =
+        await import("../packages/application/src/application.js");
+      const namespace = randomUUID();
+      let defaultTargetId = scenario.initialTargetId;
+      let patchCalls = 0;
+      const cloudBridge = new RuntimeBridge(
+        store,
+        { url: "https://runtime.invalid", token: "tok", namespace },
+        undefined,
+        false,
+        {
+          allowCloudOwnerModelSettings: true,
+          request: async (url, init) => {
+            const path = new URL(
+              typeof url === "string"
+                ? url
+                : url instanceof URL
+                  ? url.href
+                  : url.url,
+            ).pathname;
+            const method = init?.method ?? "GET";
+            const body =
+              typeof init?.body === "string" ? JSON.parse(init.body) : null;
+            const reply = (value: unknown, status = 200) =>
+              new Response(JSON.stringify(value), {
+                status,
+                headers: { "Content-Type": "application/json" },
+              });
+            if (path === "/api/admin/status") {
+              return reply({
+                model: "deepseek-flash",
+                permission_mode: "request_approval",
+                sandbox_mode: "workspace-write",
+                reviewer: "user",
+              });
+            }
+            if (path === "/api/edge/nodes") {
+              return reply({ nodes: [] });
+            }
+            if (path.endsWith("/execution-targets")) {
+              return reply({
+                session_id: path.split("/")[3]!,
+                selected_target_id: defaultTargetId,
+                effective_target_id: defaultTargetId,
+                ready: defaultTargetId != null,
+                reason: scenario.reason,
+                targets: scenario.targets,
+              });
+            }
+            if (path.endsWith("/policy") && method === "PATCH") {
+              patchCalls++;
+              defaultTargetId = body.default_target_id ?? null;
+            }
+            return reply({
+              id: path.split("/")[3]!,
+              context_id: `mw-context-${namespace}`,
+              permission_mode: "request_approval",
+              sandbox_mode: null,
+              default_target_id: defaultTargetId,
+            });
+          },
+        },
+      );
+      await cloudBridge.stop();
+      const binding = domains.bindRuntime(cloudBridge);
+      const application = new Application(store, {
+        runtime: cloudBridge,
+        platformWork: domains.work,
+        workspaceChanges: domains.workspaceChanges,
+      });
+      const session = application.session(localAccess);
+      try {
+        const { dialogueId } = await session.ensurePlatformSpaces();
+        const snapshot = await session.readSessionPermissions({
+          projectId: dialogueId,
+          conversationId: dialogueId,
+        });
+        assert.equal(
+          snapshot.workspace.targetId,
+          scenario.expectedBound,
+          scenario.name,
+        );
+        assert.equal(
+          patchCalls,
+          scenario.initialTargetId == null ? 1 : 0,
+          scenario.name,
+        );
+      } finally {
+        await domains.unbindRuntime(binding.authority);
+      }
+    } finally {
+      await domains.close();
+      store.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test("resolveAutoSandboxDecision 准确处理单沙盒切换、自动启用与用户停用抑制", async () => {
+  const { resolveAutoSandboxDecision } =
+    await import("../apps/web/src/auto-sandbox-policy.js");
+  assert.deepEqual(
+    resolveAutoSandboxDecision({
+      cloudWorkspace: false,
+      canUpdate: true,
+      targets: [],
+    }),
+    { kind: "none" },
+  );
+  assert.deepEqual(
+    resolveAutoSandboxDecision({
+      cloudWorkspace: true,
+      canUpdate: true,
+      targets: [],
+      desktopEdgeBusy: true,
+    }),
+    { kind: "none" },
+  );
+  assert.deepEqual(
+    resolveAutoSandboxDecision({
+      cloudWorkspace: true,
+      canUpdate: true,
+      targets: [],
+      suppressedByUser: true,
+    }),
+    { kind: "none" },
+  );
+  assert.deepEqual(
+    resolveAutoSandboxDecision({
+      cloudWorkspace: true,
+      canUpdate: true,
+      targets: [],
+    }),
+    { kind: "enable_sandbox" },
+  );
+  assert.deepEqual(
+    resolveAutoSandboxDecision({
+      cloudWorkspace: true,
+      canUpdate: true,
+      targets: [
+        {
+          id: "target-sb",
+          name: "9f4e2a1b8c7d1234",
+          status: "offline",
+          workspaceRoot: "/workspace",
+        },
+      ],
+    }),
+    { kind: "bind_target", targetId: "target-sb" },
+  );
+  assert.deepEqual(
+    resolveAutoSandboxDecision({
+      cloudWorkspace: true,
+      canUpdate: true,
+      targets: [
+        {
+          id: "target-sb",
+          name: "Cloud Sandbox",
+          status: "online",
+          workspaceRoot: "/workspace",
+        },
+        {
+          id: "target-mac",
+          name: "Studio Mac",
+          status: "online",
+          workspaceRoot: "/Users/me",
+        },
+      ],
+    }),
+    { kind: "none" },
+  );
+  assert.deepEqual(
+    resolveAutoSandboxDecision({
+      cloudWorkspace: true,
+      canUpdate: true,
+      manualOverride: true,
+      targets: [
+        {
+          id: "target-sb",
+          name: "Cloud Sandbox",
+          status: "online",
+          workspaceRoot: "/workspace",
+        },
+      ],
+    }),
+    { kind: "none" },
+  );
+});
+
+test("迟到的沙盒状态不能在原会话或用户授权已经变化后开启沙盒", async () => {
+  const { autoEnableCloudSandboxIfCurrent } =
+    await import("../apps/web/src/auto-sandbox-policy.js");
+  const disabled = {
+    available: true,
+    enabled: false,
+    running: false,
+    nodeId: null,
+    quota: {
+      sandboxEnabled: true,
+      maxSandboxes: 1,
+      allowedSandboxInstanceTypes: [],
+    },
+  };
+  let current = true;
+  let writes = 0;
+  const enable = async () => {
+    writes++;
+    return { ...disabled, enabled: true };
+  };
+  let resolveStatus!: (value: typeof disabled) => void;
+  const pending = new Promise<typeof disabled>((resolve) => {
+    resolveStatus = resolve;
+  });
+  const request = autoEnableCloudSandboxIfCurrent(
+    () => current,
+    () => pending,
+    enable,
+  );
+  current = false;
+  resolveStatus(disabled);
+  assert.equal(await request, "stale");
+  assert.equal(writes, 0);
+  assert.equal(
+    await autoEnableCloudSandboxIfCurrent(
+      () => current,
+      () => assert.fail("the old owner should not even read sandbox status"),
+      enable,
+    ),
+    "stale",
+  );
+  current = true;
+  assert.equal(
+    await autoEnableCloudSandboxIfCurrent(
+      () => current,
+      async () => ({ ...disabled, enabled: true }),
+      enable,
+    ),
+    "already_enabled",
+  );
+  assert.equal(writes, 0);
+  assert.equal(
+    await autoEnableCloudSandboxIfCurrent(
+      () => current,
+      async () => disabled,
+      enable,
+    ),
+    "enabled",
+  );
+  assert.equal(writes, 1);
 });

@@ -30,6 +30,7 @@
     flex: 0 1 30dvh;
     min-height: 0;
     overflow: auto;
+    overflow-anchor: none;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
     position: relative;

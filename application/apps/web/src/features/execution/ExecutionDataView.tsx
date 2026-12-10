@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, Copy } from "lucide-react";
 import type { ExecutionSnapshot } from "../../../../../packages/core/src/execution.js";
 import {
   executionJSON,
@@ -6,6 +7,7 @@ import {
   executionReferenceField,
   type ExecutionJSON,
 } from "./execution-json.js";
+import { copyText } from "../../clipboard-text.js";
 import { Button } from "../../components/ui/index.js";
 
 function LazyDetails({
@@ -172,6 +174,29 @@ export function ExecutionDataView({
     [text, truncated],
   );
   const [raw, setRaw] = useState(false);
+  const [copiedRaw, setCopiedRaw] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copyRawButton = text ? (
+    <Button
+      unstyled
+      type="button"
+      className="execution-data-copy"
+      onClick={() => {
+        void copyText(text).then(() => {
+          setCopiedRaw(true);
+          clearTimeout(copyTimer.current);
+          copyTimer.current = setTimeout(() => setCopiedRaw(false), 1800);
+        });
+      }}
+    >
+      {copiedRaw ? (
+        <Check size={12} aria-hidden="true" />
+      ) : (
+        <Copy size={12} aria-hidden="true" />
+      )}
+      <span>{copiedRaw ? "已复制" : "复制"}</span>
+    </Button>
+  ) : null;
   const entries = parsed?.kind === "object" ? parsed.entries : undefined;
   const visible = entries?.filter(
     (entry) => !executionReferenceField(entry.key),
@@ -212,9 +237,13 @@ export function ExecutionDataView({
           >
             Raw
           </Button>
+          {copyRawButton}
         </div>
       ) : (
-        <small className="execution-data-format">原始文本</small>
+        <div className="execution-data-modes">
+          <small className="execution-data-format">原始文本</small>
+          {copyRawButton}
+        </div>
       )}
       {raw || !parsed ? (
         <pre className="execution-data-raw">{text || emptyText}</pre>

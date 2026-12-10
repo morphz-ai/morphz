@@ -2339,6 +2339,7 @@ export function useWorkspace() {
       "attachment.add",
       {
         name: file.name,
+        ...(file.type ? { mime: file.type.slice(0, 128) } : {}),
         data: new Uint8Array(await file.arrayBuffer()),
       },
       { identityGeneration: identity.csrfToken },

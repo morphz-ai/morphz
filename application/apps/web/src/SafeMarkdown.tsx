@@ -21,12 +21,18 @@ import {
   localFileLink,
   relativeFileLink,
   resolveWorkspaceFileLink,
+  targetFileLink,
   contentReferenceLinks,
   resourceLinkError,
+  sessionPermissionsReadScope,
 } from "./resource-links.js";
-import { applicationCall } from "./application-transport.js";
+import {
+  applicationCall,
+  applicationIdentity,
+} from "./application-transport.js";
 import {
   sessionPermissionsSnapshotSchema,
+  type SessionExecutionTarget,
   type SessionPermissionsRead,
 } from "../../../packages/core/src/session-permissions.js";
 import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
@@ -42,6 +48,7 @@ type MarkdownResourceScope = SessionPermissionsRead & {
   threadId?: string;
   rootTurnId?: string;
 };
+const noPreviewTargets: readonly SessionExecutionTarget[] = [];
 
 const MarkdownScope = createContext<{
   state: Workspace;
@@ -182,24 +189,29 @@ function Link({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const target = contentLink(href);
+  const targetFile = targetFileLink(href);
   const path = localFileLink(href);
   const relative = relativeFileLink(href);
-  if (target || path || relative)
+  if (target || targetFile || path || relative)
     return (
       <>
         <Button
           unstyled
-          className={`inline-object-link${path || relative ? " markdown-file-link" : ""}`}
+          className={`inline-object-link${targetFile || path || relative ? " markdown-file-link" : ""}`}
           aria-busy={busy || undefined}
           disabled={busy}
           title={
             target
               ? `打开内容${target.revision ? ` · v${target.revision}` : ""}`
-              : resourceScope && !window.morphzDesktop
-                ? `点击预览或下载：${relative ?? path}`
-                : relative
-                  ? `打开工作目录文件：${relative}`
-                  : `打开文件：${path}`
+              : targetFile
+                ? resourceScope && !window.morphzDesktop
+                  ? `点击预览或下载：${targetFile.path}`
+                  : `打开文件：${targetFile.path}`
+                : resourceScope && !window.morphzDesktop
+                  ? `点击预览或下载：${relative ?? path}`
+                  : relative
+                    ? `打开工作目录文件：${relative}`
+                    : `打开文件：${path}`
           }
           onClick={async () => {
             if (busy) return;
@@ -208,24 +220,100 @@ function Link({
             try {
               if (target) await onOpen(target.id, target.revision);
               else {
-                const requestedPath = path ?? relative!;
+                const requestedPath = targetFile?.path ?? path ?? relative!;
+                const explicitTargetId = targetFile?.targetId;
                 // Desktop's current workspace describes where new work goes,
                 // not the node that produced this historical message.
                 if (resourceScope?.threadId || resourceScope?.rootTurnId) {
                   if (!openRemoteFile)
                     throw new Error("无法验证原始线程的执行节点。");
-                  await openRemoteFile({ path: requestedPath });
+                  // An explicit link can name the source, not override it.
+                  // Runtime accepts the target only if it agrees with the thread.
+                  await openRemoteFile({
+                    path: requestedPath,
+                    targetId: explicitTargetId,
+                  });
                   return;
                 }
+                const targetRelative = targetFile
+                  ? relativeFileLink(targetFile.path)
+                  : relative;
+                const targetAbsPath = targetFile
+                  ? targetRelative
+                    ? undefined
+                    : targetFile.path
+                  : path;
                 if (window.morphzDesktop?.openLocalFile) {
-                  let localPath = path;
-                  let resolvedTargetId: string | undefined;
+                  let localPath = targetAbsPath;
                   let canOpenLocally = true;
                   const cloudState = window.morphzDesktop.cloud
                     ? await window.morphzDesktop.cloud.state().catch(() => null)
                     : null;
                   const inCloudMode = cloudState?.mode === "cloud";
-                  if (relative || inCloudMode) {
+
+                  if (explicitTargetId) {
+                    const edgeIsLocalMatch =
+                      inCloudMode &&
+                      cloudState &&
+                      (cloudState.edge.state === "managed_online" ||
+                        cloudState.edge.state === "attached_external") &&
+                      cloudState.edge.targetId === explicitTargetId;
+                    const localHostMatch =
+                      !inCloudMode && explicitTargetId === "target-default";
+                    if (!edgeIsLocalMatch && !localHostMatch) {
+                      canOpenLocally = false;
+                    } else if (resourceScope) {
+                      const permissions =
+                        sessionPermissionsSnapshotSchema.parse(
+                          await applicationCall(
+                            "session-permissions.read",
+                            sessionPermissionsReadScope(resourceScope),
+                          ),
+                        );
+                      const matchedTarget = permissions.targets.find(
+                        (item) => item.id === explicitTargetId,
+                      );
+                      const effectiveRoot =
+                        matchedTarget?.workspaceRoot ??
+                        (permissions.workspace.targetId === explicitTargetId
+                          ? permissions.workspace.workspaceRoot
+                          : null);
+                      if (
+                        permissions.scope.projectId !==
+                          resourceScope.projectId ||
+                        permissions.scope.conversationId !==
+                          resourceScope.conversationId ||
+                        !effectiveRoot
+                      ) {
+                        canOpenLocally = false;
+                      } else if (targetRelative) {
+                        localPath = resolveWorkspaceFileLink(
+                          targetRelative,
+                          effectiveRoot,
+                        );
+                        if (!localPath) {
+                          throw new Error("相对文件地址无效，文件未打开。");
+                        }
+                      } else if (localPath) {
+                        const rawRoot = effectiveRoot.replace(/\\/g, "/");
+                        const root =
+                          rawRoot === "/" ? "/" : rawRoot.replace(/\/+$/u, "");
+                        const normalized = localPath
+                          .replace(/\\/g, "/")
+                          .replace(/\/+$/u, "");
+                        const prefix = root === "/" ? "/" : `${root}/`;
+                        const insideRoot =
+                          root.length > 0 &&
+                          (normalized === root ||
+                            normalized.startsWith(prefix));
+                        if (!insideRoot) {
+                          canOpenLocally = false;
+                        }
+                      }
+                    } else if (targetRelative) {
+                      canOpenLocally = false;
+                    }
+                  } else if (targetRelative || inCloudMode) {
                     if (!resourceScope) {
                       throw new Error(
                         inCloudMode
@@ -236,11 +324,9 @@ function Link({
                     const permissions = sessionPermissionsSnapshotSchema.parse(
                       await applicationCall(
                         "session-permissions.read",
-                        resourceScope,
+                        sessionPermissionsReadScope(resourceScope),
                       ),
                     );
-                    resolvedTargetId =
-                      permissions.workspace.targetId ?? undefined;
                     let allowedLocalTarget =
                       permissions.workspace.targetId === "target-default";
                     if (
@@ -264,9 +350,9 @@ function Link({
                       !permissions.workspace.workspaceRoot
                     ) {
                       canOpenLocally = false;
-                    } else if (relative) {
+                    } else if (targetRelative) {
                       localPath = resolveWorkspaceFileLink(
-                        relative,
+                        targetRelative,
                         permissions.workspace.workspaceRoot,
                       );
                       if (!localPath) {
@@ -303,7 +389,9 @@ function Link({
                   if (resourceScope && openRemoteFile) {
                     await openRemoteFile({
                       path: requestedPath,
-                      targetId: resolvedTargetId,
+                      ...(explicitTargetId
+                        ? { targetId: explicitTargetId }
+                        : {}),
                     });
                     return;
                   }
@@ -312,7 +400,10 @@ function Link({
                   );
                 }
                 if (resourceScope && openRemoteFile) {
-                  await openRemoteFile({ path: requestedPath });
+                  await openRemoteFile({
+                    path: requestedPath,
+                    ...(explicitTargetId ? { targetId: explicitTargetId } : {}),
+                  });
                   return;
                 }
                 if (!window.morphzDesktop)
@@ -452,27 +543,101 @@ export function SafeMarkdown({
     message: string;
     targetId?: string;
   } | null>(null);
+  const [activeRequest, setActiveRequest] = useState<{
+    path: string;
+    targetId?: string;
+  } | null>(null);
+  const [availableTargets, setAvailableTargets] =
+    useState<readonly SessionExecutionTarget[]>(noPreviewTargets);
+  const targetRequestRef = useRef<AbortController | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const identity = applicationIdentity();
+  const previewScope = JSON.stringify([
+    identity,
+    resourceScope?.projectId,
+    resourceScope?.conversationId,
+    resourceScope?.threadId,
+    resourceScope?.rootTurnId,
+  ]);
+  const previewOwner = useRef<string | null>(null);
 
-  const closePreview = useCallback(() => {
+  const cancelPreviewRequests = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    targetRequestRef.current?.abort();
+    targetRequestRef.current = null;
+  }, []);
+
+  const closePreview = useCallback(() => {
+    cancelPreviewRequests();
     setLoadingPath(null);
     setPreviewFile(null);
     setPreviewError(null);
-  }, []);
+    setActiveRequest(null);
+    setAvailableTargets(noPreviewTargets);
+  }, [cancelPreviewRequests]);
+
+  useLayoutEffect(() => {
+    previewOwner.current = previewScope;
+    closePreview();
+    return () => {
+      previewOwner.current = null;
+      cancelPreviewRequests();
+    };
+  }, [previewScope, closePreview, cancelPreviewRequests]);
 
   const openRemoteFile = useCallback(
     async ({ path, targetId }: { path: string; targetId?: string }) => {
       if (!resourceScope) {
         throw new Error("缺少原会话来源，无法打开该文件。");
       }
+      if (
+        previewOwner.current !== previewScope ||
+        applicationIdentity() !== identity
+      )
+        return;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       setPreviewFile(null);
       setPreviewError(null);
+      setActiveRequest({ path, ...(targetId ? { targetId } : {}) });
       setLoadingPath(path);
+
+      if (
+        !resourceScope.threadId &&
+        !resourceScope.rootTurnId &&
+        !targetRequestRef.current
+      ) {
+        const targetRequest = new AbortController();
+        targetRequestRef.current = targetRequest;
+        void applicationCall(
+          "session-permissions.read",
+          sessionPermissionsReadScope(resourceScope),
+          { signal: targetRequest.signal },
+        )
+          .then((raw) => {
+            if (
+              targetRequest.signal.aborted ||
+              applicationIdentity() !== identity
+            )
+              return;
+            const parsed = sessionPermissionsSnapshotSchema.parse(raw);
+            if (
+              parsed.scope.projectId !== resourceScope.projectId ||
+              parsed.scope.conversationId !== resourceScope.conversationId
+            )
+              throw new Error("执行节点列表不属于原会话。");
+            setAvailableTargets(
+              parsed.targets.filter((item) => item.status !== "disabled"),
+            );
+          })
+          .catch(() => {
+            if (targetRequestRef.current === targetRequest) {
+              targetRequestRef.current = null;
+            }
+          });
+      }
       try {
         const file = (await applicationCall(
           "session-files.read",
@@ -490,7 +655,8 @@ export function SafeMarkdown({
           },
           { signal: controller.signal },
         )) as SessionTargetFileResult;
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || applicationIdentity() !== identity)
+          return;
         if (window.morphzDesktop?.openRemoteFile) {
           const desktopResult = await window.morphzDesktop.openRemoteFile({
             name: file.name,
@@ -498,19 +664,21 @@ export function SafeMarkdown({
             mediaType: file.mediaType,
             bytes: file.bytes,
           });
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || applicationIdentity() !== identity)
+            return;
           if (
             desktopResult.action === "opened" ||
             desktopResult.action === "revealed"
           ) {
-            setLoadingPath(null);
+            closePreview();
             return;
           }
         }
         setLoadingPath(null);
         setPreviewFile(file);
       } catch (cause) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || applicationIdentity() !== identity)
+          return;
         setLoadingPath(null);
         setPreviewError({
           path,
@@ -523,7 +691,7 @@ export function SafeMarkdown({
         }
       }
     },
-    [resourceScope],
+    [resourceScope, identity, previewScope, closePreview],
   );
 
   return (
@@ -549,6 +717,21 @@ export function SafeMarkdown({
               ? { path: previewError.path, message: previewError.message }
               : null
           }
+          targets={
+            resourceScope?.threadId || resourceScope?.rootTurnId
+              ? []
+              : availableTargets
+          }
+          selectedTargetId={previewFile?.targetId ?? activeRequest?.targetId}
+          onSelectTarget={(nextTargetId) => {
+            if (resourceScope?.threadId || resourceScope?.rootTurnId) return;
+            const retryPath =
+              activeRequest?.path ??
+              previewError?.path ??
+              previewFile?.resolvedPath;
+            if (!retryPath) return;
+            void openRemoteFile({ path: retryPath, targetId: nextTargetId });
+          }}
           onClose={closePreview}
           onRetry={
             previewError
@@ -606,7 +789,8 @@ const MarkdownBody = memo(function MarkdownBody({
         webURL(url) ||
         objectLink(url) ||
         /^\/api\/assets\/[a-zA-Z0-9_-]+$/.test(url) ||
-        (key === "href" && (localFileLink(url) || relativeFileLink(url)))
+        (key === "href" &&
+          (targetFileLink(url) || localFileLink(url) || relativeFileLink(url)))
           ? url
           : ""
       }

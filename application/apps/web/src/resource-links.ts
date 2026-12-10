@@ -4,7 +4,9 @@ import { SKIP, visit } from "unist-util-visit";
 import { location } from "vfile-location";
 
 export type ContentLink = { id: string; revision?: number };
+export type TargetFileLink = { targetId: string; path: string };
 const contentId = /^content_[a-f0-9]{40}$/;
+const targetIdPattern = /^[A-Za-z0-9._-]{1,200}$/;
 
 /** Electron adds a transport envelope to rejected IPC; retain the actual cause. */
 export function resourceLinkError(cause: unknown): string {
@@ -53,6 +55,57 @@ export function contentLink(value: string): ContentLink | null {
   }
 }
 
+/** Execution-target-qualified file references (`morphz://file/<target_id>?path=...`). */
+export function targetFileLink(value: string): TargetFileLink | null {
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "morphz:" ||
+      url.host !== "file" ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      !/^\/[A-Za-z0-9._-]{1,200}$/.test(url.pathname)
+    ) {
+      return null;
+    }
+    const targetId = url.pathname.slice(1);
+    if (!targetIdPattern.test(targetId)) return null;
+    const entries = [...url.searchParams];
+    if (entries.length !== 1 || entries[0]![0] !== "path") {
+      return null;
+    }
+    const rawPath = entries[0]![1].trim();
+    if (
+      !rawPath ||
+      rawPath.length > 4096 ||
+      /[\u0000-\u001f\u007f]/.test(rawPath) ||
+      rawPath.startsWith("//") ||
+      rawPath.endsWith("/") ||
+      rawPath.endsWith("\\")
+    ) {
+      return null;
+    }
+    const isAbs =
+      /^\/(?!\/)/.test(rawPath) || /^[A-Za-z]:[\\/]/.test(rawPath);
+    if (!isAbs) {
+      if (
+        rawPath.includes("\\") ||
+        /^[A-Za-z][A-Za-z\d+.-]*:/.test(rawPath)
+      ) {
+        return null;
+      }
+      const parts = rawPath.replace(/^\.\//, "").split("/");
+      if (parts.some((part) => !part || part === "." || part === "..")) {
+        return null;
+      }
+    }
+    return { targetId, path: rawPath };
+  } catch {
+    return null;
+  }
+}
+
 /** A local absolute address, not an application-relative URL or remote share.
  * Main independently validates the real filesystem target at the click. */
 export function localFileLink(value: string): string | null {
@@ -84,7 +137,11 @@ export function localFileLink(value: string): string | null {
     )
       return null;
     const path = decodeURIComponent(url.pathname);
-    if (/[\u0000-\u001f\u007f\\]/.test(path) || path.startsWith("//"))
+    if (
+      /[\u0000-\u001f\u007f\\]/.test(path) ||
+      path.startsWith("//") ||
+      /^\/(?:api|artifacts)(?:\/|$)/.test(path)
+    )
       return null;
     return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
   } catch {
@@ -140,6 +197,7 @@ export function resolveWorkspaceFileLink(
 export function literalResourceLink(value: string): string | null {
   if (contentId.test(value)) return `morphz://content/${value}`;
   if (contentLink(value)) return value;
+  if (targetFileLink(value)) return value;
   if (/^\/(?!\/)/.test(value) || /^[A-Za-z]:[\\/]/.test(value)) {
     const href =
       (/^[A-Za-z]:/.test(value) ? "file:///" : "file://") +
@@ -154,8 +212,11 @@ export function literalResourceLink(value: string): string | null {
   return value.startsWith("file:") && localFileLink(value) ? value : null;
 }
 
-/** Use the mature Markdown AST. Only semantic IDs in prose are decorated;
- * links, HTML, fences and arbitrary code remain literal and copyable. */
+const textResourcePattern =
+  /https?:\/\/[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.:\/@<\\-])morphz:\/\/file\/[A-Za-z0-9._-]{1,200}\?path=[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’]+|(?<![A-Za-z0-9_.:\/@<\\-])\/(?!\/)(?:[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]+\/)+[^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/.][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\/]*\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\/-])|(?<![A-Za-z0-9_.:\/@<\\-])[A-Za-z]:(?:[\\\/][^\s<>()[\]{}"'`，。；：！？、（）【】《》「」『』“”‘’\\\/]+)+\.[A-Za-z0-9]{1,12}(?![A-Za-z0-9_\\\/-])/g;
+
+/** Use the mature Markdown AST. Only semantic IDs and safe plain-text file
+ * paths in prose are decorated; URLs, ratios, fences and arbitrary code remain copyable. */
 export const contentReferenceLinks: Plugin<[], Root> = function () {
   return (tree, file) => {
     const source = String(file);
@@ -176,11 +237,7 @@ export const contentReferenceLinks: Plugin<[], Root> = function () {
         return;
       }
       if (node.type !== "text" || index === undefined || !parent) return;
-      const matches = [
-        ...node.value.matchAll(
-          /(?<![A-Za-z0-9_\/-])content_[a-f0-9]{40}(?![A-Za-z0-9_-])/g,
-        ),
-      ];
+      const matches = [...node.value.matchAll(textResourcePattern)];
       if (!matches.length) return;
       const start = node.position?.start.offset;
       const exact =
@@ -201,16 +258,31 @@ export const contentReferenceLinks: Plugin<[], Root> = function () {
       const replacement: (Text | Link)[] = [];
       let cursor = 0;
       for (const match of matches) {
+        let raw = match[0];
+        if (raw.startsWith("http://") || raw.startsWith("https://")) {
+          continue;
+        }
+        let href: string | null = null;
+        if (contentId.test(raw)) {
+          href = `morphz://content/${raw}`;
+        } else if (raw.startsWith("morphz://")) {
+          raw = raw.replace(/[.:!?~]+$/u, "");
+          href = targetFileLink(raw) ? raw : null;
+        } else {
+          href = literalResourceLink(raw);
+        }
+        if (!href) continue;
         if (match.index > cursor) replacement.push(text(cursor, match.index));
-        const label = text(match.index, match.index + match[0].length);
+        const label = text(match.index, match.index + raw.length);
         replacement.push({
           type: "link",
-          url: `morphz://content/${match[0]}`,
+          url: href,
           children: [label],
           ...(label.position ? { position: label.position } : {}),
         });
-        cursor = match.index + match[0].length;
+        cursor = match.index + raw.length;
       }
+      if (!replacement.length) return;
       if (cursor < node.value.length)
         replacement.push(text(cursor, node.value.length));
       (parent as Parent).children.splice(index, 1, ...replacement);
@@ -218,3 +290,13 @@ export const contentReferenceLinks: Plugin<[], Root> = function () {
     });
   };
 };
+
+export function sessionPermissionsReadScope(scope: {
+  projectId: string;
+  conversationId: string;
+}): { projectId: string; conversationId: string } {
+  return {
+    projectId: scope.projectId,
+    conversationId: scope.conversationId,
+  };
+}

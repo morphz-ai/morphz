@@ -24,6 +24,7 @@ import {
   appContentSecurityPolicy,
   applicationViewPolicy,
   applicationViewPermissions,
+  messageAttachmentHeaders,
   resourceMime,
 } from "../../../packages/core/src/resource-policy.js";
 import {
@@ -1601,21 +1602,21 @@ export function createAppServer(
             : undefined;
           const file = await business.asset(asset[2], attachment, source);
           const etag = `"${asset[2]}"`;
+          const resourceHeaders = {
+            ETag: etag,
+            "Cache-Control": "private, no-cache",
+            "X-Content-Type-Options": "nosniff",
+            ...(attachment ? messageAttachmentHeaders(file.mime) : {}),
+          };
           if (etagMatches(req.headers["if-none-match"], etag)) {
-            res.writeHead(304, {
-              ETag: etag,
-              "Cache-Control": "private, no-cache",
-              "X-Content-Type-Options": "nosniff",
-            });
+            res.writeHead(304, resourceHeaders);
             res.end();
             return;
           }
           res.writeHead(200, {
+            ...resourceHeaders,
             "Content-Type": file.mime,
             "Content-Length": String(file.bytes.byteLength),
-            "Cache-Control": "private, no-cache",
-            ETag: etag,
-            "X-Content-Type-Options": "nosniff",
           });
           res.end(file.bytes);
           return;
@@ -2828,11 +2829,16 @@ export function createAppServer(
           const name = decodeURIComponent(
             String(req.headers["x-file-name"] ?? "").slice(0, 1200),
           );
+          const declaredMime =
+            typeof req.headers["x-file-mime"] === "string"
+              ? req.headers["x-file-mime"].slice(0, 128)
+              : undefined;
           json(
             res,
             201,
             await business.addAttachment({
               name,
+              ...(declaredMime ? { mime: declaredMime } : {}),
               data: await body(req, maxMessageAttachmentBytes),
             }),
           );

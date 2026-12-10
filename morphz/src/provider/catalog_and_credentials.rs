@@ -25,18 +25,23 @@ impl std::error::Error for MissingProviderCredential {}
 // Keep this compatibility value aligned with the Codex request headers and
 // allow operators to advance it without rebuilding if the upstream raises its
 // minimum client version.
-pub(in crate::provider) const CODEX_CLIENT_VERSION: &str = "0.144.4";
+pub(in crate::provider) const CODEX_CLIENT_VERSION: &str = "0.175.0";
 
 pub(crate) const ANTIGRAVITY_DAILY_BASE_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub(crate) const ANTIGRAVITY_PRODUCTION_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
-pub(in crate::provider) const ANTIGRAVITY_FALLBACK_VERSION: &str = "2.9.1";
+pub(in crate::provider) const ANTIGRAVITY_FALLBACK_VERSION: &str = "2.37.0";
+pub(in crate::provider) const ANTIGRAVITY_FALLBACK_CHANGELIST: &str = "1033035865";
 
 pub(crate) fn antigravity_request_user_agent() -> String {
     std::env::var("MORPHZ_ANTIGRAVITY_USER_AGENT")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| format!("antigravity/hub/{ANTIGRAVITY_FALLBACK_VERSION} darwin/arm64"))
+        .unwrap_or_else(|| {
+            format!(
+                "antigravity/hub/{ANTIGRAVITY_FALLBACK_VERSION} (aidev_client; os_type=darwin; arch=arm64; cl={ANTIGRAVITY_FALLBACK_CHANGELIST})"
+            )
+        })
 }
 
 pub(in crate::provider) fn codex_client_version() -> String {

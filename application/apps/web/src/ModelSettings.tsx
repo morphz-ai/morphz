@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { ApiConnectionEditor } from "./ApiConnectionEditor.js";
 import { applicationCall } from "./application-transport.js";
+import { copyText } from "./clipboard-text.js";
 import { modelLabel } from "../../../packages/core/src/inference.js";
 import {
   modelSettingsSchema,
@@ -98,6 +99,13 @@ export function ModelSettings({
   });
   const pending = useRef<AbortController | null>(null);
   const activeLogin = useRef<ModelLogin | null>(null);
+  const copiedCodeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function clearCopiedCodeTimer() {
+    if (copiedCodeTimer.current) {
+      clearTimeout(copiedCodeTimer.current);
+      copiedCodeTimer.current = null;
+    }
+  }
   const callbacks = useRef({ onChanged, onBusy });
   callbacks.current = { onChanged, onBusy };
   const body = useRef<HTMLDivElement>(null);
@@ -164,6 +172,7 @@ export function ModelSettings({
   useEffect(() => {
     void run(load, true, false);
     return () => {
+      clearCopiedCodeTimer();
       pending.current?.abort();
       pending.current = null;
       // Closing the dialog cancels only this unfinished login, never a saved account.
@@ -245,9 +254,11 @@ export function ModelSettings({
     }
   }
   async function finishLogin(id: string, signal: AbortSignal) {
+    clearCopiedCodeTimer();
     activeLogin.current = null;
     setLogin(null);
     setCallback("");
+    setCopiedCode(false);
     setNotice("账号已连接，请选择要使用的模型。");
     changed();
     const next = await load(signal);
@@ -1014,7 +1025,7 @@ export function ModelSettings({
               {login.userCode
                 ? "请点击「前往授权」，在打开的页面中输入下方配对码完成登录，这里会自动同步结果。"
                 : login.manualResponse && isRemoteHost
-                  ? "云端工作空间无法直接接收本地回调。完成授权后，如果浏览器跳转到 localhost 显示无法访问，复制地址栏完整网址粘贴到下方即可。"
+                  ? "云端工作空间无法直接接收本地回调。完成授权后，如果浏览器跳转到 localhost 显示无法访问，复制地址栏完整网址或页内显示的 code#state 字符串粘贴到下方即可。"
                   : "请在浏览器中完成登录，这里会自动接收结果。"}
             </p>
             {login.userCode && (
@@ -1027,15 +1038,20 @@ export function ModelSettings({
                   variant="secondary"
                   size="sm"
                   className="secondary-action"
-                  disabled={busy}
+                  disabled={!login.userCode}
                   onClick={() => {
-                    void navigator.clipboard
-                      ?.writeText(login.userCode ?? "")
+                    void copyText(login.userCode ?? "")
                       .then(() => {
                         setCopiedCode(true);
-                        setTimeout(() => setCopiedCode(false), 2000);
+                        clearCopiedCodeTimer();
+                        copiedCodeTimer.current = setTimeout(() => {
+                          copiedCodeTimer.current = null;
+                          setCopiedCode(false);
+                        }, 2000);
                       })
-                      .catch(() => {});
+                      .catch(() => {
+                        setError("无法自动复制配对码，请手动选中复制。");
+                      });
                   }}
                 >
                   {copiedCode ? (
@@ -1062,6 +1078,7 @@ export function ModelSettings({
                     activeLogin.current = null;
                     setLogin(null);
                     setCallback("");
+                    clearCopiedCodeTimer();
                     setCopiedCode(false);
                   });
                 }}
@@ -1121,7 +1138,7 @@ export function ModelSettings({
                       autoComplete="off"
                       value={callback}
                       disabled={busy}
-                      placeholder="粘贴浏览器返回的完整地址"
+                      placeholder="粘贴浏览器返回的完整地址或 code#state"
                       onChange={(e) => setCallback(e.target.value)}
                     />
                   </Field>

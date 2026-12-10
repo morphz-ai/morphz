@@ -12617,10 +12617,7 @@ export class RuntimeBridge {
       const rawUserTargets = targets.targets.filter(
         (target) => target.kind !== "in_process_local" && target.id !== "local",
       );
-      if (
-        targets.reason !== "target_selection_required" ||
-        rawUserTargets.length === 0
-      ) {
+      if (rawUserTargets.length === 0) {
         return undefined;
       }
       const needsEdgeLookup = rawUserTargets.some(
@@ -12651,10 +12648,17 @@ export class RuntimeBridge {
           .filter(([, node]) => node.name === "Cloud Sandbox")
           .map(([id]) => id),
       );
-      const isSandboxTarget = (target: (typeof userTargets)[number]) =>
-        target.name === "Cloud Sandbox" ||
-        (target.provider_node_id != null &&
-          sandboxNodeIds.has(target.provider_node_id));
+      const isSandboxTarget = (target: (typeof userTargets)[number]) => {
+        const trimmedName = target.name.trim();
+        return (
+          trimmedName === "Cloud Sandbox" ||
+          (target.workspace_root === "/workspace" &&
+            (trimmedName === "Edge Workspace" ||
+              /^[0-9a-f]{12,64}$/iu.test(trimmedName))) ||
+          (target.provider_node_id != null &&
+            sandboxNodeIds.has(target.provider_node_id))
+        );
+      };
       const localEdgeTargets = userTargets.filter(
         (target) => !isSandboxTarget(target),
       );

@@ -316,7 +316,6 @@ export function ExecutionSidebar({
     const metadata = [
       executionActivityClock(t),
       model,
-      target,
       origin,
       children.length > 0 ? `${children.length} 个子任务` : "",
     ]
@@ -388,17 +387,6 @@ export function ExecutionSidebar({
                   </span>
                 </>
               )}
-              {t.executionTarget && (
-                <>
-                  {" · "}
-                  <span
-                    className="execution-target-meta"
-                    title={executionTargetDescription(t.executionTarget)}
-                  >
-                    {target}
-                  </span>
-                </>
-              )}
               {origin && (
                 <>
                   {" · "}
@@ -414,6 +402,15 @@ export function ExecutionSidebar({
                 </>
               )}
             </span>
+            {t.executionTarget && (
+              <span
+                className="execution-activity-target"
+                title={executionTargetDescription(t.executionTarget)}
+              >
+                <ExecutionTargetIcon target={t.executionTarget} />
+                <span className="execution-target-meta">{target}</span>
+              </span>
+            )}
           </span>
           <ChevronRight size={14} aria-hidden="true" />
         </Button>

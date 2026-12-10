@@ -22,6 +22,12 @@ import {
 import { composerPopoverCache } from "./cache/workspace-caches.js";
 import { Button } from "./components/ui/index.js";
 import { Tooltip } from "./ui/Tooltip.js";
+import {
+  autoEnableCloudSandboxIfCurrent,
+  isCloudSandboxAutoEnableSuppressed,
+  isCloudSandboxTarget,
+  resolveAutoSandboxDecision,
+} from "./auto-sandbox-policy.js";
 
 type Scope = { projectId: string; conversationId: string };
 type PermissionMode = SessionPermissionsUpdate["permissionMode"];
@@ -46,17 +52,9 @@ export type ComposerTargetControls = {
   onSelect(targetId: string): void;
 };
 
-export function isCloudSandboxTarget(target: {
-  name?: string | null;
-  workspaceRoot?: string | null;
-}) {
-  const trimmed = target.name?.trim() ?? "";
-  return (
-    trimmed === "Cloud Sandbox" ||
-    (target.workspaceRoot === "/workspace" &&
-      (trimmed === "Edge Workspace" || /^[0-9a-f]{12,64}$/iu.test(trimmed)))
-  );
-}
+export { isCloudSandboxTarget };
+
+const attemptedSandboxAutoEnable = new Set<string>();
 
 const stripLegacyLocalPrefix = (value: string) =>
   value.replace(/^本机\s*·\s*/u, "").trim() || value;
@@ -70,7 +68,9 @@ function loadManualCloudTargetScopes(): Set<string> {
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)
-      ? new Set(parsed.filter((item): item is string => typeof item === "string"))
+      ? new Set(
+          parsed.filter((item): item is string => typeof item === "string"),
+        )
       : new Set();
   } catch {
     return new Set();
@@ -175,8 +175,7 @@ export function ComposerSessionPermissions({
   const cacheKey = `perms:${key}`;
   const [view, setView] = useState<View>(() => {
     const cached = composerPopoverCache.get(cacheKey) as
-      | SessionPermissionsSnapshot
-      | undefined;
+      SessionPermissionsSnapshot | undefined;
     return {
       key,
       snapshot: cached ?? null,
@@ -190,6 +189,7 @@ export function ComposerSessionPermissions({
   const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
   const previousManagedEdgeRef = useRef<string | null>(null);
   const autoSwitchedLocalRef = useRef<string>("");
+  const autoSwitchedSandboxRef = useRef<string>("");
   const approvalTrigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const confirmation = useRef<HTMLDivElement>(null);
@@ -210,12 +210,18 @@ export function ComposerSessionPermissions({
       reconcileTargetsRef.current = true;
       setRefresh((n) => n + 1);
     };
-    window.addEventListener("morphz:execution-targets-changed", onTargetsChanged);
+    window.addEventListener(
+      "morphz:execution-targets-changed",
+      onTargetsChanged,
+    );
     const cloudBridge = window.morphzDesktop?.cloud;
     if (cloudBridge) {
-      void cloudBridge.state().then((next) => {
-        if (mounted.current) setCloudState(next);
-      }).catch(() => {});
+      void cloudBridge
+        .state()
+        .then((next) => {
+          if (mounted.current) setCloudState(next);
+        })
+        .catch(() => {});
       const off = cloudBridge.onState((next) => {
         if (!mounted.current) return;
         setCloudState(next);
@@ -287,8 +293,7 @@ export function ComposerSessionPermissions({
     )
       return;
     const cached = composerPopoverCache.get(cacheKey) as
-      | SessionPermissionsSnapshot
-      | undefined;
+      SessionPermissionsSnapshot | undefined;
     const forceReconcile = reconcileTargetsRef.current;
     reconcileTargetsRef.current = false;
     if (
@@ -311,7 +316,7 @@ export function ComposerSessionPermissions({
     const controller = new AbortController();
     setView((old) => ({
       key,
-      snapshot: old.key === key ? old.snapshot : cached ?? null,
+      snapshot: old.key === key ? old.snapshot : (cached ?? null),
       loading: true,
       saving: false,
       error: "",
@@ -396,7 +401,126 @@ export function ComposerSessionPermissions({
     if (autoSwitchedLocalRef.current === dedupeKey) return;
     autoSwitchedLocalRef.current = dedupeKey;
     void updateTarget(localEdgeTargetId);
-  }, [scope, identityGeneration, continuation, disabled, snapshot, localEdgeTargetId, key]);
+  }, [
+    scope,
+    identityGeneration,
+    continuation,
+    disabled,
+    snapshot,
+    localEdgeTargetId,
+    key,
+  ]);
+
+  const desktopEdgeBusy = Boolean(
+    cloudState?.mode === "cloud" &&
+    cloudState.edge.enabled &&
+    (cloudState.edge.state === "pairing" ||
+      cloudState.edge.state === "downloading"),
+  );
+  const sandboxEnableKey = useRef<string | null>(null);
+  sandboxEnableKey.current =
+    cloudWorkspace &&
+    !disabled &&
+    !continuation &&
+    !desktopEdgeBusy &&
+    snapshot?.fingerprint &&
+    snapshot.canUpdate &&
+    !current?.loading &&
+    !current?.saving &&
+    !current?.error &&
+    resolveAutoSandboxDecision({
+      cloudWorkspace,
+      canUpdate: snapshot.canUpdate,
+      currentTargetId: snapshot.workspace.targetId,
+      targets: snapshot.targets,
+      localEdgeTargetId,
+    }).kind === "enable_sandbox"
+      ? key
+      : null;
+
+  useEffect(() => {
+    if (
+      !cloudWorkspace ||
+      !scope ||
+      !identityGeneration ||
+      continuation ||
+      disabled ||
+      mutation.current ||
+      current?.loading ||
+      current?.saving ||
+      current?.error ||
+      !snapshot?.canUpdate ||
+      !snapshot.fingerprint
+    ) {
+      return;
+    }
+    const scopeKey = `${scope.projectId}:${scope.conversationId}`;
+    const enableKey = identityGeneration;
+    const decision = resolveAutoSandboxDecision({
+      cloudWorkspace,
+      canUpdate: snapshot.canUpdate,
+      currentTargetId: snapshot.workspace.targetId,
+      targets: snapshot.targets,
+      manualOverride: manualCloudTargetScopes.has(scopeKey),
+      localEdgeTargetId,
+      desktopEdgeBusy,
+      suppressedByUser: isCloudSandboxAutoEnableSuppressed(),
+      alreadyAttemptedEnable: attemptedSandboxAutoEnable.has(enableKey),
+    });
+    if (decision.kind === "none") return;
+    if (decision.kind === "bind_target") {
+      const dedupeKey = `${key}:sandbox:${decision.targetId}:${snapshot.fingerprint}`;
+      if (autoSwitchedSandboxRef.current === dedupeKey) return;
+      autoSwitchedSandboxRef.current = dedupeKey;
+      void updateTarget(decision.targetId);
+      return;
+    }
+    attemptedSandboxAutoEnable.add(enableKey);
+    const isCurrent = () =>
+      mounted.current &&
+      sandboxEnableKey.current === key &&
+      applicationIdentity() === identity &&
+      !mutation.current &&
+      !manualCloudTargetScopes.has(scopeKey) &&
+      !isCloudSandboxAutoEnableSuppressed();
+    void autoEnableCloudSandboxIfCurrent(isCurrent)
+      .then((result) => {
+        if (result === "stale") {
+          return;
+        }
+        if (
+          !mounted.current ||
+          currentKey.current !== key ||
+          applicationIdentity() !== identity
+        )
+          return;
+        if (result === "enabled") {
+          invalidateExecutionTargetsCache();
+          window.dispatchEvent(new CustomEvent("morphz:sandbox-changed"));
+        } else if (result === "already_enabled") {
+          setTimeout(() => {
+            if (isCurrent()) {
+              invalidateExecutionTargetsCache();
+            }
+          }, 1500);
+        }
+      })
+      .catch(() => {});
+  }, [
+    cloudWorkspace,
+    identity,
+    scope,
+    identityGeneration,
+    continuation,
+    disabled,
+    current?.loading,
+    current?.saving,
+    current?.error,
+    snapshot,
+    localEdgeTargetId,
+    desktopEdgeBusy,
+    key,
+  ]);
 
   async function update(
     permissionMode: NonNullable<PermissionMode>,
@@ -617,23 +741,25 @@ export function ComposerSessionPermissions({
             <ChevronDown aria-hidden="true" />
           </>
         }
-        options={(Object.keys(labels) as NonNullable<PermissionMode>[]).map((mode) => ({
-          label: labels[mode],
-          icon: <ComposerApprovalIcon mode={mode} />,
-          pressed: snapshot?.permissionMode === mode,
-          disabled: !!unavailable,
-          onSelect: () => {
-            if (
-              currentKey.current !== key ||
-              !open ||
-              unavailable ||
-              mode === snapshot?.permissionMode
-            )
-              return;
-            if (mode === "full_access") setConfirmFull(true);
-            else void update(mode);
-          },
-        }))}
+        options={(Object.keys(labels) as NonNullable<PermissionMode>[]).map(
+          (mode) => ({
+            label: labels[mode],
+            icon: <ComposerApprovalIcon mode={mode} />,
+            pressed: snapshot?.permissionMode === mode,
+            disabled: !!unavailable,
+            onSelect: () => {
+              if (
+                currentKey.current !== key ||
+                !open ||
+                unavailable ||
+                mode === snapshot?.permissionMode
+              )
+                return;
+              if (mode === "full_access") setConfirmFull(true);
+              else void update(mode);
+            },
+          }),
+        )}
       />
       {/* Read/save feedback must not add a grid row and move the anchored
           popover. The disabled control and its title retain visible context;
@@ -720,7 +846,8 @@ export function ComposerSessionPermissions({
     if (!publish) return;
     if (
       continuation ||
-      (selectableTargets.length === 0 && !(cloudWorkspace && canAddExecutionNode))
+      (selectableTargets.length === 0 &&
+        !(cloudWorkspace && canAddExecutionNode))
     ) {
       publish(null);
       return;
@@ -746,7 +873,9 @@ export function ComposerSessionPermissions({
     const emptyCloudEntry = targetOptions.length === 0;
     publish({
       displayLabel: emptyCloudEntry ? "添加执行节点" : targetDisplayLabel,
-      selectedIsCloud: selectedOption ? selectedOption.isCloud : currentTargetIsCloud,
+      selectedIsCloud: selectedOption
+        ? selectedOption.isCloud
+        : currentTargetIsCloud,
       selectedOnline: emptyCloudEntry
         ? false
         : selectedOption
@@ -812,7 +941,8 @@ export function ComposerSessionPermissions({
               label: formatTargetLabel(target),
               icon: isCloudSandboxTarget(target) ? (
                 <Cloud size={14} aria-hidden="true" />
-              ) : target.kind === "edge_node" || target.id === "target-default" ? (
+              ) : target.kind === "edge_node" ||
+                target.id === "target-default" ? (
                 <Laptop size={14} aria-hidden="true" />
               ) : (
                 <Cpu size={14} aria-hidden="true" />

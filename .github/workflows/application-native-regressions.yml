@@ -9,6 +9,7 @@ on:
       - .github/workflows/application-native-regressions.yml
       - .github/workflows/application.yml
       - scripts/observe-ci-resources.mjs
+      - scripts/run-ci-xvfb.sh
       - scripts/tests/observe-ci-resources.test.mjs
       - scripts/tests/application-runtime-ci-coverage.test.mjs
       - application/apps/desktop/main.cjs
@@ -102,7 +103,7 @@ jobs:
       - run: npx playwright install --with-deps chrome
       - name: Reproduce every remaining full Web failure without retries
         run: |
-          xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1920x1200x24 -noreset" npm run test:e2e -- --forbid-only \
+          bash ../scripts/run-ci-xvfb.sh 1920x1200x24 npm run test:e2e -- --forbid-only \
             tests/model-settings.spec.ts \
             tests/ui-consistency.spec.ts \
             tests/execution-ui-details.spec.ts \
@@ -157,7 +158,7 @@ jobs:
           # Multiple real Electron processes connect and disconnect from this
           # one authorized display. Do not reset it between client lifetimes.
           # Keep X server diagnostics if the first Electron cannot attach.
-          xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1280x1024x24 -noreset" npm test -- \
+          bash ../scripts/run-ci-xvfb.sh 1280x1024x24 npm test -- \
             tests/native-test-environment.test.ts \
             tests/browser-clock-boundary.test.ts \
             tests/desktop-window-startup.test.ts \
@@ -180,7 +181,7 @@ jobs:
           # assertions. The full Application gate still measures uninstrumented.
           MORPHZ_TEST_CONVERSATION_CPU_PROFILE: "1"
         run: |
-          xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1920x1200x24 -noreset" npm run test:e2e -- \
+          bash ../scripts/run-ci-xvfb.sh 1920x1200x24 npm run test:e2e -- \
             tests/browser-composer.spec.ts \
             tests/composer-tool-state.spec.ts \
             tests/conversation-performance.spec.ts \
@@ -190,7 +191,7 @@ jobs:
             tests/exchange-floating-controls.spec.ts --trace on
       - name: Require five consecutive timing and healthy-idle passes without retries
         run: |
-          xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1920x1200x24 -noreset" npm run test:e2e -- \
+          bash ../scripts/run-ci-xvfb.sh 1920x1200x24 npm run test:e2e -- \
             tests/conversation-performance.spec.ts \
             tests/platform-history-cache.spec.ts \
             tests/search-panel.spec.ts \

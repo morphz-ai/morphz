@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { prepareTestElectron } from "../setup-test-electron.mjs";
 
 const workflow = readFileSync(
@@ -19,8 +23,8 @@ const jobs = [
 const macPostgres = "uses: ./.github/actions/setup-macos-test-postgres";
 const macChromium = "uses: ./.github/actions/setup-macos-test-chromium";
 const electronSetup = "uses: ./.github/actions/setup-test-electron";
-const nodeXvfb = 'xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1280x1024x24 -noreset"';
-const webXvfb = 'xvfb-run -a --error-file=/dev/stderr --server-args="-screen 0 1920x1200x24 -noreset"';
+const nodeXvfb = "bash ../scripts/run-ci-xvfb.sh 1280x1024x24";
+const webXvfb = "bash ../scripts/run-ci-xvfb.sh 1920x1200x24";
 
 function verifyIntelTestDependencies(job) {
   assert.match(job, /^    runs-on: macos-26-intel$/m);
@@ -75,13 +79,54 @@ function verify(source) {
   const web = jobSource(source, "web-browser");
   assert.match(
     web,
-    /^      - run: xvfb-run -a --error-file=\/dev\/stderr --server-args="-screen 0 1920x1200x24 -noreset" npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/4 --forbid-only\s*$/m,
+    /^      - run: bash \.\.\/scripts\/run-ci-xvfb\.sh 1920x1200x24 npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/4 --forbid-only\s*$/m,
     "the complete browser inventory needs an authenticated native display too",
   );
 }
 
 test("every managed application CI job prepares pinned Electron before parallel imports", () =>
   verify(workflow));
+
+test("native display wrapper preserves authorization, argument boundaries and child status", () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-fake-xvfb-"));
+  try {
+    writeFileSync(join(root, "xvfb-run"), [
+      "#!/usr/bin/env bash",
+      "set -eu",
+      'test "$1" = -a',
+      '[[ "$2" = --error-file=* ]]',
+      'log="${2#--error-file=}"',
+      '[[ -f "$log" && "$log" != /dev/* ]]',
+      '[[ "$3" = "--server-args=-screen 0 $EXPECTED_SCREEN -noreset" ]]',
+      "shift 3",
+      'echo synthetic X server diagnostic > "$log"',
+      'exec "$@"',
+      "",
+    ].join("\n"), { mode: 0o700 });
+    const wrapper = fileURLToPath(new URL("../run-ci-xvfb.sh", import.meta.url));
+    for (const [screen, code] of [["1280x1024x24", 19], ["1920x1200x24", 0]]) {
+      const result = spawnSync("bash", [
+        wrapper, screen, "bash", "-c", 'test "$2" = "arguments with spaces" || exit 3; exit "$1"',
+        "test-command", String(code), "arguments with spaces",
+      ], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TMPDIR: root,
+          EXPECTED_SCREEN: screen,
+          PATH: [root, process.env.PATH].join(delimiter),
+        },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, code, result.stderr);
+      if (code) assert.match(result.stderr, /Xvfb diagnostics:\s+synthetic X server diagnostic/);
+      else assert.equal(result.stderr, "");
+      assert.deepEqual(readdirSync(root), ["xvfb-run"]);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("Electron preparation caches only the locked archive, scoped to OS and architecture", () => {
   const action = readFileSync(new URL("../../.github/actions/setup-test-electron/action.yml", import.meta.url), "utf8");
@@ -158,7 +203,7 @@ for (const name of ["web-node", "storage-postgres"]) {
     for (const changed of [
       job.replace("xvfb xauth", ""),
       job.replace(nodeXvfb + " npm test", "npm test"),
-      job.replace(" -noreset", ""),
+      job.replace(" 1280x1024x24", " 800x600x24"),
     ])
       assert.throws(() => verify(workflow.replace(job, changed)));
   });
@@ -170,8 +215,8 @@ test("Web browser inventory keeps its display without filtering native or perfor
   for (const replacement of [
     "npm run test:e2e",
     command + " -- tests/only-one.spec.ts",
-    command.replace(" -noreset", ""),
-    command.replace("xvfb-run -a", "xvfb-run -a --server-args=-ac"),
+    command.replace("1920x1200x24", "800x600x24"),
+    command + " -ac",
   ])
     assert.throws(() => verify(workflow.replace(job, job.replace(command, replacement))));
 });
@@ -217,9 +262,9 @@ test("Runtime's reusable source diagnostics never select an Electron lane from t
   const nativeCommand = nodeXvfb + " npm test";
   verifyElectronDependency(job, job.indexOf(nativeCommand));
   for (const mutation of [
-    nativeCommand.replace(" -noreset", ""),
-    nativeCommand.replace("--error-file=/dev/stderr ", ""),
-    nativeCommand.replace(" -noreset", " -noreset -ac"),
+    "npm test",
+    nativeCommand.replace("1280x1024x24", "800x600x24"),
+    nativeCommand.replace(" npm test", " -ac npm test"),
   ]) {
     const changed = job.replace(nativeCommand, mutation);
     assert.throws(() => verifyElectronDependency(changed, changed.indexOf(nativeCommand)));

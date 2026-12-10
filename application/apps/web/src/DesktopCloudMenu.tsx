@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { copyText } from "./clipboard-text.js";
 import type {
   DesktopCloudAccountSummary,
   DesktopCloudState,
@@ -131,10 +132,7 @@ export function DesktopCloudMenu({
   async function copyAuthorizeUrl(url: string) {
     setActionError("");
     try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("clipboard unavailable");
-      }
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       setCopiedUrl(true);
     } catch {
       setActionError("无法复制授权链接，请使用「重新打开浏览器」。");

@@ -431,16 +431,25 @@ test(
 
       await page.goto(`http://127.0.0.1:${address.port}/__exec-target`);
 
-      // Verify history rows show model on same line as time AND node target separately
+      // Verify history rows show model on same line as time AND node target on its own dedicated row
       const firstRow = page.locator('[data-thread-id="thread-mac-b"]');
       await expect(firstRow.locator(".execution-model-meta")).toHaveText("deepseek-flash · default");
       await expect(firstRow.locator(".execution-target-meta")).toHaveText("mini-m4.local");
-      const [timeBox, modelBox] = await Promise.all([
+      const [timeBox, modelBox, targetBox] = await Promise.all([
         firstRow.locator(".execution-activity-meta time").boundingBox(),
         firstRow.locator(".execution-model-meta").boundingBox(),
+        firstRow.locator(".execution-target-meta").boundingBox(),
       ]);
-      assert.ok(timeBox && modelBox);
+      assert.ok(timeBox && modelBox && targetBox);
       assert.ok(Math.abs(timeBox.y - modelBox.y) < 1, "model meta stays aligned with time");
+      assert.ok(
+        targetBox.y > modelBox.y + modelBox.height * 0.5,
+        "execution target sits on its own dedicated row below time and model",
+      );
+      const targetTruncated = await firstRow
+        .locator(".execution-target-meta")
+        .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      assert.equal(targetTruncated, false, "execution target text is not truncated");
 
       const secondRow = page.locator('[data-thread-id="thread-cloud"]');
       await expect(secondRow.locator(".execution-target-meta")).toHaveText("云端沙盒");

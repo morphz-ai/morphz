@@ -10,7 +10,14 @@ import {
   Terminal,
 } from "lucide-react";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
+import { copyText } from "./clipboard-text.js";
 import type { CloudSandboxStatus } from "./desktop.js";
+import {
+  fetchCloudSandboxStatus,
+  isCloudSandboxAutoEnableSuppressed,
+  setCloudSandboxAutoEnableSuppressed,
+  triggerCloudSandboxAction,
+} from "./auto-sandbox-policy.js";
 import {
   type EdgePairingResult,
   formatPairingCountdown,
@@ -33,6 +40,12 @@ import {
 } from "./components/ui/index.js";
 
 export type { CloudSandboxQuota, CloudSandboxStatus } from "./desktop.js";
+export {
+  fetchCloudSandboxStatus,
+  isCloudSandboxAutoEnableSuppressed,
+  setCloudSandboxAutoEnableSuppressed,
+  triggerCloudSandboxAction,
+};
 
 function friendlyCloudError(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message) {
@@ -44,56 +57,6 @@ function friendlyCloudError(cause: unknown, fallback: string): string {
   return fallback;
 }
 
-async function readCloudJson<T>(
-  url: string,
-  init?: RequestInit,
-  fallback = "请求失败，请稍后重试。",
-): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
-  const payload = (await res.json().catch(() => ({}))) as {
-    error?: { message?: string };
-    message?: string;
-  } & T;
-  if (!res.ok) {
-    throw new Error(payload?.error?.message || payload?.message || fallback);
-  }
-  return payload;
-}
-
-async function fetchCloudSandboxStatus(): Promise<CloudSandboxStatus> {
-  const cloudBridge = window.morphzDesktop?.cloud;
-  if (cloudBridge?.getSandboxStatus) {
-    return cloudBridge.getSandboxStatus();
-  }
-  return readCloudJson<CloudSandboxStatus>(
-    "/api/cloud/sandbox",
-    { method: "GET" },
-    "读取云端沙盒状态失败。",
-  );
-}
-
-async function triggerCloudSandboxAction(
-  action: "enable" | "wake" | "checkpoint" | "disable",
-  fallbackError: string,
-): Promise<CloudSandboxStatus> {
-  const cloudBridge = window.morphzDesktop?.cloud;
-  if (cloudBridge?.sandboxAction) {
-    return cloudBridge.sandboxAction(action, {});
-  }
-  return readCloudJson<CloudSandboxStatus>(
-    `/api/cloud/sandbox/${action}`,
-    { method: "POST", body: "{}" },
-    fallbackError,
-  );
-}
-
 async function requestCloudEdgePairing(options: {
   expires_in_seconds: number;
 }): Promise<EdgePairingResult> {
@@ -101,11 +64,24 @@ async function requestCloudEdgePairing(options: {
   if (cloudBridge?.createEdgePairing) {
     return cloudBridge.createEdgePairing(options);
   }
-  return readCloudJson<EdgePairingResult>(
-    "/api/cloud/edge-pairing",
-    { method: "POST", body: JSON.stringify(options) },
-    "生成配对命令失败，请稍后重试。",
-  );
+  const res = await fetch("/api/cloud/edge-pairing", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(options),
+  });
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string };
+    message?: string;
+  } & EdgePairingResult;
+  if (!res.ok) {
+    throw new Error(
+      payload?.error?.message ||
+        payload?.message ||
+        "生成配对命令失败，请稍后重试。",
+    );
+  }
+  return payload;
 }
 
 export function CloudSandboxPanel({
@@ -155,6 +131,8 @@ export function CloudSandboxPanel({
     setError("");
     try {
       const next = await triggerCloudSandboxAction(action, fallbackError);
+      if (action === "disable") setCloudSandboxAutoEnableSuppressed(true);
+      else if (action === "enable") setCloudSandboxAutoEnableSuppressed(false);
       setStatus((prev) => ({
         ...next,
         quota: prev?.quota ?? next.quota,
@@ -461,7 +439,7 @@ export function AddExecutionNodeDialog({
 
   async function handleCopy(key: string, text: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopiedKey(key);
       window.setTimeout(() => {
         setCopiedKey((curr) => (curr === key ? null : curr));

@@ -973,3 +973,78 @@ test("connect-api uses Runtime default_value_backend and cloud owner Codex uses 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("runtime callback_mode skips manual paste and OAuth continue maps closed-category errors", async () => {
+  const secret = "cloud-fixture-secret";
+  let continueError: { status: number; message: string } | null = null;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+    }
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/admin/providers/oauth/services") {
+      return res.end(
+        JSON.stringify({
+          services: [
+            { id: "kimi-ai", auth_adapter: "kimi-ai-oauth" },
+            { id: "anthropic", auth_adapter: "claude-oauth" },
+          ],
+        }),
+      );
+    }
+    if (req.url === "/api/admin/providers/oauth/start" && req.method === "POST") {
+      res.writeHead(201);
+      return res.end(
+        JSON.stringify({
+          login_id: "runtime-login-1",
+          account_id: "new-claude-account",
+          authorization_url: "https://claude.ai/oauth/authorize?state=s1",
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          poll_interval_secs: 2,
+          flow: "authorization_code_pkce",
+          callback_mode: "runtime",
+        }),
+      );
+    }
+    if (
+      req.url === "/api/admin/providers/oauth/runtime-login-1/continue" &&
+      req.method === "POST"
+    ) {
+      if (continueError) {
+        res.writeHead(continueError.status);
+        return res.end(JSON.stringify({ error: { message: continueError.message } }));
+      }
+      return res.end(JSON.stringify({ status: "pending", retry_after_secs: 2 }));
+    }
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const config = {
+      url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+      token: secret,
+      namespace: randomUUID(),
+    };
+    const settings = new RuntimeModelSettings(() => config);
+    const servicesRes = await settings.apply(
+      { action: "oauth-start", service: "anthropic" },
+      AbortSignal.timeout(5000),
+      () => {},
+    );
+    assert.equal(servicesRes.kind, "login");
+    if (servicesRes.kind === "login") {
+      assert.equal(servicesRes.login.manualResponse, false);
+    }
+    continueError = { status: 400, message: "token expired or invalid_grant" };
+    await assert.rejects(
+      settings.apply(
+        { action: "oauth-poll", loginId: "runtime-login-1" },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /授权已失效、被拒绝或超时/,
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

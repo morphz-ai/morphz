@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import type { SessionExecutionTarget } from "../../../packages/core/src/session-permissions.js";
 import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
+import { copyText } from "./clipboard-text.js";
 import {
   Badge,
   Button,
@@ -10,6 +12,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Select,
 } from "./components/ui/index.js";
 
 const MAX_INLINE_TEXT_BYTES = 2 * 1024 * 1024;
@@ -96,6 +99,9 @@ export interface RemoteFilePreviewModalProps {
   file: SessionTargetFileResult | null;
   loading: { path: string } | null;
   error: { path: string; message: string } | null;
+  targets?: readonly SessionExecutionTarget[];
+  selectedTargetId?: string;
+  onSelectTarget?: (targetId: string) => void;
   onClose: () => void;
   onRetry?: () => void;
 }
@@ -104,12 +110,26 @@ export function RemoteFilePreviewModal({
   file,
   loading,
   error,
+  targets,
+  selectedTargetId,
+  onSelectTarget,
   onClose,
   onRetry,
 }: RemoteFilePreviewModalProps) {
   const open = Boolean(file || loading || error);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const selectableTargets = useMemo(
+    () => (targets ?? []).filter((item) => item.status !== "disabled"),
+    [targets],
+  );
+  const activeTargetId =
+    file?.targetId ??
+    (selectedTargetId &&
+    selectableTargets.some((item) => item.id === selectedTargetId)
+      ? selectedTargetId
+      : "");
 
   useEffect(() => {
     if (!file) {
@@ -182,7 +202,7 @@ export function RemoteFilePreviewModal({
       return;
     }
     try {
-      await navigator.clipboard.writeText(previewKind.text);
+      await copyText(previewKind.text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {}
@@ -206,11 +226,38 @@ export function RemoteFilePreviewModal({
         <div className="min-w-0 flex-1 pr-6">
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle className="truncate">{title}</DialogTitle>
+            {selectableTargets.length > 1 && onSelectTarget ? (
+              <Select
+                aria-label="切换执行节点"
+                className="h-7 max-w-[200px] py-0 text-xs"
+                disabled={Boolean(loading)}
+                value={activeTargetId}
+                onChange={(event) => {
+                  const nextId = event.target.value;
+                  if (nextId && nextId !== activeTargetId) {
+                    onSelectTarget(nextId);
+                  }
+                }}
+              >
+                {!activeTargetId ? (
+                  <option value="" disabled>
+                    选择执行节点…
+                  </option>
+                ) : null}
+                {selectableTargets.map((target) => (
+                  <option key={target.id} value={target.id}>
+                    {target.name}
+                    {target.status && target.status !== "online"
+                      ? "（离线）"
+                      : ""}
+                  </option>
+                ))}
+              </Select>
+            ) : file ? (
+              <Badge variant="accent">{file.targetName}</Badge>
+            ) : null}
             {file ? (
-              <>
-                <Badge variant="accent">{file.targetName}</Badge>
-                <Badge variant="default">{formatBytes(file.sizeBytes)}</Badge>
-              </>
+              <Badge variant="default">{formatBytes(file.sizeBytes)}</Badge>
             ) : null}
           </div>
           {file ? (
@@ -227,6 +274,19 @@ export function RemoteFilePreviewModal({
             </DialogDescription>
           ) : null}
         </div>
+        {previewKind &&
+        (previewKind.kind === "text" || previewKind.kind === "source-safe") &&
+        previewKind.text ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="mr-7 shrink-0"
+            onClick={() => void handleCopyText()}
+          >
+            {copied ? "已复制" : "复制内容"}
+          </Button>
+        ) : null}
         <DialogClose onClick={onClose} aria-label="关闭" />
       </DialogHeader>
 
@@ -240,6 +300,11 @@ export function RemoteFilePreviewModal({
           <div className="rounded-lg border border-destructive/30 bg-destructive/8 p-4 text-sm text-destructive">
             <p className="font-medium">读取失败</p>
             <p className="mt-1 text-ink-secondary">{error.message}</p>
+            {selectableTargets.length > 1 && onSelectTarget ? (
+              <p className="mt-2 text-xs text-ink-tertiary">
+                如果该文件位于其他执行节点，可在上方切换执行节点后重试。
+              </p>
+            ) : null}
           </div>
         ) : file && previewKind ? (
           <>

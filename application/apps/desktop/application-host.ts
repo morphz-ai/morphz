@@ -46,6 +46,7 @@ import {
   appContentSecurityPolicy,
   applicationViewPolicy,
   applicationViewPermissions,
+  messageAttachmentHeaders,
   resourceMime,
 } from "../../packages/core/src/resource-policy.js";
 import {
@@ -617,6 +618,9 @@ export function embeddedResources(
             headers: {
               ...headers,
               "Content-Type": file.mime,
+              ...(kind === "attachments"
+                ? messageAttachmentHeaders(file.mime)
+                : {}),
               ...(kind === "application-view"
                 ? {
                     "Content-Security-Policy": applicationViewPolicy,

@@ -47,12 +47,24 @@ export function SelectionActions({
         setSelection(null);
         return;
       }
-      const rect = selected.getRangeAt(0).getBoundingClientRect();
+      const range = selected.getRangeAt(0);
+      const ancestor = range.commonAncestorContainer;
+      const ancestorEl =
+        ancestor instanceof Element ? ancestor : ancestor.parentElement;
+      const isTouch = window.matchMedia?.("(pointer: coarse)").matches;
+      if (isTouch && ancestorEl?.closest("pre")) {
+        setSelection(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
       setSelection({
         quote: captureTextQuote(),
         text: selected.toString().trim(),
         x: Math.max(12, Math.min(innerWidth - 300, rect.left)),
-        y: Math.max(8, Math.min(innerHeight - 50, rect.bottom + 8)),
+        y: Math.max(
+          8,
+          Math.min(innerHeight - 50, rect.bottom + (isTouch ? 18 : 8)),
+        ),
       });
     };
     const escape = (event: KeyboardEvent) => {

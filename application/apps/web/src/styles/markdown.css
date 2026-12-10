@@ -253,11 +253,61 @@
     box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   }
 
+  .app .markdown-code-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 6px 12px;
+    border-top-left-radius: calc(var(--radius-card) - 1px);
+    border-top-right-radius: calc(var(--radius-card) - 1px);
+    border-bottom: 1px solid var(--studio-hairline);
+    background: color-mix(
+      in oklab,
+      var(--studio-code-surface) 92%,
+      var(--studio-surface-popover)
+    );
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+
+  .app .markdown-code-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .app .markdown-code-lang {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--studio-ink-secondary);
+    letter-spacing: 0.02em;
+  }
+
+  .app .markdown-code-lines {
+    font-size: 11px;
+    color: var(--studio-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .app .markdown-code-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
   .app .markdown-code-block > pre {
     margin: 0;
     padding: 12px 14px;
     max-width: 100%;
     min-width: 0;
+    border-bottom-left-radius: calc(var(--radius-card) - 1px);
+    border-bottom-right-radius: calc(var(--radius-card) - 1px);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: normal;
@@ -267,9 +317,39 @@
     line-height: 1.6;
   }
 
-  .app .markdown-code-block[data-copyable] > pre {
-    padding-top: 14px;
-    padding-right: 44px;
+  .app .markdown-code-block[data-collapsed="true"] > pre {
+    max-height: 12em;
+    overflow: hidden;
+  }
+
+  .app .markdown-code-collapsed-bar {
+    display: flex;
+    justify-content: center;
+    padding: 6px 12px;
+    border-top: 1px solid var(--studio-hairline);
+    border-bottom-left-radius: calc(var(--radius-card) - 1px);
+    border-bottom-right-radius: calc(var(--radius-card) - 1px);
+    background: color-mix(
+      in oklab,
+      var(--studio-code-surface) 94%,
+      var(--studio-surface-popover)
+    );
+  }
+
+  .app .markdown-code-expand-button {
+    min-height: 28px;
+    padding: 2px 12px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--studio-ink-secondary);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .app .markdown-code-expand-button:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
   }
 
   .app .markdown-code-block > pre > code {
@@ -281,23 +361,30 @@
     overflow-wrap: inherit;
   }
 
-  .app .markdown-code-copy {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    display: grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    min-height: 28px;
-    padding: 0;
+  .app .markdown-code-copy,
+  .app .markdown-code-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 26px;
+    padding: 2px 8px;
     border: 0;
     border-radius: var(--radius-xs);
     background: transparent;
-    color: var(--studio-muted);
+    color: var(--studio-ink-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
   }
 
-  .app .markdown-code-copy:hover {
+  .app .markdown-code-copy {
+    min-width: 66px;
+  }
+
+  .app .markdown-code-copy:hover,
+  .app .markdown-code-toggle:hover {
     background: var(--studio-hover);
     color: var(--studio-ink);
   }
@@ -311,12 +398,13 @@
   }
 
   @media (pointer: coarse) {
-    .app .markdown-code-copy {
-      width: 44px;
-      height: 44px;
+    .app .markdown-code-copy,
+    .app .markdown-code-toggle {
+      min-height: 36px;
+      padding: 4px 10px;
     }
-    .app .markdown-code-block[data-copyable] > pre {
-      padding-right: 60px;
+    .app .markdown-code-copy {
+      min-width: 72px;
     }
   }
 }

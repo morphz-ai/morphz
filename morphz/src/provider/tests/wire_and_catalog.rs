@@ -1898,13 +1898,19 @@ fn physical_output_budget_rejects_an_impossible_window_before_counting_or_transp
 async fn codex_health_probe_uses_required_streaming_request() {
     let app = Router::new().route(
         "/responses",
-        post(|Json(body): Json<Value>| async move {
+        post(|headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(body.get("model"), Some(&json!("codex-model-alpha")));
             assert_eq!(body.get("stream"), Some(&Value::Bool(true)));
             assert_eq!(body.get("store"), Some(&Value::Bool(false)));
             assert_eq!(
                 body.get("include"),
                 Some(&json!(["reasoning.encrypted_content"]))
+            );
+            assert_eq!(
+                headers
+                    .get("x-codex-routing-hint")
+                    .and_then(|value| value.to_str().ok()),
+                Some("model=codex-model-alpha")
             );
             assert!(body.get("max_output_tokens").is_none());
             sse(
@@ -1944,7 +1950,7 @@ async fn claude_subscription_probe_uses_agent_request_class_without_context() {
                     .pointer("/system/0/text")
                     .and_then(Value::as_str)
                     .is_some_and(|text| text
-                        .starts_with("x-anthropic-billing-header: cc_version=2.1.258.")
+                        .starts_with("x-anthropic-billing-header: cc_version=2.1.321.")
                         && text.contains("cch=")
                         && !text.contains("cch=00000;")));
                 assert_eq!(
@@ -1961,9 +1967,24 @@ async fn claude_subscription_probe_uses_agent_request_class_without_context() {
                     .and_then(|value| value.to_str().ok())
                     .is_some_and(|value| {
                         value.contains("oauth-2025-04-20")
-                            && value.contains("mid-conversation-system-2026-04-07")
+                            && value.contains("tool-provenance-2026-10-26")
+                            && value.contains("thinking-token-count-2026-05-13")
+                            && !value.contains("mid-conversation-system-2026-04-07")
                             && !value.contains("advanced-tool-use-2025-11-20")
                     }));
+                assert_eq!(
+                    headers
+                        .get("x-claude-code-request-class")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("main")
+                );
+                assert!(headers.get("x-claude-code-prompt-id").is_some());
+                assert_eq!(
+                    headers
+                        .get("x-claude-code-sandy-plover")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("[]")
+                );
                 assert!(headers.get("x-claude-code-session-id").is_some());
                 assert!(headers.get("x-client-request-id").is_some());
                 Json(json!({
@@ -1987,11 +2008,11 @@ async fn claude_subscription_probe_uses_agent_request_class_without_context() {
             headers: BTreeMap::from([
                 (
                     "user-agent".to_string(),
-                    "claude-cli/2.1.258 (external, cli)".to_string(),
+                    "claude-cli/2.1.321 (external, cli)".to_string(),
                 ),
                 (
                     "x-stainless-package-version".to_string(),
-                    "0.112.1".to_string(),
+                    "0.128.0".to_string(),
                 ),
             ]),
             ..ProviderConfig::default()
@@ -2017,7 +2038,11 @@ async fn claude_subscription_stream_uses_mcp_alias_and_restores_runtime_tool_nam
             assert!(headers
                 .get("anthropic-beta")
                 .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.contains("advanced-tool-use-2025-11-20")));
+                .is_some_and(|value| {
+                    value.contains("tool-provenance-2026-10-26")
+                        && value.contains("thinking-token-count-2026-05-13")
+                        && !value.contains("advanced-tool-use-2025-11-20")
+                }));
             let body = format!(
                 concat!(
                     "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"usage\":{{\"input_tokens\":4}}}}}}\n\n",
