@@ -282,27 +282,29 @@ test("个人菜单有真实客户端功能但不虚构账号操作，连接与�
   }
 });
 
-test("各主页面在亮暗及窄窗保留统一侧栏操作", async ({
-  page,
-}) => {
-  const { client, spaces } = await prepare(page);
-  await seedAgentOriginal(
-    isolatedCenterDirectory(),
-    spaces.deskId,
-    "TEST UI 内容",
-    "检查实际文档的阅读与操作层级。",
-  );
-  await client.createTask({
-    commandId: randomUUID(),
-    taskId: randomUUID(),
-    projectId: spaces.inboxId,
-    title: "TEST UI 事项",
-    description: "检查列表与看板，不启动执行。",
-    assigneeId: client.boot.actantId,
-  });
-  await page.goto("/");
-  await expect(page.locator(".app")).toBeVisible();
-  for (const appearance of ["light", "dark"]) {
+// Each palette runs the same four-width, five-page tour with its own
+// deadline; one slow screenshot should not consume the other palette's turn.
+for (const appearance of ["light", "dark"] as const) {
+  test(`各主页面在窄窗保留统一侧栏操作（${appearance}）`, async ({
+    page,
+  }) => {
+    const { client, spaces } = await prepare(page);
+    await seedAgentOriginal(
+      isolatedCenterDirectory(),
+      spaces.deskId,
+      "TEST UI 内容",
+      "检查实际文档的阅读与操作层级。",
+    );
+    await client.createTask({
+      commandId: randomUUID(),
+      taskId: randomUUID(),
+      projectId: spaces.inboxId,
+      title: "TEST UI 事项",
+      description: "检查列表与看板，不启动执行。",
+      assigneeId: client.boot.actantId,
+    });
+    await page.goto("/");
+    await expect(page.locator(".app")).toBeVisible();
     await page.evaluate((value) => {
       document.documentElement.dataset.appearance = value;
       (document.querySelector(".app") as HTMLElement).dataset.appearance =
@@ -348,14 +350,14 @@ test("各主页面在亮暗及窄窗保留统一侧栏操作", async ({
           });
       }
     }
-  }
-  await openSettings(page, "智能体连接");
-  await expect(
-    page.getByRole("dialog", { name: "设置", exact: true }),
-  ).toContainText("尚未连接");
-  await page.keyboard.press("Escape");
-  await expect(mobileMenuTrigger(page)).toBeFocused();
-});
+    await openSettings(page, "智能体连接");
+    await expect(
+      page.getByRole("dialog", { name: "设置", exact: true }),
+    ).toContainText("尚未连接");
+    await page.keyboard.press("Escape");
+    await expect(mobileMenuTrigger(page)).toBeFocused();
+  });
+}
 
 test("工作空间前台断线显示真实异常，可从设置重新连接", async ({ page }) => {
   await prepare(page);

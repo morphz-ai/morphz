@@ -155,6 +155,10 @@ test(
         target: "es2023",
         write: false,
         jsx: "automatic",
+        // Keep development React (including StrictMode's mount replay), but
+        // don't spend the protocol budget transferring/parsing debug bundles.
+        define: { "process.env.NODE_ENV": JSON.stringify("development") },
+        minify: true,
       })
     ).outputFiles[0]!.text;
     const author = (
@@ -173,6 +177,9 @@ test(
         format: "iife",
         target: "es2023",
         write: false,
+        // Apps ship bundled code. Exercise the same SDK/author and unchanged
+        // byte validation with a small package, not a near-limit debug build.
+        minify: true,
       })
     ).outputFiles[0]!.text;
     const html = `<!doctype html><meta charset="utf-8"><script>${author.replaceAll("</script", "<\\/script")}</script><p>原作者文档</p>`;
