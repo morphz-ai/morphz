@@ -108,9 +108,69 @@ const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
 const installed = executable
   ? existsSync(executable)
   : existsSync(chromium.executablePath());
+const fixturePreparationMs = 35_000;
+const receiptBehaviorMs = 30_000;
+const fixtureCleanupMs = 18_000;
+
+function receiptTest(
+  name: string,
+  {
+    nativeWindows = false,
+    skip,
+  }: { nativeWindows?: boolean; skip: boolean | string },
+  check: (
+    fixture: Awaited<ReturnType<typeof mountReceiptFixture>>,
+  ) => Promise<void>,
+) {
+  test(
+    name,
+    {
+      skip,
+      timeout: fixturePreparationMs + receiptBehaviorMs + fixtureCleanupMs,
+    },
+    async (context) => {
+      const deadline = new AbortController();
+      const signal = AbortSignal.any([context.signal, deadline.signal]);
+      async function within<T>(
+        phase: string,
+        budget: number,
+        run: () => Promise<T>,
+      ): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                const error = new Error(
+                  `${phase} exceeded its ${budget}ms deadline`,
+                );
+                reject(error);
+                deadline.abort(error);
+              }, budget);
+            }),
+            run(),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      // Cold bundle and renderer startup must not consume the interaction
+      // budget: the hosted runner used 18.8s before the first check.
+      const fixture = await within(
+        "Prepare isolated receipt fixture",
+        fixturePreparationMs,
+        () => mountReceiptFixture(context, { nativeWindows, signal }),
+      );
+      await within("Check receipt behavior", receiptBehaviorMs, () =>
+        check(fixture),
+      );
+    },
+  );
+}
+
 async function mountReceiptFixture(
   context: TestContext,
-  { nativeWindows = false } = {},
+  { nativeWindows, signal }: { nativeWindows: boolean; signal: AbortSignal },
 ) {
   const observation = mountedFixtureObservation(
     context,
@@ -121,6 +181,7 @@ async function mountReceiptFixture(
   let closingBrowser: Promise<void> | undefined;
   let killingBrowser: Promise<void> | undefined;
   let closingServer: Promise<void> | undefined;
+  let browserLaunch: Promise<BrowserServer | ElectronApplication> | undefined;
   const closeBrowser = () =>
     (closingBrowser ??= browserServer?.close() ?? desktop?.close());
   const killBrowser = () => (killingBrowser ??= browserServer?.kill());
@@ -160,11 +221,17 @@ async function mountReceiptFixture(
     }
     void closeServer()?.catch(() => observation.report("server-close-failed"));
   };
-  context.signal.addEventListener("abort", onAbort, { once: true });
+  signal.addEventListener("abort", onAbort, { once: true });
   context.after(async () => {
     try {
-      if (context.signal.aborted) {
-        await (browserServer ? killBrowser() : desktopExited);
+      if (signal.aborted) {
+        // A deadline can expire while the owned browser is still launching.
+        await browserLaunch?.catch(() => undefined);
+        if (browserServer) await killBrowser();
+        else {
+          killDesktop();
+          await desktopExited;
+        }
       } else {
         await closeBrowser();
       }
@@ -175,7 +242,7 @@ async function mountReceiptFixture(
         try {
           if (profile) await rm(profile, { recursive: true, force: true });
         } finally {
-          context.signal.removeEventListener("abort", onAbort);
+          signal.removeEventListener("abort", onAbort);
         }
       }
     }
@@ -244,7 +311,7 @@ async function mountReceiptFixture(
   let scriptRequests = 0,
     stylesheetRequests = 0;
   const queries: string[] = [];
-  context.signal.throwIfAborted();
+  signal.throwIfAborted();
   server = createServer((request, response) => {
     response.setHeader("Cache-Control", "no-store");
     if (request.url === "/__read-receipts") {
@@ -278,39 +345,41 @@ async function mountReceiptFixture(
       response.end();
     }
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  server.listen({ port: 0, host: "127.0.0.1", signal });
+  await once(server, "listening", { signal });
   observation.stage("fixture modules prepared");
-  context.signal.throwIfAborted();
+  signal.throwIfAborted();
   const address = server.address();
   assert(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
   if (nativeWindows) {
     observation.stage("launch isolated native Electron");
-    profile = await mkdtemp(resolve(tmpdir(), "morphz-native-receipts-"));
-    desktop = await _electron.launch({
-      args: [resolve("tests/fixtures/exchange-receipts-native-entry.cjs")],
-      env: {
-        ...nativeTestEnvironment(),
-        MORPHZ_RECEIPTS_NATIVE_ORIGIN: origin,
-        MORPHZ_RECEIPTS_NATIVE_PROFILE: profile,
-      },
-      timeout: 15_000,
-    });
+    desktop = await (browserLaunch = (async () => {
+      profile = await mkdtemp(resolve(tmpdir(), "morphz-native-receipts-"));
+      signal.throwIfAborted();
+      return _electron.launch({
+        args: [resolve("tests/fixtures/exchange-receipts-native-entry.cjs")],
+        env: {
+          ...nativeTestEnvironment(),
+          MORPHZ_RECEIPTS_NATIVE_ORIGIN: origin,
+          MORPHZ_RECEIPTS_NATIVE_PROFILE: profile,
+        },
+        timeout: 15_000,
+      });
+    })());
     const child = desktop.process();
     if (child.exitCode === null && child.signalCode === null)
       desktopExited = once(child, "close").then(() => undefined);
   } else {
     observation.stage("launch headless browser");
-    browserServer = await chromium.launchServer({
+    browserServer = await (browserLaunch = chromium.launchServer({
       host: "127.0.0.1",
       executablePath: executable || undefined,
       headless: true,
       timeout: 15_000,
-    });
+    }));
   }
-  if (context.signal.aborted) onAbort();
-  context.signal.throwIfAborted();
+  signal.throwIfAborted();
   let page: Page;
   let openNativeWindow:
     ((path: string) => Promise<{ page: Page; id: number }>) | undefined;
@@ -362,6 +431,7 @@ async function mountReceiptFixture(
     page = await browserContext.newPage();
   }
   const errors: string[] = [];
+  page.setDefaultTimeout(6_000);
   let phase = "initial module mount",
     complete = false;
   context.after(() => {
@@ -421,18 +491,24 @@ async function mountReceiptFixture(
     });
   };
   const settled = async () => {
-    await page.evaluate(
+    const frames = await page.waitForFunction(
       () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        new Promise<boolean>((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => resolve(true)),
+          ),
         ),
+      undefined,
+      { timeout: 5_000 },
     );
+    await frames.dispose();
     const value = await report();
     parity(value);
     return value;
   };
   const perform = async (action: string, value: unknown = null) => {
     phase = action + ":" + JSON.stringify(value);
+    observation.stage(phase);
     await page.evaluate(
       ({ action, value }) =>
         Reflect.get(window, "receiptFixture").run(action, value),
@@ -465,15 +541,14 @@ async function mountReceiptFixture(
     },
   };
 }
-test(
+receiptTest(
   "real StrictMode receipts preserve full bootstrap, captured storage, stable callbacks and actual Conversation visible-read ordering",
-  { skip: !installed, timeout: 30000 },
-  async (context) => {
+  { skip: !installed },
+  async ({ page, errors, queries, report, settled, run, setPhase, finish }) => {
     // This primary mounted contract uses actual DOM focus/dialog/scroll and
     // Playwright's ordinary headless page focus. It does not claim native
     // foreground/background activation, which has a separate opt-in contract.
-    const { page, errors, queries, report, settled, run, finish } =
-      await mountReceiptFixture(context);
+    setPhase("initial StrictMode receipt bootstrap");
     let current = await settled();
     assert.equal(current.production.unread, false);
     assert(current.production.seen["reply:outside"]);
@@ -559,6 +634,7 @@ test(
     // layout/ResizeObserver restore, then perform actual scroll gestures.
     // Assigning scrollTop during the initial restore could be immediately undone.
     for (const selector of ["#lane-fixed", "#lane-production"]) {
+      setPhase(`scroll away from latest reply in ${selector}`);
       const scrollport = page.locator(selector + " .conversation");
       await expect
         .poll(() =>
@@ -583,6 +659,7 @@ test(
     // Both lanes share native focusin events. A real non-modal dialog applies
     // the existing read gate while sequentially clicking their latest buttons,
     // so the first lane does not get an extra read from the second lane's focus.
+    setPhase("return both lanes to latest reply with reading blocked");
     await page
       .locator("dialog")
       .evaluate((element) => (element as HTMLDialogElement).show());
@@ -597,6 +674,7 @@ test(
     current = await settled();
     assert.equal(current.production.unread, false);
     await run("focus", "object-A");
+    setPhase("show all exchanges while focused on object A");
     await page
       .locator("dialog")
       .evaluate((element) => (element as HTMLDialogElement).show());
@@ -620,6 +698,7 @@ test(
     // Both actual Conversation lanes now default to all exchanges. Select
     // the local reading scope explicitly, under the same native read gate
     // used above, so sequential pointer focus cannot create unequal reads.
+    setPhase("show only current object while focused on object B");
     await page
       .locator("dialog")
       .evaluate((element) => (element as HTMLDialogElement).show());
@@ -719,7 +798,7 @@ test(
   },
 );
 
-test(
+receiptTest(
   "native foreground/background activation preserves actual Conversation unread and both receipt event ledgers",
   {
     skip: !installed
@@ -727,22 +806,21 @@ test(
       : process.env.MORPHZ_TEST_NATIVE_FOCUS !== "1"
         ? "requires MORPHZ_TEST_NATIVE_FOCUS=1 and a browser environment that supports actual target deactivation; ordinary headless activation is not guaranteed"
         : false,
-    timeout: 30000,
+    nativeWindows: true,
   },
-  async (context) => {
-    const {
-      desktop,
-      openNativeWindow,
-      primaryWindowId,
-      page,
-      errors,
-      queries,
-      report,
-      parity,
-      perform,
-      setPhase,
-      finish,
-    } = await mountReceiptFixture(context, { nativeWindows: true });
+  async ({
+    desktop,
+    openNativeWindow,
+    primaryWindowId,
+    page,
+    errors,
+    queries,
+    report,
+    parity,
+    perform,
+    setPhase,
+    finish,
+  }) => {
     assert(desktop && openNativeWindow && primaryWindowId !== undefined);
     const focusNative = async (id: number) => {
       await desktop.evaluate(({ app, BrowserWindow }, id) => {
