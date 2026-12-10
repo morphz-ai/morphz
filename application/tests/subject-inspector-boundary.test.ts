@@ -388,6 +388,10 @@ function ownership(contents = sources, historical = false) {
   const trigger = document.querySelector<HTMLElement>(".inspector-toggle");`,
           )
           .replace(
+            "contextKey, creating, mobileCollaboration, executions",
+            "contextKey, creating, mobileNavOpen, mobileCollaboration, executions",
+          )
+          .replace(
             "executions, understandingOpen, collaborationVisible, speech];",
             "executions, understandingOpen, collaborationVisible, inspectorOpen, rightInspector.mode, subjectView, prefs.sidebar, speech, client.boot?.capabilities.modelSettings];",
           ),
@@ -1467,6 +1471,12 @@ test("subject inspector gate rejects memory priority/dependency changes and relo
       "Owner",
       "if (executions)",
       "if (subjectView === 'activity' && executions)",
+    ],
+    [
+      "original-memory-effect-priority-dependencies-and-commit-phase",
+      "App",
+      "    creating,\n    mobileNavOpen,\n    mobileCollaboration,",
+      "    creating,\n    mobileCollaboration,",
     ],
     [
       "original-memory-effect-priority-dependencies-and-commit-phase",

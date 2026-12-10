@@ -522,10 +522,10 @@ function ownership(
           changed(
             hostContract,
             "<PrivateNavigationBoundary client={client} host={host}/>",
-            "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState}/>",
+            "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} splashHolding={splashHolding}/>",
           ),
           "<WorkspaceApp client={client} host={host} origin={origin}/>",
-          "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState}/>",
+          "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState} splashHolding={splashHolding}/>",
         )
       : hostContract,
     "preferences.ts": current
@@ -1889,6 +1889,7 @@ test("new Host/private lifecycle rejects lost scope/session/updater checks, dupl
         host={host}
         origin={origin}
         initialCloudState={initialCloudState}
+        splashHolding={splashHolding}
       />`;
   const appCases = [
     changed(
@@ -1927,6 +1928,20 @@ test("new Host/private lifecycle rejects lost scope/session/updater checks, dupl
       ownership(owner, candidate).includes(appRules[index]!),
       `App counterfactual ${index}: ${appRules[index]}`,
     );
+  }
+  if (lane === "current") {
+    const presentationPort = 'splashHolding={splashHolding}';
+    for (const value of ['splashHolding={!!client.boot}', 'splashHolding={host.isCurrentHost()}']) {
+      const candidate = changed(
+        app,
+        workspacePort,
+        changed(workspacePort, presentationPort, value),
+      );
+      assert.ok(
+        ownership(owner, candidate).includes("actual-protected-branch-and-first-null-sibling-order"),
+        `Presentation forwarding cannot replace the original authority: ${value}`,
+      );
+    }
   }
   assert.ok(
     ownership(
