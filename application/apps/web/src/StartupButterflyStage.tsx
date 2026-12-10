@@ -12,6 +12,7 @@ import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
 export const STARTUP_SPLASH_DELAY_MS = 300;
 export const STARTUP_SPLASH_MIN_VISIBLE_MS = 850;
 export const STARTUP_SPLASH_EXIT_MS = 420;
+export const BROWSER_STARTUP_3D_DELAY_MS = 750;
 export const DESKTOP_CLOUD_MODE_HINT_KEY = "morphz:desktop-cloud-mode-hint";
 const REDUCED_MOTION_EXIT_MS = 140;
 
@@ -62,6 +63,7 @@ type SplashPresenceEntry = {
   isMacDesktop: boolean;
   enable3D: boolean;
   immediate: boolean;
+  defer3D: boolean;
 };
 
 let nextPresenceId = 1;
@@ -138,6 +140,7 @@ function recomputeSplashPresence() {
     latest?.statusText === cachedLatestPresence?.statusText &&
     latest?.isMacDesktop === cachedLatestPresence?.isMacDesktop &&
     latest?.enable3D === cachedLatestPresence?.enable3D &&
+    latest?.defer3D === cachedLatestPresence?.defer3D &&
     latest?.immediate === cachedLatestPresence?.immediate
   ) {
     return;
@@ -164,11 +167,13 @@ export function StartupSplashPresence({
   isMacDesktop = false,
   enable3D = true,
   immediate = shouldShowImmediateSplash(),
+  defer3D = false,
 }: {
   statusText: string;
   isMacDesktop?: boolean;
   enable3D?: boolean;
   immediate?: boolean;
+  defer3D?: boolean;
 }) {
   const idRef = useRef<number | null>(null);
   useLayoutEffect(() => {
@@ -180,13 +185,14 @@ export function StartupSplashPresence({
       isMacDesktop,
       enable3D,
       immediate,
+      defer3D,
     });
     recomputeSplashPresence();
     return () => {
       splashPresenceMap.delete(id);
       recomputeSplashPresence();
     };
-  }, [statusText, isMacDesktop, enable3D, immediate]);
+  }, [statusText, isMacDesktop, enable3D, immediate, defer3D]);
   return null;
 }
 
@@ -208,27 +214,36 @@ export function StartupSplashOverlay({
   );
   const active = Boolean(presence);
   const [phase, setPhase] = useState<"idle" | "visible" | "exiting">("idle");
+  const [admitted3D, setAdmitted3D] = useState<number | null>(null);
   const shownAtRef = useRef(0);
-  const lastMetaRef = useRef<{
-    statusText: string;
-    isMacDesktop: boolean;
-    enable3D: boolean;
-    immediate: boolean;
-  }>({
+  const lastMetaRef = useRef<SplashPresenceEntry>({
+    id: 0,
     statusText: "正在加载工作空间…",
     isMacDesktop: false,
     enable3D: true,
     immediate: shouldShowImmediateSplash(),
+    defer3D: false,
   });
 
   if (presence) {
-    lastMetaRef.current = {
-      statusText: presence.statusText,
-      isMacDesktop: presence.isMacDesktop,
-      enable3D: presence.enable3D,
-      immediate: presence.immediate,
-    };
+    lastMetaRef.current = presence;
   }
+
+  // Brand/status paint immediately. Warm HTTP and assets in parallel, but
+  // don't run full WebGL scene setup on the renderer's startup critical path.
+  // A slow wake can still use 3D. A fast bootstrap never starts WebGL for
+  // an overlay that is already on its way out.
+  const deferredOwner =
+    presence?.defer3D && presence.enable3D ? presence.id : null;
+  useEffect(() => {
+    if (ready || phase !== "visible" || deferredOwner === null ||
+        admitted3D === deferredOwner || prefersReducedMotion()) return;
+    const timer = window.setTimeout(
+      () => setAdmitted3D(deferredOwner),
+      BROWSER_STARTUP_3D_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [ready, phase, deferredOwner, admitted3D]);
 
   const effectiveDelayMs = presence?.immediate ? 0 : delayMs;
 
@@ -314,7 +329,10 @@ export function StartupSplashOverlay({
       )}
       <StartupButterflyStage
         statusText={displayMeta.statusText}
-        enable3D={displayMeta.enable3D}
+        enable3D={
+          displayMeta.enable3D &&
+          (!displayMeta.defer3D || admitted3D === displayMeta.id)
+        }
       />
     </div>
   );

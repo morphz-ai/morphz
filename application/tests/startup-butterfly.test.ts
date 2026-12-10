@@ -1302,7 +1302,7 @@ test(
 );
 
 test(
-  "Web startup splash renders 3D butterfly immediately (0ms) without morphzDesktop and blurred ambient backdrop renders Frame 1",
+  "Web startup paints immediately, defers expensive 3D on fast loads, and renders both visual frames on slow loads",
   { timeout: 180_000 },
   async () => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
@@ -1348,25 +1348,33 @@ test(
                   import React, { useState } from "react";
                   import { createRoot } from "react-dom/client";
                   import {
+                    BROWSER_STARTUP_3D_DELAY_MS,
                     StartupSplashOverlay,
                     StartupSplashPresence,
+                    useStartupSplashActive,
                   } from "/src/StartupButterflyStage.tsx";
                   import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
                   ${currentAppCSSImports()}
                   function WebButterflyFixture() {
                     const [loading, setLoading] = useState(true);
+                    const suspended = useStartupSplashActive();
+                    React.useEffect(() => {
+                      const finish = () => setLoading(false);
+                      window.addEventListener("fixture-ready", finish);
+                      document.documentElement.dataset.flightDelay = String(BROWSER_STARTUP_3D_DELAY_MS);
+                      return () => window.removeEventListener("fixture-ready", finish);
+                    }, []);
                     return (
                       <div className="app" data-appearance="dark" data-ambient-backdrop="cosmos" style={{ width: "100vw", height: "100vh", position: "relative" }}>
-                        <button type="button" style={{ position: "relative", zIndex: 10 }} onClick={() => setLoading(false)}>完成加载</button>
-                        {loading && <StartupSplashPresence statusText="正在唤醒云端，请稍候…" />}
+                        {loading && <StartupSplashPresence defer3D statusText="正在唤醒云端，请稍候…" />}
                         <StartupSplashOverlay ready={!loading} minVisibleMs={50} exitMs={50} />
-                        <CosmicButterflyBackdrop
+                        {!loading && <CosmicButterflyBackdrop
                           enabled
                           variant="cosmos"
                           theme="dark"
                           reducedMotion={false}
-                          suspended={false}
-                        />
+                          suspended={suspended}
+                        />}
                       </div>
                     );
                   }
@@ -1404,28 +1412,57 @@ test(
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      // Trigger blur shortly after navigation to simulate switching windows while WebGL textures download
-      await page.addInitScript(() => {
-        setTimeout(() => {
-          window.dispatchEvent(new Event("blur"));
-        }, 5);
-      });
-
+      const clockStart = new Date("2026-10-20T00:00:00Z");
+      await page.clock.install({ time: clockStart });
+      await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
       await page.goto(`http://127.0.0.1:${address.port}/__web-butterfly`);
 
-      // Web default shows 3D splash immediately (data-immediate="true", data-mode="3d")
       const overlay = page.locator(".startup-splash-overlay");
-      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      const stage = overlay.locator(".startup-butterfly-stage");
+      await expect(overlay).toHaveAttribute("data-phase", "visible");
       await expect(overlay).toHaveAttribute("data-immediate", "true");
-      const stage = page.locator(".startup-butterfly-stage");
+      await expect(stage).toHaveAttribute("data-mode", "ambient");
+      await expect(stage.locator("canvas")).toHaveCount(0);
+      const grace = Number(await page.locator("html").getAttribute("data-flight-delay"));
+      assert.ok(grace >= 500 && grace <= 1000);
+      await page.clock.runFor(grace - 1);
+      await expect(stage.locator("canvas")).toHaveCount(0);
+
+      // Complete fast, while the admission timer is due but hasn't fired.
+      await page.evaluate(() => {
+        const created: string[] = [];
+        const observer = new MutationObserver((changes) => {
+          for (const change of changes)
+            for (const node of change.addedNodes)
+              if (node instanceof Element &&
+                  (node.matches(".startup-butterfly-canvas") ||
+                   node.querySelector(".startup-butterfly-canvas")))
+                created.push("splash-canvas");
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        Reflect.set(window, "__fastStartupCanvas", created);
+        window.dispatchEvent(new Event("fixture-ready"));
+      });
+      await expect(overlay).toHaveAttribute("data-phase", "exiting");
+      await page.clock.runFor(100);
+      await expect(overlay).toHaveCount(0);
+      assert.deepEqual(await page.evaluate(() => Reflect.get(window, "__fastStartupCanvas")), []);
+
+      await page.reload();
+      await expect(overlay).toHaveAttribute("data-phase", "visible");
+      await expect(stage.locator("canvas")).toHaveCount(0);
+      await page.clock.runFor(grace);
       await expect(stage).toHaveAttribute("data-mode", "3d");
+      await page.clock.resume();
       await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
       await page.screenshot({
-        path: "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch/web-startup-butterfly.png",
+        path: resolve("test-results", "startup-butterfly", "web-startup-butterfly.png"),
       });
 
       // Blurred ambient backdrop must still render Frame 1 and set data-ready="true"
+      await page.evaluate(() => window.dispatchEvent(new Event("fixture-ready")));
       const backdrop = page.locator('[data-testid="cosmic-backdrop"]');
+      await expect(overlay).toHaveCount(0);
       await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
 
       assert.deepEqual(pageErrors, []);

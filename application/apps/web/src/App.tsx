@@ -520,6 +520,7 @@ function WorkspaceConnection({
         <StartupSplashPresence
           isMacDesktop={isMacDesktop}
           enable3D
+          defer3D={!window.morphzDesktop}
           immediate={shouldShowImmediateSplash(cloudState?.mode)}
           statusText={
             autoRetryingColdStart
