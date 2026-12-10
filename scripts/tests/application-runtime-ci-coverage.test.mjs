@@ -698,6 +698,7 @@ function verifyCaptureStability(source) {
     part.includes("name: Require five native capture completion passes without retries"),
   );
   assert.ok(step, "native picker completion must have a repeated CI owner");
+  assert.match(step, /(?:^|\n)        timeout-minutes: 10\n/);
   assert.match(step, /MORPHZ_TEST_SOFTWARE_RENDERING: "1"/);
   assert.match(step, /run: npx playwright test tests\/capture-window\.spec\.ts --repeat-each=5 --forbid-only\n/);
   assert.doesNotMatch(step, /\bif:|continue-on-error|\|\||--grep|--shard|--retries|--last-failed|--list/);
@@ -712,6 +713,7 @@ test("native capture completion passes five times without dropping its foregroun
   assert.ok(step);
   for (const changed of [
     workflow.replace(step, ""),
+    workflow.replace(step, step.replace("        timeout-minutes: 10\n", "")),
     workflow.replace('          MORPHZ_TEST_SOFTWARE_RENDERING: "1"\n', ""),
     workflow.replace('MORPHZ_TEST_SOFTWARE_RENDERING: "1"', 'MORPHZ_TEST_SOFTWARE_RENDERING: "0"'),
     workflow.replace(command, command.replace("--repeat-each=5", "--repeat-each=1")),
