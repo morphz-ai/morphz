@@ -19,6 +19,7 @@ use crate::memory::{
     ThreadLifecycle, ThreadSupervision,
 };
 use crate::permission::{FilesystemAccess, PathDecision, PermissionProfile};
+use crate::runtime::target_file_links::{target_is_proxy_unusable, FileTargetProvenance};
 use crate::sdk::{SdkError, SdkErrorCode};
 use sha2::{Digest, Sha256};
 use std::io::Read as _;
@@ -106,20 +107,6 @@ fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
         }
     }
     Ok(trimmed.to_string())
-}
-
-fn target_is_proxy_unusable(target: &ExecutionTargetRecord) -> bool {
-    target.status == ExecutionTargetStatus::Disabled
-        || (target.id == DEFAULT_EXECUTION_TARGET_ID
-            && matches!(
-                target.metadata["availability"].as_str(),
-                Some(
-                    "artifact_transfer_only"
-                        | "runtime_host_only"
-                        | "runtime_host_and_artifact_transfer"
-                        | "disabled_by_configuration"
-                )
-            ))
 }
 
 fn normalize_target_display_name(
@@ -475,53 +462,66 @@ impl MorphzRuntime {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        if thread_id.is_some() || root_turn_id.is_some() {
-            let filter = ExecutionJobFilter {
-                context_id: Some(context_id.clone()),
-                session_id: Some(session.id.clone()),
-                thread_id: thread_id.clone(),
-                root_turn_ids: if thread_id.is_none() {
-                    root_turn_id.into_iter().collect()
-                } else {
-                    Vec::new()
-                },
-                include_terminal: true,
-                newest_first: true,
-                limit: Some(20),
-                ..Default::default()
-            };
-            let jobs = self
+        if thread_id.is_some() || root_turn_id.is_some() || !request.path.trim().is_empty() {
+            let auth_thread_id = thread_id.as_deref().unwrap_or(&session.id);
+            let authorized_targets: Vec<ExecutionTargetRecord> = self
                 .inner
-                .store
-                .list_execution_jobs(filter)
+                .execution_targets
+                .list_authorized_targets(
+                    Some(principal_id),
+                    &session.agent_id,
+                    &context_id,
+                    auth_thread_id,
+                )
                 .await
-                .map_err(internal_error)?;
-            for job in jobs {
-                if job.tool_name == ARTIFACT_TRANSFER_TOOL_NAME {
-                    continue;
+                .map_err(internal_error)?
+                .into_iter()
+                .filter(|target| !target_is_proxy_unusable(target))
+                .collect();
+
+            if !authorized_targets.is_empty() {
+                let mut turn_jobs = Vec::new();
+                if let Some(root_turn_id) = root_turn_id.as_ref() {
+                    turn_jobs = self
+                        .inner
+                        .store
+                        .list_execution_jobs(ExecutionJobFilter {
+                            context_id: Some(context_id.clone()),
+                            session_id: Some(session.id.clone()),
+                            root_turn_ids: vec![root_turn_id.clone()],
+                            include_terminal: true,
+                            newest_first: true,
+                            limit: Some(50),
+                            ..Default::default()
+                        })
+                        .await
+                        .map_err(internal_error)?;
                 }
-                if let Some(target) = self
+
+                let recent_jobs = self
                     .inner
                     .store
-                    .get_execution_target(&job.target_id)
+                    .list_execution_jobs(ExecutionJobFilter {
+                        context_id: Some(context_id.clone()),
+                        session_id: Some(session.id.clone()),
+                        thread_id: None,
+                        include_terminal: true,
+                        newest_first: true,
+                        limit: Some(50),
+                        ..Default::default()
+                    })
                     .await
-                    .map_err(internal_error)?
-                {
-                    if target_is_proxy_unusable(&target) {
-                        continue;
-                    }
-                    if self
-                        .inner
-                        .execution_targets
-                        .ensure_target_authorized(
-                            &target,
-                            Some(principal_id),
-                            &session.agent_id,
-                            &context_id,
-                            &job.thread_id,
-                        )
-                        .await
-                        .is_ok()
+                    .map_err(internal_error)?;
+
+                let provenance = FileTargetProvenance::from_targets_and_jobs(
+                    &authorized_targets,
+                    &turn_jobs,
+                    &recent_jobs,
+                );
+                if let Some(matched_id) = provenance.resolve_unique_target(&request.path) {
+                    if let Some(target) = authorized_targets
+                        .into_iter()
+                        .find(|target| target.id == matched_id)
                     {
                         return Ok(target);
                     }
@@ -1647,5 +1647,290 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, SdkErrorCode::Unavailable);
         assert!(err.message.contains("mini-m2"));
+    }
+
+    #[tokio::test]
+    async fn bare_path_routes_via_unique_workspace_root_and_turn_jobs_even_when_default_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = TempSqliteDb::new().unwrap();
+        let runtime = build_test_runtime(dir.path(), db.path(), false).await;
+        let principal = runtime.identity().principal_id.clone();
+        let session = create_test_session(&runtime, "s-multi").await;
+
+        pair_online_edge_target(
+            &runtime,
+            "node-sandbox",
+            "target-sandbox",
+            "Cloud Sandbox",
+            ExecutionNodeStatus::Online,
+        )
+        .await;
+        pair_online_edge_target(
+            &runtime,
+            "node-m4",
+            "target-m4",
+            "mini-m4",
+            ExecutionNodeStatus::Online,
+        )
+        .await;
+
+        // Add a revoked/offline legacy Cloud Sandbox sharing /workspace so we verify
+        // live online node wins over legacy offline duplicates even when default_target_id is mini-m4.
+        pair_online_edge_target(
+            &runtime,
+            "node-sandbox-old",
+            "target-sandbox-old",
+            "Legacy Sandbox",
+            ExecutionNodeStatus::Offline,
+        )
+        .await;
+        runtime
+            .inner
+            .store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "target-sandbox-old".to_string(),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Legacy Sandbox".to_string(),
+                owner_principal_id: Some(principal.clone()),
+                provider_node_id: Some("node-sandbox-old".to_string()),
+                status: ExecutionTargetStatus::Offline,
+                platform: Some("linux".to_string()),
+                workspace_root: Some("/workspace".to_string()),
+                capabilities: vec!["read".to_string(), "write".to_string(), "exec".to_string()],
+                metadata: json!({}),
+                policy_digest: "old-sandbox-policy".to_string(),
+                last_seen_at: None,
+            })
+            .await
+            .unwrap();
+
+        // Distinct workspace roots for Cloud Sandbox vs mini-m4
+        runtime
+            .inner
+            .store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "target-sandbox".to_string(),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Cloud Sandbox".to_string(),
+                owner_principal_id: Some(principal.clone()),
+                provider_node_id: Some("node-sandbox".to_string()),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("linux".to_string()),
+                workspace_root: Some("/workspace".to_string()),
+                capabilities: vec!["read".to_string(), "write".to_string(), "exec".to_string()],
+                metadata: json!({}),
+                policy_digest: "sandbox-policy".to_string(),
+                last_seen_at: Some(chrono::Utc::now()),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "target-m4".to_string(),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "mini-m4".to_string(),
+                owner_principal_id: Some(principal.clone()),
+                provider_node_id: Some("node-m4".to_string()),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("darwin-arm64".to_string()),
+                workspace_root: Some("/Users/shafreeck".to_string()),
+                capabilities: vec!["read".to_string(), "write".to_string(), "exec".to_string()],
+                metadata: json!({}),
+                policy_digest: "m4-policy".to_string(),
+                last_seen_at: Some(chrono::Utc::now()),
+            })
+            .await
+            .unwrap();
+
+        let session = runtime
+            .update_session(
+                &session.id,
+                SessionUpdate {
+                    default_target_id: Some(Some("target-m4".to_string())),
+                    ..SessionUpdate::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Main thread has a recent mini-m4 job, and spawned turn-sb wrote /tmp/turn-sb.txt on sandbox.
+        runtime
+            .inner
+            .store
+            .ensure_thread(NewThread {
+                id: "thread-main".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                root_turn_id: "turn-m4".to_string(),
+                kind: ThreadKind::DialogueTurn,
+                executor_kind: "chat".to_string(),
+                executor_id: None,
+                target_id: Some("target-m4".to_string()),
+                model_alias: None,
+                reasoning_effort: None,
+                response_annotations: crate::response_annotations::Protocol::Off,
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-main".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                trigger_event_id: "turn-m4".to_string(),
+                trigger_sequence: 1,
+                trigger_kind: "chat/user".to_string(),
+                parent_activation_id: None,
+                root_turn_id: "turn-m4".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .create_execution_job(
+                ExecutionJobSpec {
+                    activation_id: "act-main".to_string(),
+                    thread_id: "thread-main".to_string(),
+                    agent_id: session.agent_id.clone(),
+                    context_id: session.context_id.clone(),
+                    session_id: session.id.clone(),
+                    initiating_principal_id: Some(principal.clone()),
+                    target_id: "target-m4".to_string(),
+                    tool_call_id: "call-m4".to_string(),
+                    tool_name: "write".to_string(),
+                    request: json!({ "path": "/Users/shafreeck/note-m4.txt" }),
+                    retry_safety: crate::memory::ExecutionRetrySafety::Idempotent,
+                    requires_approval: false,
+                }
+                .into_new_job()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        runtime
+            .inner
+            .store
+            .ensure_thread(NewThread {
+                id: "thread-sb".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                root_turn_id: "turn-sb".to_string(),
+                kind: ThreadKind::Execution,
+                executor_kind: "plan".to_string(),
+                executor_id: None,
+                target_id: Some("target-sandbox".to_string()),
+                model_alias: None,
+                reasoning_effort: None,
+                response_annotations: crate::response_annotations::Protocol::Off,
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-sb".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                trigger_event_id: "turn-sb".to_string(),
+                trigger_sequence: 2,
+                trigger_kind: "chat/user".to_string(),
+                parent_activation_id: None,
+                root_turn_id: "turn-sb".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .create_execution_job(
+                ExecutionJobSpec {
+                    activation_id: "act-sb".to_string(),
+                    thread_id: "thread-sb".to_string(),
+                    agent_id: session.agent_id.clone(),
+                    context_id: session.context_id.clone(),
+                    session_id: session.id.clone(),
+                    initiating_principal_id: Some(principal.clone()),
+                    target_id: "target-sandbox".to_string(),
+                    tool_call_id: "call-sb".to_string(),
+                    tool_name: "write".to_string(),
+                    request: json!({ "path": "/tmp/turn-sb.txt" }),
+                    retry_safety: crate::memory::ExecutionRetrySafety::Idempotent,
+                    requires_approval: false,
+                }
+                .into_new_job()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // 1) Historical bare path under Cloud Sandbox /workspace routes to target-sandbox
+        //    even though session default_target_id is target-m4 and thread_id is thread-main.
+        let resolved_ws = runtime
+            .resolve_session_file_target(
+                &principal,
+                &session,
+                &SessionTargetFileRead {
+                    path: "/workspace/小雨的便签-20261210.txt".to_string(),
+                    target_id: None,
+                    thread_id: Some("thread-main".to_string()),
+                    root_turn_id: Some("turn-historical".to_string()),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved_ws.id, "target-sandbox");
+
+        // 2) Turn-scoped root_turn_id is NOT discarded even when thread_id is Some("thread-main").
+        let resolved_turn = runtime
+            .resolve_session_file_target(
+                &principal,
+                &session,
+                &SessionTargetFileRead {
+                    path: "/tmp/turn-sb.txt".to_string(),
+                    target_id: None,
+                    thread_id: Some("thread-main".to_string()),
+                    root_turn_id: Some("turn-sb".to_string()),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved_turn.id, "target-sandbox");
+
+        // 3) Explicit target_id overrides default_target_id directly.
+        let resolved_explicit = runtime
+            .resolve_session_file_target(
+                &principal,
+                &session,
+                &SessionTargetFileRead {
+                    path: "/tmp/anything.txt".to_string(),
+                    target_id: Some("target-sandbox".to_string()),
+                    thread_id: None,
+                    root_turn_id: None,
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved_explicit.id, "target-sandbox");
     }
 }

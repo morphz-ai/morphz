@@ -639,6 +639,166 @@ impl Orchestrator {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn stamp_reply_file_links_for_delivery(
+        &self,
+        session_id: &str,
+        context_id: &str,
+        content: String,
+        route: Option<&ActivationRoute>,
+        explicit_thread_ids: &[String],
+        principal_hint: Option<&str>,
+        agent_hint: Option<&str>,
+    ) -> String {
+        use crate::runtime::target_file_links::{
+            markdown_has_candidate_file_reference, stamp_reply_file_links, target_is_proxy_unusable,
+            FileTargetProvenance,
+        };
+        if !markdown_has_candidate_file_reference(&content) {
+            return content;
+        }
+        let (Some(job_manager), Some(target_dispatcher)) =
+            (self.execution_jobs.as_ref(), self.execution_targets.as_ref())
+        else {
+            return content;
+        };
+
+        let principal_id = principal_hint.map(str::to_string);
+        let mut agent_id = agent_hint.map(str::to_string);
+        if agent_id.is_none() {
+            if let Some(session_store) = self.context_engine.session_store() {
+                if let Ok(Some(session)) = session_store.get_session(session_id).await {
+                    agent_id = Some(session.agent_id);
+                }
+            }
+        }
+        let Some(agent_id) = agent_id else {
+            return content;
+        };
+        let auth_thread_id = route.map(|r| r.thread_id.as_str()).unwrap_or(session_id);
+        let authorized_targets = match target_dispatcher
+            .list_authorized_targets(principal_id.as_deref(), &agent_id, context_id, auth_thread_id)
+            .await
+        {
+            Ok(targets) => targets
+                .into_iter()
+                .filter(|t| !target_is_proxy_unusable(t))
+                .collect::<Vec<_>>(),
+            Err(err) => {
+                tracing::debug!(error = %err, "Failed to list authorized targets for reply file link stamping");
+                return content;
+            }
+        };
+        if authorized_targets.is_empty() {
+            return content;
+        }
+
+        let job_store = job_manager.store();
+        let mut turn_jobs = Vec::new();
+        let mut seen_turn_job_ids = std::collections::HashSet::new();
+
+        if !explicit_thread_ids.is_empty() {
+            let mut thread_ids = explicit_thread_ids.to_vec();
+            thread_ids.truncate(32);
+            match job_store
+                .list_execution_jobs(ExecutionJobFilter {
+                    context_id: Some(context_id.to_string()),
+                    session_id: Some(session_id.to_string()),
+                    thread_ids,
+                    include_terminal: true,
+                    newest_first: true,
+                    limit: Some(50),
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(jobs) => {
+                    for job in jobs {
+                        if seen_turn_job_ids.insert(job.id.clone()) {
+                            turn_jobs.push(job);
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "Failed to query delivery thread jobs for reply stamping");
+                }
+            }
+        } else if let Some(route) = route {
+            if !route.activation_id.trim().is_empty() {
+                match job_store
+                    .list_execution_jobs(ExecutionJobFilter {
+                        context_id: Some(context_id.to_string()),
+                        session_id: Some(session_id.to_string()),
+                        activation_id: Some(route.activation_id.clone()),
+                        include_terminal: true,
+                        newest_first: true,
+                        limit: Some(50),
+                        ..Default::default()
+                    })
+                    .await
+                {
+                    Ok(jobs) => {
+                        for job in jobs {
+                            if seen_turn_job_ids.insert(job.id.clone()) {
+                                turn_jobs.push(job);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, "Failed to query activation jobs for reply stamping");
+                    }
+                }
+            }
+            if !route.root_turn_id.trim().is_empty() {
+                match job_store
+                    .list_execution_jobs(ExecutionJobFilter {
+                        context_id: Some(context_id.to_string()),
+                        session_id: Some(session_id.to_string()),
+                        root_turn_ids: vec![route.root_turn_id.clone()],
+                        include_terminal: true,
+                        newest_first: true,
+                        limit: Some(50),
+                        ..Default::default()
+                    })
+                    .await
+                {
+                    Ok(jobs) => {
+                        for job in jobs {
+                            if seen_turn_job_ids.insert(job.id.clone()) {
+                                turn_jobs.push(job);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, "Failed to query root_turn jobs for reply stamping");
+                    }
+                }
+            }
+        }
+
+        let recent_jobs = match job_store
+            .list_execution_jobs(ExecutionJobFilter {
+                context_id: Some(context_id.to_string()),
+                session_id: Some(session_id.to_string()),
+                include_terminal: true,
+                newest_first: true,
+                limit: Some(50),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(jobs) => jobs,
+            Err(err) => {
+                tracing::debug!(error = %err, "Failed to query recent session jobs for reply stamping");
+                Vec::new()
+            }
+        };
+
+        let provenance =
+            FileTargetProvenance::from_targets_and_jobs(&authorized_targets, &turn_jobs, &recent_jobs);
+        stamp_reply_file_links(&content, &provenance)
+    }
+
     pub(in crate::orchestrator::orchestrator) async fn owed_background_jobs_for_thread(
         &self,
         session_id: &str,
@@ -883,6 +1043,25 @@ impl Orchestrator {
         extra_payload: Vec<(String, serde_json::Value)>,
     ) -> Result<(), DynError> {
         let context_id = self.context_id_for_session(session_id)?;
+        let route = self.activation_route(attempt_id);
+        let delivery_threads = route
+            .as_ref()
+            .filter(|r| r.thread_kind == "delivery")
+            .map(|r| r.delivery_thread_ids.as_slice())
+            .unwrap_or(&[]);
+        let content = self
+            .stamp_reply_file_links_for_delivery(
+                session_id,
+                &context_id,
+                content,
+                route.as_ref(),
+                delivery_threads,
+                route
+                    .as_ref()
+                    .and_then(|r| r.initiating_principal_id.as_deref()),
+                None,
+            )
+            .await;
         let mut payload = vec![
             ("context_id".to_string(), json!(context_id)),
             ("session_id".to_string(), json!(session_id)),
@@ -1195,6 +1374,30 @@ impl Orchestrator {
             .render_delivery_without_model(&snapshot_threads)
             .await?
         {
+            let principal_hint = {
+                let mut principals = snapshot_threads
+                    .iter()
+                    .filter_map(|thread| thread.initiating_principal_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let first = principals.next();
+                if first.is_some() && principals.all(|p| Some(p) == first) {
+                    first
+                } else {
+                    None
+                }
+            };
+            let content = self
+                .stamp_reply_file_links_for_delivery(
+                    &session_id,
+                    &session.context_id,
+                    content,
+                    None,
+                    &completed_thread_ids,
+                    principal_hint,
+                    Some(session.agent_id.as_str()),
+                )
+                .await;
             let mut reply = Event::new(
                 direct_event_id.clone(),
                 "Runtime-Delivery".to_string(),

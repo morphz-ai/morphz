@@ -61,6 +61,38 @@ impl ExecutionTargetDispatcher {
         &self.targets
     }
 
+    pub async fn list_authorized_targets(
+        &self,
+        principal_id: Option<&str>,
+        agent_id: &str,
+        context_id: &str,
+        thread_id: &str,
+    ) -> Result<Vec<ExecutionTargetRecord>, TargetExecutionError> {
+        let targets = self
+            .targets
+            .list_execution_targets(ExecutionTargetFilter {
+                visible_to_principal_id: principal_id.map(str::to_string),
+                owner_principal_is_null: principal_id.is_none(),
+                limit: Some(100),
+                ..Default::default()
+            })
+            .await?;
+        let mut authorized = Vec::new();
+        for target in targets {
+            if target.status == ExecutionTargetStatus::Disabled {
+                continue;
+            }
+            if self
+                .ensure_target_authorized(&target, principal_id, agent_id, context_id, thread_id)
+                .await
+                .is_ok()
+            {
+                authorized.push(target);
+            }
+        }
+        Ok(authorized)
+    }
+
     pub fn with_message_attachment_store(
         mut self,
         events: Arc<dyn crate::memory::EventStore>,
