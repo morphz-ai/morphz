@@ -21,6 +21,11 @@ import {
   executionModelDescription,
 } from "./execution-model.js";
 import {
+  executionTargetLabel,
+  executionTargetDescription,
+  ExecutionTargetIcon,
+} from "./execution-target.js";
+import {
   Button,
   Dialog,
   DialogClose,
@@ -190,6 +195,21 @@ export function ExecutionDialog({
                     >
                       {executionModelLabel(group.thread.executionModel)}
                     </small>
+                    {group.thread.executionTarget && (
+                      <small
+                        className="execution-thread-target"
+                        title={executionTargetDescription(
+                          group.thread.executionTarget,
+                        )}
+                      >
+                        <ExecutionTargetIcon
+                          target={group.thread.executionTarget}
+                        />
+                        <span>
+                          {executionTargetLabel(group.thread.executionTarget)}
+                        </span>
+                      </small>
+                    )}
                   </div>
                   <span className="execution-thread-status">
                     {status?.label}

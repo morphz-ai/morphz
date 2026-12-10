@@ -12,6 +12,7 @@ pub(in crate::runtime) use crate::approval::{
 mod delegated_input;
 mod execution_model;
 mod execution_records;
+mod execution_target_info;
 mod execution_workspace;
 mod scheduler_directory_audit;
 mod user_input;
@@ -128,6 +129,7 @@ pub(in crate::runtime) use crate::tool::{
     TaskStatusTool, ThreadScheduler, Tool, WriteFileTool,
 };
 pub use execution_model::ExecutionModel;
+pub use execution_target_info::ExecutionTargetSummary;
 pub use execution_records::{
     ExecutionRecordThread, ExecutionRecords, ExecutionRecordsError, ExecutionRecordsQuery,
 };

@@ -34,6 +34,7 @@ test("底栏使用真实物理模型；未指定强度始终显示默认，不�
       model: "gpt-6.1-sol",
       reasoning: "默认",
       explicit: false,
+      configured: true,
     },
   );
 });
@@ -67,6 +68,7 @@ test("本次模型与推理选择优先于默认，省略推理才沿用默认",
       model: "actual-one / actual-two",
       reasoning: "low",
       explicit: true,
+      configured: true,
     },
   );
 });
@@ -76,15 +78,52 @@ test("未读取到能力时只保留已知模型，不编造推理档位或权�
     model: "known-model",
     reasoning: "默认",
     explicit: false,
+    configured: true,
   });
   assert.deepEqual(composerSettingsSummary({ model: "unconfirmed-route" }), {
     model: "unconfirmed-route",
     reasoning: "默认",
     explicit: true,
+    configured: true,
   });
   assert.deepEqual(composerSettingsSummary({}), {
-    model: "默认模型",
+    model: "未配置模型",
     reasoning: "默认",
     explicit: false,
+    configured: false,
   });
+});
+
+test("空模型列表或未设有效默认模型时返回未配置模型", () => {
+  assert.deepEqual(
+    composerSettingsSummary({
+      current: "stale-default",
+      catalog: {
+        current: "",
+        options: [],
+        reasoning: { current: "medium", levels: ["medium"] },
+      },
+    }),
+    {
+      model: "未配置模型",
+      reasoning: "默认",
+      explicit: false,
+      configured: false,
+    },
+  );
+  assert.deepEqual(
+    composerSettingsSummary({
+      catalog: {
+        current: "missing-id",
+        options: [{ id: "m1", label: "M1", physical_models: ["m1"] }],
+        reasoning: { current: "medium", levels: ["medium"] },
+      },
+    }),
+    {
+      model: "未配置模型",
+      reasoning: "默认",
+      explicit: false,
+      configured: false,
+    },
+  );
 });

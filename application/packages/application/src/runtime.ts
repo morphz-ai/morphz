@@ -62,6 +62,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { runtimeStatusFrameBytes, runtimeStatusPageRows } from "../../core/src/runtime-status-stream.js";
 import { executionModelSchema } from "../../core/src/inference.js";
+import { executionTargetSummarySchema } from "../../core/src/execution.js";
 import {
   sessionContextBudgetSnapshotSchema,
   sessionContextBudgetUpdateSchema,
@@ -9269,6 +9270,7 @@ export class RuntimeBridge {
             response_annotations: z.unknown().optional(),
             user_input_request: pendingUserInputRequestSchema.nullish(),
             execution_model: executionModelSchema.nullish(),
+            execution_target: executionTargetSummarySchema.nullish(),
             intent: z.string().nullable().optional(),
             phase: z.string(),
             schedules: z.array(scheduleLink).optional(),
@@ -9831,6 +9833,9 @@ export class RuntimeBridge {
             ...(value.execution_model
               ? { executionModel: value.execution_model }
               : {}),
+            ...(value.execution_target
+              ? { executionTarget: value.execution_target }
+              : {}),
             ...(activityAnnotationFields(value.response_annotations, t) ?? {}),
             phase: value.phase,
             ...threadWaitProjection(value),
@@ -10287,6 +10292,7 @@ export class RuntimeBridge {
             phase: z.string(),
             intent: z.string().nullish(),
             execution_model: executionModelSchema.nullish(),
+            execution_target: executionTargetSummarySchema.nullish(),
             response_annotations: z.unknown().optional(),
             thread: z.object({
               id: z.string(),
@@ -10479,6 +10485,9 @@ export class RuntimeBridge {
                   : activityIntentTitle(value.intent) || record.task,
               ...(value.execution_model
                 ? { executionModel: value.execution_model }
+                : {}),
+              ...(value.execution_target
+                ? { executionTarget: value.execution_target }
                 : {}),
               ...(activityAnnotationFields(value.response_annotations, t) ??
                 {}),

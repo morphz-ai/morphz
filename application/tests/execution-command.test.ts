@@ -69,3 +69,41 @@ test("large and multiline commands remain bounded with explicit truncation and p
     true,
   );
 });
+
+test("headers_only job without request falls back to command_preview and masks secrets without mutating", () => {
+  const headerJob = jobSchema.parse({
+    id: "TEST-bg-header",
+    revision: 1,
+    session_id: "TEST-session",
+    context_id: "TEST-context",
+    thread_id: "TEST-thread",
+    target_id: "node-mac-a",
+    tool_name: "exec/background",
+    status: "running",
+    request_loaded: false,
+    command_preview: "TOKEN=fixture-secret mo disk --top 20",
+    created_at: "2026-10-14T00:00:00Z",
+    updated_at: "2026-10-14T00:00:00Z",
+  });
+  const preview = executionCommand(headerJob);
+  assert.ok(preview);
+  assert.equal(preview.value.includes("fixture-secret"), false);
+  assert.ok(preview.value.includes("mo disk --top 20"));
+
+  const withLoadedRequest = jobSchema.parse({
+    id: "TEST-loaded",
+    revision: 1,
+    session_id: "TEST-session",
+    context_id: "TEST-context",
+    thread_id: "TEST-thread",
+    target_id: "local",
+    tool_name: "exec",
+    status: "succeeded",
+    request: { command: "ls -la /tmp" },
+    request_loaded: true,
+    command_preview: "stale-preview",
+    created_at: "2026-10-14T00:00:00Z",
+    updated_at: "2026-10-14T00:00:00Z",
+  });
+  assert.equal(executionCommand(withLoadedRequest)?.value, "ls -la /tmp");
+});

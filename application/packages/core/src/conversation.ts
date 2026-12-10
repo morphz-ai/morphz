@@ -8,7 +8,11 @@ import {
   evaluationSourceSchema,
 } from "./evaluation-result.js";
 import { providerRecoverySchema } from "./provider-recovery.js";
-import { executionAttentionSchema, delegationLinkSchema } from "./execution.js";
+import {
+  executionAttentionSchema,
+  delegationLinkSchema,
+  executionTargetSummarySchema,
+} from "./execution.js";
 import {
   continuationSchema,
   continuationSourceSchema,
@@ -130,6 +134,7 @@ export const activitySchema = z.object({
       summary: z.string().optional(),
       annotationProtocol: z.enum(["on"]).optional(),
       executionModel: executionModelSchema.nullable().optional(),
+      executionTarget: executionTargetSummarySchema.nullable().optional(),
       annotationsTruncated: z.boolean().optional(),
       phase: z.string(),
       waitKinds: z.array(z.string()).optional(),

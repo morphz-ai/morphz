@@ -6,6 +6,12 @@ import { RunningActivityIcon } from "../../RunningActivityIcon.js";
 import { Tooltip } from "../../ui/Tooltip.js";
 import { ExecutionRequestDetails } from "./ExecutionDataView.js";
 import { ExecutionCommandPreview } from "./ExecutionCommandPreview.js";
+import {
+  executionJobTarget,
+  executionTargetDescription,
+  executionTargetLabel,
+  ExecutionTargetIcon,
+} from "../../execution-target.js";
 import { Button } from "../../components/ui/index.js";
 
 /** Display only. The inspection controller/caller owns scope, authorization,
@@ -48,6 +54,7 @@ export function ExecutionJobCard({
   const stoppable = ["queued", "waiting_approval", "running"].includes(
     job.status,
   );
+  const target = executionJobTarget(job);
   return (
     <section className="execution-job" data-job-id={job.id}>
       <header>
@@ -86,12 +93,23 @@ export function ExecutionJobCard({
         </p>
       )}
       <div className="execution-step-meta">
-        <small className="execution-step-time">
-          {branchNumber !== undefined && <>分支 {branchNumber} · </>}
-          <time dateTime={job.created_at}>
-            {new Date(job.created_at).toLocaleString("zh-CN")}
-          </time>
-        </small>
+        <div className="execution-step-meta-info">
+          <small className="execution-step-time">
+            {branchNumber !== undefined && <>分支 {branchNumber} · </>}
+            <time dateTime={job.created_at}>
+              {new Date(job.created_at).toLocaleString("zh-CN")}
+            </time>
+          </small>
+          {target && (
+            <span
+              className="execution-job-target"
+              title={executionTargetDescription(target)}
+            >
+              <ExecutionTargetIcon target={target} />
+              <span>{executionTargetLabel(target)}</span>
+            </span>
+          )}
+        </div>
         <div className="execution-step-actions">
           <Tooltip label="技术详情">
             <Button

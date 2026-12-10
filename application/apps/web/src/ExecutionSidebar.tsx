@@ -37,6 +37,11 @@ import {
   executionModelLabel,
   executionModelDescription,
 } from "./execution-model.js";
+import {
+  executionTargetLabel,
+  executionTargetDescription,
+  ExecutionTargetIcon,
+} from "./execution-target.js";
 import { Button } from "./components/ui/index.js";
 
 export function ExecutionSidebar({
@@ -305,9 +310,13 @@ export function ExecutionSidebar({
       client.boot!.scriptOutputs,
     );
     const model = t.executionModel ? executionModelLabel(t.executionModel) : "";
+    const target = t.executionTarget
+      ? executionTargetLabel(t.executionTarget)
+      : "";
     const metadata = [
       executionActivityClock(t),
       model,
+      target,
       origin,
       children.length > 0 ? `${children.length} 个子任务` : "",
     ]
@@ -327,6 +336,7 @@ export function ExecutionSidebar({
             origin,
             executionActivityClock(t),
             model,
+            target,
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -375,6 +385,17 @@ export function ExecutionSidebar({
                     title={executionModelDescription(t.executionModel)}
                   >
                     {model}
+                  </span>
+                </>
+              )}
+              {t.executionTarget && (
+                <>
+                  {" · "}
+                  <span
+                    className="execution-target-meta"
+                    title={executionTargetDescription(t.executionTarget)}
+                  >
+                    {target}
                   </span>
                 </>
               )}
@@ -526,6 +547,15 @@ export function ExecutionSidebar({
               >
                 {executionModelLabel(thread?.executionModel)}
               </p>
+              {thread?.executionTarget && (
+                <p
+                  className="execution-target"
+                  title={executionTargetDescription(thread.executionTarget)}
+                >
+                  <ExecutionTargetIcon target={thread.executionTarget} />
+                  <span>{executionTargetLabel(thread.executionTarget)}</span>
+                </p>
+              )}
               {error && (
                 <p className="delivery-error" role="alert">
                   {error}

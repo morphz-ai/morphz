@@ -74,6 +74,8 @@ pub struct ExecutionRecordThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input_request: Option<crate::user_input::PendingUserInputRequest>,
     pub execution_model: Option<super::ExecutionModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<super::ExecutionTargetSummary>,
     pub id: String,
     pub session_id: String,
     pub context_id: String,
@@ -102,6 +104,8 @@ pub struct ExecutionRecords {
     pub threads_truncated: bool,
     pub jobs: Vec<ExecutionJobRecord>,
     pub job_headers: Vec<crate::memory::job_header::JobHeader>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub target_summaries: HashMap<String, super::ExecutionTargetSummary>,
     pub next_job_cursor: Option<String>,
     pub has_more_jobs: bool,
     pub limit: usize,
@@ -188,7 +192,7 @@ impl MorphzRuntime {
         } else {
             Default::default()
         };
-        let job_headers = header_page.items;
+        let mut job_headers = header_page.items;
         let mut jobs = if query.metadata_only || query.headers_only {
             Vec::new()
         } else {
@@ -342,6 +346,7 @@ impl MorphzRuntime {
                     dependencies: None,
                     user_input_request: None,
                     execution_model: None,
+                    execution_target: None,
                     source: None,
                     response_annotations: None,
                     intent: intents
@@ -371,6 +376,22 @@ impl MorphzRuntime {
             .collect::<Vec<_>>();
         self.attach_execution_models(context_id, &mut snapshots)
             .await?;
+        let latest_job_targets = flags
+            .iter()
+            .map(|(thread_id, flag)| (thread_id.clone(), flag.latest_job_target_id.clone()))
+            .collect::<HashMap<_, _>>();
+        let target_summaries = self
+            .attach_execution_record_targets(
+                &mut snapshots,
+                &latest_job_targets,
+                &mut job_headers,
+                &jobs,
+            )
+            .await?;
+        if !query.metadata_only && !job_headers.is_empty() {
+            self.attach_job_header_command_previews(&mut job_headers)
+                .await?;
+        }
         self.attach_user_input_requests(context_id, &mut snapshots)
             .await?;
         if !query.metadata_only {
@@ -407,6 +428,7 @@ impl MorphzRuntime {
             jobs,
             has_more_jobs,
             job_headers,
+            target_summaries,
             next_job_cursor,
             limit,
             threads: snapshots
@@ -417,6 +439,7 @@ impl MorphzRuntime {
                         wait_head: wait_heads.remove(&thread.id),
                         user_input_request: snapshot.user_input_request,
                         execution_model: snapshot.execution_model,
+                        execution_target: snapshot.execution_target,
                         id: thread.id,
                         session_id: thread.session_id,
                         context_id: thread.context_id,
@@ -436,5 +459,531 @@ impl MorphzRuntime {
                 })
                 .collect(),
         })
+    }
+
+    async fn attach_job_header_command_previews(
+        &self,
+        headers: &mut [crate::memory::job_header::JobHeader],
+    ) -> Result<(), RuntimeError> {
+        let mut preview_budget = 1024 * 1024usize;
+        let mut cache = HashMap::<String, Option<Value>>::new();
+
+        for i in 0..headers.len() {
+            let tool_name = headers[i].tool_name.as_str();
+            if !matches!(tool_name, "exec" | "exec/background" | "exec_command" | "terminal") {
+                continue;
+            }
+            let context_id = headers[i].context_id.clone();
+            let session_id = headers[i].session_id.clone();
+            let thread_id = headers[i].thread_id.clone();
+            let job_id = headers[i].id.clone();
+
+            let request = read_bounded_job_request_cached(
+                &*self.inner.store,
+                &mut cache,
+                &mut preview_budget,
+                &context_id,
+                &session_id,
+                &thread_id,
+                &job_id,
+            )
+            .await?;
+            let Some(request) = request.as_ref() else {
+                continue;
+            };
+            let mut raw = extract_job_command_text(tool_name, request).map(str::to_owned);
+            if raw.is_none() && tool_name == "exec/background" {
+                if let Some(parent_job_id) = request
+                    .get("parent_job_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    let parent_request = read_bounded_job_request_cached(
+                        &*self.inner.store,
+                        &mut cache,
+                        &mut preview_budget,
+                        &context_id,
+                        &session_id,
+                        &thread_id,
+                        parent_job_id,
+                    )
+                    .await?;
+                    if let Some(parent_req) = parent_request.as_ref() {
+                        raw = extract_job_command_text("exec", parent_req).map(str::to_owned);
+                    }
+                }
+            }
+            if let Some(raw_command) = raw {
+                let preview = bounded_command_preview(&raw_command);
+                if !preview.is_empty() {
+                    headers[i].command_preview = Some(preview);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn read_bounded_job_request_cached(
+    store: &dyn crate::memory::RuntimeStore,
+    cache: &mut HashMap<String, Option<Value>>,
+    total_budget: &mut usize,
+    context_id: &str,
+    session_id: &str,
+    thread_id: &str,
+    job_id: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    if let Some(cached) = cache.get(job_id) {
+        return Ok(cached.clone());
+    }
+    let budget = (*total_budget).min(256 * 1024);
+    if budget == 0 {
+        return Ok(None);
+    }
+    let loaded = store
+        .read_job_projection_request(context_id, session_id, thread_id, job_id, budget)
+        .await?;
+    *total_budget = total_budget.saturating_sub(loaded.bytes_read);
+    let request = if loaded.truncated { None } else { loaded.request };
+    cache.insert(job_id.to_owned(), request.clone());
+    Ok(request)
+}
+
+fn extract_job_command_text<'a>(tool_name: &str, request: &'a Value) -> Option<&'a str> {
+    let map = request.as_object()?;
+    if tool_name == "terminal" {
+        if map.get("action").and_then(Value::as_str) != Some("write") {
+            return None;
+        }
+        return map
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+    }
+    map.get("command")
+        .or_else(|| map.get("cmd"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn contains_secret_key_name(ident_lower: &str) -> bool {
+    [
+        "api_key",
+        "apikey",
+        "api-key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "credential",
+    ]
+    .iter()
+    .any(|kw| ident_lower.contains(kw))
+}
+
+fn scan_value_end(bytes: &[u8], start: usize) -> usize {
+    if start >= bytes.len() {
+        return start;
+    }
+    let quote = bytes[start];
+    if quote == b'"' || quote == b'\'' {
+        let mut i = start + 1;
+        while i < bytes.len() {
+            if bytes[i] == b'\n' || bytes[i] == b'\r' {
+                return i;
+            }
+            if bytes[i] == quote {
+                return i + 1;
+            }
+            i += 1;
+        }
+        return bytes.len();
+    }
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() || matches!(bytes[i], b';' | b'|' | b'&') {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn mask_command_secrets(input: &str) -> String {
+    let s = input;
+    let bytes = s.as_bytes();
+    let lower = s.to_ascii_lowercase();
+    let lbytes = lower.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // 1. https://user:pass@ or http://user:pass@
+        if lbytes[i..].starts_with(b"https://") || lbytes[i..].starts_with(b"http://") {
+            let scheme_len = if lbytes[i..].starts_with(b"https://") { 8 } else { 7 };
+            let after_scheme = i + scheme_len;
+            let mut j = after_scheme;
+            let mut found_at = None;
+            while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'/' {
+                if bytes[j] == b'@' {
+                    found_at = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(at_pos) = found_at {
+                if at_pos > after_scheme {
+                    out.push_str(&s[i..after_scheme]);
+                    out.push_str("[已隐藏]@");
+                    i = at_pos + 1;
+                    continue;
+                }
+            }
+        }
+
+        // 2. Authorization: ... / Cookie: ...
+        if i == 0 || !is_ident_byte(bytes[i - 1]) {
+            let hdr_len = if lbytes[i..].starts_with(b"authorization") {
+                Some(13)
+            } else if lbytes[i..].starts_with(b"cookie") {
+                Some(6)
+            } else {
+                None
+            };
+            if let Some(hlen) = hdr_len {
+                let mut k = i + hlen;
+                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b':' {
+                    k += 1;
+                    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                        k += 1;
+                    }
+                    let mut end = k;
+                    while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\r' {
+                        end += 1;
+                    }
+                    out.push_str(&s[i..k]);
+                    out.push_str("[已隐藏]");
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        // 3. --api-key / --access-token / --token / --secret / --password / --passwd / --credential / --cookie / --authorization
+        if bytes[i..].starts_with(b"--") && (i == 0 || !is_ident_byte(bytes[i - 1])) {
+            let matched_flag = [
+                "--authorization",
+                "--access-token",
+                "--access_token",
+                "--credential",
+                "--password",
+                "--api-key",
+                "--api_key",
+                "--apikey",
+                "--passwd",
+                "--secret",
+                "--cookie",
+                "--token",
+            ]
+            .iter()
+            .find(|flag| lbytes[i..].starts_with(flag.as_bytes()));
+            if let Some(flag) = matched_flag {
+                let after = i + flag.len();
+                if after < bytes.len() && (bytes[after] == b'=' || bytes[after].is_ascii_whitespace()) {
+                    let mut k = after + 1;
+                    while k < bytes.len() && bytes[after].is_ascii_whitespace() && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    let end = scan_value_end(bytes, k);
+                    if end > k {
+                        out.push_str(&s[i..k]);
+                        out.push_str("[已隐藏]");
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 4. KEY=... environment / variable assignment
+        if is_ident_byte(bytes[i]) && (i == 0 || !is_ident_byte(bytes[i - 1])) {
+            let mut id_end = i;
+            while id_end < bytes.len() && is_ident_byte(bytes[id_end]) {
+                id_end += 1;
+            }
+            if contains_secret_key_name(&lower[i..id_end]) {
+                let mut k = id_end;
+                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'=' {
+                    k += 1;
+                    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                        k += 1;
+                    }
+                    let end = scan_value_end(bytes, k);
+                    if end > k {
+                        out.push_str(&s[i..k]);
+                        out.push_str("[已隐藏]");
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 5. sk-... / sk-proj-...
+        if (bytes[i..].starts_with(b"sk-proj-") || bytes[i..].starts_with(b"sk-"))
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+        {
+            let prefix_len = if bytes[i..].starts_with(b"sk-proj-") { 8 } else { 3 };
+            let mut k = i + prefix_len;
+            while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-')) {
+                k += 1;
+            }
+            if k - (i + prefix_len) >= 12 && (k == bytes.len() || !is_ident_byte(bytes[k])) {
+                out.push_str("[已隐藏]");
+                i = k;
+                continue;
+            }
+        }
+
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn bounded_command_preview(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let bounded_input: String = trimmed.chars().take(12_000).collect();
+    let masked = mask_command_secrets(&bounded_input);
+    masked.chars().take(600).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::llm::{Client, Message, Response, ToolDefinition};
+    use crate::memory::{
+        ExecutionJobStore, ExecutionRetrySafety, ExecutionTargetKind, ExecutionTargetRegistration,
+        ExecutionTargetStatus, NewExecutionJob, NewSession, NewThread, NewThreadActivation,
+        SessionMountKind, ThreadKind, ThreadSupervision,
+    };
+    use std::sync::Arc;
+
+    struct DummyClient;
+
+    #[async_trait::async_trait]
+    impl Client for DummyClient {
+        async fn create_completion(
+            &self,
+            _messages: Vec<Message>,
+            _tools: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            Ok(Response {
+                content: "ok".to_string(),
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn command_preview_masks_credentials_and_respects_unicode_bound() {
+        let cmd = "API_KEY='secret-one' curl --token \"secret-two\" https://u:pass@example.com/a -H 'Authorization: Bearer secret-three' sk-proj-abcdefghijkl1234";
+        let preview = bounded_command_preview(cmd);
+        for s in ["secret-one", "secret-two", "pass", "secret-three", "abcdefghijkl1234"] {
+            assert!(!preview.contains(s), "expected secret '{s}' masked in {preview}");
+        }
+        assert!(preview.contains("curl"));
+        let long = format!("echo {}", "🙂".repeat(700));
+        assert_eq!(bounded_command_preview(&long).chars().count(), 600);
+    }
+
+    #[tokio::test]
+    async fn session_execution_records_populates_targets_and_masked_command_preview_headers_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("records.db");
+        let mut config = AppConfig::default();
+        config.background_task.artifact_dir = dir.path().join("stages").to_string_lossy().into_owned();
+        let runtime = MorphzRuntime::builder(config, Arc::new(DummyClient))
+            .database_path(db.to_string_lossy())
+            .build()
+            .await
+            .unwrap();
+        runtime.start().await.unwrap();
+        let store = &runtime.inner.store;
+        let id = runtime.identity();
+        let session = runtime
+            .create_session(NewSession {
+                id: "sess-1".into(),
+                agent_id: id.agent_id.clone(),
+                context_id: id.context_id.clone(),
+                parent_session_id: None,
+                title: "test".into(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "node-edge-1".into(),
+                owner_principal_id: Some(id.principal_id.clone()),
+                provider_node_id: None,
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "mini-m4.local".into(),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("macos".into()),
+                workspace_root: Some("/Users/test".into()),
+                capabilities: vec!["exec".into()],
+                metadata: json!({}),
+                policy_digest: "p".into(),
+                last_seen_at: None,
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_thread(NewThread {
+                id: "thread-1".into(),
+                agent_id: id.agent_id.clone(),
+                context_id: id.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(id.principal_id.clone()),
+                root_turn_id: "root-1".into(),
+                kind: ThreadKind::Execution,
+                executor_kind: "plan".into(),
+                executor_id: None,
+                target_id: Some("node-edge-1".into()),
+                model_alias: None,
+                reasoning_effort: None,
+                response_annotations: crate::response_annotations::Protocol::Off,
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-1".into(),
+                agent_id: id.agent_id.clone(),
+                context_id: id.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(id.principal_id.clone()),
+                trigger_event_id: "root-1".into(),
+                trigger_sequence: 1,
+                trigger_kind: "chat/user".into(),
+                parent_activation_id: None,
+                root_turn_id: "root-1".into(),
+            })
+            .await
+            .unwrap();
+        let parent_job = store
+            .create_execution_job(NewExecutionJob {
+                id: "job-parent".into(),
+                activation_id: "act-1".into(),
+                thread_id: "thread-1".into(),
+                agent_id: id.agent_id.clone(),
+                context_id: id.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(id.principal_id.clone()),
+                target_id: "node-edge-1".into(),
+                tool_call_id: "call-1".into(),
+                tool_name: "exec".into(),
+                request: json!({"command": "API_KEY=secret123 mo disk --all", "cwd": "/tmp"}),
+                retry_safety: ExecutionRetrySafety::Idempotent,
+                requires_approval: false,
+            })
+            .await
+            .unwrap();
+        store
+            .claim_execution_job(
+                &parent_job.id,
+                parent_job.revision,
+                "worker-edge-1",
+                "claim-parent",
+                chrono::Utc::now() + chrono::Duration::seconds(60),
+                None,
+            )
+            .await
+            .unwrap();
+        // Verify Edge reserve_edge_background_execution propagates command & cwd from parent
+        let reserved_bg = runtime
+            .reserve_edge_background_execution(
+                "node-edge-1",
+                "job-parent",
+                "worker-edge-1",
+                "claim-tok-1",
+                60,
+                "edge",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            reserved_bg.request.get("command").and_then(Value::as_str),
+            Some("API_KEY=secret123 mo disk --all")
+        );
+        assert_eq!(reserved_bg.request.get("cwd").and_then(Value::as_str), Some("/tmp"));
+
+        // Legacy Edge exec/background without command directly stored in request
+        store
+            .create_execution_job(NewExecutionJob {
+                id: "job-legacy-bg".into(),
+                activation_id: "act-1".into(),
+                thread_id: "thread-1".into(),
+                agent_id: id.agent_id.clone(),
+                context_id: id.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(id.principal_id.clone()),
+                target_id: "node-edge-1".into(),
+                tool_call_id: "call-1:background-legacy".into(),
+                tool_name: "exec/background".into(),
+                request: json!({"kind": "background_exec", "parent_job_id": "job-parent"}),
+                retry_safety: ExecutionRetrySafety::ReconcileRequired,
+                requires_approval: false,
+            })
+            .await
+            .unwrap();
+
+        let records = runtime
+            .session_execution_records(
+                &id.context_id,
+                &session.id,
+                &id.principal_id,
+                ExecutionRecordsQuery {
+                    thread_id: Some("thread-1".into()),
+                    headers_only: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(records.jobs.is_empty());
+        assert_eq!(
+            records.threads[0].execution_target.as_ref().unwrap().name,
+            "mini-m4.local"
+        );
+        for bg_id in [&reserved_bg.id, "job-legacy-bg"] {
+            let bg = records.job_headers.iter().find(|h| h.id == bg_id).unwrap();
+            assert!(!bg.request_loaded);
+            assert_eq!(bg.execution_target.as_ref().unwrap().name, "mini-m4.local");
+            let preview = bg.command_preview.as_deref().unwrap();
+            assert!(preview.contains("mo disk --all"), "preview was: {preview}");
+            assert!(!preview.contains("secret123"), "secret leaked in {preview}");
+        }
     }
 }

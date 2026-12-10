@@ -113,6 +113,9 @@ pub struct SchedulerThreadSnapshot {
     /// Latest physically bound request, never today's mutable default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_model: Option<crate::runtime::ExecutionModel>,
+    /// Historical physical execution node provenance, resolved without scanning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<crate::runtime::ExecutionTargetSummary>,
     /// Original authenticated input provenance, resolved by the Runtime even
     /// when this Thread has a synthetic scheduled/Objective root.
     pub source: Option<SchedulerSource>,

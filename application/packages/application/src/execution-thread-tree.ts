@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { executionModelSchema } from "../../core/src/inference.js";
 import { DomainError } from "../../core/src/model.js";
-import { jobSchema, type ExecutionThread } from "../../core/src/execution.js";
+import {
+  executionTargetSummarySchema,
+  jobSchema,
+  type ExecutionThread,
+} from "../../core/src/execution.js";
 import type { RuntimeRequest } from "./execution.js";
 import { activityAnnotationFields } from "./response-annotations.js";
 import { pendingUserInputRequestSchema } from "../../core/src/user-input.js";
@@ -20,6 +24,10 @@ export const runtimeExecutionRecordsSchema = z
       .array(jobSchema.omit({ annotation: true }))
       .max(100)
       .default([]),
+    target_summaries: z
+      .record(z.string(), executionTargetSummarySchema)
+      .optional()
+      .default({}),
     next_job_cursor: z.string().max(4096).nullish(),
     threads: z
       .array(
@@ -52,6 +60,7 @@ export const runtimeExecutionRecordsSchema = z
             .nullish(),
           user_input_request: pendingUserInputRequestSchema.nullish(),
           execution_model: executionModelSchema.nullish(),
+          execution_target: executionTargetSummarySchema.nullish(),
         }),
       )
       .max(100),
@@ -60,9 +69,13 @@ export const runtimeExecutionRecordsSchema = z
     if (value.jobs.length && value.job_headers.length)
       ctx.addIssue({ code: "custom", message: "Mixed Job body/header page" });
   })
-  .transform(({ job_headers, ...value }) => ({
+  .transform(({ job_headers, target_summaries, ...value }) => ({
     ...value,
-    jobs: job_headers.length ? job_headers : value.jobs,
+    jobs: (job_headers.length ? job_headers : value.jobs).map((job) =>
+      job.execution_target || !target_summaries[job.target_id]
+        ? job
+        : { ...job, execution_target: target_summaries[job.target_id] },
+    ),
   }));
 export type RuntimeExecutionRecords = z.infer<
   typeof runtimeExecutionRecordsSchema
@@ -80,6 +93,7 @@ export function executionRecordThread(
     parentThreadId: t.parent_thread_id,
     title: annotation?.title ?? t.intent?.trim() ?? "",
     ...(t.execution_model ? { executionModel: t.execution_model } : {}),
+    ...(t.execution_target ? { executionTarget: t.execution_target } : {}),
     ...(t.wait_head &&
     t.wait_head.thread_id === t.id &&
     t.wait_head.generation === t.generation &&

@@ -7,26 +7,7 @@ const prefix = (value: string, limit: number) => {
   return value.slice(0, end);
 };
 
-/** The exact authorized Job's command, not an inferred purpose. These common
- * credential forms are masked only in the display; this is not a shell parser,
- * a complete secret detector, or an execution/authorization transformation. */
-export function executionCommand(job: ExecutionSnapshot["jobs"][number]) {
-  if (
-    !["exec", "exec/background", "exec_command", "terminal"].includes(
-      job.tool_name,
-    )
-  )
-    return null;
-  const args = job.request;
-  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
-  const request = args as Record<string, unknown>;
-  if (job.tool_name === "terminal" && request.action !== "write") return null;
-  const raw =
-    job.tool_name === "terminal"
-      ? request.text
-      : (request.command ??
-        (job.tool_name === "exec_command" ? request.cmd : null));
-  if (typeof raw !== "string" || !raw.trim()) return null;
+function formatCommand(raw: string) {
   const bounded = prefix(raw.trim(), maximum);
   const value = bounded
     .replace(
@@ -46,4 +27,32 @@ export function executionCommand(job: ExecutionSnapshot["jobs"][number]) {
     expandable: value.length > 120 || value.includes("\n"),
     truncated: bounded.length < raw.trim().length,
   };
+}
+
+/** The exact authorized Job's command, not an inferred purpose. These common
+ * credential forms are masked only in the display; this is not a shell parser,
+ * a complete secret detector, or an execution/authorization transformation. */
+export function executionCommand(job: ExecutionSnapshot["jobs"][number]) {
+  if (
+    !["exec", "exec/background", "exec_command", "terminal"].includes(
+      job.tool_name,
+    )
+  )
+    return null;
+  const args = job.request;
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    const request = args as Record<string, unknown>;
+    if (job.tool_name === "terminal" && request.action !== "write") return null;
+    const raw =
+      job.tool_name === "terminal"
+        ? request.text
+        : (request.command ??
+          (job.tool_name === "exec_command" ? request.cmd : null));
+    if (typeof raw === "string" && raw.trim()) return formatCommand(raw);
+    if (typeof raw === "string" || request.command !== undefined) return null;
+  }
+  if (typeof job.command_preview === "string" && job.command_preview.trim()) {
+    return formatCommand(job.command_preview);
+  }
+  return null;
 }

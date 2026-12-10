@@ -748,19 +748,42 @@ impl MorphzRuntime {
             .inner
             .background_scheduler
             .durable_task_identity(&parent)?;
+        let mut request = serde_json::Map::from_iter([
+            ("kind".into(), json!("background_exec")),
+            ("parent_job_id".into(), json!(parent_job.id)),
+            ("task_id".into(), json!(task_id)),
+            ("background_source".into(), json!(background_source)),
+            ("owner_kind".into(), json!("edge_worker")),
+            (
+                "artifact_path".into(),
+                json!(format!("edge://{node_id}/{task_id}/output")),
+            ),
+        ]);
+        if let Some(command) = parent_job
+            .request
+            .get("command")
+            .or_else(|| parent_job.request.get("cmd"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty())
+        {
+            request.insert("command".into(), json!(command));
+        }
+        if let Some(cwd) = parent_job
+            .request
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+        {
+            request.insert("cwd".into(), json!(cwd));
+        }
         self.inner
             .background_scheduler
             .reserve_edge_execution(
                 &task_id,
                 &parent,
-                serde_json::json!({
-                    "kind": "background_exec",
-                    "parent_job_id": parent_job.id,
-                    "task_id": task_id,
-                    "background_source": background_source,
-                    "owner_kind": "edge_worker",
-                    "artifact_path": format!("edge://{node_id}/{task_id}/output"),
-                }),
+                Value::Object(request),
                 worker_id,
                 claim_token,
                 lease_seconds,

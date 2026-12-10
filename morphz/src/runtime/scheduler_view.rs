@@ -1445,6 +1445,7 @@ impl MorphzRuntime {
                 }),
                 user_input_request: None,
                 execution_model: None,
+                execution_target: None,
                 source: thread_sources.get(&thread.id).cloned(),
                 response_annotations: None,
                 intent: root_intents
@@ -1479,6 +1480,12 @@ impl MorphzRuntime {
             });
         }
         self.attach_execution_models(context_id, &mut threads)
+            .await?;
+        let latest_job_targets = phase_flags
+            .iter()
+            .map(|(thread_id, flag)| (thread_id.clone(), flag.latest_job_target_id.clone()))
+            .collect::<HashMap<_, _>>();
+        self.attach_execution_targets(&mut threads, &latest_job_targets)
             .await?;
         self.attach_response_annotations(context_id, &mut threads)
             .await?;
