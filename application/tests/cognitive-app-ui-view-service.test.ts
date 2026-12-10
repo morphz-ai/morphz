@@ -288,6 +288,19 @@ async function seedUnrelatedViewHistory(q: SqlQuery) {
     SELECT tenant_id,app_id,instance_id,'service/notes','database/' || instance_id FROM app_instances WHERE state='disabled'`);
 }
 
+type PostgresPlanNode = {
+  "Node Type": string;
+  "Alias"?: string;
+  "Index Cond"?: string;
+  "Actual Rows": number;
+  "Actual Loops": number;
+  Plans?: PostgresPlanNode[];
+};
+
+function postgresPlanNodes(plan: PostgresPlanNode): PostgresPlanNode[] {
+  return [plan, ...(plan.Plans ?? []).flatMap(postgresPlanNodes)];
+}
+
 for (const backend of ["sqlite", "postgres"] as const) {
   test(`real ${backend} frame gate uses indexed point reads even with retained view and package history`, async () =>
     isolated(backend, async (f) => {
@@ -302,7 +315,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
       ])
         await f.q.exec(`ANALYZE ${table}`);
       const original = Reflect.get(f.platform, "transaction");
-      const plans: { sql: string; plan: string }[] = [];
+      const plans: { sql: string; plan: string | PostgresPlanNode[] }[] = [];
       let installationReads = 0;
       Reflect.set(f.platform, "transaction", function (
         this: PlatformStore,
@@ -321,14 +334,23 @@ for (const backend of ["sqlite", "postgres"] as const) {
                 if (
                   /FROM cognitive_app_view_bindings b|FROM app_ui_packages p/.test(sql)
                 ) {
-                  const explain = backend === "sqlite"
-                    ? "EXPLAIN QUERY PLAN "
-                    : "EXPLAIN (ANALYZE,COSTS OFF) ";
-                  const rows = await q.all(explain + sql, values);
-                  plans.push({
-                    sql,
-                    plan: rows.map((row) => row.detail ?? row["QUERY PLAN"]).join("\n"),
-                  });
+                  if (backend === "sqlite") {
+                    const rows = await q.all<{ detail: string }>(
+                      "EXPLAIN QUERY PLAN " + sql,
+                      values,
+                    );
+                    plans.push({ sql, plan: rows.map(({ detail }) => detail).join("\n") });
+                  } else {
+                    // Text EXPLAIN changed from rows=1 to rows=1.00. Test the
+                    // actual executor fields, not their version-specific spelling.
+                    const rows = await q.all<{ "QUERY PLAN": { Plan: PostgresPlanNode }[] }>(
+                      "EXPLAIN (ANALYZE,COSTS OFF,FORMAT JSON) " + sql,
+                      values,
+                    );
+                    assert.equal(rows.length, 1);
+                    assert.equal(rows[0]!["QUERY PLAN"].length, 1);
+                    plans.push({ sql, plan: postgresPlanNodes(rows[0]!["QUERY PLAN"][0]!.Plan) });
+                  }
                 }
                 return q.all<T>(sql, values);
               },
@@ -354,16 +376,24 @@ for (const backend of ["sqlite", "postgres"] as const) {
         const aliases = sql.includes("cognitive_app_view_bindings")
           ? ["b", "a"]
           : ["p", "v"];
-        assert.doesNotMatch(plan, /Seq Scan|SCAN [bapv]\b|USE TEMP B-TREE/);
-        for (const alias of aliases)
-          assert.match(
-            plan,
-            new RegExp(
-              backend === "sqlite"
-                ? `SEARCH ${alias} USING`
-                : `Index (?:Only )?Scan using .* on .* ${alias} .*rows=1 loops=1`,
-            ),
-          );
+        if (typeof plan === "string") {
+          assert.doesNotMatch(plan, /SCAN [bapv]\b|USE TEMP B-TREE/);
+          for (const alias of aliases)
+            assert.match(plan, new RegExp(`SEARCH ${alias} USING`));
+        } else {
+          assert.ok(plan.every((node) => !["Seq Scan", "Sort"].includes(node["Node Type"])));
+          for (const alias of aliases) {
+            const scans: PostgresPlanNode[] = plan.filter(
+              (node) => node.Alias === alias,
+            );
+            assert.equal(scans.length, 1);
+            const scan = scans[0]!;
+            assert.match(scan["Node Type"], /^Index (?:Only )?Scan$/);
+            assert.match(scan["Index Cond"] ?? "", /\btenant_id\b/);
+            assert.equal(scan["Actual Rows"], 1);
+            assert.equal(scan["Actual Loops"], 1);
+          }
+        }
       }
     }));
 
