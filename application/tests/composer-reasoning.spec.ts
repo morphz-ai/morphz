@@ -5,7 +5,11 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openComposerSettings, openInput } from "./interaction-helpers.js";
+import {
+  navigateWorkspace,
+  openComposerSettings,
+  openInput,
+} from "./interaction-helpers.js";
 import { chooseReasoning } from "./reasoning-helpers.js";
 
 const catalog: ModelCatalog = {
@@ -52,10 +56,7 @@ async function prepare(
     },
   }));
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "对话", exact: true })
-    .click();
+  await navigateWorkspace(page, "对话");
   const input = await openInput(page);
   const draft = "TEST 强度调节保留的未发送草稿";
   await input.fill(draft);

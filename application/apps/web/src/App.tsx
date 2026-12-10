@@ -508,6 +508,7 @@ export function App() {
       )}
       {Boolean(client.boot) && !splashReady && (
         <StartupSplashPresence
+          defer3D={!window.morphzDesktop}
           immediate
           enable3D
           statusText="正在打开 Morphz…"

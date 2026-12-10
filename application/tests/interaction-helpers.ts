@@ -1,5 +1,38 @@
 import { expect, type Page } from "@playwright/test";
 
+const mainNavigation = (page: Page) =>
+  page.getByRole("navigation", { name: "主导航", exact: true });
+const mobileNavigationToggle = (page: Page) =>
+  page.getByRole("button", { name: "打开导航菜单", exact: true });
+
+async function waitForWorkspaceNavigation(page: Page) {
+  await expect(
+    mainNavigation(page)
+      .or(mobileNavigationToggle(page))
+      .filter({ visible: true })
+      .first(),
+  ).toBeVisible();
+}
+
+/** Open the real narrow-screen drawer; wide navigation stays in place. */
+export async function openWorkspaceNavigation(page: Page) {
+  await waitForWorkspaceNavigation(page);
+  const toggle = mobileNavigationToggle(page);
+  const navigation = mainNavigation(page);
+  if (await page.evaluate(() => matchMedia("(max-width: 560px)").matches)) {
+    if (await toggle.isVisible()) await toggle.click();
+  }
+  await expect(navigation).toBeVisible();
+  return navigation;
+}
+
+export async function navigateWorkspace(page: Page, name: string | RegExp) {
+  const navigation = await openWorkspaceNavigation(page);
+  await navigation
+    .getByRole("button", { name, exact: typeof name === "string" })
+    .click();
+}
+
 /** Measure the requested palette after finite transitions, not its midpoint. */
 export async function settleTransitions(page: Page) {
   // Do not wait on persistent execution/progress animations.
@@ -24,7 +57,7 @@ export async function openExecutionPanel(page: Page) {
   });
   // The passive startup skeleton is not the interactive inspector. Decide
   // only after the real navigation has mounted; otherwise it hides a click.
-  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await waitForWorkspaceNavigation(page);
   if (!(await panel.isVisible()))
     await page.getByRole("button", { name: "显示右侧栏", exact: true }).click();
   await panel.getByRole("tab", { name: "活动", exact: true }).click();

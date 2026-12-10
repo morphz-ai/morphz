@@ -1,4 +1,8 @@
 import { expect, type Page } from "@playwright/test";
+import {
+  navigateWorkspace,
+  openWorkspaceNavigation,
+} from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import { randomUUID } from "node:crypto";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
@@ -12,6 +16,9 @@ import {
 } from "./platform-agent-original-fixture.js";
 
 const longAccountName = "TEST-" + "LongAccountName".repeat(8);
+
+const mobileMenuTrigger = (page: Page) =>
+  page.getByRole("button", { name: "打开导航菜单", exact: true });
 
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
@@ -249,6 +256,11 @@ test("个人菜单有真实客户端功能但不虚构账号操作，连接与�
   }
   for (const width of [380, 320]) {
     await page.setViewportSize({ width, height: 540 });
+    await expect(mobileMenuTrigger(page)).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await mobileMenuTrigger(page).press("Enter");
     await expect(trigger).toBeInViewport();
     await expect(trigger).toHaveAccessibleDescription(
       "TEST 较长的工作空间使用者名称 · 智能体已连接",
@@ -266,7 +278,7 @@ test("个人菜单有真实客户端功能但不虚构账号操作，连接与�
       path: `test-results/ui-profile-menu-${width}.png`,
     });
     await page.keyboard.press("Escape");
-    await expect(trigger).toBeFocused();
+    await expect(mobileMenuTrigger(page)).toBeFocused();
   }
 });
 
@@ -299,10 +311,14 @@ test("各主页面在亮暗及窄窗保留统一侧栏操作，连接异常仍�
     for (const width of [1380, 760, 380, 320]) {
       await page.setViewportSize({ width, height: width > 760 ? 920 : 540 });
       for (const label of ["对话", "事项", "内容库", "工作台", "项目"]) {
-        await page
-          .getByRole("navigation", { name: "主导航" })
-          .getByRole("button", { name: new RegExp(`^${label}(?: |$)`) })
-          .click();
+        await navigateWorkspace(page, new RegExp(`^${label}(?: |$)`));
+        if (width <= 560) {
+          await expect(mobileMenuTrigger(page)).toHaveAttribute(
+            "aria-expanded",
+            "false",
+          );
+          await openWorkspaceNavigation(page);
+        }
         await expect(
           page
             .getByRole("button", { name: "用户菜单", exact: true })
@@ -316,6 +332,16 @@ test("各主页面在亮暗及窄窗保留统一侧栏操作，连接异常仍�
             .locator(".app")
             .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
         ).toBe(true);
+        if (width <= 560) {
+          await page
+            .locator(".sidebar")
+            .getByRole("button", {
+              name: "关闭导航菜单",
+              exact: true,
+            })
+            .click();
+          await expect(page.locator(".sidebar")).toBeHidden();
+        }
         if (width === 1380 || width === 380)
           await page.screenshot({
             path: `test-results/ui-${label}-${appearance}-${width}.png`,
@@ -323,16 +349,12 @@ test("各主页面在亮暗及窄窗保留统一侧栏操作，连接异常仍�
       }
     }
   }
-  const trigger = page
-    .locator(".sidebar")
-    .getByRole("button", { name: "用户菜单", exact: true })
-    .filter({ visible: true });
   await openSettings(page, "智能体连接");
   await expect(
     page.getByRole("dialog", { name: "设置", exact: true }),
   ).toContainText("尚未连接");
   await page.keyboard.press("Escape");
-  await expect(trigger).toBeFocused();
+  await expect(mobileMenuTrigger(page)).toBeFocused();
   await page.setViewportSize({ width: 760, height: 540 });
   await page.route("**/api/platform/bootstrap", (route) =>
     route.fulfill({ status: 503, json: { message: "TEST 断线" } }),
@@ -372,7 +394,10 @@ test("设置表单的长账号名和模型 ID 不挤压动作，窄窗操作可�
       exact: true,
     });
     await expect(choose).toHaveText("");
-    await expect(choose).toHaveAttribute("title", `选择模型：${longAccountName}`);
+    await expect(choose).toHaveAttribute(
+      "title",
+      `选择模型：${longAccountName}`,
+    );
     await expect(choose.locator("svg")).toHaveCount(1);
     await choose.click();
     const read = dialog.getByRole("button", {
@@ -459,14 +484,17 @@ test("个人菜单保留真实身份操作与客户端功能；外部关闭和�
     await openSettings(page, "外观");
     await page.setViewportSize({ width, height: 540 });
     await page.keyboard.press("Escape");
-    await expect(trigger).toBeFocused();
+    const returnTarget = width <= 560 ? mobileMenuTrigger(page) : trigger;
+    await expect(returnTarget).toBeFocused();
+    await openWorkspaceNavigation(page);
     await trigger.press("Space");
     await menu.getByRole("button", { name: "设置", exact: true }).click();
     await expect(
       page.getByRole("dialog", { name: "设置", exact: true }),
     ).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(trigger).toBeFocused();
+    await expect(returnTarget).toBeFocused();
+    await openWorkspaceNavigation(page);
     await trigger.press("Space");
     await expect(menu).toBeInViewport();
     await expect(menu.getByRole("button")).toHaveText([

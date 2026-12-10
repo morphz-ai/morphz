@@ -139,6 +139,7 @@ export function ComposerExecutionSettings({
         <ComposerOptions
           label="默认执行节点"
           menuLabel="执行节点选项"
+          mobileSheet
           triggerClassName="composer-target-trigger"
           menuClassName="composer-approval-menu composer-target-menu"
           triggerDisabled={
@@ -220,6 +221,7 @@ export function ComposerExecutionSettings({
         label="执行设置"
       description={description}
       menuLabel="执行设置"
+      mobileSheet
       triggerClassName="composer-settings-trigger"
       menuClassName="composer-settings-menu"
       initialFocus="panel"

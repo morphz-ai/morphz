@@ -72,11 +72,6 @@
     min-height: 44px;
   }
 
-  .app .mobile-nav-trigger,
-  .app .mobile-sidebar-close {
-    display: none;
-  }
-
   @media (min-width: 561px) {
     .app.sidebar-compact .sidebar {
       padding-inline: 10px;
@@ -1122,11 +1117,6 @@
       min-width: 36px;
       min-height: 36px;
     }
-  }
-
-  .app .mobile-nav-trigger,
-  .app .mobile-sidebar-close {
-    display: none;
   }
 
   @media (min-width: 561px) {
@@ -2514,6 +2504,14 @@
       :is(.sidebar, .workspace, .workspace > .workspace-inspector) {
       background: var(--studio-shell);
     }
+  }
+}
+
+/* Override the shared Button display utility only outside the drawer layout. */
+@media (width > 560px) {
+  .app .mobile-nav-trigger,
+  .app .mobile-sidebar-close {
+    display: none;
   }
 }
 

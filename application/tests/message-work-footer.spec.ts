@@ -6,7 +6,11 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openInput, settleTransitions } from "./interaction-helpers.js";
+import {
+  navigateWorkspace,
+  openInput,
+  settleTransitions,
+} from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
 async function prepare(page: Page, { withQuote = false } = {}) {
@@ -115,10 +119,7 @@ async function prepare(page: Page, { withQuote = false } = {}) {
     route.fulfill({ json: { jobs: [], approvals: [], limit: 100 } }),
   );
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "对话", exact: true })
-    .click();
+  await navigateWorkspace(page, "对话");
   const composer = await openInput(page);
   const message = page.locator('.human-message[data-input-id="footer-a"]');
   const supplement = message.getByRole("button", {

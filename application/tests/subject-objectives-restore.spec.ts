@@ -6,7 +6,7 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { navigateWorkspace, openInput } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import { arrangementTime } from "../apps/web/src/subject-schedules-model.js";
 
@@ -205,10 +205,7 @@ async function prepare(page: Page) {
     await route.fulfill({ response, json: boot });
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "对话", exact: true })
-    .click();
+  await navigateWorkspace(page, "对话");
   const draft = "TEST 查看目标和窄栏不会发送的草稿";
   await (await openInput(page)).fill(draft);
   const panel = page.getByRole("complementary", {

@@ -264,11 +264,7 @@ export function MessageAttachments({
                 className="muted text-xs inline-flex items-center gap-1 px-1.5"
                 role="status"
               >
-                <LoaderCircle
-                  size={12}
-                  className="spin"
-                  aria-hidden="true"
-                />
+                <LoaderCircle size={12} className="spin" aria-hidden="true" />
                 正在添加附件…
               </span>
             )}
@@ -280,6 +276,7 @@ export function MessageAttachments({
           align="start"
           label={creation ? "新建或添加" : "添加输入内容"}
           menuLabel={creation ? "新建与添加" : "添加到这条消息"}
+          mobileSheet={Boolean(creation)}
           triggerIcon={<Plus />}
           triggerClassName="icon-button composer-add"
           triggerRef={trigger}

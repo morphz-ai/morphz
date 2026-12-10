@@ -36,6 +36,7 @@ export function ComposerOptions({
   horizontalAnchorRef,
   placement = "vertical",
   matchTriggerWidth = false,
+  mobileSheet = false,
   modelControl,
   triggerIcon = <MoreHorizontal />,
   triggerClassName = "icon-button composer-more",
@@ -65,6 +66,8 @@ export function ComposerOptions({
   placement?: "vertical" | "right";
   /** Expanded sidebar menus share both edges with their full-width trigger. */
   matchTriggerWidth?: boolean;
+  /** The primary input tools opt into the narrow-screen bottom sheet. */
+  mobileSheet?: boolean;
   modelControl?: ReactNode;
   triggerIcon?: ReactNode;
   triggerClassName?: string;
@@ -130,11 +133,11 @@ export function ComposerOptions({
         width: Math.min(innerWidth, vv?.width ?? innerWidth) / zoom,
         height: Math.min(innerHeight, vv?.height ?? innerHeight) / zoom,
       };
-      const nestedInPopover = Boolean(
-        trigger.current?.closest(".composer-options"),
-      );
       const isMobileSheet =
-        viewport.width <= 560 && !matchTriggerWidth && !nestedInPopover;
+        mobileSheet &&
+        window.matchMedia("(max-width: 560px)").matches &&
+        !matchTriggerWidth &&
+        !trigger.current?.closest(".composer-options");
       if (isMobileSheet) {
         element.dataset.mobileSheet = "true";
         element.style.width = "";
@@ -279,6 +282,7 @@ export function ComposerOptions({
     horizontalAnchorRef,
     placement,
     matchTriggerWidth,
+    mobileSheet,
     initialFocus,
     singleChoice,
   ]);

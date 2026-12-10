@@ -104,6 +104,9 @@ for (const hasTouch of [false, true]) {
           },
         });
       });
+      // This case exercises real pointer targets, not the GL flight. The
+      // startup suite separately covers normal-motion admission and exit.
+      await page.emulateMedia({ reducedMotion: "reduce" });
       await page.setViewportSize({ width: 1440, height: 860 });
       await page.goto("/app");
       const header = page.locator(".sidebar-header");
@@ -123,11 +126,16 @@ for (const hasTouch of [false, true]) {
       // Startup and the interactive shell can coexist while crossfading.
       // Verify these hit targets once the startup overlay has stopped
       // intercepting the pointer, without waiting for its visual fade.
-      await expect(page.locator('.startup-splash-overlay[data-phase="visible"]')).toHaveCount(0);
+      await expect(toggle).toBeVisible();
+      await expect(
+        page.locator('.startup-splash-overlay[data-phase="visible"]'),
+      ).toHaveCount(0);
       // At 680px the expanded sidebar is exactly 200px. The minimum width
       // must also work with 44px touch targets and the extra hosted action.
       for (const width of [1440, 680]) {
         await page.setViewportSize({ width, height: 860 });
+        await expect(page.locator(".mobile-nav-trigger")).toBeHidden();
+        await expect(page.locator(".mobile-sidebar-close")).toBeHidden();
         await expect(home).toHaveAttribute("href", "/?home=1");
         await expect(toggle).toHaveAttribute("aria-expanded", "true");
         const boxes = [];
@@ -176,13 +184,18 @@ for (const hasTouch of [false, true]) {
         await expect(home).toBeVisible();
       }
 
-      // Narrow Web keeps the top navigation and does not overlay a toggle.
+      // Narrow Web uses the drawer rather than the desktop sidebar toggle.
       await page.setViewportSize({ width: 390, height: 740 });
       await expect(toggle).toBeHidden();
+      await expect(page.locator("#workspace-sidebar")).toBeHidden();
+      await click(page.getByRole("button", { name: "打开导航菜单", exact: true }));
+      await expect(notification).toBeInViewport();
       await click(notification);
       await expect(
         page.getByRole("dialog", { name: "通知", exact: true }),
       ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(notification).toBeFocused();
     });
   });
 }
