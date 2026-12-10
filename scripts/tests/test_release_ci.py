@@ -1,13 +1,17 @@
 """Exercise exact-commit release admission without contacting GitHub."""
 
+import hashlib
 import importlib.util
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 import unittest
+import zipfile
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -313,13 +317,39 @@ class ReleaseCiTests(unittest.TestCase):
 
 
 class ManifestChannelTests(unittest.TestCase):
+    binary = b"isolated inert Edge release fixture"
+
+    def write_bundle(self, path):
+        with tarfile.open(path, "w:gz") as archive:
+            entry = tarfile.TarInfo("morphz-edge")
+            entry.size = len(self.binary)
+            archive.addfile(entry, BytesIO(self.binary))
+
+    def test_archive_manifest_binds_the_windows_entrypoint_separately(self):
+        with tempfile.TemporaryDirectory(prefix="morphz-edge-zip-") as directory:
+            archive_path = Path(directory) / "edge.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("morphz-edge.exe", self.binary)
+                archive.writestr("LICENSE", "test fixture")
+            spec = importlib.util.spec_from_file_location(
+                "edge_manifest", ROOT / "scripts/edge/build_release_manifest.py"
+            )
+            signer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(signer)
+            row = signer.artifact(
+                f"windows=x86_64={archive_path}=https://example.invalid/edge.zip"
+            )
+            self.assertEqual(row["entrypoint"], "morphz-edge.exe")
+            self.assertEqual(row["binary_size_bytes"], len(self.binary))
+            self.assertEqual(row["binary_sha256"], hashlib.sha256(self.binary).hexdigest())
+            self.assertEqual(row["size_bytes"], archive_path.stat().st_size)
+
     def test_signer_refuses_prerelease_stable_output_before_reading_key(self):
-        # A tiny real archive-shaped fixture exercises the production signer
-        # CLI; refusal must happen before any output or signature is written.
+        # A channel error must win even if neither the bundle nor the
+        # signing key is readable; no output or signature may be written.
         with tempfile.TemporaryDirectory(prefix="morphz-release-channel-") as directory:
             temporary = Path(directory)
             artifact = temporary / "edge.tar.gz"
-            artifact.write_bytes(b"synthetic archive")
             output = temporary / "manifest.json"
             command = ["python3", str(ROOT / "scripts/edge/build_release_manifest.py"),
                        "--version", "0.1.4-rc.1+test", "--signing-key", str(temporary / "missing.pem"),
@@ -333,12 +363,20 @@ class ManifestChannelTests(unittest.TestCase):
             self.assertNotEqual(explicit.returncode, 0)
             self.assertIn("under a prereleases directory", explicit.stderr)
             self.assertFalse(output.exists())
+            artifact.write_bytes(b"not a tar archive")
+            malformed = subprocess.run([*command[:3], "0.1.4", *command[4:]],
+                                       capture_output=True, text=True)
+            self.assertNotEqual(malformed.returncode, 0)
+            self.assertIn("invalid Edge release artifact", malformed.stderr)
+            self.assertNotIn("Traceback", malformed.stderr)
+            self.assertFalse(output.exists())
+            self.assertFalse(output.with_suffix(".json.sig").exists())
 
     def test_real_signer_keeps_stable_and_explicit_rc_manifests_separate(self):
         with tempfile.TemporaryDirectory(prefix="morphz-release-channel-") as directory:
             temporary = Path(directory)
             artifact = temporary / "edge.tar.gz"
-            artifact.write_bytes(b"synthetic archive")
+            self.write_bundle(artifact)
             private_key, public_key = temporary / "key.pem", temporary / "public.pem"
             subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout",
                             "-out", str(private_key)], check=True, capture_output=True)
@@ -351,7 +389,8 @@ class ManifestChannelTests(unittest.TestCase):
                     "--artifact", f"linux=x86_64={artifact}=https://example.invalid/edge.tar.gz", *extra,
                 ], capture_output=True, text=True)
             stable = temporary / "manifest.json"
-            self.assertEqual(build("0.1.4", stable).returncode, 0)
+            result = build("0.1.4", stable)
+            self.assertEqual(result.returncode, 0, result.stderr)
             stable_bytes = stable.read_bytes()
             rc = temporary / "prereleases/0.1.4-rc.1/manifest.json"
             result = build("0.1.4-rc.1", rc, ["--channel", "prerelease"])
@@ -359,6 +398,14 @@ class ManifestChannelTests(unittest.TestCase):
             self.assertEqual(stable.read_bytes(), stable_bytes)
             self.assertEqual(json.loads(stable_bytes)["channel"], "stable")
             self.assertEqual(json.loads(rc.read_bytes())["channel"], "prerelease")
+            self.assertEqual(json.loads(stable_bytes)["artifacts"], [{
+                "platform": "linux", "architecture": "x86_64",
+                "url": "https://example.invalid/edge.tar.gz", "archive_format": "tar.gz",
+                "entrypoint": "morphz-edge", "size_bytes": artifact.stat().st_size,
+                "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                "binary_size_bytes": len(self.binary),
+                "binary_sha256": hashlib.sha256(self.binary).hexdigest(),
+            }])
             subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature",
                             str(rc) + ".sig", str(rc)], check=True, capture_output=True)
             # Directory traversal or a symlink named prereleases must not turn

@@ -13,6 +13,10 @@ if [[ -n "$(git status --porcelain=v1)" ]]; then
 fi
 
 perl scripts/check-diagnostic-logs.pl
+# Both GitHub workflows run these before admission; failure here would skip
+# every substantively selected job, even when the shipped code builds.
+python3 -B -m unittest discover -s scripts/tests -p test_ci_impact.py -q
+python3 -B -m unittest discover -s scripts/tests -p test_release_ci.py -q
 dashboard_changed=$(git diff --name-only "$base" HEAD -- \
   dashboard/ application/packages/core/ sdk/typescript/ third_party/npm/)
 if [[ -n "$dashboard_changed" ]]; then

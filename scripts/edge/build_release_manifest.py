@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import stat
 import subprocess
 import tarfile
 import zipfile
@@ -14,14 +15,17 @@ from datetime import datetime, timezone
 
 
 def raw_entrypoint(archive, members, entrypoint):
-    matches = [
-        member for member, name, regular in members
-        if regular and name.removeprefix("./") == entrypoint
-    ]
-    if len(matches) != 1:
+    match = None
+    for member, name, regular in members:
+        if name.removeprefix("./") != entrypoint:
+            continue
+        if match is not None or not regular:
+            raise argparse.ArgumentTypeError("bundle must contain exactly one raw Edge entrypoint")
+        match = member
+    if match is None:
         raise argparse.ArgumentTypeError("bundle must contain exactly one raw Edge entrypoint")
     open_entry = archive.open if isinstance(archive, zipfile.ZipFile) else archive.extractfile
-    with open_entry(matches[0]) as handle:
+    with open_entry(match) as handle:
         size = 0
         digest = hashlib.sha256()
         while chunk := handle.read(64 * 1024):
@@ -44,13 +48,18 @@ def artifact(value: str) -> dict[str, object]:
         raise argparse.ArgumentTypeError(f"artifact does not exist: {path}")
     if not url.startswith("https://"):
         raise argparse.ArgumentTypeError("artifact URL must use HTTPS")
-    content = path.read_bytes()
+    with path.open("rb") as handle:
+        digest = hashlib.sha256()
+        archive_size = 0
+        while chunk := handle.read(64 * 1024):
+            digest.update(chunk)
+            archive_size += len(chunk)
     item: dict[str, object] = {
         "platform": platform,
         "architecture": architecture,
         "url": url,
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "size_bytes": len(content),
+        "sha256": digest.hexdigest(),
+        "size_bytes": archive_size,
     }
     if platform == "windows":
         if path.suffix.lower() != ".zip":
@@ -62,7 +71,9 @@ def artifact(value: str) -> dict[str, object]:
         with zipfile.ZipFile(path) as archive:
             item.update(raw_entrypoint(
                 archive,
-                ((member, member.filename, not member.is_dir()) for member in archive.infolist()),
+                ((member, member.filename,
+                  not member.is_dir() and stat.S_IFMT(member.external_attr >> 16)
+                  in (0, stat.S_IFREG)) for member in archive.infolist()),
                 item["entrypoint"],
             ))
     else:
@@ -87,7 +98,7 @@ def main() -> None:
     parser.add_argument("--channel", choices=("stable", "prerelease"), default="stable")
     parser.add_argument("--signing-key", required=True, type=pathlib.Path)
     parser.add_argument("--output", required=True, type=pathlib.Path)
-    parser.add_argument("--artifact", action="append", required=True, type=artifact)
+    parser.add_argument("--artifact", action="append", required=True)
     args = parser.parse_args()
     # Release automation validates the full version with locked node-semver.
     # This signer additionally refuses placing a SemVer prerelease into the
@@ -100,6 +111,10 @@ def main() -> None:
             parser.error("the prerelease channel requires a prerelease version")
         if "prereleases" not in args.output.resolve().parts:
             parser.error("prerelease manifests must be written under a prereleases directory")
+    try:
+        artifacts = [artifact(value) for value in args.artifact]
+    except (argparse.ArgumentTypeError, OSError, EOFError, tarfile.TarError, zipfile.BadZipFile) as error:
+        parser.error(f"invalid Edge release artifact: {error}")
     if not args.signing_key.is_file():
         parser.error("the release signing key does not exist")
     try:
@@ -113,8 +128,8 @@ def main() -> None:
         parser.error("the release signing key must be an EC private key")
     if "ASN1 OID: prime256v1" not in (key_info.stdout + key_info.stderr):
         parser.error("the release signing key must use P-256 (prime256v1)")
-    identities = {(item["platform"], item["architecture"]) for item in args.artifact}
-    if len(identities) != len(args.artifact):
+    identities = {(item["platform"], item["architecture"]) for item in artifacts}
+    if len(identities) != len(artifacts):
         parser.error("each platform/architecture may appear only once")
     manifest = {
         "schema_version": 1,
@@ -122,7 +137,7 @@ def main() -> None:
         "channel": args.channel,
         "published_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "artifacts": sorted(
-            args.artifact,
+            artifacts,
             key=lambda item: (item["platform"], item["architecture"]),
         ),
     }
