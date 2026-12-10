@@ -300,6 +300,10 @@ async function fixture(
           unsubscribe() {},
           onStream: () => () => {},
         },
+        capture: {
+          select: async () => null,
+          cancel: async () => {},
+        },
       },
     });
   });

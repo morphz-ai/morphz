@@ -3,6 +3,32 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/postcss";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+import {
+  htmlPreviewDocument,
+  htmlPreviewDocumentHeaders,
+  htmlPreviewDocumentPath,
+} from "./packages/core/src/resource-policy.js";
+
+function developmentHtmlPreview(): import("vite").Plugin {
+  return {
+    name: "isolated-html-preview",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url !== htmlPreviewDocumentPath) return next();
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.writeHead(405).end();
+          return;
+        }
+        res.writeHead(200, {
+          ...htmlPreviewDocumentHeaders,
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(req.method === "HEAD" ? undefined : htmlPreviewDocument);
+      });
+    },
+  };
+}
 function pdfAssets() {
   const files = new Map<string, Buffer>();
   for (const directory of ["cmaps", "standard_fonts", "wasm"]) {
@@ -130,7 +156,7 @@ function startupPreloadPlugin(): import("vite").Plugin {
 }
 export default defineConfig({
   root: "apps/web",
-  plugins: [react(), pdfAssets(), startupPreloadPlugin()],
+  plugins: [developmentHtmlPreview(), react(), pdfAssets(), startupPreloadPlugin()],
   css: {
     postcss: {
       plugins: [tailwindcss()],

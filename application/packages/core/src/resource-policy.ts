@@ -6,6 +6,42 @@ export const applicationViewPolicy =
 export const applicationViewPermissions =
   "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=()";
 
+export const htmlPreviewDocumentPath = "/html-preview-frame.html";
+export const maxHtmlPreviewLength = 256 * 1024;
+// The fixed preview document (not the application shell) can run inline
+// scripts. Its opaque origin and its own response policy survive writing the
+// preview document. No connected resources or privileged features are needed.
+export const htmlPreviewContentPolicy =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+export const htmlPreviewDocumentHeaders = {
+  "Content-Security-Policy": `sandbox allow-scripts; ${htmlPreviewContentPolicy}; frame-ancestors 'self'`,
+  "Permissions-Policy": applicationViewPermissions,
+};
+// Embed only the document receiver, not user-authored markup. Using the
+// location fragment keeps the channel out of requests/logs. The opaque child
+// accepts one bounded message from its actual same-installation parent.
+export const htmlPreviewDocument = `<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${htmlPreviewContentPolicy}">
+<title>HTML 预览</title>
+</head><body><script>
+  const channel = location.hash.slice(1);
+  const parentOrigin = location.protocol === "morphz:" ? "morphz://app" : location.origin;
+  if (parent !== window && /^[0-9a-f-]{36}$/.test(channel)) {
+    const receive = (event) => {
+      if (event.source !== parent || event.origin !== parentOrigin ||
+          event.data?.channel !== channel || event.data?.type !== "morphz-html-preview" ||
+          typeof event.data.html !== "string" || event.data.html.length > ${maxHtmlPreviewLength}) return;
+      removeEventListener("message", receive);
+      document.open();
+      document.write(event.data.html);
+      document.close();
+    };
+    addEventListener("message", receive);
+    parent.postMessage({ type: "morphz-html-preview-ready", channel }, parentOrigin);
+  }
+</script></body></html>`;
+
 const inlineAttachmentMimes = new Set([
   "image/png",
   "image/jpeg",

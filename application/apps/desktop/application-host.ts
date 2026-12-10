@@ -46,6 +46,9 @@ import {
   appContentSecurityPolicy,
   applicationViewPolicy,
   applicationViewPermissions,
+  htmlPreviewDocument,
+  htmlPreviewDocumentHeaders,
+  htmlPreviewDocumentPath,
   messageAttachmentHeaders,
   resourceMime,
 } from "../../packages/core/src/resource-policy.js";
@@ -379,6 +382,14 @@ export function embeddedResources(
         return new Response("Forbidden", { status: 403, headers });
       if (!["GET", "HEAD"].includes(request.method))
         return new Response("Method not allowed", { status: 405, headers });
+      if (url.pathname === htmlPreviewDocumentPath)
+        return new Response(request.method === "HEAD" ? null : htmlPreviewDocument, {
+          headers: {
+            ...headers,
+            ...htmlPreviewDocumentHeaders,
+            "Content-Type": "text/html; charset=utf-8",
+          },
+        });
       let cognitiveDocument;
       try {
         cognitiveDocument = parseCognitiveAppDocumentResourceURL(url);

@@ -389,12 +389,67 @@
     color: var(--studio-ink);
   }
 
-  .app .markdown-code-copy[data-state="copied"] {
+  .app .markdown-code-copy[data-state="copied"],
+  .app .markdown-code-footer-copy[data-state="copied"] {
     color: var(--studio-success-ink);
   }
 
-  .app .markdown-code-copy[data-state="error"] {
+  .app .markdown-code-copy[data-state="error"],
+  .app .markdown-code-footer-copy[data-state="error"] {
     color: var(--studio-danger);
+  }
+
+  .app .markdown-code-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--studio-hairline);
+    border-bottom-left-radius: calc(var(--radius-card) - 1px);
+    border-bottom-right-radius: calc(var(--radius-card) - 1px);
+    background: color-mix(
+      in oklab,
+      var(--studio-code-surface) 94%,
+      var(--studio-surface-popover)
+    );
+  }
+
+  .app .markdown-code-block > pre > code .tok-keyword {
+    color: var(--code-tok-keyword);
+  }
+  .app .markdown-code-block > pre > code .tok-string {
+    color: var(--code-tok-string);
+  }
+  .app .markdown-code-block > pre > code .tok-number {
+    color: var(--code-tok-number);
+  }
+  .app .markdown-code-block > pre > code .tok-comment {
+    color: var(--code-tok-comment);
+    font-style: italic;
+  }
+  .app .markdown-code-block > pre > code .tok-tag {
+    color: var(--code-tok-tag);
+  }
+  .app .markdown-code-block > pre > code .tok-attr {
+    color: var(--code-tok-attr);
+  }
+  .app .markdown-code-block > pre > code .tok-fn {
+    color: var(--code-tok-fn);
+  }
+  .app .markdown-code-block > pre > code .tok-type {
+    color: var(--code-tok-type);
+  }
+  .app .markdown-code-block > pre > code .tok-punct {
+    color: var(--code-tok-punct);
+  }
+
+  @media (max-width: 560px) {
+    .app .markdown-code-block > pre {
+      padding: 10px 12px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
   }
 
   @media (pointer: coarse) {
@@ -405,6 +460,11 @@
     }
     .app .markdown-code-copy {
       min-width: 72px;
+    }
+    .app .markdown-code-actions :is(.markdown-code-preview, .markdown-code-download),
+    .app .markdown-code-footer :is(.markdown-code-footer-preview, .markdown-code-footer-copy) {
+      min-height: 36px;
+      padding-inline: 10px;
     }
   }
 }

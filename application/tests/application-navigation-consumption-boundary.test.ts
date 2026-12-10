@@ -2148,7 +2148,7 @@ function preferencesWithoutCognitiveLocation(stable: Parsed, type: Node) {
 function currentNavigationApp(archived: string) {
   let expected =
     'import { StartupSplashOverlay, StartupSplashPresence, useStartupSplashActive, writeDesktopCloudModeHint } from "./StartupButterflyStage.js";\n' +
-    'import { resolveBrowserChromeColor, syncBrowserChromeTheme } from "./browser-chrome-theme.js";\n' +
+    'import { resolveBrowserChromeColor, resolveBrowserChromeScheme, syncBrowserChromeTheme } from "./browser-chrome-theme.js";\n' +
     'import { FirstLaunchWelcomeOverlay } from "./OnboardingExperience.js";\n' +
     changed(archived, "export function App() {\n  const client = useWorkspace();", `export function App() {
       const client = useWorkspace();
@@ -2171,7 +2171,10 @@ function currentNavigationApp(archived: string) {
         Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
       useLayoutEffect(() => {
         if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
-          syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+          syncBrowserChromeTheme("#000000", {
+            keepSplashPaint: true,
+            colorScheme: "dark",
+          });
           return;
         }
         if (client.boot) return;
@@ -2185,11 +2188,21 @@ function currentNavigationApp(archived: string) {
               welcomePending: false,
               effectiveDark: systemDark,
             }),
-            { keepSplashPaint: false },
+            {
+              keepSplashPaint: false,
+              colorScheme: resolveBrowserChromeScheme({
+                splashActive: false,
+                welcomePending: false,
+                effectiveDark: systemDark,
+              }),
+            },
           );
           return;
         }
-        syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+        syncBrowserChromeTheme("#000000", {
+          keepSplashPaint: true,
+          colorScheme: "dark",
+        });
       }, [
         freshWelcomePending,
         appSplashActive,
@@ -2198,6 +2211,38 @@ function currentNavigationApp(archived: string) {
         client.authenticationRequired,
         client.error,
       ]);
+      useEffect(() => {
+        if (typeof window === "undefined" || typeof document === "undefined") return;
+        const vv = window.visualViewport;
+        const root = document.documentElement;
+        const syncViewport = () => {
+          if (window.innerWidth > 560) {
+            root.style.removeProperty("--visual-viewport-height");
+            delete root.dataset.keyboardOpen;
+            return;
+          }
+          if (vv) {
+            root.style.setProperty(
+              "--visual-viewport-height",
+              \`\${Math.round(vv.height)}px\`,
+            );
+            if (window.innerHeight - vv.height > 120) {
+              root.dataset.keyboardOpen = "true";
+            } else {
+              delete root.dataset.keyboardOpen;
+            }
+          }
+        };
+        syncViewport();
+        vv?.addEventListener("resize", syncViewport);
+        window.addEventListener("resize", syncViewport);
+        return () => {
+          vv?.removeEventListener("resize", syncViewport);
+          window.removeEventListener("resize", syncViewport);
+          root.style.removeProperty("--visual-viewport-height");
+          delete root.dataset.keyboardOpen;
+        };
+      }, []);
       useEffect(() => {
         if (!cloudBridge) return;
         let active = true;
@@ -2264,6 +2309,7 @@ function currentNavigationApp(archived: string) {
           client={client}
           identity={nextIdentity}
           initialCloudState={desktopCloudState}
+          splashHolding={!splashReady || appSplashActive}
         />
       )}
       {Boolean(client.boot) && !splashReady && (
@@ -2292,16 +2338,18 @@ function currentNavigationApp(archived: string) {
   client,
   ${prop},
   initialCloudState,
+  splashHolding = false,
 }: {
   client: ReturnType<typeof useWorkspace>;
   ${prop}: ${type};
   initialCloudState?: DesktopCloudState | null;
+  splashHolding?: boolean;
 }) {`);
   }
   expected = changed(expected, "<PrivateNavigationBoundary client={client} host={host} />",
-    "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} />");
+    "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} splashHolding={splashHolding} />");
   return changed(expected, "<WorkspaceApp client={client} host={host} origin={origin} />",
-    "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState} />");
+    "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState} splashHolding={splashHolding} />");
 }
 
 function currentNavigationHost(app: Parsed, stable: Parsed) {
@@ -4108,6 +4156,8 @@ nodeTest("the presentation-only startup sibling cannot own or outlive navigation
     changed(rawSources.app, 'statusText="正在打开 Morphz…"', 'statusText="正在打开 Morphz…" client={client}'),
     changed(rawSources.app, "(!client.initialHistoryPending || historyWaitCapped)", "(!client.initialHistoryPending || nextIdentity)"),
     changed(rawSources.app, "setHistoryWaitCapped(true), 2200", "setHistoryWaitCapped(true), 22000"),
+    changed(rawSources.app, "splashHolding={!splashReady || appSplashActive}", "splashHolding={Boolean(nextIdentity)}"),
+    changed(rawSources.app, 'vv?.removeEventListener("resize", syncViewport);', ""),
   ]) {
     assert.throws(
       () => currentConsumption({ ...rawSources, app }),
@@ -4383,12 +4433,14 @@ nodeTest(
         host={host}
         origin={origin}
         initialCloudState={initialCloudState}
+        splashHolding={splashHolding}
       />`,
           to: `      <WorkspaceApp
         client={client}
         host={host}
         origin={origin}
         initialCloudState={initialCloudState}
+        splashHolding={splashHolding}
       />
       <NavigationOriginLifetime origin={origin} />`,
         },

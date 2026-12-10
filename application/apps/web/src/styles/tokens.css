@@ -67,6 +67,27 @@
   --studio-cosmos-ink: #f4f6f9;
   --studio-cosmos-wordmark: #ffffff;
   --studio-cosmos-glow: #56d0de;
+  --studio-splash-void: var(--studio-startup-void);
+  --studio-splash-ink: #f4f6f9;
+  --studio-splash-wordmark: #ffffff;
+  --studio-splash-glow: #56d0de;
+  --studio-mobile-scrim: light-dark(
+    rgba(15, 23, 42, 0.36),
+    rgba(0, 0, 0, 0.62)
+  );
+  --studio-sheet-handle: light-dark(
+    rgba(24, 24, 27, 0.22),
+    rgba(255, 255, 255, 0.26)
+  );
+  --code-tok-keyword: light-dark(#8b2671, #c792ea);
+  --code-tok-string: light-dark(#157347, #9ccc65);
+  --code-tok-number: light-dark(#0e639c, #f78c6c);
+  --code-tok-comment: light-dark(#6c737d, #7f848e);
+  --code-tok-tag: light-dark(#0f7b88, #56d0de);
+  --code-tok-attr: light-dark(#9a5315, #ffcb6b);
+  --code-tok-fn: light-dark(#2457c5, #82aaff);
+  --code-tok-type: light-dark(#0b6b7a, #7fdbca);
+  --code-tok-punct: light-dark(#52525b, #9ca3af);
   --studio-cosmos-sidebar-glass: rgba(10, 14, 22, 0.44);
   --studio-cosmos-canvas-glass: linear-gradient(
     180deg,

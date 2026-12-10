@@ -386,6 +386,7 @@ try {
   await page.getByRole("tab", { name: "内嵌沙箱验收" }).click();
   const frame = page.frameLocator('iframe[title="内嵌沙箱验收应用界面"]');
   await expect(frame.locator("#status")).toContainText("已连接");
+  const save = frame.getByRole("button", { name: "保存为文档" });
   assert.deepEqual(
     await frame.locator("body").evaluate(async () => {
       let parentBlocked = false,
@@ -415,8 +416,49 @@ try {
     },
   );
   await frame.locator("#note").fill("越权写入不应成功");
-  await frame.getByRole("button", { name: "保存为文档" }).click();
+  await expect(save).toBeEnabled();
+  // Let iframe layout/loading finish after the native input and drive its
+  // actual button activation. This asserts Host authorization, not pointer
+  // hit-testing through a resizable App frame (covered by GUI acceptance).
+  await save.evaluate((button) => button.click());
   await expect(frame.locator("#status")).toContainText("权限");
+  // Verify the actual custom-scheme document and browser isolation without
+  // storing or evaluating any external input. This fixture touches only its
+  // own profile; the production Host does not get any preview commands.
+  await page.evaluate(() => {
+    const channel = crypto.randomUUID();
+    const preview = document.createElement("iframe");
+    preview.id = "embedded-html-preview-fixture";
+    preview.sandbox.value = "allow-scripts";
+    preview.referrerPolicy = "no-referrer";
+    preview.src = `/html-preview-frame.html#${channel}`;
+    const ready = (event) => {
+      if (event.source !== preview.contentWindow || event.origin !== "null" ||
+          event.data?.type !== "morphz-html-preview-ready" ||
+          event.data?.channel !== channel) return;
+      window.removeEventListener("message", ready);
+      preview.contentWindow.postMessage({
+        type: "morphz-html-preview",
+        channel,
+        html: '<p id="preview-proof">ready</p><script>document.getElementById("preview-proof").textContent="rendered";</script>',
+      }, "*");
+    };
+    window.addEventListener("message", ready);
+    document.body.appendChild(preview);
+  });
+  const previewProof = page
+    .frameLocator("#embedded-html-preview-fixture")
+    .locator("#preview-proof");
+  await expect(previewProof).toHaveText("rendered");
+  assert.deepEqual(
+    await previewProof.evaluate(() => ({
+      origin: globalThis.origin,
+      frameElement: window.frameElement === null,
+      desktop: typeof window.morphzDesktop,
+    })),
+    { origin: "null", frameElement: true, desktop: "undefined" },
+  );
+  await page.locator("#embedded-html-preview-fixture").evaluate((node) => node.remove());
   await page.reload();
   await expect(page.locator(".wordmark")).toHaveText("Morphz");
   await expect(welcome).toHaveCount(0);

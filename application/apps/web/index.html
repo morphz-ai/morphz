@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#000000" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta
@@ -14,11 +14,19 @@
       content="black-translucent"
     />
     <style>
-      html[data-startup-paint="splash"]:not([data-native-material="sidebar"]),
+      html[data-startup-paint="splash"]:not([data-native-material="sidebar"]) {
+        color-scheme: dark;
+        background: #000000;
+        color: #f4f6f9;
+        min-height: 100%;
+        min-height: 100lvh;
+      }
       html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
         body {
         background: #000000;
         color: #f4f6f9;
+        min-height: 100%;
+        min-height: 100lvh;
       }
     </style>
     <link rel="icon" type="image/png" href="/morphz.png" />

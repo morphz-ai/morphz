@@ -99,6 +99,14 @@
     line-height: 1.6;
   }
 
+  html {
+    min-height: 100%;
+    background: var(--studio-shell);
+  }
+
+  :root[data-native-material="sidebar"]:where(
+      :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
+    ),
   :root[data-native-material="sidebar"]:where(
       :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
     )

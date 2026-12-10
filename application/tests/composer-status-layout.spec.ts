@@ -38,6 +38,14 @@ async function prepare(page: Page) {
       messages++;
   });
   await page.goto("/");
+  await expect(page.locator(".topbar")).toBeVisible();
+  const mobileMenu = page.getByRole("button", {
+    name: "打开导航菜单",
+    exact: true,
+  });
+  if (await mobileMenu.isVisible()) {
+    await mobileMenu.click();
+  }
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true })

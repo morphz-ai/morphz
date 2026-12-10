@@ -24,6 +24,9 @@ import {
   appContentSecurityPolicy,
   applicationViewPolicy,
   applicationViewPermissions,
+  htmlPreviewDocument,
+  htmlPreviewDocumentHeaders,
+  htmlPreviewDocumentPath,
   messageAttachmentHeaders,
   resourceMime,
 } from "../../../packages/core/src/resource-policy.js";
@@ -327,6 +330,22 @@ export function createAppServer(
           });
           return;
         }
+      }
+      if (
+        url.pathname === htmlPreviewDocumentPath &&
+        (req.method === "GET" || req.method === "HEAD")
+      ) {
+        sendBody(
+          req,
+          res,
+          200,
+          {
+            ...htmlPreviewDocumentHeaders,
+            "Content-Type": "text/html; charset=utf-8",
+          },
+          Buffer.from(htmlPreviewDocument),
+        );
+        return;
       }
       if (req.method === "POST" && url.pathname === "/api/identity/login") {
         if (

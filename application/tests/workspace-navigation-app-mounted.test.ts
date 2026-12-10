@@ -120,7 +120,7 @@ import {spaceKind, initialWorkspace} from '${resolve("packages/core/src/model.ts
 import {scopedStorage, storageScope, draftKey} from '/src/local-preferences.ts';
 import {useModal} from '/src/useModal.ts';
 import {BrandMark} from '/src/BrandMark.tsx';
-import {resolveBrowserChromeColor, syncBrowserChromeTheme} from '/src/browser-chrome-theme.ts';
+import {resolveBrowserChromeColor, resolveBrowserChromeScheme, syncBrowserChromeTheme} from '/src/browser-chrome-theme.ts';
 import {
   shouldShowImmediateSplash,
   StartupSplashOverlay,

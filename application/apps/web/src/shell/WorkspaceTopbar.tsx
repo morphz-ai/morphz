@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
+  Menu,
   MessageSquareText,
 } from "lucide-react";
 import { SidebarToggle } from "../SidebarToggle.js";
@@ -36,9 +37,12 @@ export function WorkspaceTopbar({
   view,
   history,
   sidebarExpanded,
+  mobileMenuOpen,
+  mobileMenuBadge,
   slots,
   projectControls,
   onToggleSidebar,
+  onToggleMobileMenu,
   onTravel,
   onNavigateView,
   onOpenProject,
@@ -47,9 +51,12 @@ export function WorkspaceTopbar({
   view: WorkspaceTopbarView;
   history: Readonly<{ index: number; length: number }>;
   sidebarExpanded: boolean;
+  mobileMenuOpen?: boolean;
+  mobileMenuBadge?: boolean;
   slots: WorkspaceToolbarSlots;
   projectControls: ReactNode;
   onToggleSidebar: () => void;
+  onToggleMobileMenu?: () => void;
   onTravel: (direction: -1 | 1) => void;
   onNavigateView: () => void;
   onOpenProject: () => void;
@@ -67,6 +74,22 @@ export function WorkspaceTopbar({
         controls="workspace-sidebar"
         onClick={onToggleSidebar}
       />
+      {onToggleMobileMenu && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="mobile-nav-trigger"
+          aria-label={mobileMenuOpen ? "关闭导航菜单" : "打开导航菜单"}
+          aria-expanded={Boolean(mobileMenuOpen)}
+          aria-controls="workspace-sidebar"
+          onClick={onToggleMobileMenu}
+        >
+          <Menu aria-hidden="true" />
+          {mobileMenuBadge && (
+            <span className="mobile-nav-badge" aria-hidden="true" />
+          )}
+        </Button>
+      )}
       <div className="navigation-history" role="group" aria-label="浏览位置">
         <Button
           unstyled
