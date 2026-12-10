@@ -9,7 +9,7 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { openInput, openWorkspaceNavigation } from "./interaction-helpers.js";
 
 const stamp = "2026-10-01T12:00:00.000Z";
 const baseRuntime = (): ConversationRuntime =>
@@ -267,6 +267,8 @@ test("灵动遵守系统与本机减少动画，原Logo轮廓和展开／80图�
     ).toBe(true);
   }
   await page.setViewportSize({ width: 390, height: 850 });
+  await expect(logo).toBeHidden();
+  await openWorkspaceNavigation(page);
   await expect(logo).toBeInViewport();
   await expect(handle).toBeHidden();
   const bounds = (await logo.boundingBox())!;

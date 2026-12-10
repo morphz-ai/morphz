@@ -427,7 +427,11 @@ test("手机和展开侧栏共用个人菜单；搜索通知设置跨宽度关�
   const menu = page.locator(
     `[id="${await desktop.getAttribute("aria-controls")}"]`,
   );
-  const mobile = sidebar.locator(".sidebar-tools .profile-compact");
+  const drawer = page.getByRole("button", {
+    name: "打开导航菜单",
+    exact: true,
+  });
+  const mobile = sidebar.locator(".sidebar-bottom .profile-trigger");
   const mobileMenu = page.locator(
     `[id="${await mobile.getAttribute("aria-controls")}"]`,
   );
@@ -441,8 +445,10 @@ test("手机和展开侧栏共用个人菜单；搜索通知设置跨宽度关�
     await page.setViewportSize({ width: 390, height: 540 });
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
+    await expect(sidebar).toBeHidden();
+    await expect(drawer).toBeFocused();
+    await drawer.press("Enter");
     await expect(mobile).toBeVisible();
-    await expect(mobile).toBeFocused();
     await mobile.press("Enter");
     for (const action of ["搜索资料", "外观设置", "通知", "设置"]) {
       await expect(
@@ -451,6 +457,8 @@ test("手机和展开侧栏共用个人菜单；搜索通知设置跨宽度关�
     }
     await page.keyboard.press("Escape");
     await expect(mobile).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sidebar).toBeHidden();
   }
   await openInput(page);
   await expect(input).toHaveValue("TEST 切换尺寸后个人菜单焦点不丢失");

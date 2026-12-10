@@ -7,7 +7,7 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { openInput, openWorkspaceNavigation } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
 const sidebar = (page: Page) =>
@@ -610,7 +610,7 @@ for (const [mode, modeName] of [
   }
 }
 
-test("小窗临时收窄不覆盖首选宽度，手机沿用顶部导航并保留草稿与设置", async ({
+test("小窗临时收窄不覆盖首选宽度，手机导航抽屉保留草稿与设置", async ({
   page,
 }) => {
   await dialogue(page);
@@ -630,10 +630,10 @@ test("小窗临时收窄不覆盖首选宽度，手机沿用顶部导航并保�
   for (const width of [560, 390, 320]) {
     await page.setViewportSize({ width, height: 640 });
     await expect(resizer(page)).toBeHidden();
+    await expect(sidebar(page)).toBeHidden();
+    const navigation = await openWorkspaceNavigation(page);
     await expect(
-      page
-        .getByRole("navigation", { name: "主导航", exact: true })
-        .getByRole("button", { name: "对话", exact: true }),
+      navigation.getByRole("button", { name: "对话", exact: true }),
     ).toBeInViewport();
     await expect(input).toHaveValue("TEST 窄窗恢复首选宽度与草稿");
     await expect(
@@ -642,6 +642,10 @@ test("小窗临时收窄不覆盖首选宽度，手机沿用顶部导航并保�
     const settings = await openSettings(page, "外观");
     await expect(settings).toBeInViewport();
     await page.keyboard.press("Escape");
+    await expect(sidebar(page)).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "打开导航菜单", exact: true }),
+    ).toBeFocused();
     expect(await savedSidebar(page)).toEqual(preferred);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
