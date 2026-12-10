@@ -690,7 +690,18 @@ export async function mountStartupButterflyEngine(
     0.86,
   );
   composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  const outputPass = new OutputPass();
+  composer.addPass(outputPass);
+  const disposeRenderer = () => {
+    // EffectComposer owns its two buffers and copy pass, not the added
+    // passes. Keeping a retired backdrop's bloom buffers alive competes
+    // with the next mode on small GPUs and software renderers.
+    outputPass.dispose();
+    bloom.dispose();
+    composer.dispose();
+    renderer.dispose();
+    if (!canvas.isConnected) renderer.forceContextLoss();
+  };
 
   if (isSceneryOnly) {
     const {
@@ -743,7 +754,6 @@ export async function mountStartupButterflyEngine(
       const vh = Math.max(280, Math.round(rect.height || window.innerHeight || 600));
       renderer.setSize(vw, vh, false);
       composer.setSize(vw, vh);
-      bloom.setSize(vw, vh);
       const aspect = vw / Math.max(1, vh);
       nightSky.setAspect(aspect);
       flowerMeadow.setAspect(aspect);
@@ -808,10 +818,10 @@ export async function mountStartupButterflyEngine(
       }
 
       if (!firstFrameNotified && document.hidden) {
-      renderer.getContext()?.flush?.();
-    }
+        renderer.getContext().flush();
+      }
 
-    if (!firstFrameNotified) {
+      if (!firstFrameNotified) {
         firstFrameNotified = true;
         try {
           onFirstFrame?.();
@@ -888,6 +898,7 @@ export async function mountStartupButterflyEngine(
         if (!isPaused() && !rafId) kick();
       },
       dispose() {
+        if (disposed) return;
         disposed = true;
         if (rafId) window.cancelAnimationFrame(rafId);
         ro.disconnect();
@@ -908,9 +919,7 @@ export async function mountStartupButterflyEngine(
         daylightMotesMat.dispose();
         nightSky.dispose();
         flowerMeadow.dispose();
-        rt.dispose();
-        composer.dispose();
-        renderer.dispose();
+        disposeRenderer();
       },
     };
   }
@@ -928,18 +937,17 @@ export async function mountStartupButterflyEngine(
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRig = createButterflyEnvScene();
-  const envTex = pmrem.fromScene(envRig.scene, 0.04).texture;
+  const envTarget = pmrem.fromScene(envRig.scene, 0.04);
+  const envTex = envTarget.texture;
   envRig.dispose();
 
   if (disposed || !shouldStart()) {
     canvas.removeEventListener("webglcontextlost", onContextLost);
     foreTex.dispose();
     hindTex.dispose();
-    rt.dispose();
     pmrem.dispose();
-    envTex.dispose();
-    composer.dispose();
-    renderer.dispose();
+    envTarget.dispose();
+    disposeRenderer();
     return null;
   }
 
@@ -1474,7 +1482,6 @@ export async function mountStartupButterflyEngine(
 
     renderer.setSize(vw, vh, false);
     composer.setSize(vw, vh);
-    bloom.setSize(vw, vh);
 
     const aspect = vw / Math.max(1, vh);
     nightSky?.setAspect(aspect);
@@ -2426,7 +2433,7 @@ export async function mountStartupButterflyEngine(
     }
 
     if (!firstFrameNotified && document.hidden) {
-      renderer.getContext()?.flush?.();
+      renderer.getContext().flush();
     }
 
     if (!firstFrameNotified) {
@@ -2565,6 +2572,7 @@ export async function mountStartupButterflyEngine(
       if (!isPaused() && !rafId) kick();
     },
     dispose() {
+      if (disposed) return;
       disposed = true;
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
@@ -2606,11 +2614,9 @@ export async function mountStartupButterflyEngine(
       antMat.dispose();
       for (const m of wingMats) m.dispose();
       for (const m of furMats) m.dispose();
-      rt.dispose();
       pmrem.dispose();
-      envTex.dispose();
-      composer.dispose();
-      renderer.dispose();
+      envTarget.dispose();
+      disposeRenderer();
     },
   };
 }

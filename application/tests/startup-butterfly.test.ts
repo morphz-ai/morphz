@@ -25,14 +25,26 @@ import {
 } from "./fixtures/current-app-css.js";
 import { pauseRunningBrowserClock } from "./fixtures/browser-clock.js";
 
+function startupWebGLDriver() {
+  const driver = process.env.MORPHZ_TEST_STARTUP_WEBGL;
+  assert.ok(driver === undefined || driver === "native" || driver === "software");
+  return driver ?? (process.env.GITHUB_ACTIONS === "true" &&
+    process.platform === "darwin" && process.arch === "x64" ? "software" : "default");
+}
+
+// Keep the native first-frame limit. For the VM's explicit software driver,
+// bound completion of the same scene without using its CPU time as a product
+// latency measurement. Product deadlines use the fixture's controlled clock.
+function firstFrameTimeout(nativeMs: number) {
+  return startupWebGLDriver() === "software" ? 30_000 : nativeMs;
+}
+
 async function launchButterflyBrowser(executable: string | undefined) {
   // Hosted macOS Intel VMs can lose their accelerated context inside a
   // test. Render the same WebGL commands through Chromium's explicit
   // SwiftShader driver there. Real native-driver coverage stays separate.
-  const driver = process.env.MORPHZ_TEST_STARTUP_WEBGL;
-  assert.ok(driver === undefined || driver === "native" || driver === "software");
-  const software = driver === "software" || (driver !== "native" &&
-    process.env.GITHUB_ACTIONS === "true" && process.platform === "darwin" && process.arch === "x64");
+  const driver = startupWebGLDriver();
+  const software = driver === "software";
   const browser = await chromium.launch({
     headless: true,
     executablePath: executable || undefined,
@@ -62,8 +74,14 @@ async function launchButterflyBrowser(executable: string | undefined) {
 
 async function butterflyFixtureContext(browser: Browser, url: string, test: { diagnostic(message: string): void }) {
   const origin = new URL(url).origin;
+  const software = startupWebGLDriver() === "software";
+  // Keep logical coordinates, geometry and styling at 1280x800. The Intel
+  // software lane shades a half-resolution backing buffer, not fewer frames,
+  // materials or cases. The required ARM native job uses the normal buffer.
   const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 }, serviceWorkers: "block",
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: software ? 0.5 : 1,
+    serviceWorkers: "block",
   });
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -82,6 +100,24 @@ async function butterflyFixtureContext(browser: Browser, url: string, test: { di
     page.on("crash", () => test.diagnostic("Chromium renderer crashed"));
   });
   return context;
+}
+
+async function requirePaintedWebGL(page: Page, selector: string) {
+  const canvas = page.locator(selector);
+  const paint = await canvas.evaluate((element: HTMLCanvasElement) => {
+    const gl = element.getContext("webgl2");
+    return {
+      live: !!gl && !gl.isContextLost(),
+      raster: element.width,
+      css: element.getBoundingClientRect().width,
+      ratio: window.devicePixelRatio,
+    };
+  }, undefined, { timeout: 5_000 });
+  assert.ok(paint.live, "an actual live WebGL2 buffer is required");
+  if (startupWebGLDriver() === "software") {
+    assert.equal(paint.ratio, 0.5);
+    assert.ok(paint.css > 0 && Math.abs(paint.raster - paint.css * 0.5) <= 1, JSON.stringify(paint));
+  }
 }
 
 async function serveButterflyFixture(route: string, source: string, htmlAttrs = "") {
@@ -635,7 +671,7 @@ test(
       // 3. Ready crossfade: drops hit testing immediately, freezes the already
       // rendered scene and unmounts. Hold this fixture's clock for the exact
       // fade boundary; the real software/accelerated GL scene still runs.
-      await expect(stage).toHaveAttribute("data-ready", "true");
+      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(5_000) });
       await pauseRunningBrowserClock(page);
       // Expire the ordinary 350 ms display minimum before opening the data gate.
       await page.clock.runFor(350);
@@ -753,7 +789,7 @@ test(
       const backdrop = page.locator(".cosmic-backdrop");
       await expect(backdrop).toHaveCount(1);
       await expect(backdrop).toHaveAttribute("data-variant", "scenery");
-      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(5_000) });
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
@@ -913,7 +949,7 @@ test(
       await expect(backdrop).toHaveCount(1);
       await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-theme", "light");
-      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(5_000) });
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "scenery");
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "light");
       await page.evaluate(() => {
@@ -960,7 +996,7 @@ test(
       await page.getByRole("button", { name: "打开外观设置" }).click();
       await backdropGroup.getByRole("button", { name: "光影", exact: true }).click();
       await expect(backdrop).toHaveAttribute("data-variant", "scenery");
-      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(5_000) });
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
       assert.deepEqual(pageErrors, []);
@@ -1017,8 +1053,9 @@ test(
       const backdrop = page.locator(".cosmic-backdrop");
       await expect(backdrop).toHaveAttribute("data-variant", "scenery");
       await expect(backdrop).toHaveAttribute("data-theme", "light");
-      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+      await requirePaintedWebGL(page, ".cosmic-backdrop-canvas");
 
       const wingTextureRequests = requestedUrls.filter((u) =>
         /wing-fore|wing-hind|RoomEnvironment/i.test(u),
@@ -1168,7 +1205,7 @@ test(
       await page.goto(server.url);
       const welcome = page.getByTestId("first-launch-welcome");
       await expect(welcome).toBeVisible();
-      await expect(welcome.locator('.startup-butterfly-stage[data-ready="true"]')).toBeVisible({ timeout: 10_000 });
+      await expect(welcome.locator('.startup-butterfly-stage[data-ready="true"]')).toBeVisible({ timeout: firstFrameTimeout(10_000) });
       await expect
         .poll(async () => page.getByTestId("onboarding-test-app").getAttribute("data-visual-ready-count"))
         .toBe("1");
@@ -1193,7 +1230,7 @@ test(
       const tour = page.getByTestId("butterfly-guided-tour");
       await expect(tour).toBeVisible();
       await expect(tour).toHaveAttribute("data-step-id", "cloud-mode");
-      await expect(tour).toHaveAttribute("data-ready-3d", "true", { timeout: 10_000 });
+      await expect(tour).toHaveAttribute("data-ready-3d", "true", { timeout: firstFrameTimeout(10_000) });
       await expect(tour.locator(".butterfly-tour-badge")).toHaveText("1 / 5");
       await expect(page.locator(".cosmic-backdrop")).toHaveAttribute("data-suspended", "true");
 
@@ -1315,17 +1352,14 @@ test(
 
       await page.goto(server.url);
       const stage = page.locator(".startup-butterfly-stage");
-      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
       const hiddenRoot = page.getByTestId("hidden-root");
       await expect(hiddenRoot).toHaveAttribute("data-ready-count", "1");
       await expect(hiddenRoot).toHaveAttribute("data-flight-count", "1");
       await expect(stage).toHaveAttribute("data-mode", "3d");
       const canvas = stage.locator(".startup-butterfly-canvas");
       await expect(canvas).toHaveCSS("opacity", "1", { timeout: 5_000 });
-      assert.equal(await canvas.evaluate((element: HTMLCanvasElement) => {
-        const gl = element.getContext("webgl2");
-        return !!gl && !gl.isContextLost();
-      }), true, "fallback readiness cannot pass a hidden WebGL first frame");
+      await requirePaintedWebGL(page, ".startup-butterfly-stage .startup-butterfly-canvas");
       assert.deepEqual(pageErrors, []);
     } finally {
       try {
@@ -1433,7 +1467,8 @@ test(
       await page.clock.runFor(grace);
       await expect(stage).toHaveAttribute("data-mode", "3d");
       await page.clock.resume();
-      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
+      await requirePaintedWebGL(page, ".startup-splash-overlay .startup-butterfly-canvas");
       await page.screenshot({
         path: resolve("test-results", "startup-butterfly", "web-startup-butterfly.png"),
       });
@@ -1442,7 +1477,8 @@ test(
       await page.evaluate(() => window.dispatchEvent(new Event("fixture-ready")));
       const backdrop = page.locator('[data-testid="cosmic-backdrop"]');
       await expect(overlay).toHaveCount(0);
-      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
+      await requirePaintedWebGL(page, ".cosmic-backdrop-canvas");
 
       assert.deepEqual(pageErrors, []);
     } finally {
@@ -1608,7 +1644,8 @@ test(
         await expect.poll(async () => {
           await page.clock.runFor(8);
           return stage.getAttribute("data-ready");
-        }, { timeout: 5000, intervals: [100] }).toBe("true");
+        }, { timeout: firstFrameTimeout(5000), intervals: [400] }).toBe("true");
+        await requirePaintedWebGL(page, ".startup-splash-overlay .startup-butterfly-canvas");
         assert.equal(delayedWings.size, 2, "both actual wing textures were delayed");
         assert.ok(meadowRequestCount > 0, "a held optional plate did not block the actual frame");
       } finally {
