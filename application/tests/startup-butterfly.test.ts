@@ -51,12 +51,12 @@ test("shouldShowImmediateSplash differentiates desktop local/cloud hints and rem
     writeDesktopCloudModeHint("local");
     assert.equal(shouldShowImmediateSplash(), false);
 
-    // Web mode skips loopback (uses 300ms grace period) and enables 0ms immediate splash on morphz.ai
+    // Web mode always uses 0ms immediate splash (no 300ms grace delay)
     (globalThis as { window: unknown }).window = {
       location: { hostname: "127.0.0.1" },
       localStorage: storage,
     };
-    assert.equal(shouldShowImmediateSplash(), false);
+    assert.equal(shouldShowImmediateSplash(), true);
     (globalThis as { window: unknown }).window = {
       location: { hostname: "morphz.ai" },
       localStorage: storage,
@@ -1137,14 +1137,20 @@ test(
       resolve("apps/web/src/startup-butterfly-engine.ts"),
       "utf8",
     );
-    assert.match(
-      engineSource,
-      /document\.hidden && !firstFrameNotified[\s\S]*step\(lastNow\)/,
-    );
+    assert.match(engineSource, /const ensureFirstFrame = \(\) =>[\s\S]*step\(lastNow\)/);
+    assert.match(engineSource, /\(document\.hidden \|\| \(isAmbient && windowBlurred\)\) && !firstFrameNotified[\s\S]*ensureFirstFrame\(\)/);
+    assert.match(engineSource, /onWindowBlur = \(\) =>[\s\S]*ensureFirstFrame\(\)/);
     assert.match(
       engineSource,
       /disposed \|\| externalPaused \|\| \(firstFrameNotified && isPaused\(\)\)/,
     );
+
+    const appSource = readFileSync(resolve("apps/web/src/App.tsx"), "utf8");
+    const stageSource = readFileSync(resolve("apps/web/src/StartupButterflyStage.tsx"), "utf8");
+    const preloadSource = readFileSync(resolve("apps/web/src/startup-preload.ts"), "utf8");
+    assert.equal(appSource.includes("enable3D={isDesktop}"), false);
+    assert.match(stageSource, /StartupSplashPresence\([\s\S]*enable3D\s*=\s*true/);
+    assert.match(preloadSource, /preloadStartupButterflyAssets/);
 
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
     assert.ok(
@@ -1259,6 +1265,142 @@ test(
         .locator(".startup-butterfly-canvas")
         .evaluate((el) => getComputedStyle(el).opacity);
       assert.equal(canvasOpacity, "1");
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await browser?.close().catch(() => {});
+      await server?.close().catch(() => {});
+      rmSync(cache, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Web startup splash renders 3D butterfly immediately (0ms) without morphzDesktop and blurred ambient backdrop renders Frame 1",
+  { timeout: 180_000 },
+  async () => {
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert.ok(
+      existsSync(executable || chromium.executablePath()),
+      "an installed test browser is required; no skip fallback",
+    );
+    const cache = mkdtempSync(join(tmpdir(), "morphz-web-butterfly-"));
+    let server: ViteDevServer | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createServer({
+        configFile: false,
+        css: { postcss: mountedAppPostcss() },
+        root: resolve("apps/web"),
+        cacheDir: cache,
+        logLevel: "error",
+        resolve: {
+          dedupe: ["react", "react-dom"],
+          alias: [
+            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
+            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
+            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
+          ],
+        },
+        optimizeDeps: {
+          entries: [
+            resolve("apps/web/src/StartupButterflyStage.tsx"),
+            resolve("apps/web/src/CosmicButterflyBackdrop.tsx"),
+          ],
+          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
+        },
+        plugins: [
+          {
+            name: "web-butterfly-fixture",
+            resolveId(id) {
+              if (id === "/__web-butterfly.tsx") return "\0" + id;
+            },
+            load(id) {
+              if (id === "\0/__web-butterfly.tsx") {
+                return transformWithOxc(
+                  `
+                  import React, { useState } from "react";
+                  import { createRoot } from "react-dom/client";
+                  import {
+                    StartupSplashOverlay,
+                    StartupSplashPresence,
+                  } from "/src/StartupButterflyStage.tsx";
+                  import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+                  ${currentAppCSSImports()}
+                  function WebButterflyFixture() {
+                    const [loading, setLoading] = useState(true);
+                    return (
+                      <div className="app" data-appearance="dark" data-ambient-backdrop="cosmos" style={{ width: "100vw", height: "100vh", position: "relative" }}>
+                        <button type="button" style={{ position: "relative", zIndex: 10 }} onClick={() => setLoading(false)}>完成加载</button>
+                        {loading && <StartupSplashPresence statusText="正在唤醒云端，请稍候…" />}
+                        <StartupSplashOverlay ready={!loading} minVisibleMs={50} exitMs={50} />
+                        <CosmicButterflyBackdrop
+                          enabled
+                          variant="cosmos"
+                          theme="dark"
+                          reducedMotion={false}
+                          suspended={false}
+                        />
+                      </div>
+                    );
+                  }
+                  createRoot(document.getElementById("root")).render(<WebButterflyFixture />);
+                  `,
+                  id.slice(1),
+                );
+              }
+            },
+            configureServer(vite) {
+              vite.middlewares.use(async (req, res, next) => {
+                if (req.url?.split("?")[0] !== "/__web-butterfly") return next();
+                res.setHeader("Content-Type", "text/html");
+                res.end(
+                  await vite.transformIndexHtml(
+                    req.url!,
+                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__web-butterfly.tsx"></script></body></html>',
+                  ),
+                );
+              });
+            },
+          },
+          react(),
+        ],
+        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
+      });
+      await server.listen();
+      const address = server.httpServer!.address();
+      assert.ok(address && typeof address !== "string");
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: executable || undefined,
+      });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+
+      // Trigger blur shortly after navigation to simulate switching windows while WebGL textures download
+      await page.addInitScript(() => {
+        setTimeout(() => {
+          window.dispatchEvent(new Event("blur"));
+        }, 5);
+      });
+
+      await page.goto(`http://127.0.0.1:${address.port}/__web-butterfly`);
+
+      // Web default shows 3D splash immediately (data-immediate="true", data-mode="3d")
+      const overlay = page.locator(".startup-splash-overlay");
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      await expect(overlay).toHaveAttribute("data-immediate", "true");
+      const stage = page.locator(".startup-butterfly-stage");
+      await expect(stage).toHaveAttribute("data-mode", "3d");
+      await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await page.screenshot({
+        path: "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch/web-startup-butterfly.png",
+      });
+
+      // Blurred ambient backdrop must still render Frame 1 and set data-ready="true"
+      const backdrop = page.locator('[data-testid="cosmic-backdrop"]');
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});
