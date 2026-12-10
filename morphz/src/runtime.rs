@@ -129,10 +129,10 @@ pub(in crate::runtime) use crate::tool::{
     TaskStatusTool, ThreadScheduler, Tool, WriteFileTool,
 };
 pub use execution_model::ExecutionModel;
-pub use execution_target_info::ExecutionTargetSummary;
 pub use execution_records::{
     ExecutionRecordThread, ExecutionRecords, ExecutionRecordsError, ExecutionRecordsQuery,
 };
+pub use execution_target_info::ExecutionTargetSummary;
 pub use response_annotation_projection::{ThreadResponseAnnotations, ThreadStepAnnotation};
 pub(in crate::runtime) use serde::{Deserialize, Serialize};
 pub(in crate::runtime) use serde_json::{json, Value};

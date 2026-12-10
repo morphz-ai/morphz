@@ -718,8 +718,8 @@ mod tests {
 
     #[test]
     fn verified_parent_intent_propagates_only_to_matching_background_child() {
-        let make_job = |id: &str, tool: &str, act: &str, target: &str, call_id: &str| {
-            AnnotationJob {
+        let make_job =
+            |id: &str, tool: &str, act: &str, target: &str, call_id: &str| AnnotationJob {
                 id: id.into(),
                 thread_id: "thread-1".into(),
                 agent_id: "agent-1".into(),
@@ -732,8 +732,7 @@ mod tests {
                 status: ExecutionJobStatus::Running,
                 result_event_id: None,
                 request: None,
-            }
-        };
+            };
         let parent = make_job("job-parent", "exec", "act-1", "edge-a", "call-1");
         let matching_bg = make_job(
             "job-bg-match",
@@ -763,12 +762,7 @@ mod tests {
             "edge-b",
             "call-1:background",
         );
-        let witnesses = vec![
-            matching_bg,
-            wrong_activation,
-            wrong_call,
-            wrong_target,
-        ];
+        let witnesses = vec![matching_bg, wrong_activation, wrong_call, wrong_target];
         let mut steps = BTreeMap::<String, ThreadStepAnnotation>::new();
         propagate_intent_to_background_children(
             &mut steps,
@@ -777,9 +771,7 @@ mod tests {
             "用 mo 查看当前磁盘占用",
         );
         assert_eq!(
-            steps
-                .get("job-bg-match")
-                .and_then(|s| s.intent.as_deref()),
+            steps.get("job-bg-match").and_then(|s| s.intent.as_deref()),
             Some("用 mo 查看当前磁盘占用")
         );
         assert!(!steps.contains_key("job-bg-wrong-act"));

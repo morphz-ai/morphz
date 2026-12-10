@@ -39,6 +39,11 @@ async fn product_read_pages_postgres() {
         .unwrap();
         let plan: serde_json::Value = row.get(0);
         eprintln!("{name}: {plan}");
+        if name == "latest_execution_target" {
+            let text = plan.to_string();
+            assert!(text.contains("idx_inspection_job_thread"), "{plan}");
+            assert!(!text.contains(r#""Node Type":"Sort""#), "{plan}");
+        }
         fn check(node: &serde_json::Value, name: &str) {
             if node["Relation Name"] == "threads" {
                 assert_ne!(node["Node Type"], "Seq Scan", "{name}: {node}");

@@ -86,13 +86,10 @@ impl MorphzRuntime {
         for target_id in unique {
             if let Some(target) = self.inner.store.get_execution_target(&target_id).await? {
                 let mut name = target.name.trim().to_owned();
-                let workspace_root = non_empty_trimmed(target.workspace_root.as_deref())
-                    .map(str::to_owned);
-                if is_cloud_sandbox_descriptor(
-                    Some(target.kind),
-                    &name,
-                    workspace_root.as_deref(),
-                ) {
+                let workspace_root =
+                    non_empty_trimmed(target.workspace_root.as_deref()).map(str::to_owned);
+                if is_cloud_sandbox_descriptor(Some(target.kind), &name, workspace_root.as_deref())
+                {
                     name = "Cloud Sandbox".to_owned();
                 } else {
                     match target.kind {
@@ -207,8 +204,7 @@ impl MorphzRuntime {
         job_headers: &mut [crate::memory::job_header::JobHeader],
         jobs: &[ExecutionJobRecord],
     ) -> Result<HashMap<String, ExecutionTargetSummary>, RuntimeError> {
-        let mut target_ids =
-            Vec::with_capacity(snapshots.len() + job_headers.len() + jobs.len());
+        let mut target_ids = Vec::with_capacity(snapshots.len() + job_headers.len() + jobs.len());
         let mut effective_threads = Vec::with_capacity(snapshots.len());
         for snapshot in snapshots.iter() {
             let latest_job = latest_job_targets
@@ -349,7 +345,9 @@ mod tests {
             "expected idx_inspection_job_thread in query plan: {details:?}"
         );
         assert!(
-            details.iter().all(|detail| !detail.contains("USE TEMP B-TREE")),
+            details
+                .iter()
+                .all(|detail| !detail.contains("USE TEMP B-TREE")),
             "unexpected temp B-tree sort in query plan: {details:?}"
         );
         assert!(

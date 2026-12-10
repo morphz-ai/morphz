@@ -125,6 +125,13 @@ async fn product_read_pages_sqlite() {
         if name == "attempts" {
             assert!(plan.contains("idx_events_activation_topic"), "{plan}");
         }
+        if name == "latest_execution_target" {
+            assert!(plan.contains("idx_inspection_job_thread"), "{plan}");
+            assert!(
+                !plan.contains("TEMP B-TREE") && !plan.contains("SCAN j"),
+                "{plan}"
+            );
+        }
         assert!(
             !plan.contains("SCAN threads")
                 && !plan.contains("SCAN execution_jobs")

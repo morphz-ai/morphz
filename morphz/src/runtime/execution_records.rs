@@ -467,25 +467,28 @@ impl MorphzRuntime {
     ) -> Result<(), RuntimeError> {
         let mut preview_budget = 1024 * 1024usize;
         let mut cache = HashMap::<String, Option<Value>>::new();
+        let authorized_exec_parents = headers
+            .iter()
+            .filter(|header| header.tool_name == "exec")
+            .map(|header| (header.id.clone(), header.clone()))
+            .collect::<HashMap<_, _>>();
 
-        for i in 0..headers.len() {
-            let tool_name = headers[i].tool_name.as_str();
-            if !matches!(tool_name, "exec" | "exec/background" | "exec_command" | "terminal") {
+        for header in headers {
+            let tool_name = header.tool_name.as_str();
+            if !matches!(
+                tool_name,
+                "exec" | "exec/background" | "exec_command" | "terminal"
+            ) {
                 continue;
             }
-            let context_id = headers[i].context_id.clone();
-            let session_id = headers[i].session_id.clone();
-            let thread_id = headers[i].thread_id.clone();
-            let job_id = headers[i].id.clone();
-
             let request = read_bounded_job_request_cached(
                 &*self.inner.store,
                 &mut cache,
                 &mut preview_budget,
-                &context_id,
-                &session_id,
-                &thread_id,
-                &job_id,
+                &header.context_id,
+                &header.session_id,
+                &header.thread_id,
+                &header.id,
             )
             .await?;
             let Some(request) = request.as_ref() else {
@@ -493,20 +496,31 @@ impl MorphzRuntime {
             };
             let mut raw = extract_job_command_text(tool_name, request).map(str::to_owned);
             if raw.is_none() && tool_name == "exec/background" {
-                if let Some(parent_job_id) = request
+                let parent_job_id = request
                     .get("parent_job_id")
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                {
+                    .filter(|id| !id.is_empty());
+                // A payload reference is not provenance. Use only an exec
+                // parent already authorized in this bounded page, with the
+                // same Activation, principal, Thread and physical target.
+                let parent = parent_job_id.and_then(|id| authorized_exec_parents.get(id));
+                if let Some(parent) = parent.filter(|parent| {
+                    parent.context_id == header.context_id
+                        && parent.session_id == header.session_id
+                        && parent.thread_id == header.thread_id
+                        && parent.activation_id == header.activation_id
+                        && parent.initiating_principal_id == header.initiating_principal_id
+                        && parent.target_id == header.target_id
+                }) {
                     let parent_request = read_bounded_job_request_cached(
                         &*self.inner.store,
                         &mut cache,
                         &mut preview_budget,
-                        &context_id,
-                        &session_id,
-                        &thread_id,
-                        parent_job_id,
+                        &parent.context_id,
+                        &parent.session_id,
+                        &parent.thread_id,
+                        &parent.id,
                     )
                     .await?;
                     if let Some(parent_req) = parent_request.as_ref() {
@@ -517,7 +531,7 @@ impl MorphzRuntime {
             if let Some(raw_command) = raw {
                 let preview = bounded_command_preview(&raw_command);
                 if !preview.is_empty() {
-                    headers[i].command_preview = Some(preview);
+                    header.command_preview = Some(preview);
                 }
             }
         }
@@ -545,7 +559,11 @@ async fn read_bounded_job_request_cached(
         .read_job_projection_request(context_id, session_id, thread_id, job_id, budget)
         .await?;
     *total_budget = total_budget.saturating_sub(loaded.bytes_read);
-    let request = if loaded.truncated { None } else { loaded.request };
+    let request = if loaded.truncated {
+        None
+    } else {
+        loaded.request
+    };
     cache.insert(job_id.to_owned(), request.clone());
     Ok(request)
 }
@@ -596,8 +614,9 @@ fn scan_value_end(bytes: &[u8], start: usize) -> usize {
     if quote == b'"' || quote == b'\'' {
         let mut i = start + 1;
         while i < bytes.len() {
-            if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                return i;
+            if quote == b'"' && bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
             }
             if bytes[i] == quote {
                 return i + 1;
@@ -608,6 +627,10 @@ fn scan_value_end(bytes: &[u8], start: usize) -> usize {
     }
     let mut i = start;
     while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
         if bytes[i].is_ascii_whitespace() || matches!(bytes[i], b';' | b'|' | b'&') {
             break;
         }
@@ -627,7 +650,11 @@ pub(crate) fn mask_command_secrets(input: &str) -> String {
     while i < bytes.len() {
         // 1. https://user:pass@ or http://user:pass@
         if lbytes[i..].starts_with(b"https://") || lbytes[i..].starts_with(b"http://") {
-            let scheme_len = if lbytes[i..].starts_with(b"https://") { 8 } else { 7 };
+            let scheme_len = if lbytes[i..].starts_with(b"https://") {
+                8
+            } else {
+                7
+            };
             let after_scheme = i + scheme_len;
             let mut j = after_scheme;
             let mut found_at = None;
@@ -699,9 +726,11 @@ pub(crate) fn mask_command_secrets(input: &str) -> String {
             .find(|flag| lbytes[i..].starts_with(flag.as_bytes()));
             if let Some(flag) = matched_flag {
                 let after = i + flag.len();
-                if after < bytes.len() && (bytes[after] == b'=' || bytes[after].is_ascii_whitespace()) {
+                if after < bytes.len()
+                    && (bytes[after] == b'=' || bytes[after].is_ascii_whitespace())
+                {
                     let mut k = after + 1;
-                    while k < bytes.len() && bytes[after].is_ascii_whitespace() && bytes[k].is_ascii_whitespace() {
+                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
                         k += 1;
                     }
                     let end = scan_value_end(bytes, k);
@@ -746,9 +775,15 @@ pub(crate) fn mask_command_secrets(input: &str) -> String {
         if (bytes[i..].starts_with(b"sk-proj-") || bytes[i..].starts_with(b"sk-"))
             && (i == 0 || !is_ident_byte(bytes[i - 1]))
         {
-            let prefix_len = if bytes[i..].starts_with(b"sk-proj-") { 8 } else { 3 };
+            let prefix_len = if bytes[i..].starts_with(b"sk-proj-") {
+                8
+            } else {
+                3
+            };
             let mut k = i + prefix_len;
-            while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-')) {
+            while k < bytes.len()
+                && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-'))
+            {
                 k += 1;
             }
             if k - (i + prefix_len) >= 12 && (k == bytes.len() || !is_ident_byte(bytes[k])) {
@@ -782,7 +817,7 @@ mod tests {
     use crate::config::AppConfig;
     use crate::llm::{Client, Message, Response, ToolDefinition};
     use crate::memory::{
-        ExecutionJobStore, ExecutionRetrySafety, ExecutionTargetKind, ExecutionTargetRegistration,
+        ExecutionRetrySafety, ExecutionTargetKind, ExecutionTargetRegistration,
         ExecutionTargetStatus, NewExecutionJob, NewSession, NewThread, NewThreadActivation,
         SessionMountKind, ThreadKind, ThreadSupervision,
     };
@@ -808,12 +843,39 @@ mod tests {
     fn command_preview_masks_credentials_and_respects_unicode_bound() {
         let cmd = "API_KEY='secret-one' curl --token \"secret-two\" https://u:pass@example.com/a -H 'Authorization: Bearer secret-three' sk-proj-abcdefghijkl1234";
         let preview = bounded_command_preview(cmd);
-        for s in ["secret-one", "secret-two", "pass", "secret-three", "abcdefghijkl1234"] {
-            assert!(!preview.contains(s), "expected secret '{s}' masked in {preview}");
+        for s in [
+            "secret-one",
+            "secret-two",
+            "pass",
+            "secret-three",
+            "abcdefghijkl1234",
+        ] {
+            assert!(
+                !preview.contains(s),
+                "expected secret '{s}' masked in {preview}"
+            );
         }
         assert!(preview.contains("curl"));
         let long = format!("echo {}", "🙂".repeat(700));
         assert_eq!(bounded_command_preview(&long).chars().count(), 600);
+    }
+
+    #[test]
+    fn command_preview_masks_quoted_and_continued_values() {
+        let quoted = r#"echo --token="fixture\"private-suffix" hello"#;
+        assert_eq!(
+            bounded_command_preview(quoted),
+            "echo --token=[已隐藏] hello"
+        );
+        let multiline = "API_KEY='fixture\nprivate-suffix' echo ready";
+        assert_eq!(
+            bounded_command_preview(multiline),
+            "API_KEY=[已隐藏] echo ready"
+        );
+        assert_eq!(
+            bounded_command_preview(r"echo --password hello\ private-suffix done"),
+            "echo --password [已隐藏] done"
+        );
     }
 
     #[tokio::test]
@@ -821,7 +883,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("records.db");
         let mut config = AppConfig::default();
-        config.background_task.artifact_dir = dir.path().join("stages").to_string_lossy().into_owned();
+        config.background_task.artifact_dir =
+            dir.path().join("stages").to_string_lossy().into_owned();
         let runtime = MorphzRuntime::builder(config, Arc::new(DummyClient))
             .database_path(db.to_string_lossy())
             .build()
@@ -937,7 +1000,10 @@ mod tests {
             reserved_bg.request.get("command").and_then(Value::as_str),
             Some("API_KEY=secret123 mo disk --all")
         );
-        assert_eq!(reserved_bg.request.get("cwd").and_then(Value::as_str), Some("/tmp"));
+        assert_eq!(
+            reserved_bg.request.get("cwd").and_then(Value::as_str),
+            Some("/tmp")
+        );
 
         // Legacy Edge exec/background without command directly stored in request
         store
@@ -985,5 +1051,34 @@ mod tests {
             assert!(preview.contains("mo disk --all"), "preview was: {preview}");
             assert!(!preview.contains("secret123"), "secret leaked in {preview}");
         }
+        let mut cursor = None;
+        let mut found_legacy = false;
+        for _ in 0..records.job_headers.len() {
+            let page = runtime
+                .session_execution_records(
+                    &id.context_id,
+                    &session.id,
+                    &id.principal_id,
+                    ExecutionRecordsQuery {
+                        thread_id: Some("thread-1".into()),
+                        headers_only: true,
+                        limit: Some(1),
+                        cursor: cursor.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(page.job_headers.len(), 1);
+            if page.job_headers[0].id == "job-legacy-bg" {
+                assert!(page.job_headers[0].command_preview.is_none());
+                found_legacy = true;
+                break;
+            }
+            assert!(page.has_more_jobs && page.next_job_cursor.is_some());
+            assert_ne!(page.next_job_cursor, cursor);
+            cursor = page.next_job_cursor;
+        }
+        assert!(found_legacy);
     }
 }

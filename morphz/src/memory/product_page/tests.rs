@@ -35,7 +35,8 @@ macro_rules! fixture {
         q.push_bind(format!("page-job-{i:04}")).push(",'page-activation-0000','page-thread-0000','page-agent','page-context','page-session','page-human','target-default',").push_bind(format!("page-call-{i:04}")).push(",'test',").push_bind(sqlx::types::Json(serde_json::json!({"secret_argument":"DO_NOT_PREFETCH","padding":"x".repeat(if i==0 {1024*1024}else{8})}))).push(",'queued','idempotent','2026-11-01T00:00:00.100Z','2026-11-01T00:00:00.100Z')");q.build().execute(&mut *tx).await.unwrap();
     }
 
-    sqlx::query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO execution_jobs(id,activation_id,thread_id,agent_id,context_id,session_id,initiating_principal_id,target_id,tool_call_id,tool_name,request_json,status,retry_safety,created_at,updated_at) SELECT 'page-noise-job-'||CAST(i AS TEXT),'page-activation-0075','page-noise-75','page-agent','page-context','page-other','page-foreign','target-default','page-noise-call-'||CAST(i AS TEXT),'test','{}','succeeded','idempotent','2026-11-01T00:00:00.100Z','2026-11-01T00:00:00.100Z' FROM n").execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO execution_targets(id,kind,name,status,policy_digest,created_at,updated_at) VALUES ('page-newest-target','in_process_local','TEST','online','','2026-11-01T00:00:00.100Z','2026-11-01T00:00:00.100Z')").execute(&mut *tx).await.unwrap();
+    sqlx::query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO execution_jobs(id,activation_id,thread_id,agent_id,context_id,session_id,initiating_principal_id,target_id,tool_call_id,tool_name,request_json,status,retry_safety,created_at,updated_at) SELECT 'page-noise-job-'||CAST(i AS TEXT),'page-activation-0075','page-noise-75','page-agent','page-context','page-other','page-foreign',CASE WHEN i=9999 THEN 'page-newest-target' ELSE 'target-default' END,'page-noise-call-'||CAST(i AS TEXT),'test','{}','succeeded','idempotent','2026-11-01T00:00:00.100Z','2026-11-01T00:00:00.100Z' FROM n").execute(&mut *tx).await.unwrap();
     sqlx::query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO events(id,timestamp,actor,type,topic,payload,context_id,session_id,activation_id) SELECT 'page-noise-state-'||CAST(i AS TEXT),'2026-11-01T00:00:00Z','TEST','runtime_ephemeral','runtime/model_attempt_state','{}','page-context','page-other','page-activation-0075' FROM n").execute(&mut *tx).await.unwrap();
     for (prefix,scope) in [("public",None),("private",Some("page-human")),("foreign",Some("page-foreign"))] {for i in 0..8 {
         let id=format!("{prefix}-{i}");
@@ -60,6 +61,16 @@ macro_rules! contracts {
             ThreadStore,
         };
         let store = $store;
+        // Among 10,000 jobs at the same timestamp, the highest ID is the head.
+        let flags = store
+            .thread_activity_flags("page-context", &["page-noise-75".into()])
+            .await
+            .unwrap();
+        assert_eq!(flags.len(), 1);
+        assert_eq!(
+            flags[0].latest_job_target_id.as_deref(),
+            Some("page-newest-target")
+        );
         let generation = store
             .thread_generation_activation_page("page-context", "page-root-0000", 2, None, 7)
             .await
@@ -515,7 +526,15 @@ macro_rules! plans {
             None,
             7,
         );
+        let mut execution_target = sqlx::QueryBuilder::<$db>::new("SELECT ");
+        execution_target
+            .push(crate::memory::job_header::LATEST_EXECUTION_TARGET)
+            .push(" FROM threads t WHERE t.context_id=")
+            .push_bind("page-context")
+            .push(" AND t.id=")
+            .push_bind("page-noise-75");
         vec![
+            ("latest_execution_target", execution_target),
             (
                 "attempts_other",
                 attempt_query!($db, "page-context", "page-other", &foreign_attempts).unwrap(),

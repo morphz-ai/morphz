@@ -11,11 +11,11 @@ function formatCommand(raw: string) {
   const bounded = prefix(raw.trim(), maximum);
   const value = bounded
     .replace(
-      /(\b[\w-]*(?:api[_-]?key|token|secret|password|passwd|credential)[\w-]*\s*=\s*)(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)|[^\s;|&]+)/gi,
+      /(\b[\w-]*(?:api[_-]?key|token|secret|password|passwd|credential)[\w-]*\s*=\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|(?:\\[\s\S]|[^\s;|&\\])+)/gi,
       "$1[已隐藏]",
     )
     .replace(
-      /(--(?:api[-_]?key|access[-_]?token|token|secret|password|passwd|credential|cookie|authorization)(?:=|\s+))(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)|[^\s;|&]+)/gi,
+      /(--(?:api[-_]?key|access[-_]?token|token|secret|password|passwd|credential|cookie|authorization)(?:=\s*|\s+))(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|(?:\\[\s\S]|[^\s;|&\\])+)/gi,
       "$1[已隐藏]",
     )
     .replace(/((?:Authorization|Cookie)\s*:\s*)[^\r\n]+/gi, "$1[已隐藏]")

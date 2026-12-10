@@ -298,6 +298,14 @@ macro_rules! header_query {($db:ty,$filter:expr,$before:expr)=>{{
  query.push(" ORDER BY selected.created_at DESC,selected.id DESC");query
 }};}
 pub(crate) use header_query;
+
+// Keep the production provenance seek and both backends' plan fixtures on the
+// same predicate. The Context/Thread/created_at/id index can read the head
+// without opening argument bodies or sorting the Thread's lifetime.
+pub(crate) const LATEST_EXECUTION_TARGET: &str =
+    "(SELECT j.target_id FROM execution_jobs j WHERE j.context_id=t.context_id \
+     AND j.thread_id=t.id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)";
+
 pub(crate) const HEADER_INDEXES:&[&str]=&[
  "CREATE INDEX IF NOT EXISTS idx_job_thread_reader_page ON execution_jobs(thread_id,initiating_principal_id,created_at DESC,id DESC)",
  "CREATE INDEX IF NOT EXISTS idx_binding_live_session_principal ON session_principal_bindings(session_id,principal_id) WHERE unbound_at IS NULL",

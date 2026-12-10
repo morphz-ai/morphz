@@ -421,8 +421,11 @@ impl MorphzRuntime {
             detail.snapshot.thread.id.clone(),
             flags.latest_job_target_id.clone(),
         )]);
-        self.attach_execution_targets(std::slice::from_mut(&mut detail.snapshot), &latest_job_targets)
-            .await?;
+        self.attach_execution_targets(
+            std::slice::from_mut(&mut detail.snapshot),
+            &latest_job_targets,
+        )
+        .await?;
         self.attach_user_input_requests(context_id, std::slice::from_mut(&mut detail.snapshot))
             .await?;
         Ok(Some(detail))
@@ -614,15 +617,12 @@ impl MorphzRuntime {
         )]);
         self.attach_execution_models(context_id, std::slice::from_mut(&mut detail.snapshot))
             .await?;
-        self.attach_execution_targets(std::slice::from_mut(&mut detail.snapshot), &latest_job_targets)
-            .await?;
+        self.attach_execution_targets(
+            std::slice::from_mut(&mut detail.snapshot),
+            &latest_job_targets,
+        )
+        .await?;
         self.attach_response_annotations(context_id, std::slice::from_mut(&mut detail.snapshot))
-            .await?;
-        let latest_job_targets = HashMap::from([(
-            detail.snapshot.thread.id.clone(),
-            flags.latest_job_target_id.clone(),
-        )]);
-        self.attach_execution_targets(std::slice::from_mut(&mut detail.snapshot), &latest_job_targets)
             .await?;
         self.attach_user_input_requests(context_id, std::slice::from_mut(&mut detail.snapshot))
             .await?;

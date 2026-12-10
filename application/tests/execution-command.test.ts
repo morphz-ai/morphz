@@ -70,6 +70,14 @@ test("large and multiline commands remain bounded with explicit truncation and p
   );
 });
 
+test("preview masks escaped and multiline credential values without changing following arguments", () => {
+  for (const [command, expected] of [
+    ['echo --token="fixture\\"private-suffix" hello', "echo --token=[已隐藏] hello"],
+    ["API_KEY='fixture\nprivate-suffix' echo ready", "API_KEY=[已隐藏] echo ready"],
+    ["echo --password hello\\ private-suffix done", "echo --password [已隐藏] done"],
+  ]) assert.equal(executionCommand(job({ command }))?.value, expected);
+});
+
 test("headers_only job without request falls back to command_preview and masks secrets without mutating", () => {
   const headerJob = jobSchema.parse({
     id: "TEST-bg-header",
