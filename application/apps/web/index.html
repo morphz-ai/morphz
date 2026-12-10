@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-startup-paint="splash">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -7,6 +7,20 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <style>
+      html[data-startup-paint="splash"]:not([data-native-material="sidebar"]),
+      html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
+        body {
+        background: #000000;
+        color: #f4f6f9;
+      }
+    </style>
     <link rel="icon" type="image/png" href="/morphz.png" />
     <title>Morphz</title>
   </head>

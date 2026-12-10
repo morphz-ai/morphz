@@ -2582,11 +2582,82 @@ impl EdgeNodeWorker {
         let (requirement, permission_override_for_exec) =
             match self.runtime.edge_tool_approval_requirement(command) {
                 Ok(None) => {
-                    return Ok(EdgeAuthorizationOutcome::Allowed {
-                        provider_local_preauthorized: false,
-                        permission_override: None,
-                        durable_grant: None,
+                    let requested_secrets = if command.tool_name == "exec" {
+                        crate::tool::exec_requested_secret_env(&command.arguments)?
+                    } else {
+                        Vec::new()
+                    };
+                    if requested_secrets.is_empty() {
+                        return Ok(EdgeAuthorizationOutcome::Allowed {
+                            provider_local_preauthorized: false,
+                            permission_override: None,
+                            durable_grant: None,
+                        });
+                    }
+                    let secrets_covered = authority.as_ref().is_some_and(|auth| {
+                        auth.full_access
+                            || auth.approval_grant.as_ref().is_some_and(|grant| {
+                                requested_secrets
+                                    .iter()
+                                    .all(|name| grant.requested.secret_env.contains(name))
+                            })
                     });
+                    if secrets_covered {
+                        return Ok(EdgeAuthorizationOutcome::Allowed {
+                            provider_local_preauthorized: false,
+                            permission_override: None,
+                            durable_grant: authority
+                                .as_ref()
+                                .and_then(|auth| auth.approval_grant.clone()),
+                        });
+                    }
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(&command.arguments).unwrap_or_default();
+                    let raw_command = parsed
+                        .get("command")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let raw_cwd = parsed
+                        .get("cwd")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| self.runtime.execution_workspace_root());
+                    let justification = parsed
+                        .get("justification")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "执行命令需要传入凭据环境变量：{}",
+                                requested_secrets.join("、")
+                            )
+                        });
+                    let requested_scope = parsed
+                        .get("approval_scope")
+                        .cloned()
+                        .and_then(|value| serde_json::from_value(value).ok())
+                        .unwrap_or_default();
+                    (
+                        ApprovalRequirement {
+                            action: ApprovalAction::Shell {
+                                command: raw_command,
+                                cwd: canonicalize_best_effort(&raw_cwd),
+                            },
+                            requested: CapabilityDelta {
+                                secret_env: requested_secrets,
+                                ..CapabilityDelta::default()
+                            },
+                            justification,
+                            requested_scope,
+                        },
+                        None,
+                    )
                 }
                 Ok(Some(requirement)) => (requirement, None),
                 Err(error) => {
@@ -2825,8 +2896,25 @@ pub(crate) fn cloud_authority_covers_requirement(
             },
             ApprovalAction::Shell { command, cwd },
         ) => {
-            granted_command == command
-                && (granted_cwd == cwd || root_covers_canonical(granted_cwd, cwd, workspace_root))
+            let resolve_cwd = |dir: &Path| {
+                if dir.is_relative() {
+                    canonicalize_best_effort(&workspace_root.join(dir))
+                } else {
+                    canonicalize_best_effort(dir)
+                }
+            };
+            let canonical_granted_cwd = resolve_cwd(granted_cwd);
+            let canonical_req_cwd = resolve_cwd(cwd);
+            let command_matches = granted_command.trim() == command.trim()
+                || granted_command
+                    .trim_end()
+                    .strip_suffix('&')
+                    .map(str::trim)
+                    == Some(command.trim());
+            command_matches
+                && (granted_cwd == cwd
+                    || canonical_granted_cwd == canonical_req_cwd
+                    || root_covers_canonical(granted_cwd, cwd, workspace_root))
         }
         (
             ApprovalAction::ToolOperation {
@@ -5249,6 +5337,16 @@ mod tests {
         lock_workspace: bool,
         cloud_secret_store: Option<Arc<crate::secret_store::SecretStore>>,
     ) -> EdgeE2eHarness {
+        spawn_edge_e2e_harness_with_options(cloud_mode, false, lock_workspace, cloud_secret_store)
+            .await
+    }
+
+    async fn spawn_edge_e2e_harness_with_options(
+        cloud_mode: PermissionMode,
+        edge_full_access: bool,
+        lock_workspace: bool,
+        cloud_secret_store: Option<Arc<crate::secret_store::SecretStore>>,
+    ) -> EdgeE2eHarness {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let cloud_root = base.join("cloud-workspace");
@@ -5355,7 +5453,16 @@ mod tests {
         credentials.save(&edge_credential_path).unwrap();
 
         let mut source_edge_config = crate::config::AppConfig::default();
-        source_edge_config.permissions.mode = PermissionMode::RequestApproval;
+        if edge_full_access && !lock_workspace {
+            source_edge_config.permissions.mode = PermissionMode::FullAccess;
+            source_edge_config.permissions.sandbox_mode =
+                crate::permission::SandboxMode::DangerFullAccess;
+            source_edge_config.permissions.approval_policy =
+                crate::permission::ApprovalPolicy::Never;
+            source_edge_config.permissions.reviewer = crate::permission::ReviewerKind::Deny;
+        } else {
+            source_edge_config.permissions.mode = PermissionMode::RequestApproval;
+        }
         source_edge_config.permissions.workspace_root =
             edge_workspace.to_string_lossy().into_owned();
         let edge_config = crate::edge_app::standalone_edge_config(
@@ -5808,33 +5915,13 @@ mod tests {
             .unwrap();
 
         let context_id = harness.cloud_runtime.identity().context_id.clone();
-        // Approve initial Cloud preflight for relative `"escape-dir/created.txt"`.
-        let first_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
-            &harness.cloud_runtime,
-            &context_id,
-            sess_esc_id,
-            None,
-        )
-        .await;
-        harness
-            .cloud_runtime
-            .decide_approval(
-                &first_approval_id,
-                crate::approval::ApprovalDecision::AllowOnce {
-                    rationale: "cloud preflight allowed escape-dir/created.txt".to_string(),
-                    risk_tags: Vec::new(),
-                },
-            )
-            .await
-            .unwrap();
-
-        // Edge resolves `escape-dir/created.txt` -> `outside/created.txt`, sees the Cloud
-        // grant does not cover `outside/created.txt`, escalates back to Cloud, and frees its worker.
+        // Edge resolves `escape-dir/created.txt` -> `outside/created.txt`, detects the outside
+        // symlink target on the node, escalates directly to Cloud, and frees its worker.
         let edge_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
             &harness.cloud_runtime,
             &context_id,
             sess_esc_id,
-            Some(&first_approval_id),
+            None,
         )
         .await;
         assert!(!target_file.exists());
@@ -5943,29 +6030,11 @@ mod tests {
             .unwrap();
 
         let context_id = harness.cloud_runtime.identity().context_id.clone();
-        let first_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
-            &harness.cloud_runtime,
-            &context_id,
-            session_id,
-            None,
-        )
-        .await;
-        harness
-            .cloud_runtime
-            .decide_approval(
-                &first_approval_id,
-                crate::approval::ApprovalDecision::AllowOnce {
-                    rationale: "cloud preflight allowed escape-dir/denied.txt".to_string(),
-                    risk_tags: Vec::new(),
-                },
-            )
-            .await
-            .unwrap();
         let edge_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
             &harness.cloud_runtime,
             &context_id,
             session_id,
-            Some(&first_approval_id),
+            None,
         )
         .await;
 
@@ -6257,33 +6326,34 @@ mod tests {
             .await
             .unwrap();
 
-        let first_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+        // First exec is an ordinary in-workspace command so it runs without approval;
+        // only the second exec requesting FIRECRAWL_API_KEY requires approval and preserves
+        // the real Shell command + agent justification.
+        let secret_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
             &harness.cloud_runtime,
             &context_id,
             session_id,
             None,
         )
         .await;
-        harness
+        let secret_approval = harness
             .cloud_runtime
-            .decide_approval(
-                &first_approval_id,
-                crate::approval::ApprovalDecision::AllowLease {
-                    rationale: "allow exec on edge for this thread".to_string(),
-                    risk_tags: Vec::new(),
-                },
-            )
+            .get_pending_approval(&secret_approval_id)
             .await
-            .unwrap();
-
-        // Second exec requests FIRECRAWL_API_KEY, so Edge must escalate secret_env to Cloud.
-        let secret_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
-            &harness.cloud_runtime,
-            &context_id,
-            session_id,
-            Some(&first_approval_id),
-        )
-        .await;
+            .unwrap()
+            .expect("secret approval record");
+        assert_eq!(
+            secret_approval.request.justification,
+            "use FIRECRAWL_API_KEY on edge after thread already used exec"
+        );
+        assert!(
+            matches!(
+                secret_approval.request.action,
+                ApprovalAction::Shell { .. }
+            ),
+            "secret_env approval should preserve Shell action: {:?}",
+            secret_approval.request.action
+        );
         assert!(!out_file.exists(), "command must not spawn before approval");
 
         // While waiting approval, control plane must refuse secret materialization.
@@ -6708,5 +6778,229 @@ mod tests {
 
         drop(job_guard);
         assert_eq!(activity.in_flight_count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_request_approval_runs_in_workspace_exec_and_files_on_edge_without_approval() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::RequestApproval, false).await;
+        let session_id = "sess-edge-in-workspace-direct";
+        let created_file = harness.edge_workspace.join("hello.txt");
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![
+                (
+                    "write".to_string(),
+                    serde_json::json!({
+                        "path": "hello.txt",
+                        "content": "edge-direct-ok",
+                        "mode": "create",
+                    })
+                    .to_string(),
+                ),
+                (
+                    "read".to_string(),
+                    serde_json::json!({"path": "hello.txt"}).to_string(),
+                ),
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": "cat hello.txt",
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::RequestApproval),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "write, read and exec inside workspace",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(&created_file).unwrap(),
+            "edge-direct-ok"
+        );
+        let reply_text = reply.payload["text"].as_str().unwrap_or("");
+        assert!(reply_text.contains("edge-direct-ok"), "{reply_text}");
+        let approvals = harness
+            .cloud_runtime
+            .query_events(crate::memory::QueryFilter {
+                session_id: Some(session_id.to_string()),
+                types: vec!["approval_requested".to_string()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            approvals.is_empty(),
+            "in-workspace Edge operations should not prompt approvals: {approvals:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_cloud_sandbox_full_access_edge_runs_commands_directly_under_request_approval_but_gates_secret_env(
+    ) {
+        let secret_dir = tempfile::tempdir().unwrap();
+        let secret_store = Arc::new(
+            crate::secret_store::SecretStore::new(
+                secret_dir.path().join("cloud-secrets.json"),
+                Arc::new(EdgeInMemorySecretBackend::new()),
+            )
+            .unwrap(),
+        );
+        let secret_value = "sbx-secret-7788";
+        secret_store
+            .put(
+                "SANDBOX_API_KEY",
+                secret_value,
+                crate::secret_store::SecretScopeKind::Runtime,
+                None,
+            )
+            .unwrap();
+        let harness = spawn_edge_e2e_harness_with_options(
+            PermissionMode::RequestApproval,
+            true,
+            false,
+            Some(secret_store),
+        )
+        .await;
+        let outside = harness
+            .edge_workspace
+            .parent()
+            .unwrap()
+            .join("outside-sandbox-ok");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_file = outside.join("note.txt");
+        let secret_out = harness.edge_workspace.join("sandbox-secret-out.txt");
+        let session_id = "sess-sandbox-full-access-edge";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": format!("printf 'sandbox-free-exec' > {} && cat {}", outside_file.display(), outside_file.display()),
+                    })
+                    .to_string(),
+                ),
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": format!("printf '%s' \"$SANDBOX_API_KEY\" > {} && printf 'OK'", secret_out.display()),
+                        "sandbox_permissions": "require_escalated",
+                        "requested_permissions": {
+                            "secret_env": ["SANDBOX_API_KEY"]
+                        },
+                        "justification": "调用需要 SANDBOX_API_KEY 凭据的云端沙盒命令"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let context_id = harness.cloud_runtime.identity().context_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::RequestApproval),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "run free sandbox exec then secret_env exec",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+            &harness.cloud_runtime,
+            &context_id,
+            session_id,
+            None,
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(&outside_file).unwrap(),
+            "sandbox-free-exec",
+            "first command without secret_env should already have executed freely inside full-access sandbox"
+        );
+        assert!(
+            !secret_out.exists(),
+            "second command with secret_env must wait for approval"
+        );
+        let approval = harness
+            .cloud_runtime
+            .get_pending_approval(&approval_id)
+            .await
+            .unwrap()
+            .expect("pending secret_env approval");
+        assert_eq!(
+            approval.request.justification,
+            "调用需要 SANDBOX_API_KEY 凭据的云端沙盒命令"
+        );
+        assert!(matches!(
+            approval.request.action,
+            ApprovalAction::Shell { .. }
+        ));
+
+        harness
+            .cloud_runtime
+            .decide_approval(
+                &approval_id,
+                crate::approval::ApprovalDecision::AllowOnce {
+                    rationale: "approved sandbox secret_env".to_string(),
+                    risk_tags: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let _reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(&secret_out).unwrap(), secret_value);
+        let approvals = harness
+            .cloud_runtime
+            .query_events(crate::memory::QueryFilter {
+                session_id: Some(session_id.to_string()),
+                types: vec!["approval_requested".to_string()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(approvals.len(), 1, "only secret_env should require approval");
     }
 }

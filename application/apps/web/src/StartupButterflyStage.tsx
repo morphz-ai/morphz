@@ -209,6 +209,8 @@ export function StartupSplashOverlay({
   const active = Boolean(presence);
   const [phase, setPhase] = useState<"idle" | "visible" | "exiting">("idle");
   const shownAtRef = useRef(0);
+  const visualReadyAtRef = useRef(0);
+  const [visualReadyTick, setVisualReadyTick] = useState(0);
   const lastMetaRef = useRef<{
     statusText: string;
     isMacDesktop: boolean;
@@ -235,6 +237,7 @@ export function StartupSplashOverlay({
   useLayoutEffect(() => {
     if (active && phase === "idle" && effectiveDelayMs <= 0) {
       shownAtRef.current = performance.now();
+      visualReadyAtRef.current = 0;
       setPhase("visible");
     }
   }, [active, phase, effectiveDelayMs]);
@@ -245,6 +248,7 @@ export function StartupSplashOverlay({
         if (effectiveDelayMs <= 0) return;
         const timer = window.setTimeout(() => {
           shownAtRef.current = performance.now();
+          visualReadyAtRef.current = 0;
           setPhase("visible");
         }, effectiveDelayMs);
         return () => window.clearTimeout(timer);
@@ -259,6 +263,7 @@ export function StartupSplashOverlay({
     if (phase === "idle") return;
 
     if (!ready) {
+      visualReadyAtRef.current = 0;
       setPhase("idle");
       return;
     }
@@ -268,8 +273,13 @@ export function StartupSplashOverlay({
         setPhase("exiting");
         return;
       }
-      const elapsed = performance.now() - shownAtRef.current;
-      const holdMs = Math.max(0, minVisibleMs - elapsed);
+      const now = performance.now();
+      const maxExitAt = shownAtRef.current + minVisibleMs + 600;
+      const targetExitAt =
+        visualReadyAtRef.current > 0
+          ? Math.min(maxExitAt, visualReadyAtRef.current + minVisibleMs)
+          : maxExitAt;
+      const holdMs = Math.max(0, targetExitAt - now);
       if (holdMs <= 0) {
         setPhase("exiting");
         return;
@@ -284,10 +294,11 @@ export function StartupSplashOverlay({
       ? Math.min(exitMs, REDUCED_MOTION_EXIT_MS)
       : exitMs;
     const exitTimer = window.setTimeout(() => {
+      visualReadyAtRef.current = 0;
       setPhase("idle");
     }, effectiveExitMs);
     return () => window.clearTimeout(exitTimer);
-  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs]);
+  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs, visualReadyTick]);
 
   useLayoutEffect(() => {
     publishSplashOverlayActive(phase !== "idle");
@@ -315,6 +326,12 @@ export function StartupSplashOverlay({
       <StartupButterflyStage
         statusText={displayMeta.statusText}
         enable3D={displayMeta.enable3D}
+        onVisualReady={() => {
+          if (visualReadyAtRef.current === 0) {
+            visualReadyAtRef.current = performance.now();
+            setVisualReadyTick((n) => n + 1);
+          }
+        }}
       />
     </div>
   );
@@ -344,6 +361,7 @@ export function StartupButterflyStage({
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
+  const [fallbackReveal, setFallbackReveal] = useState(false);
   const onVisualReadyRef = useRef(onVisualReady);
   onVisualReadyRef.current = onVisualReady;
   const visualNotifiedRef = useRef(false);
@@ -371,6 +389,16 @@ export function StartupButterflyStage({
   }, []);
 
   const use3D = enable3D && !reducedMotion && !webglFailed;
+  const heroReady = !use3D || ready || fallbackReveal;
+
+  useEffect(() => {
+    if (!use3D || ready) {
+      setFallbackReveal(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setFallbackReveal(true), 450);
+    return () => window.clearTimeout(timer);
+  }, [use3D, ready]);
 
   useEffect(() => {
     const scheduleVisualReady = (cb: () => void) => {
@@ -450,6 +478,7 @@ export function StartupButterflyStage({
       ref={stageRef}
       className="startup-butterfly-stage"
       data-ready={ready ? "true" : "false"}
+      data-hero-ready={heroReady ? "true" : "false"}
       data-instant={instantReveal ? "true" : undefined}
       data-mode={use3D ? "3d" : "ambient"}
       data-fallback={use3D ? "false" : "true"}

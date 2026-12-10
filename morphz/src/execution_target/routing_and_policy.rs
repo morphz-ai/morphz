@@ -540,6 +540,142 @@ pub fn split_target_argument(arguments: &str) -> Result<TargetInvocation, Target
     })
 }
 
+fn concise_remote_justification(
+    target: &ExecutionTargetRecord,
+    tool_name: &str,
+    object: &serde_json::Map<String, serde_json::Value>,
+    path: Option<&std::path::Path>,
+    execution_location: &str,
+) -> String {
+    if let Some(justification) = object
+        .get("justification")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return justification.to_string();
+    }
+    let detail = match tool_name {
+        "exec" => object
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|cmd| {
+                let single_line = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut chars = single_line.chars();
+                let preview: String = chars.by_ref().take(120).collect();
+                if chars.next().is_some() {
+                    format!(" command `{preview}...`")
+                } else {
+                    format!(" command `{preview}`")
+                }
+            })
+            .unwrap_or_default(),
+        _ => path
+            .map(|p| format!(" on '{}'", p.display()))
+            .unwrap_or_default(),
+    };
+    format!(
+        "{execution_location} '{tool_name}'{detail} on Execution Target '{}' ({}) requires approval",
+        target.id, target.name
+    )
+}
+
+/// Cloud-side preflight boundary for Edge Node targets.
+///
+/// Ordinary path/command/network rules mirror local execution and are evaluated
+/// authoritatively on the Edge Node against its live PermissionProfile (e.g.
+/// `WorkspaceWrite` on a user machine vs `--full-access` inside an isolated
+/// Cloud Sandbox). Only `secret_env` materialization is pre-checked on the
+/// Cloud control plane before dispatching the command, using the command's
+/// actual `Shell` action and the agent's `justification`.
+pub fn edge_node_preflight_approval_requirement(
+    target: &ExecutionTargetRecord,
+    tool_name: &str,
+    arguments: &str,
+) -> Result<Option<crate::permission::ApprovalRequirement>, TargetExecutionError> {
+    if tool_name != "exec" {
+        return Ok(None);
+    }
+    let value: serde_json::Value = serde_json::from_str(arguments)?;
+    let object = value
+        .as_object()
+        .ok_or("Edge exec arguments must be a JSON object")?;
+    let secret_env = object
+        .get("requested_permissions")
+        .and_then(serde_json::Value::as_object)
+        .map(|permissions| json_string_array(permissions.get("secret_env")))
+        .unwrap_or_default();
+    if secret_env.is_empty() {
+        return Ok(None);
+    }
+    let requested_scope = object
+        .get("approval_scope")
+        .cloned()
+        .map(serde_json::from_value::<ApprovalScope>)
+        .transpose()?
+        .unwrap_or_default();
+    let command = object
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let cwd = object
+        .get("cwd")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            target
+                .workspace_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let mut requested = CapabilityDelta::default();
+    if let Some(permissions) = object
+        .get("requested_permissions")
+        .and_then(serde_json::Value::as_object)
+    {
+        requested.network = permissions
+            .get("network")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        requested.read_roots = json_string_array(permissions.get("read_paths"))
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        requested.write_roots = json_string_array(permissions.get("write_paths"))
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        requested.secret_env = secret_env;
+    }
+    let justification = object
+        .get("justification")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                "在执行节点「{}」运行命令时需要传入凭据环境变量：{}",
+                target.name,
+                requested.secret_env.join("、")
+            )
+        });
+    Ok(Some(crate::permission::ApprovalRequirement {
+        action: ApprovalAction::Shell { command, cwd },
+        requested,
+        justification,
+        requested_scope,
+    }))
+}
+
 /// Cloud-side authorization boundary for a non-local Target. It deliberately
 /// does not canonicalize paths against the cloud host: paths belong to the
 /// Target Workspace and are validated again by the Provider Node's real
@@ -623,6 +759,8 @@ pub fn remote_target_approval_requirement(
         } else {
             "Provider Node"
         };
+    let justification =
+        concise_remote_justification(target, tool_name, object, path.as_deref(), execution_location);
     Ok(crate::permission::ApprovalRequirement {
         action: ApprovalAction::ToolOperation {
             tool: tool_name.to_string(),
@@ -630,10 +768,7 @@ pub fn remote_target_approval_requirement(
             target: path,
         },
         requested,
-        justification: format!(
-            "the current Thread is using physical capability '{tool_name}' on non-local Execution Target '{}' ({}) for the first time; {execution_location} will execute through the frozen Route and still requires existing automatic or human approval",
-            target.id, target.name
-        ),
+        justification,
         requested_scope,
     })
 }

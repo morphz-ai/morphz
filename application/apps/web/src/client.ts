@@ -963,7 +963,8 @@ export function useWorkspace() {
     } | null>(null),
     [displayedHistoryScope, setDisplayedHistoryScope] =
       useState<HistoryScope | null>(null),
-    [authenticationRequired, setAuthenticationRequired] = useState(false);
+    [authenticationRequired, setAuthenticationRequired] = useState(false),
+    [initialHistoryPending, setInitialHistoryPending] = useState(false);
   // Session metadata owns invalidation listening, never protected content or
   // permission. Clearing a private projection must not lose the hint that
   // requests its next complete, independently authorized read.
@@ -1572,6 +1573,7 @@ export function useWorkspace() {
                 setOnline(true);
                 setError("");
                 setErrorCode("");
+                setInitialHistoryPending(true);
               }
             : undefined,
         );
@@ -1860,6 +1862,7 @@ export function useWorkspace() {
         setOnline(true);
         setError("");
         setErrorCode("");
+        setInitialHistoryPending(false);
         return true;
       } catch (e) {
         if (version !== epoch.current) return false;
@@ -1981,6 +1984,7 @@ export function useWorkspace() {
         }
         return false;
       } finally {
+        setInitialHistoryPending(false);
         pendingInitialHistoryScope.current = null;
         // A parallel domain may have failed while another directory page is
         // still pending. Retire that read before dropping its cancel handle.
@@ -2625,6 +2629,7 @@ export function useWorkspace() {
     taskRuntime: taskInteractions.taskRuntime,
     taskResponses: taskInteractions.taskResponses,
     boot,
+    initialHistoryPending,
     contentCatalog,
     contentCounts,
     cognitiveAppCatalog,
