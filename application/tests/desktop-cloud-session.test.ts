@@ -10,10 +10,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { CloudSessionManager } = require("../apps/desktop/cloud-session.cjs");
+const {
+  ensureDesktopLocalAnnotationsDefault,
+} = require("../apps/desktop/default-annotations.cjs");
 
 function createFakeSafeStorage() {
   return {
@@ -709,4 +712,174 @@ test("CloudSessionManager 准确区分首次安装与老用户升级，持久化
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("CloudSessionManager 与 ensureDesktopLocalAnnotationsDefault 仅首次自动开启响应注解且尊重后续关闭", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-local-ann-init-"));
+  try {
+    const safeStorage = createFakeSafeStorage();
+
+    // 1. 全新安装默认等待初始化；老用户已有目录或旧配置默认为 true（不覆写）
+    const freshDir = join(root, "fresh");
+    mkdirSync(freshDir, { recursive: true, mode: 0o700 });
+    const freshManager = new CloudSessionManager({
+      userDataDir: freshDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      isFreshInstall: true,
+    });
+    assert.equal(freshManager.isLocalAnnotationsInitPending(), true);
+
+    const legacyDir = join(root, "legacy");
+    mkdirSync(legacyDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(legacyDir, "desktop-cloud.json"),
+      JSON.stringify({ schemaVersion: 2, mode: "local", activeAccountId: null, accounts: [] }),
+      { mode: 0o600 },
+    );
+    const legacyManager = new CloudSessionManager({
+      userDataDir: legacyDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      isFreshInstall: false,
+    });
+    assert.equal(legacyManager.isLocalAnnotationsInitPending(), false);
+
+    // 2. 尚未连上本机 Runtime 时报错只推迟（deferred），不标记完成
+    let reachable = false;
+    let runtimeMode: "off" | "on" = "off";
+    const calls: { method: string; params: unknown }[] = [];
+    const connection = {
+      async call(method: string, params?: unknown) {
+        calls.push({ method, params });
+        if (!reachable) {
+          throw Object.assign(new Error("runtime not connected"), { status: 400, code: "invalid" });
+        }
+        if (method === "model-settings.read") {
+          return { responseAnnotations: runtimeMode };
+        }
+        if (method === "model-settings.update") {
+          const payload = params as { action: string; mode: "off" | "on"; expectedMode: "off" | "on" };
+          assert.equal(payload.action, "response-annotations");
+          if (runtimeMode !== payload.expectedMode) {
+            throw Object.assign(new Error("conflict"), { status: 409, code: "conflict" });
+          }
+          runtimeMode = payload.mode;
+          return { kind: "ok" };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      },
+    };
+
+    const deferredResult = await ensureDesktopLocalAnnotationsDefault({
+      connection,
+      isPending: () => freshManager.isLocalAnnotationsInitPending(),
+      markDone: () => freshManager.markLocalAnnotationsInitialized(),
+    });
+    assert.equal(deferredResult.status, "deferred");
+    assert.equal(freshManager.isLocalAnnotationsInitPending(), true);
+    assert.equal(runtimeMode, "off");
+
+    // 3. 连上本机 Runtime 且当前为 off -> 自动打开为 on 并持久化完成标记
+    reachable = true;
+    const enabledResult = await ensureDesktopLocalAnnotationsDefault({
+      connection,
+      isPending: () => freshManager.isLocalAnnotationsInitPending(),
+      markDone: () => freshManager.markLocalAnnotationsInitialized(),
+    });
+    assert.equal(enabledResult.status, "enabled");
+    assert.equal(runtimeMode, "on");
+    assert.equal(freshManager.isLocalAnnotationsInitPending(), false);
+
+    // 4. 用户之后在设置中手动关回 off，桌面端重启后再检查不再重新打开（零请求）
+    runtimeMode = "off";
+    const reloadedManager = new CloudSessionManager({
+      userDataDir: freshDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+      isFreshInstall: false,
+    });
+    assert.equal(reloadedManager.isLocalAnnotationsInitPending(), false);
+    const callCountBefore = calls.length;
+    const skippedResult = await ensureDesktopLocalAnnotationsDefault({
+      connection,
+      isPending: () => reloadedManager.isLocalAnnotationsInitPending(),
+      markDone: () => reloadedManager.markLocalAnnotationsInitialized(),
+    });
+    assert.equal(skippedResult.status, "skipped");
+    assert.equal(calls.length, callCountBefore);
+    assert.equal(runtimeMode, "off");
+
+    // 5. 若 Runtime 已经为 on / 出现 409 冲突 / 403 只读权限，均安全标记完成且不覆盖或抛错
+    let doneCount = 0;
+    assert.equal(
+      (
+        await ensureDesktopLocalAnnotationsDefault({
+          connection: {
+            async call(method: string) {
+              assert.equal(method, "model-settings.read");
+              return { responseAnnotations: "on" };
+            },
+          },
+          isPending: () => true,
+          markDone: () => {
+            doneCount += 1;
+          },
+        })
+      ).status,
+      "already_on",
+    );
+    assert.equal(doneCount, 1);
+
+    assert.equal(
+      (
+        await ensureDesktopLocalAnnotationsDefault({
+          connection: {
+            async call(method: string) {
+              if (method === "model-settings.read") return { responseAnnotations: "off" };
+              throw Object.assign(new Error("conflict"), { status: 409, code: "conflict" });
+            },
+          },
+          isPending: () => true,
+          markDone: () => {
+            doneCount += 1;
+          },
+        })
+      ).status,
+      "conflict",
+    );
+    assert.equal(doneCount, 2);
+
+    assert.equal(
+      (
+        await ensureDesktopLocalAnnotationsDefault({
+          connection: {
+            async call() {
+              throw Object.assign(new Error("forbidden"), { status: 403, code: "forbidden" });
+            },
+          },
+          isPending: () => true,
+          markDone: () => {
+            doneCount += 1;
+          },
+        })
+      ).status,
+      "forbidden",
+    );
+    assert.equal(doneCount, 3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("main.cjs switches to the newly logged-in or invite-activated cloud account automatically even when currently in local mode", () => {
+  const mainSource = readFileSync(resolve("apps/desktop/main.cjs"), "utf8");
+  assert.match(
+    mainSource,
+    /cloudSession\.onLoginCompleted\s*=\s*async[\s\S]*if\s*\(\s*!lockedToRemoteCenter\s*&&\s*loggedInId\s*&&\s*!inviteRequired\s*\)\s*\{\s*await\s+activateMode\("cloud",\s*\{\s*reload:\s*true,\s*accountId:\s*loggedInId\s*\}\)/,
+  );
+  assert.match(
+    mainSource,
+    /ipcMain\.handle\("cloud:redeem-invite"[\s\S]*if\s*\(\s*!lockedToRemoteCenter\s*&&\s*resolvedId\s*&&\s*!resolvedEntry\?\.account\?\.inviteRequired\s*\)\s*\{[\s\S]*await\s+activateMode\("cloud",\s*\{\s*reload:\s*true,\s*accountId:\s*resolvedId\s*\}\)/,
+  );
 });

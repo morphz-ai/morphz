@@ -117,7 +117,13 @@ export function ExecutionSidebar({
       ? m.threadId === scope.threadId
       : m.inputId === scope.inputId,
   );
-  const liveTools = messages.filter((m) => m.tool && m.streaming);
+  const liveTools = messages.filter(
+    (m) =>
+      m.tool &&
+      m.tool.name !== "context_tx" &&
+      (m.streaming ||
+        ["running", "generating", "pending"].includes(m.tool.status)),
+  );
   const {
     activityThreads,
     active,
@@ -608,7 +614,11 @@ export function ExecutionSidebar({
           )}
           <ExecutionProgress
             messages={messages}
-            running={threadStatus?.kind === "running"}
+            running={
+              threadStatus?.kind === "running" ||
+              liveTools.length > 0 ||
+              delivery?.state === "running"
+            }
           />
           {messages
             .filter((m) => m.kind === "error")

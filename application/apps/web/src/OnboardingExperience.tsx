@@ -232,8 +232,10 @@ export function FirstLaunchWelcomeOverlay({
   open,
   cloudState,
   preview = false,
+  instantReveal = false,
   isMacDesktop = false,
   enable3D = true,
+  onVisualReady,
   onChooseLocal,
   onCompletedCloud,
   onCancelPreview,
@@ -241,8 +243,10 @@ export function FirstLaunchWelcomeOverlay({
   open: boolean;
   cloudState: DesktopCloudState | null;
   preview?: boolean;
+  instantReveal?: boolean;
   isMacDesktop?: boolean;
   enable3D?: boolean;
+  onVisualReady?: () => void;
   onChooseLocal: () => void | Promise<void>;
   onCompletedCloud?: () => void;
   onCancelPreview?: () => void;
@@ -479,6 +483,7 @@ export function FirstLaunchWelcomeOverlay({
     <div
       className="welcome-butterfly-overlay"
       data-testid="first-launch-welcome"
+      data-instant={instantReveal ? "true" : undefined}
       data-exiting={exiting ? "true" : undefined}
       data-desktop={isMacDesktop ? "mac" : undefined}
     >
@@ -488,6 +493,8 @@ export function FirstLaunchWelcomeOverlay({
       <StartupButterflyStage
         statusText=""
         enable3D={enable3D}
+        instantReveal={instantReveal}
+        onVisualReady={onVisualReady}
         footer={footer}
       />
     </div>

@@ -110,7 +110,9 @@
 
   .app button.secondary-action[data-variant="ghost"],
   .app button.secondary-action[data-variant="ghost"]:hover:not(:disabled),
-  .app .create-dialog button.secondary-action[data-variant="ghost"],
+  .app
+    .create-dialog
+    button.secondary-action[data-variant="ghost"],
   .app
     .create-dialog
     button.secondary-action[data-variant="ghost"]:hover:not(:disabled) {
@@ -251,6 +253,13 @@
     outline: 2px solid var(--accent-strong);
     outline-offset: -2px;
     box-shadow: none;
+  }
+
+  .dialog-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    flex-wrap: wrap;
   }
 
   .app
@@ -810,6 +819,56 @@
 
   .app .notification-dialog[data-slot="dialog"] {
     --ui-dialog-width: 440px;
+  }
+
+  .cloud-login-brand {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--ui-space-3);
+  }
+
+  .cloud-login-emblem {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-control);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--studio-accent);
+    background: color-mix(
+      in oklab,
+      var(--studio-accent) 12%,
+      var(--studio-surface-glass)
+    );
+    border: 1px solid
+      color-mix(in oklab, var(--studio-accent) 24%, var(--studio-border));
+    box-shadow: var(--studio-elevation-small), var(--studio-glass-rim);
+  }
+
+  .cloud-login-emblem > .brand-mark {
+    width: 18px;
+    height: 18px;
+    display: block;
+  }
+
+  .cloud-login-code-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
+    padding: 8px 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface-subtle);
+  }
+
+  .cloud-login-code {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--studio-ink);
   }
 
   @keyframes dialog-reveal {

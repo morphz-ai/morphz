@@ -329,10 +329,14 @@ function prefersReducedMotion(): boolean {
 export function StartupButterflyStage({
   statusText,
   enable3D = true,
+  instantReveal = false,
+  onVisualReady,
   footer,
 }: {
   statusText: string;
   enable3D?: boolean;
+  instantReveal?: boolean;
+  onVisualReady?: () => void;
   footer?: ReactNode;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -340,6 +344,14 @@ export function StartupButterflyStage({
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
+  const onVisualReadyRef = useRef(onVisualReady);
+  onVisualReadyRef.current = onVisualReady;
+  const visualNotifiedRef = useRef(false);
+  const notifyVisualReadyOnce = () => {
+    if (visualNotifiedRef.current) return;
+    visualNotifiedRef.current = true;
+    onVisualReadyRef.current?.();
+  };
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -361,9 +373,26 @@ export function StartupButterflyStage({
   const use3D = enable3D && !reducedMotion && !webglFailed;
 
   useEffect(() => {
+    const scheduleVisualReady = (cb: () => void) => {
+      if (typeof window === "undefined") {
+        cb();
+        return () => {};
+      }
+      if (typeof document !== "undefined" && document.hidden) {
+        const timer = window.setTimeout(cb, 16);
+        return () => window.clearTimeout(timer);
+      }
+      if (typeof window.requestAnimationFrame === "function") {
+        const raf = window.requestAnimationFrame(cb);
+        return () => window.cancelAnimationFrame(raf);
+      }
+      cb();
+      return () => {};
+    };
+
     if (!use3D) {
       setReady(false);
-      return;
+      return scheduleVisualReady(() => notifyVisualReadyOnce());
     }
     const stage = stageRef.current;
     const canvas = canvasRef.current;
@@ -371,6 +400,7 @@ export function StartupButterflyStage({
 
     let cancelled = false;
     let mountedHandle: StartupButterflyHandle | null = null;
+    let cancelReadySchedule: (() => void) | null = null;
 
     void import("./startup-butterfly-engine.js")
       .then(({ mountStartupButterflyEngine }) => {
@@ -379,10 +409,17 @@ export function StartupButterflyStage({
           canvas,
           container: stage,
           onFirstFrame: () => {
-            if (!cancelled) setReady(true);
+            if (cancelled) return;
+            if (stageRef.current) stageRef.current.dataset.ready = "true";
+            setReady(true);
+            cancelReadySchedule = scheduleVisualReady(() => {
+              if (!cancelled) notifyVisualReadyOnce();
+            });
           },
           onWebGLError: () => {
-            if (!cancelled) setWebglFailed(true);
+            if (cancelled) return;
+            setWebglFailed(true);
+            notifyVisualReadyOnce();
           },
         });
       })
@@ -394,11 +431,15 @@ export function StartupButterflyStage({
         mountedHandle = handle;
       })
       .catch(() => {
-        if (!cancelled) setWebglFailed(true);
+        if (!cancelled) {
+          setWebglFailed(true);
+          notifyVisualReadyOnce();
+        }
       });
 
     return () => {
       cancelled = true;
+      cancelReadySchedule?.();
       mountedHandle?.dispose();
       mountedHandle = null;
     };
@@ -409,6 +450,7 @@ export function StartupButterflyStage({
       ref={stageRef}
       className="startup-butterfly-stage"
       data-ready={ready ? "true" : "false"}
+      data-instant={instantReveal ? "true" : undefined}
       data-mode={use3D ? "3d" : "ambient"}
       data-fallback={use3D ? "false" : "true"}
     >

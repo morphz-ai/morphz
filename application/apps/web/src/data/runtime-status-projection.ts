@@ -65,11 +65,25 @@ export type RuntimeProjectionContainer = {
   runtime: ConversationRuntime;
 };
 
+function withRetainedHistoryVersion(
+  accepted: ConversationRuntime["activity"],
+  changed: ConversationRuntime["activity"],
+): ConversationRuntime["activity"] {
+  if (
+    !changed ||
+    changed.historyVersion !== undefined ||
+    accepted?.historyVersion === undefined
+  )
+    return changed;
+  return { ...changed, historyVersion: accepted.historyVersion };
+}
+
 function mergeActivityPage(
   accepted: ConversationRuntime["activity"],
   changed: ConversationRuntime["activity"],
 ): ConversationRuntime["activity"] {
-  if (!changed?.projectionLimited || !accepted) return changed;
+  if (!changed?.projectionLimited || !accepted)
+    return withRetainedHistoryVersion(accepted, changed);
   // A bounded live hint can update records it includes. Omitted entries from
   // an explicitly opened page remain readable but cannot authorize controls
   // or count as current when their Context is not observed in this frame.
@@ -80,7 +94,7 @@ function mergeActivityPage(
   const retained = accepted.threads.filter(({ id, lifecycle }) =>
     lifecycle !== "open" || received.has(id),
   );
-  return {
+  return withRetainedHistoryVersion(accepted, {
     ...changed,
     threads: join(retained, changed.threads),
     readScopes: [
@@ -92,7 +106,7 @@ function mergeActivityPage(
         historyRetained: scope.historyAvailable || scope.historyRetained === true,
       })),
     ],
-  };
+  });
 }
 
 /**

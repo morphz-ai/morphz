@@ -1,4 +1,23 @@
 const { contextBridge, ipcRenderer } = require("electron");
+const hasApplicationBridge = process.argv.includes("--morphz-application-bridge");
+const initialWelcomePending =
+  hasApplicationBridge && process.argv.includes("--morphz-welcome-pending");
+
+if (initialWelcomePending && typeof document !== "undefined") {
+  const markWelcomeSurface = () => {
+    const root = document.documentElement;
+    if (!root) return false;
+    root.dataset.welcomePending = "true";
+    root.style.backgroundColor = "#000000";
+    return true;
+  };
+  if (!markWelcomeSurface()) {
+    window.addEventListener("DOMContentLoaded", markWelcomeSurface, {
+      once: true,
+    });
+  }
+}
+
 // Explicit methods only: no raw IPC, Node, filesystems, paths or shell execution.
 contextBridge.exposeInMainWorld(
   "morphzDesktop",
@@ -107,8 +126,9 @@ contextBridge.exposeInMainWorld(
       read: (request) => ipcRenderer.invoke("files:read", request),
       revoke: (request) => ipcRenderer.invoke("files:revoke", request),
     }),
-    cloud: process.argv.includes("--morphz-application-bridge")
+    cloud: hasApplicationBridge
       ? Object.freeze({
+          initialWelcomePending,
           state: () => ipcRenderer.invoke("cloud:state"),
           onState: (callback) => {
             const receive = (_event, state) => callback(state);
@@ -153,6 +173,9 @@ contextBridge.exposeInMainWorld(
           revokeEdgeLocalLease: (leaseId) =>
             ipcRenderer.invoke("cloud:revoke-edge-local-lease", leaseId),
         })
+      : undefined,
+    signalStartupReady: hasApplicationBridge
+      ? () => ipcRenderer.send("desktop:startup-ready")
       : undefined,
   }),
 );

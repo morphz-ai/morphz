@@ -12,13 +12,17 @@ const {
 const { execFile, spawn } = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto");
 const { homedir, hostname } = require("node:os");
-const { dirname, isAbsolute, join } = require("node:path");
+const { basename, dirname, isAbsolute, join } = require("node:path");
 const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 
 function edgeBinaryName() {
   return process.platform === "win32" ? "morphz-edge.exe" : "morphz-edge";
+}
+
+function runtimeBinaryName() {
+  return process.platform === "win32" ? "morphz.exe" : "morphz";
 }
 
 function edgePlatformTarget() {
@@ -151,43 +155,59 @@ class CloudEdgeManager {
     return join(this.homeDir, ".morphz", "edge");
   }
 
+  _edgeArgs(edgeBin, subArgs) {
+    const base = basename(String(edgeBin || "")).toLowerCase();
+    if (base === "morphz" || base === "morphz.exe") {
+      return ["edge", ...subArgs];
+    }
+    return [...subArgs];
+  }
+
   _candidateBinaries() {
     if (this.extraBinaryCandidates) return this.extraBinaryCandidates;
     const binName = edgeBinaryName();
+    const runtimeName = runtimeBinaryName();
     const explicit = [
       this.env.MORPHZ_EDGE_BIN || null,
+      this.env.MORPHZ_APP_RUNTIME_BINARY || null,
+      this.resourcesPath ? join(this.resourcesPath, "bin", runtimeName) : null,
       this.resourcesPath ? join(this.resourcesPath, "bin", binName) : null,
     ].filter(Boolean);
 
     const buildCandidates = [
+      join(__dirname, "../../../target/release", runtimeName),
       join(__dirname, "../../../target/release", binName),
+      join(__dirname, "../../../target/debug", runtimeName),
       join(__dirname, "../../../target/debug", binName),
+      join(__dirname, "../../../morphz/target/release", runtimeName),
       join(__dirname, "../../../morphz/target/release", binName),
+      join(__dirname, "../../../morphz/target/debug", runtimeName),
       join(__dirname, "../../../morphz/target/debug", binName),
     ]
-      .map((candidate) => {
+      .map((candidate, index) => {
         try {
           const info = lstatSync(candidate, { throwIfNoEntry: false });
           if (info && info.isFile() && !info.isSymbolicLink()) {
-            return { candidate, mtimeMs: info.mtimeMs };
+            return { candidate, mtimeMs: info.mtimeMs, index };
           }
         } catch {}
         return null;
       })
       .filter(Boolean)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .sort((a, b) => (b.mtimeMs !== a.mtimeMs ? b.mtimeMs - a.mtimeMs : a.index - b.index))
       .map((entry) => entry.candidate);
 
     return [
       ...explicit,
       ...buildCandidates,
+      join(this.homeDir, ".local", "bin", runtimeName),
       join(this.homeDir, ".local", "bin", binName),
     ];
   }
 
   async _supportsLockStatus(candidate) {
     try {
-      await this.execFileImpl(candidate, ["lock-status", "--help"], {
+      await this.execFileImpl(candidate, this._edgeArgs(candidate, ["lock-status", "--help"]), {
         timeout: 3000,
       });
       return true;
@@ -478,7 +498,7 @@ class CloudEdgeManager {
 
     await this.execFileImpl(
       edgeBin,
-      [
+      this._edgeArgs(edgeBin, [
         "--credential-file",
         destPath,
         "pair",
@@ -488,7 +508,7 @@ class CloudEdgeManager {
         String(pairing.code),
         "--node-name",
         hostname() || "Morphz Desktop",
-      ],
+      ]),
       { timeout: 15000 },
     );
 
@@ -507,7 +527,7 @@ class CloudEdgeManager {
   async inspectLockStatus(edgeBin, credPath) {
     const { stdout } = await this.execFileImpl(
       edgeBin,
-      ["--credential-file", credPath, "lock-status", "--json"],
+      this._edgeArgs(edgeBin, ["--credential-file", credPath, "lock-status", "--json"]),
       { timeout: 5000 },
     );
     return JSON.parse(String(stdout || "{}"));
@@ -698,7 +718,7 @@ class CloudEdgeManager {
     this._clearRestartTimer();
     const cfg = this.session.getEdgeConfig();
     mkdirSync(cfg.workspaceDir, { recursive: true });
-    const args = [
+    const args = this._edgeArgs(edgeBin, [
       "--credential-file",
       credPath,
       "--workspace",
@@ -709,7 +729,7 @@ class CloudEdgeManager {
       "desktop",
       "--target-name",
       defaultTargetDisplayName(),
-    ];
+    ]);
     const child = this.spawnImpl(edgeBin, args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -1230,7 +1250,7 @@ class CloudEdgeManager {
     const edgeBin = await this.resolveBinary();
     const { stdout } = await this.execFileImpl(
       edgeBin,
-      ["--credential-file", credPath, "local-leases", "--json"],
+      this._edgeArgs(edgeBin, ["--credential-file", credPath, "local-leases", "--json"]),
       { timeout: 5000 },
     );
     const parsed = JSON.parse(String(stdout || "[]"));
@@ -1248,7 +1268,7 @@ class CloudEdgeManager {
     const edgeBin = await this.resolveBinary();
     await this.execFileImpl(
       edgeBin,
-      ["--credential-file", credPath, "revoke-local-lease", leaseId],
+      this._edgeArgs(edgeBin, ["--credential-file", credPath, "revoke-local-lease", leaseId]),
       { timeout: 5000 },
     );
     return this.listLocalLeases();

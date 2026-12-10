@@ -213,6 +213,7 @@ class CloudSessionManager {
       activeAccountId: null,
       welcomeCompleted: !firstInstall,
       tourCompleted: !firstInstall,
+      localAnnotationsInitialized: !firstInstall,
       edge: this._defaultEdgeConfig(),
     };
   }
@@ -432,6 +433,10 @@ class CloudSessionManager {
           typeof parsed.tourCompleted === "boolean"
             ? parsed.tourCompleted
             : true,
+        localAnnotationsInitialized:
+          typeof parsed.localAnnotationsInitialized === "boolean"
+            ? parsed.localAnnotationsInitialized
+            : true,
         edge: activeEntry ? { ...activeEntry.edge } : fallbackEdge,
       };
     } catch {
@@ -530,6 +535,8 @@ class CloudSessionManager {
       activeAccountId: active?.id ?? null,
       welcomeCompleted: this.persisted.welcomeCompleted !== false,
       tourCompleted: this.persisted.tourCompleted !== false,
+      localAnnotationsInitialized:
+        this.persisted.localAnnotationsInitialized !== false,
       accounts: serializedAccounts,
       tokenStorage: activeEnc.tokenStorage,
       encryptedToken: activeEnc.encryptedToken,
@@ -614,6 +621,20 @@ class CloudSessionManager {
     this.persisted.tourCompleted = Boolean(completed);
     this._saveConfig();
     return this._emit(edgeState);
+  }
+
+  isLocalAnnotationsInitPending() {
+    return (
+      !this.lockedToArgs &&
+      this.persisted.localAnnotationsInitialized === false
+    );
+  }
+
+  markLocalAnnotationsInitialized() {
+    if (this.persisted.localAnnotationsInitialized !== true) {
+      this.persisted.localAnnotationsInitialized = true;
+      this._saveConfig();
+    }
   }
 
   shouldBootCloud() {

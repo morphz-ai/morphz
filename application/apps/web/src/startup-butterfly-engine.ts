@@ -516,6 +516,12 @@ export async function mountStartupButterflyEngine(
   let RoomEnvironmentCtor:
     | typeof import("three/examples/jsm/environments/RoomEnvironment.js").RoomEnvironment
     | null = null;
+  const wingUrlsPromise = isStarsOnly
+    ? null
+    : Promise.all([
+        import("./assets/wing-fore.webp"),
+        import("./assets/wing-hind.webp"),
+      ]);
 
   try {
     const [t, ec, rp, ub, op, re] = await Promise.all([
@@ -660,7 +666,7 @@ export async function mountStartupButterflyEngine(
 
     const step = (now: number) => {
       rafId = 0;
-      if (isPaused()) return;
+      if (disposed || externalPaused || (firstFrameNotified && isPaused())) return;
       if (firstFrameNotified && now - lastRenderNow < minFrameMs) {
         rafId = window.requestAnimationFrame(step);
         return;
@@ -699,7 +705,11 @@ export async function mountStartupButterflyEngine(
         composer.render();
       }
 
-      if (!firstFrameNotified) {
+      if (!firstFrameNotified && document.hidden) {
+      renderer.getContext()?.flush?.();
+    }
+
+    if (!firstFrameNotified) {
         firstFrameNotified = true;
         try {
           onFirstFrame?.();
@@ -746,7 +756,14 @@ export async function mountStartupButterflyEngine(
     window.addEventListener("blur", onWindowBlur);
     window.addEventListener("focus", onWindowFocus);
 
-    kick();
+    if (!disposed && !externalPaused) {
+      if (document.hidden && !firstFrameNotified) {
+        lastNow = performance.now();
+        step(lastNow);
+      } else {
+        kick();
+      }
+    }
 
     return {
       setPaused(paused: boolean) {
@@ -784,11 +801,6 @@ export async function mountStartupButterflyEngine(
     };
   }
 
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const roomEnv = new RoomEnvironmentCtor!();
-  const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
-  roomEnv.dispose();
-
   const loader = new THREE.TextureLoader();
   const loadWing = (url: string) =>
     new Promise<ThreeTypes.Texture>((resolve, reject) => {
@@ -803,18 +815,20 @@ export async function mountStartupButterflyEngine(
         reject,
       );
     });
+  const wingTexturesPromise = wingUrlsPromise!.then(
+    ([{ default: wingForeUrl }, { default: wingHindUrl }]) =>
+      Promise.all([loadWing(wingForeUrl), loadWing(wingHindUrl)]),
+  );
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const roomEnv = new RoomEnvironmentCtor!();
+  const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+  roomEnv.dispose();
 
   let foreTex: ThreeTypes.Texture;
   let hindTex: ThreeTypes.Texture;
   try {
-    const [{ default: wingForeUrl }, { default: wingHindUrl }] = await Promise.all([
-      import("./assets/wing-fore.webp"),
-      import("./assets/wing-hind.webp"),
-    ]);
-    [foreTex, hindTex] = await Promise.all([
-      loadWing(wingForeUrl),
-      loadWing(wingHindUrl),
-    ]);
+    [foreTex, hindTex] = await wingTexturesPromise;
   } catch {
     rt.dispose();
     pmrem.dispose();
@@ -1701,7 +1715,7 @@ export async function mountStartupButterflyEngine(
 
   const step = (now: number) => {
     rafId = 0;
-    if (isPaused()) return;
+    if (disposed || externalPaused || (firstFrameNotified && isPaused())) return;
 
     if (isAmbient && firstFrameNotified && now - lastRenderNow < minFrameMs) {
       rafId = window.requestAnimationFrame(step);
@@ -2236,17 +2250,20 @@ export async function mountStartupButterflyEngine(
 
     syncShaftUniforms();
     shaftMat.uniforms.uTime!.value = worldTime;
-    shaftMat.uniforms.uA!.value =
-      (isAmbient ? 0.028 : 0.045) * sstep(0.05, 1.0, worldTime);
+    shaftMat.uniforms.uA!.value = isAmbient
+      ? 0.028 * sstep(0.05, 1.0, worldTime)
+      : 0.045 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime));
 
     dustMat.uniforms.uTime!.value = worldTime;
     dustMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
-    dustMat.uniforms.uBright!.value =
-      (isAmbient ? 0.58 : 0.9) * sstep(0, 0.8, worldTime);
+    dustMat.uniforms.uBright!.value = isAmbient
+      ? 0.58 * sstep(0, 0.8, worldTime)
+      : 0.9 * (0.45 + 0.55 * sstep(0.0, 0.35, worldTime));
 
     starMat.uniforms.uTime!.value = worldTime;
-    starMat.uniforms.uBright!.value =
-      (isAmbient ? 0.78 : 1.0) * sstep(0.05, 0.8, worldTime);
+    starMat.uniforms.uBright!.value = isAmbient
+      ? 0.78 * sstep(0.05, 0.8, worldTime)
+      : 1.0 * (0.55 + 0.45 * sstep(0.0, 0.35, worldTime));
 
     arrPollenMat.uniforms.uTime!.value = Math.min(t, T_SETTLE + 1.5);
     arrPollenPts.visible = !isAmbient && !isTour && t < T_SETTLE + 1.5;
@@ -2297,8 +2314,12 @@ export async function mountStartupButterflyEngine(
       bloom.strength = isAmbient ? 0.36 : 0.55;
       renderer.toneMappingExposure = isAmbient
         ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
-        : 0.18 + 0.82 * seg(worldTime, 0.0, 0.7, p3io);
+        : 0.78 + 0.22 * seg(worldTime, 0.0, 0.28, p3io);
       composer.render();
+    }
+
+    if (!firstFrameNotified && document.hidden) {
+      renderer.getContext()?.flush?.();
     }
 
     if (!firstFrameNotified) {
@@ -2374,7 +2395,14 @@ export async function mountStartupButterflyEngine(
     window.addEventListener("focus", onWindowFocus);
   }
 
-  kick();
+  if (!disposed && !externalPaused) {
+    if (document.hidden && !firstFrameNotified) {
+      lastNow = performance.now();
+      step(lastNow);
+    } else {
+      kick();
+    }
+  }
 
   return {
     setPaused(paused: boolean) {

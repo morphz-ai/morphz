@@ -116,6 +116,7 @@ declare global {
       };
       openExternal?(url: string): Promise<void>;
       openLocalFile?(path: string): Promise<{ action: "opened" | "revealed" }>;
+      signalStartupReady?: () => void;
       directories?: {
         choose(
           projectId: string,
@@ -204,6 +205,7 @@ declare global {
         close(pageId: string): Promise<void>;
       };
       cloud?: {
+        initialWelcomePending?: boolean;
         state(): Promise<DesktopCloudState>;
         onState(callback: (state: DesktopCloudState) => void): () => void;
         refreshState(accountId?: string): Promise<DesktopCloudState>;

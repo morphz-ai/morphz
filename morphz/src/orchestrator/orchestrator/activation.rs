@@ -1184,6 +1184,44 @@ impl Orchestrator {
                 self.observability
                     .mark_turn_boundary(&claimed.root_turn_id, "scheduler.activation_running");
                 self.arm_activation_lease(&claimed).await?;
+                match new_publication_event_id("thread_activation_state") {
+                    Ok(event_id) => {
+                        let event = Event::new(
+                            event_id,
+                            "Runtime-Orchestrator".to_string(),
+                            "runtime_ephemeral".to_string(),
+                            "runtime/thread_activation_state".to_string(),
+                            vec![
+                                ("context_id".to_string(), json!(claimed.context_id)),
+                                ("session_id".to_string(), json!(claimed.session_id)),
+                                ("thread_id".to_string(), json!(thread.id)),
+                                ("root_turn_id".to_string(), json!(claimed.root_turn_id)),
+                                ("activation_id".to_string(), json!(claimed.id)),
+                                ("status".to_string(), json!("running")),
+                            ]
+                            .into_iter()
+                            .collect(),
+                        );
+                        if let Err(error) = self.bus.publish_ephemeral(event).await {
+                            tracing::debug!(
+                                session_id = %claimed.session_id,
+                                activation_id = %claimed.id,
+                                %error,
+                                event_code = "orchestrator.activation.ephemeral_state_publish_failed",
+                                "Failed to publish ephemeral thread_activation_state event"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            session_id = %claimed.session_id,
+                            activation_id = %claimed.id,
+                            %error,
+                            event_code = "orchestrator.activation.ephemeral_state_identity_failed",
+                            "Failed to create ephemeral thread_activation_state event identity"
+                        );
+                    }
+                }
                 Ok(Some(AdmittedThreadActivation {
                     record: claimed,
                     fresh_activation,

@@ -3,6 +3,7 @@ import {
   ChevronsUpDown,
   Cloud,
   Home,
+  LogIn,
   LogOut,
   Palette,
   Search,
@@ -25,6 +26,7 @@ export function ProfileMenu({
   onSettings,
   onHome,
   onCloudWorkspace,
+  cloudActionKind = "cloud",
   cloudLabel,
   cloudBadge,
   onLogout,
@@ -47,6 +49,7 @@ export function ProfileMenu({
   onSettings: () => void;
   onHome?: () => void;
   onCloudWorkspace?: () => void;
+  cloudActionKind?: "login" | "cloud";
   cloudLabel?: string;
   cloudBadge?: string;
   onLogout?: () => void;
@@ -141,7 +144,7 @@ export function ProfileMenu({
           {
             label: cloudLabel ?? "云端账号",
             text: cloudBadge,
-            icon: <Cloud />,
+            icon: cloudActionKind === "login" ? <LogIn /> : <Cloud />,
             onSelect: onCloudWorkspace,
           },
         ]
