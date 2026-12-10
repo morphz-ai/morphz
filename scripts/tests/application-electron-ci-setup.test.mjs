@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -496,7 +496,115 @@ test("Intel setup installs the pinned dependencies, never a broad or unchecked f
   assert.match(stage, /digest=[0-9a-f]{64}\n/);
   assert.match(stage, /shasum -a 256 --check --status/);
   assert.ok(stage.indexOf('verify_image "$work/$asset"') < stage.indexOf("hdiutil attach"));
-  assert.match(stage, /hdiutil attach "[^"]+" -quiet -nobrowse -readonly/);
+  assert.match(stage, /hdiutil attach "[^"]+" -nobrowse -readonly -mountpoint "\$mount"/);
+  assert.doesNotMatch(stage, /hdiutil[^\n]*(-quiet|-force|-noverify)/);
   assert.match(stage, /for command in postgres initdb pg_ctl psql pg_dump pg_restore;/);
   assert.match(stage, /MORPHZ_TEST_POSTGRES_BIN_DIR=%s\/bin/);
+});
+
+test("PostgreSQL staging recovers disk failures but never publishes an invalid fixture", () => {
+  const script = fileURLToPath(new URL("../setup-macos-test-postgres.sh", import.meta.url));
+  const asset = "Postgres-2.9.7-16.dmg";
+  const digest = "cdd4023c68cd0a21b8de6ac7c6e325097182a44e60ab037531ba5ac713274661";
+  const fixtureDir = mkdtempSync(join(tmpdir(), "morphz-postgres-setup-"));
+  try {
+    const bin = join(fixtureDir, "bin");
+    mkdirSync(bin);
+    const tool = (name, lines) => writeFileSync(join(bin, name), [
+      "#!/usr/bin/env bash", "set -eu", ...lines, "",
+    ].join("\n"), { mode: 0o700 });
+    tool("shasum", [
+      'test "$*" = "-a 256 --check --status"',
+      'IFS= read -r entry',
+      'prefix="$FIXTURE_CHECKSUM  "',
+      '[[ "$entry" == "$prefix"* ]]',
+      'file="${entry#"$prefix"}"',
+      '[[ "$(cat "$file")" == verified ]]',
+    ]);
+    tool("curl", [
+      'until [[ "$1" == --output ]]; do shift; done',
+      'echo fetched >> "$FIXTURE_TRACE"',
+      'printf %s corrupt > "$2"',
+    ]);
+    tool("sleep", ['test "$*" = 2']);
+    tool("hdiutil", [
+      'printf "%s\\n" "$1" >> "$FIXTURE_TRACE"',
+      'if [[ "$1" == attach ]]; then',
+      '  [[ "$2" == "$RUNNER_TEMP/morphz-ci-postgres/$FIXTURE_ASSET" ]]',
+      '  [[ "$3 $4 $5" == "-nobrowse -readonly -mountpoint" ]]',
+      '  test -d "$6"; test ! -e "$FIXTURE_MOUNT"',
+      '  if [[ "$FIXTURE_CASE" == attach-always ]]; then echo "attach diagnostic" >&2; exit 19; fi',
+      '  touch "$FIXTURE_MOUNT"',
+      '  if [[ "$FIXTURE_CASE" == attach-once ]] && [[ "$(grep -c "^attach$" "$FIXTURE_TRACE")" == 1 ]]; then',
+      '    echo "attach mounted but returned failure" >&2; exit 19',
+      '  fi',
+      'else',
+      '  [[ "$1" == detach ]]; test -d "$2"; test -f "$FIXTURE_MOUNT"',
+      '  if [[ "$FIXTURE_CASE" == detach-once ]] && [[ "$(grep -c "^detach$" "$FIXTURE_TRACE")" == 1 ]]; then',
+      '    echo "detach diagnostic" >&2; exit 20',
+      '  fi',
+      '  rm "$FIXTURE_MOUNT"',
+      'fi',
+    ]);
+    tool("stat", [
+      '[[ "$1 $2" == "-f %d" ]]',
+      'if [[ "$3" == */volume && -f "$FIXTURE_MOUNT" ]]; then echo 2; else echo 1; fi',
+    ]);
+    tool("postgres-tool", [
+      'test "$*" = --version',
+      'name="${0##*/}"; version=16.16',
+      'if [[ "$FIXTURE_CASE" == bad-version && "$name" == pg_restore ]]; then version=16.15; fi',
+      'printf "%s (PostgreSQL) %s (Postgres.app)\\n" "$name" "$version"',
+    ]);
+    tool("ditto", [
+      'test -f "$FIXTURE_MOUNT"',
+      '[[ "$1" == */volume/Postgres.app/Contents/Versions/16 ]]',
+      'echo copy >> "$FIXTURE_TRACE"',
+      'mkdir -p "$2/bin"',
+      'for command in postgres initdb pg_ctl psql pg_dump pg_restore; do cp "$FIXTURE_STUB" "$2/bin/$command"; done',
+    ]);
+    for (const [scenario, status, trace, diagnostic] of [
+      ["attach-once", 0, "attach detach attach copy detach", /attach mounted but returned failure[\s\S]*retrying once/],
+      ["detach-once", 0, "attach copy detach detach", /detach diagnostic[\s\S]*retrying once/],
+      ["attach-always", 19, "attach attach", /attach diagnostic[\s\S]*retrying once[\s\S]*attach diagnostic/],
+      ["bad-version", 1, "attach copy detach", /Unexpected PostgreSQL version: pg_restore \(PostgreSQL\) 16\.15/],
+      ["bad-digest", 1, "fetched", /Checksum verification failed/],
+    ]) {
+      const root = join(fixtureDir, scenario + " with spaces");
+      const cache = join(root, "morphz-ci-postgres");
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(join(cache, asset), scenario === "bad-digest" ? "corrupt" : "verified");
+      const githubEnv = join(root, "github-env");
+      const tracePath = join(root, "trace");
+      const mountPath = join(root, "mounted");
+      const result = spawnSync("bash", [script], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          RUNNER_TEMP: root,
+          GITHUB_ENV: githubEnv,
+          FIXTURE_TRACE: tracePath,
+          FIXTURE_MOUNT: mountPath,
+          FIXTURE_CASE: scenario,
+          FIXTURE_STUB: join(bin, "postgres-tool"),
+          FIXTURE_ASSET: asset,
+          FIXTURE_CHECKSUM: digest,
+          PATH: [bin, process.env.PATH].join(delimiter),
+        },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, status, result.stderr);
+      assert.match(result.stderr, diagnostic);
+      assert.equal(readFileSync(tracePath, "utf8").trim().split("\n").join(" "), trace);
+      assert.equal(existsSync(mountPath), false, scenario);
+      assert.equal(existsSync(githubEnv), status === 0, scenario);
+      if (!status) {
+        const binding = readFileSync(githubEnv, "utf8");
+        assert.match(binding, /^MORPHZ_TEST_POSTGRES_BIN_DIR=.*\/setup\.[^\/]+\/postgres16\/bin\n$/);
+        assert.ok(existsSync(join(binding.trimEnd().split("=")[1], "pg_restore")));
+      }
+    }
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
 });
