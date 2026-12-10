@@ -166,15 +166,22 @@ test("the paired reference fixture serves only its prepared loopback resources w
     assert.match(source, /request\.method === "GET" \? assets\.get\(request\.url \?\? ""\) : undefined/);
     assert.match(source, /serviceWorkers: "block"/);
     assert.match(source, /!fixtureURLs\.has\(url\.href\),\s*\(route\) => route\.abort\(\)/);
-    assert.match(source, /page\.setDefaultTimeout\(10000\)/);
-    assert.match(source, /\(await page\.goto\(entry\)\)\?\.ok\(\)/);
+    assert.match(source, /const referenceBootBudgetMs = 10_000/);
+    assert.match(source, /page\.setDefaultTimeout\(referenceBootBudgetMs\)/);
+    assert.match(source, /deadline = performance\.now\(\) \+ referenceBootBudgetMs/);
+    assert.match(source, /\(await page\.goto\(entry, \{ waitUntil: "commit", timeout: remaining\(\) \}\)\)\?\.ok\(\)/);
+    assert.match(source, /stylesheet\?\.sheet\s*&&\s*!!Reflect\.get\(window, "referenceFixture"\)\s*&&/);
+    assert.match(source, /\{ polling: 50, timeout: remaining\(\) \}/);
     assert.doesNotMatch(source, /route\.fulfill\(/);
   }
   verify(fixture);
   for (const changed of [
     fixture.replace('server.listen(0, "127.0.0.1")', 'server.listen(0, "0.0.0.0")'),
     fixture.replace("!fixtureURLs.has(url.href)", "false"),
-    fixture.replace("setDefaultTimeout(10000)", "setDefaultTimeout(20000)"),
+    fixture.replace("referenceBootBudgetMs = 10_000", "referenceBootBudgetMs = 20_000"),
+    fixture.replace('waitUntil: "commit", timeout: remaining()', 'waitUntil: "commit", timeout: 0'),
+    fixture.replace("!!stylesheet?.sheet &&", "true &&"),
+    fixture.replace("{ polling: 50, timeout: remaining() }", "{ polling: 50, timeout: 0 }"),
     fixture.replace("route.abort()", "route.fulfill({ body: 'synthetic response' })"),
   ]) assert.throws(() => verify(changed));
 });

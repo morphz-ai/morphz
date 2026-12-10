@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import test, { type TestContext } from "node:test";
 import react from "@vitejs/plugin-react";
 import {
@@ -150,6 +151,7 @@ const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE,
   available = executable
     ? existsSync(executable)
     : existsSync(chromium.executablePath());
+const referenceBootBudgetMs = 10_000;
 test(
   "fixed-old and actual-new reference preparation preserve bounded real React/consumer/draft/focus contracts",
   {
@@ -312,21 +314,45 @@ test(
           `sessionStorage.setItem("morphz:window", "fixture-window"); Object.defineProperty(crypto, "randomUUID", { value: () => "00000000-0000-4000-8000-000000000001" }); window.focusCalls = []; const original = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function (options) { window.focusCalls.push({ id: this.id, label: this.getAttribute("aria-label"), options: options ?? null }); original.call(this, options); };`,
         );
         const page = await isolated.newPage();
-        page.setDefaultTimeout(10000);
+        page.setDefaultTimeout(referenceBootBudgetMs);
         page.on("pageerror", (error) => errors.push(error.message));
         page.on("request", (request) => {
           if (["fetch", "xhr"].includes(request.resourceType()))
             businessReads.push(request.url());
         });
         const entry = `${origin}/__reference?lane=${lane}`;
+        // The old/new comparison needs the actual stylesheet and React
+        // mount, not Chromium's global load event (which also waits for
+        // auxiliary image/font work). Header and mount waits share the same
+        // original deadline; neither timeout nor coverage is waived.
+        const deadline = performance.now() + referenceBootBudgetMs;
+        const remaining = () => {
+          const budget = Math.floor(deadline - performance.now());
+          assert.ok(budget > 0, `immutable ${lane} fixture boot deadline`);
+          return budget;
+        };
         assert.ok(
-          (await page.goto(entry))?.ok(),
+          (await page.goto(entry, { waitUntil: "commit", timeout: remaining() }))?.ok(),
           `immutable ${lane} fixture response`,
         );
-        assert.ok(
-          await page.evaluate(() => !!Reflect.get(window, "referenceFixture")),
-          `immutable ${lane} fixture did not start: ${errors.join("; ")}`,
-        );
+        try {
+          await page.waitForFunction(
+            () => {
+              const stylesheet = document.querySelector<HTMLLinkElement>(
+                'link[href="/__reference.css"]',
+              );
+              return !!stylesheet?.sheet &&
+                !!Reflect.get(window, "referenceFixture") &&
+                !!document.querySelector(".app .object-paper");
+            },
+            undefined,
+            { polling: 50, timeout: remaining() },
+          );
+        } catch (error) {
+          throw new Error(`immutable ${lane} fixture did not start: ${errors.join("; ")}`, {
+            cause: error,
+          });
+        }
         await page.evaluate(() =>
           Reflect.get(window, "referenceFixture").settle(),
         );
