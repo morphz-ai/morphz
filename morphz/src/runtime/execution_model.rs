@@ -137,6 +137,7 @@ mod tests {
             dependencies: None,
             user_input_request: None,
             execution_model: None,
+            execution_target: None,
             source: None,
             response_annotations: None,
             intent: None,

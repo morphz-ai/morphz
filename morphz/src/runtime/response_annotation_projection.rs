@@ -137,6 +137,39 @@ fn intent_arguments_match(
     business == actual
 }
 
+fn propagate_intent_to_background_children(
+    steps: &mut BTreeMap<String, ThreadStepAnnotation>,
+    job_witnesses: &[AnnotationJob<'_>],
+    parent_job: &AnnotationJob<'_>,
+    intent: &str,
+) {
+    let Some(parent_call_id) = parent_job.tool_call_id.as_deref() else {
+        return;
+    };
+    let background_call_id = format!("{parent_call_id}:background");
+    for candidate in job_witnesses.iter().filter(|candidate| {
+        candidate.id != parent_job.id
+            && candidate.tool_name == "exec/background"
+            && candidate.thread_id == parent_job.thread_id
+            && candidate.agent_id == parent_job.agent_id
+            && candidate.context_id == parent_job.context_id
+            && candidate.session_id == parent_job.session_id
+            && candidate.activation_id == parent_job.activation_id
+            && candidate.target_id == parent_job.target_id
+            && candidate.tool_call_id.as_deref() == Some(background_call_id.as_str())
+    }) {
+        steps
+            .entry(candidate.id.clone())
+            .or_insert_with(|| ThreadStepAnnotation {
+                job_id: candidate.id.clone(),
+                intent: None,
+                result: None,
+            })
+            .intent
+            .get_or_insert_with(|| intent.to_owned());
+    }
+}
+
 impl MorphzRuntime {
     pub(super) async fn attach_response_annotations(
         &self,
@@ -492,6 +525,12 @@ impl MorphzRuntime {
                                         result: None,
                                     })
                                     .intent = Some(record.value.clone());
+                                propagate_intent_to_background_children(
+                                    &mut steps,
+                                    &job_witnesses,
+                                    job,
+                                    &record.value,
+                                );
                             }
                         }
                         AnnotationKind::ObservationResult => {
@@ -619,8 +658,13 @@ impl MorphzRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::intent_arguments_match;
+    use super::{
+        intent_arguments_match, propagate_intent_to_background_children, AnnotationJob,
+        ThreadStepAnnotation,
+    };
+    use crate::memory::ExecutionJobStatus;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn intent_matches_exact_business_arguments_with_runtime_routes() {
@@ -670,5 +714,76 @@ mod tests {
             &request,
             "synthetic-target"
         ));
+    }
+
+    #[test]
+    fn verified_parent_intent_propagates_only_to_matching_background_child() {
+        let make_job = |id: &str, tool: &str, act: &str, target: &str, call_id: &str| {
+            AnnotationJob {
+                id: id.into(),
+                thread_id: "thread-1".into(),
+                agent_id: "agent-1".into(),
+                context_id: "ctx-1".into(),
+                session_id: "sess-1".into(),
+                activation_id: act.into(),
+                tool_call_id: Some(call_id.into()),
+                tool_name: tool.into(),
+                target_id: target.into(),
+                status: ExecutionJobStatus::Running,
+                result_event_id: None,
+                request: None,
+            }
+        };
+        let parent = make_job("job-parent", "exec", "act-1", "edge-a", "call-1");
+        let matching_bg = make_job(
+            "job-bg-match",
+            "exec/background",
+            "act-1",
+            "edge-a",
+            "call-1:background",
+        );
+        let wrong_activation = make_job(
+            "job-bg-wrong-act",
+            "exec/background",
+            "act-2",
+            "edge-a",
+            "call-1:background",
+        );
+        let wrong_call = make_job(
+            "job-bg-wrong-call",
+            "exec/background",
+            "act-1",
+            "edge-a",
+            "call-2:background",
+        );
+        let wrong_target = make_job(
+            "job-bg-wrong-target",
+            "exec/background",
+            "act-1",
+            "edge-b",
+            "call-1:background",
+        );
+        let witnesses = vec![
+            matching_bg,
+            wrong_activation,
+            wrong_call,
+            wrong_target,
+        ];
+        let mut steps = BTreeMap::<String, ThreadStepAnnotation>::new();
+        propagate_intent_to_background_children(
+            &mut steps,
+            &witnesses,
+            &parent,
+            "用 mo 查看当前磁盘占用",
+        );
+        assert_eq!(
+            steps
+                .get("job-bg-match")
+                .and_then(|s| s.intent.as_deref()),
+            Some("用 mo 查看当前磁盘占用")
+        );
+        assert!(!steps.contains_key("job-bg-wrong-act"));
+        assert!(!steps.contains_key("job-bg-wrong-call"));
+        assert!(!steps.contains_key("job-bg-wrong-target"));
     }
 }

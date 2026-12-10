@@ -11,7 +11,7 @@ export function ExecutionCommandPreview({
 }) {
   const command = useMemo(
     () => executionCommand(job),
-    [job.tool_name, job.request],
+    [job.tool_name, job.request, job.command_preview],
   );
   const [expanded, setExpanded] = useState(false);
   const id = useId();

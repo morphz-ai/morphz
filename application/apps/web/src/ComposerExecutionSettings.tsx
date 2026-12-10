@@ -1,5 +1,12 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Cloud, FolderKey, Monitor, Plus } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronDown,
+  Cloud,
+  FolderKey,
+  Monitor,
+  Plus,
+} from "lucide-react";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
 import type { ReasoningEffort } from "../../../packages/core/src/inference.js";
@@ -21,6 +28,9 @@ export type ComposerExecutionSettingsProps = {
   disabled?: boolean;
   continuation?: boolean;
   cloudWorkspace?: boolean;
+  runtimeConnected?: boolean;
+  onConfigureModels?(): void;
+  onOpenConnection?(): void;
   onAddExecutionNode?(): void;
   /** Existing input scope only; an unsent named draft passes no scope. */
   sessionScope?: { projectId: string; conversationId: string };
@@ -51,6 +61,9 @@ export function ComposerExecutionSettings({
   disabled = false,
   continuation = false,
   cloudWorkspace = false,
+  runtimeConnected = true,
+  onConfigureModels,
+  onOpenConnection,
   onAddExecutionNode,
   sessionScope,
   sessionIdentity,
@@ -115,7 +128,11 @@ export function ComposerExecutionSettings({
         : "";
   const description = continuation
     ? "补充沿用原工作模型与权限；此处不改变正在执行的工作"
-    : `${summary.model} · ${summary.reasoning} · ${approvalLabel(permission?.permissionMode)} · ${permissionLabel}；${modelDescription}${modelState}${permission ? (permission.scope.kind === "global" ? "；审批在当前全局会话持续生效，跨项目" : "；审批仅当前会话持续生效") : ""}`;
+    : `${summary.model}${summary.configured ? ` · ${summary.reasoning}` : ""} · ${approvalLabel(permission?.permissionMode)} · ${permissionLabel}；${modelDescription}${modelState}${permission ? (permission.scope.kind === "global" ? "；审批在当前全局会话持续生效，跨项目" : "；审批仅当前会话持续生效") : ""}`;
+  const modelUnconfigured =
+    !continuation &&
+    !summary.configured &&
+    !(evaluation?.loading && !evaluation.editable);
   return (
     <>
       {!continuation && targetControls && (
@@ -209,14 +226,24 @@ export function ComposerExecutionSettings({
       onOpenChange={onSettingsOpen}
       triggerIcon={
         <>
-          <span className="composer-settings-summary">
+          <span
+            className="composer-settings-summary"
+            data-unconfigured={modelUnconfigured ? "true" : undefined}
+          >
+            {modelUnconfigured && (
+              <AlertCircle
+                size={13}
+                className="composer-settings-alert-icon"
+                aria-hidden="true"
+              />
+            )}
             {continuation
               ? "沿用原工作"
               : evaluation?.loading && !evaluation.editable
                 ? "读取模型…"
                 : summary.model}
           </span>
-          {!continuation && (
+          {!continuation && summary.configured && (
             <span className="composer-settings-effort">
               {summary.reasoning}
             </span>
@@ -246,7 +273,7 @@ export function ComposerExecutionSettings({
         </>
       }
       options={[]}
-      persistentContent={
+      persistentContent={(close) => (
         <>
           <section
             className="composer-settings-section"
@@ -266,6 +293,23 @@ export function ComposerExecutionSettings({
                 menu
                 value={model}
                 current={current}
+                runtimeConnected={runtimeConnected}
+                onConfigureModels={
+                  onConfigureModels
+                    ? () => {
+                        close();
+                        onConfigureModels();
+                      }
+                    : undefined
+                }
+                onOpenConnection={
+                  onOpenConnection
+                    ? () => {
+                        close();
+                        onOpenConnection();
+                      }
+                    : undefined
+                }
                 label={evaluation ? "会话模型" : undefined}
                 description={evaluation ? modelDescription : undefined}
                 disabled={disabled || (evaluation && !evaluation.editable)}
@@ -308,7 +352,7 @@ export function ComposerExecutionSettings({
             onAddExecutionNode={onAddExecutionNode}
           />
         </>
-      }
+      )}
     />
     </>
   );

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Brain } from "lucide-react";
+import { AlertCircle, Brain } from "lucide-react";
 import { applicationCall, applicationIdentity } from "./application-transport.js";
 import { modelCatalogCache } from "./cache/workspace-caches.js";
 import { composerSettingsSummary } from "./composer-settings-summary.js";
@@ -23,6 +23,9 @@ export function ModelPicker({
   compact = false,
   menu = false,
   current,
+  runtimeConnected = true,
+  onConfigureModels,
+  onOpenConnection,
   reasoning,
   onSummaryChange,
 }: {
@@ -35,6 +38,9 @@ export function ModelPicker({
   /** Inline rows for the composer popover, not a second settings form. */
   menu?: boolean;
   current?: string;
+  runtimeConnected?: boolean;
+  onConfigureModels?: () => void;
+  onOpenConnection?: () => void;
   reasoning?: {
     value?: ReasoningEffort;
     onChange(value?: ReasoningEffort): void;
@@ -95,16 +101,33 @@ export function ModelPicker({
     else if (catalog && !disabled)
       select.current?.focus({ preventScroll: true });
   }, [catalog, error, disabled]);
+  const hasOptions = (catalog?.options.length ?? 0) > 0;
+  const catalogCurrent = catalog?.current.trim() || "";
+  const hasValidDefault = Boolean(
+    catalog
+      ? catalogCurrent && catalog.options.some((m) => m.id === catalogCurrent)
+      : current?.trim(),
+  );
+  const noModelsConfigured =
+    !value &&
+    ((catalog !== null && !hasOptions) ||
+      (!runtimeConnected && !current?.trim()));
+  const missingDefaultOnly =
+    !value && catalog !== null && hasOptions && !hasValidDefault;
   const selected = catalog?.options.find(
-    (m) => m.id === (value || catalog.current),
+    (m) => m.id === (value || (hasValidDefault ? catalog.current : "")),
   );
   const levels = catalog ? reasoningLevels(catalog, value) : [];
   const invalidEffort =
     !!reasoning?.value && !!catalog && !levels.includes(reasoning.value);
-  const defaultName = catalog?.options.find((m) => m.id === catalog.current);
+  const defaultName = hasValidDefault
+    ? catalog?.options.find((m) => m.id === catalog.current)
+    : undefined;
   const defaultLabel = defaultName
     ? modelLabel(defaultName)
-    : catalog?.current || current || "默认模型";
+    : hasValidDefault
+      ? catalog?.current || current || "未配置模型"
+      : "未配置模型";
   const defaultMenuLabel =
     defaultName?.physical_models?.join(" / ") ||
     defaultName?.label ||
@@ -134,7 +157,49 @@ export function ModelPicker({
       }),
     );
   }, [catalog, value, current, reasoning?.value, onSummaryChange]);
-  const modelControl = (
+  const showUnconfiguredGuide = menu && noModelsConfigured;
+  const modelControl = showUnconfiguredGuide ? (
+    <div
+      ref={picker}
+      tabIndex={-1}
+      className="model-picker model-picker-menu model-picker-unconfigured"
+      role="status"
+    >
+      <div className="model-picker-unconfigured-title">
+        <AlertCircle aria-hidden="true" />
+        <strong>{!runtimeConnected ? "尚未连接智能体" : "尚未配置模型"}</strong>
+      </div>
+      <p className="model-picker-unconfigured-desc">
+        {!runtimeConnected
+          ? "连接智能体并配置模型后，即可开始对话。"
+          : onConfigureModels
+            ? "请先添加模型连接或登录模型账号，配置完成后即可开始对话。"
+            : "当前工作空间尚未配置模型，请联系工作空间管理员完成配置。"}
+      </p>
+      {runtimeConnected && onConfigureModels && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="model-picker-configure-action"
+          onClick={onConfigureModels}
+        >
+          配置模型
+        </Button>
+      )}
+      {!runtimeConnected && onOpenConnection && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="model-picker-configure-action"
+          onClick={onOpenConnection}
+        >
+          连接详情
+        </Button>
+      )}
+    </div>
+  ) : (
     <div
       ref={picker}
       tabIndex={-1}
@@ -148,7 +213,7 @@ export function ModelPicker({
           aria-label={label}
           title={
             compact || menu
-              ? `${selected ? modelLabel(selected) : value || defaultLabel} · ${value ? "明确指定" : "跟随默认"}，${description ?? (menu ? "用于后续新输入，不改变已提交工作" : "仅用于下一次发送")}`
+              ? `${selected ? modelLabel(selected) : value || defaultLabel} · ${value ? "明确指定" : hasValidDefault ? "跟随默认" : "尚未配置"}，${description ?? (menu ? "用于后续新输入，不改变已提交工作" : "仅用于下一次发送")}`
               : undefined
           }
           value={value}
@@ -157,10 +222,16 @@ export function ModelPicker({
         >
           <option value="">
             {menu
-              ? `默认 · ${defaultMenuLabel}`
+              ? missingDefaultOnly
+                ? "未设置默认模型"
+                : `默认 · ${defaultMenuLabel}`
               : compact
-                ? `默认 · ${defaultLabel}`
-                : `自动选择${catalog?.current ? " · " + catalog.current : ""}`}
+                ? hasValidDefault || catalog === null
+                  ? `默认 · ${defaultLabel}`
+                  : "未配置模型"
+                : catalog !== null && !hasValidDefault
+                  ? "未配置默认模型"
+                  : `自动选择${catalog?.current ? " · " + catalog.current : ""}`}
           </option>
           {value && !catalog?.options.some((m) => m.id === value) && (
             <option value={value}>{value} · 待确认</option>
@@ -172,6 +243,21 @@ export function ModelPicker({
           ))}
         </Select>
       </label>
+      {menu && missingDefaultOnly && (
+        <small className="model-picker-default-hint">
+          <span>尚未设置默认模型</span>
+          {onConfigureModels && (
+            <Button
+              unstyled
+              type="button"
+              className="model-picker-inline-action"
+              onClick={onConfigureModels}
+            >
+              去设置默认模型
+            </Button>
+          )}
+        </small>
+      )}
       {error && (
         <small role="alert">
           模型列表暂不可用。
@@ -191,6 +277,9 @@ export function ModelPicker({
       {!compact && !error && !catalog && !disabled && (
         <small>读取可用模型…</small>
       )}
+      {!compact && !menu && catalog !== null && !hasOptions && !value && (
+        <small>尚未配置可用模型，请先在设置中配置模型。</small>
+      )}
       {!compact && !menu && (
         <small>
           {label === "本次输入模型"
@@ -203,7 +292,7 @@ export function ModelPicker({
   return (
     <>
       {modelControl}
-      {reasoning && menu && (
+      {reasoning && menu && !showUnconfiguredGuide && (
         <ComposerReasoningControl
           value={reasoning.value}
           onChange={reasoning.onChange}

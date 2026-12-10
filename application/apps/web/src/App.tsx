@@ -5192,6 +5192,13 @@ function WorkspaceApp({
                           <ComposerExecutionSettings
                             sessionIdentity={client.boot!.csrfToken}
                             cloudWorkspace={isCloudWorkspaceSurface}
+                            runtimeConnected={client.boot!.runtime.connected}
+                            onConfigureModels={
+                              client.boot!.capabilities.modelSettings
+                                ? () => setSettingsSection("models")
+                                : undefined
+                            }
+                            onOpenConnection={() => setConnectionOpen(true)}
                             onAddExecutionNode={openAddExecutionNode}
                             current={client.boot!.runtime.model}
                             model={

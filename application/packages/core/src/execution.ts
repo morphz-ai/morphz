@@ -2,6 +2,22 @@ import { z } from "zod";
 import { executionModelSchema } from "./inference.js";
 import { id } from "./model.js";
 import { pendingUserInputRequestSchema } from "./user-input.js";
+
+export const executionTargetSummarySchema = z.object({
+  id: z.string().min(1),
+  kind: z
+    .enum([
+      "in_process_local",
+      "edge_node",
+      "managed_ssh",
+      "managed_cloud_worker",
+    ])
+    .nullable()
+    .optional(),
+  name: z.string(),
+  workspace_root: z.string().nullable().optional(),
+});
+export type ExecutionTargetSummary = z.infer<typeof executionTargetSummarySchema>;
 export const executionScopeSchema = z
   .object({
     projectId: id,
@@ -77,6 +93,8 @@ export const jobSchema = z.object({
   exit_code: z.number().nullable().default(null),
   request: z.unknown().optional(),
   request_loaded: z.boolean().optional(),
+  execution_target: executionTargetSummarySchema.nullable().optional(),
+  command_preview: z.string().nullable().optional(),
   result_event_id: z.string().nullable().default(null),
   approval_ref: z.string().nullable().optional(),
   /** Runtime-verified display metadata; actual Job facts remain unchanged. */
@@ -118,6 +136,7 @@ export const approvalSchema = z.object({
  * ledger. Roots and parent links retain each execution's original identity. */
 export const executionThreadSchema = z.object({
   executionModel: executionModelSchema.nullable().optional(),
+  executionTarget: executionTargetSummarySchema.nullable().optional(),
   id: z.string(),
   sessionId: z.string(),
   contextId: z.string(),

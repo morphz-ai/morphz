@@ -1127,6 +1127,7 @@ pub struct ThreadActivityFlags {
     pub waiting: bool,
     pub job_count: usize,
     pub schedule_intent: Option<String>,
+    pub latest_job_target_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

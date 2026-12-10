@@ -72,7 +72,7 @@ export function ComposerOptions({
   header?: ReactNode;
   content?: (close: () => void) => ReactNode;
   /** Keep stateful input tools mounted while this menu is closed. */
-  persistentContent?: ReactNode;
+  persistentContent?: ReactNode | ((close: () => void) => ReactNode);
   triggerRef?: RefObject<HTMLButtonElement | null>;
   /** A settings group can receive initial focus without selecting a value. */
   initialFocus?: "control" | "panel";
@@ -324,7 +324,9 @@ export function ComposerOptions({
         }}
       >
         {header}
-        {persistentContent}
+        {typeof persistentContent === "function"
+          ? persistentContent(closeToTrigger)
+          : persistentContent}
         {open && content?.(closeToTrigger)}
         {options.map((option) => (
           <Button

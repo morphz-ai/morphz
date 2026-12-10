@@ -27,6 +27,10 @@ pub struct JobHeader {
     pub claimed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<crate::runtime::ExecutionTargetSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_preview: Option<String>,
 }
 
 /// Internal annotation proof, never a replacement physical request. Oversized
@@ -180,6 +184,8 @@ macro_rules! header_from_row {
             request_loaded: false,
             claimed_by: r.get("claimed_by"),
             progress_ref: r.get("progress_ref"),
+            execution_target: None,
+            command_preview: None,
         }
     }};
 }

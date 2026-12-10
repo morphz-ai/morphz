@@ -552,7 +552,8 @@ impl ThreadStore for PostgresStore {
             (EXISTS(SELECT 1 FROM scheduler_dependencies d WHERE d.owner_kind='thread' AND d.owner_id=t.id AND d.owner_generation=t.generation AND d.required=TRUE AND d.status='pending')
              OR EXISTS(SELECT 1 FROM execution_jobs j WHERE j.thread_id=t.id AND j.status='waiting_approval')
              OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))) AS waiting,
-            (SELECT COUNT(*) FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id) AS job_count
+            (SELECT COUNT(*) FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id) AS job_count,
+            (SELECT j.target_id FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id ORDER BY j.created_at DESC, j.id DESC LIMIT 1) AS latest_job_target_id
             FROM threads t WHERE t.context_id="#,
         );
         query.push_bind(context_id).push(" AND t.id IN (");
@@ -571,6 +572,7 @@ impl ThreadStore for PostgresStore {
                 waiting: row.get("waiting"),
                 job_count: usize::try_from(row.get::<i64, _>("job_count")).unwrap_or(0),
                 schedule_intent: row.get("schedule_intent"),
+                latest_job_target_id: row.get("latest_job_target_id"),
             })
             .collect())
     }
