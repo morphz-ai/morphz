@@ -24,6 +24,7 @@ declare global {
     documentViewAuthorObserved(
       receipt: DocumentViewAuthorReceipt,
     ): Promise<void>;
+    documentViewParentCommitted(): Promise<void>;
     documentViewSettings: { initiallyValid?: boolean; holdAuthorize?: boolean };
     documentViewFixture: ReturnType<typeof controls>;
   }
@@ -304,3 +305,7 @@ flushSync(() =>
     </StrictMode>,
   ),
 );
+// The real parent layout has committed. A Node observer subscribes before the
+// bundle is released; unlike browser polling, it does not enqueue evaluation
+// on the same renderer while StrictMode starts its genuine child Documents.
+void window.documentViewParentCommitted();

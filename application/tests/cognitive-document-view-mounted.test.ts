@@ -193,6 +193,9 @@ test(
       headless: true,
       executablePath: executable,
       timeout: 15_000,
+      // Actual layout and sandbox/MessagePort behavior do not depend on the
+      // runner's virtual GPU. The native graphics gate lives elsewhere.
+      args: ["--disable-gpu"],
     });
     t.after(() => browser.close());
     async function run(
@@ -238,6 +241,14 @@ test(
           ]);
           const page = await context.newPage();
           page.setDefaultTimeout(5_000);
+          let acceptParentCommit!: () => void;
+          const parentCommit = new Promise<void>((resolve) => {
+            acceptParentCommit = resolve;
+          });
+          await page.exposeBinding("documentViewParentCommitted", ({ frame }) => {
+            assert.equal(frame, page.mainFrame(), "only the actual fixture parent can publish layout");
+            acceptParentCommit();
+          });
           const authorReceipts = {
             recent: [] as ObservedAuthorReceipt[],
             pending: new Set<AuthorWaiter>(),
@@ -336,9 +347,12 @@ test(
                 response.setHeader("Content-Type", "text/javascript; charset=utf-8");
                 // Prove that parent navigation does not wait for the heavy
                 // React mount: its script can only finish after the shell.
+                mark("host-script-request");
                 void parentLoaded.then(() => {
-                  if (!response.destroyed && !response.writableEnded)
+                  if (!response.destroyed && !response.writableEnded) {
+                    response.once("finish", () => mark("host-script-sent"));
                     response.end(host);
+                  }
                 });
               } else {
                 response.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -453,14 +467,32 @@ test(
             });
             assert.ok(parent?.ok(), "nonce-scoped document fixture parent");
             mark("parent-shell-loaded");
-            releaseHostScript();
-            await page.waitForFunction(
-              () => Reflect.get(window, "documentViewFixture"),
-              undefined,
-              protocolObservation,
-            );
-            mark("parent-fixture-ready");
             try {
+              // Separate the actual bundle delivery budget from the 5s
+              // React/author witnesses, as with the parent navigation. The
+              // requestfinished event includes the last byte, unlike headers.
+              const script = page.waitForEvent("requestfinished", {
+                predicate: (request) => request.url() === f.origin + fixture + "/host.js",
+                timeout: 15_000,
+              });
+              releaseHostScript();
+              const loaded = await (await script).response();
+              assert.ok(loaded?.ok(), "the actual bundled JS must be served");
+              mark("host-script-received");
+              let parentDeadline: ReturnType<typeof setTimeout> | undefined;
+              try {
+                await Promise.race([
+                  parentCommit,
+                  new Promise<never>((_, reject) => {
+                    parentDeadline = setTimeout(() =>
+                      reject(new Error("Actual React parent layout did not publish within 5000ms")),
+                    5_000);
+                  }),
+                ]);
+              } finally {
+                clearTimeout(parentDeadline);
+              }
+              mark("parent-fixture-ready");
               await work(page, source, resourceRequests);
             } catch (error) {
               console.error("Actual document mount stages", mountTimings);
@@ -484,7 +516,7 @@ test(
                 );
               console.error(
                 "Actual document component browser report",
-                JSON.stringify(await report(page)),
+                JSON.stringify(await report(page).catch(() => null)),
               );
               console.error(
                 "Actual document component frames",

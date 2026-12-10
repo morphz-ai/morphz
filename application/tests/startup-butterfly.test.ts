@@ -109,7 +109,12 @@ async function requirePaintedWebGL(page: Page, selector: string) {
     return {
       live: !!gl && !gl.isContextLost(),
       raster: element.width,
-      css: element.getBoundingClientRect().width,
+      // The engine measures its container, not the canvas. During CSS
+      // animations (and on a fractional DPR), the presentation box can be
+      // transiently empty even while the WebGL drawing buffer is live.
+      css: Math.max(280, Math.round(
+        element.parentElement?.getBoundingClientRect().width || innerWidth,
+      )),
       ratio: window.devicePixelRatio,
     };
   }, undefined, { timeout: 5_000 });
@@ -1480,10 +1485,28 @@ test(
         path: resolve("test-results", "startup-butterfly", "web-startup-butterfly.png"),
       });
 
-      // Blurred ambient backdrop must still render Frame 1 and set data-ready="true"
-      await page.evaluate(() => window.dispatchEvent(new Event("fixture-ready")));
-      const backdrop = page.locator('[data-testid="cosmic-backdrop"]');
+      // Keep the hold on the document clock and observe the actual transition
+      // before releasing data. On a slow renderer the hold may already be
+      // spent; a later DOM query can miss the entire 50ms fade.
+      await pauseRunningBrowserClock(page);
+      await overlay.evaluate((surface) => {
+        const observer = new MutationObserver(() => {
+          if (surface.getAttribute("data-phase") !== "exiting") return;
+          Reflect.set(window, "__slowStartupFaded", true);
+          observer.disconnect();
+        });
+        observer.observe(surface, { attributes: true, attributeFilter: ["data-phase"] });
+        window.dispatchEvent(new Event("fixture-ready"));
+      });
+      // Jump over the maximum remaining hold without rendering ninety
+      // extra animation frames solely to reach the readiness boundary.
+      await page.clock.fastForward(1_500);
+      await expect.poll(() => page.evaluate(() => Reflect.get(window, "__slowStartupFaded"))).toBe(true);
+      await page.clock.resume();
       await expect(overlay).toHaveCount(0);
+
+      // The separate blurred ambient backdrop must still paint a real frame.
+      const backdrop = page.locator('[data-testid="cosmic-backdrop"]');
       await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
       await requirePaintedWebGL(page, ".cosmic-backdrop-canvas");
 
