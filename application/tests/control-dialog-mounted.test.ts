@@ -284,6 +284,15 @@ test(
             )
             .toBeLessThan(2);
           await expect(description).toBeFocused();
+          const documentScroll = await page.evaluate(() => window.scrollY);
+          await page.keyboard.press("Home");
+          await expect
+            .poll(() => description.evaluate((el) => el.scrollTop), {
+              message: `${phase}: Home must return to the start of the description`,
+            })
+            .toBe(0);
+          assert.equal(await page.evaluate(() => window.scrollY), documentScroll);
+          await expect(description).toBeFocused();
           await page.keyboard.press("Enter");
           await expect(dialog).toBeVisible();
           assert.equal(

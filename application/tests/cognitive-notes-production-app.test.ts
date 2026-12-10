@@ -549,18 +549,19 @@ for (const backend of ["sqlite", "postgres"] as const) {
         // Chromium ledger, not another read/retry or the retired renderer's
         // response cache. This poll only inspects in-memory test observations.
         const observedReopen = () =>
-          app.readUiSources
-            .slice(readUiStart)
-            .find(
-              (source) =>
-                source.grantRevision === 3 &&
-                source.view.workspaceId === f.projectId &&
-                source.binding.connectionId === f.target.connectionId &&
-                source.definition.id === f.target.appId &&
-                source.definition.version === f.target.version,
-            );
-        await expect.poll(observedReopen, { timeout: 12_000 }).toBeDefined();
-        const source = observedReopen();
+          app.findObservedReadUiAfter(
+            readUiStart,
+            (source) =>
+              source.grantRevision === 3 &&
+              source.view.workspaceId === f.projectId &&
+              source.binding.connectionId === f.target.connectionId &&
+              source.definition.id === f.target.appId &&
+              source.definition.version === f.target.version,
+          );
+        let source: Awaited<ReturnType<typeof observedReopen>>;
+        await expect.poll(async () => (source = await observedReopen()), {
+          timeout: 12_000,
+        }).toBeDefined();
         assert.ok(
           source,
           "fresh readUi exact grant3 facts were actually observed",

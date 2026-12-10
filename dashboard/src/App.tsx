@@ -761,7 +761,26 @@ export function AppDialog({
           </div>
           <button type="button" aria-label={request.cancelLabel} onClick={cancel}><X size={16} /></button>
         </header>
-        {request.description && <p id={`app-dialog-description-${request.id}`} tabIndex={0}>{request.description}</p>}
+        {request.description && (
+          <p
+            id={`app-dialog-description-${request.id}`}
+            tabIndex={0}
+            onKeyDown={event => {
+              if (
+                event.defaultPrevented || event.nativeEvent.isComposing
+                || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+                || (event.key !== 'Home' && event.key !== 'End')
+              ) return
+              const description = event.currentTarget
+              const end = description.scrollHeight - description.clientHeight
+              if (end <= 0) return
+              // Keep keyboard navigation in the description on every platform,
+              // without allowing the browser to scroll the modal/page instead.
+              event.preventDefault()
+              description.scrollTop = event.key === 'Home' ? 0 : end
+            }}
+          >{request.description}</p>
+        )}
         {request.kind === 'prompt' && (
           <label>
             <span>{request.inputLabel}</span>

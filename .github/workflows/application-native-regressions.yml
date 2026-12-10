@@ -398,6 +398,10 @@ jobs:
           if-no-files-found: ignore
       - run: brew install postgresql@16
       - run: npx playwright install chromium
+      - name: Require real startup WebGL on the native macOS driver
+        env:
+          MORPHZ_TEST_STARTUP_WEBGL: native
+        run: npm test -- --test-concurrency=1 tests/startup-butterfly.test.ts
       - name: Prepare exact independent author dependencies for early GUI stability
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - name: Require five complete Notes GUI and connection resize passes without retries

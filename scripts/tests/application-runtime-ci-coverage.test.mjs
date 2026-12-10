@@ -86,9 +86,14 @@ function verifyNotesGuiStability(source) {
   const evidence = steps.findIndex(part => part.includes("name: isolated-reader-regressions"));
   assert.ok(evidence > previous);
   assert.match(steps[evidence], /if: always\(\)/);
+  const startup = steps.findIndex(part => part.includes("name: Require real startup WebGL on the native macOS driver"));
+  assert.ok(startup > evidence);
+  assert.match(steps[startup], /MORPHZ_TEST_STARTUP_WEBGL: native/);
+  assert.match(steps[startup], /run: npm test -- --test-concurrency=1 tests\/startup-butterfly\.test\.ts\s*$/);
+  assert.doesNotMatch(steps[startup], /--test-name-pattern|--grep|--retries|continue-on-error|\bif:|\|\|/);
   const prepare = steps.findIndex(part => part.includes("name: Prepare exact independent author dependencies for early GUI stability"));
   const repeated = steps.findIndex(part => part.includes("name: Require five complete Notes GUI and connection resize passes without retries"));
-  assert.ok(prepare > evidence && repeated > prepare);
+  assert.ok(prepare > startup && repeated > prepare);
   assert.match(steps[prepare], /scripts\/prepare-cognitive-author-dependencies\.ts/);
   assert.match(steps[repeated], /for round in 1 2 3 4 5; do/);
   assert.match(steps[repeated], /npm test -- --test-concurrency=1 tests\/cognitive-notes-gui-package\.test\.ts/);
@@ -121,6 +126,8 @@ test("one Apple Silicon runner keeps the full Reader, five Notes GUI repetitions
     source.replace(guiJob, guiJob.replace('test "$(uname -m)" = arm64', "true")),
     source.replace(guiJob, guiJob.replace('npm run test:reader-ocr -- "$RUNNER_TEMP/reader-ocr-models"', "true")),
     source.replace(guiJob, guiJob.replace('npm run test:reader-stability -- "$RUNNER_TEMP/reader-ocr-models"', "true")),
+    source.replace(guiJob, guiJob.replace("MORPHZ_TEST_STARTUP_WEBGL: native", "MORPHZ_TEST_STARTUP_WEBGL: software")),
+    source.replace(guiJob, guiJob.replace("tests/startup-butterfly.test.ts", "--test-name-pattern=fast")),
     source.replace(guiJob, guiJob.replace("tests/task-run-panel-mounted.test.ts", "tests/unrelated.test.ts")),
     source.replace(guiJob, guiJob.replace("npx playwright test tests/sidebar-resize.spec.ts", "true")),
     source.replace(guiJob, guiJob.replace("for round in 1 2 3 4 5; do", "for round in 1; do")),

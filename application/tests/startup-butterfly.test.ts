@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { resolve } from "node:path";
 import test from "node:test";
 import react from "@vitejs/plugin-react";
-import { chromium, expect, type Browser } from "@playwright/test";
+import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { build, transformWithOxc } from "vite";
 import { resourceMime } from "../packages/core/src/resource-policy.js";
 import { isColdStartErrorCode } from "../apps/web/src/startup-preload.js";
@@ -24,6 +24,65 @@ import {
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
 import { pauseRunningBrowserClock } from "./fixtures/browser-clock.js";
+
+async function launchButterflyBrowser(executable: string | undefined) {
+  // Hosted macOS Intel VMs can lose their accelerated context inside a
+  // test. Render the same WebGL commands through Chromium's explicit
+  // SwiftShader driver there. Real native-driver coverage stays separate.
+  const driver = process.env.MORPHZ_TEST_STARTUP_WEBGL;
+  assert.ok(driver === undefined || driver === "native" || driver === "software");
+  const software = driver === "software" || (driver !== "native" &&
+    process.env.GITHUB_ACTIONS === "true" && process.platform === "darwin" && process.arch === "x64");
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: executable || undefined,
+    args: software ? [
+      "--use-gl=angle",
+      "--use-angle=swiftshader",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    ] : [],
+  });
+  if (!software && driver !== "native") return browser;
+  try {
+    const session = await browser.newBrowserCDPSession();
+    try {
+      const { gpu } = await session.send("SystemInfo.getInfo");
+      const renderer = String(gpu.auxAttributes?.glRenderer ?? "");
+      if (software) assert.match(renderer, /SwiftShader/i, "the test must use the pinned Chromium software driver");
+      if (driver === "native") assert.ok(renderer && !/SwiftShader|llvmpipe|software/i.test(renderer), renderer);
+    } finally {
+      await session.detach();
+    }
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+  return browser;
+}
+
+async function butterflyFixtureContext(browser: Browser, url: string, test: { diagnostic(message: string): void }) {
+  const origin = new URL(url).origin;
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 }, serviceWorkers: "block",
+  });
+  await context.route("**/*", (route) =>
+    new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await context.addInitScript(() => {
+    for (const name of ["webglcontextcreationerror", "webglcontextlost"]) {
+      document.addEventListener(name, (event) =>
+        console.error(event.type, (event as WebGLContextEvent).statusMessage), true);
+    }
+  });
+  context.on("page", (page: Page) => {
+    page.on("console", (message) => {
+      if (message.type() === "error" && /webgl|shader/i.test(message.text())) {
+        test.diagnostic(message.text().slice(0, 500));
+      }
+    });
+    page.on("crash", () => test.diagnostic("Chromium renderer crashed"));
+  });
+  return context;
+}
 
 async function serveButterflyFixture(route: string, source: string, htmlAttrs = "") {
   const entry = "/__butterfly-entry.tsx";
@@ -497,7 +556,7 @@ createRoot(document.getElementById("root")).render(<Fixture />);
 test(
   "StartupButterflyStage renders cleanly with fallback/reduced-motion safety and DesktopCloudMenu uses MinimalCloudIcon + Monitor",
   { timeout: 180_000 },
-  async () => {
+  async (t) => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
     assert.ok(
       existsSync(executable || chromium.executablePath()),
@@ -511,15 +570,10 @@ test(
         stageFixtureSource(),
         " data-color-mode=\"dark\" data-appearance=\"dark\"",
       );
-      browser = await chromium.launch({
-        headless: true,
-        executablePath: executable || undefined,
-      });
+      browser = await launchButterflyBrowser(executable);
 
       const pageErrors: string[] = [];
-      const context = await browser.newContext({
-        viewport: { width: 1280, height: 800 },
-      });
+      const context = await butterflyFixtureContext(browser, server.url, t);
       const page = await context.newPage();
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -923,7 +977,7 @@ test(
 test(
   "Default scenery backdrop reuses exact Three.js starfield without requesting butterfly textures",
   { timeout: 120_000 },
-  async () => {
+  async (t) => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
     assert.ok(
       existsSync(executable || chromium.executablePath()),
@@ -952,11 +1006,8 @@ test(
       );
       `,
       );
-      browser = await chromium.launch({
-        headless: true,
-        executablePath: executable || undefined,
-      });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      browser = await launchButterflyBrowser(executable);
+      const page = await (await butterflyFixtureContext(browser, server.url, t)).newPage();
       const requestedUrls: string[] = [];
       page.on("request", (req) => requestedUrls.push(req.url()));
       const pageErrors: string[] = [];
@@ -991,7 +1042,7 @@ test(
 test(
   "FirstLaunchWelcomeOverlay and ButterflyGuidedTour render 3D butterfly flight and complete cleanly",
   { timeout: 120_000 },
-  async () => {
+  async (t) => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
     assert.ok(
       existsSync(executable || chromium.executablePath()),
@@ -1109,11 +1160,8 @@ test(
       createRoot(document.getElementById("root")).render(<App />);
       `,
       );
-      browser = await chromium.launch({
-        headless: true,
-        executablePath: executable || undefined,
-      });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      browser = await launchButterflyBrowser(executable);
+      const page = await (await butterflyFixtureContext(browser, server.url, t)).newPage();
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -1184,7 +1232,7 @@ test(
 test(
   "StartupButterflyStage renders Frame 1 and triggers onVisualReady even when document.hidden is true and rAF is suspended",
   { timeout: 180_000 },
-  async () => {
+  async (t) => {
     const engineSource = readFileSync(
       resolve("apps/web/src/startup-butterfly-engine.ts"),
       "utf8",
@@ -1221,12 +1269,14 @@ test(
       ${currentAppCSSImports()}
       function HiddenFrameFixture() {
         const [readyCount, setReadyCount] = useState(0);
+        const [flightCount, setFlightCount] = useState(0);
         return (
-          <div data-testid="hidden-root" data-ready-count={String(readyCount)} style={{ width: "100vw", height: "100vh" }}>
+          <div data-testid="hidden-root" data-ready-count={String(readyCount)} data-flight-count={String(flightCount)} style={{ width: "100vw", height: "100vh" }}>
             <StartupButterflyStage
               statusText="启动中"
               enable3D
               instantReveal
+              onFlightPaint={() => setFlightCount((n) => n + 1)}
               onVisualReady={() => setReadyCount((n) => n + 1)}
             />
           </div>
@@ -1235,11 +1285,8 @@ test(
       createRoot(document.getElementById("root")).render(<HiddenFrameFixture />);
       `,
       );
-      browser = await chromium.launch({
-        headless: true,
-        executablePath: executable || undefined,
-      });
-      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      browser = await launchButterflyBrowser(executable);
+      const context = await butterflyFixtureContext(browser, server.url, t);
       await context.addInitScript(`
         (() => {
           // The actual loaded wing images still reach texImage2D; only the
@@ -1269,13 +1316,16 @@ test(
       await page.goto(server.url);
       const stage = page.locator(".startup-butterfly-stage");
       await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
-      await expect
-        .poll(async () => page.getByTestId("hidden-root").getAttribute("data-ready-count"))
-        .toBe("1");
-      const canvasOpacity = await stage
-        .locator(".startup-butterfly-canvas")
-        .evaluate((el) => getComputedStyle(el).opacity);
-      assert.equal(canvasOpacity, "1");
+      const hiddenRoot = page.getByTestId("hidden-root");
+      await expect(hiddenRoot).toHaveAttribute("data-ready-count", "1");
+      await expect(hiddenRoot).toHaveAttribute("data-flight-count", "1");
+      await expect(stage).toHaveAttribute("data-mode", "3d");
+      const canvas = stage.locator(".startup-butterfly-canvas");
+      await expect(canvas).toHaveCSS("opacity", "1", { timeout: 5_000 });
+      assert.equal(await canvas.evaluate((element: HTMLCanvasElement) => {
+        const gl = element.getContext("webgl2");
+        return !!gl && !gl.isContextLost();
+      }), true, "fallback readiness cannot pass a hidden WebGL first frame");
       assert.deepEqual(pageErrors, []);
     } finally {
       try {
@@ -1290,7 +1340,7 @@ test(
 test(
   "Web startup paints immediately, defers expensive 3D on fast loads, and renders both visual frames on slow loads",
   { timeout: 180_000 },
-  async () => {
+  async (t) => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
     assert.ok(
       existsSync(executable || chromium.executablePath()),
@@ -1338,11 +1388,8 @@ test(
       createRoot(document.getElementById("root")).render(<WebButterflyFixture />);
       `,
       );
-      browser = await chromium.launch({
-        headless: true,
-        executablePath: executable || undefined,
-      });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      browser = await launchButterflyBrowser(executable);
+      const page = await (await butterflyFixtureContext(browser, server.url, t)).newPage();
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -1411,7 +1458,7 @@ test(
 test(
   "Cold-cache wing delay does not flash empty fallback at 450ms and honors full minVisibleMs after butterfly Frame 1",
   { timeout: 120_000 },
-  async () => {
+  async (t) => {
     const engineSource = readFileSync(
       resolve("apps/web/src/startup-butterfly-engine.ts"),
       "utf8",
@@ -1476,11 +1523,8 @@ test(
       createRoot(document.getElementById("root")).render(<ColdSplashFixture />);
       `,
       );
-      browser = await chromium.launch({
-        headless: true,
-        executablePath: executable || undefined,
-      });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      browser = await launchButterflyBrowser(executable);
+      const page = await (await butterflyFixtureContext(browser, server.url, t)).newPage();
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -1522,12 +1566,16 @@ test(
         });
       });
 
-      // Warm everything except wing textures so Playwright accurately tests a 950ms cold texture delay
+      // Keep the production UI's timers independent from runner scheduling
+      // and software shader compilation. Requests still carry real images.
+      await page.clock.pauseAt(new Date("2026-10-20T00:00:00Z"));
+      let releaseWings!: () => void;
+      const wingGate = new Promise<void>((done) => { releaseWings = done; });
       const delayedWings = new Set<string>();
       await page.route("**/*wing-*.webp", async (route) => {
         delayedWings.add(new URL(route.request().url()).pathname);
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 950));
-        await route.continue();
+        await Promise.all([wingGate, new Promise((done) => setTimeout(done, 950))]);
+        await route.fallback();
       });
       let releaseMeadow!: () => void;
       const meadowReady = new Promise<void>((done) => { releaseMeadow = done; });
@@ -1535,7 +1583,7 @@ test(
       await page.route("**/*meadow-plate-*.webp", async (route) => {
         meadowRequestCount++;
         await meadowReady;
-        await route.continue();
+        await route.fallback();
       });
 
       await page.goto(server.url);
@@ -1544,18 +1592,30 @@ test(
       await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
       await expect(stage).toHaveAttribute("data-mode", "3d");
 
-      // Past old 450ms fallbackReveal threshold: must still wait for 3D butterfly without exposing empty wordmark
-      await page.waitForTimeout(550);
-      assert.equal(await stage.getAttribute("data-ready"), "false");
-      assert.equal(await stage.getAttribute("data-hero-ready"), "false");
-
       try {
-        await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 5000 });
+        // Past the old 450ms reveal, show no empty wordmark; both network
+        // responses remain held. Advance the App clock to their release.
+        await page.clock.runFor(550);
+        assert.equal(await stage.getAttribute("data-ready"), "false");
+        assert.equal(await stage.getAttribute("data-hero-ready"), "false");
+        await expect.poll(() => delayedWings.size, { timeout: 5000 }).toBe(2);
+        await page.clock.runFor(400);
+        releaseWings();
+
+        // Drive the renderer's real requestAnimationFrame with measured
+        // ticks, without letting host CPU contention advance the App to its
+        // 1800ms fallback. The wall-clock deadline still requires it to draw.
+        await expect.poll(async () => {
+          await page.clock.runFor(8);
+          return stage.getAttribute("data-ready");
+        }, { timeout: 5000, intervals: [100] }).toBe("true");
         assert.equal(delayedWings.size, 2, "both actual wing textures were delayed");
         assert.ok(meadowRequestCount > 0, "a held optional plate did not block the actual frame");
       } finally {
+        releaseWings();
         releaseMeadow();
       }
+      await page.clock.runFor(600 + 420);
       await expect(overlay).toHaveCount(0, { timeout: 5000 });
 
       const timing = await page.evaluate(

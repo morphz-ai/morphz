@@ -52,6 +52,7 @@ REQUIRED_MACOS_ARM_STEPS = frozenset({
     "Acquire the exact public models with bounded failure diagnosis",
     "Run actual Desktop Reader OCR",
     "Run actual Desktop Reader stability",
+    "Require real startup WebGL on the native macOS driver",
     "Require five complete Notes GUI and connection resize passes without retries",
     "Check actual iframe and application mounts with bounded diagnosis",
     "Verify the previously unowned macOS sidebar contract early",

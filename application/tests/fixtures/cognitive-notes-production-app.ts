@@ -412,7 +412,14 @@ export async function openNotesProductionApp(
       existsSync(executablePath),
       "formal entry requires actual Chromium",
     );
-    browser = await chromium.launch({ headless: true, executablePath });
+    browser = await chromium.launch({
+      headless: true,
+      executablePath,
+      // These integration cases own the real HTTP/SQL, sandbox frame, draft,
+      // and receipt paths. Keep the real compositor/paint on CPU, without
+      // competing for virtual GPU resources. Startup owns real WebGL checks.
+      args: ["--disable-gpu"],
+    });
     context = await browser.newContext({
       viewport: { width: 1440, height: 1000 },
       // The SQL/receipt/UI scenarios do not test the opening animation. Use
@@ -490,18 +497,20 @@ export async function openNotesProductionApp(
       }
       return source;
     };
+    const readUiPath = "/api/platform/cognitive-app-views/read-ui";
     const readUiRequests = new Set<string>();
+    const readUiFallbacks: (() => Promise<unknown>)[] = [];
+    let readUiResponses = 0;
     network.on("Network.responseReceived", (event) => {
       if (
-        new URL(event.response.url).pathname ===
-          "/api/platform/cognitive-app-views/read-ui" &&
+        new URL(event.response.url).pathname === readUiPath &&
         event.response.status === 200
       ) {
         readUiRequests.add(event.requestId);
         trace.push({
           at: Date.now(),
           event: "wire-read-ui-response",
-          path: "/api/platform/cognitive-app-views/read-ui",
+          path: readUiPath,
           value: { requestId: event.requestId, frameId: event.frameId },
         });
       }
@@ -511,7 +520,7 @@ export async function openNotesProductionApp(
         trace.push({
           at: Date.now(),
           event: "wire-read-ui-failed",
-          path: "/api/platform/cognitive-app-views/read-ui",
+          path: readUiPath,
           value: { requestId: event.requestId, error: event.errorText },
         });
     });
@@ -527,7 +536,7 @@ export async function openNotesProductionApp(
           trace.push({
             at: Date.now(),
             event: "wire-read-ui-body-unavailable",
-            path: "/api/platform/cognitive-app-views/read-ui",
+            path: readUiPath,
             value: String(error),
           });
           return;
@@ -542,7 +551,7 @@ export async function openNotesProductionApp(
           trace.push({
             at: Date.now(),
             event: "wire-read-ui-parsed",
-            path: "/api/platform/cognitive-app-views/read-ui",
+            path: readUiPath,
             value: {
               requestId: event.requestId,
               grantRevision: source.grantRevision,
@@ -662,21 +671,18 @@ export async function openNotesProductionApp(
           path,
           status: response.status(),
         });
-      if (path.includes("/cognitive-app")) {
+      if (path === readUiPath && response.status() === 200) {
+        // Keep a bounded, lazy fallback for a completed real body. Do not
+        // parse (or copy for diagnostics) another half-megabyte reply in
+        // Playwright while Chromium is still starting the opaque document.
+        readUiResponses++;
+        readUiFallbacks.push(() => response.json());
+        if (readUiFallbacks.length > 16) readUiFallbacks.shift();
+        return;
+      }
+      if (path.startsWith("/api/platform/cognitive-app")) {
         const read = response.json().then(
           (value: unknown) => {
-            if (
-              path === "/api/platform/cognitive-app-views/read-ui" &&
-              response.status() === 200
-            ) {
-              try {
-                observeReadUi(value);
-              } catch (error) {
-                errors.push(
-                  `Invalid actual read-ui response: ${String(error)}`,
-                );
-              }
-            }
             trace.push({
               at: Date.now(),
               event: `response:${response.status()}`,
@@ -742,6 +748,31 @@ export async function openNotesProductionApp(
       versions,
       trace,
       readUiSources,
+      async findObservedReadUiAfter(
+        offset: number,
+        predicate: (source: (typeof readUiSources)[number]) => boolean,
+      ) {
+        await Promise.all([...responseReads]);
+        const already = readUiSources.slice(offset).find(predicate);
+        if (already) return already;
+        // Access-recovery assertions run after the actual Document has become
+        // usable, not on the connect/authorize path. Look at existing physical
+        // responses only; do not issue an additional network read.
+        for (let left = readUiFallbacks.length; left > 0; left--) {
+          const read = readUiFallbacks.shift();
+          if (!read) break;
+          let value: unknown;
+          try {
+            value = await read();
+          } catch {
+            // An aborted response has no observable body.
+            continue;
+          }
+          const source = observeReadUi(value);
+          if (predicate(source)) return source;
+        }
+        return undefined;
+      },
       holdNextResolution: resolutionHolds.next,
       close,
       async diagnostics(label: string, failure?: unknown) {
@@ -773,6 +804,7 @@ export async function openNotesProductionApp(
               version: source.definition.version,
             })),
             pendingReadUiRequests: [...readUiRequests],
+            readUiResponseCount: readUiResponses,
             trace,
             // Exact isolated SQL facts disambiguate a lost projection/hint
             // from an uncommitted grant. Never query a user's business store.
