@@ -6,9 +6,8 @@ use morphz::edge_app::{
     bootstrap_edge_node, build_standalone_edge_runtime, default_edge_bootstrap_receipt_path,
     default_edge_node_name, edge_node_status, init_edge_bootstrap_receipt, inspect_edge_node_lock,
     list_edge_local_leases, load_edge_bootstrap_receipt, pair_edge_node, revoke_edge_local_lease,
-    rotate_edge_node_key, standalone_edge_state_dir, start_edge_node, verify_edge_credentials,
-    BootstrapEdgeNodeOptions, EdgeBootstrapReceipt, PairEdgeNodeOptions, RunEdgeNodeOptions,
-    RunningEdgeNode,
+    rotate_edge_node_key, start_edge_node, verify_edge_credentials, BootstrapEdgeNodeOptions,
+    EdgeBootstrapReceipt, PairEdgeNodeOptions, RunEdgeNodeOptions, RunningEdgeNode,
 };
 use morphz::edge_node::{EdgeNodeCredentials, EdgeNodeRevoked};
 use morphz::permission::{ApprovalPolicy, PermissionMode, ReviewerKind, SandboxMode};
@@ -850,12 +849,12 @@ fn morphz_edge_executable() -> Result<PathBuf, AppError> {
 
 #[cfg(unix)]
 fn service_pid_file() -> Result<PathBuf, AppError> {
-    Ok(standalone_edge_state_dir()?.join("service.pid"))
+    Ok(morphz::edge_app::standalone_edge_state_dir()?.join("service.pid"))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn service_logs() -> Result<(PathBuf, PathBuf), AppError> {
-    let state_dir = standalone_edge_state_dir()?;
+    let state_dir = morphz::edge_app::standalone_edge_state_dir()?;
     std::fs::create_dir_all(&state_dir)?;
     Ok((
         state_dir.join("service.out.log"),
