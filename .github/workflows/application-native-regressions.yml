@@ -140,12 +140,11 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
-      - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+      - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npm run build
@@ -326,12 +325,11 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
-      - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+      - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - uses: ./.github/actions/setup-macos-test-postgres
         timeout-minutes: 8
       - uses: ./.github/actions/setup-macos-test-chromium
@@ -374,6 +372,7 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
@@ -400,9 +399,7 @@ jobs:
       - run: brew install postgresql@16
       - run: npx playwright install chromium
       - name: Prepare exact independent author dependencies for early GUI stability
-        run: |
-          printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-notes-gui-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          MORPHZ_TEST_COGNITIVE_NPM_CACHE="$RUNNER_TEMP/morphz-notes-gui-cache" npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - name: Require five complete Notes GUI and connection resize passes without retries
         run: |
           for round in 1 2 3 4 5; do

@@ -1,0 +1,12 @@
+name: Reuse this job's npm archives for independent cognitive fixtures
+description: Use the npm cache populated by the workspace's locked installation, never its node_modules.
+runs:
+  using: composite
+  steps:
+    - name: Export the same npm archive cache for offline consumer installs
+      shell: bash
+      working-directory: ${{ github.workspace }}/application
+      run: |
+        cache_dir="$(npm config get cache)"
+        test -n "$cache_dir"
+        printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s\n' "$cache_dir" >> "$GITHUB_ENV"

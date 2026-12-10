@@ -42,9 +42,12 @@ export function packCognitiveAuthor(options: { cacheDirectory?: string } = {}) {
 /** Explicit dependency preparation is separate from all test execution. It
  * may fetch only the frozen npm lock graphs; tests never retry online. */
 export function prepareCognitiveAuthorDependencies(
-  options: { cacheDirectory?: string } = {},
+  options: { cacheDirectory?: string; offline?: boolean } = {},
 ) {
-  const packed = installPackedCognitiveAuthor({ ...options, offline: false });
+  const packed = installPackedCognitiveAuthor({
+    ...options,
+    offline: options.offline ?? false,
+  });
   packed.close();
 }
 

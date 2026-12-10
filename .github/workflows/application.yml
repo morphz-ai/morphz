@@ -90,8 +90,7 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
         run: npm ci --prefix ../dashboard
@@ -101,7 +100,7 @@ jobs:
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
-        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - run: npm audit --omit=dev --audit-level=low
       - name: Verify platform-independent npm license records
         run: python3 -m unittest discover -s ../scripts/tests -p test_npm_license_records.py -v
@@ -180,14 +179,13 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare pinned Electron before parallel test imports
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
-        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - run: sudo apt-get update && sudo apt-get install -y postgresql lsof xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npx playwright install --with-deps chrome
@@ -277,8 +275,7 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
         run: npm ci --prefix ../dashboard
@@ -286,7 +283,7 @@ jobs:
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
-        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npm run build
@@ -332,13 +329,12 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
         run: npm ci --prefix ../dashboard
       - name: Prepare exact independent SDK and author dependencies
-        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - run: npm run build
@@ -387,13 +383,12 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
         run: npm ci --prefix ../dashboard
       - name: Prepare exact independent SDK and author dependencies
-        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       # Download the pinned runtime before timed UI tests, not on first launch.
       - uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
@@ -495,8 +490,7 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Select isolated cognitive dependency cache
-        run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare pinned Electron before the managed Node test entry
         uses: ./.github/actions/setup-test-electron
@@ -506,7 +500,7 @@ jobs:
       - name: Verify cognitive CI completion, omission and redaction gates
         run: npm test -- tests/ci-cognitive-runtime.test.ts
       - name: Prepare exact independent SDK and author dependencies
-        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+        run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - name: Require all four actual cognitive Runtime groups without omissions
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres,runtime

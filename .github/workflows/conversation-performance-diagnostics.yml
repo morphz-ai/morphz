@@ -28,15 +28,13 @@ jobs:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - name: Prepare only isolated presentation dependencies
-        run: |
-          printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          npm ci
+      - uses: ./.github/actions/select-cognitive-npm-cache
+      - run: npm ci
       - uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - name: Prepare independent SDK and browser
         run: |
-          npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
+          npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
           npx playwright install --with-deps chrome
       - name: Build the exact production UI with hidden source maps
         run: |

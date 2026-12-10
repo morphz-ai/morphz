@@ -52,7 +52,8 @@ SDK，用本次实际 tarball 的完整性摘要绑定作者，再执行 `npm ci
 
 Web 全量、PostgreSQL 全量、Desktop 与认知契约四个 CI job 都使用独立缓存目录，
 在安装应用依赖后、执行独立消费者测试前显式执行
-`npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts`。
+`npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline` 复用本作业 `npm ci` 已准备的包缓存，
+仍按独立锁文件在临时目录安装 SDK 和作者示例，不复用工作区的 `node_modules`。
 这个准备入口允许下载锁定的第三方 tarball；之后的正式测试仍严格离线。
 `MORPHZ_TEST_COGNITIVE_NPM_CACHE` 只选择缓存目录，不承载 registry 凭据；
 Runner 的环境白名单仍拒绝生产 registry、Provider、Node preload 和业务库配置。

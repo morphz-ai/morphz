@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const workflow = readFileSync(new URL("../../.github/workflows/application.yml", import.meta.url), "utf8");
-const preparation = "npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts";
-const cache = 'printf \'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\\n\' "$RUNNER_TEMP" >> "$GITHUB_ENV"';
+const native = readFileSync(new URL("../../.github/workflows/application-native-regressions.yml", import.meta.url), "utf8");
+const diagnostics = readFileSync(new URL("../../.github/workflows/conversation-performance-diagnostics.yml", import.meta.url), "utf8");
+const cacheAction = readFileSync(new URL("../../.github/actions/select-cognitive-npm-cache/action.yml", import.meta.url), "utf8");
+const preparation = "npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline";
+const cache = "uses: ./.github/actions/select-cognitive-npm-cache";
 const jobs = ["web-node", "web-browser", "storage-postgres", "macos-node", "desktop", "cognitive-runtime-contract"];
 
 function jobSource(source, name) {
@@ -23,7 +27,7 @@ function verify(source) {
     assert.ok(steps > 0, `${name}: steps missing`);
     assert.doesNotMatch(job.slice(0, steps), /\$\{\{\s*runner\./, `${name}: runner context is unavailable in job env`);
     const cacheSetup = job.indexOf(cache, steps);
-    assert.ok(cacheSetup > steps, `${name}: private cache setup missing`);
+    assert.ok(cacheSetup > steps, `${name}: job-local cache setup missing`);
     const install = job.indexOf("      - run: npm ci\n", steps);
     const prepare = job.indexOf(preparation, steps);
     assert.ok(install > cacheSetup && prepare > install, `${name}: prepare must follow cache setup and npm ci`);
@@ -45,14 +49,43 @@ function verify(source) {
   }
 }
 
-test("all full application and cognitive Runtime jobs explicitly prepare a private locked cache", () => {
+test("all full application and cognitive Runtime jobs verify independent consumers offline from the job's locked cache", () => {
   verify(workflow);
+});
+
+test("every ancillary cognitive fixture selects the job's archive cache and prepares offline", () => {
+  for (const source of [native, diagnostics]) {
+    const lanes = source.split(/^  [a-z][a-z0-9-]*:\s*$/m).filter((job) =>
+      job.includes("scripts/prepare-cognitive-author-dependencies.ts"),
+    );
+    assert.equal(lanes.length, source === native ? 3 : 1);
+    for (const lane of lanes) {
+      const select = lane.indexOf(cache);
+      const install = lane.indexOf("run: npm ci");
+      const prepare = lane.indexOf(preparation);
+      assert.ok(select >= 0 && install > select && prepare > install);
+      assert.equal(lane.match(/scripts\/prepare-cognitive-author-dependencies\.ts/g)?.length, 1);
+    }
+  }
+});
+
+test("CPU-only cache setup writes exactly the path selected by npm, including spaces", () => {
+  const command = cacheAction.split("      run: |\n")[1].trim().replace(/^ {8}/gm, "");
+  const output = execFileSync("bash", ["-euc", `
+    npm() {
+      test "$*" = "config get cache"
+      printf '%s\\n' '/fixture/runner npm cache'
+    }
+    ${command}
+  `], { encoding: "utf8", env: { GITHUB_ENV: "/dev/stdout" } });
+  assert.equal(output, "MORPHZ_TEST_COGNITIVE_NPM_CACHE=/fixture/runner npm cache\n");
 });
 
 for (const name of jobs) {
   test(`${name}: removing preparation or moving it after consumers is rejected`, () => {
     const job = jobSource(workflow, name);
     assert.throws(() => verify(workflow.replace(job, job.replace(preparation, "echo missing"))), /prepare/);
+    assert.throws(() => verify(workflow.replace(job, job.replace(preparation, preparation.replace(/ --offline$/, "")))), /prepare/);
     assert.throws(() => verify(workflow.replace(job, job.replace(cache, "echo missing"))), /cache setup missing/);
     assert.throws(() => verify(workflow.replace(job, job.replace(preparation, "echo too-late") + `\n        run: ${preparation}\n`)), /before independent consumers/);
   });

@@ -1,9 +1,12 @@
+import { parseArgs } from "node:util";
 import { prepareCognitiveAuthorDependencies } from "../tests/fixtures/cognitive-app-packed-author.js";
 
-// This is deliberately an explicit preparation command, not a network
-// fallback in the test fixture. Only its locked third-party dependencies are
-// fetched; both the SDK and author are installed in temporary isolated roots.
-prepareCognitiveAuthorDependencies();
+const { values } = parseArgs({
+  options: { offline: { type: "boolean", default: false } },
+});
+// CI uses the job's already prepared workspace archives. Explicit local
+// preparation can fetch locked dependencies, but tests never fetch them.
+prepareCognitiveAuthorDependencies({ offline: values.offline });
 console.log(
-  "Prepared exact cognitive SDK/author dependency locks; Runtime tests remain offline.",
+  "Validated exact cognitive SDK/author dependency locks; Runtime tests remain offline.",
 );
