@@ -12,9 +12,19 @@ import {
   ChevronUp,
   CircleAlert,
   Copy,
+  Download,
+  Play,
 } from "lucide-react";
 import { copyText } from "./clipboard-text.js";
+import {
+  highlightCode,
+  isPreviewableHtmlBlock,
+} from "./code-highlight.js";
 import { Button } from "./components/ui/index.js";
+import {
+  HtmlPreviewDialog,
+  triggerHtmlDownload,
+} from "./HtmlPreviewDialog.js";
 
 const LANGUAGE_LABELS: Record<string, string> = {
   html: "HTML",
@@ -54,22 +64,24 @@ const LANGUAGE_LABELS: Record<string, string> = {
   plaintext: "文本",
 };
 
-function extractCodeLanguage(children: ReactNode): string {
+function extractRawCodeLanguage(children: ReactNode): string {
   if (isValidElement<{ className?: unknown }>(children)) {
     const cls =
       typeof children.props.className === "string"
         ? children.props.className
         : "";
     const match = /language-([^\s]+)/i.exec(cls);
-    if (match?.[1]) {
-      const raw = match[1].toLowerCase();
-      return (
-        LANGUAGE_LABELS[raw] ??
-        (raw.length <= 4 ? raw.toUpperCase() : match[1])
-      );
-    }
+    if (match?.[1]) return match[1].toLowerCase();
   }
-  return "代码";
+  return "";
+}
+
+function formatLanguageLabel(raw: string): string {
+  if (!raw) return "代码";
+  return (
+    LANGUAGE_LABELS[raw] ??
+    (raw.length <= 4 ? raw.toUpperCase() : raw)
+  );
 }
 
 function extractNodeText(node: ReactNode): string {
@@ -83,6 +95,22 @@ function extractNodeText(node: ReactNode): string {
     return extractNodeText(node.props.children);
   }
   return "";
+}
+
+function isPlainTextNode(node: ReactNode): boolean {
+  if (
+    node === null ||
+    node === undefined ||
+    typeof node === "boolean" ||
+    typeof node === "string" ||
+    typeof node === "number"
+  ) {
+    return true;
+  }
+  if (Array.isArray(node)) {
+    return node.every(isPlainTextNode);
+  }
+  return false;
 }
 
 function countLines(text: string): number {
@@ -103,18 +131,47 @@ export function MarkdownTextBlock({
     "idle",
   );
   const [collapsed, setCollapsed] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const copying = useRef(false);
   const lifetime = useRef(0);
   const previousText = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const languageLabel = useMemo(
-    () => extractCodeLanguage(children),
+  const rawLanguage = useMemo(
+    () => extractRawCodeLanguage(children),
     [children],
+  );
+  const languageLabel = useMemo(
+    () => formatLanguageLabel(rawLanguage),
+    [rawLanguage],
   );
   const renderedText = useMemo(() => extractNodeText(children), [children]);
   const lineCount = useMemo(() => countLines(renderedText), [renderedText]);
   const collapsible = copyable && lineCount >= 24;
+  const htmlPreviewable = useMemo(
+    () => copyable && isPreviewableHtmlBlock(renderedText, rawLanguage),
+    [copyable, renderedText, rawLanguage],
+  );
+
+  const codeClassName = isValidElement<{ className?: unknown }>(children) &&
+    typeof children.props.className === "string"
+    ? children.props.className
+    : undefined;
+
+  const canHighlight = useMemo(() => {
+    if (!rawLanguage) return false;
+    if (isValidElement<{ children?: ReactNode }>(children) && children.type === "code") {
+      return isPlainTextNode(children.props.children);
+    }
+    return false;
+  }, [children, rawLanguage]);
+
+  const highlightedTokens = useMemo(() => {
+    if (!canHighlight) return null;
+    const tokens = highlightCode(renderedText, rawLanguage);
+    if (tokens.length <= 1 && tokens[0]?.kind === "plain") return null;
+    return tokens;
+  }, [canHighlight, renderedText, rawLanguage]);
 
   useEffect(() => {
     const text = content.current?.textContent ?? null;
@@ -135,8 +192,32 @@ export function MarkdownTextBlock({
     [],
   );
 
+  async function handleCopy() {
+    if (copying.current) return;
+    const text = content.current?.textContent;
+    if (text === undefined || text === null) return;
+    const current = lifetime.current;
+    copying.current = true;
+    clearTimeout(timer.current);
+    setStatus("copying");
+    try {
+      await copyText(text);
+      if (current !== lifetime.current) return;
+      setStatus("copied");
+      timer.current = setTimeout(() => {
+        if (current === lifetime.current) setStatus("idle");
+      }, 2000);
+    } catch {
+      if (current === lifetime.current) setStatus("error");
+    } finally {
+      if (current === lifetime.current) copying.current = false;
+    }
+  }
+
   const copyLabel =
     status === "copied" ? "已复制" : status === "error" ? "重试" : "复制";
+  const footerCopyLabel =
+    status === "copied" ? "已复制代码" : status === "error" ? "复制失败 · 重试" : "复制代码";
   const statusAnnouncement =
     status === "copied"
       ? "已复制"
@@ -159,6 +240,31 @@ export function MarkdownTextBlock({
             )}
           </div>
           <div className="markdown-code-actions">
+            {htmlPreviewable && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  className="markdown-code-preview"
+                  onClick={() => setPreviewOpen(true)}
+                >
+                  <Play size={13} aria-hidden="true" />
+                  <span>预览</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  className="markdown-code-download"
+                  aria-label="下载 HTML 文件"
+                  onClick={() => triggerHtmlDownload(renderedText)}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>下载</span>
+                </Button>
+              </>
+            )}
             {collapsible && (
               <Button
                 unstyled
@@ -180,27 +286,7 @@ export function MarkdownTextBlock({
               type="button"
               className="markdown-code-copy"
               data-state={status}
-              onClick={async () => {
-                if (copying.current) return;
-                const text = content.current?.textContent;
-                if (text === undefined || text === null) return;
-                const current = lifetime.current;
-                copying.current = true;
-                clearTimeout(timer.current);
-                setStatus("copying");
-                try {
-                  await copyText(text);
-                  if (current !== lifetime.current) return;
-                  setStatus("copied");
-                  timer.current = setTimeout(() => {
-                    if (current === lifetime.current) setStatus("idle");
-                  }, 2000);
-                } catch {
-                  if (current === lifetime.current) setStatus("error");
-                } finally {
-                  if (current === lifetime.current) copying.current = false;
-                }
-              }}
+              onClick={handleCopy}
             >
               {status === "copied" ? (
                 <Check size={14} aria-hidden="true" />
@@ -217,7 +303,56 @@ export function MarkdownTextBlock({
           </div>
         </div>
       )}
-      <pre ref={content}>{children}</pre>
+      <pre ref={content}>
+        {highlightedTokens ? (
+          <code className={codeClassName}>
+            {highlightedTokens.map((tok, index) =>
+              tok.kind === "plain" ? (
+                tok.text
+              ) : (
+                <span key={index} className={`tok-${tok.kind}`}>
+                  {tok.text}
+                </span>
+              ),
+            )}
+          </code>
+        ) : (
+          children
+        )}
+      </pre>
+      {copyable && collapsible && !collapsed && (
+        <div className="markdown-code-footer">
+          {htmlPreviewable && (
+            <Button
+              variant="ghost"
+              size="xs"
+              type="button"
+              className="markdown-code-footer-preview"
+              onClick={() => setPreviewOpen(true)}
+            >
+              <Play size={13} aria-hidden="true" />
+              <span>运行预览</span>
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="xs"
+            type="button"
+            className="markdown-code-footer-copy"
+            data-state={status}
+            onClick={handleCopy}
+          >
+            {status === "copied" ? (
+              <Check size={13} aria-hidden="true" />
+            ) : status === "error" ? (
+              <CircleAlert size={13} aria-hidden="true" />
+            ) : (
+              <Copy size={13} aria-hidden="true" />
+            )}
+            <span>{footerCopyLabel}</span>
+          </Button>
+        </div>
+      )}
       {collapsible && collapsed && (
         <div className="markdown-code-collapsed-bar">
           <Button
@@ -229,6 +364,13 @@ export function MarkdownTextBlock({
             展开全部 {lineCount} 行
           </Button>
         </div>
+      )}
+      {htmlPreviewable && (
+        <HtmlPreviewDialog
+          open={previewOpen}
+          html={renderedText}
+          onClose={() => setPreviewOpen(false)}
+        />
       )}
     </div>
   );

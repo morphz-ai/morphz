@@ -71,6 +71,11 @@
     min-height: 44px;
   }
 
+  .app .mobile-nav-trigger,
+  .app .mobile-sidebar-close {
+    display: none;
+  }
+
   @media (min-width: 561px) {
     .app.sidebar-compact .sidebar {
       padding-inline: 10px;
@@ -1104,6 +1109,11 @@
     }
   }
 
+  .app .mobile-nav-trigger,
+  .app .mobile-sidebar-close {
+    display: none;
+  }
+
   @media (min-width: 561px) {
     .app:not([data-desktop="mac"]):not(.sidebar-compact):not(.sidebar-hidden)
       .sidebar-header {
@@ -1134,19 +1144,59 @@
     .app,
     .app.sidebar-hidden {
       --workspace-offset: 0px;
+      height: var(--visual-viewport-height, 100dvh);
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: auto minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
     }
-    .app .sidebar,
-    .app.sidebar-hidden .sidebar {
+    .app:not([data-mobile-nav-open="true"]) > .sidebar,
+    .app.sidebar-hidden:not([data-mobile-nav-open="true"]) > .sidebar {
+      display: none;
+    }
+    .mobile-sidebar-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: calc(var(--z-popover) - 1);
+      background: var(--studio-mobile-scrim);
+      -webkit-backdrop-filter: blur(2px);
+      backdrop-filter: blur(2px);
+    }
+    .app[data-mobile-nav-open="true"] > .sidebar,
+    .app.sidebar-hidden[data-mobile-nav-open="true"] > .sidebar {
+      position: fixed;
+      inset: 0 auto 0 0;
+      width: min(304px, 84vw);
+      max-width: 320px;
+      z-index: var(--z-popover);
       display: flex;
-      padding: env(safe-area-inset-top, 0px) 12px 8px;
-      border-bottom: 1px solid var(--studio-border);
-      overflow: visible;
+      flex-direction: column;
+      padding: max(12px, env(safe-area-inset-top, 0px)) 14px
+        max(16px, env(safe-area-inset-bottom, 0px));
+      border-right: 1px solid var(--studio-border-strong);
+      border-bottom: 0;
+      background-color: var(--studio-surface-dialog);
+      background-image: var(--studio-popover-sheen);
+      -webkit-backdrop-filter: var(--studio-popup-blur);
+      backdrop-filter: var(--studio-popup-blur);
+      box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
+      overflow: hidden;
+      animation: mobile-drawer-in var(--motion-surface) var(--motion-ease);
     }
-    .app[data-ambient-backdrop] > .sidebar {
-      border-right: 0;
-      border-bottom: 1px solid var(--studio-cosmos-glass-edge);
+    .app[data-mobile-nav-open="true"][data-ambient-backdrop] > .sidebar {
+      position: fixed;
+      z-index: var(--z-popover);
+      background-color: var(--studio-surface-dialog);
+      border-right: 1px solid var(--studio-border-strong);
+      border-bottom: 0;
+    }
+    @keyframes mobile-drawer-in {
+      from {
+        opacity: 0;
+        transform: translateX(-16px);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
     }
     .app[data-desktop="mac"] .sidebar::before {
       width: 100%;
@@ -1155,10 +1205,20 @@
       margin-top: 0;
     }
     .app[data-desktop="mac"] .sidebar-header {
-      margin-top: 47px;
+      margin-top: 40px;
+    }
+    .app .mobile-sidebar-close {
+      display: inline-flex;
+      width: 34px;
+      min-width: 34px;
+      height: 34px;
+      min-height: 34px;
+    }
+    .app .sidebar-header .profile-controls-compact {
+      display: none;
     }
     .wordmark {
-      min-height: 45px;
+      min-height: 44px;
       font-size: 17px;
       padding-inline: 7px;
     }
@@ -1167,19 +1227,25 @@
       height: 20px;
     }
     .sidebar-navigation {
-      flex: 0 0 auto;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-right: 2px;
     }
     .sidebar-navigation nav {
-      flex-direction: row;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      gap: 4px;
+      flex-direction: column;
+      gap: 2px;
     }
     .sidebar-navigation nav > button {
-      width: auto;
-      flex: 0 0 auto;
-      padding: 5px 10px;
+      width: 100%;
+      min-height: 44px;
+      padding: 8px 10px;
+    }
+    .sidebar-bottom {
+      flex-shrink: 0;
+      padding-top: 10px;
+      border-top: 1px solid var(--studio-hairline);
     }
     .app .workspace > .workspace-canvas,
     .app.sidebar-hidden .workspace > .workspace-canvas {
@@ -1194,33 +1260,67 @@
     .app .workspace-canvas > .topbar,
     .app[data-desktop="mac"].sidebar-hidden .topbar {
       height: auto;
-      min-height: 48px;
-      flex-wrap: wrap;
-      padding: 6px 12px;
+      min-height: calc(52px + env(safe-area-inset-top, 0px));
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 6px;
+      padding: calc(env(safe-area-inset-top, 0px) + 6px) 12px 6px;
       border-radius: 0;
       border-bottom: 1px solid var(--studio-hairline);
     }
     .app .workspace:not([data-inspector-mode="docked"]) .workspace-canvas > .topbar,
     .app .workspace:not([data-inspector-mode="docked"]) .browser-toolbar {
-      margin-right: var(--inspector-controls-space);
-      padding-right: 12px;
+      margin-right: 0;
+      padding-right: calc(var(--inspector-controls-space) + 8px);
     }
     .app .workspace-canvas > .workspace-body {
       border-radius: 0;
     }
     .app .workspace > .workspace-inspector-controls {
       top: calc(
-        (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) /
-          2
+        env(safe-area-inset-top, 0px) +
+          (52px - var(--inspector-controls-height, 32px)) / 2
       );
       right: 12px;
     }
     .app .workspace > .workspace-inspector {
       padding-top: 0;
     }
-    .space-label,
-    .sidebar-section,
-    .sidebar-bottom,
+    .app .workspace-inspector > .inspector-header {
+      height: calc(var(--inspector-toolbar-height) + env(safe-area-inset-top, 0px));
+      min-height: calc(
+        var(--inspector-toolbar-height) + env(safe-area-inset-top, 0px)
+      );
+      padding-top: env(safe-area-inset-top, 0px);
+    }
+    .app .mobile-nav-trigger {
+      position: relative;
+      display: inline-flex;
+      flex: 0 0 auto;
+      width: 38px;
+      min-width: 38px;
+      height: 38px;
+      min-height: 38px;
+      border-radius: var(--radius-control);
+      color: var(--studio-ink);
+    }
+    .mobile-nav-badge {
+      position: absolute;
+      top: 7px;
+      right: 7px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--studio-accent);
+      box-shadow: 0 0 0 1.5px var(--studio-canvas);
+      pointer-events: none;
+    }
+    .app .topbar .navigation-history > button:last-child {
+      display: none;
+    }
+    .app .topbar .navigation-history:has(> button:first-child:disabled) {
+      display: none;
+    }
     .app .sidebar-toggle,
     .app .browser-sidebar-toggle {
       display: none;
@@ -1249,29 +1349,50 @@
       display: none;
     }
     .page-toolbar-slot {
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       justify-content: flex-end;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
     .app .project-directory-toolbar {
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       row-gap: 6px;
     }
     .top-actions {
       border-left: 0;
       padding-left: 0;
-      gap: 1px;
+      gap: 2px;
     }
     .app .top-actions .icon-button {
-      width: 28px;
-      min-width: 28px;
+      width: 32px;
+      min-width: 32px;
+      height: 32px;
+      min-height: 32px;
       padding: 5px;
     }
     @media (pointer: coarse) {
+      .app .workspace-canvas > .topbar,
+      .app[data-desktop="mac"].sidebar-hidden .topbar {
+        padding-top: calc(env(safe-area-inset-top, 0px) + 4px);
+        padding-bottom: 4px;
+      }
+      .app .mobile-nav-trigger {
+        width: 44px;
+        min-width: 44px;
+        height: 44px;
+        min-height: 44px;
+      }
+      .app .mobile-sidebar-close {
+        width: 40px;
+        min-width: 40px;
+        height: 40px;
+        min-height: 40px;
+      }
       .app .top-actions .icon-button {
-        width: 36px;
-        min-width: 36px;
-        height: 36px;
-        min-height: 36px;
+        width: 38px;
+        min-width: 38px;
+        height: 38px;
+        min-height: 38px;
       }
     }
   }
@@ -1407,24 +1528,46 @@
 
   html[data-welcome-pending="true"],
   html[data-welcome-pending="true"] body {
-    background: #000000;
-    color: #f4f6f9;
+    color-scheme: dark;
+    background: var(--studio-splash-void);
+    color: var(--studio-splash-ink);
   }
 
   .startup-splash-overlay {
     position: fixed;
     inset: 0;
-    width: 100vw;
-    height: 100dvh;
+    width: 100%;
+    min-height: 100lvh;
     overflow: hidden;
-    --studio-cosmos-void: #000000;
-    --studio-cosmos-ink: #f4f6f9;
-    --studio-cosmos-wordmark: #ffffff;
-    --studio-cosmos-glow: #56d0de;
-    background: #000000;
+    color-scheme: dark;
+    --studio-cosmos-void: var(--studio-splash-void);
+    --studio-cosmos-ink: var(--studio-splash-ink);
+    --studio-cosmos-wordmark: var(--studio-splash-wordmark);
+    --studio-cosmos-glow: var(--studio-splash-glow);
+    background: var(--studio-splash-void);
     color: var(--studio-cosmos-ink);
     z-index: var(--z-toast);
     will-change: opacity, transform;
+  }
+
+  .startup-splash-overlay::before,
+  .startup-splash-overlay::after {
+    content: "";
+    position: fixed;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--studio-splash-void);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .startup-splash-overlay::before {
+    top: 0;
+  }
+
+  .startup-splash-overlay::after {
+    bottom: 0;
   }
 
   .startup-splash-overlay[data-immediate="true"][data-phase="visible"] {
@@ -1465,22 +1608,22 @@
     position: relative;
     width: 100%;
     height: 100%;
-    --studio-cosmos-void: #000000;
-    --studio-cosmos-ink: #f4f6f9;
-    --studio-cosmos-wordmark: #ffffff;
-    --studio-cosmos-glow: #56d0de;
+    --studio-cosmos-void: var(--studio-splash-void);
+    --studio-cosmos-ink: var(--studio-splash-ink);
+    --studio-cosmos-wordmark: var(--studio-splash-wordmark);
+    --studio-cosmos-glow: var(--studio-splash-glow);
     background:
       radial-gradient(
         ellipse 52% 42% at 50% 45%,
         rgba(42, 138, 184, 0.14) 0%,
         rgba(0, 0, 0, 0) 70%
       ),
-      #000000;
+      var(--studio-splash-void);
     overflow: hidden;
   }
 
   .startup-butterfly-stage[data-mode="3d"][data-hero-ready="false"] {
-    background: #000000;
+    background: var(--studio-splash-void);
   }
 
   .startup-butterfly-stage[data-mode="3d"][data-hero-ready="false"]
@@ -1696,14 +1839,15 @@
   .welcome-butterfly-overlay {
     position: fixed;
     inset: 0;
-    width: 100vw;
-    height: 100dvh;
+    width: 100%;
+    min-height: 100lvh;
     overflow: hidden;
-    --studio-cosmos-void: #000000;
-    --studio-cosmos-ink: #f4f6f9;
-    --studio-cosmos-wordmark: #ffffff;
-    --studio-cosmos-glow: #56d0de;
-    background: #000000;
+    color-scheme: dark;
+    --studio-cosmos-void: var(--studio-splash-void);
+    --studio-cosmos-ink: var(--studio-splash-ink);
+    --studio-cosmos-wordmark: var(--studio-splash-wordmark);
+    --studio-cosmos-glow: var(--studio-splash-glow);
+    background: var(--studio-splash-void);
     color: var(--studio-cosmos-ink);
     z-index: calc(var(--z-toast) + 1);
     animation: startup-splash-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
@@ -1792,7 +1936,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-primary {
-    color: #f4feff;
+    color: var(--studio-cosmos-welcome-primary);
     border: 1px solid rgba(132, 236, 248, 0.62);
     background:
       linear-gradient(
@@ -1808,7 +1952,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-primary:hover:not(:disabled) {
-    color: #ffffff;
+    color: var(--studio-splash-wordmark);
     border-color: rgba(158, 244, 255, 0.8);
     background:
       linear-gradient(
@@ -1836,7 +1980,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-secondary:hover:not(:disabled) {
-    color: #ffffff;
+    color: var(--studio-splash-wordmark);
     border-color: rgba(204, 228, 255, 0.36);
     background:
       linear-gradient(
@@ -1855,7 +1999,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-ghost:hover:not(:disabled) {
-    color: #ffffff;
+    color: var(--studio-splash-wordmark);
     border-color: rgba(204, 228, 255, 0.18);
     background: rgba(24, 34, 52, 0.52);
   }
@@ -1896,7 +2040,7 @@
   .welcome-error {
     margin: 0;
     font-size: 12px;
-    color: #fda4af;
+    color: var(--studio-cosmos-welcome-error);
   }
 
   .welcome-footnote {
@@ -1916,7 +2060,8 @@
   .butterfly-tour-spotlight {
     position: fixed;
     border-radius: 14px;
-    border: 1.5px solid color-mix(in oklab, var(--studio-accent) 72%, #8ef0ff);
+    border: 1.5px solid
+      color-mix(in oklab, var(--studio-accent) 72%, var(--studio-cosmos-tour-accent));
     box-shadow:
       0 0 0 9999px rgba(8, 12, 20, 0.34),
       0 0 0 4px color-mix(in oklab, var(--studio-accent) 20%, transparent),
@@ -2151,6 +2296,7 @@
   .cosmic-backdrop {
     position: fixed;
     inset: 0;
+    min-height: 100lvh;
     z-index: 0;
     pointer-events: none;
     overflow: hidden;
@@ -2210,7 +2356,7 @@
     isolation: isolate;
   }
 
-  .app[data-ambient-backdrop] > .sidebar {
+  .app[data-ambient-backdrop]:not([data-mobile-nav-open="true"]) > .sidebar {
     position: relative;
     z-index: 1;
     background: var(--studio-cosmos-sidebar-glass);

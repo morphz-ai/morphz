@@ -627,14 +627,113 @@
     flex: 0 0 auto;
   }
 
-  /* Mobile Application Dock: iPhone-style translucent Liquid Glass pill toggle -> expanded quick-launch bar */
+  /* Mobile Conversation, Composer Slim Bar, Bottom Sheets & Application Dock */
   @media (max-width: 560px) {
+    .exchange-panel,
+    .conversation {
+      width: 100%;
+    }
+
+    .conversation {
+      padding: 14px 14px 12px;
+    }
+
+    .conversation .agent-reply {
+      max-width: 100%;
+    }
+
+    .conversation .human-message {
+      max-width: 86%;
+      padding: 10px 14px;
+      border-radius: 18px 18px 6px 18px;
+    }
+
     .composer-dock {
       padding: 6px 12px max(10px, env(safe-area-inset-bottom, 0px));
     }
 
-    .application-dock-slot {
+    :root[data-keyboard-open="true"] .composer-dock {
       padding-bottom: 6px;
+    }
+
+    .composer {
+      padding: 9px 12px 7px;
+      border-radius: 20px;
+    }
+
+    .composer textarea {
+      font-size: 16px;
+      max-height: 30dvh;
+    }
+
+    .app .composer-target-trigger .composer-target-value {
+      display: none;
+    }
+
+    .app .composer-target-trigger {
+      min-width: 32px;
+      justify-content: center;
+      padding-inline: 6px;
+    }
+
+    .app .composer-action-bar .composer-settings-summary {
+      max-width: 116px;
+    }
+
+    .app .composer-action-bar .composer-settings-trigger {
+      padding-inline: 8px;
+      gap: 4px;
+    }
+
+    .app .composer-options[data-mobile-sheet="true"] {
+      position: fixed;
+      inset: auto 8px max(8px, env(safe-area-inset-bottom, 0px)) 8px;
+      width: auto;
+      max-width: calc(100% - 16px);
+      max-height: min(
+        76dvh,
+        calc(var(--visual-viewport-height, 100dvh) - 64px)
+      );
+      border-radius: 20px;
+      padding: 14px 14px 16px;
+      box-shadow: var(--studio-elevation-modal);
+      animation: mobile-sheet-up var(--motion-surface) var(--motion-ease);
+    }
+
+    .app .composer-options[data-mobile-sheet="true"]::before {
+      content: "";
+      display: block;
+      width: 36px;
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: var(--studio-sheet-handle);
+      margin: 0 auto 10px;
+    }
+
+    .app .composer-options[data-mobile-sheet="true"]::backdrop {
+      background: var(--studio-mobile-scrim);
+      pointer-events: auto;
+    }
+
+    .app .composer-options[data-mobile-sheet="true"] > button {
+      min-height: 44px;
+      font-size: 14px;
+      padding: 10px 12px;
+    }
+
+    @keyframes mobile-sheet-up {
+      from {
+        opacity: 0;
+        transform: translateY(16px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .application-dock-slot {
+      padding-bottom: 4px;
     }
 
     .app
@@ -683,9 +782,9 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      width: 44px;
-      height: 22px;
+      gap: 4px;
+      width: 36px;
+      height: 16px;
       border-radius: var(--radius-pill);
       border: 1px solid var(--studio-border-strong);
       background-color: color-mix(
@@ -705,8 +804,8 @@
 
     .application-dock-dots > i {
       display: block;
-      width: 4px;
-      height: 4px;
+      width: 3px;
+      height: 3px;
       border-radius: 50%;
       background: var(--studio-ink-secondary);
       opacity: 0.78;
@@ -775,21 +874,49 @@
     :root[data-app-motion="reduce"]
       .app
       .application-dock-toggle:active
-      .application-dock-dots {
+      .application-dock-dots,
+    :root[data-app-motion="reduce"]
+      .app
+      .composer-options[data-mobile-sheet="true"] {
       animation: none;
       transform: none;
     }
 
     @media (prefers-reduced-motion: reduce) {
       .app .application-dock[data-mobile-expanded],
-      .app .application-dock-toggle:active .application-dock-dots {
+      .app .application-dock-toggle:active .application-dock-dots,
+      .app .composer-options[data-mobile-sheet="true"] {
         animation: none;
         transform: none;
       }
     }
   }
 
+  @media (max-width: 360px) {
+    .composer-dock {
+      padding-inline: 8px;
+    }
+    .composer {
+      padding-inline: 10px;
+    }
+    .app .composer-action-bar .composer-settings-trigger {
+      padding-inline: 4px;
+      gap: 3px;
+    }
+    .app .composer-action-bar .composer-settings-summary {
+      max-width: 66px;
+    }
+    .app
+      .composer-action-bar:has(.composer-status-slot)
+      .composer-settings-summary {
+      max-width: 52px;
+    }
+  }
+
   @media (max-width: 560px) and (pointer: coarse) {
+    .app .composer-target-trigger {
+      min-width: 44px;
+    }
     .application-dock-slot:has(
         .application-dock[data-mobile-drawer]:not([data-mobile-expanded])
       ) {

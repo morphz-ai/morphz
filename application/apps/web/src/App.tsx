@@ -153,6 +153,7 @@ import { ExchangePanel, ExchangeControls } from "./ExchangePanel.js";
 import { BrandMark } from "./BrandMark.js";
 import {
   resolveBrowserChromeColor,
+  resolveBrowserChromeScheme,
   syncBrowserChromeTheme,
 } from "./browser-chrome-theme.js";
 import {
@@ -337,7 +338,10 @@ export function App() {
     Boolean(client.boot) && (!client.initialHistoryPending || historyWaitCapped);
   useLayoutEffect(() => {
     if (freshWelcomePending || appSplashActive || (client.boot && !splashReady)) {
-      syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+      syncBrowserChromeTheme("#000000", {
+        keepSplashPaint: true,
+        colorScheme: "dark",
+      });
       return;
     }
     if (client.boot) return;
@@ -351,11 +355,21 @@ export function App() {
           welcomePending: false,
           effectiveDark: systemDark,
         }),
-        { keepSplashPaint: false },
+        {
+          keepSplashPaint: false,
+          colorScheme: resolveBrowserChromeScheme({
+            splashActive: false,
+            welcomePending: false,
+            effectiveDark: systemDark,
+          }),
+        },
       );
       return;
     }
-    syncBrowserChromeTheme("#000000", { keepSplashPaint: true });
+    syncBrowserChromeTheme("#000000", {
+      keepSplashPaint: true,
+      colorScheme: "dark",
+    });
   }, [
     freshWelcomePending,
     appSplashActive,
@@ -364,6 +378,38 @@ export function App() {
     client.authenticationRequired,
     client.error,
   ]);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const vv = window.visualViewport;
+    const root = document.documentElement;
+    const syncViewport = () => {
+      if (window.innerWidth > 560) {
+        root.style.removeProperty("--visual-viewport-height");
+        delete root.dataset.keyboardOpen;
+        return;
+      }
+      if (vv) {
+        root.style.setProperty(
+          "--visual-viewport-height",
+          `${Math.round(vv.height)}px`,
+        );
+        if (window.innerHeight - vv.height > 120) {
+          root.dataset.keyboardOpen = "true";
+        } else {
+          delete root.dataset.keyboardOpen;
+        }
+      }
+    };
+    syncViewport();
+    vv?.addEventListener("resize", syncViewport);
+    window.addEventListener("resize", syncViewport);
+    return () => {
+      vv?.removeEventListener("resize", syncViewport);
+      window.removeEventListener("resize", syncViewport);
+      root.style.removeProperty("--visual-viewport-height");
+      delete root.dataset.keyboardOpen;
+    };
+  }, []);
   useEffect(() => {
     if (!cloudBridge) return;
     let active = true;
@@ -457,6 +503,7 @@ export function App() {
           client={client}
           identity={nextIdentity}
           initialCloudState={desktopCloudState}
+          splashHolding={!splashReady || appSplashActive}
         />
       )}
       {Boolean(client.boot) && !splashReady && (
@@ -727,10 +774,12 @@ function WorkspaceNavigationHost({
   client,
   identity,
   initialCloudState,
+  splashHolding = false,
 }: {
   client: ReturnType<typeof useWorkspace>;
   identity: NavigationIdentity;
   initialCloudState?: DesktopCloudState | null;
+  splashHolding?: boolean;
 }) {
   const host = useWorkspaceNavigationHost({
     identity,
@@ -744,6 +793,7 @@ function WorkspaceNavigationHost({
           client={client}
           host={host}
           initialCloudState={initialCloudState}
+          splashHolding={splashHolding}
         />
       ) : (
         <WorkspaceConnection client={client} />
@@ -755,10 +805,12 @@ function PrivateNavigationBoundary({
   client,
   host,
   initialCloudState,
+  splashHolding = false,
 }: {
   client: ReturnType<typeof useWorkspace>;
   host: NavigationHost;
   initialCloudState?: DesktopCloudState | null;
+  splashHolding?: boolean;
 }) {
   const origin = useWorkspaceNavigationOrigin(host);
   return (
@@ -769,6 +821,7 @@ function PrivateNavigationBoundary({
         host={host}
         origin={origin}
         initialCloudState={initialCloudState}
+        splashHolding={splashHolding}
       />
     </>
   );
@@ -1017,11 +1070,13 @@ function WorkspaceApp({
   host,
   origin,
   initialCloudState = null,
+  splashHolding = false,
 }: {
   client: ReturnType<typeof useWorkspace>;
   host: NavigationHost;
   origin: NavigationOrigin;
   initialCloudState?: DesktopCloudState | null;
+  splashHolding?: boolean;
 }) {
   const questionDialogs = useRef<UserInputDialogHandle>(null);
   const [questionComposerSlot, setQuestionComposerSlot] =
@@ -1058,6 +1113,16 @@ function WorkspaceApp({
   const [showDesktopCloudEntry, setShowDesktopCloudEntry] =
     useShowDesktopCloudEntry();
   const [previewWelcomeOpen, setPreviewWelcomeOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 560px)");
+    const sync = () => {
+      if (!mq.matches) setMobileNavOpen(false);
+    };
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
   const [cloudLoginOpen, setCloudLoginOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const autoTourTriggeredRef = useRef(false);
@@ -2824,6 +2889,11 @@ function WorkspaceApp({
         }
       } else if (e.key === "Escape") {
         if (creating) return;
+        if (mobileNavOpen) {
+          e.preventDefault();
+          setMobileNavOpen(false);
+          return;
+        }
         if (
           inspectorOpen &&
           (rightInspector.mode === "overlay" ||
@@ -2847,6 +2917,7 @@ function WorkspaceApp({
     dialogueCanvas,
     contextKey,
     creating,
+    mobileNavOpen,
     mobileCollaboration,
     executions,
     understandingOpen,
@@ -2928,6 +2999,7 @@ function WorkspaceApp({
     };
   }, []);
   const splashActive = useStartupSplashActive();
+  const effectiveSplashActive = splashActive || splashHolding;
   const effectiveDark =
     prefs.appearance === "dark" ||
     (prefs.appearance === "system" && ambientEnv.systemDark);
@@ -2948,14 +3020,26 @@ function WorkspaceApp({
   useLayoutEffect(() => {
     syncBrowserChromeTheme(
       resolveBrowserChromeColor({
-        splashActive,
+        splashActive: effectiveSplashActive,
         welcomePending: previewWelcomeOpen,
         ambientBackdropMode,
         effectiveDark,
       }),
-      { keepSplashPaint: splashActive || previewWelcomeOpen },
+      {
+        keepSplashPaint: effectiveSplashActive || previewWelcomeOpen,
+        colorScheme: resolveBrowserChromeScheme({
+          splashActive: effectiveSplashActive,
+          welcomePending: previewWelcomeOpen,
+          effectiveDark,
+        }),
+      },
     );
-  }, [splashActive, previewWelcomeOpen, ambientBackdropMode, effectiveDark]);
+  }, [
+    effectiveSplashActive,
+    previewWelcomeOpen,
+    ambientBackdropMode,
+    effectiveDark,
+  ]);
   useLayoutEffect(() => {
     document.documentElement.dataset.appMotion = prefs.motion;
     window.dispatchEvent(new Event("morphz:motion-preference-changed"));
@@ -3496,24 +3580,44 @@ function WorkspaceApp({
     avatarPosterSrc: profile.media.human?.poster,
     avatarAnimated: (profile.snapshot?.human.avatar.media?.frames ?? 1) > 1,
     allowMotion: prefs.motion !== "reduce",
-    onProfile: () => setSettingsSection("profile"),
+    onProfile: () => {
+      setMobileNavOpen(false);
+      setSettingsSection("profile");
+    },
     status: connectionLabel,
     connected,
     unreadNotifications,
-    onSearch: () => setSearchOpen(true),
-    onAppearance: () => setSettingsSection("appearance"),
-    onNotifications: () => setNotificationsOpen(true),
-    onSettings: () =>
+    onSearch: () => {
+      setMobileNavOpen(false);
+      setSearchOpen(true);
+    },
+    onAppearance: () => {
+      setMobileNavOpen(false);
+      setSettingsSection("appearance");
+    },
+    onNotifications: () => {
+      setMobileNavOpen(false);
+      setNotificationsOpen(true);
+    },
+    onSettings: () => {
+      setMobileNavOpen(false);
       setSettingsSection(
         client.boot!.capabilities.modelSettings ? "models" : "appearance",
-      ),
+      );
+    },
     onCloudWorkspace:
       typeof window !== "undefined" &&
       (window.morphzDesktop?.cloud ||
         client.boot?.capabilities.cloudWorkspaceProjection)
         ? window.morphzDesktop?.cloud && !cloudState?.hasSession
-          ? () => setCloudLoginOpen(true)
-          : () => setSettingsSection("cloud")
+          ? () => {
+              setMobileNavOpen(false);
+              setCloudLoginOpen(true);
+            }
+          : () => {
+              setMobileNavOpen(false);
+              setSettingsSection("cloud");
+            }
         : undefined,
     cloudActionKind:
       typeof window !== "undefined" &&
@@ -3680,11 +3784,19 @@ function WorkspaceApp({
       data-appearance={prefs.appearance}
       data-ambient-backdrop={ambientBackdropMode}
       data-ambient-theme={ambientBackdropTheme}
+      data-mobile-nav-open={mobileNavOpen ? "true" : undefined}
       data-text-size={prefs.textSize}
       data-desktop={
         /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
       }
     >
+      {mobileNavOpen && (
+        <div
+          className="mobile-sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
       <aside
         className="sidebar"
         id="workspace-sidebar"
@@ -3700,7 +3812,10 @@ function WorkspaceApp({
               (profile.snapshot?.agent.avatar.media?.frames ?? 1) > 1
             }
             allowMotion={prefs.motion !== "reduce"}
-            onOpen={openSubjectFromLogo}
+            onOpen={(view) => {
+              setMobileNavOpen(false);
+              openSubjectFromLogo(view);
+            }}
           />
           <div className="sidebar-tools">
             {websiteHomeHref && (
@@ -3716,24 +3831,45 @@ function WorkspaceApp({
             {!websiteHomeHref && showDesktopCloudEntry && (
               <DesktopCloudMenu
                 state={cloudState}
-                onOpenSettings={() => setSettingsSection("cloud")}
+                onOpenSettings={() => {
+                  setMobileNavOpen(false);
+                  setSettingsSection("cloud");
+                }}
                 onHide={() => setShowDesktopCloudEntry(false)}
               />
             )}
             <AppearanceMenu
               prefs={prefs}
               onPreference={prefer}
-              onSettings={() => setSettingsSection("appearance")}
+              onSettings={() => {
+                setMobileNavOpen(false);
+                setSettingsSection("appearance");
+              }}
             />
             <Notifications
               client={client}
-              onOpen={openUser}
-              onSettings={() => setSettingsSection("notifications")}
+              onOpen={(id) => {
+                setMobileNavOpen(false);
+                void openUser(id);
+              }}
+              onSettings={() => {
+                setMobileNavOpen(false);
+                setSettingsSection("notifications");
+              }}
               open={notificationsOpen}
               onOpenChange={setNotificationsOpen}
               onUnreadChange={setUnreadNotifications}
             />
             <ProfileMenu {...profileMenu} compact />
+            <Button
+              variant="ghost"
+              size="icon"
+              className="mobile-sidebar-close"
+              aria-label="关闭导航菜单"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              <X aria-hidden="true" />
+            </Button>
           </div>
         </div>
         <div className="sidebar-navigation">
@@ -3742,7 +3878,10 @@ function WorkspaceApp({
             <Button
               unstyled
               className="sidebar-search"
-              onClick={() => setSearchOpen(true)}
+              onClick={() => {
+                setMobileNavOpen(false);
+                setSearchOpen(true);
+              }}
               aria-label="搜索资料"
               title={`搜索资料 (${mac ? "⌘K" : "Ctrl+K"})`}
             >
@@ -3763,6 +3902,7 @@ function WorkspaceApp({
                   }
                   title={labels[view]}
                   onClick={() => {
+                    setMobileNavOpen(false);
                     if (view === "desk" && prefs.view === "desk") {
                       const desk = personalSpace("desk");
                       navigate("desk");
@@ -3793,7 +3933,10 @@ function WorkspaceApp({
               <Button
                 unstyled
                 aria-label="新建项目"
-                onClick={() => setCreating("project")}
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  setCreating("project");
+                }}
               >
                 <Plus />
               </Button>
@@ -3840,9 +3983,18 @@ function WorkspaceApp({
                     defaultConversationId={
                       sharedDefault ? defaultConversation! : p.id
                     }
-                    onOpen={() => openProject(p.id)}
-                    onSelect={(id) => selectConversation(p.id, id)}
-                    onCreate={(title) => createProjectConversation(p.id, title)}
+                    onOpen={() => {
+                      setMobileNavOpen(false);
+                      openProject(p.id);
+                    }}
+                    onSelect={(id) => {
+                      setMobileNavOpen(false);
+                      selectConversation(p.id, id);
+                    }}
+                    onCreate={(title) => {
+                      setMobileNavOpen(false);
+                      return createProjectConversation(p.id, title);
+                    }}
                     onManage={manageProject}
                     onDiscardDraft={discardConversationDraft}
                     discardedDrafts={Object.values(discardedDrafts)
@@ -3856,6 +4008,7 @@ function WorkspaceApp({
                   unstyled
                   className="project-archive-directory"
                   onClick={() => {
+                    setMobileNavOpen(false);
                     writeLocal("project-directory", {
                       query: "",
                       sort: "recent",
@@ -3937,6 +4090,8 @@ function WorkspaceApp({
             length: trail.current.places.length,
           }}
           sidebarExpanded={prefs.sidebar}
+          mobileMenuOpen={mobileNavOpen}
+          mobileMenuBadge={inboxCount > 0 || unreadNotifications > 0}
           slots={{
             application: setToolbarTarget,
             page: setPageToolbarTarget,
@@ -3949,6 +4104,7 @@ function WorkspaceApp({
             ) : null
           }
           onToggleSidebar={() => prefer({ sidebar: !prefs.sidebar })}
+          onToggleMobileMenu={() => setMobileNavOpen((prev) => !prev)}
           onTravel={travel}
           onNavigateView={() => navigate(prefs.view)}
           onOpenProject={() => openProject(project.id)}

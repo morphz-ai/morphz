@@ -130,6 +130,22 @@ export function ComposerOptions({
         width: Math.min(innerWidth, vv?.width ?? innerWidth) / zoom,
         height: Math.min(innerHeight, vv?.height ?? innerHeight) / zoom,
       };
+      const nestedInPopover = Boolean(
+        trigger.current?.closest(".composer-options"),
+      );
+      const isMobileSheet =
+        viewport.width <= 560 && !matchTriggerWidth && !nestedInPopover;
+      if (isMobileSheet) {
+        element.dataset.mobileSheet = "true";
+        element.style.width = "";
+        element.style.minWidth = "";
+        element.style.maxWidth = "";
+        element.style.maxHeight = "";
+        element.style.left = "";
+        element.style.top = "";
+        return;
+      }
+      delete element.dataset.mobileSheet;
       const sideSpace = viewport.width - anchor.right - 16;
       const right = placement === "right" && sideSpace >= 160;
       element.style.width = matchTriggerWidth
@@ -192,6 +208,19 @@ export function ComposerOptions({
       (target.contains(element) ||
         Boolean(trigger.current && target.contains(trigger.current)));
     const onPointerDown = (event: PointerEvent) => {
+      if (element.dataset.mobileSheet === "true" && event.target === element) {
+        const rect = element.getBoundingClientRect();
+        const outside =
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom;
+        if (outside) {
+          pointerInside = false;
+          setOpen(false);
+          return;
+        }
+      }
       if (isInside(event.target)) {
         pointerInside = true;
       } else {
@@ -229,6 +258,7 @@ export function ComposerOptions({
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
+      delete element.dataset.mobileSheet;
       element.hidePopover();
       element.removeEventListener("keydown", escape);
       resize.disconnect();

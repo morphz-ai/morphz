@@ -144,8 +144,8 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
     "inline code is not a block",
   );
   const before = await block.boundingBox();
-  await block.getByRole("button", { name: "复制" }).click();
-  await block.getByRole("button", { name: "已复制" }).waitFor();
+  await block.getByRole("button", { name: "复制", exact: true }).click();
+  await block.getByRole("button", { name: "已复制", exact: true }).waitFor();
   assert.deepEqual(
     await block.boundingBox(),
     before,
@@ -188,14 +188,16 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
       scrollMid.copyBottom <= scrollMid.containerBottom + 1,
     `sticky copy button stayed in viewport when scrolled halfway: ${JSON.stringify(scrollMid)}`,
   );
-  await block.getByRole("button", { name: "复制" }).click();
-  await block.getByRole("button", { name: "已复制" }).waitFor();
+  await block.getByRole("button", { name: "复制", exact: true }).click();
+  await block.getByRole("button", { name: "已复制", exact: true }).waitFor();
   assert.equal(
     await page.evaluate(
       () => Reflect.get(window, "blockFixture").copied.at(-1)[1],
     ),
     tallHtml + "\n",
   );
+  await block.locator(".markdown-code-footer-copy").click();
+  await block.locator(".markdown-code-footer-copy[data-state='copied']").waitFor();
   await block.getByRole("button", { name: "收起" }).click();
   await block.getByRole("button", { name: "展开", exact: true }).waitFor();
   await block.getByRole("button", { name: "展开", exact: true }).click();
@@ -207,9 +209,9 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
       "第二块\n    literal <b>text</b>",
     );
   });
-  await block.getByRole("button", { name: "复制" }).waitFor();
-  await block.getByRole("button", { name: "复制" }).click();
-  await block.getByRole("button", { name: "已复制" }).waitFor();
+  await block.getByRole("button", { name: "复制", exact: true }).waitFor();
+  await block.getByRole("button", { name: "复制", exact: true }).click();
+  await block.getByRole("button", { name: "已复制", exact: true }).waitFor();
   assert.deepEqual(
     await page.evaluate(() =>
       Reflect.get(window, "blockFixture").copied.at(-1),
@@ -225,16 +227,16 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
     Reflect.get(window, "blockFixture").setMode("failure");
     Reflect.get(window, "blockFixture").setText("失败后可重试");
   });
-  await block.getByRole("button", { name: "复制" }).click();
-  await block.getByRole("button", { name: "重试" }).waitFor();
+  await block.getByRole("button", { name: "复制", exact: true }).click();
+  await block.getByRole("button", { name: "重试", exact: true }).waitFor();
   await page.evaluate(() => Reflect.get(window, "blockFixture").setMode("ok"));
-  await block.getByRole("button", { name: "重试" }).click();
-  await block.getByRole("button", { name: "已复制" }).waitFor();
+  await block.getByRole("button", { name: "重试", exact: true }).click();
+  await block.getByRole("button", { name: "已复制", exact: true }).waitFor();
   await page.evaluate(() => {
     Reflect.get(window, "blockFixture").setMode("pending");
     Reflect.get(window, "blockFixture").setText("旧内容的延迟复制");
   });
-  await block.getByRole("button", { name: "复制" }).click();
+  await block.getByRole("button", { name: "复制", exact: true }).click();
   await expect(block.locator(".markdown-code-copy")).toHaveAttribute(
     "data-state",
     "copying",
@@ -255,7 +257,7 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
       ),
   );
   assert.equal(
-    await block.getByRole("button", { name: "已复制" }).count(),
+    await block.getByRole("button", { name: "已复制", exact: true }).count(),
     0,
     "late copy completion does not mark replaced text as copied",
   );
