@@ -290,19 +290,15 @@ function Link({
                     }
                   }
                   if (canOpenLocally && localPath) {
-                    try {
-                      const result =
-                        await window.morphzDesktop.openLocalFile(localPath);
-                      if (result.action === "revealed")
-                        setError(
-                          "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。",
-                        );
-                      return;
-                    } catch (localError) {
-                      if (!resourceScope || !openRemoteFile) {
-                        throw localError;
-                      }
-                    }
+                    // Routing chose this local file. Preserve its own failure
+                    // instead of silently reading the same path on another node.
+                    const result =
+                      await window.morphzDesktop.openLocalFile(localPath);
+                    if (result.action === "revealed")
+                      setError(
+                        "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。",
+                      );
+                    return;
                   }
                   if (resourceScope && openRemoteFile) {
                     await openRemoteFile({

@@ -109,6 +109,11 @@ test("old message raw/inline IDs resolve authorized current content; exact revis
 test("native path bridge is click-only, decodes once, reports errors, and preserves the composer and page", async ({
   page,
 }, info) => {
+  const fileReads: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/session-files/read")
+      fileReads.push(request.method());
+  });
   await page.addInitScript(() => {
     const calls: string[] = [];
     Reflect.set(window, "resourceFileCalls", calls);
@@ -124,6 +129,7 @@ test("native path bridge is click-only, decodes once, reports errors, and preser
     } as typeof window.morphzDesktop;
   });
   const { root, inputs } = await prepare(page);
+  const sourceURL = page.url();
   // Use the actual shared composer, not a test-only input.
   const input = page.locator("textarea").filter({ visible: true }).last();
   await input.fill("TEST 未发送草稿必须保持");
@@ -140,7 +146,17 @@ test("native path bridge is click-only, decodes once, reports errors, and preser
   await root.getByRole("button", { name: "不存在文件", exact: true }).click();
   await expect(root.getByRole("alert")).toContainText("文件不存在或已移动");
   await expect(root.getByRole("alert")).not.toContainText("remote method");
+  await expect(root.getByRole("dialog")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "resourceFileCalls")),
+  ).toEqual([
+    "/tmp/TEST 资源 中文.md",
+    "/tmp/TEST 100% #?.txt",
+    "/tmp/TEST-missing-resource.txt",
+  ]);
+  expect(fileReads).toEqual([]);
   await expect(input).toHaveValue("TEST 未发送草稿必须保持");
+  expect(page.url()).toBe(sourceURL);
   expect(inputs()).toBe(0);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 960 });
