@@ -892,6 +892,9 @@ export class HttpApplicationClient {
         path = "/api/attachments";
         post();
         headers["X-File-Name"] = encodeURIComponent(String(p.name));
+        if (typeof p.mime === "string" && p.mime.trim()) {
+          headers["X-File-Mime"] = p.mime.trim().slice(0, 128);
+        }
         data = binary(p.data);
         break;
       }

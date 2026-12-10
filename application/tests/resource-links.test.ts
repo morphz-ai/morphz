@@ -11,6 +11,8 @@ import {
   resourceLinkError,
   relativeFileLink,
   resolveWorkspaceFileLink,
+  sessionPermissionsReadScope,
+  targetFileLink,
 } from "../apps/web/src/resource-links.js";
 
 const styles = registerHooks({
@@ -158,4 +160,87 @@ test("resource URL validation rejects ambiguous protocols, shares, credentials a
     "/tmp/100% #1?.md",
   );
   assert.equal(literalResourceLink(`key=${id}`), null);
+});
+
+test("target-qualified morphz://file links parse, preserve inline code display, and reject unsafe paths", () => {
+  const utf8Uri =
+    "morphz://file/target-node_3240-workspace?path=%2Fworkspace%2F%E5%B0%8F%E9%9B%A8%E7%9A%84%E4%BE%BF%E7%AD%BE-20261210.txt";
+  assert.deepEqual(targetFileLink(utf8Uri), {
+    targetId: "target-node_3240-workspace",
+    path: "/workspace/小雨的便签-20261210.txt",
+  });
+  assert.deepEqual(
+    targetFileLink("morphz://file/target-mini-m4?path=logs%2Fbuild%20(1).log"),
+    {
+      targetId: "target-mini-m4",
+      path: "logs/build (1).log",
+    },
+  );
+  assert.equal(literalResourceLink(utf8Uri), utf8Uri);
+
+  for (const invalid of [
+    "morphz://file/bad/extra?path=%2Ftmp%2Fa.txt",
+    "morphz://file/target-m4?other=1&path=%2Ftmp%2Fa.txt",
+    "morphz://file/target-m4?path=%2Ftmp%2Fdir%2F",
+    "morphz://file/target-m4?path=..%2Fsecret.txt",
+    "morphz://file/target-m4?path=%2F%2Fserver%2Fshare.txt",
+    "morphz://user@file/target-m4?path=%2Ftmp%2Fa.txt",
+    "morphz://file/target-m4?path=%2Ftmp%2Fa.txt#frag",
+  ]) {
+    assert.equal(targetFileLink(invalid), null, invalid);
+  }
+
+  const html = render(
+    `[\`/workspace/小雨的便签-20261210.txt\`](${utf8Uri}) 和 [本机报告](morphz://file/target-m4?path=%2FUsers%2Fshafreeck%2Freport.md)`,
+  );
+  assert.equal((html.match(/markdown-file-link/g) ?? []).length, 2);
+  assert.match(html, /<code>\/workspace\/小雨的便签-20261210\.txt<\/code>/);
+  assert.match(html, />本机报告<\/button>/);
+});
+
+test("plain-text absolute file paths become clickable without misclassifying URLs, ratios or API routes", () => {
+  const html = render(
+    [
+      "哥哥，HTML 建好了 👇",
+      "",
+      "/workspace/xiaoyu-page.html",
+      "位置：/workspace/小雨的便签-20261210.txt。",
+      "Windows 报告：C:\\Users\\demo\\report.html",
+      "普通网址 https://example.com/workspace/xiaoyu-page.html",
+      "日期 2026/12/10，比例 HTTP/2，相对 A/B/c.txt，接口 /api/assets/a.png 和 /artifacts/a.txt",
+    ].join("\n"),
+  );
+  assert.equal((html.match(/markdown-file-link/g) ?? []).length, 3);
+  assert.match(html, />\/workspace\/xiaoyu-page\.html<\/button>/);
+  assert.match(html, />\/workspace\/小雨的便签-20261210\.txt<\/button>/);
+  assert.match(html, />C:\\Users\\demo\\report\.html<\/button>/);
+  assert.match(
+    html,
+    /href="https:\/\/example\.com\/workspace\/xiaoyu-page\.html"/,
+  );
+  assert.doesNotMatch(html, /markdown-file-link[^>]*>\/api\/assets\/a\.png/);
+  assert.doesNotMatch(html, /markdown-file-link[^>]*>\/artifacts\/a\.txt/);
+});
+
+test("sessionPermissionsReadScope strips threadId/rootTurnId so /api/session-permissions query never fails validation", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const fullScope = {
+    projectId: "proj-1",
+    conversationId: "conv-1",
+    threadId: "thread-1",
+    rootTurnId: "turn-1",
+  };
+  assert.deepEqual(sessionPermissionsReadScope(fullScope), {
+    projectId: "proj-1",
+    conversationId: "conv-1",
+  });
+  const safeMarkdownSource = readFileSync(
+    resolve("apps/web/src/SafeMarkdown.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    safeMarkdownSource,
+    /applicationCall\(\s*["']session-permissions\.read["']\s*,\s*resourceScope\s*[,)]/,
+  );
 });

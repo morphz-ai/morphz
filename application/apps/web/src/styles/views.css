@@ -3239,8 +3239,30 @@ body:has(dialog[open]) .cognitive-application-frame {
 .tool-details {
   padding: 4px 0 8px 21px;
 }
+.tool-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .tool-detail-label {
   font-size: 11px;
+}
+.app .inline-pre-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--studio-muted);
+  font-size: 11px;
+}
+.app .inline-pre-copy:hover {
+  background: var(--studio-hover);
+  color: var(--studio-ink);
 }
 .tool-details pre {
   white-space: pre-wrap;
@@ -3369,7 +3391,8 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .conversation-return {
   position: sticky;
-  bottom: 0;
+  bottom: 12px;
+  z-index: 4;
   height: 0;
   display: flex;
   justify-content: center;
@@ -3381,12 +3404,24 @@ body:has(dialog[open]) .cognitive-application-frame {
   display: block;
   margin: 0 auto;
   pointer-events: auto;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  box-shadow: 0 4px 20px var(--shadow);
+  background-color: color-mix(
+    in oklab,
+    var(--studio-surface-popover) 94%,
+    var(--paper)
+  );
+  border: 1px solid var(--studio-border-strong);
+  box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
   border-radius: 20px;
   font-size: 12px;
   padding: 6px 12px;
+}
+@media (max-width: 560px) {
+  .conversation-return {
+    bottom: 28px;
+    z-index: 5;
+  }
 }
 .composer-writing {
   width: 100%;
@@ -9245,6 +9280,25 @@ summary:focus-visible {
   font-size: 11px;
   line-height: 1.4;
 }
+.execution-activity-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.execution-activity-target > svg {
+  flex: none;
+  color: var(--muted);
+}
+.execution-activity-target > .execution-target-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .execution-activity-row > svg {
   align-self: center;
   flex-shrink: 0;
@@ -9400,6 +9454,25 @@ summary:focus-visible {
   display: block;
   max-height: 240px;
   overflow: auto;
+}
+.execution-command-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.execution-command-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+}
+.execution-command-actions > button:hover {
+  color: var(--ink);
 }
 .execution-command > button {
   display: block;
@@ -9900,6 +9973,23 @@ summary:focus-visible {
   gap: 4px;
   margin-bottom: 10px;
   border-bottom: 1px solid var(--hairline);
+}
+.workspace .execution-data-copy {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--studio-muted);
+  font-size: 11px;
+}
+.workspace .execution-data-copy:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 .workspace .execution-data-modes > button {
   min-height: 28px;

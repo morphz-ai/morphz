@@ -66,6 +66,7 @@ export function useConversationViewportState({
   const following = useRef(saved?.following ?? true);
   const initialized = useRef(false);
   const revealed = useRef(saved?.revealed ?? revealInputId);
+  const programmaticScrollTop = useRef<number | null>(null);
   const [awayFromLatest, setAwayFromLatest] = useState(!following.current);
   return {
     scroller,
@@ -84,6 +85,7 @@ export function useConversationViewportState({
       following,
       initialized,
       revealed,
+      programmaticScrollTop,
       positionKey,
       saved,
       setLoadingEarlier,
@@ -146,6 +148,7 @@ export function useConversationViewportCommit(
     following,
     initialized,
     revealed,
+    programmaticScrollTop,
     positionKey,
     saved,
     setLoadingEarlier,
@@ -218,6 +221,15 @@ export function useConversationViewportCommit(
     }
     setAwayFromLatest(!following.current);
   }
+  const followBottom = (el: HTMLElement) => {
+    const beforeTop = el.scrollTop;
+    el.scrollTop = el.scrollHeight;
+    const afterTop = el.scrollTop;
+    if (afterTop !== beforeTop) {
+      programmaticScrollTop.current = afterTop;
+    }
+    return afterTop;
+  };
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -225,6 +237,7 @@ export function useConversationViewportCommit(
       initialized.current = false;
       following.current = saved?.following ?? true;
       revealed.current = saved?.revealed ?? revealInputId;
+      programmaticScrollTop.current = null;
       previousPositionKey.current = positionKey;
     }
     // Initial restore and explicit navigation must settle before paint. Normal
@@ -234,11 +247,14 @@ export function useConversationViewportCommit(
     const commitPosition =
       !initialized.current ||
       (!!revealInputId && revealed.current !== revealInputId);
-    if (!initialized.current && saved) el.scrollTop = saved.top;
+    if (!initialized.current && saved) {
+      programmaticScrollTop.current = null;
+      el.scrollTop = saved.top;
+    }
     if (revealInputId && revealed.current !== revealInputId)
       following.current = true;
     if (following.current && commitPosition) {
-      el.scrollTop = el.scrollHeight;
+      followBottom(el);
     }
     revealed.current = revealInputId;
     initialized.current = true;
@@ -255,6 +271,7 @@ export function useConversationViewportCommit(
     const old = prependPosition.current;
     if (!el || !old || old.key !== positionKey || loadingEarlier) return;
     following.current = false;
+    programmaticScrollTop.current = null;
     el.scrollTop = old.top + el.scrollHeight - old.height;
     positions.set(positionKey, {
       top: el.scrollTop,
@@ -278,21 +295,42 @@ export function useConversationViewportCommit(
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    const observed = new WeakSet<Element>();
+    let observedContent: Element | null = null;
     const observer = new ResizeObserver(() => {
       if (following.current) {
-        el.scrollTop = el.scrollHeight;
+        const top = followBottom(el);
         positions.set(positionKey, {
-          top: el.scrollTop,
+          top,
           following: true,
           revealed: revealed.current,
         });
       }
     });
+    const observeContent = () => {
+      if (observedContent?.isConnected) return;
+      const content = el.querySelector(".conversation-messages");
+      if (content) {
+        observedContent = content;
+        if (!observed.has(content)) {
+          observed.add(content);
+          observer.observe(content);
+        }
+      } else {
+        observedContent = null;
+      }
+    };
     observer.observe(el);
-    const content = el.querySelector(".conversation-messages");
-    if (content) observer.observe(content);
-    return () => observer.disconnect();
-  }, [contentVersion, positionKey]);
+    observeContent();
+    const mutations = new MutationObserver(() => {
+      observeContent();
+    });
+    mutations.observe(el, { childList: true, subtree: true });
+    return () => {
+      mutations.disconnect();
+      observer.disconnect();
+    };
+  }, [positionKey]);
   useLayoutEffect(() => {
     if (!quoteReveal || revealedQuote.current === quoteReveal.token) return;
     const quote = quoteReveal.quote.source;
@@ -338,6 +376,7 @@ export function useConversationViewportCommit(
     revealedQuote.current = quoteReveal.token;
     // A source jump is explicit navigation, not a request to follow new output.
     following.current = false;
+    programmaticScrollTop.current = null;
     el!.scrollTop +=
       message.getBoundingClientRect().top -
       el!.getBoundingClientRect().top -
@@ -366,6 +405,20 @@ export function useConversationViewportCommit(
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
+    const expectedTop = programmaticScrollTop.current;
+    if (expectedTop !== null) {
+      programmaticScrollTop.current = null;
+      // Ignore the async scroll event queued by our own followBottom write so
+      // subsequent stream growth before the event fires does not falsely exit follow mode.
+      if (following.current && Math.abs(el.scrollTop - expectedTop) <= 1.5) {
+        positions.set(positionKey, {
+          top: el.scrollTop,
+          following: true,
+          revealed: revealed.current,
+        });
+        return;
+      }
+    }
     const previousTop = positions.get(positionKey)?.top;
     following.current = shouldFollow(
       el.scrollHeight - el.clientHeight - el.scrollTop,
@@ -388,8 +441,15 @@ export function useConversationViewportCommit(
   };
   const returnLatest = () => {
     following.current = true;
-    if (scroller.current)
-      scroller.current.scrollTop = scroller.current.scrollHeight;
+    const el = scroller.current;
+    if (el) {
+      const top = followBottom(el);
+      positions.set(positionKey, {
+        top,
+        following: true,
+        revealed: revealed.current,
+      });
+    }
     updateLatestIndicator();
   };
   return { loadEarlier, onScroll, returnLatest };
@@ -424,8 +484,14 @@ export function useConversationMessageReveal(
   },
 ) {
   const { scroller } = messageViewport;
-  const { following, positions, positionKey, revealed, setAwayFromLatest } =
-    messageViewport[viewportRegistration];
+  const {
+    following,
+    positions,
+    positionKey,
+    revealed,
+    programmaticScrollTop,
+    setAwayFromLatest,
+  } = messageViewport[viewportRegistration];
   const complete = useRef<string | null>(null),
     loading = useRef<string | null>(null);
   const latest = useRef({
@@ -451,6 +517,7 @@ export function useConversationMessageReveal(
       } else if (hasEarlierHistory && loading.current !== request.token) {
         loading.current = request.token;
         following.current = false;
+        programmaticScrollTop.current = null;
         setAwayFromLatest(true);
         const current = () =>
           scroller.current === el &&
@@ -481,6 +548,7 @@ export function useConversationMessageReveal(
     }
     complete.current = request.token;
     following.current = false;
+    programmaticScrollTop.current = null;
     el.scrollTop +=
       target.getBoundingClientRect().top - el.getBoundingClientRect().top - 24;
     setAwayFromLatest(true);

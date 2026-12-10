@@ -51,8 +51,8 @@ function deferred(kind,label,id){let accept,reject;const promise=new Promise((a,
 function readEarlier(label,immediate){if(!immediate)return deferred('earlier',label,null);requests.push({kind:'earlier',label,id:null,settled:true});events.push(['earlier',label,null]);return Promise.resolve();}
 function Fixture({initial}) {
  const [config,setConfig]=useState({scope:'conversation-A',focus:null,reveal:null,quote:null,earlier:false,immediateEarlier:false,composer:'focus',epoch:0,readEpoch:0,...initial});
- const [messages,setMessages]=useState(viewportMessages()),[mounted,setMounted]=useState(true),[toolbar,setToolbar]=useState(null),[tick,setTick]=useState(0);
- const state=initialWorkspace(viewportTime); state.inputs=[viewportInput('input-A'),viewportInput('input-B','object-B')];
+ const [messages,setMessages]=useState(initial.empty?[]:viewportMessages()),[mounted,setMounted]=useState(true),[toolbar,setToolbar]=useState(null),[tick,setTick]=useState(0);
+ const state=initialWorkspace(viewportTime); state.inputs=initial.empty?[]:[viewportInput('input-A'),viewportInput('input-B','object-B')];
  const runtime={...disconnectedRuntime,messages};
  const label=config.scope+':'+config.epoch;
  const client={boot:{workspace:state,runtime,outputs:[],scriptOutputs:[],localSavedInputIds:[],localInputSubmissions:{},actantId:'human'},online:true,contentCatalog:[],contentVersionTitle:()=>null,
@@ -950,6 +950,157 @@ test(
               value.requests,
               unavailable(value),
             ]);
+          },
+        );
+      if (!migration)
+        await context.test(
+          lane +
+            ": streaming growth with delayed native scroll event preserves auto-follow without layout reads",
+          async () => {
+            phase = "streaming async scroll race";
+            await reset();
+            let value = await settle(page);
+            assert.equal(value.observerActive, 1);
+            await call(page, "holdNativeScroll");
+            try {
+              await run("append", {
+                id: "stream-chunk-1",
+                text: "First streaming chunk ".repeat(25),
+                inputId: "input-A",
+              });
+              value = await settle(page);
+              assert.equal(
+                await page.evaluate(() =>
+                  Reflect.get(window, "viewportFixture").commitGeometryReads(),
+                ),
+                0,
+                "streaming growth must not synchronously read scrollHeight during commit",
+              );
+              near(
+                value.top! + value.clientHeight!,
+                value.height!,
+                "first streaming chunk follows to bottom",
+              );
+              assert(
+                (await page.evaluate(() =>
+                  Reflect.get(window, "viewportFixture").nativeScrollQueued(),
+                )) >= 1,
+                "ResizeObserver followBottom queued a native scroll event",
+              );
+              // Append another >48px chunk and deliver the delayed native scroll
+              // event before ResizeObserver runs for chunk 2.
+              await page.evaluate(() => {
+                const fixture = Reflect.get(window, "viewportFixture");
+                fixture.run("append", {
+                  id: "stream-chunk-2",
+                  text: "Second long streaming chunk ".repeat(60),
+                  inputId: "input-A",
+                });
+                fixture.flushNativeScroll();
+              });
+            } finally {
+              // Ensure held scroll listener is always released even if an assertion above fails.
+              await page.evaluate(() =>
+                Reflect.get(window, "viewportFixture").flushNativeScroll(),
+              );
+            }
+            value = await settle(page);
+            assert.equal(
+              position(value).following,
+              true,
+              "delayed native scroll event must not exit follow mode: " +
+                JSON.stringify(value),
+            );
+            assert.equal(value.away, false);
+            assert.equal(value.observerActive, 1);
+            near(
+              value.top! + value.clientHeight!,
+              value.height!,
+              "second chunk stays pinned to bottom after delayed native scroll event",
+            );
+            await run("append", {
+              id: "stream-chunk-3",
+              text: "Third streaming chunk ".repeat(40),
+              inputId: "input-A",
+            });
+            value = await settle(page);
+            near(
+              value.top! + value.clientHeight!,
+              value.height!,
+              "subsequent chunks continue auto-following",
+            );
+            assert.equal(value.observerActive, 1);
+            await call(page, "scroll", 160);
+            value = await settle(page);
+            assert.equal(position(value).following, false);
+            assert.equal(value.away, true);
+            await run("append", {
+              id: "stream-chunk-4",
+              text: "Fourth chunk while user reads earlier output ".repeat(30),
+              inputId: "input-A",
+            });
+            value = await settle(page);
+            near(
+              value.top!,
+              160,
+              "manual upward scroll pauses follow mode during further streaming",
+            );
+            await page.locator(".new-exchange").click();
+            value = await settle(page);
+            assert.equal(position(value).following, true);
+            assert.equal(value.away, false);
+            near(
+              value.top! + value.clientHeight!,
+              value.height!,
+              "clicking return-latest resumes following at the bottom",
+            );
+          },
+        );
+      if (!migration)
+        await context.test(
+          lane +
+            ": empty conversation observes newly mounted message container and follows long first reply",
+          async () => {
+            phase = "empty mount follow";
+            await reset({ empty: true });
+            let value = await settle(page);
+            assert.equal(value.observerActive, 1);
+            assert.equal(
+              await page.locator(".conversation-messages").count(),
+              0,
+            );
+            await run("append", {
+              id: "first-long-reply",
+              text: "First long streamed reply ".repeat(90),
+              inputId: "input-A",
+            });
+            value = await settle(page);
+            assert.equal(position(value).following, true);
+            assert.equal(value.away, false);
+            assert.equal(value.observerActive, 1);
+            near(
+              value.top! + value.clientHeight!,
+              value.height!,
+              "first long message follows to the bottom via MutationObserver + ResizeObserver",
+            );
+            await run("append", {
+              id: "second-long-reply",
+              text: "Second long streamed reply ".repeat(50),
+              inputId: "input-A",
+            });
+            value = await settle(page);
+            assert.equal(
+              await page.evaluate(() =>
+                Reflect.get(window, "viewportFixture").commitGeometryReads(),
+              ),
+              0,
+            );
+            assert.equal(value.observerActive, 1);
+            near(
+              value.top! + value.clientHeight!,
+              value.height!,
+              "following continues cleanly on subsequent messages",
+            );
           },
         );
       assert.deepEqual(errors, [], lane + " browser errors");

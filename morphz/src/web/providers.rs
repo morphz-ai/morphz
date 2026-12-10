@@ -955,6 +955,18 @@ pub(super) fn oauth_provider_setup(
             secret_backend: Some(secret_backend.to_string()),
             account_label: "Kimi".to_string(),
         },
+        "kimi-ai" => OAuthProviderSetup {
+            provider_id: "kimi-code-ai".to_string(),
+            provider_adapter: "kimi-code".to_string(),
+            protocol: ModelProtocol::OpenaiChat,
+            base_url: "https://api.kimi.ai/coding/v1".to_string(),
+            account_id,
+            auth_adapter: "kimi-ai-oauth".to_string(),
+            login_adapter: None,
+            credential_ref,
+            secret_backend: Some(secret_backend.to_string()),
+            account_label: "Kimi (kimi.ai)".to_string(),
+        },
         "claude" | "anthropic" => OAuthProviderSetup {
             provider_id: "claude-subscription".to_string(),
             provider_adapter: "claude-code".to_string(),
@@ -1006,6 +1018,10 @@ pub(super) fn oauth_provider_setup_service_descriptors() -> Vec<OAuthProviderSet
         OAuthProviderSetupServiceDescriptor {
             id: "kimi",
             auth_adapter: "kimi-oauth",
+        },
+        OAuthProviderSetupServiceDescriptor {
+            id: "kimi-ai",
+            auth_adapter: "kimi-ai-oauth",
         },
         OAuthProviderSetupServiceDescriptor {
             id: "anthropic",

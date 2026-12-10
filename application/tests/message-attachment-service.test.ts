@@ -180,7 +180,89 @@ test("Desktop bridge and Web HTTP upload and preview the same attachment without
     );
     assert.equal(fetched.status, 200);
     assert.equal(fetched.headers.get("content-type"), "text/plain");
+    assert.equal(
+      fetched.headers.get("content-security-policy"),
+      "sandbox; default-src 'none'",
+    );
+    assert.equal(fetched.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(fetched.headers.get("content-disposition"), null);
     assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), bytes);
+
+    // Arbitrary file types (HTML, JSON, Office docx, ZIP, unknown binary) upload cleanly,
+    // and active web content (HTML/SVG) is isolated with Content-Disposition: attachment + CSP sandbox.
+    const arbitraryCases = [
+      {
+        name: "unsafe.html",
+        bytes: Buffer.from("<script>alert(1)</script>"),
+        expectedMime: "text/html",
+        expectDownloadDisposition: true,
+      },
+      {
+        name: "icon.svg",
+        bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+        expectedMime: "image/svg+xml",
+        expectDownloadDisposition: true,
+      },
+      {
+        name: "config.json",
+        bytes: Buffer.from('{"ok":true}\n'),
+        expectedMime: "application/json",
+        expectDownloadDisposition: true,
+      },
+      {
+        name: "report.docx",
+        bytes: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]),
+        expectedMime:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        expectDownloadDisposition: true,
+      },
+      {
+        name: "archive.zip",
+        bytes: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff]),
+        expectedMime: "application/zip",
+        expectDownloadDisposition: true,
+      },
+      {
+        name: "raw.custombin",
+        mime: "application/x-custom-model",
+        bytes: Buffer.from([0x00, 0x01, 0x02, 0x03]),
+        expectedMime: "application/x-custom-model",
+        expectDownloadDisposition: true,
+      },
+    ];
+    for (const item of arbitraryCases) {
+      const res = (await web.call(
+        "attachment.add",
+        {
+          name: item.name,
+          ...(item.mime ? { mime: item.mime } : {}),
+          data: item.bytes,
+        },
+        { identityGeneration: webBoot.csrfToken },
+      )) as { assetId: string; mime: string };
+      assert.equal(res.mime, item.expectedMime, item.name);
+      const downloaded = await fetch(
+        `http://127.0.0.1:${port}/api/attachments/${res.assetId}`,
+      );
+      assert.equal(downloaded.status, 200);
+      assert.equal(downloaded.headers.get("content-type"), item.expectedMime);
+      assert.equal(
+        downloaded.headers.get("content-security-policy"),
+        "sandbox; default-src 'none'",
+      );
+      assert.equal(
+        downloaded.headers.get("x-content-type-options"),
+        "nosniff",
+      );
+      assert.equal(
+        downloaded.headers.get("content-disposition"),
+        item.expectDownloadDisposition ? "attachment" : null,
+      );
+      assert.deepEqual(
+        Buffer.from(await downloaded.arrayBuffer()),
+        item.bytes,
+      );
+    }
     assertNoLegacyBusinessTables(join(directory, "workspace.sqlite"));
   } finally {
     local.close();

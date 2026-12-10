@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { FileText } from "lucide-react";
+import { Check, Copy, Download, FileText } from "lucide-react";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import { cellFetch, resolveCellUrlSync } from "./cell-direct.js";
+import { copyText } from "./clipboard-text.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
 import {
   Button,
@@ -15,6 +16,38 @@ const PdfAttachment = lazy(() =>
   import("./PdfReader.js").then((m) => ({ default: m.PdfAttachment })),
 );
 
+const SAFE_RASTER_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+]);
+
+function isRasterImageMime(mime?: string): boolean {
+  if (!mime) return true;
+  return SAFE_RASTER_IMAGE_MIMES.has(mime.toLowerCase());
+}
+
+function isTextLikeMime(mime?: string): boolean {
+  if (!mime) return false;
+  const lower = mime.toLowerCase();
+  return (
+    lower.startsWith("text/") ||
+    lower === "application/json" ||
+    lower === "application/x-ndjson" ||
+    lower === "application/xml" ||
+    lower === "application/yaml" ||
+    lower === "application/javascript" ||
+    lower === "application/typescript" ||
+    lower === "image/svg+xml" ||
+    lower.endsWith("+json") ||
+    lower.endsWith("+xml")
+  );
+}
+
 /** Preview the same scoped resource in place; never navigate the app or create an Artifact. */
 export function AttachmentPreview({
   attachment: a,
@@ -24,7 +57,7 @@ export function AttachmentPreview({
   source?: { projectId: string; conversationId: string; inputId: string };
 }) {
   const [open, setOpen] = useState(false);
-  const image = !a.mime || a.mime.startsWith("image/");
+  const image = isRasterImageMime(a.mime);
   const url = resolveCellUrlSync(
     `/api/attachments/${a.assetId}${source ? `?${new URLSearchParams(source)}` : ""}`,
   );
@@ -50,6 +83,7 @@ export function AttachmentPreview({
     </>
   );
 }
+
 function Preview({
   a,
   url,
@@ -60,11 +94,16 @@ function Preview({
   onClose(): void;
 }) {
   const imageSize = useImagePreviewSize();
-  const isImage = !a.mime || a.mime.startsWith("image/");
-  const [text, setText] = useState<string | null>(null),
-    [error, setError] = useState("");
+  const isImage = isRasterImageMime(a.mime);
+  const isPdf = a.mime?.toLowerCase() === "application/pdf";
+  const isText = isTextLikeMime(a.mime);
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
   useEffect(() => {
-    if (!a.mime?.startsWith("text/")) return;
+    if (!isText) return;
     const abort = new AbortController();
     void cellFetch(url, { signal: abort.signal })
       .then(async (r) => {
@@ -75,7 +114,33 @@ function Preview({
         if (!abort.signal.aborted) setError(e.message);
       });
     return () => abort.abort();
-  }, [url, a.mime]);
+  }, [url, isText]);
+
+  async function handleDownload() {
+    if (downloading) return;
+    setDownloading(true);
+    setError("");
+    try {
+      const response = await cellFetch(url);
+      if (!response.ok) {
+        throw new Error("附件下载失败，请检查连接与访问权限。");
+      }
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = a.name || "attachment";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "附件下载失败。");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return (
     <Dialog
       className={`attachment-preview-dialog${isImage ? " image-preview-dialog" : ""}`}
@@ -86,12 +151,44 @@ function Preview({
       onClose={onClose}
     >
       <DialogHeader>
-        <DialogTitle className="truncate">{a.name}</DialogTitle>
+        <DialogTitle className="min-w-0 flex-1 truncate">{a.name}</DialogTitle>
+        <div className="mr-7 flex shrink-0 items-center gap-1.5">
+          {isText && text !== null && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void copyText(text).then(() => {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1800);
+                });
+              }}
+            >
+              {copied ? (
+                <Check size={13} aria-hidden="true" />
+              ) : (
+                <Copy size={13} aria-hidden="true" />
+              )}
+              <span>{copied ? "已复制" : "复制内容"}</span>
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={downloading}
+            onClick={() => void handleDownload()}
+          >
+            <Download size={13} aria-hidden="true" />
+            <span>{downloading ? "下载中…" : "下载"}</span>
+          </Button>
+        </div>
         <DialogClose aria-label="关闭附件预览" onClick={onClose} />
       </DialogHeader>
       {error ? (
         <FieldError>{error}</FieldError>
-      ) : a.mime === "application/pdf" ? (
+      ) : isPdf ? (
         <Suspense
           fallback={
             <p className="text-xs text-muted-foreground py-4">正在打开 PDF…</p>
@@ -99,11 +196,11 @@ function Preview({
         >
           <PdfAttachment url={url} />
         </Suspense>
-      ) : a.mime?.startsWith("text/") ? (
-        <pre className="max-h-[calc(100dvh-112px)] overflow-auto rounded-control border border-border bg-surface-subtle p-3 text-xs">
+      ) : isText ? (
+        <pre className="max-h-[calc(100dvh-112px)] overflow-auto rounded-control border border-border bg-surface-subtle p-3 text-xs whitespace-pre-wrap break-words">
           {text ?? "正在读取…"}
         </pre>
-      ) : (
+      ) : isImage ? (
         <img
           src={url}
           alt={a.name}
@@ -111,6 +208,28 @@ function Preview({
           onLoad={imageSize.onLoad}
           onError={() => setError("图片不可读取，请检查连接与访问权限。")}
         />
+      ) : (
+        <div className="flex flex-col gap-3 rounded-control border border-border bg-surface-subtle p-4 text-xs">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <FileText size={16} aria-hidden="true" />
+            <span className="truncate">{a.name}</span>
+          </div>
+          <p className="text-muted-foreground">
+            文件类型：{a.mime ?? "application/octet-stream"}
+          </p>
+          <div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={downloading}
+              onClick={() => void handleDownload()}
+            >
+              <Download size={14} aria-hidden="true" />
+              <span>{downloading ? "下载中…" : "下载文件"}</span>
+            </Button>
+          </div>
+        </div>
       )}
     </Dialog>
   );

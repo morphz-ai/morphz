@@ -35,7 +35,7 @@ ${currentAppCSSImports()}
 const original=${JSON.stringify(original)},workspace=initialWorkspace(),copied=[];let mode='ok',setText,resolveCopy;
 Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{copied.push(['async',text]);if(mode==='failure'||mode==='fallback')throw Error('fixture denied');if(mode==='pending')await new Promise(resolve=>resolveCopy=resolve);}}});
 document.execCommand=()=>{copied.push(['fallback',document.activeElement?.value]);return mode!=='failure';};
-function App(){const[text,update]=useState(original);setText=update;const markdown=${JSON.stringify("正文\n\n~~~text\n")}+text+${JSON.stringify("\n~~~\n\n普通 `inline` 文本")};return <main className="app" data-appearance="light" style={{display:'block',padding:12}}><textarea id="origin" defaultValue="original draft"/><section className="reply-content" aria-label="可复制正文"><SafeMarkdown state={workspace} onOpen={()=>{}}>{markdown}</SafeMarkdown></section><section className="message-share-sheet" aria-label="分享图片内容"><SafeMarkdown copyable={false} state={workspace} onOpen={()=>{}}>{markdown}</SafeMarkdown></section></main>;}
+function App(){const[text,update]=useState(original);setText=update;const markdown=${JSON.stringify("正文\n\n~~~html\n")}+text+${JSON.stringify("\n~~~\n\n普通 `inline` 文本")};return <main className="app" data-appearance="light" style={{display:'block',padding:12}}><textarea id="origin" defaultValue="original draft"/><div id="scroll-container" style={{height:'320px',overflowY:'auto'}}><section className="reply-content" aria-label="可复制正文"><SafeMarkdown state={workspace} onOpen={()=>{}}>{markdown}</SafeMarkdown></section></div><section className="message-share-sheet" aria-label="分享图片内容"><SafeMarkdown copyable={false} state={workspace} onOpen={()=>{}}>{markdown}</SafeMarkdown></section></main>;}
 createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'blockFixture',{copied,setMode:value=>mode=value,setText:text=>setText(text),resolve:()=>resolveCopy?.()});
 `;
   server = await createServer({
@@ -103,31 +103,31 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
       scrollWidth: node.scrollWidth,
       whiteSpace: getComputedStyle(node).whiteSpace,
       height: node.getBoundingClientRect().height,
-      top: Number.parseFloat(getComputedStyle(node).paddingTop),
-      bottom: Number.parseFloat(getComputedStyle(node).paddingBottom),
+      preTop: node.getBoundingClientRect().top,
     }));
     assert.ok(
       geometry.scrollWidth <= geometry.width + 1,
       JSON.stringify(geometry),
     );
     assert.equal(geometry.whiteSpace, "pre-wrap");
-    const copyPlacement = await block
-      .locator(".markdown-code-copy")
-      .evaluate((button) => {
-        const bounds = button.getBoundingClientRect();
-        const pre = button.parentElement!.querySelector("pre")!;
-        const padding = Number.parseFloat(getComputedStyle(pre).paddingRight);
+    const headerPlacement = await block
+      .locator(".markdown-code-header")
+      .evaluate((header) => {
+        const bounds = header.getBoundingClientRect();
+        const style = getComputedStyle(header);
         return {
-          positioning: getComputedStyle(button).position,
-          textRight: pre.getBoundingClientRect().right - padding,
-          buttonLeft: bounds.left,
+          position: style.position,
+          top: style.top,
+          bottom: bounds.bottom,
+          langText: header.querySelector(".markdown-code-lang")?.textContent,
         };
       });
+    assert.equal(headerPlacement.position, "sticky");
+    assert.equal(headerPlacement.top, "0px");
+    assert.equal(headerPlacement.langText, "HTML");
     assert.ok(
-      geometry.top - geometry.bottom <= 2 &&
-        copyPlacement.positioning === "absolute" &&
-        copyPlacement.buttonLeft >= copyPlacement.textRight,
-      "copy stays in the side gutter without adding a header row or covering text",
+      headerPlacement.bottom <= geometry.preTop + 1,
+      "sticky header sits cleanly above <pre> without covering code text",
     );
     assert.equal(await block.locator("pre").textContent(), original + "\n");
   }
@@ -144,12 +144,12 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
     "inline code is not a block",
   );
   const before = await block.boundingBox();
-  await block.getByRole("button", { name: "复制文本" }).click();
+  await block.getByRole("button", { name: "复制" }).click();
   await block.getByRole("button", { name: "已复制" }).waitFor();
   assert.deepEqual(
     await block.boundingBox(),
     before,
-    "copy feedback never adds a row or shifts the block",
+    "copy feedback never shifts the block",
   );
   assert.equal(
     await page.evaluate(() => Reflect.get(window, "blockFixture").copied[0][1]),
@@ -159,14 +159,56 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
     await page.evaluate(() => Reflect.get(window, "untrustedRan")),
     undefined,
   );
+
+  // Verify sticky copy button stays visible at the top of a scrollable container
+  // when scrolled halfway through a 100-line HTML block, and can collapse/expand.
+  const tallHtml = Array.from(
+    { length: 100 },
+    (_, i) => `  <div>line ${i + 1}</div>`,
+  ).join("\n");
+  await page.evaluate((html) => {
+    Reflect.get(window, "blockFixture").setText(html);
+  }, tallHtml);
+  await block.getByRole("button", { name: "收起" }).waitFor();
+  const scrollMid = await page.locator("#scroll-container").evaluate((el) => {
+    const containerRect = el.getBoundingClientRect();
+    el.scrollTop = Math.floor(el.scrollHeight / 2);
+    const copyRect = el
+      .querySelector(".markdown-code-copy")!
+      .getBoundingClientRect();
+    return {
+      containerTop: containerRect.top,
+      containerBottom: containerRect.bottom,
+      copyTop: copyRect.top,
+      copyBottom: copyRect.bottom,
+    };
+  });
+  assert.ok(
+    scrollMid.copyTop >= scrollMid.containerTop - 1 &&
+      scrollMid.copyBottom <= scrollMid.containerBottom + 1,
+    `sticky copy button stayed in viewport when scrolled halfway: ${JSON.stringify(scrollMid)}`,
+  );
+  await block.getByRole("button", { name: "复制" }).click();
+  await block.getByRole("button", { name: "已复制" }).waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => Reflect.get(window, "blockFixture").copied.at(-1)[1],
+    ),
+    tallHtml + "\n",
+  );
+  await block.getByRole("button", { name: "收起" }).click();
+  await block.getByRole("button", { name: "展开", exact: true }).waitFor();
+  await block.getByRole("button", { name: "展开", exact: true }).click();
+  await block.getByRole("button", { name: "收起" }).waitFor();
+
   await page.evaluate(() => {
     Reflect.get(window, "blockFixture").setMode("fallback");
     Reflect.get(window, "blockFixture").setText(
       "第二块\n    literal <b>text</b>",
     );
   });
-  await block.getByRole("button", { name: "复制文本" }).waitFor();
-  await block.getByRole("button", { name: "复制文本" }).click();
+  await block.getByRole("button", { name: "复制" }).waitFor();
+  await block.getByRole("button", { name: "复制" }).click();
   await block.getByRole("button", { name: "已复制" }).waitFor();
   assert.deepEqual(
     await page.evaluate(() =>
@@ -183,24 +225,28 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
     Reflect.get(window, "blockFixture").setMode("failure");
     Reflect.get(window, "blockFixture").setText("失败后可重试");
   });
-  await block.getByRole("button", { name: "复制文本" }).click();
-  await block.getByRole("button", { name: "复制失败，点击重试" }).waitFor();
+  await block.getByRole("button", { name: "复制" }).click();
+  await block.getByRole("button", { name: "重试" }).waitFor();
   await page.evaluate(() => Reflect.get(window, "blockFixture").setMode("ok"));
-  await block.getByRole("button", { name: "复制失败，点击重试" }).click();
+  await block.getByRole("button", { name: "重试" }).click();
   await block.getByRole("button", { name: "已复制" }).waitFor();
   await page.evaluate(() => {
     Reflect.get(window, "blockFixture").setMode("pending");
     Reflect.get(window, "blockFixture").setText("旧内容的延迟复制");
   });
-  await block.getByRole("button", { name: "复制文本" }).click();
-  await expect(block.locator("button")).toBeDisabled();
+  await block.getByRole("button", { name: "复制" }).click();
+  await expect(block.locator(".markdown-code-copy")).toHaveAttribute(
+    "data-state",
+    "copying",
+  );
   await page.evaluate(() =>
     Reflect.get(window, "blockFixture").setText("更新后的正文"),
   );
-  // "Copy text" also labels the old pending/disabled button. Require the real
-  // replacement commit and its idle state before resolving the old promise.
   await expect(block.locator("pre")).toHaveText("更新后的正文\n");
-  await expect(block.locator("button")).toHaveAttribute("data-state", "idle");
+  await expect(block.locator(".markdown-code-copy")).toHaveAttribute(
+    "data-state",
+    "idle",
+  );
   await page.evaluate(() => Reflect.get(window, "blockFixture").resolve());
   await page.evaluate(
     () =>

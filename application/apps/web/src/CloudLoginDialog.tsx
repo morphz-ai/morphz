@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Cloud, Copy, ExternalLink } from "lucide-react";
 import { BrandMark } from "./BrandMark.js";
+import { copyText } from "./clipboard-text.js";
 import type { DesktopCloudState } from "./desktop.js";
 import { writeDesktopCloudModeHint } from "./StartupButterflyStage.js";
 import { clearStartupScopeHint } from "./startup-preload-hint.js";
@@ -81,10 +82,7 @@ export function CloudLoginDialog({
   async function copyAuthorizeUrl(url: string) {
     setActionError("");
     try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("clipboard unavailable");
-      }
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       setCopiedUrl(true);
     } catch {
       setActionError("无法复制授权链接，请使用「重新打开浏览器」。");

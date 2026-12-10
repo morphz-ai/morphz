@@ -140,12 +140,12 @@ test("draft and sent attachments do not become artifacts; upload ownership is en
       await f.session().listPlatformContent({ projectId: f.projectId }),
       [],
     );
-    await assert.rejects(
-      f
-        .session()
-        .addAttachment({ name: "unsafe.html", data: Buffer.from("<script/>") }),
-      /支持/,
-    );
+    const html = await f
+      .session()
+      .addAttachment({ name: "page.html", data: Buffer.from("<h1>ok</h1>") });
+    assert.equal(html.mime, "text/html");
+    const savedHtml = await f.session().asset(html.assetId, true);
+    assert.equal(Buffer.from(savedHtml.bytes).toString(), "<h1>ok</h1>");
     await f.reopen();
     assert.deepEqual(
       Buffer.from((await f.session().asset(attachment.assetId, true)).bytes),

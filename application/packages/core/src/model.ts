@@ -176,14 +176,11 @@ export const inputAttachmentSchema = z
     assetId: z.string().regex(/^[a-f0-9]{64}$/),
     name: z.string().min(1).max(180),
     mime: z
-      .enum([
-        "image/png",
-        "image/jpeg",
-        "image/webp",
-        "text/plain",
-        "text/markdown",
-        "application/pdf",
-      ])
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .regex(/^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/)
       .optional(),
   })
   .strict();

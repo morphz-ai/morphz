@@ -31,15 +31,27 @@ const REFRESH_WAIT_POLL_MILLIS: u64 = 125;
 const CODEX_ADAPTER_ID: &str = "codex-oauth";
 const CODEX_DEVICE_ADAPTER_ID: &str = "codex-device-oauth";
 const KIMI_ADAPTER_ID: &str = "kimi-oauth";
+const KIMI_AI_ADAPTER_ID: &str = "kimi-ai-oauth";
 const XAI_ADAPTER_ID: &str = "xai-oauth";
 const CLAUDE_ADAPTER_ID: &str = "claude-oauth";
 const ANTIGRAVITY_ADAPTER_ID: &str = "antigravity-oauth";
-const ANTIGRAVITY_NODE_API_CLIENT_UA: &str = "google-api-nodejs-client/10.3.0";
-const ANTIGRAVITY_GOOG_API_CLIENT_UA: &str = "gl-node/22.21.1";
-pub(crate) const CLAUDE_CLI_VERSION: &str = "2.1.258";
-const CLAUDE_SDK_VERSION: &str = "0.112.1";
-const XAI_GROK_CLIENT_VERSION: &str = "0.2.120";
+pub(crate) const CLAUDE_CLI_VERSION: &str = "2.1.321";
+const CLAUDE_SDK_VERSION: &str = "0.128.0";
+const CLAUDE_RUNTIME_VERSION: &str = "v26.12.1";
+const CLAUDE_OAUTH_SCOPE: &str =
+    "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
+const CLAUDE_OAUTH_AUTHORIZE_SCOPE: &str =
+    "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
+const XAI_GROK_CLIENT_VERSION: &str = "1.0.46";
 const CODEX_ACCOUNT_PROBE_TIMEOUT_SECS: u64 = 20;
+
+fn xai_client_version() -> String {
+    std::env::var("MORPHZ_XAI_CLIENT_VERSION")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| XAI_GROK_CLIENT_VERSION.to_string())
+}
 
 /// A normalized ChatGPT subscription window returned by the official Codex
 /// app-server protocol. `resets_at` is a Unix timestamp in seconds.
@@ -326,6 +338,17 @@ pub(crate) fn parse_authorization_response(response: &str) -> Result<(String, St
     let response = response.trim();
     if response.is_empty() {
         return Err("OAuth authorization callback must not be empty".to_string());
+    }
+    if !response.contains("://")
+        && !response.contains('?')
+        && !response.contains('&')
+        && !response.chars().any(char::is_whitespace)
+    {
+        if let Some((code, state)) = response.split_once('#') {
+            if !code.is_empty() && !state.is_empty() && !state.contains('#') {
+                return Ok((code.to_string(), state.to_string()));
+            }
+        }
     }
     let query = reqwest::Url::parse(response)
         .ok()
@@ -957,6 +980,7 @@ impl AuthAdapterRegistry {
         registry.register(Arc::new(CodexOAuthAdapter::default()));
         registry.register(Arc::new(CodexDeviceOAuthAdapter::default()));
         registry.register(Arc::new(KimiOAuthAdapter::default()));
+        registry.register(Arc::new(KimiOAuthAdapter::kimi_ai()));
         registry.register(Arc::new(XaiOAuthAdapter::default()));
         registry.register(Arc::new(ClaudeOAuthAdapter::default()));
         registry.register(Arc::new(AntigravityOAuthAdapter::default()));
@@ -1902,7 +1926,7 @@ impl AuthAdapter for CodexOAuthAdapter {
     }
 
     fn version(&self) -> &'static str {
-        "openai-codex-browser-pkce-2026-08-03"
+        "openai-codex-browser-pkce-2026-12-10"
     }
 
     fn flow(&self) -> OAuthFlowKind {
@@ -1922,7 +1946,7 @@ impl AuthAdapter for CodexOAuthAdapter {
     }
 
     fn last_verified_on(&self) -> Option<&'static str> {
-        Some("2026-08-03")
+        Some("2026-12-10")
     }
 
     async fn start_login(&self) -> Result<AdapterLoginStart, String> {
@@ -1937,19 +1961,16 @@ impl AuthAdapter for CodexOAuthAdapter {
         let mut url = reqwest::Url::parse(&self.auth_url)
             .map_err(|error| format!("invalid Codex OAuth Authorization URL: {error}"))?;
         url.query_pairs_mut()
-            .append_pair("response_type", "code")
             .append_pair("client_id", &self.client_id)
+            .append_pair("response_type", "code")
             .append_pair("redirect_uri", &self.redirect_uri)
-            .append_pair(
-                "scope",
-                "openid profile email offline_access api.connectors.read api.connectors.invoke",
-            )
+            .append_pair("scope", "openid email profile offline_access")
+            .append_pair("state", &state)
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256")
+            .append_pair("prompt", "login")
             .append_pair("id_token_add_organizations", "true")
-            .append_pair("codex_cli_simplified_flow", "true")
-            .append_pair("state", &state)
-            .append_pair("originator", "codex_cli_rs");
+            .append_pair("codex_cli_simplified_flow", "true");
         Ok(AdapterLoginStart {
             flow: OAuthFlowKind::AuthorizationCodePkce,
             callback_mode: OAuthCallbackMode::Loopback,
@@ -2019,6 +2040,7 @@ impl AuthAdapter for CodexOAuthAdapter {
             self.id(),
             self.version(),
             response,
+            None,
         )?)))
     }
 
@@ -2039,7 +2061,7 @@ impl AuthAdapter for CodexOAuthAdapter {
             &BTreeMap::new(),
         )
         .await?;
-        codex_token_set(self.id(), self.version(), response)
+        codex_token_set(self.id(), self.version(), response, Some(refresh.to_string()))
     }
 
     fn materialize(&self, token: &OAuthTokenSet) -> Result<RequestAuthorization, String> {
@@ -2174,7 +2196,7 @@ impl AuthAdapter for CodexDeviceOAuthAdapter {
     }
 
     fn version(&self) -> &'static str {
-        "openai-device-auth-2026-08-03"
+        "openai-device-auth-2026-12-10"
     }
 
     fn flow(&self) -> OAuthFlowKind {
@@ -2190,7 +2212,7 @@ impl AuthAdapter for CodexDeviceOAuthAdapter {
     }
 
     fn last_verified_on(&self) -> Option<&'static str> {
-        Some("2026-08-03")
+        Some("2026-12-10")
     }
 
     async fn start_login(&self) -> Result<AdapterLoginStart, String> {
@@ -2334,6 +2356,7 @@ impl AuthAdapter for CodexDeviceOAuthAdapter {
             self.id(),
             self.version(),
             response,
+            None,
         )?)))
     }
 
@@ -2354,7 +2377,7 @@ impl AuthAdapter for CodexDeviceOAuthAdapter {
             &BTreeMap::new(),
         )
         .await?;
-        codex_token_set(self.id(), self.version(), response)
+        codex_token_set(self.id(), self.version(), response, Some(refresh.to_string()))
     }
 
     fn materialize(&self, token: &OAuthTokenSet) -> Result<RequestAuthorization, String> {
@@ -2383,10 +2406,12 @@ fn codex_materialize(token: &OAuthTokenSet) -> Result<RequestAuthorization, Stri
         bearer_token: token.access_token.clone(),
         headers: BTreeMap::from([
             ("ChatGPT-Account-ID".to_string(), account_id.to_string()),
-            ("Originator".to_string(), "codex_cli_rs".to_string()),
+            ("Originator".to_string(), "codex-tui".to_string()),
             (
                 "User-Agent".to_string(),
-                format!("codex_cli_rs/{client_version} (morphz; oauth)"),
+                format!(
+                    "codex-tui/{client_version} (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; {client_version})"
+                ),
             ),
         ]),
         request_context: BTreeMap::new(),
@@ -2397,6 +2422,7 @@ fn codex_token_set(
     adapter_id: &str,
     version: &str,
     response: OAuthTokenResponse,
+    previous_refresh: Option<String>,
 ) -> Result<OAuthTokenSet, String> {
     if !response.error.is_empty() {
         return Err(format!(
@@ -2416,7 +2442,9 @@ fn codex_token_set(
         adapter_id: adapter_id.to_string(),
         adapter_version: version.to_string(),
         access_token: response.access_token,
-        refresh_token: (!response.refresh_token.is_empty()).then_some(response.refresh_token),
+        refresh_token: (!response.refresh_token.trim().is_empty())
+            .then_some(response.refresh_token)
+            .or(previous_refresh),
         id_token: (!response.id_token.is_empty()).then_some(response.id_token),
         token_type: (!response.token_type.is_empty()).then_some(response.token_type),
         scopes: response
@@ -2461,6 +2489,7 @@ fn parse_codex_claims(token: Option<&str>) -> Option<CodexClaims> {
 
 #[derive(Clone)]
 pub struct KimiOAuthAdapter {
+    adapter_id: &'static str,
     http: OAuthHttpClient,
     device_code_url: String,
     token_url: String,
@@ -2470,6 +2499,7 @@ pub struct KimiOAuthAdapter {
 impl Default for KimiOAuthAdapter {
     fn default() -> Self {
         Self {
+            adapter_id: KIMI_ADAPTER_ID,
             http: OAuthHttpClient::default(),
             device_code_url: "https://auth.kimi.com/api/oauth/device_authorization".to_string(),
             token_url: "https://auth.kimi.com/api/oauth/token".to_string(),
@@ -2479,6 +2509,16 @@ impl Default for KimiOAuthAdapter {
 }
 
 impl KimiOAuthAdapter {
+    pub fn kimi_ai() -> Self {
+        Self {
+            adapter_id: KIMI_AI_ADAPTER_ID,
+            http: OAuthHttpClient::default(),
+            device_code_url: "https://auth.kimi.ai/api/oauth/device_authorization".to_string(),
+            token_url: "https://auth.kimi.ai/api/oauth/token".to_string(),
+            client_id: "17e5f671-d194-4dfb-9706-5516cb48c098".to_string(),
+        }
+    }
+
     /// Construct a Kimi-compatible Device Flow adapter with explicit
     /// endpoints. Production uses the official Kimi endpoints by default.
     pub fn with_endpoints(
@@ -2487,6 +2527,7 @@ impl KimiOAuthAdapter {
         client_id: impl Into<String>,
     ) -> Self {
         Self {
+            adapter_id: KIMI_ADAPTER_ID,
             http: OAuthHttpClient::default(),
             device_code_url: device_code_url.into(),
             token_url: token_url.into(),
@@ -2517,11 +2558,11 @@ struct KimiDeviceCodeResponse {
 #[async_trait::async_trait]
 impl AuthAdapter for KimiOAuthAdapter {
     fn id(&self) -> &'static str {
-        KIMI_ADAPTER_ID
+        self.adapter_id
     }
 
     fn version(&self) -> &'static str {
-        "cliproxyapi-compatible-2026-08-01"
+        "cliproxyapi-compatible-2026-12-10"
     }
 
     fn flow(&self) -> OAuthFlowKind {
@@ -2537,7 +2578,7 @@ impl AuthAdapter for KimiOAuthAdapter {
     }
 
     fn last_verified_on(&self) -> Option<&'static str> {
-        Some("2026-09-03")
+        Some("2026-12-10")
     }
 
     async fn start_login(&self) -> Result<AdapterLoginStart, String> {
@@ -2637,9 +2678,11 @@ impl AuthAdapter for KimiOAuthAdapter {
                 response.error, response.error_description
             )),
             Ok(response) => Ok(AdapterLoginResult::Complete(Box::new(kimi_token_set(
+                self.adapter_id,
                 self.version(),
                 response,
                 Some(pending.device_id),
+                None,
             )?))),
             Err(error) => Err(error),
         }
@@ -2665,7 +2708,13 @@ impl AuthAdapter for KimiOAuthAdapter {
             &kimi_headers(device_id),
         )
         .await?;
-        kimi_token_set(self.version(), response, Some(device_id.to_string()))
+        kimi_token_set(
+            self.adapter_id,
+            self.version(),
+            response,
+            Some(device_id.to_string()),
+            Some(refresh.to_string()),
+        )
     }
 
     fn materialize(&self, token: &OAuthTokenSet) -> Result<RequestAuthorization, String> {
@@ -2683,18 +2732,22 @@ impl AuthAdapter for KimiOAuthAdapter {
 }
 
 fn kimi_token_set(
+    adapter_id: &str,
     version: &str,
     response: OAuthTokenResponse,
     device_id: Option<String>,
+    previous_refresh: Option<String>,
 ) -> Result<OAuthTokenSet, String> {
     if response.access_token.is_empty() {
         return Err("Kimi OAuth Token Endpoint returned an empty Access Token".to_string());
     }
     Ok(OAuthTokenSet {
-        adapter_id: KIMI_ADAPTER_ID.to_string(),
+        adapter_id: adapter_id.to_string(),
         adapter_version: version.to_string(),
         access_token: response.access_token,
-        refresh_token: (!response.refresh_token.is_empty()).then_some(response.refresh_token),
+        refresh_token: (!response.refresh_token.trim().is_empty())
+            .then_some(response.refresh_token)
+            .or(previous_refresh),
         id_token: None,
         token_type: (!response.token_type.is_empty()).then_some(response.token_type),
         scopes: response
@@ -2712,6 +2765,21 @@ fn kimi_token_set(
     })
 }
 
+fn kimi_device_model() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        other => other,
+    };
+    format!("{os} {arch}")
+}
+
 fn kimi_headers(device_id: &str) -> BTreeMap<String, String> {
     let hostname = std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
@@ -2724,10 +2792,7 @@ fn kimi_headers(device_id: &str) -> BTreeMap<String, String> {
             env!("CARGO_PKG_VERSION").to_string(),
         ),
         ("X-Msh-Device-Name".to_string(), hostname),
-        (
-            "X-Msh-Device-Model".to_string(),
-            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        ),
+        ("X-Msh-Device-Model".to_string(), kimi_device_model()),
         ("X-Msh-Device-Id".to_string(), device_id.to_string()),
         (
             "User-Agent".to_string(),
@@ -2741,6 +2806,8 @@ pub struct ClaudeOAuthAdapter {
     http: OAuthHttpClient,
     auth_url: String,
     token_url: String,
+    profile_url: String,
+    roles_url: String,
     client_id: String,
     redirect_uri: String,
     listen_loopback: bool,
@@ -2752,6 +2819,8 @@ impl Default for ClaudeOAuthAdapter {
             http: OAuthHttpClient::default(),
             auth_url: "https://claude.ai/oauth/authorize".to_string(),
             token_url: "https://platform.claude.com/v1/oauth/token".to_string(),
+            profile_url: "https://api.anthropic.com/api/oauth/profile".to_string(),
+            roles_url: "https://api.anthropic.com/api/oauth/claude_cli/roles".to_string(),
             client_id: "9d1c250a-e61b-44d9-88ed-5944d1962f5e".to_string(),
             redirect_uri: "http://localhost:54545/callback".to_string(),
             listen_loopback: true,
@@ -2771,6 +2840,29 @@ impl ClaudeOAuthAdapter {
             http: OAuthHttpClient::default(),
             auth_url: auth_url.into(),
             token_url: token_url.into(),
+            profile_url: String::new(),
+            roles_url: String::new(),
+            client_id: client_id.into(),
+            redirect_uri: redirect_uri.into(),
+            listen_loopback: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_test_profile_endpoints(
+        auth_url: impl Into<String>,
+        token_url: impl Into<String>,
+        profile_url: impl Into<String>,
+        roles_url: impl Into<String>,
+        client_id: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        Self {
+            http: OAuthHttpClient::default(),
+            auth_url: auth_url.into(),
+            token_url: token_url.into(),
+            profile_url: profile_url.into(),
+            roles_url: roles_url.into(),
             client_id: client_id.into(),
             redirect_uri: redirect_uri.into(),
             listen_loopback: false,
@@ -2782,6 +2874,24 @@ impl ClaudeOAuthAdapter {
 struct ClaudePending {
     state: String,
     verifier: String,
+}
+
+#[derive(Serialize)]
+struct ClaudeAuthCodeExchangeRequest<'a> {
+    grant_type: &'static str,
+    code: &'a str,
+    redirect_uri: &'a str,
+    client_id: &'a str,
+    code_verifier: &'a str,
+    state: &'a str,
+}
+
+#[derive(Serialize)]
+struct ClaudeRefreshTokenRequest<'a> {
+    client_id: &'a str,
+    grant_type: &'static str,
+    refresh_token: &'a str,
+    scope: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2806,6 +2916,10 @@ struct ClaudeOrganization {
     uuid: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    organization_type: String,
+    #[serde(default)]
+    rate_limit_tier: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2816,16 +2930,35 @@ struct ClaudeAccount {
     email_address: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ClaudeOAuthProfileAccount {
+    #[serde(default)]
+    uuid: String,
+    #[serde(default)]
+    email: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ClaudeOAuthProfile {
+    #[serde(default)]
+    account: ClaudeOAuthProfileAccount,
+    #[serde(default)]
+    organization: ClaudeOrganization,
+}
+
 impl ClaudeOAuthAdapter {
-    async fn exchange(&self, body: Value) -> Result<ClaudeTokenResponse, String> {
+    async fn exchange<T: Serialize>(&self, body: &T) -> Result<ClaudeTokenResponse, String> {
+        let payload = serde_json::to_vec(body)
+            .map_err(|error| format!("serialize Claude OAuth Token request: {error}"))?;
         let response = self
             .http
             .get()?
             .post(&self.token_url)
             .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::USER_AGENT, "axios/1.15.2")
             .header(reqwest::header::CONNECTION, "close")
-            .json(&body)
+            .body(payload)
             .send()
             .await
             .map_err(|error| format!("Claude OAuth Token request failed: {error}"))?;
@@ -2845,10 +2978,76 @@ impl ClaudeOAuthAdapter {
             .map_err(|error| format!("invalid Claude OAuth Token response: {error}"))
     }
 
+    async fn fetch_oauth_control_plane_json(
+        &self,
+        endpoint: &str,
+        access_token: &str,
+        label: &str,
+    ) -> Option<Vec<u8>> {
+        if endpoint.trim().is_empty() || access_token.trim().is_empty() {
+            return None;
+        }
+        let Ok(http) = self.http.get() else {
+            return None;
+        };
+        let response = match http
+            .get(endpoint)
+            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::USER_AGENT, "axios/1.15.2")
+            .header(reqwest::header::CONNECTION, "close")
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(error = %error, endpoint = label, "Claude OAuth companion lookup failed");
+                return None;
+            }
+        };
+        if !response.status().is_success() {
+            tracing::warn!(status = %response.status(), endpoint = label, "Claude OAuth companion lookup returned non-success status");
+            return None;
+        }
+        match response.bytes().await {
+            Ok(bytes) => Some(bytes.to_vec()),
+            Err(error) => {
+                tracing::warn!(error = %error, endpoint = label, "Claude OAuth companion lookup read failed");
+                None
+            }
+        }
+    }
+
+    async fn fetch_oauth_profile(&self, access_token: &str) -> Option<ClaudeOAuthProfile> {
+        let bytes = self
+            .fetch_oauth_control_plane_json(&self.profile_url, access_token, "profile")
+            .await?;
+        let profile: ClaudeOAuthProfile = match serde_json::from_slice(&bytes) {
+            Ok(profile) => profile,
+            Err(error) => {
+                tracing::warn!(error = %error, "failed to parse Claude OAuth profile response");
+                return None;
+            }
+        };
+        if profile.account.uuid.trim().is_empty() {
+            return None;
+        }
+        Some(profile)
+    }
+
+    async fn fetch_oauth_roles(&self, access_token: &str) {
+        let _ = self
+            .fetch_oauth_control_plane_json(&self.roles_url, access_token, "claude_cli roles")
+            .await;
+    }
+
     fn token_set(
         &self,
         response: ClaudeTokenResponse,
         previous: Option<&OAuthTokenSet>,
+        profile: Option<&ClaudeOAuthProfile>,
     ) -> Result<OAuthTokenSet, String> {
         if response.access_token.trim().is_empty() {
             return Err("Claude OAuth Token Endpoint returned an empty Access Token".to_string());
@@ -2859,19 +3058,73 @@ impl ClaudeOAuthAdapter {
         if !response.organization.name.trim().is_empty() {
             metadata.insert("organization_name".to_string(), response.organization.name);
         }
+        if !response.organization.organization_type.trim().is_empty() {
+            metadata.insert(
+                "organization_type".to_string(),
+                response.organization.organization_type.trim().to_string(),
+            );
+        }
+        if !response.organization.rate_limit_tier.trim().is_empty() {
+            metadata.insert(
+                "rate_limit_tier".to_string(),
+                response.organization.rate_limit_tier.trim().to_string(),
+            );
+        }
         let previous_refresh = previous.and_then(|token| token.refresh_token.clone());
-        let subject = (!response.account.uuid.trim().is_empty())
+        let mut subject = (!response.account.uuid.trim().is_empty())
             .then_some(response.account.uuid.clone())
             .or_else(|| previous.and_then(|token| token.subject.clone()));
-        let account_id = (!response.organization.uuid.trim().is_empty())
+        let mut account_id = (!response.organization.uuid.trim().is_empty())
             .then_some(response.organization.uuid)
             .or_else(|| previous.and_then(|token| token.account_id.clone()));
-        let email = (!response.account.email_address.trim().is_empty())
+        let mut email = (!response.account.email_address.trim().is_empty())
             .then_some(response.account.email_address)
             .or_else(|| previous.and_then(|token| token.email.clone()));
+        if let Some(profile) = profile {
+            if !profile.account.uuid.trim().is_empty() {
+                subject = Some(profile.account.uuid.trim().to_string());
+            }
+            if !profile.account.email.trim().is_empty() {
+                email = Some(profile.account.email.trim().to_string());
+            }
+            if !profile.organization.uuid.trim().is_empty() {
+                account_id = Some(profile.organization.uuid.trim().to_string());
+            }
+            if !profile.organization.name.trim().is_empty() {
+                metadata.insert(
+                    "organization_name".to_string(),
+                    profile.organization.name.trim().to_string(),
+                );
+            }
+            let org_type = profile.organization.organization_type.trim();
+            if org_type.is_empty() {
+                metadata.remove("organization_type");
+            } else {
+                metadata.insert("organization_type".to_string(), org_type.to_string());
+            }
+            let tier = profile.organization.rate_limit_tier.trim();
+            if tier.is_empty() {
+                metadata.remove("rate_limit_tier");
+            } else {
+                metadata.insert("rate_limit_tier".to_string(), tier.to_string());
+            }
+        }
         let device_id = previous
             .and_then(|token| token.device_id.clone())
             .or_else(|| random_hex(32).ok());
+        let scopes = if let Some(prev) = previous.filter(|token| !token.scopes.is_empty()) {
+            prev.scopes.clone()
+        } else {
+            let scope_source = if previous.is_none() {
+                CLAUDE_OAUTH_AUTHORIZE_SCOPE
+            } else {
+                CLAUDE_OAUTH_SCOPE
+            };
+            scope_source
+                .split_whitespace()
+                .map(ToString::to_string)
+                .collect()
+        };
         Ok(OAuthTokenSet {
             adapter_id: CLAUDE_ADAPTER_ID.to_string(),
             adapter_version: self.version().to_string(),
@@ -2881,13 +3134,7 @@ impl ClaudeOAuthAdapter {
                 .or(previous_refresh),
             id_token: None,
             token_type: (!response.token_type.trim().is_empty()).then_some(response.token_type),
-            scopes: vec![
-                "user:profile".to_string(),
-                "user:inference".to_string(),
-                "user:sessions:claude_code".to_string(),
-                "user:mcp_servers".to_string(),
-                "user:file_upload".to_string(),
-            ],
+            scopes,
             expires_at: (response.expires_in > 0)
                 .then(|| Utc::now() + ChronoDuration::seconds(response.expires_in)),
             subject,
@@ -2906,7 +3153,7 @@ impl AuthAdapter for ClaudeOAuthAdapter {
     }
 
     fn version(&self) -> &'static str {
-        "cliproxyapi-compatible-2026-09-04"
+        "cliproxyapi-compatible-2026-12-10"
     }
 
     fn flow(&self) -> OAuthFlowKind {
@@ -2922,7 +3169,7 @@ impl AuthAdapter for ClaudeOAuthAdapter {
     }
 
     fn last_verified_on(&self) -> Option<&'static str> {
-        Some("2026-09-04")
+        Some("2026-12-10")
     }
 
     async fn start_login(&self) -> Result<AdapterLoginStart, String> {
@@ -2940,10 +3187,7 @@ impl AuthAdapter for ClaudeOAuthAdapter {
             .append_pair("client_id", &self.client_id)
             .append_pair("response_type", "code")
             .append_pair("redirect_uri", &self.redirect_uri)
-            .append_pair(
-                "scope",
-                "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload",
-            )
+            .append_pair("scope", CLAUDE_OAUTH_AUTHORIZE_SCOPE)
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state);
@@ -3008,18 +3252,22 @@ impl AuthAdapter for ClaudeOAuthAdapter {
             ));
         }
         let response = self
-            .exchange(serde_json::json!({
-                "code": code,
-                "state": verified_state,
-                "grant_type": "authorization_code",
-                "client_id": self.client_id,
-                "redirect_uri": self.redirect_uri,
-                "code_verifier": pending.verifier,
-            }))
+            .exchange(&ClaudeAuthCodeExchangeRequest {
+                grant_type: "authorization_code",
+                code,
+                redirect_uri: &self.redirect_uri,
+                client_id: &self.client_id,
+                code_verifier: &pending.verifier,
+                state: verified_state,
+            })
             .await?;
-        Ok(AdapterLoginResult::Complete(Box::new(
-            self.token_set(response, None)?,
-        )))
+        let profile = self.fetch_oauth_profile(&response.access_token).await;
+        self.fetch_oauth_roles(&response.access_token).await;
+        Ok(AdapterLoginResult::Complete(Box::new(self.token_set(
+            response,
+            None,
+            profile.as_ref(),
+        )?)))
     }
 
     async fn refresh(&self, current: &OAuthTokenSet) -> Result<OAuthTokenSet, String> {
@@ -3028,13 +3276,15 @@ impl AuthAdapter for ClaudeOAuthAdapter {
             .as_deref()
             .ok_or("Claude OAuth is missing Refresh Token")?;
         let response = self
-            .exchange(serde_json::json!({
-                "client_id": self.client_id,
-                "grant_type": "refresh_token",
-                "refresh_token": refresh,
-            }))
+            .exchange(&ClaudeRefreshTokenRequest {
+                client_id: &self.client_id,
+                grant_type: "refresh_token",
+                refresh_token: refresh,
+                scope: CLAUDE_OAUTH_SCOPE,
+            })
             .await?;
-        self.token_set(response, Some(current))
+        let profile = self.fetch_oauth_profile(&response.access_token).await;
+        self.token_set(response, Some(current), profile.as_ref())
     }
 
     fn materialize(&self, token: &OAuthTokenSet) -> Result<RequestAuthorization, String> {
@@ -3069,7 +3319,7 @@ impl AuthAdapter for ClaudeOAuthAdapter {
                 ),
                 (
                     "x-stainless-runtime-version".to_string(),
-                    "v26.3.0".to_string(),
+                    CLAUDE_RUNTIME_VERSION.to_string(),
                 ),
                 ("x-stainless-os".to_string(), "MacOS".to_string()),
                 ("x-stainless-arch".to_string(), "arm64".to_string()),
@@ -3154,8 +3404,7 @@ impl Default for AntigravityOAuthAdapter {
             auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
             token_url: "https://oauth2.googleapis.com/token".to_string(),
             userinfo_url: "https://www.googleapis.com/oauth2/v2/userinfo?alt=json".to_string(),
-            project_url: "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
-                .to_string(),
+            project_url: format!("{ANTIGRAVITY_DAILY_BASE_URL}/v1internal:loadCodeAssist"),
             onboard_url: format!("{ANTIGRAVITY_DAILY_BASE_URL}/v1internal:onboardUser"),
             client_id: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
                 .to_string(),
@@ -3236,25 +3485,72 @@ struct AntigravityPending {
 }
 
 fn antigravity_project_id_from_value(value: &Value) -> Option<String> {
-    ["cloudaicompanionProject", "projectId", "project"]
-        .into_iter()
-        .find_map(|key| {
-            value.get(key).and_then(|entry| {
-                entry
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| {
-                        entry
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|id| !id.is_empty())
-                            .map(str::to_string)
-                    })
-            })
+    [
+        "cloudaicompanionProject",
+        "cloudaicompanion_project",
+        "projectId",
+        "project",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        value.get(key).and_then(|entry| {
+            entry
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                })
         })
+    })
+}
+
+fn build_antigravity_lro_poll_url(onboard_url: &str, raw_op_name: &str) -> Result<String, String> {
+    let op_name = raw_op_name.trim();
+    if op_name.is_empty()
+        || op_name.len() > 512
+        || op_name.contains("://")
+        || op_name
+            .chars()
+            .any(|ch| matches!(ch, '?' | '#' | '\\' | '@' | '%') || ch.is_whitespace() || ch.is_control())
+    {
+        return Err("invalid Antigravity onboarding operation name".to_string());
+    }
+    let op_name = op_name.trim_start_matches('/');
+    let op_name = op_name.strip_prefix("v1internal/").unwrap_or(op_name);
+    if op_name.is_empty() || op_name == "v1internal" || op_name.starts_with("v1internal/") {
+        return Err("invalid Antigravity onboarding operation name".to_string());
+    }
+    for segment in op_name.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || !segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'~'))
+        {
+            return Err("invalid Antigravity onboarding operation name segment".to_string());
+        }
+    }
+    let base_parsed = reqwest::Url::parse(onboard_url.trim())
+        .map_err(|error| format!("invalid Antigravity onboard URL: {error}"))?;
+    let mut poll_url = base_parsed.clone();
+    poll_url.set_query(None);
+    poll_url.set_fragment(None);
+    poll_url.set_path(&format!("v1internal/{op_name}"));
+    if poll_url.scheme() != base_parsed.scheme()
+        || poll_url.host_str() != base_parsed.host_str()
+        || poll_url.port_or_known_default() != base_parsed.port_or_known_default()
+    {
+        return Err("Antigravity onboarding poll URL escaped base endpoint".to_string());
+    }
+    Ok(poll_url.to_string())
 }
 
 fn antigravity_default_tier_id(value: &Value) -> String {
@@ -3283,21 +3579,6 @@ fn antigravity_default_tier_id(value: &Value) -> String {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "free-tier".to_string())
-}
-
-fn antigravity_user_agent_version(user_agent: &str) -> &str {
-    user_agent
-        .split_whitespace()
-        .next()
-        .and_then(|product| product.strip_prefix("antigravity/hub/"))
-        .or_else(|| {
-            user_agent
-                .split_whitespace()
-                .next()
-                .and_then(|product| product.strip_prefix("antigravity/"))
-        })
-        .filter(|version| !version.is_empty())
-        .unwrap_or("2.9.1")
 }
 
 impl AntigravityOAuthAdapter {
@@ -3356,60 +3637,93 @@ impl AntigravityOAuthAdapter {
     }
 
     async fn onboard_user(&self, access_token: &str, tier_id: &str) -> Result<String, String> {
-        let short_user_agent = antigravity_request_user_agent();
-        let user_agent = format!("{short_user_agent} {ANTIGRAVITY_NODE_API_CLIENT_UA}");
+        let user_agent = antigravity_request_user_agent();
         let body = serde_json::json!({
-            "tier_id": tier_id,
+            "tierId": tier_id,
             "metadata": {
-                "ide_type": "ANTIGRAVITY",
-                "ide_version": antigravity_user_agent_version(&short_user_agent),
-                "ide_name": "antigravity"
+                "ideType": "ANTIGRAVITY"
             }
         });
-        for attempt in 0..5 {
-            let response = self
+        let response = self
+            .http
+            .get()?
+            .post(&self.onboard_url)
+            .bearer_auth(access_token)
+            .header(reqwest::header::ACCEPT, "*/*")
+            .header(reqwest::header::USER_AGENT, &user_agent)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| format!("Antigravity onboarding request failed: {error}"))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| format!("Antigravity onboarding response failed: {error}"))?;
+        if !status.is_success() {
+            return Err(format!(
+                "Antigravity onboarding returned HTTP {status}: {}",
+                response_body_preview(text)
+            ));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("invalid Antigravity onboarding response: {error}"))?;
+        let project_id = value
+            .get("response")
+            .and_then(antigravity_project_id_from_value)
+            .or_else(|| antigravity_project_id_from_value(&value));
+        if value.get("done").and_then(Value::as_bool) == Some(true) {
+            return project_id.ok_or_else(|| {
+                "Antigravity onboarding completed without a Cloud AI Companion project".to_string()
+            });
+        }
+        if let Some(project_id) = project_id {
+            return Ok(project_id);
+        }
+
+        let op_name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("Antigravity onboarding response is missing operation name")?;
+        let poll_url = build_antigravity_lro_poll_url(&self.onboard_url, op_name)?;
+
+        for _poll_attempt in 1..=5 {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let poll_response = self
                 .http
                 .get()?
-                .post(&self.onboard_url)
+                .get(&poll_url)
                 .bearer_auth(access_token)
                 .header(reqwest::header::ACCEPT, "*/*")
                 .header(reqwest::header::USER_AGENT, &user_agent)
-                .header("x-goog-api-client", ANTIGRAVITY_GOOG_API_CLIENT_UA)
-                .json(&body)
                 .send()
                 .await
-                .map_err(|error| format!("Antigravity onboarding request failed: {error}"))?;
-            let status = response.status();
-            let text = response
+                .map_err(|error| format!("Antigravity onboarding LRO poll failed: {error}"))?;
+            let poll_status = poll_response.status();
+            let poll_text = poll_response
                 .text()
                 .await
-                .map_err(|error| format!("Antigravity onboarding response failed: {error}"))?;
-            if !status.is_success() {
+                .map_err(|error| format!("Antigravity onboarding LRO response failed: {error}"))?;
+            if !poll_status.is_success() {
                 return Err(format!(
-                    "Antigravity onboarding returned HTTP {status}: {}",
-                    response_body_preview(text)
+                    "Antigravity onboarding LRO poll returned HTTP {poll_status}: {}",
+                    response_body_preview(poll_text)
                 ));
             }
-            let value: Value = serde_json::from_str(&text)
-                .map_err(|error| format!("invalid Antigravity onboarding response: {error}"))?;
-            let project_id = value
-                .get("response")
-                .and_then(antigravity_project_id_from_value)
-                .or_else(|| antigravity_project_id_from_value(&value));
-            if let Some(project_id) = project_id {
-                return Ok(project_id);
-            }
-            if value.get("done").and_then(Value::as_bool) == Some(true) {
-                return Err(
-                    "Antigravity onboarding completed without a Cloud AI Companion project"
-                        .to_string(),
-                );
-            }
-            if attempt < 4 {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let poll_value: Value = serde_json::from_str(&poll_text)
+                .map_err(|error| format!("invalid Antigravity onboarding LRO response: {error}"))?;
+            if poll_value.get("done").and_then(Value::as_bool) == Some(true) {
+                return poll_value
+                    .get("response")
+                    .and_then(antigravity_project_id_from_value)
+                    .or_else(|| antigravity_project_id_from_value(&poll_value))
+                    .ok_or_else(|| {
+                        "Antigravity onboarding completed without a Cloud AI Companion project"
+                            .to_string()
+                    });
             }
         }
-        Err("Antigravity onboarding did not complete after 5 attempts".to_string())
+        Err("Antigravity onboarding did not complete after 5 poll attempts".to_string())
     }
 
     async fn project_id(&self, access_token: &str) -> Result<String, String> {
@@ -3423,7 +3737,10 @@ impl AntigravityOAuthAdapter {
                 reqwest::header::USER_AGENT,
                 antigravity_request_user_agent(),
             )
-            .json(&serde_json::json!({ "metadata": { "ideType": "ANTIGRAVITY" } }))
+            .json(&serde_json::json!({
+                "metadata": { "ideType": "ANTIGRAVITY" },
+                "mode": "FULL_ELIGIBILITY_CHECK"
+            }))
             .send()
             .await
             .map_err(|error| format!("Antigravity project discovery request failed: {error}"))?;
@@ -3491,7 +3808,7 @@ impl AuthAdapter for AntigravityOAuthAdapter {
     }
 
     fn version(&self) -> &'static str {
-        "cliproxyapi-compatible-2026-09-03"
+        "cliproxyapi-compatible-2026-12-10"
     }
 
     fn flow(&self) -> OAuthFlowKind {
@@ -3520,7 +3837,7 @@ impl AuthAdapter for AntigravityOAuthAdapter {
     }
 
     fn last_verified_on(&self) -> Option<&'static str> {
-        Some("2026-09-03")
+        Some("2026-12-10")
     }
 
     async fn start_login(&self) -> Result<AdapterLoginStart, String> {
@@ -3544,7 +3861,7 @@ impl AuthAdapter for AntigravityOAuthAdapter {
             .append_pair("response_type", "code")
             .append_pair(
                 "scope",
-                "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs",
+                "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs",
             )
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256")
@@ -3799,7 +4116,7 @@ impl AuthAdapter for XaiOAuthAdapter {
     }
 
     fn version(&self) -> &'static str {
-        "cliproxyapi-compatible-2026-09-03"
+        "cliproxyapi-compatible-2026-12-10"
     }
 
     fn flow(&self) -> OAuthFlowKind {
@@ -3815,7 +4132,7 @@ impl AuthAdapter for XaiOAuthAdapter {
     }
 
     fn last_verified_on(&self) -> Option<&'static str> {
-        Some("2026-09-03")
+        Some("2026-12-10")
     }
 
     async fn start_login(&self) -> Result<AdapterLoginStart, String> {
@@ -3923,6 +4240,7 @@ impl AuthAdapter for XaiOAuthAdapter {
                 self.version(),
                 response,
                 pending.token_endpoint,
+                None,
             )?))),
         }
     }
@@ -3950,24 +4268,27 @@ impl AuthAdapter for XaiOAuthAdapter {
             &BTreeMap::new(),
         )
         .await?;
-        xai_token_set(self.version(), response, token_endpoint)
+        xai_token_set(
+            self.version(),
+            response,
+            token_endpoint,
+            Some(refresh.to_string()),
+        )
     }
 
     fn materialize(&self, token: &OAuthTokenSet) -> Result<RequestAuthorization, String> {
         if token.access_token.trim().is_empty() {
             return Err("xAI OAuth Access Token is empty".to_string());
         }
+        let client_version = xai_client_version();
         Ok(RequestAuthorization {
             bearer_token: token.access_token.clone(),
             headers: BTreeMap::from([
                 ("X-XAI-Token-Auth".to_string(), "xai-grok-cli".to_string()),
-                (
-                    "x-grok-client-version".to_string(),
-                    XAI_GROK_CLIENT_VERSION.to_string(),
-                ),
+                ("x-grok-client-version".to_string(), client_version.clone()),
                 (
                     "User-Agent".to_string(),
-                    format!("xai-grok-workspace/{XAI_GROK_CLIENT_VERSION}"),
+                    format!("xai-grok-workspace/{client_version}"),
                 ),
                 (
                     "x-grok-client-identifier".to_string(),
@@ -4002,6 +4323,7 @@ fn xai_token_set(
     version: &str,
     response: OAuthTokenResponse,
     token_endpoint: String,
+    previous_refresh: Option<String>,
 ) -> Result<OAuthTokenSet, String> {
     if response.access_token.trim().is_empty() {
         return Err("xAI OAuth Token Endpoint returned an empty Access Token".to_string());
@@ -4011,7 +4333,9 @@ fn xai_token_set(
         adapter_id: XAI_ADAPTER_ID.to_string(),
         adapter_version: version.to_string(),
         access_token: response.access_token,
-        refresh_token: (!response.refresh_token.is_empty()).then_some(response.refresh_token),
+        refresh_token: (!response.refresh_token.trim().is_empty())
+            .then_some(response.refresh_token)
+            .or(previous_refresh),
         id_token: (!response.id_token.is_empty()).then_some(response.id_token),
         token_type: (!response.token_type.is_empty()).then_some(response.token_type),
         scopes: response
@@ -4268,7 +4592,7 @@ mod tests {
         let response =
             parse_oauth_token_response(reqwest::StatusCode::OK, br#"{"error":"invalid_grant"}"#)
                 .unwrap();
-        let error = codex_token_set("test", "1", response).err().unwrap();
+        let error = codex_token_set("test", "1", response, None).err().unwrap();
         assert!(error.contains("invalid_grant"));
         assert!(!error.contains("empty Access Token"));
         let error = parse_oauth_token_response(
@@ -4299,10 +4623,11 @@ mod tests {
         assert!(!CodexOAuthAdapter::default().http.is_initialized());
         assert!(!CodexDeviceOAuthAdapter::default().http.is_initialized());
         assert!(!KimiOAuthAdapter::default().http.is_initialized());
+        assert!(!KimiOAuthAdapter::kimi_ai().http.is_initialized());
         assert!(!XaiOAuthAdapter::default().http.is_initialized());
         assert!(!ClaudeOAuthAdapter::default().http.is_initialized());
         assert!(!AntigravityOAuthAdapter::default().http.is_initialized());
-        assert_eq!(AuthAdapterRegistry::builtins().descriptors().len(), 6);
+        assert_eq!(AuthAdapterRegistry::builtins().descriptors().len(), 7);
     }
 
     #[test]
@@ -4314,7 +4639,15 @@ mod tests {
         );
         assert_eq!(kimi.token_url, "https://auth.kimi.com/api/oauth/token");
         assert_eq!(kimi.client_id, "17e5f671-d194-4dfb-9706-5516cb48c098");
-        assert_eq!(kimi.last_verified_on(), Some("2026-09-03"));
+        assert_eq!(kimi.last_verified_on(), Some("2026-12-10"));
+
+        let kimi_ai = KimiOAuthAdapter::kimi_ai();
+        assert_eq!(kimi_ai.id(), KIMI_AI_ADAPTER_ID);
+        assert_eq!(
+            kimi_ai.device_code_url,
+            "https://auth.kimi.ai/api/oauth/device_authorization"
+        );
+        assert_eq!(kimi_ai.token_url, "https://auth.kimi.ai/api/oauth/token");
 
         let claude = ClaudeOAuthAdapter::default();
         assert_eq!(claude.auth_url, "https://claude.ai/oauth/authorize");
@@ -4323,7 +4656,7 @@ mod tests {
             "https://platform.claude.com/v1/oauth/token"
         );
         assert_eq!(claude.client_id, "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
-        assert_eq!(claude.last_verified_on(), Some("2026-09-04"));
+        assert_eq!(claude.last_verified_on(), Some("2026-12-10"));
 
         let xai = XaiOAuthAdapter::default();
         assert_eq!(
@@ -4335,8 +4668,8 @@ mod tests {
             xai.scope,
             "openid profile email offline_access grok-cli:access api:access"
         );
-        assert_eq!(xai.last_verified_on(), Some("2026-09-03"));
-        assert_eq!(XAI_GROK_CLIENT_VERSION, "0.2.120");
+        assert_eq!(xai.last_verified_on(), Some("2026-12-10"));
+        assert_eq!(XAI_GROK_CLIENT_VERSION, "1.0.46");
     }
 
     #[derive(Default)]
@@ -5077,9 +5410,11 @@ mod tests {
             .get("code_challenge")
             .is_some_and(|value| !value.is_empty()));
         assert_eq!(
-            params.get("originator").map(String::as_str),
-            Some("codex_cli_rs")
+            params.get("scope").map(String::as_str),
+            Some("openid email profile offline_access")
         );
+        assert_eq!(params.get("prompt").map(String::as_str), Some("login"));
+        assert!(!params.contains_key("originator"));
         let state = params["state"].clone();
         let AdapterLoginResult::Complete(token) = adapter
             .continue_login(
@@ -5099,6 +5434,14 @@ mod tests {
         assert_eq!(token.email.as_deref(), Some("codex@example.test"));
         let authorization = adapter.materialize(&token).unwrap();
         assert_eq!(authorization.bearer_token, "codex-access-initial");
+        assert_eq!(
+            authorization.headers.get("Originator").map(String::as_str),
+            Some("codex-tui")
+        );
+        assert!(authorization
+            .headers
+            .get("User-Agent")
+            .is_some_and(|ua| ua.starts_with("codex-tui/") && !ua.contains("(morphz; oauth)")));
         assert_eq!(
             authorization
                 .headers
@@ -5444,15 +5787,109 @@ mod tests {
         );
         assert_eq!(
             authorization.headers.get("user-agent").map(String::as_str),
-            Some("claude-cli/2.1.258 (external, cli)")
+            Some("claude-cli/2.1.321 (external, cli)")
         );
         assert_eq!(
             authorization
                 .headers
                 .get("x-stainless-package-version")
                 .map(String::as_str),
-            Some("0.112.1")
+            Some("0.128.0")
         );
+        assert_eq!(
+            authorization
+                .headers
+                .get("x-stainless-runtime-version")
+                .map(String::as_str),
+            Some("v26.12.1")
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_exchange_fetches_profile_and_roles_and_accepts_bare_code_hash_state() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let roles_called = Arc::new(AtomicUsize::new(0));
+        let roles_counter = Arc::clone(&roles_called);
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|Json(payload): Json<Value>| async move {
+                    assert_eq!(payload["grant_type"], "authorization_code");
+                    Json(json!({
+                        "access_token": "claude-access",
+                        "refresh_token": "claude-refresh",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }),
+            )
+            .route(
+                "/profile",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(
+                        headers.get("authorization").and_then(|v| v.to_str().ok()),
+                        Some("Bearer claude-access")
+                    );
+                    Json(json!({
+                        "account": {
+                            "uuid": "profile-user",
+                            "email": "profile@example.test"
+                        },
+                        "organization": {
+                            "uuid": "profile-org",
+                            "name": "Profile Org",
+                            "organization_type": "claude_max",
+                            "rate_limit_tier": "default_claude_max_20x"
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/roles",
+                get(move || {
+                    roles_counter.fetch_add(1, Ordering::SeqCst);
+                    async { Json(json!({ "roles": [] })) }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let adapter = ClaudeOAuthAdapter::with_test_profile_endpoints(
+            "https://claude.example/authorize",
+            format!("http://{address}/token"),
+            format!("http://{address}/profile"),
+            format!("http://{address}/roles"),
+            "claude-test-client",
+            "http://localhost/callback",
+        );
+        let started = adapter.start_login().await.unwrap();
+        let auth_url =
+            reqwest::Url::parse(started.authorization_url.as_deref().unwrap()).unwrap();
+        let scope_param = auth_url
+            .query_pairs()
+            .find_map(|(k, v)| (k == "scope").then(|| v.into_owned()))
+            .unwrap();
+        assert!(scope_param.contains("org:create_api_key"));
+        let state = authorization_state(&started);
+        let AdapterLoginResult::Complete(token) = adapter
+            .continue_login(
+                &started.state,
+                OAuthLoginCompletion::AuthorizationResponse {
+                    response: format!("anthropic-bare-code#{state}"),
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("claude bare code#state unexpectedly remained pending");
+        };
+        assert_eq!(token.subject.as_deref(), Some("profile-user"));
+        assert_eq!(token.account_id.as_deref(), Some("profile-org"));
+        assert_eq!(token.email.as_deref(), Some("profile@example.test"));
+        assert_eq!(
+            token.metadata.get("rate_limit_tier").map(String::as_str),
+            Some("default_claude_max_20x")
+        );
+        assert_eq!(roles_called.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -5484,6 +5921,7 @@ mod tests {
                     account: ClaudeAccount::default(),
                 },
                 Some(&current),
+                None,
             )
             .unwrap();
 
@@ -5592,22 +6030,15 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("Bearer antigravity-access")
         );
-        assert_eq!(
-            headers
-                .get("x-goog-api-client")
-                .and_then(|value| value.to_str().ok()),
-            Some(ANTIGRAVITY_GOOG_API_CLIENT_UA)
-        );
+        assert!(headers.get("x-goog-api-client").is_none());
         assert!(headers
             .get("user-agent")
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| {
-                value.starts_with("antigravity/hub/")
-                    && value.contains(ANTIGRAVITY_NODE_API_CLIENT_UA)
+                value.starts_with("antigravity/hub/2.37.0") && value.contains("cl=1033035865")
             }));
-        assert_eq!(body["tier_id"], "free-tier");
-        assert_eq!(body["metadata"]["ide_type"], "ANTIGRAVITY");
-        assert_eq!(body["metadata"]["ide_name"], "antigravity");
+        assert_eq!(body["tierId"], "free-tier");
+        assert_eq!(body["metadata"]["ideType"], "ANTIGRAVITY");
         Json(json!({
             "done": true,
             "response": {"cloudaicompanionProject": {"id": "onboarded-project"}}
@@ -5934,6 +6365,10 @@ mod tests {
             )
             .unwrap(),
             ("abc 123".to_string(), "state-value".to_string())
+        );
+        assert_eq!(
+            parse_authorization_response("code-part#state-part").unwrap(),
+            ("code-part".to_string(), "state-part".to_string())
         );
         assert!(parse_authorization_response("?code=abc").is_err());
         assert!(parse_authorization_response("?error=access_denied&state=s").is_err());

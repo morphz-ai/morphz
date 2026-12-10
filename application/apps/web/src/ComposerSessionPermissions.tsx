@@ -22,6 +22,13 @@ import {
 import { composerPopoverCache } from "./cache/workspace-caches.js";
 import { Button } from "./components/ui/index.js";
 import { Tooltip } from "./ui/Tooltip.js";
+import {
+  fetchCloudSandboxStatus,
+  isCloudSandboxAutoEnableSuppressed,
+  isCloudSandboxTarget,
+  resolveAutoSandboxDecision,
+  triggerCloudSandboxAction,
+} from "./auto-sandbox-policy.js";
 
 type Scope = { projectId: string; conversationId: string };
 type PermissionMode = SessionPermissionsUpdate["permissionMode"];
@@ -46,17 +53,9 @@ export type ComposerTargetControls = {
   onSelect(targetId: string): void;
 };
 
-export function isCloudSandboxTarget(target: {
-  name?: string | null;
-  workspaceRoot?: string | null;
-}) {
-  const trimmed = target.name?.trim() ?? "";
-  return (
-    trimmed === "Cloud Sandbox" ||
-    (target.workspaceRoot === "/workspace" &&
-      (trimmed === "Edge Workspace" || /^[0-9a-f]{12,64}$/iu.test(trimmed)))
-  );
-}
+export { isCloudSandboxTarget };
+
+const attemptedSandboxAutoEnable = new Set<string>();
 
 const stripLegacyLocalPrefix = (value: string) =>
   value.replace(/^本机\s*·\s*/u, "").trim() || value;
@@ -190,6 +189,7 @@ export function ComposerSessionPermissions({
   const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
   const previousManagedEdgeRef = useRef<string | null>(null);
   const autoSwitchedLocalRef = useRef<string>("");
+  const autoSwitchedSandboxRef = useRef<string>("");
   const approvalTrigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const confirmation = useRef<HTMLDivElement>(null);
@@ -397,6 +397,87 @@ export function ComposerSessionPermissions({
     autoSwitchedLocalRef.current = dedupeKey;
     void updateTarget(localEdgeTargetId);
   }, [scope, identityGeneration, continuation, disabled, snapshot, localEdgeTargetId, key]);
+
+  const desktopEdgeBusy = Boolean(
+    cloudState?.mode === "cloud" &&
+      cloudState.edge.enabled &&
+      (cloudState.edge.state === "pairing" ||
+        cloudState.edge.state === "downloading"),
+  );
+
+  useEffect(() => {
+    if (
+      !cloudWorkspace ||
+      !scope ||
+      !identityGeneration ||
+      continuation ||
+      disabled ||
+      mutation.current ||
+      current?.loading ||
+      current?.saving ||
+      current?.error ||
+      !snapshot?.canUpdate ||
+      !snapshot.fingerprint
+    ) {
+      return;
+    }
+    const scopeKey = `${scope.projectId}:${scope.conversationId}`;
+    const enableKey = identityGeneration;
+    const decision = resolveAutoSandboxDecision({
+      cloudWorkspace,
+      canUpdate: snapshot.canUpdate,
+      currentTargetId: snapshot.workspace.targetId,
+      targets: snapshot.targets,
+      manualOverride: manualCloudTargetScopes.has(scopeKey),
+      localEdgeTargetId,
+      desktopEdgeBusy,
+      suppressedByUser: isCloudSandboxAutoEnableSuppressed(),
+      alreadyAttemptedEnable: attemptedSandboxAutoEnable.has(enableKey),
+    });
+    if (decision.kind === "none") return;
+    if (decision.kind === "bind_target") {
+      const dedupeKey = `${key}:sandbox:${decision.targetId}:${snapshot.fingerprint}`;
+      if (autoSwitchedSandboxRef.current === dedupeKey) return;
+      autoSwitchedSandboxRef.current = dedupeKey;
+      void updateTarget(decision.targetId);
+      return;
+    }
+    attemptedSandboxAutoEnable.add(enableKey);
+    void fetchCloudSandboxStatus()
+      .then(async (status) => {
+        if (!status.available) return;
+        if (
+          !status.enabled &&
+          status.quota?.sandboxEnabled &&
+          (status.quota.maxSandboxes ?? 0) > 0
+        ) {
+          await triggerCloudSandboxAction("enable", "自动开启云端沙盒失败。");
+          if (!mounted.current || currentKey.current !== key) return;
+          invalidateExecutionTargetsCache();
+          window.dispatchEvent(new CustomEvent("morphz:sandbox-changed"));
+        } else if (status.enabled) {
+          setTimeout(() => {
+            if (mounted.current && currentKey.current === key) {
+              invalidateExecutionTargetsCache();
+            }
+          }, 1500);
+        }
+      })
+      .catch(() => {});
+  }, [
+    cloudWorkspace,
+    scope,
+    identityGeneration,
+    continuation,
+    disabled,
+    current?.loading,
+    current?.saving,
+    current?.error,
+    snapshot,
+    localEdgeTargetId,
+    desktopEdgeBusy,
+    key,
+  ]);
 
   async function update(
     permissionMode: NonNullable<PermissionMode>,

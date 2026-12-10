@@ -1610,12 +1610,29 @@ export function createAppServer(
             res.end();
             return;
           }
+          const safeInlineAttachment =
+            file.mime === "image/png" ||
+            file.mime === "image/jpeg" ||
+            file.mime === "image/webp" ||
+            file.mime === "image/gif" ||
+            file.mime === "image/avif" ||
+            file.mime === "application/pdf" ||
+            file.mime === "text/plain" ||
+            file.mime === "text/markdown";
           res.writeHead(200, {
             "Content-Type": file.mime,
             "Content-Length": String(file.bytes.byteLength),
             "Cache-Control": "private, no-cache",
             ETag: etag,
             "X-Content-Type-Options": "nosniff",
+            ...(attachment
+              ? {
+                  "Content-Security-Policy": "sandbox; default-src 'none'",
+                  ...(safeInlineAttachment
+                    ? {}
+                    : { "Content-Disposition": "attachment" }),
+                }
+              : {}),
           });
           res.end(file.bytes);
           return;
@@ -2828,11 +2845,16 @@ export function createAppServer(
           const name = decodeURIComponent(
             String(req.headers["x-file-name"] ?? "").slice(0, 1200),
           );
+          const declaredMime =
+            typeof req.headers["x-file-mime"] === "string"
+              ? req.headers["x-file-mime"].slice(0, 128)
+              : undefined;
           json(
             res,
             201,
             await business.addAttachment({
               name,
+              ...(declaredMime ? { mime: declaredMime } : {}),
               data: await body(req, maxMessageAttachmentBytes),
             }),
           );

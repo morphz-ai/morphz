@@ -367,7 +367,7 @@ export function MessageAttachments({
                     unstyled
                     className="composer-creation-attachment"
                     aria-label="附加文件"
-                    title="支持的文件以实际附件能力为准；不保存为内容库对象"
+                    title="附加任意文件到这条消息，不保存为内容库对象"
                     disabled={fileDisabled}
                     onClick={() => {
                       close();
@@ -414,7 +414,6 @@ export function MessageAttachments({
           aria-label="消息附件文件"
           type="file"
           ref={file}
-          accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.markdown"
           multiple
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);

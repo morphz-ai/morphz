@@ -1840,6 +1840,19 @@ export function ToolMessage({
 }) {
   const tool = message.tool!;
   const presentation = liveToolPresentation(tool, state);
+  const [copiedField, setCopiedField] = useState<"args" | "result" | null>(
+    null,
+  );
+  const copyTimer = useRef<number | undefined>(undefined);
+  const handleCopy = (field: "args" | "result", value: string) => {
+    void copyMessage(value)
+      .then(() => {
+        setCopiedField(field);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopiedField(null), 1600);
+      })
+      .catch(() => {});
+  };
   return (
     <details className="message-tool" data-tool-status={tool.status}>
       <summary>
@@ -1854,13 +1867,43 @@ export function ToolMessage({
       <div className="tool-details">
         {tool.arguments && (
           <>
-            <span className="tool-detail-label">参数</span>
+            <div className="tool-detail-header">
+              <span className="tool-detail-label">参数</span>
+              <Button
+                unstyled
+                className="inline-pre-copy"
+                onClick={() => handleCopy("args", tool.arguments ?? "")}
+              >
+                {copiedField === "args" ? (
+                  <Check size={12} aria-hidden="true" />
+                ) : (
+                  <Copy size={12} aria-hidden="true" />
+                )}
+                <span>{copiedField === "args" ? "已复制" : "复制"}</span>
+              </Button>
+            </div>
             <pre>{tool.arguments}</pre>
           </>
         )}
         {tool.result !== undefined && (
           <>
-            <span className="tool-detail-label">结果</span>
+            <div className="tool-detail-header">
+              <span className="tool-detail-label">结果</span>
+              {tool.result && (
+                <Button
+                  unstyled
+                  className="inline-pre-copy"
+                  onClick={() => handleCopy("result", tool.result ?? "")}
+                >
+                  {copiedField === "result" ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  <span>{copiedField === "result" ? "已复制" : "复制"}</span>
+                </Button>
+              )}
+            </div>
             <pre>{tool.result || "无文本输出"}</pre>
           </>
         )}
