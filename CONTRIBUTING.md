@@ -83,6 +83,13 @@ supersedes the previous automatic run in **that workflow only**. Manual diagnost
 explicit reruns and release refs have separate queues. Do not start another full run
 on a SHA that already has its automatic full runs.
 
+Before pushing an integrated candidate, run
+`bash scripts/check-integration-preflight.sh origin/main` in its clean checkout.
+It checks the Runtime diagnostic event contract and, if Dashboard changed, uses
+the installed locked Dashboard dependencies to compare a fresh build with the
+committed embedded assets. It neither writes the candidate's assets nor starts
+CI and does not replace either workflow's required tests.
+
 PRs into `main` retain the following scoped rules:
 
 - Renderer `.tsx` views, CSS and static visual assets under `application/apps/web/`

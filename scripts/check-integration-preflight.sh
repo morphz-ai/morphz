@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -ne 1 ]]; then
+  printf 'usage: %s BASE_COMMIT\n' "$0" >&2
+  exit 2
+fi
+cd "$(dirname -- "$0")/.."
+base=$(git rev-parse --verify --end-of-options "$1^{commit}")
+git merge-base --is-ancestor "$base" HEAD
+if [[ -n "$(git status --porcelain=v1)" ]]; then
+  printf 'Run integration preflight on a clean candidate checkout.\n' >&2
+  exit 1
+fi
+
+perl scripts/check-diagnostic-logs.pl
+dashboard_changed=$(git diff --name-only "$base" HEAD -- dashboard/)
+if [[ -n "$dashboard_changed" ]]; then
+  # Keep the candidate tree intact; compare emitted assets by content and
+  # never print a huge minified diff in the integration output.
+  candidate_dist=$(mktemp -d -t morphz-integration-dist.XXXXXXXX)
+  trap 'rm -rf -- "$candidate_dist"' EXIT
+  npm --prefix dashboard run build -- --outDir "$candidate_dist"
+  if ! diff -qr dashboard/dist "$candidate_dist"; then
+    printf 'Dashboard assets are stale. Rebuild in dashboard/ and commit dist/.\n' >&2
+    exit 1
+  fi
+fi

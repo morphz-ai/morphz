@@ -3016,18 +3016,33 @@ impl ClaudeOAuthAdapter {
         {
             Ok(response) => response,
             Err(error) => {
-                tracing::warn!(error = %error, endpoint = label, "Claude OAuth companion lookup failed");
+                tracing::warn!(
+                    event_code = "provider.oauth.claude_companion_request_failed",
+                    endpoint = label,
+                    error = %error.without_url(),
+                    "Claude OAuth companion lookup failed"
+                );
                 return None;
             }
         };
         if !response.status().is_success() {
-            tracing::warn!(status = %response.status(), endpoint = label, "Claude OAuth companion lookup returned non-success status");
+            tracing::warn!(
+                event_code = "provider.oauth.claude_companion_http_failure",
+                endpoint = label,
+                status = %response.status(),
+                "Claude OAuth companion lookup returned non-success status"
+            );
             return None;
         }
         match response.bytes().await {
             Ok(bytes) => Some(bytes.to_vec()),
             Err(error) => {
-                tracing::warn!(error = %error, endpoint = label, "Claude OAuth companion lookup read failed");
+                tracing::warn!(
+                    event_code = "provider.oauth.claude_companion_read_failed",
+                    endpoint = label,
+                    error = %error.without_url(),
+                    "Claude OAuth companion lookup read failed"
+                );
                 None
             }
         }
@@ -3040,7 +3055,13 @@ impl ClaudeOAuthAdapter {
         let profile: ClaudeOAuthProfile = match serde_json::from_slice(&bytes) {
             Ok(profile) => profile,
             Err(error) => {
-                tracing::warn!(error = %error, "failed to parse Claude OAuth profile response");
+                tracing::warn!(
+                    event_code = "provider.oauth.claude_profile_decode_failed",
+                    line = error.line(),
+                    column = error.column(),
+                    error_kind = ?error.classify(),
+                    "Failed to parse Claude OAuth profile response"
+                );
                 return None;
             }
         };
