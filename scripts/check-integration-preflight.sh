@@ -13,7 +13,8 @@ if [[ -n "$(git status --porcelain=v1)" ]]; then
 fi
 
 perl scripts/check-diagnostic-logs.pl
-dashboard_changed=$(git diff --name-only "$base" HEAD -- dashboard/)
+dashboard_changed=$(git diff --name-only "$base" HEAD -- \
+  dashboard/ application/packages/core/ sdk/typescript/ third_party/npm/)
 if [[ -n "$dashboard_changed" ]]; then
   # Keep the candidate tree intact; compare emitted assets by content and
   # never print a huge minified diff in the integration output.
