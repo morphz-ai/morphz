@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPage } from "./PdfReader.js";
 import { readerBookCache } from "./cache/workspace-caches.js";
+import { resolveCellUrlSync } from "./cell-direct.js";
 
 /** Lazy: the PDF engine does not increase the normal conversation startup cost. */
 export default function ReaderPdf({
@@ -19,7 +20,7 @@ export default function ReaderPdf({
   line?: number;
   zoom?: number;
 }) {
-  const docUrl = url ?? `/api/assets/${assetId}`;
+  const docUrl = resolveCellUrlSync(url ?? `/api/assets/${assetId}`);
   const initialEntry = readerBookCache.pdfDocs.get(docUrl);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(
     initialEntry?.doc ?? null,
@@ -39,6 +40,7 @@ export default function ReaderPdf({
     const entry = existing ?? (() => {
       const task = getDocument({
         url: docUrl,
+        withCredentials: true,
         cMapUrl: "/pdfjs/cmaps/",
         cMapPacked: true,
         standardFontDataUrl: "/pdfjs/standard_fonts/",

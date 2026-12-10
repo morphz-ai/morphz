@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getDocument, GlobalWorkerOptions, type RenderTask } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { readerBookCache } from "./cache/workspace-caches.js";
+import { resolveCellUrlSync } from "./cell-direct.js";
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 const MAX_PDF_PREVIEW_CONCURRENCY = 3;
@@ -37,7 +38,7 @@ export default function PdfPreview({
   assetId: string;
   url?: string;
 }) {
-  const targetUrl = url ?? `/api/assets/${assetId}`;
+  const targetUrl = resolveCellUrlSync(url ?? `/api/assets/${assetId}`);
   const cachedThumb = readerBookCache.pdfThumbnails.get(targetUrl);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState(false);
@@ -65,6 +66,7 @@ export default function PdfPreview({
           if (stopped) return;
           task = getDocument({
             url: targetUrl,
+            withCredentials: true,
             cMapUrl: "/pdfjs/cmaps/",
             cMapPacked: true,
             standardFontDataUrl: "/pdfjs/standard_fonts/",

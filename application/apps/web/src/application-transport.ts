@@ -25,6 +25,11 @@ import {
 } from "../../../packages/core/src/http-application-client.js";
 import { startupScopeKey } from "./startup-preload-hint.js";
 import {
+  cellFetch,
+  fallbackCellDirectToSameOrigin,
+  resolveCellUrlMaybeSync,
+} from "./cell-direct.js";
+import {
   conversationFrameSchema,
   conversationStreamSchema,
   type ConversationStream,
@@ -45,7 +50,7 @@ import {
 } from "../../../packages/core/src/runtime-status-stream.js";
 
 export { ApplicationRequestError as RequestError };
-const http = new HttpApplicationClient();
+const http = new HttpApplicationClient("", (input, init) => cellFetch(input, init));
 let identity = "disconnected",
   generation = "",
   connectionEpoch = 0,
@@ -482,34 +487,57 @@ function createWebEventSource({
     clearTimeout(retryTimer);
     retryTimer = undefined;
     stream?.close();
-    const next = new EventSource(url);
-    stream = next;
-    next.onopen = () => {
-      if (closed || stream !== next) return;
-      onOpen?.();
+    stream = null;
+    const openStream = (resolvedUrl: string) => {
+      if (closed) return;
+      const isDirect = resolvedUrl !== url;
+      let opened = false;
+      const next = isDirect
+        ? new EventSource(resolvedUrl, { withCredentials: true })
+        : new EventSource(resolvedUrl);
+      stream = next;
+      next.onopen = () => {
+        if (closed || stream !== next) return;
+        opened = true;
+        onOpen?.();
+      };
+      next.onmessage = (event) => {
+        if (closed || stream !== next) return;
+        const accepted = onMessage(event as MessageEvent<string>);
+        if (accepted !== false) {
+          opened = true;
+          connected = true;
+          closedFailures = 0;
+        }
+      };
+      next.onerror = () => {
+        if (closed || stream !== next) return;
+        connected = false;
+        if (isDirect && !opened) {
+          next.close();
+          if (stream === next) stream = null;
+          fallbackCellDirectToSameOrigin();
+          connect();
+          return;
+        }
+        onError();
+        const closedState =
+          typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number"
+            ? EventSource.CLOSED
+            : 2;
+        if (next.readyState === closedState) {
+          next.close();
+          if (stream === next) stream = null;
+          scheduleReconnect();
+        }
+      };
     };
-    next.onmessage = (event) => {
-      if (closed || stream !== next) return;
-      const accepted = onMessage(event as MessageEvent<string>);
-      if (accepted !== false) {
-        connected = true;
-        closedFailures = 0;
-      }
-    };
-    next.onerror = () => {
-      if (closed || stream !== next) return;
-      connected = false;
-      onError();
-      const closedState =
-        typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number"
-          ? EventSource.CLOSED
-          : 2;
-      if (next.readyState === closedState) {
-        next.close();
-        if (stream === next) stream = null;
-        scheduleReconnect();
-      }
-    };
+    const maybeResolved = resolveCellUrlMaybeSync(url);
+    if (typeof maybeResolved === "string") {
+      openStream(maybeResolved);
+    } else {
+      void maybeResolved.then(openStream);
+    }
   };
 
   const wake = () => {

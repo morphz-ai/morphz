@@ -3,12 +3,19 @@ import type {
   StartupPreloadResult,
   StartupScopeHint,
 } from "./startup-preload-hint.js";
+import {
+  fallbackCellDirectToSameOrigin,
+  resolveCellUrlMaybeSync,
+} from "./cell-direct.js";
 
 const STARTUP_SCOPE_HINT_KEY = "morphz:startup-scope-hint";
 const SCOPE_ID_PATTERN = /^[0-9a-zA-Z_-]{8,64}$/;
 
 type PreloadWindow = Window & {
-  morphzDesktop?: { application?: unknown };
+  morphzDesktop?: {
+    application?: unknown;
+    cloud?: { initialWelcomePending?: boolean };
+  };
   localStorage?: Storage;
 };
 
@@ -121,17 +128,38 @@ export function startStartupPreload(
     url += `?${query.toString()}`;
   }
   const controller = new AbortController();
+  const maybeTarget = resolveCellUrlMaybeSync(url);
+  const startFetch = async (targetUrl: string): Promise<Response> => {
+    const isDirect = targetUrl !== url;
+    const reqInit: RequestInit = {
+      method: "GET",
+      credentials: isDirect ? "include" : "same-origin",
+      headers: {
+        Accept: "application/json",
+        "X-Morphz-Startup": "1",
+      },
+      signal: controller.signal,
+    };
+    try {
+      return await fetchImpl(targetUrl, reqInit);
+    } catch (err) {
+      if (isDirect && !controller.signal.aborted) {
+        fallbackCellDirectToSameOrigin();
+        return await fetchImpl(url, {
+          ...reqInit,
+          credentials: "same-origin",
+        });
+      }
+      throw err;
+    }
+  };
+  const responsePromise =
+    typeof maybeTarget === "string"
+      ? startFetch(maybeTarget)
+      : maybeTarget.then(startFetch);
   const promise: Promise<StartupPreloadResult> = (async () => {
     try {
-      const response = await fetchImpl(url, {
-        method: "GET",
-        credentials: "same-origin",
-        headers: {
-          Accept: "application/json",
-          "X-Morphz-Startup": "1",
-        },
-        signal: controller.signal,
-      });
+      const response = await responsePromise;
       if (!response.ok) {
         const failure = await parseErrorResponse(response);
         return {
@@ -160,5 +188,8 @@ export function startStartupPreload(
 }
 
 if (typeof window !== "undefined") {
+  if ((window as PreloadWindow).morphzDesktop?.cloud?.initialWelcomePending) {
+    void import("./startup-butterfly-engine.js").catch(() => {});
+  }
   startStartupPreload();
 }

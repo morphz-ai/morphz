@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { FileText } from "lucide-react";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
+import { cellFetch, resolveCellUrlSync } from "./cell-direct.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
 import {
   Button,
@@ -24,7 +25,9 @@ export function AttachmentPreview({
 }) {
   const [open, setOpen] = useState(false);
   const image = !a.mime || a.mime.startsWith("image/");
-  const url = `/api/attachments/${a.assetId}${source ? `?${new URLSearchParams(source)}` : ""}`;
+  const url = resolveCellUrlSync(
+    `/api/attachments/${a.assetId}${source ? `?${new URLSearchParams(source)}` : ""}`,
+  );
   return (
     <>
       <Button
@@ -63,7 +66,7 @@ function Preview({
   useEffect(() => {
     if (!a.mime?.startsWith("text/")) return;
     const abort = new AbortController();
-    void fetch(url, { signal: abort.signal })
+    void cellFetch(url, { signal: abort.signal })
       .then(async (r) => {
         if (!r.ok) throw new Error("附件不可读取，请检查连接与访问权限。");
         setText(await r.text());

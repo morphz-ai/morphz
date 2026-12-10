@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Artifact } from "../../../packages/core/src/model.js";
 import { catalogExcerpt } from "./content-catalog.js";
+import { resolveCellUrlSync } from "./cell-direct.js";
 const PdfPreview = lazy(() => import("./PdfPreview.js"));
 export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
   const root = useRef<HTMLDivElement>(null);
@@ -24,7 +25,7 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
       {c.kind === "image" ? (
         <img
           loading="lazy"
-          src={`/api/assets/${c.assetId}`}
+          src={resolveCellUrlSync(`/api/assets/${c.assetId}`)}
           alt={c.alt || a.title}
         />
       ) : c.kind === "pdf" ||
@@ -36,7 +37,7 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
                 assetId={c.assetId}
                 url={
                   c.kind === "publication"
-                    ? `/api/reader/original?artifactId=${encodeURIComponent(a.id)}&revision=${a.revision}`
+                    ? resolveCellUrlSync(`/api/reader/original?artifactId=${encodeURIComponent(a.id)}&revision=${a.revision}`)
                     : undefined
                 }
               />

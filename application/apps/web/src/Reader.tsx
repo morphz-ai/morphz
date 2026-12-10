@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "./clipboard-text.js";
+import { resolveCellUrlSync } from "./cell-direct.js";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
@@ -435,7 +436,7 @@ function ReadingBook({
       : "";
   const pdfUrl =
     version.content.kind === "publication" && version.content.format === "pdf"
-      ? `/api/reader/original?artifactId=${encodeURIComponent(artifact.id)}&revision=${version.revision}`
+      ? resolveCellUrlSync(`/api/reader/original?artifactId=${encodeURIComponent(artifact.id)}&revision=${version.revision}`)
       : undefined;
   const owner = client.boot!.principalId;
   const centerId = client.boot!.centerId;

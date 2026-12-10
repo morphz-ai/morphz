@@ -13,6 +13,7 @@ import { MarkdownTextBlock } from "./MarkdownTextBlock.js";
 import { Button } from "./components/ui/index.js";
 import { markdownRemarkPlugins } from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
+import { resolveCellUrlSync } from "./cell-direct.js";
 import { omitRepeatedDocumentTitle } from "./document-presentation.js";
 import {
   contentLink,
@@ -354,7 +355,7 @@ function Picture({
   if (accessible && !failed)
     return (
       <img
-        src={"/api/assets/" + asset}
+        src={resolveCellUrlSync("/api/assets/" + asset)}
         alt={alt}
         loading="lazy"
         onError={() => setFailed(true)}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { clearCellDirectSession } from "./cell-direct.js";
 import { interactiveRowEdits } from "../../../packages/core/src/interactive.js";
 import { migrateContentLocalState } from "./content-local-migration.js";
 import { z } from "zod";
@@ -983,6 +984,7 @@ export function useWorkspace() {
     navigationCacheKey = useRef(""),
     pendingInitialHistoryScope = useRef<HistoryScope | null>(null),
     runtimePushEpoch = useRef(0),
+    runtimeStreamConnected = useRef(false),
     latestStreamRuntime = useRef<{
       identity: ChangeIdentity;
       accessGeneration: number;
@@ -1136,6 +1138,8 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
+    runtimeStreamConnected.current = false;
+    latestStreamRuntime.current = null;
     if (navigationReadController.current !== keepRead)
       navigationReadController.current?.abort();
     scriptOverviews.current.clear();
@@ -1871,30 +1875,63 @@ export function useWorkspace() {
             return false;
           }
           const previous = current.current;
+          const liveStreamRuntime =
+            runtimeStreamConnected.current &&
+            latestStreamRuntime.current &&
+            latestStreamRuntime.current.accessGeneration === accessGeneration &&
+            previous &&
+            latestStreamRuntime.current.identity.centerId === previous.centerId &&
+            latestStreamRuntime.current.identity.principalId ===
+              previous.principalId &&
+            latestStreamRuntime.current.identity.csrfToken ===
+              previous.csrfToken
+              ? latestStreamRuntime.current.runtime
+              : null;
           if (previous) {
-            const value: Boot = {
-              ...previous,
-              runtime: {
-                ...previous.runtime,
-                error: e.message,
-                attention: undefined,
-                activity: previous.runtime.activity && {
-                  ...previous.runtime.activity,
-                  available: false,
-                  openWorkComplete: false,
-                  schedulesAvailable: false,
-                  delegationsAvailable: false,
-                  readScopes: previous.runtime.activity.readScopes?.map(
-                    (scope) => ({
-                      ...scope,
-                      currentAvailable: false,
-                      historyAvailable: false,
-                      historyRetained: scope.historyAvailable || scope.historyRetained,
-                    }),
+            const value: Boot = liveStreamRuntime
+              ? bootSchema.parse(
+                  applyLiveRuntimeProjection(
+                    {
+                      ...previous,
+                      runtime: {
+                        ...previous.runtime,
+                        error: e.message,
+                      },
+                    },
+                    liveStreamRuntime,
+                    (attention) =>
+                      executionApprovalReader.applyToAttention(
+                        attention,
+                        executionApprovalReader.version(),
+                        previous.csrfToken,
+                        accessGeneration,
+                      ),
                   ),
-                },
-              },
-            };
+                )
+              : {
+                  ...previous,
+                  runtime: {
+                    ...previous.runtime,
+                    error: e.message,
+                    attention: undefined,
+                    activity: previous.runtime.activity && {
+                      ...previous.runtime.activity,
+                      available: false,
+                      openWorkComplete: false,
+                      schedulesAvailable: false,
+                      delegationsAvailable: false,
+                      readScopes: previous.runtime.activity.readScopes?.map(
+                        (scope) => ({
+                          ...scope,
+                          currentAvailable: false,
+                          historyAvailable: false,
+                          historyRetained:
+                            scope.historyAvailable || scope.historyRetained,
+                        }),
+                      ),
+                    },
+                  },
+                };
             current.current = value;
             setBoot(value);
           }
@@ -2123,6 +2160,8 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
+    runtimeStreamConnected.current = false;
+    latestStreamRuntime.current = null;
     scriptOverviews.current.clear();
     pendingScriptOverviews.current.clear();
     navigationCacheKey.current = "";
@@ -2143,6 +2182,7 @@ export function useWorkspace() {
         identityGeneration: identity.csrfToken,
         signal: AbortSignal.timeout(8000),
       });
+      clearCellDirectSession();
     } catch (error) {
       // A failed/unknown logout is not permission to resurrect its old owner.
       // One fresh authorized read can restore an explicit retry; retain the
@@ -2159,6 +2199,8 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
+    runtimeStreamConnected.current = false;
+    latestStreamRuntime.current = null;
     scriptOverviews.current.clear();
     pendingScriptOverviews.current.clear();
     navigationCacheKey.current = "";
@@ -2324,6 +2366,12 @@ export function useWorkspace() {
     );
   }, [changeIdentity, authenticationRequired]);
   useEffect(() => {
+    runtimeStreamConnected.current = false;
+    return () => {
+      runtimeStreamConnected.current = false;
+    };
+  }, [changeIdentity, runtimeStreamEnabled, authenticationRequired]);
+  useEffect(() => {
     const expected = changeIdentity;
     if (!expected || !runtimeStreamEnabled || authenticationRequired) return;
     const owned = () => {
@@ -2336,6 +2384,7 @@ export function useWorkspace() {
     };
     return subscribeRuntimeStatus((frame) => {
       if (!owned()) return;
+      runtimeStreamConnected.current = true;
       const accessGen = protectedReadGeneration.current;
       runtimePushEpoch.current += 1;
       latestStreamRuntime.current = {
@@ -2372,6 +2421,15 @@ export function useWorkspace() {
           setBoot(value);
         }
       }
+    }, {
+      onConnected: () => {
+        if (!owned()) return;
+        runtimeStreamConnected.current = true;
+      },
+      onClosed: () => {
+        if (!owned()) return;
+        runtimeStreamConnected.current = false;
+      },
     });
   }, [changeIdentity, runtimeStreamEnabled, authenticationRequired]);
   async function upload(

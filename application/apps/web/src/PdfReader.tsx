@@ -8,6 +8,7 @@ import {
   type RenderTask,
 } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { resolveCellUrlSync } from "./cell-direct.js";
 import {
   ChevronLeft,
   ChevronRight,
@@ -254,7 +255,8 @@ export default function PdfReader({
   const [width, setWidth] = useState(600);
   useEffect(() => {
     const task = getDocument({
-      url: "/api/assets/" + content.assetId,
+      url: resolveCellUrlSync("/api/assets/" + content.assetId),
+      withCredentials: true,
       cMapUrl: "/pdfjs/cmaps/",
       cMapPacked: true,
       standardFontDataUrl: "/pdfjs/standard_fonts/",

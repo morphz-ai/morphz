@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { SelectionActions } from "./SelectionActions.js";
+import { resolveCellUrlSync } from "./cell-direct.js";
 import { quoteSource } from "./text-quote-dom.js";
 import { ObjectRelations } from "./ObjectRelations.js";
 import { createPortal } from "react-dom";
@@ -912,7 +913,7 @@ export function ArtifactEditor({
           <>
             <img
               className="artifact-image"
-              src={"/api/assets/" + shown.content.assetId}
+              src={resolveCellUrlSync("/api/assets/" + shown.content.assetId)}
               alt={shown.content.alt || shown.title}
             />
             {draft?.content.kind === "image" && (
