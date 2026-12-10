@@ -7,6 +7,9 @@ use clap::Command;
 use std::fmt::Write as _;
 use std::path::Path;
 
+// Checked in with the CLI documentation, not derived from the build clock.
+const CLI_REFERENCE_UPDATED: &str = "2026-12-10";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CommandEntry {
     path: Vec<String>,
@@ -99,6 +102,7 @@ pub fn render_cli_reference(locale: Locale) -> String {
     writeln!(output, "section: reference").unwrap();
     writeln!(output, "order: 400").unwrap();
     writeln!(output, "status: current").unwrap();
+    writeln!(output, "updated: {CLI_REFERENCE_UPDATED}").unwrap();
     writeln!(output, "source: generated-cli-schema").unwrap();
     writeln!(output, "---\n").unwrap();
     writeln!(output, "> {generated_notice}\n").unwrap();
@@ -176,6 +180,17 @@ mod tests {
         assert!(english.contains("Usage:"));
         assert!(chinese.contains("## 命令索引"));
         assert!(chinese.contains("用法："));
+        for document in [&english, &chinese] {
+            assert!(document
+                .lines()
+                .any(|line| line == format!("updated: {CLI_REFERENCE_UPDATED}")));
+        }
+        assert!(
+            chinese.contains("| `morphz edge update` | 检查并安装经过签名的 morphz-edge 更新 |")
+        );
+        assert!(chinese.contains(
+            "| `morphz storage session-io-fence` | 查看或显式安装实验性会话输入输出的写入保护 |"
+        ));
         assert!(!chinese.contains("认知框架"));
     }
 }

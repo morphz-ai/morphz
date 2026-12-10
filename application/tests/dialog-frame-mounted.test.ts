@@ -205,6 +205,11 @@ test(
     const browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      // The fixture uses native dialogs, layout and input, not GPU/WebGL.
+      // Hosted Intel macOS can repeatedly lose the accelerated compositor.
+      // Keep the real paint/touch/focus checks on the software compositor;
+      // the separate startup and capture tests still exercise both modes.
+      args: ["--disable-gpu"],
     });
     context.after(() => browser.close());
     const errors: string[] = [],
@@ -215,6 +220,7 @@ test(
       const page = await browser.newPage({
         viewport: { width: 1200, height: 820 },
       });
+      page.setDefaultTimeout(30_000);
       page.on("pageerror", (error) => errors.push(error.message));
       await page.route("**/api/**", (route) => {
         business.push(route.request().url());
@@ -848,6 +854,7 @@ test(
         });
         context.after(() => touch.close());
         const page = await touch.newPage();
+        page.setDefaultTimeout(30_000);
         await page.goto(
           `http://127.0.0.1:${address.port}/__dialog-frame?lane=current`,
         );

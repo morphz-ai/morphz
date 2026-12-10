@@ -4,7 +4,7 @@ description: Complete command index and top-level help generated from the curren
 section: reference
 order: 400
 status: current
-updated: 2026-12-07
+updated: 2026-12-10
 source: generated-cli-schema
 ---
 
@@ -19,15 +19,28 @@ source: generated-cli-schema
 | `morphz serve` | Start the HTTP/WebSocket runtime and embedded Dashboard |
 | `morphz dashboard` | Start the Dashboard and open it in the default browser |
 | `morphz edge` | Pair and run an outbound Execution Node |
+| `morphz edge bootstrap` | Pair and prepare this computer for user-level background service installation |
+| `morphz edge pair` | Pair this execution node with a Morphz Server |
+| `morphz edge run` | Run the outbound Execution Target worker |
+| `morphz edge service-run` | Run from a verified bootstrap receipt (for user-level service managers) |
+| `morphz edge status` | Show the paired Edge Node identity |
+| `morphz edge lock-status` | Inspect the local Edge Node runtime lock |
+| `morphz edge rotate-key` | Rotate the Edge device identity key |
+| `morphz edge local-leases` | List Provider-local capability leases |
+| `morphz edge verify-credentials` | Verify local Edge Node credentials against the cloud gateway |
+| `morphz edge service` | Manage the user-level morphz-edge background service |
+| `morphz edge service init-receipt` | Create or update a bootstrap receipt from existing credentials |
+| `morphz edge service install` | Install and start the background service |
+| `morphz edge service start` | Start the background service |
+| `morphz edge service stop` | Stop the background service |
+| `morphz edge service restart` | Restart the background service |
+| `morphz edge service status` | Show background service and node runtime status |
+| `morphz edge service uninstall` | Stop and remove the background service definition |
+| `morphz edge revoke-local-lease` | Revoke one Provider-local capability lease |
+| `morphz edge update` | Check for and install signed morphz-edge updates |
 | `morphz edge pairing-code` | Create a short-lived pairing code for the current Principal |
 | `morphz edge nodes` | List Execution Nodes owned by the current Principal |
 | `morphz edge revoke` | Revoke one paired Execution Node |
-| `morphz edge local-leases` | List Provider-local capability leases for this Node |
-| `morphz edge revoke-local-lease` | Revoke one Provider-local capability lease |
-| `morphz edge pair` | Pair this device with a Morphz Gateway |
-| `morphz edge run` | Run the authenticated outbound Edge worker |
-| `morphz edge rotate-key` | Rotate this Node's device identity key |
-| `morphz edge status` | Show the paired Node credential and local Target identity |
 | `morphz target` | Inspect and administer Execution Targets |
 | `morphz target list` | List Targets visible to the current Principal |
 | `morphz target show` | Inspect one Target |
@@ -710,34 +723,52 @@ Pair and run an outbound Execution Node
 Usage: morphz edge [OPTIONS] [COMMAND]
 
 Commands:
+  bootstrap
+          Pair and prepare this computer for user-level background service installation
+  pair
+          Pair this execution node with a Morphz Server
+  run
+          Run the outbound Execution Target worker
+  status
+          Show the paired Edge Node identity
+  lock-status
+          Inspect the local Edge Node runtime lock
+  rotate-key
+          Rotate the Edge device identity key
+  local-leases
+          List Provider-local capability leases
+  verify-credentials
+          Verify local Edge Node credentials against the cloud gateway
+  service
+          Manage the user-level morphz-edge background service
+  revoke-local-lease
+          Revoke one Provider-local capability lease
+  update
+          Check for and install signed morphz-edge updates
   pairing-code
           Create a short-lived pairing code for the current Principal
   nodes
           List Execution Nodes owned by the current Principal
   revoke
           Revoke one paired Execution Node
-  local-leases
-          List Provider-local capability leases for this Node
-  revoke-local-lease
-          Revoke one Provider-local capability lease
-  pair
-          Pair this device with a Morphz Gateway
-  run
-          Run the authenticated outbound Edge worker
-  rotate-key
-          Rotate this Node's device identity key
-  status
-          Show the paired Node credential and local Target identity
   help
           Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --cwd <DIR>
           Change working directory before loading configuration
+      --workspace <PATH>
+          Override the advertised and sandboxed workspace root
       --config-file <FILE>
           Load an explicit trusted configuration file
+      --credential-file <PATH>
+          Override the Edge device credential file
+      --lock-workspace
+          Lock this Edge Node strictly inside its workspace regardless of Dashboard permission mode (or set MORPHZ_EDGE_LOCK_WORKSPACE=1)
   -p, --profile <NAME>
           Load a named configuration profile
+      --no-auto-update
+          Disable background idle automatic updates for morphz-edge (or set MORPHZ_EDGE_AUTO_UPDATE=0)
       --provider <ID>
           Override the configured model provider
   -m, --model <MODEL>
@@ -1787,7 +1818,7 @@ Export and verify portable Agent Trajectory Bundles
 ```text
 Export and verify portable Agent Trajectory Bundles
 
-Usage: morphz trajectory [OPTIONS] [COMMAND]
+Usage: morphz trajectory [OPTIONS] <COMMAND>
 
 Commands:
   export
@@ -1857,7 +1888,7 @@ Inspect and migrate Runtime storage authority
 ```text
 Inspect and migrate Runtime storage authority
 
-Usage: morphz storage [OPTIONS] [COMMAND]
+Usage: morphz storage [OPTIONS] <COMMAND>
 
 Commands:
   session-io-fence
@@ -2008,8 +2039,12 @@ Commands:
 Options:
   -C, --cwd <DIR>
           Change working directory before loading configuration
+      --cursor <CURSOR>
+          Continue the preceding page
       --config-file <FILE>
           Load an explicit trusted configuration file
+      --limit <N>
+          Page size (1..200)
   -p, --profile <NAME>
           Load a named configuration profile
       --provider <ID>

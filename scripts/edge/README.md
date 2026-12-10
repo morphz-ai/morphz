@@ -38,6 +38,17 @@ scripts/edge/render_installers.sh release-public.pem dist/installers
 
 Publish `dist/installers/install` at the Shell installer URL and `dist/installers/install.ps1` at the PowerShell URL. Publish the manifest signature as the raw file `manifest.json.sig` next to the manifest. Never publish or commit the private key.
 
+For in-place macOS/Linux updates, publish the same signed stable manifest and
+its signature at the Edge gateway's `/edge/releases/manifest.json[.sig]`, and
+the corresponding raw entrypoint at `/edge/releases/<target>/morphz-edge`.
+The manifest builder includes each raw entrypoint's size and SHA-256 in the
+signed metadata. A heartbeat only signals that the manifest may have changed;
+it never authorizes a binary. The Shell installer pins the signing public
+key in the local Edge state directory. Without a trusted local key, the
+installed node keeps running and does not self-update.
+Manual updates do not interrupt a running node; stop it deliberately or let
+the automatic updater wait for idle.
+
 ## Verify locally
 
 The Shell contract test generates an ephemeral key, signs a local manifest, performs an installation with a fake Edge executable, rejects a tampered manifest, and verifies rollback after failed pairing:

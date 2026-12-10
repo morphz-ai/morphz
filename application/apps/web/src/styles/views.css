@@ -3497,6 +3497,9 @@ body:has(dialog[open]) .cognitive-application-frame {
   -webkit-app-region: no-drag;
   pointer-events: none;
 }
+.app .composer-options:focus {
+  outline: none;
+}
 .app .composer-options > button {
   width: 100%;
   min-height: 32px;

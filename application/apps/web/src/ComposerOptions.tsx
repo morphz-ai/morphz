@@ -183,12 +183,32 @@ export function ComposerOptions({
         : undefined;
       (selected ?? controls[0])?.focus({ preventScroll: true });
     }
-    const outside = (event: Event) => {
-      if (
-        !element.contains(event.target as Node) &&
-        !trigger.current?.contains(event.target as Node)
-      )
+    let pointerInside = false;
+    const isInside = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (element.contains(target) || Boolean(trigger.current?.contains(target)));
+    const isAncestorOfSelf = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (target.contains(element) ||
+        Boolean(trigger.current && target.contains(trigger.current)));
+    const onPointerDown = (event: PointerEvent) => {
+      if (isInside(event.target)) {
+        pointerInside = true;
+      } else {
+        pointerInside = false;
         setOpen(false);
+      }
+    };
+    const clearPointerInside = () => {
+      pointerInside = false;
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (isInside(event.target)) return;
+      // Safari (macOS & iOS) does not focus <button> on pointer press;
+      // mousedown walks focus up to the nearest focusable ancestor (e.g. an
+      // enclosing popover with tabindex="-1") before click fires.
+      if (pointerInside && isAncestorOfSelf(event.target)) return;
+      setOpen(false);
     };
     // Native modal key handling runs before React's delegated key handler.
     // A nested menu owns Escape first; otherwise the surrounding dialog's
@@ -200,16 +220,24 @@ export function ComposerOptions({
       closeToTrigger();
     };
     element.addEventListener("keydown", escape);
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("focusin", outside);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("mouseup", clearPointerInside, true);
+    document.addEventListener("click", clearPointerInside, true);
+    document.addEventListener("pointercancel", clearPointerInside, true);
+    document.addEventListener("keydown", clearPointerInside, true);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
       element.hidePopover();
       element.removeEventListener("keydown", escape);
       resize.disconnect();
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("focusin", outside);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("mouseup", clearPointerInside, true);
+      document.removeEventListener("click", clearPointerInside, true);
+      document.removeEventListener("pointercancel", clearPointerInside, true);
+      document.removeEventListener("keydown", clearPointerInside, true);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
       window.visualViewport?.removeEventListener("resize", position);
@@ -278,7 +306,7 @@ export function ComposerOptions({
         className={`composer-options ${menuClassName}`}
         role={singleChoice ? "menu" : "group"}
         aria-label={menuLabel}
-        tabIndex={initialFocus === "panel" ? -1 : undefined}
+        tabIndex={-1}
         data-keyboard-navigation={keyboardNavigation || undefined}
         onPointerDownCapture={() => setKeyboardNavigation(false)}
         onKeyDown={(event) => {
@@ -315,10 +343,14 @@ export function ComposerOptions({
                 ? 0
                 : event.key === "End"
                   ? controls.length - 1
-                  : (current +
-                      (event.key === "ArrowDown" ? 1 : -1) +
-                      controls.length) %
-                    controls.length;
+                  : current < 0
+                    ? event.key === "ArrowDown"
+                      ? 0
+                      : controls.length - 1
+                    : (current +
+                        (event.key === "ArrowDown" ? 1 : -1) +
+                        controls.length) %
+                      controls.length;
             controls[next]?.focus();
           }
         }}

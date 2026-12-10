@@ -1,6 +1,9 @@
 use super::*;
 
 impl MorphzRuntime {
+    pub fn active_terminal_count(&self) -> usize {
+        self.inner.terminals.active_count()
+    }
     pub(crate) fn terminals(&self) -> &Arc<crate::terminal::TerminalManager> {
         &self.inner.terminals
     }

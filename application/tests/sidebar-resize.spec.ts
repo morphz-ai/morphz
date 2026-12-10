@@ -18,6 +18,12 @@ const resizer = (page: Page) =>
     exact: true,
   });
 
+// This file owns sidebar input and persistence, not startup animation. Use
+// the real accessibility preference so software WebGL on Intel CI does not
+// delay the cold-reload fixture. Startup's separate suites still require
+// both live 3D and simplified startup under their original budgets.
+test.use({ reducedMotion: "reduce" });
+
 async function railMenu(page: Page) {
   const trigger = sidebar(page)
     .getByRole("button", { name: "用户菜单", exact: true })
@@ -40,7 +46,12 @@ async function visibleSidebarWidth(page: Page) {
 
 async function expectWidth(page: Page, width: number) {
   await expect
-    .poll(async () => Math.round(await visibleSidebarWidth(page)))
+    .poll(async () => {
+      // Do not spend the whole poll on a locator wait started while the
+      // startup shell owns the page. An absent sidebar never matches.
+      if (!(await sidebar(page).isVisible())) return Number.POSITIVE_INFINITY;
+      return Math.round(await visibleSidebarWidth(page));
+    })
     .toBe(width);
 }
 

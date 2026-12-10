@@ -4,7 +4,7 @@ description: 从 Morphz 当前命令结构自动生成的完整命令索引与�
 section: reference
 order: 400
 status: current
-updated: 2026-12-07
+updated: 2026-12-10
 source: generated-cli-schema
 ---
 
@@ -19,15 +19,28 @@ source: generated-cli-schema
 | `morphz serve` | 启动网络运行时和内置控制台 |
 | `morphz dashboard` | 启动控制台并在默认浏览器中打开 |
 | `morphz edge` | 配对并运行主动出站的执行节点 |
+| `morphz edge bootstrap` | 配对此计算机，并准备安装用户级后台服务 |
+| `morphz edge pair` | 将此执行节点与 Morphz 服务端配对 |
+| `morphz edge run` | 运行主动连接服务端的执行节点 |
+| `morphz edge service-run` | 从已验证的初始化回执启动，供用户级服务管理器调用 |
+| `morphz edge status` | 显示已配对执行节点的身份 |
+| `morphz edge lock-status` | 查看本机执行节点的运行锁 |
+| `morphz edge rotate-key` | 轮换执行节点的设备身份密钥 |
+| `morphz edge local-leases` | 列出模型服务商的本地能力租约 |
+| `morphz edge verify-credentials` | 在云端网关验证本机执行节点凭据 |
+| `morphz edge service` | 管理用户级 morphz-edge 后台服务 |
+| `morphz edge service init-receipt` | 从现有凭据创建或更新初始化回执 |
+| `morphz edge service install` | 安装并启动后台服务 |
+| `morphz edge service start` | 启动后台服务 |
+| `morphz edge service stop` | 停止后台服务 |
+| `morphz edge service restart` | 重启后台服务 |
+| `morphz edge service status` | 显示后台服务和执行节点的运行状态 |
+| `morphz edge service uninstall` | 停止后台服务并删除其定义 |
+| `morphz edge revoke-local-lease` | 撤销一份模型服务商的本地能力租约 |
+| `morphz edge update` | 检查并安装经过签名的 morphz-edge 更新 |
 | `morphz edge pairing-code` | 为当前身份创建短期执行节点配对码 |
 | `morphz edge nodes` | 列出当前身份拥有的执行节点 |
 | `morphz edge revoke` | 撤销一个已配对执行节点 |
-| `morphz edge local-leases` | 列出当前节点本地保存的能力租约 |
-| `morphz edge revoke-local-lease` | 撤销一个节点本地能力租约 |
-| `morphz edge pair` | 将此设备与 Morphz 网关配对 |
-| `morphz edge run` | 运行经过认证的主动出站边缘执行器 |
-| `morphz edge rotate-key` | 轮换此执行节点的设备身份密钥 |
-| `morphz edge status` | 显示已配对节点和本地执行节点身份 |
 | `morphz target` | 检查和管理执行节点 |
 | `morphz target list` | 列出当前身份可见的执行节点 |
 | `morphz target show` | 查看一个执行节点 |
@@ -102,7 +115,7 @@ source: generated-cli-schema
 | `morphz agent create` | 创建带根上下文和初始会话的智能体 |
 | `morphz harness` | 安装和查看版本化领域程序包 |
 | `morphz harness check` | 离线校验领域程序包，不安装、不执行 |
-| `morphz harness format` | 格式化单个领域程序包源文件；默认只输出、不写入 |
+| `morphz harness format` | 格式化单个 Yao 文件或领域程序包文件；默认只输出、不写入 |
 | `morphz harness list` | 列出已安装的领域程序包版本 |
 | `morphz harness show` | 显示一个已安装领域程序包的精确版本 |
 | `morphz harness install` | 校验并安装 .hns 文件或目录 |
@@ -119,7 +132,7 @@ source: generated-cli-schema
 | `morphz trajectory verify` | 校验不可信的智能体执行轨迹包 |
 | `morphz trajectory episode` | 派生经过权限校验的训练片段 |
 | `morphz storage` | 检查并迁移运行时存储权威 |
-| `morphz storage session-io-fence` | 检查或显式安装实验性会话 IO 写入围栏 |
+| `morphz storage session-io-fence` | 查看或显式安装实验性会话输入输出的写入保护 |
 | `morphz experiment` | 检查并验证显式门控的实验功能 |
 | `morphz experiment list` | 列出实验功能的编译与启用状态 |
 | `morphz experiment check` | 确认一个实验功能已经编译并启用 |
@@ -648,31 +661,49 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
 用法：morphz edge [OPTIONS] [COMMAND]
 
 命令：
+  bootstrap
+          配对此计算机，并准备安装用户级后台服务
+  pair
+          将此执行节点与 Morphz 服务端配对
+  run
+          运行主动连接服务端的执行节点
+  status
+          显示已配对执行节点的身份
+  lock-status
+          查看本机执行节点的运行锁
+  rotate-key
+          轮换执行节点的设备身份密钥
+  local-leases
+          列出模型服务商的本地能力租约
+  verify-credentials
+          在云端网关验证本机执行节点凭据
+  service
+          管理用户级 morphz-edge 后台服务
+  revoke-local-lease
+          撤销一份模型服务商的本地能力租约
+  update
+          检查并安装经过签名的 morphz-edge 更新
   pairing-code
           为当前身份创建短期执行节点配对码
   nodes
           列出当前身份拥有的执行节点
   revoke
           撤销一个已配对执行节点
-  local-leases
-          列出当前节点本地保存的能力租约
-  revoke-local-lease
-          撤销一个节点本地能力租约
-  pair
-          将此设备与 Morphz 网关配对
-  run
-          运行经过认证的主动出站边缘执行器
-  rotate-key
-          轮换此执行节点的设备身份密钥
-  status
-          显示已配对节点和本地执行节点身份
 选项：
   -C, --cwd <DIR>
           在加载配置前更改工作目录
+      --workspace <PATH>
+          覆盖执行节点公布并用于沙箱限制的工作区根目录
       --config-file <FILE>
           加载指定的可信配置文件
+      --credential-file <PATH>
+          覆盖执行节点的设备凭据文件
+      --lock-workspace
+          将执行节点限制在工作区内，不受控制台权限模式影响（也可设置 MORPHZ_EDGE_LOCK_WORKSPACE=1）
   -p, --profile <NAME>
           加载具名配置方案
+      --no-auto-update
+          关闭 morphz-edge 的空闲自动更新（也可设置 MORPHZ_EDGE_AUTO_UPDATE=0）
       --provider <ID>
           覆盖已配置的模型服务商
   -m, --model <MODEL>
@@ -685,8 +716,6 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
           选择或挂载认知上下文
       --session <ID>
           重新连接现有会话
-  -h, --help
-          显示帮助
       --harness <ID@VERSION>
           为首次求值选择已安装领域程序包的精确版本
   -s, --sandbox <MODE>
@@ -709,6 +738,8 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
           选择管理命令输出格式
       --enable-experimental <FEATURE>
           为当前进程启用一个已编译的实验功能
+  -h, --help
+          显示帮助
       --tui
           强制使用全屏终端界面
       --plain
@@ -1526,9 +1557,9 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
 
 命令：
   check
-          离线校验 Harness，不安装、不执行
+          离线校验领域程序包，不安装、不执行
   format
-          格式化单个 Yao/Harness 文件；默认只输出、不写入
+          格式化单个 Yao 文件或领域程序包文件；默认只输出、不写入
   list
           列出已安装的领域程序包版本
   show
@@ -1672,7 +1703,7 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
 ```text
 导出和校验可移植的智能体执行轨迹包
 
-用法：morphz trajectory [OPTIONS] [COMMAND]
+用法：morphz trajectory [OPTIONS] <COMMAND>
 
 命令：
   export
@@ -1739,11 +1770,11 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
 ```text
 检查并迁移运行时存储权威
 
-用法：morphz storage [OPTIONS] [COMMAND]
+用法：morphz storage [OPTIONS] <COMMAND>
 
 命令：
   session-io-fence
-          检查或显式安装实验性会话 IO 写入围栏
+          查看或显式安装实验性会话输入输出的写入保护
 选项：
   -C, --cwd <DIR>
           在加载配置前更改工作目录
@@ -1881,14 +1912,18 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
 选项：
   -C, --cwd <DIR>
           在加载配置前更改工作目录
+      --cursor <CURSOR>
+          继续读取上一页
       --config-file <FILE>
           加载指定的可信配置文件
-  -h, --help
-          显示帮助
+      --limit <N>
+          每页条数（1..200）
   -p, --profile <NAME>
           加载具名配置方案
       --provider <ID>
           覆盖已配置的模型服务商
+  -h, --help
+          显示帮助
   -m, --model <MODEL>
           覆盖已配置的模型
       --reasoning-effort <LEVEL>

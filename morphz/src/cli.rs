@@ -842,8 +842,10 @@ fn edge_command(locale: Locale) -> Command {
             "Pair and run an outbound Execution Node",
             "配对并运行主动出站的执行节点",
         ))
-        .args(crate::edge_command_schema::edge_shared_global_args())
-        .subcommands(crate::edge_command_schema::edge_execution_subcommands())
+        .args(crate::edge_command_schema::edge_shared_global_args(locale))
+        .subcommands(crate::edge_command_schema::edge_execution_subcommands(
+            locale,
+        ))
         .subcommands([
             output_examples(
                 locale,
@@ -2164,7 +2166,7 @@ fn harness_command(locale: Locale) -> Command {
                 Command::new("check")
                     .about(locale.text(
                         "Check a Harness offline without installing or executing it",
-                        "离线校验 Harness，不安装、不执行",
+                        "离线校验领域程序包，不安装、不执行",
                     ))
                     .arg(prompt_arg("PACKAGE", 1, Some(1)).help(
                         locale.text("Path to a .hns file or directory", ".hns 文件或目录路径"),
@@ -2185,7 +2187,7 @@ fn harness_command(locale: Locale) -> Command {
                 Command::new("format")
                     .about(locale.text(
                         "Format one Yao/Harness source; prints without writing by default",
-                        "格式化单个 Yao/Harness 文件；默认只输出、不写入",
+                        "格式化单个 Yao 文件或领域程序包文件；默认只输出、不写入",
                     ))
                     .arg(prompt_arg("FILE", 1, Some(1)).help(
                         locale.text("One .hns or .yao source file", "一个 .hns 或 .yao 源文件"),
@@ -2406,7 +2408,10 @@ fn storage_command(locale: Locale) -> Command {
         ))
         .subcommand(
             Command::new("session-io-fence")
-                .about("Inspect or explicitly install the experimental Session IO writer fence")
+                .about(locale.text(
+                    "Inspect or explicitly install the experimental Session IO writer fence",
+                    "查看或显式安装实验性会话输入输出的写入保护",
+                ))
                 .arg(Arg::new("sqlite").long("sqlite").value_name("EXISTING_PATH").required_unless_present("postgres-url-env").conflicts_with("postgres-url-env").help("Existing SQLite database to inspect or explicitly fence"))
                 .arg(Arg::new("postgres-url-env").long("postgres-url-env").value_name("ENV").help("Environment variable containing the dedicated PostgreSQL URL"))
                 .arg(Arg::new("install").long("install").action(ArgAction::SetTrue).requires("acknowledge-write-block").help("Install permanent compatibility guards in one transaction"))

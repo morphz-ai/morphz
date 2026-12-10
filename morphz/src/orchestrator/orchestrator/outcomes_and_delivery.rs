@@ -639,6 +639,74 @@ impl Orchestrator {
             .await
     }
 
+    async fn stamp_reply_file_links_for_delivery(
+        &self,
+        session_id: &str,
+        context_id: &str,
+        content: String,
+        route: Option<&ActivationRoute>,
+    ) -> String {
+        use crate::memory::SessionFileSourceScope;
+        use crate::runtime::target_file_links::{
+            markdown_has_candidate_file_reference, stamp_reply_file_links,
+            target_is_proxy_unusable, FileTargetProvenance,
+        };
+        if !markdown_has_candidate_file_reference(&content) {
+            return content;
+        }
+        // A reply may add a locator only for the same durable source that
+        // would authorize opening it. Do not guess from recent Session Jobs
+        // or from whichever similarly named workspace happens to be online.
+        let (Some(route), Some(store), Some(dispatcher)) = (
+            route,
+            self.context_engine.session_store(),
+            self.execution_targets.as_ref(),
+        ) else {
+            return content;
+        };
+        let Some(principal_id) = route.initiating_principal_id.as_deref() else {
+            return content;
+        };
+        let Ok(Some(session)) = store.get_session(session_id).await else {
+            return content;
+        };
+        let scope = SessionFileSourceScope {
+            context_id,
+            session_id,
+            agent_id: &session.agent_id,
+            principal_id,
+            include_legacy_principal: false,
+            thread_id: Some(&route.thread_id),
+            root_turn_id: Some(&route.root_turn_id),
+        };
+        let Ok(Some((_, Some(target_id)))) = store.session_file_source_target(&scope).await else {
+            return content;
+        };
+        let Ok(Some(target)) = dispatcher
+            .target_store()
+            .get_execution_target(&target_id)
+            .await
+        else {
+            return content;
+        };
+        if target_is_proxy_unusable(&target)
+            || dispatcher
+                .ensure_target_authorized(
+                    &target,
+                    Some(principal_id),
+                    &session.agent_id,
+                    context_id,
+                    &route.thread_id,
+                )
+                .await
+                .is_err()
+        {
+            return content;
+        }
+        let provenance = FileTargetProvenance::from_pinned_target(&target);
+        stamp_reply_file_links(&content, &provenance)
+    }
+
     pub(in crate::orchestrator::orchestrator) async fn owed_background_jobs_for_thread(
         &self,
         session_id: &str,
@@ -883,6 +951,10 @@ impl Orchestrator {
         extra_payload: Vec<(String, serde_json::Value)>,
     ) -> Result<(), DynError> {
         let context_id = self.context_id_for_session(session_id)?;
+        let route = self.activation_route(attempt_id);
+        let content = self
+            .stamp_reply_file_links_for_delivery(session_id, &context_id, content, route.as_ref())
+            .await;
         let mut payload = vec![
             ("context_id".to_string(), json!(context_id)),
             ("session_id".to_string(), json!(session_id)),

@@ -168,6 +168,41 @@ export function objectLink(value: string): string | null {
   return contentLink(value)?.id ?? null;
 }
 
+function isAuthFailure(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object") return false;
+  const status = (cause as { status?: unknown }).status;
+  return status === 401 || status === 403;
+}
+
+function isPathInsideRoot(localPath: string, workspaceRoot: string): boolean {
+  const rawRoot = workspaceRoot.replace(/\\/g, "/");
+  const root = rawRoot === "/" ? "/" : rawRoot.replace(/\/+$/u, "");
+  const normalized = localPath.replace(/\\/g, "/").replace(/\/+$/u, "");
+  const prefix = root === "/" ? "/" : `${root}/`;
+  return (
+    root.length > 0 && (normalized === root || normalized.startsWith(prefix))
+  );
+}
+
+async function readLocalEligibilityPermissions(
+  scope: MarkdownResourceScope,
+  allowRemoteFallback: boolean,
+) {
+  try {
+    return sessionPermissionsSnapshotSchema.parse(
+      await applicationCall(
+        "session-permissions.read",
+        sessionPermissionsReadScope(scope),
+      ),
+    );
+  } catch (cause) {
+    if (allowRemoteFallback && !isAuthFailure(cause)) {
+      return null;
+    }
+    throw cause;
+  }
+}
+
 function Link({
   href = "",
   children,
@@ -250,63 +285,58 @@ function Link({
                     ? await window.morphzDesktop.cloud.state().catch(() => null)
                     : null;
                   const inCloudMode = cloudState?.mode === "cloud";
+                  const hasLocalCloudEdge = Boolean(
+                    inCloudMode &&
+                    cloudState &&
+                    (cloudState.edge.state === "managed_online" ||
+                      cloudState.edge.state === "attached_external") &&
+                    cloudState.edge.targetId,
+                  );
 
                   if (explicitTargetId) {
                     const edgeIsLocalMatch =
-                      inCloudMode &&
-                      cloudState &&
-                      (cloudState.edge.state === "managed_online" ||
-                        cloudState.edge.state === "attached_external") &&
-                      cloudState.edge.targetId === explicitTargetId;
+                      hasLocalCloudEdge &&
+                      cloudState?.edge.targetId === explicitTargetId;
                     const localHostMatch =
                       !inCloudMode && explicitTargetId === "target-default";
                     if (!edgeIsLocalMatch && !localHostMatch) {
                       canOpenLocally = false;
                     } else if (resourceScope) {
-                      const permissions =
-                        sessionPermissionsSnapshotSchema.parse(
-                          await applicationCall(
-                            "session-permissions.read",
-                            sessionPermissionsReadScope(resourceScope),
-                          ),
-                        );
-                      const matchedTarget = permissions.targets.find(
-                        (item) => item.id === explicitTargetId,
+                      const permissions = await readLocalEligibilityPermissions(
+                        resourceScope,
+                        Boolean(openRemoteFile),
                       );
-                      const effectiveRoot =
-                        matchedTarget?.workspaceRoot ??
-                        (permissions.workspace.targetId === explicitTargetId
-                          ? permissions.workspace.workspaceRoot
-                          : null);
-                      if (
-                        permissions.scope.projectId !==
-                          resourceScope.projectId ||
-                        permissions.scope.conversationId !==
-                          resourceScope.conversationId ||
-                        !effectiveRoot
-                      ) {
+                      if (!permissions) {
                         canOpenLocally = false;
-                      } else if (targetRelative) {
-                        localPath = resolveWorkspaceFileLink(
-                          targetRelative,
-                          effectiveRoot,
+                      } else {
+                        const matchedTarget = permissions.targets.find(
+                          (item) => item.id === explicitTargetId,
                         );
-                        if (!localPath) {
-                          throw new Error("相对文件地址无效，文件未打开。");
-                        }
-                      } else if (localPath) {
-                        const rawRoot = effectiveRoot.replace(/\\/g, "/");
-                        const root =
-                          rawRoot === "/" ? "/" : rawRoot.replace(/\/+$/u, "");
-                        const normalized = localPath
-                          .replace(/\\/g, "/")
-                          .replace(/\/+$/u, "");
-                        const prefix = root === "/" ? "/" : `${root}/`;
-                        const insideRoot =
-                          root.length > 0 &&
-                          (normalized === root ||
-                            normalized.startsWith(prefix));
-                        if (!insideRoot) {
+                        const effectiveRoot =
+                          matchedTarget?.workspaceRoot ??
+                          (permissions.workspace.targetId === explicitTargetId
+                            ? permissions.workspace.workspaceRoot
+                            : null);
+                        if (
+                          permissions.scope.projectId !==
+                            resourceScope.projectId ||
+                          permissions.scope.conversationId !==
+                            resourceScope.conversationId ||
+                          !effectiveRoot
+                        ) {
+                          canOpenLocally = false;
+                        } else if (targetRelative) {
+                          localPath = resolveWorkspaceFileLink(
+                            targetRelative,
+                            effectiveRoot,
+                          );
+                          if (!localPath) {
+                            throw new Error("相对文件地址无效，文件未打开。");
+                          }
+                        } else if (
+                          localPath &&
+                          !isPathInsideRoot(localPath, effectiveRoot)
+                        ) {
                           canOpenLocally = false;
                         }
                       }
@@ -321,57 +351,50 @@ function Link({
                           : "此相对文件链接缺少原会话的执行来源，无法安全定位。",
                       );
                     }
-                    const permissions = sessionPermissionsSnapshotSchema.parse(
-                      await applicationCall(
-                        "session-permissions.read",
-                        sessionPermissionsReadScope(resourceScope),
-                      ),
-                    );
-                    let allowedLocalTarget =
-                      permissions.workspace.targetId === "target-default";
-                    if (
-                      !allowedLocalTarget &&
-                      inCloudMode &&
-                      cloudState &&
-                      permissions.workspace.targetId
-                    ) {
-                      allowedLocalTarget =
-                        (cloudState.edge.state === "managed_online" ||
-                          cloudState.edge.state === "attached_external") &&
-                        cloudState.edge.targetId ===
-                          permissions.workspace.targetId;
-                    }
-                    if (
-                      permissions.scope.projectId !== resourceScope.projectId ||
-                      permissions.scope.conversationId !==
-                        resourceScope.conversationId ||
-                      !permissions.workspace.ready ||
-                      !allowedLocalTarget ||
-                      !permissions.workspace.workspaceRoot
-                    ) {
+                    if (inCloudMode && !hasLocalCloudEdge && openRemoteFile) {
                       canOpenLocally = false;
-                    } else if (targetRelative) {
-                      localPath = resolveWorkspaceFileLink(
-                        targetRelative,
-                        permissions.workspace.workspaceRoot,
+                    } else {
+                      const permissions = await readLocalEligibilityPermissions(
+                        resourceScope,
+                        Boolean(openRemoteFile),
                       );
-                      if (!localPath) {
-                        throw new Error("相对文件地址无效，文件未打开。");
-                      }
-                    } else if (localPath) {
-                      const rawRoot =
-                        permissions.workspace.workspaceRoot.replace(/\\/g, "/");
-                      const root =
-                        rawRoot === "/" ? "/" : rawRoot.replace(/\/+$/u, "");
-                      const normalized = localPath
-                        .replace(/\\/g, "/")
-                        .replace(/\/+$/u, "");
-                      const prefix = root === "/" ? "/" : `${root}/`;
-                      const insideRoot =
-                        root.length > 0 &&
-                        (normalized === root || normalized.startsWith(prefix));
-                      if (!insideRoot) {
+                      if (!permissions) {
                         canOpenLocally = false;
+                      } else {
+                        const allowedLocalTarget = !inCloudMode
+                          ? permissions.workspace.targetId === "target-default"
+                          : Boolean(
+                              hasLocalCloudEdge &&
+                              permissions.workspace.targetId ===
+                                cloudState?.edge.targetId,
+                            );
+                        if (
+                          permissions.scope.projectId !==
+                            resourceScope.projectId ||
+                          permissions.scope.conversationId !==
+                            resourceScope.conversationId ||
+                          !permissions.workspace.ready ||
+                          !allowedLocalTarget ||
+                          !permissions.workspace.workspaceRoot
+                        ) {
+                          canOpenLocally = false;
+                        } else if (targetRelative) {
+                          localPath = resolveWorkspaceFileLink(
+                            targetRelative,
+                            permissions.workspace.workspaceRoot,
+                          );
+                          if (!localPath) {
+                            throw new Error("相对文件地址无效，文件未打开。");
+                          }
+                        } else if (
+                          localPath &&
+                          !isPathInsideRoot(
+                            localPath,
+                            permissions.workspace.workspaceRoot,
+                          )
+                        ) {
+                          canOpenLocally = false;
+                        }
                       }
                     }
                   }

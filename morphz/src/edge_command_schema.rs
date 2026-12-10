@@ -1,142 +1,181 @@
 //! Shared Clap definitions; the CLI reference generator needs no Runtime dependencies.
 
+use crate::i18n::Locale;
 use clap::{Arg, ArgAction, Command};
 
-pub fn edge_shared_global_args() -> Vec<Arg> {
+pub fn edge_shared_global_args(locale: Locale) -> Vec<Arg> {
     vec![
         Arg::new("workspace")
             .long("workspace")
             .value_name("PATH")
             .global(true)
-            .help("Override the advertised and sandboxed workspace root"),
+            .help(locale.text("Override the advertised and sandboxed workspace root", "覆盖执行节点公布并用于沙箱限制的工作区根目录")),
         Arg::new("credential-file")
             .long("credential-file")
             .value_name("PATH")
             .global(true)
-            .help("Override the Edge device credential file"),
+            .help(locale.text("Override the Edge device credential file", "覆盖执行节点的设备凭据文件")),
         Arg::new("lock-workspace")
             .long("lock-workspace")
             .action(ArgAction::SetTrue)
             .global(true)
-            .help("Lock this Edge Node strictly inside its workspace regardless of Dashboard permission mode (or set MORPHZ_EDGE_LOCK_WORKSPACE=1)"),
+            .help(locale.text("Lock this Edge Node strictly inside its workspace regardless of Dashboard permission mode (or set MORPHZ_EDGE_LOCK_WORKSPACE=1)", "将执行节点限制在工作区内，不受控制台权限模式影响（也可设置 MORPHZ_EDGE_LOCK_WORKSPACE=1）")),
+        Arg::new("no-auto-update")
+            .long("no-auto-update")
+            .action(ArgAction::SetTrue)
+            .global(true)
+            .help(locale.text("Disable background idle automatic updates for morphz-edge (or set MORPHZ_EDGE_AUTO_UPDATE=0)", "关闭 morphz-edge 的空闲自动更新（也可设置 MORPHZ_EDGE_AUTO_UPDATE=0）")),
     ]
 }
 
-pub fn edge_execution_subcommands() -> Vec<Command> {
+pub fn edge_execution_subcommands(locale: Locale) -> Vec<Command> {
     vec![
         Command::new("bootstrap")
-            .about("Pair and prepare this computer for user-level background service installation")
+            .about(locale.text(
+                "Pair and prepare this computer for user-level background service installation",
+                "配对此计算机，并准备安装用户级后台服务",
+            ))
             .arg(
                 Arg::new("server-url")
                     .long("server-url")
                     .value_name("URL")
                     .required(true)
-                    .help("Morphz Edge gateway base URL"),
+                    .help(locale.text("Morphz Edge gateway base URL", "Morphz 执行节点网关地址")),
             )
             .arg(
                 Arg::new("pairing-code")
                     .long("pairing-code")
                     .value_name("CODE")
                     .required(true)
-                    .help("Short-lived one-time pairing code"),
+                    .help(locale.text(
+                        "Short-lived one-time pairing code",
+                        "短期有效的一次性配对码",
+                    )),
             )
             .arg(
                 Arg::new("node-name")
                     .long("node-name")
                     .value_name("NAME")
-                    .help("Human-readable Edge Node name"),
+                    .help(locale.text("Human-readable Edge Node name", "执行节点的显示名称")),
             )
             .arg(
                 Arg::new("target-name")
                     .long("target-name")
                     .value_name("NAME")
-                    .help("Published Execution Target display name"),
+                    .help(locale.text(
+                        "Published Execution Target display name",
+                        "执行节点发布的显示名称",
+                    )),
             )
             .arg(
                 Arg::new("workers")
                     .long("workers")
                     .value_name("COUNT")
                     .value_parser(clap::value_parser!(usize))
-                    .help("Concurrent local worker count"),
+                    .help(locale.text("Concurrent local worker count", "本机并行工作线程数")),
             )
             .arg(
                 Arg::new("receipt-file")
                     .long("receipt-file")
                     .value_name("PATH")
-                    .help("Path to write the Edge bootstrap receipt"),
+                    .help(locale.text(
+                        "Path to write the Edge bootstrap receipt",
+                        "执行节点初始化回执的保存路径",
+                    )),
             )
             .arg(
                 Arg::new("full-access")
                     .long("full-access")
                     .action(ArgAction::SetTrue)
-                    .help("Explicitly allow execution outside the workspace sandbox"),
+                    .help(locale.text(
+                        "Explicitly allow execution outside the workspace sandbox",
+                        "明确允许在工作区沙箱外执行",
+                    )),
             )
             .arg(
                 Arg::new("re-pair")
                     .long("re-pair")
                     .action(ArgAction::SetTrue)
-                    .help("Replace existing local Edge credentials and bootstrap receipt"),
+                    .help(locale.text(
+                        "Replace existing local Edge credentials and bootstrap receipt",
+                        "替换本机已有的执行节点凭据和初始化回执",
+                    )),
             )
             .arg(
                 Arg::new("json")
                     .long("json")
                     .action(ArgAction::SetTrue)
-                    .help("Print JSON output"),
+                    .help(locale.text("Print JSON output", "输出 JSON")),
             ),
         Command::new("pair")
-            .about("Pair this execution node with a Morphz Server")
+            .about(locale.text(
+                "Pair this execution node with a Morphz Server",
+                "将此执行节点与 Morphz 服务端配对",
+            ))
             .arg(
                 Arg::new("server-url")
                     .long("server-url")
                     .value_name("URL")
                     .required(true)
-                    .help("Morphz Edge gateway base URL"),
+                    .help(locale.text("Morphz Edge gateway base URL", "Morphz 执行节点网关地址")),
             )
             .arg(
                 Arg::new("pairing-code")
                     .long("pairing-code")
                     .value_name("CODE")
                     .required(true)
-                    .help("Short-lived one-time pairing code"),
+                    .help(locale.text(
+                        "Short-lived one-time pairing code",
+                        "短期有效的一次性配对码",
+                    )),
             )
             .arg(
                 Arg::new("node-id")
                     .long("node-id")
                     .value_name("ID")
-                    .help("Optional stable Edge Node ID"),
+                    .help(locale.text("Optional stable Edge Node ID", "可选的执行节点稳定 ID")),
             )
             .arg(
                 Arg::new("node-name")
                     .long("node-name")
                     .value_name("NAME")
-                    .help("Human-readable Edge Node name"),
+                    .help(locale.text("Human-readable Edge Node name", "执行节点的显示名称")),
             )
             .arg(
                 Arg::new("force")
                     .long("force")
                     .action(ArgAction::SetTrue)
-                    .help("Overwrite existing local Edge credentials if present"),
+                    .help(locale.text(
+                        "Overwrite existing local Edge credentials if present",
+                        "覆盖本机已有的执行节点凭据",
+                    )),
             ),
         Command::new("run")
-            .about("Run the outbound Execution Target worker")
+            .about(locale.text(
+                "Run the outbound Execution Target worker",
+                "运行主动连接服务端的执行节点",
+            ))
             .arg(
                 Arg::new("target-id")
                     .long("target-id")
                     .value_name("ID")
-                    .help("Published Execution Target ID"),
+                    .help(locale.text("Published Execution Target ID", "执行节点发布的 ID")),
             )
             .arg(
                 Arg::new("target-name")
                     .long("target-name")
                     .value_name("NAME")
-                    .help("Published Execution Target display name"),
+                    .help(locale.text(
+                        "Published Execution Target display name",
+                        "执行节点发布的显示名称",
+                    )),
             )
             .arg(
                 Arg::new("workers")
                     .long("workers")
                     .value_name("COUNT")
                     .value_parser(clap::value_parser!(usize))
-                    .help("Concurrent local worker count"),
+                    .help(locale.text("Concurrent local worker count", "本机并行工作线程数")),
             )
             .arg(
                 Arg::new("owner")
@@ -144,10 +183,13 @@ pub fn edge_execution_subcommands() -> Vec<Command> {
                     .value_name("OWNER")
                     .value_parser(["cli", "desktop", "service"])
                     .default_value("cli")
-                    .help("Runtime lock owner identity"),
+                    .help(locale.text("Runtime lock owner identity", "运行锁的持有者身份")),
             ),
         Command::new("service-run")
-            .about("Run from a verified bootstrap receipt (for user-level service managers)")
+            .about(locale.text(
+                "Run from a verified bootstrap receipt (for user-level service managers)",
+                "从已验证的初始化回执启动，供用户级服务管理器调用",
+            ))
             .hide(true)
             .arg(
                 Arg::new("receipt-file")
@@ -155,79 +197,120 @@ pub fn edge_execution_subcommands() -> Vec<Command> {
                     .value_name("PATH")
                     .help("Path to the Edge bootstrap receipt"),
             ),
-        Command::new("status").about("Show the paired Edge Node identity"),
+        Command::new("status").about(locale.text(
+            "Show the paired Edge Node identity",
+            "显示已配对执行节点的身份",
+        )),
         Command::new("lock-status")
-            .about("Inspect the local Edge Node runtime lock")
+            .about(locale.text(
+                "Inspect the local Edge Node runtime lock",
+                "查看本机执行节点的运行锁",
+            ))
             .arg(
                 Arg::new("json")
                     .long("json")
                     .action(ArgAction::SetTrue)
-                    .help("Print JSON output"),
+                    .help(locale.text("Print JSON output", "输出 JSON")),
             ),
-        Command::new("rotate-key").about("Rotate the Edge device identity key"),
+        Command::new("rotate-key").about(locale.text(
+            "Rotate the Edge device identity key",
+            "轮换执行节点的设备身份密钥",
+        )),
         Command::new("local-leases")
-            .about("List Provider-local capability leases")
+            .about(locale.text(
+                "List Provider-local capability leases",
+                "列出模型服务商的本地能力租约",
+            ))
             .arg(
                 Arg::new("json")
                     .long("json")
                     .action(ArgAction::SetTrue)
-                    .help("Print JSON output"),
+                    .help(locale.text("Print JSON output", "输出 JSON")),
             ),
         Command::new("verify-credentials")
-            .about("Verify local Edge Node credentials against the cloud gateway")
+            .about(locale.text(
+                "Verify local Edge Node credentials against the cloud gateway",
+                "在云端网关验证本机执行节点凭据",
+            ))
             .arg(
                 Arg::new("expected-server-url")
                     .long("expected-server-url")
                     .value_name("URL")
-                    .help("Expected Edge gateway URL to validate against"),
+                    .help(locale.text(
+                        "Expected Edge gateway URL to validate against",
+                        "要验证的执行节点网关地址",
+                    )),
             )
             .arg(
                 Arg::new("migrate-url")
                     .long("migrate-url")
                     .action(ArgAction::SetTrue)
-                    .help("Automatically migrate legacy cloud.morphz.ai URLs to morphz.cloud"),
+                    .help(locale.text(
+                        "Automatically migrate legacy cloud.morphz.ai URLs to morphz.cloud",
+                        "自动把旧版 cloud.morphz.ai 地址迁移到 morphz.cloud",
+                    )),
             )
             .arg(
                 Arg::new("json")
                     .long("json")
                     .action(ArgAction::SetTrue)
-                    .help("Print JSON output"),
+                    .help(locale.text("Print JSON output", "输出 JSON")),
             ),
         Command::new("service")
-            .about("Manage the user-level morphz-edge background service")
+            .about(locale.text(
+                "Manage the user-level morphz-edge background service",
+                "管理用户级 morphz-edge 后台服务",
+            ))
             .subcommand_required(true)
             .subcommand(
                 Command::new("init-receipt")
-                    .about("Create or update a bootstrap receipt from existing credentials")
+                    .about(locale.text(
+                        "Create or update a bootstrap receipt from existing credentials",
+                        "从现有凭据创建或更新初始化回执",
+                    ))
                     .arg(
                         Arg::new("receipt-file")
                             .long("receipt-file")
                             .value_name("PATH")
-                            .help("Path to write the Edge bootstrap receipt"),
+                            .help(locale.text(
+                                "Path to write the Edge bootstrap receipt",
+                                "执行节点初始化回执的保存路径",
+                            )),
                     )
                     .arg(
                         Arg::new("target-name")
                             .long("target-name")
                             .value_name("NAME")
-                            .help("Published Execution Target display name"),
+                            .help(locale.text(
+                                "Published Execution Target display name",
+                                "执行节点发布的显示名称",
+                            )),
                     )
                     .arg(
                         Arg::new("workers")
                             .long("workers")
                             .value_name("COUNT")
                             .value_parser(clap::value_parser!(usize))
-                            .help("Concurrent local worker count"),
+                            .help(
+                                locale.text("Concurrent local worker count", "本机并行工作线程数"),
+                            ),
                     )
                     .arg(
                         Arg::new("full-access")
                             .long("full-access")
                             .action(ArgAction::SetTrue)
-                            .help("Explicitly allow execution outside the workspace sandbox"),
+                            .help(locale.text(
+                                "Explicitly allow execution outside the workspace sandbox",
+                                "明确允许在工作区沙箱外执行",
+                            )),
                     ),
             )
             .subcommand(
                 Command::new("install")
-                    .about("Install and start the background service")
+                    .about(locale.text(
+                        "Install and start the background service",
+                        "安装并启动后台服务",
+                    ))
                     .arg(
                         Arg::new("receipt-file")
                             .long("receipt-file")
@@ -235,36 +318,86 @@ pub fn edge_execution_subcommands() -> Vec<Command> {
                             .help("Path to the Edge bootstrap receipt"),
                     ),
             )
-            .subcommand(Command::new("start").about("Start the background service"))
-            .subcommand(Command::new("stop").about("Stop the background service"))
-            .subcommand(Command::new("restart").about("Restart the background service"))
+            .subcommand(
+                Command::new("start")
+                    .about(locale.text("Start the background service", "启动后台服务")),
+            )
+            .subcommand(
+                Command::new("stop")
+                    .about(locale.text("Stop the background service", "停止后台服务")),
+            )
+            .subcommand(
+                Command::new("restart")
+                    .about(locale.text("Restart the background service", "重启后台服务")),
+            )
             .subcommand(
                 Command::new("status")
-                    .about("Show background service and node runtime status")
+                    .about(locale.text(
+                        "Show background service and node runtime status",
+                        "显示后台服务和执行节点的运行状态",
+                    ))
                     .arg(
                         Arg::new("online")
                             .long("online")
                             .action(ArgAction::SetTrue)
-                            .help("Check live connectivity against the cloud gateway"),
+                            .help(locale.text(
+                                "Check live connectivity against the cloud gateway",
+                                "现场验证云端网关连通性",
+                            )),
                     )
                     .arg(
                         Arg::new("json")
                             .long("json")
                             .action(ArgAction::SetTrue)
-                            .help("Print JSON output"),
+                            .help(locale.text("Print JSON output", "输出 JSON")),
                     ),
             )
-            .subcommand(
-                Command::new("uninstall")
-                    .about("Stop and remove the background service definition"),
-            ),
+            .subcommand(Command::new("uninstall").about(locale.text(
+                "Stop and remove the background service definition",
+                "停止后台服务并删除其定义",
+            ))),
         Command::new("revoke-local-lease")
-            .about("Revoke one Provider-local capability lease")
+            .about(locale.text(
+                "Revoke one Provider-local capability lease",
+                "撤销一份模型服务商的本地能力租约",
+            ))
             .arg(
                 Arg::new("lease-id")
                     .value_name("LEASE_ID")
                     .required(true)
-                    .help("Provider-local capability lease ID"),
+                    .help(locale.text(
+                        "Provider-local capability lease ID",
+                        "模型服务商的本地能力租约 ID",
+                    )),
+            ),
+        Command::new("update")
+            .about(locale.text(
+                "Check for and install signed morphz-edge updates",
+                "检查并安装经过签名的 morphz-edge 更新",
+            ))
+            .arg(
+                Arg::new("server-url")
+                    .long("server-url")
+                    .value_name("URL")
+                    .help(locale.text(
+                        "Morphz Edge gateway base URL (defaults to saved credentials)",
+                        "执行节点网关地址（默认读取已保存的凭据）",
+                    )),
+            )
+            .arg(
+                Arg::new("check")
+                    .long("check")
+                    .action(ArgAction::SetTrue)
+                    .help(locale.text(
+                        "Only check whether a newer binary is available",
+                        "只检查是否有更新，不修改文件",
+                    )),
+            )
+            .arg(
+                Arg::new("json")
+                    .long("json")
+                    .action(ArgAction::SetTrue)
+                    .help(locale.text("Print JSON output", "输出 JSON")),
             ),
     ]
 }
@@ -312,6 +445,6 @@ pub fn standalone_edge_command() -> Command {
                 .value_parser(["human", "json"])
                 .help("Select output format"),
         )
-        .args(edge_shared_global_args())
-        .subcommands(edge_execution_subcommands())
+        .args(edge_shared_global_args(Locale::English))
+        .subcommands(edge_execution_subcommands(Locale::English))
 }

@@ -1856,4 +1856,307 @@ mod tests {
         assert_eq!(err.code, SdkErrorCode::Unavailable);
         assert!(err.message.contains("mini-m2"));
     }
+
+    #[tokio::test]
+    async fn historical_file_uses_exact_origin_even_when_the_session_default_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = TempSqliteDb::new().unwrap();
+        let runtime = build_test_runtime(dir.path(), db.path(), false).await;
+        let principal = runtime.identity().principal_id.clone();
+        let session = create_test_session(&runtime, "s-multi").await;
+
+        pair_online_edge_target(
+            &runtime,
+            "node-sandbox",
+            "target-sandbox",
+            "Cloud Sandbox",
+            ExecutionNodeStatus::Online,
+        )
+        .await;
+        pair_online_edge_target(
+            &runtime,
+            "node-m4",
+            "target-m4",
+            "mini-m4",
+            ExecutionNodeStatus::Online,
+        )
+        .await;
+
+        // Two nodes share a workspace path; neither that path nor current
+        // availability determines which execution produced the file.
+        pair_online_edge_target(
+            &runtime,
+            "node-sandbox-old",
+            "target-sandbox-old",
+            "Legacy Sandbox",
+            ExecutionNodeStatus::Offline,
+        )
+        .await;
+        runtime
+            .inner
+            .store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "target-sandbox-old".to_string(),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Legacy Sandbox".to_string(),
+                owner_principal_id: Some(principal.clone()),
+                provider_node_id: Some("node-sandbox-old".to_string()),
+                status: ExecutionTargetStatus::Offline,
+                platform: Some("linux".to_string()),
+                workspace_root: Some("/workspace".to_string()),
+                capabilities: vec!["read".to_string(), "write".to_string(), "exec".to_string()],
+                metadata: json!({}),
+                policy_digest: "old-sandbox-policy".to_string(),
+                last_seen_at: None,
+            })
+            .await
+            .unwrap();
+
+        // Distinct workspace roots for Cloud Sandbox vs mini-m4
+        runtime
+            .inner
+            .store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "target-sandbox".to_string(),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Cloud Sandbox".to_string(),
+                owner_principal_id: Some(principal.clone()),
+                provider_node_id: Some("node-sandbox".to_string()),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("linux".to_string()),
+                workspace_root: Some("/workspace".to_string()),
+                capabilities: vec!["read".to_string(), "write".to_string(), "exec".to_string()],
+                metadata: json!({}),
+                policy_digest: "sandbox-policy".to_string(),
+                last_seen_at: Some(chrono::Utc::now()),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "target-m4".to_string(),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "mini-m4".to_string(),
+                owner_principal_id: Some(principal.clone()),
+                provider_node_id: Some("node-m4".to_string()),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("darwin-arm64".to_string()),
+                workspace_root: Some("/Users/shafreeck".to_string()),
+                capabilities: vec!["read".to_string(), "write".to_string(), "exec".to_string()],
+                metadata: json!({}),
+                policy_digest: "m4-policy".to_string(),
+                last_seen_at: Some(chrono::Utc::now()),
+            })
+            .await
+            .unwrap();
+
+        let session = runtime
+            .update_session(
+                &session.id,
+                SessionUpdate {
+                    default_target_id: Some(Some("target-m4".to_string())),
+                    ..SessionUpdate::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Main thread has a recent mini-m4 job, and spawned turn-sb wrote /tmp/turn-sb.txt on sandbox.
+        runtime
+            .inner
+            .store
+            .ensure_thread(NewThread {
+                id: "thread-main".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                root_turn_id: "turn-m4".to_string(),
+                kind: ThreadKind::DialogueTurn,
+                executor_kind: "chat".to_string(),
+                executor_id: None,
+                target_id: Some("target-m4".to_string()),
+                model_alias: None,
+                reasoning_effort: None,
+                response_annotations: crate::response_annotations::Protocol::Off,
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-main".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                trigger_event_id: "turn-m4".to_string(),
+                trigger_sequence: 1,
+                trigger_kind: "chat/user".to_string(),
+                parent_activation_id: None,
+                root_turn_id: "turn-m4".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .create_execution_job(
+                ExecutionJobSpec {
+                    activation_id: "act-main".to_string(),
+                    thread_id: "thread-main".to_string(),
+                    agent_id: session.agent_id.clone(),
+                    context_id: session.context_id.clone(),
+                    session_id: session.id.clone(),
+                    initiating_principal_id: Some(principal.clone()),
+                    target_id: "target-m4".to_string(),
+                    tool_call_id: "call-m4".to_string(),
+                    tool_name: "write".to_string(),
+                    request: json!({ "path": "/Users/shafreeck/note-m4.txt" }),
+                    retry_safety: crate::memory::ExecutionRetrySafety::Idempotent,
+                    requires_approval: false,
+                }
+                .into_new_job()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        runtime
+            .inner
+            .store
+            .ensure_thread(NewThread {
+                id: "thread-sb".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                root_turn_id: "turn-sb".to_string(),
+                kind: ThreadKind::Execution,
+                executor_kind: "plan".to_string(),
+                executor_id: None,
+                target_id: Some("target-sandbox".to_string()),
+                model_alias: None,
+                reasoning_effort: None,
+                response_annotations: crate::response_annotations::Protocol::Off,
+                supervision: ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "act-sb".to_string(),
+                agent_id: session.agent_id.clone(),
+                context_id: session.context_id.clone(),
+                session_id: session.id.clone(),
+                initiating_principal_id: Some(principal.clone()),
+                trigger_event_id: "turn-sb".to_string(),
+                trigger_sequence: 2,
+                trigger_kind: "chat/user".to_string(),
+                parent_activation_id: None,
+                root_turn_id: "turn-sb".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .create_execution_job(
+                ExecutionJobSpec {
+                    activation_id: "act-sb".to_string(),
+                    thread_id: "thread-sb".to_string(),
+                    agent_id: session.agent_id.clone(),
+                    context_id: session.context_id.clone(),
+                    session_id: session.id.clone(),
+                    initiating_principal_id: Some(principal.clone()),
+                    target_id: "target-sandbox".to_string(),
+                    tool_call_id: "call-sb".to_string(),
+                    tool_name: "write".to_string(),
+                    request: json!({ "path": "/tmp/turn-sb.txt" }),
+                    retry_safety: crate::memory::ExecutionRetrySafety::Idempotent,
+                    requires_approval: false,
+                }
+                .into_new_job()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // A root without a matching source must never fall back to a node
+        // whose workspace happened to contain the displayed path.
+        let unknown_source = runtime
+            .resolve_session_file_target(
+                &principal,
+                &session,
+                &SessionTargetFileRead {
+                    path: "/workspace/小雨的便签-20261210.txt".to_string(),
+                    target_id: None,
+                    thread_id: Some("thread-main".to_string()),
+                    root_turn_id: Some("turn-historical".to_string()),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(unknown_source.code, SdkErrorCode::NotFound);
+
+        // A real root and real thread are not interchangeable.
+        let mismatched_source = runtime
+            .resolve_session_file_target(
+                &principal,
+                &session,
+                &SessionTargetFileRead {
+                    path: "/tmp/turn-sb.txt".to_string(),
+                    target_id: None,
+                    thread_id: Some("thread-main".to_string()),
+                    root_turn_id: Some("turn-sb".to_string()),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(mismatched_source.code, SdkErrorCode::NotFound);
+
+        let (resolved_turn, scope) = runtime
+            .resolve_session_file_target(
+                &principal,
+                &session,
+                &SessionTargetFileRead {
+                    path: "/workspace/note.txt".to_string(),
+                    target_id: Some("target-sandbox".to_string()),
+                    thread_id: Some("thread-sb".to_string()),
+                    root_turn_id: Some("turn-sb".to_string()),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved_turn.id, "target-sandbox");
+        assert_eq!(scope, "thread-sb");
+
+        // 3) Explicit target_id overrides default_target_id directly.
+        let (resolved_explicit, explicit_scope) = runtime
+            .resolve_session_file_target(
+                &principal,
+                &session,
+                &SessionTargetFileRead {
+                    path: "/tmp/anything.txt".to_string(),
+                    target_id: Some("target-sandbox".to_string()),
+                    thread_id: None,
+                    root_turn_id: None,
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved_explicit.id, "target-sandbox");
+        assert_eq!(explicit_scope, session.id);
+    }
 }

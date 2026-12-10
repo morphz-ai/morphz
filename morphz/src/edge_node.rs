@@ -7,7 +7,7 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -473,6 +473,17 @@ impl EdgeGatewayClient {
         credentials: &EdgeNodeCredentials,
         advertisement: &EdgeNodeAdvertisement,
     ) -> Result<ExecutionNodeRecord, EdgeNodeError> {
+        let (record, _) = self
+            .heartbeat_node_with_release_hint(credentials, advertisement)
+            .await?;
+        Ok(record)
+    }
+
+    pub async fn heartbeat_node_with_release_hint(
+        &self,
+        credentials: &EdgeNodeCredentials,
+        advertisement: &EdgeNodeAdvertisement,
+    ) -> Result<(ExecutionNodeRecord, Option<String>), EdgeNodeError> {
         let command = ExecutionNodeHeartbeatCommand {
             platform: advertisement.platform.clone(),
             capabilities: advertisement.capabilities.clone(),
@@ -483,8 +494,24 @@ impl EdgeGatewayClient {
             "/api/edge/nodes/{}/heartbeat",
             credentials.node_id
         ));
-        self.send_authorized_json(credentials, true, || self.http.post(&url).json(&command))
-            .await
+        let release_target = crate::edge_update::current_edge_release_target();
+        self.send_authorized_json_with_headers(credentials, true, || {
+            let request = self.http.post(&url).json(&command);
+            match release_target {
+                Some(target) => {
+                    request.header(crate::edge_update::EDGE_RELEASE_TARGET_HEADER, target)
+                }
+                None => request,
+            }
+        })
+        .await
+        .map(|(record, headers)| {
+            let release_hint = headers
+                .get(crate::edge_update::EDGE_LATEST_SHA256_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(crate::edge_update::normalize_sha256_hex);
+            (record, release_hint)
+        })
     }
 
     pub async fn rotate_device_key(
@@ -1140,27 +1167,28 @@ impl EdgeGatewayClient {
         format!("{}{}", self.base_url, path)
     }
 
-    async fn send_authorized_json<T, F>(
+    async fn send_authorized_json_with_headers<T, F>(
         &self,
         credentials: &EdgeNodeCredentials,
         is_node_lifecycle: bool,
         build: F,
-    ) -> Result<T, EdgeNodeError>
+    ) -> Result<(T, reqwest::header::HeaderMap), EdgeNodeError>
     where
         T: DeserializeOwned,
         F: Fn() -> reqwest::RequestBuilder,
     {
         for attempt in 0..2 {
             let request = self.authorized(build(), credentials).await?;
-            match self.send_json_once(request, is_node_lifecycle).await {
-                Ok(value) => return Ok(value),
+            match self
+                .send_json_with_headers(request, is_node_lifecycle)
+                .await
+            {
                 Err(error)
                     if attempt == 0 && error.downcast_ref::<EdgeAuthUnauthorized>().is_some() =>
                 {
-                    self.clear_connection().await;
                     continue;
                 }
-                Err(error) => return Err(error),
+                result => return result,
             }
         }
         unreachable!("loop returns on second attempt")
@@ -1171,14 +1199,25 @@ impl EdgeGatewayClient {
         request: reqwest::RequestBuilder,
         is_node_lifecycle: bool,
     ) -> Result<T, EdgeNodeError> {
+        self.send_json_with_headers(request, is_node_lifecycle)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    async fn send_json_with_headers<T: DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        is_node_lifecycle: bool,
+    ) -> Result<(T, reqwest::header::HeaderMap), EdgeNodeError> {
         let response = request.send().await?;
+        let headers = response.headers().clone();
         let decoded = decode_response_with_scope(response, is_node_lifecycle).await;
         if let Err(ref error) = decoded {
             if error.downcast_ref::<EdgeAuthUnauthorized>().is_some() {
                 self.clear_connection().await;
             }
         }
-        decoded
+        decoded.map(|value| (value, headers))
     }
 
     async fn send_json<T: DeserializeOwned>(
@@ -1351,6 +1390,140 @@ async fn decode_response_with_scope<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// Tracks in-flight local execution work so an Edge Node can drain new claims
+/// and wait for idle before performing an in-place auto-update restart.
+#[derive(Debug, Default)]
+pub struct EdgeNodeActivity {
+    in_flight_jobs: AtomicUsize,
+    in_flight_background: AtomicUsize,
+    in_flight_claims: AtomicUsize,
+    draining: AtomicBool,
+    idle_notify: tokio::sync::Notify,
+}
+
+pub struct EdgeActivityJobGuard {
+    activity: Arc<EdgeNodeActivity>,
+}
+
+impl Drop for EdgeActivityJobGuard {
+    fn drop(&mut self) {
+        self.activity.in_flight_jobs.fetch_sub(1, Ordering::SeqCst);
+        self.activity.idle_notify.notify_waiters();
+    }
+}
+
+pub struct EdgeActivityBackgroundGuard {
+    activity: Arc<EdgeNodeActivity>,
+}
+
+impl Drop for EdgeActivityBackgroundGuard {
+    fn drop(&mut self) {
+        self.activity
+            .in_flight_background
+            .fetch_sub(1, Ordering::SeqCst);
+        self.activity.idle_notify.notify_waiters();
+    }
+}
+
+pub struct EdgeActivityClaimGuard {
+    activity: Arc<EdgeNodeActivity>,
+}
+
+impl Drop for EdgeActivityClaimGuard {
+    fn drop(&mut self) {
+        let prev = self
+            .activity
+            .in_flight_claims
+            .fetch_sub(1, Ordering::SeqCst);
+        if prev == 1 {
+            self.activity.idle_notify.notify_waiters();
+        }
+    }
+}
+
+impl EdgeNodeActivity {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin_job(self: &Arc<Self>) -> EdgeActivityJobGuard {
+        self.in_flight_jobs.fetch_add(1, Ordering::SeqCst);
+        EdgeActivityJobGuard {
+            activity: Arc::clone(self),
+        }
+    }
+
+    pub fn begin_background(self: &Arc<Self>) -> EdgeActivityBackgroundGuard {
+        self.in_flight_background.fetch_add(1, Ordering::SeqCst);
+        EdgeActivityBackgroundGuard {
+            activity: Arc::clone(self),
+        }
+    }
+
+    pub fn begin_claim(self: &Arc<Self>) -> EdgeActivityClaimGuard {
+        self.in_flight_claims.fetch_add(1, Ordering::SeqCst);
+        EdgeActivityClaimGuard {
+            activity: Arc::clone(self),
+        }
+    }
+
+    pub fn start_draining(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+        self.idle_notify.notify_waiters();
+    }
+
+    pub fn stop_draining(&self) {
+        self.draining.store(false, Ordering::SeqCst);
+    }
+
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight_jobs
+            .load(Ordering::SeqCst)
+            .saturating_add(self.in_flight_background.load(Ordering::SeqCst))
+            .saturating_add(self.in_flight_claims.load(Ordering::SeqCst))
+    }
+
+    pub async fn wait_until_idle(
+        &self,
+        runtime: &MorphzRuntime,
+        shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> bool {
+        loop {
+            if *shutdown.borrow() {
+                return false;
+            }
+            let active_terminals = runtime.active_terminal_count();
+            if self.in_flight_count() == 0 && active_terminals == 0 {
+                return true;
+            }
+            if active_terminals > 0 {
+                tokio::select! {
+                    _ = self.idle_notify.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            return false;
+                        }
+                    }
+                }
+            } else {
+                tokio::select! {
+                    _ = self.idle_notify.notified() => {}
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One outbound Node process can multiplex multiple Jobs by running this
 /// method in several tasks. Server-side claim limits remain authoritative.
 #[derive(Clone)]
@@ -1362,6 +1535,8 @@ pub struct EdgeNodeWorker {
     config: EdgeWorkerConfig,
     local_leases: EdgeLocalCapabilityLeaseStore,
     state_marker: Arc<AtomicU8>,
+    activity: Arc<EdgeNodeActivity>,
+    release_hint_tx: Option<tokio::sync::watch::Sender<Option<String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1649,7 +1824,22 @@ impl EdgeNodeWorker {
             config,
             local_leases,
             state_marker: Arc::new(AtomicU8::new(0)),
+            activity: Arc::new(EdgeNodeActivity::default()),
+            release_hint_tx: None,
         }
+    }
+
+    pub fn with_activity(mut self, activity: Arc<EdgeNodeActivity>) -> Self {
+        self.activity = activity;
+        self
+    }
+
+    pub fn with_release_hint_sender(
+        mut self,
+        release_hint_tx: tokio::sync::watch::Sender<Option<String>>,
+    ) -> Self {
+        self.release_hint_tx = Some(release_hint_tx);
+        self
     }
 
     fn report_worker_state(&self, next: u8, label: &str) {
@@ -1660,9 +1850,21 @@ impl EdgeNodeWorker {
     }
 
     pub async fn advertise(&self) -> Result<ExecutionNodeRecord, EdgeNodeError> {
-        self.gateway
-            .heartbeat_node(&self.credentials, &self.advertisement)
-            .await
+        let (record, release_hint) = self
+            .gateway
+            .heartbeat_node_with_release_hint(&self.credentials, &self.advertisement)
+            .await?;
+        if let (Some(sha), Some(tx)) = (release_hint, &self.release_hint_tx) {
+            tx.send_if_modified(|current| {
+                if current.as_deref() == Some(sha.as_str()) {
+                    false
+                } else {
+                    *current = Some(sha);
+                    true
+                }
+            });
+        }
+        Ok(record)
     }
 
     /// Claims and completes at most one Job. `false` means the bounded
@@ -1670,9 +1872,21 @@ impl EdgeNodeWorker {
     pub async fn poll_once(&self) -> Result<bool, EdgeNodeError> {
         self.advertise().await?;
         self.report_worker_state(1, "online");
+        if self.activity.is_draining() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            return Ok(false);
+        }
+        let claim_guard = self.activity.begin_claim();
+        if self.activity.is_draining() {
+            drop(claim_guard);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            return Ok(false);
+        }
         let Some(mut command) = self.gateway.claim(&self.credentials, &self.config).await? else {
             return Ok(false);
         };
+        let _job_guard = self.activity.begin_job();
+        drop(claim_guard);
 
         // Generic physical tools are at-most-once after execution starts. Keep
         // preflight non-destructive before side_effect_started_at is recorded so
@@ -2125,15 +2339,25 @@ impl EdgeNodeWorker {
                                     )
                                     .await?;
                                 if let Some((lease, local_task_id)) = background_supervisor {
-                                    tokio::spawn(supervise_edge_background_task(
-                                        self.gateway.clone(),
-                                        self.credentials.clone(),
-                                        command.job_id.clone(),
-                                        lease,
-                                        local_task_id,
-                                        self.config.lease_seconds,
-                                        self.config.heartbeat_interval,
-                                    ));
+                                    let bg_guard = self.activity.begin_background();
+                                    let gateway = self.gateway.clone();
+                                    let credentials = self.credentials.clone();
+                                    let job_id = command.job_id.clone();
+                                    let lease_seconds = self.config.lease_seconds;
+                                    let heartbeat_interval = self.config.heartbeat_interval;
+                                    tokio::spawn(async move {
+                                        let _bg_guard = bg_guard;
+                                        supervise_edge_background_task(
+                                            gateway,
+                                            credentials,
+                                            job_id,
+                                            lease,
+                                            local_task_id,
+                                            lease_seconds,
+                                            heartbeat_interval,
+                                        )
+                                        .await;
+                                    });
                                 }
                             }
                         }
@@ -6434,5 +6658,139 @@ mod tests {
             second_text.contains("EDGE_ARCHIVE_MARKER_VALUE"),
             "expected readable edge archive log, got: {second_text}"
         );
+    }
+
+    #[tokio::test]
+    async fn heartbeat_sends_release_target_and_notifies_release_hint_watch() {
+        let Some(expected_target) = crate::edge_update::current_edge_release_target() else {
+            return;
+        };
+        let expected_sha = "b".repeat(64);
+        let seen_target = Arc::new(std::sync::Mutex::new(None::<String>));
+        let seen_target_capture = Arc::clone(&seen_target);
+        let hint_sha = expected_sha.clone();
+
+        let app = Router::new()
+            .route(
+                "/api/edge/nodes/:id/challenge",
+                post(|| async {
+                    Json(ExecutionNodeIdentityChallenge {
+                        challenge_id: "ch-1".to_string(),
+                        nonce: "nonce-1".to_string(),
+                        expires_at: Utc::now() + chrono::Duration::minutes(5),
+                    })
+                }),
+            )
+            .route(
+                "/api/edge/nodes/:id/connect",
+                post(|| async {
+                    Json(ExecutionNodeConnection {
+                        token: "conn-tok-1".to_string(),
+                        expires_at: Utc::now() + chrono::Duration::minutes(15),
+                    })
+                }),
+            )
+            .route(
+                "/api/edge/nodes/:id/heartbeat",
+                post(move |headers: axum::http::HeaderMap| {
+                    let seen_target_capture = Arc::clone(&seen_target_capture);
+                    let hint_sha = hint_sha.clone();
+                    async move {
+                        let target_header = headers
+                            .get(crate::edge_update::EDGE_RELEASE_TARGET_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        *seen_target_capture.lock().unwrap() = target_header;
+                        let mut resp_headers = axum::http::HeaderMap::new();
+                        resp_headers.insert(
+                            axum::http::header::HeaderName::from_static(
+                                crate::edge_update::EDGE_LATEST_SHA256_HEADER,
+                            ),
+                            axum::http::HeaderValue::from_str(&hint_sha).unwrap(),
+                        );
+                        (
+                            resp_headers,
+                            Json(ExecutionNodeRecord {
+                                id: "node-hint-1".to_string(),
+                                revision: 1,
+                                owner_principal_id: "principal-1".to_string(),
+                                name: "Hint Node".to_string(),
+                                status: crate::memory::ExecutionNodeStatus::Online,
+                                device_key_fingerprint: "fp-1".to_string(),
+                                device_public_key: "pk-1".to_string(),
+                                protocol_version: 1,
+                                platform: None,
+                                capabilities: Vec::new(),
+                                metadata: serde_json::json!({}),
+                                last_seen_at: Some(Utc::now()),
+                                created_at: Utc::now(),
+                                updated_at: Utc::now(),
+                            }),
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let identity = generate_device_identity().unwrap();
+        let creds = EdgeNodeCredentials {
+            server_url: format!("http://{addr}"),
+            node_id: "node-hint-1".to_string(),
+            device_key_fingerprint: identity.fingerprint,
+            device_public_key: identity.public_key,
+            device_private_key_pkcs8: identity.private_key_pkcs8,
+        };
+        let gateway = EdgeGatewayClient::new(&creds.server_url).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
+        let runtime = MorphzRuntime::builder(cfg, Arc::new(crate::edge_app::EdgeOfflineClient))
+            .database_path(temp.path().join("hint.db").to_string_lossy())
+            .build()
+            .await
+            .unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let worker = EdgeNodeWorker::new(
+            gateway,
+            creds,
+            EdgeNodeAdvertisement {
+                platform: Some("test".to_string()),
+                capabilities: Vec::new(),
+                metadata: serde_json::json!({}),
+                targets: Vec::new(),
+            },
+            runtime,
+            EdgeWorkerConfig::default(),
+        )
+        .with_release_hint_sender(tx);
+
+        worker.advertise().await.unwrap();
+        assert_eq!(
+            seen_target.lock().unwrap().as_deref(),
+            Some(expected_target)
+        );
+        assert_eq!(rx.borrow().as_deref(), Some(expected_sha.as_str()));
+
+        server.abort();
+    }
+
+    #[test]
+    fn edge_node_activity_claim_to_job_handoff_prevents_premature_idle() {
+        let activity = Arc::new(EdgeNodeActivity::new());
+        assert_eq!(activity.in_flight_count(), 0);
+
+        let claim_guard = activity.begin_claim();
+        assert_eq!(activity.in_flight_count(), 1);
+
+        let job_guard = activity.begin_job();
+        assert_eq!(activity.in_flight_count(), 2);
+
+        drop(claim_guard);
+        assert_eq!(activity.in_flight_count(), 1);
+
+        drop(job_guard);
+        assert_eq!(activity.in_flight_count(), 0);
     }
 }

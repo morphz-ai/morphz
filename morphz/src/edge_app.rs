@@ -52,9 +52,25 @@ pub struct BootstrapEdgeNodeOptions {
     pub workers: usize,
     pub full_access: bool,
     pub lock_workspace: bool,
+    pub auto_update: bool,
     pub re_pair: bool,
     pub credential_path: PathBuf,
     pub receipt_path: PathBuf,
+}
+
+pub struct InitEdgeBootstrapReceiptOptions<'a> {
+    pub credential_path: &'a Path,
+    pub receipt_path: &'a Path,
+    pub workspace: &'a Path,
+    pub target_name: Option<String>,
+    pub workers: usize,
+    pub full_access: bool,
+    pub lock_workspace: bool,
+    pub auto_update: bool,
+}
+
+fn default_auto_update_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,6 +87,8 @@ pub struct EdgeBootstrapReceipt {
     pub full_access: bool,
     #[serde(default)]
     pub lock_workspace: bool,
+    #[serde(default = "default_auto_update_true")]
+    pub auto_update: bool,
     pub credential_path: PathBuf,
 }
 
@@ -101,6 +119,7 @@ pub struct RunEdgeNodeOptions {
     pub target_name: Option<String>,
     pub workers: Option<usize>,
     pub lock_workspace: bool,
+    pub disable_auto_update: bool,
     pub owner: Option<String>,
 }
 
@@ -332,30 +351,62 @@ pub struct RunningEdgeNode {
     _run_lock: EdgeNodeRunLock,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     workers: tokio::task::JoinSet<Result<(), EdgeNodeError>>,
+    updater_task: Option<tokio::task::JoinHandle<()>>,
+    pending_exec_restart: Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 
 impl RunningEdgeNode {
+    pub fn take_pending_exec_restart(&self) -> Option<PathBuf> {
+        self.pending_exec_restart
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
     pub async fn wait_until_stopped(&mut self) -> Result<(), EdgeNodeError> {
         while let Some(result) = self.workers.join_next().await {
             match result {
                 Ok(Ok(())) => continue,
                 Ok(Err(error)) => {
                     let _ = self.shutdown_tx.send(true);
+                    if let Some(handle) = self.updater_task.take() {
+                        handle.abort();
+                        let _ = handle.await;
+                    }
                     while self.workers.join_next().await.is_some() {}
                     return Err(error);
                 }
                 Err(join_err) => {
                     let _ = self.shutdown_tx.send(true);
+                    if let Some(handle) = self.updater_task.take() {
+                        handle.abort();
+                        let _ = handle.await;
+                    }
                     while self.workers.join_next().await.is_some() {}
                     return Err(join_err.into());
                 }
             }
+        }
+        if let Some(handle) = self.updater_task.take() {
+            if self
+                .pending_exec_restart
+                .lock()
+                .ok()
+                .is_none_or(|guard| guard.is_none())
+            {
+                handle.abort();
+            }
+            let _ = handle.await;
         }
         Ok(())
     }
 
     pub async fn shutdown(mut self) -> Result<(), EdgeNodeError> {
         let _ = self.shutdown_tx.send(true);
+        if let Some(handle) = self.updater_task.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
         while let Some(result) = self.workers.join_next().await {
             result??;
         }
@@ -506,6 +557,7 @@ pub async fn bootstrap_edge_node(
         workers: options.workers.max(1),
         full_access: options.full_access,
         lock_workspace: options.lock_workspace,
+        auto_update: options.auto_update,
         credential_path: options.credential_path,
     };
     save_edge_bootstrap_receipt(&options.receipt_path, &receipt)?;
@@ -513,14 +565,18 @@ pub async fn bootstrap_edge_node(
 }
 
 pub fn init_edge_bootstrap_receipt(
-    credential_path: &Path,
-    receipt_path: &Path,
-    workspace: &Path,
-    target_name: Option<String>,
-    workers: usize,
-    full_access: bool,
-    lock_workspace: bool,
+    options: InitEdgeBootstrapReceiptOptions<'_>,
 ) -> Result<EdgeBootstrapReceipt, EdgeNodeError> {
+    let InitEdgeBootstrapReceiptOptions {
+        credential_path,
+        receipt_path,
+        workspace,
+        target_name,
+        workers,
+        full_access,
+        lock_workspace,
+        auto_update,
+    } = options;
     let credentials = EdgeNodeCredentials::load(credential_path)?;
     let canonical_workspace = std::fs::canonicalize(workspace).map_err(|error| {
         format!(
@@ -552,6 +608,7 @@ pub fn init_edge_bootstrap_receipt(
         workers: workers.max(1),
         full_access,
         lock_workspace,
+        auto_update,
         credential_path: credential_path.to_path_buf(),
     };
     save_edge_bootstrap_receipt(receipt_path, &receipt)?;
@@ -834,6 +891,8 @@ pub async fn start_edge_node(
         metadata: edge_advertisement_metadata(),
         targets: vec![target],
     };
+    let activity = Arc::new(crate::edge_node::EdgeNodeActivity::default());
+    let (release_hint_tx, release_hint_rx) = tokio::sync::watch::channel::<Option<String>>(None);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut workers = tokio::task::JoinSet::new();
     for index in 0..worker_count {
@@ -848,9 +907,22 @@ pub async fn start_edge_node(
                 lock_workspace: options.lock_workspace,
                 ..Default::default()
             },
-        );
+        )
+        .with_activity(Arc::clone(&activity))
+        .with_release_hint_sender(release_hint_tx.clone());
         workers.spawn(worker.run_until_shutdown(shutdown_rx.clone()));
     }
+    let pending_exec_restart = Arc::new(std::sync::Mutex::new(None));
+    let updater_task = spawn_auto_update_task(
+        credentials.server_url.clone(),
+        !options.disable_auto_update,
+        runtime,
+        activity,
+        release_hint_rx,
+        shutdown_tx.clone(),
+        shutdown_rx,
+        Arc::clone(&pending_exec_restart),
+    );
     Ok(RunningEdgeNode {
         node_id: credentials.node_id,
         target_id,
@@ -858,7 +930,226 @@ pub async fn start_edge_node(
         _run_lock: run_lock,
         shutdown_tx,
         workers,
+        updater_task,
+        pending_exec_restart,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_auto_update_task(
+    server_url: String,
+    auto_update_enabled: bool,
+    runtime: MorphzRuntime,
+    activity: Arc<crate::edge_node::EdgeNodeActivity>,
+    mut release_hint_rx: tokio::sync::watch::Receiver<Option<String>>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    pending_exec_restart: Arc<std::sync::Mutex<Option<PathBuf>>>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let exe = match std::env::current_exe() {
+        Ok(path) => std::fs::canonicalize(&path).unwrap_or(path),
+        Err(_) => return None,
+    };
+    let eligibility = crate::edge_update::check_auto_update_eligibility(&exe, auto_update_enabled);
+    if eligibility != crate::edge_update::AutoUpdateEligibility::Eligible {
+        tracing::debug!(
+            ?eligibility,
+            executable = %exe.display(),
+            event_code = "edge.auto_update.skipped_startup",
+            "Automatic self-update disabled for this Edge process"
+        );
+        return None;
+    }
+    let target = crate::edge_update::current_edge_release_target()?;
+    let Ok(release_base_url) = crate::edge_update::release_base_url_from_server_url(&server_url)
+    else {
+        return None;
+    };
+    let Ok(current_sha) = crate::edge_update::compute_file_sha256(&exe) else {
+        return None;
+    };
+    let Ok(state_dir) = standalone_edge_state_dir() else {
+        return None;
+    };
+    let trust_key = match crate::edge_update::read_release_public_key(&state_dir) {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::info!(%error, event_code = "edge.auto_update.no_trust_key",
+                "Automatic Edge update is inactive without a locally installed release key");
+            return None;
+        }
+    };
+    let Ok(http) = crate::edge_update::build_edge_update_http_client() else {
+        return None;
+    };
+
+    Some(tokio::spawn(async move {
+        // One update owner and one backoff, independent of untrusted hints.
+        // A stream of different hints must not allocate entries or bypass it.
+        let mut failure_count = 0_u32;
+        let mut retry_after = tokio::time::Instant::now();
+        loop {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            let maybe_hint = release_hint_rx.borrow().clone();
+            let Some(hint_sha) = maybe_hint else {
+                tokio::select! {
+                    changed = release_hint_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            };
+            if hint_sha == current_sha {
+                tokio::select! {
+                    changed = release_hint_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if crate::edge_update::recent_auto_update_blocked(
+                &state_dir,
+                &hint_sha,
+                Utc::now().timestamp(),
+            ) {
+                tracing::warn!(
+                    target_sha = %hint_sha,
+                    event_code = "edge.auto_update.crash_loop_guard",
+                    "Skipping auto-update to avoid rapid repeat restart for the same release"
+                );
+                tokio::select! {
+                    changed = release_hint_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if tokio::time::Instant::now() < retry_after {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(retry_after) => {}
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let release = match crate::edge_update::fetch_verified_edge_release(
+                &http,
+                &release_base_url,
+                target,
+                &trust_key,
+                &current_sha,
+            )
+            .await
+            {
+                Ok(release) => release,
+                Err(error) => {
+                    failure_count = failure_count.saturating_add(1);
+                    retry_after = tokio::time::Instant::now()
+                        + crate::edge_update::auto_update_backoff_duration(failure_count);
+                    tracing::warn!(%error, event_code = "edge.auto_update.manifest_verification_failed", "Failed to verify the signed Edge release manifest");
+                    continue;
+                }
+            };
+            let confirmed_sha = release.sha256().to_owned();
+            if confirmed_sha == current_sha {
+                failure_count = 0;
+                tokio::select! {
+                    changed = release_hint_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let mut staged = match crate::edge_update::download_and_stage_edge_binary(
+                &http,
+                &release_base_url,
+                target,
+                &exe,
+                &release,
+                true,
+            )
+            .await
+            {
+                Ok(staged) => staged,
+                Err(error) => {
+                    failure_count = failure_count.saturating_add(1);
+                    retry_after = tokio::time::Instant::now()
+                        + crate::edge_update::auto_update_backoff_duration(failure_count);
+                    tracing::warn!(%error, event_code = "edge.auto_update.stage_failed", "Failed to download/verify morphz-edge update");
+                    continue;
+                }
+            };
+
+            activity.start_draining();
+            if !activity.wait_until_idle(&runtime, &mut shutdown_rx).await {
+                return;
+            }
+
+            match crate::edge_update::install_staged_edge_binary(
+                &mut staged,
+                &state_dir,
+                &current_sha,
+            ) {
+                Ok(()) => {
+                    tracing::info!(
+                        from_sha = %current_sha,
+                        to_sha = %confirmed_sha,
+                        event_code = "edge.auto_update.installed",
+                        "Installed verified morphz-edge update; restarting seamlessly in-place"
+                    );
+                    if let Ok(mut guard) = pending_exec_restart.lock() {
+                        *guard = Some(exe);
+                    }
+                    let _ = shutdown_tx.send(true);
+                    return;
+                }
+                Err(error) => {
+                    activity.stop_draining();
+                    failure_count = failure_count.saturating_add(1);
+                    retry_after = tokio::time::Instant::now()
+                        + crate::edge_update::auto_update_backoff_duration(failure_count);
+                    tracing::warn!(%error, event_code = "edge.auto_update.install_failed", "Failed to install staged morphz-edge update");
+                }
+            }
+        }
+    }))
 }
 
 /// Construct the standalone Node's local execution host without inheriting
@@ -1098,6 +1389,7 @@ mod tests {
             workers: 4,
             full_access: false,
             lock_workspace: false,
+            auto_update: true,
             credential_path: directory.path().join("credentials.json"),
         };
 
@@ -1139,6 +1431,7 @@ mod tests {
                 workers: 3,
                 full_access: false,
                 lock_workspace: false,
+                auto_update: true,
                 re_pair: false,
                 credential_path: credential_path.clone(),
                 receipt_path: receipt_path.clone(),
@@ -1166,6 +1459,7 @@ mod tests {
                 workers: 1,
                 full_access: false,
                 lock_workspace: false,
+                auto_update: true,
                 re_pair: false,
                 credential_path,
                 receipt_path: directory.path().join("bootstrap-receipt.json"),

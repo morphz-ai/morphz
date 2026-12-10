@@ -418,6 +418,10 @@ fn screen_snapshot(state: &mut ScreenState, scrollback: usize) -> TerminalScreen
 }
 
 impl TerminalManager {
+    pub fn active_count(&self) -> usize {
+        self.live.lock().map(|live| live.len()).unwrap_or(0)
+    }
+
     pub async fn human_open(
         self: &Arc<Self>,
         principal: &str,

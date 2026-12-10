@@ -82,6 +82,12 @@ python3 "$script_dir/build_release_manifest.py" \
   --artifact "$platform=$architecture=$artifact=https://releases.example/morphz-edge"
 openssl dgst -sha256 -verify "$public_key" -signature "$built_manifest.sig" "$built_manifest" >/dev/null \
   || fail "release manifest signature is not verifiable"
+python3 - "$built_manifest" "$(sha256_file "$fixture_binary")" "$(wc -c < "$fixture_binary")" <<'PY'
+import json, sys
+item = json.load(open(sys.argv[1], encoding="utf-8"))["artifacts"][0]
+assert item["binary_sha256"] == sys.argv[2]
+assert item["binary_size_bytes"] == int(sys.argv[3])
+PY
 
 rendered="$temporary/rendered"
 sh "$script_dir/render_installers.sh" "$public_key" "$rendered"
@@ -128,6 +134,8 @@ sh "$rendered/install" \
   --code pair_once_only_for_test >/dev/null
 
 [ -x "$home/.local/bin/morphz-edge" ] || fail "binary was not installed"
+cmp "$public_key" "$home/.morphz/edge/release-public-key.pem" \
+  || fail "installed update trust key does not match the installer key"
 [ -f "$home/.morphz/edge/bootstrap-receipt.json" ] || fail "bootstrap receipt was not created"
 [ -f "$home/.morphz/edge/licenses/THIRD_PARTY_LICENSES_RUST.md" ] || fail "license bundle was not installed"
 grep -q 'pair_once_only_for_test' "$argument_log" || fail "pairing code did not reach bootstrap"

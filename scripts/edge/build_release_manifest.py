@@ -8,7 +8,28 @@ import hashlib
 import json
 import pathlib
 import subprocess
+import tarfile
+import zipfile
 from datetime import datetime, timezone
+
+
+def raw_entrypoint(archive, members, entrypoint):
+    matches = [
+        member for member, name, regular in members
+        if regular and name.removeprefix("./") == entrypoint
+    ]
+    if len(matches) != 1:
+        raise argparse.ArgumentTypeError("bundle must contain exactly one raw Edge entrypoint")
+    open_entry = archive.open if isinstance(archive, zipfile.ZipFile) else archive.extractfile
+    with open_entry(matches[0]) as handle:
+        size = 0
+        digest = hashlib.sha256()
+        while chunk := handle.read(64 * 1024):
+            size += len(chunk)
+            if size > 256 * 1024 * 1024:
+                raise argparse.ArgumentTypeError("Edge entrypoint exceeds the update size budget")
+            digest.update(chunk)
+    return {"binary_sha256": digest.hexdigest(), "binary_size_bytes": size}
 
 
 def artifact(value: str) -> dict[str, object]:
@@ -38,6 +59,12 @@ def artifact(value: str) -> dict[str, object]:
             )
         item["archive_format"] = "zip"
         item["entrypoint"] = "morphz-edge.exe"
+        with zipfile.ZipFile(path) as archive:
+            item.update(raw_entrypoint(
+                archive,
+                ((member, member.filename, not member.is_dir()) for member in archive.infolist()),
+                item["entrypoint"],
+            ))
     else:
         if not path.name.endswith(".tar.gz"):
             raise argparse.ArgumentTypeError(
@@ -45,6 +72,12 @@ def artifact(value: str) -> dict[str, object]:
             )
         item["archive_format"] = "tar.gz"
         item["entrypoint"] = "morphz-edge"
+        with tarfile.open(path, "r:gz") as archive:
+            item.update(raw_entrypoint(
+                archive,
+                ((member, member.name, member.isfile()) for member in archive),
+                item["entrypoint"],
+            ))
     return item
 
 

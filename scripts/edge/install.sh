@@ -177,6 +177,8 @@ if ! "$install_path" "$@" > "$temporary/bootstrap-receipt-output.json"; then
   if [ -n "$backup" ]; then cp "$backup" "$install_path"; else rm -f "$install_path"; fi
   fail "pairing failed; no background service was registered"
 fi
+cp "$public_key" "$state_dir/release-public-key.pem"
+chmod 0644 "$state_dir/release-public-key.pem"
 
 log_path="$state_dir/service.log"
 if [ "${MORPHZ_EDGE_INSTALL_NO_SERVICE:-0}" = "1" ]; then
