@@ -218,7 +218,7 @@ type Preferences=InterfacePreferences&{
  pinnedInputs?:Record<string,boolean>;selectedConversations?:Record<string,string>;
  localFile?:{projectId:string;reference:LocalFileView["reference"]};
 };
-const defaultPrefs:Preferences={...interfacePreferences({}),view:"dialogue",projectId:"first-project",
+const defaultPrefs:Preferences={...interfacePreferences({}),view:"desk",projectId:"first-project",
  artifactId:null,artifactRevision:null,collaboration:false,subjectOpen:false,composer:true,
  conversation:null,sidebar:true,projectOpen:false};
 function registrations(){
@@ -2141,17 +2141,74 @@ function preferencesWithoutCognitiveLocation(stable: Parsed, type: Node) {
     Preferences: stripped,
   }).get("Preferences")!;
 }
-function currentNavigationHost(app: Parsed, stable: Parsed) {
-  withRule("navigation-host-owner-seams", () => {
-    const archivedApp = historicalNavigationSource("app");
-    const originalApp = parse({
-      Original: archivedApp,
-    }).get("Original")!;
-    // The whole identity recipe stays frozen. The one added presentation
-    // sibling receives only readiness; it cannot own a client or activation.
-    const startupApp = parse({
-      Original: 'import { StartupSplashOverlay } from "./StartupButterflyStage.js";\n' +
-        changed(archivedApp, `  if (!nextIdentity) return <WorkspaceConnection client={client} />;
+// The live first-launch gate may read the desktop's presentation state, show
+// Welcome before Boot and seed the existing view after Boot. It may not derive
+// the navigation identity from that state, mount a private view before Boot,
+// or give the welcome/splash component the private Host or Client.
+function currentNavigationApp(archived: string) {
+  let expected =
+    'import { StartupSplashOverlay, writeDesktopCloudModeHint } from "./StartupButterflyStage.js";\n' +
+    'import { FirstLaunchWelcomeOverlay } from "./OnboardingExperience.js";\n' +
+    changed(archived, "export function App() {\n  const client = useWorkspace();", `export function App() {
+      const client = useWorkspace();
+      const cloudBridge = typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
+      const [desktopCloudState, setDesktopCloudState] = useState<DesktopCloudState | null>(null);
+      const [freshWelcomePending, setFreshWelcomePending] = useState(() =>
+        Boolean(cloudBridge?.initialWelcomePending),
+      );
+      useEffect(() => {
+        if (!cloudBridge) return;
+        let active = true;
+        const syncCloudState = (next: DesktopCloudState) => {
+          if (!active) return;
+          writeDesktopCloudModeHint(next.mode);
+          setDesktopCloudState(next);
+          setFreshWelcomePending(
+            Boolean(!next.lockedToArgs && next.welcomeCompleted === false),
+          );
+        };
+        void cloudBridge.state().then(syncCloudState).catch(() => {});
+        const off = cloudBridge.onState(syncCloudState);
+        return () => { active = false; off(); };
+      }, [cloudBridge]);
+      useEffect(() => {
+        if (freshWelcomePending || typeof document === "undefined") return;
+        const root = document.documentElement;
+        if (root.dataset.welcomePending) {
+          delete root.dataset.welcomePending;
+        }
+        if (root.style.backgroundColor) {
+          root.style.backgroundColor = "";
+        }
+      }, [freshWelcomePending]);`);
+  expected = changed(expected, "  if (client.authenticationRequired) {\n    return <WorkspaceLogin", `  if (freshWelcomePending) {
+    const isMacDesktop = typeof navigator !== "undefined" &&
+      /Electron\\//.test(navigator.userAgent) &&
+      /Mac|iPhone|iPad/.test(navigator.platform);
+    return (
+      <FirstLaunchWelcomeOverlay
+        open
+        instantReveal
+        cloudState={desktopCloudState}
+        isMacDesktop={isMacDesktop}
+        enable3D={typeof window !== "undefined" && Boolean(window.morphzDesktop)}
+        onVisualReady={() => {
+          window.morphzDesktop?.signalStartupReady?.();
+        }}
+        onChooseLocal={async () => {
+          if (cloudBridge?.completeWelcome) {
+            const updated = await cloudBridge.completeWelcome("local");
+            setDesktopCloudState(updated);
+          }
+          setFreshWelcomePending(false);
+          void client.refresh();
+        }}
+      />
+    );
+  }
+  if (client.authenticationRequired) {
+    return <WorkspaceLogin`);
+  expected = changed(expected, `  if (!nextIdentity) return <WorkspaceConnection client={client} />;
   return (
     <WorkspaceNavigationHost
       key={JSON.stringify(nextIdentity)}
@@ -2167,11 +2224,46 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
           key={JSON.stringify(nextIdentity)}
           client={client}
           identity={nextIdentity}
+          initialCloudState={desktopCloudState}
         />
       )}
       <StartupSplashOverlay ready={Boolean(client.boot)} />
     </>
-  );`),
+  );`);
+  for (const [owner, prop, type] of [
+    ["WorkspaceNavigationHost", "identity", "NavigationIdentity"],
+    ["PrivateNavigationBoundary", "host", "NavigationHost"],
+  ]) {
+    expected = changed(expected,
+      `function ${owner}({
+  client,
+  ${prop},
+}: {
+  client: ReturnType<typeof useWorkspace>;
+  ${prop}: ${type};
+}) {`,
+      `function ${owner}({
+  client,
+  ${prop},
+  initialCloudState,
+}: {
+  client: ReturnType<typeof useWorkspace>;
+  ${prop}: ${type};
+  initialCloudState?: DesktopCloudState | null;
+}) {`);
+  }
+  expected = changed(expected, "<PrivateNavigationBoundary client={client} host={host} />",
+    "<PrivateNavigationBoundary client={client} host={host} initialCloudState={initialCloudState} />");
+  return changed(expected, "<WorkspaceApp client={client} host={host} origin={origin} />",
+    "<WorkspaceApp client={client} host={host} origin={origin} initialCloudState={initialCloudState} />");
+}
+
+function currentNavigationHost(app: Parsed, stable: Parsed) {
+  withRule("navigation-host-owner-seams", () => {
+    const archivedApp = historicalNavigationSource("app");
+    const originalApp = parse({ Original: archivedApp }).get("Original")!;
+    const startupApp = parse({
+      Original: currentNavigationApp(archivedApp),
     }).get("Original")!;
     const original = parse({
       Original: historicalNavigationSource("stableNavigationHost"),
@@ -2183,10 +2275,9 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
       "WorkspaceNavigationHost",
       "PrivateNavigationBoundary",
     ]) {
-      const expected = name === "App" ? startupApp : originalApp;
       assert.deepEqual(
         currentRecipe(app, oneFunction(app, name)),
-        currentRecipe(expected, oneFunction(expected, name)),
+        currentRecipe(startupApp, oneFunction(startupApp, name)),
         "identity/lifetime original recipe: " + name,
       );
     }
@@ -2278,20 +2369,35 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
       currentRecipe(original, types(original)[0]!.type),
       "governed persisted Preferences whole original schema",
     );
-    const defaults = oneVariable(stable, "defaultPrefs").initializer!,
-      oldDefaults = oneVariable(original, "defaultPrefs").initializer!;
+    const defaults = oneVariable(stable, "defaultPrefs").initializer!;
+    const currentDefaultShape = parse({
+      Defaults: changed(
+        historicalNavigationSource("stableNavigationHost"),
+        '  view: "desk",',
+        '  view: "dialogue",',
+      ),
+    }).get("Defaults")!;
+    const currentDefaults =
+      oneVariable(currentDefaultShape, "defaultPrefs").initializer!;
     assert.ok(
       isObjectLiteralExpression(defaults) &&
-        isObjectLiteralExpression(oldDefaults),
+        isObjectLiteralExpression(currentDefaults),
     );
-    for (const field of oldDefaults.properties)
+    assert.equal(
+      defaults.properties.filter(
+        (node) => isPropertyAssignment(node) && node.name.getText() === "view",
+      ).length,
+      1,
+      "one configured default workspace surface",
+    );
+    for (const field of currentDefaults.properties)
       assert.ok(
         defaults.properties.some(
           (node) =>
             JSON.stringify(currentRecipe(stable, node)) ===
-            JSON.stringify(currentRecipe(original, field)),
+            JSON.stringify(currentRecipe(currentDefaultShape, field)),
         ),
-        "original preference default: " + field.getText(),
+        "current preference default: " + field.getText(),
       );
     const workspace = oneFunction(app, "WorkspaceApp");
     for (const name of ["prefs", "readLocal"]) {
@@ -3958,6 +4064,33 @@ nodeTest("the presentation-only startup sibling cannot own or outlive navigation
     );
   }
 });
+nodeTest("first-launch presentation state cannot replace the Boot identity or enter the private navigation before Boot", () => {
+  for (const app of [
+    changed(rawSources.app, "identity={nextIdentity}", "identity={desktopCloudState}"),
+    changed(
+      rawSources.app,
+      "      {client.boot ? (",
+      "      {client.boot || initialCloudState ? (",
+    ),
+    changed(
+      rawSources.app,
+      "        cloudState={desktopCloudState}",
+      "        cloudState={desktopCloudState}\n        client={client}",
+    ),
+  ]) {
+    assert.throws(
+      () => currentConsumption({ ...rawSources, app }),
+      /navigation-host-owner-seams.*identity\/lifetime original recipe/s,
+    );
+  }
+  assert.throws(
+    () => currentConsumption({
+      ...rawSources,
+      stableNavigationHost: changed(rawSources.stableNavigationHost, '  view: "dialogue",', '  view: "desk",'),
+    }),
+    /current preference default: view: "dialogue"/,
+  );
+});
 nodeTest(
   "remembered reading selection adds only the exact optional local UI preference",
   () => {
@@ -4185,13 +4318,30 @@ nodeTest(
   "current handoff executes the 93 authority/consumption/borrowed literal recipes",
   () => {
     currentConsumption();
-    // Keep the immutable ledger intact. The removed activity range has no
-    // current lifecycle/port; test the same shadow/duplicate/relocation and
-    // indirect-port failures against the surviving inspection seam instead.
-    const currentInspectionCases: Record<
+    // Keep the immutable ledger intact. Live counterparts retain the original
+    // effect of each mutation on the current welcome and inspection seams.
+    const currentCounterfactuals: Record<
       number,
       Array<{ from: string; to: string }>
     > = {
+      23: [
+        {
+          from: `      <NavigationOriginLifetime origin={origin} />
+      <WorkspaceApp
+        client={client}
+        host={host}
+        origin={origin}
+        initialCloudState={initialCloudState}
+      />`,
+          to: `      <WorkspaceApp
+        client={client}
+        host={host}
+        origin={origin}
+        initialCloudState={initialCloudState}
+      />
+      <NavigationOriginLifetime origin={origin} />`,
+        },
+      ],
       70: [
         {
           from: "const subjectInspection = useSubjectInspectionState(),",
@@ -4230,7 +4380,7 @@ nodeTest(
       for (const [name, changes] of Object.entries(entry.changes)) {
         const key = name as keyof CurrentSources;
         assert.ok(key in sources, "known governed source " + name);
-        for (const change of currentInspectionCases[entry.id] ?? changes)
+        for (const change of currentCounterfactuals[entry.id] ?? changes)
           sources[key] = change.from
             ? changed(sources[key], change.from, change.to)
             : sources[key] + change.to;
