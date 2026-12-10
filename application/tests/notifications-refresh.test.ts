@@ -4,12 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import {
-  createLogger,
-  createServer,
-  transformWithOxc,
-  type ViteDevServer,
-} from "vite";
+import { build, transformWithOxc } from "vite";
 import react from "@vitejs/plugin-react";
 import { chromium, type Browser, type Page } from "@playwright/test";
 
@@ -128,44 +123,31 @@ test(
     const cacheDir = await mkdtemp(
       resolve(tmpdir(), "morphz-notification-refresh-"),
     );
-    let server: ViteDevServer | undefined, browser: Browser | undefined;
+    let browser: Browser | undefined;
     context.after(async () => {
       try {
         await browser?.close();
       } finally {
-        try {
-          await server?.close();
-        } finally {
-          await rm(cacheDir, { recursive: true, force: true });
-        }
+        await rm(cacheDir, { recursive: true, force: true });
       }
     });
-    const compileErrors: string[] = [];
-    const logger = createLogger();
-    server = await createServer({
+    // These scenarios test the actual notification components against the
+    // finite fixture above, not Vite. Compile once instead of fetching a dev
+    // module graph in each cold BrowserContext on the Intel runner.
+    const built = await build({
       configFile: false,
       root: resolve("apps/web"),
       cacheDir,
-      customLogger: {
-        ...logger,
-        error(message, options) {
-          compileErrors.push(message);
-          logger.error(message, options);
+      mode: "development",
+      define: { "process.env.NODE_ENV": JSON.stringify("development") },
+      build: {
+        write: false,
+        minify: false,
+        lib: {
+          entry: "/__notifications-refresh.tsx",
+          name: "NotificationRefreshFixture",
+          formats: ["iife"],
         },
-      },
-      // The virtual module is not a filesystem scan entry. Discover its actual
-      // imports before serving it, independently of other mounted Vite tests.
-      optimizeDeps: {
-        entries: [
-          resolve("apps/web/src/Notifications.tsx"),
-          resolve("apps/web/src/client.ts"),
-        ],
-        include: [
-          "react",
-          "react-dom",
-          "react-dom/client",
-          "react/jsx-runtime",
-        ],
       },
       plugins: [
         react(),
@@ -182,48 +164,54 @@ test(
                 "notifications-refresh.tsx",
               );
           },
-          configureServer(vite) {
-            vite.middlewares.use(async (request, response, next) => {
-              if (request.url !== "/__notifications-refresh") return next();
-              response.setHeader("Content-Type", "text/html");
-              response.end(
-                await vite.transformIndexHtml(
-                  request.url,
-                  '<html><body><div id="root"></div><script type="module" src="/__notifications-refresh.tsx"></script></body></html>',
-                ),
-              );
-            });
-          },
         },
       ],
-      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
       logLevel: "error",
     });
-    await server.listen();
-    const client = server.environments.client!;
-    assert.ok(await client.transformRequest("/__notifications-refresh.tsx"));
-    await client.waitForRequestsIdle();
-    assert.deepEqual(
-      compileErrors,
-      [],
-      "Notification refresh fixture compilation failed",
+    const builds = Array.isArray(built) ? built : [built];
+    assert.equal(builds.length, 1);
+    const result = builds[0]!;
+    assert.ok("output" in result);
+    const chunks = result.output.filter((entry) => entry.type === "chunk");
+    assert.equal(chunks.length, 1);
+    const chunk = chunks[0]!;
+    assert.ok(
+      Object.keys(chunk.modules).some((id) =>
+        id.endsWith("/src/Notifications.tsx"),
+      ),
+      "the prepared fixture must include the actual Notification components",
     );
-    const address = server.httpServer!.address();
-    assert.ok(address && typeof address !== "string");
+    const origin = "http://127.0.0.1";
+    const url = origin + "/__notifications-refresh";
+    const script = url + ".js";
     browser = await chromium.launch({
       headless: true,
       executablePath: browserExecutable || undefined,
     });
     async function open() {
-      const page = await browser!.newPage();
+      const page = await browser!.newPage({ offline: true });
       const errors: string[] = [];
+      const served: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
+      await page.route("**/*", async (route) => {
+        const requested = route.request().url();
+        if (requested !== url && requested !== script) {
+          errors.push(`Unexpected fixture request: ${requested}`);
+          return route.abort();
+        }
+        served.push(requested);
+        return requested === url
+          ? route.fulfill({
+              contentType: "text/html; charset=utf-8",
+              body: '<!doctype html><link rel="icon" href="data:,"><div id="root"></div><script src="/__notifications-refresh.js"></script>',
+            })
+          : route.fulfill({ contentType: "text/javascript", body: chunk.code });
+      });
       await page.clock.install();
-      await page.goto(
-        `http://127.0.0.1:${(address as { port: number }).port}/__notifications-refresh`,
-      );
+      await page.goto(url);
       await readCount(page, 1);
       await page.getByRole("button", { name: "通知，1 项未读" }).waitFor();
+      assert.deepEqual(served, [url, script]);
       return { page, errors };
     }
     async function scenario(name: string, run: (page: Page) => Promise<void>) {

@@ -415,6 +415,10 @@ export async function openNotesProductionApp(
     browser = await chromium.launch({ headless: true, executablePath });
     context = await browser.newContext({
       viewport: { width: 1440, height: 1000 },
+      // The SQL/receipt/UI scenarios do not test the opening animation. Use
+      // the real accessibility mode so Intel runners need not composite
+      // WebGL during data setup. Normal-motion startup has its own coverage.
+      reducedMotion: "reduce",
     });
     const cookie = f.local.authenticationCookie();
     assert.ok(
@@ -696,24 +700,23 @@ export async function openNotesProductionApp(
       }
     });
     await page.goto(origin + "/");
+    const project = page.getByRole("button", {
+      name: "TEST isolated actual notes GUI",
+      exact: true,
+    });
     try {
-      await page
-        .getByRole("button", {
-          name: "TEST isolated actual notes GUI",
-          exact: true,
-        })
-        .waitFor();
+      await project.waitFor();
     } catch (error) {
       const screenshot = `/tmp/morphz-production-notes-boot-${f.tenantId}-oct06.png`;
-      await page.screenshot({ path: screenshot });
-      assert.fail(
-        JSON.stringify({
-          error: String(error),
-          screenshot,
-          errors,
-          responses,
-          body: (await page.locator("body").innerText()).slice(0, 2000),
-        }),
+      const capture = await page.screenshot({ path: screenshot, timeout: 2500 })
+        .then(() => ({ screenshot }), (failure: unknown) => ({
+          screenshotError: String(failure),
+        }));
+      const body = await page.locator("body").innerText({ timeout: 2500 })
+        .then((text) => text.slice(0, 2000), (failure: unknown) => String(failure));
+      throw new Error(
+        JSON.stringify({ ...capture, errors, responses, body }),
+        { cause: error },
       );
     }
     if (
