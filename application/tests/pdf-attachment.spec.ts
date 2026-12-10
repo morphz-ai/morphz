@@ -36,6 +36,7 @@ test("PDF 附件调宽后文字不叠加，分页与草稿保持，不创建内�
   const originalText = await layer.textContent();
   const originalCount = await layer.locator("span").count();
   const widths: number[] = [];
+  let priorWidth: number | undefined;
   for (const width of [1440, 760, 390, 1440]) {
     await page.setViewportSize({ width, height: 960 });
     await expect(layer).toContainText("DESIGN NOTES");
@@ -47,7 +48,7 @@ test("PDF 附件调宽后文字不叠加，分页与草稿保持，不创建内�
         const sample = await dialog.locator(".pdf-page").evaluate((element) => {
           const canvas = element.querySelector("canvas");
           const text = element.querySelector(".pdf-text-layer");
-          if (element.getAttribute("aria-busy") !== "false" || !canvas || !text)
+        if (element.getAttribute("aria-busy") !== "false" || !canvas || !text)
             return { width: 0, alignment: Infinity };
           const canvasWidth = canvas.getBoundingClientRect().width;
           const textWidth = text.getBoundingClientRect().width;
@@ -60,12 +61,17 @@ test("PDF 附件调宽后文字不叠加，分页与草稿保持，不创建内�
           };
         });
         renderedWidth = sample.width;
+        // setViewportSize acknowledges the viewport, not ResizeObserver and
+        // the asynchronous PDF render. Never accept the previous ready page.
+        if (priorWidth !== undefined && Math.abs(sample.width - priorWidth) < 2)
+          return Infinity;
         return sample.alignment;
       })
       .toBeLessThan(2);
     await expect(layer).toHaveText(originalText!);
     await expect(layer.locator("span")).toHaveCount(originalCount);
     widths.push(renderedWidth);
+    priorWidth = renderedWidth;
   }
   expect(Math.max(...widths) - Math.min(...widths)).toBeGreaterThan(100);
   await dialog.getByRole("button", { name: "附件下一页" }).click();

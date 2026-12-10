@@ -198,10 +198,15 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
     "outline-width",
     "2px",
   );
+  // While the real write is pending, Settings intentionally disables category
+  // controls. Test keyboard traversal once the authoritative save releases it.
+  const connection = dialog.getByRole("button", {
+    name: "智能体连接",
+    exact: true,
+  });
+  await expect(connection).toBeEnabled();
   await page.keyboard.press("Shift+Tab");
-  await expect(
-    dialog.getByRole("button", { name: "智能体连接", exact: true }),
-  ).toBeFocused();
+  await expect(connection).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("button", { name: "通知", exact: true }),
