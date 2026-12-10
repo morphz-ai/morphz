@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import react from "@vitejs/plugin-react";
-import { chromium } from "playwright";
-import { createServer, transformWithOxc } from "vite";
-import {
-  currentAppCSSImports,
-  mountedAppPostcss,
-} from "./fixtures/current-app-css.js";
+import { build } from "esbuild";
+import { chromium, expect } from "@playwright/test";
+import { createServer } from "vite";
+import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
+import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
 import {
   conversationRuntimeSchema,
   type ConversationRuntime,
@@ -241,8 +243,7 @@ test(
     assert.match(haloBlock, /linear-gradient\(var\(--studio-mask-solid\) 0 0\)/);
     assert.doesNotMatch(haloBlock, /linear-gradient\(var\(--studio-canvas\) 0 0\)/);
 
-    const cache = mkdtempSync(join(tmpdir(), "morphz-tool-halo-browser-"));
-    context.after(() => rmSync(cache, { recursive: true, force: true }));
+    const observation = mountedFixtureObservation(context, "conversation-tool-halo");
     const fixtureCode = `
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -361,82 +362,85 @@ function Fixture() {
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);
 `;
-    const fixturePlugin = {
-      name: "tool-halo-browser-fixture",
-      resolveId(id: string) {
-        if (id === "/__tool-halo-fixture.tsx") return "\0" + id;
+    // Preserve the real component, stylesheet pipeline and headless browser;
+    // loading them does not require a Vite optimizer/module waterfall.
+    observation.stage("compile actual Conversation and halo stylesheet");
+    const bundle = await build({
+      stdin: {
+        contents: fixtureCode,
+        resolveDir: resolve("."),
+        sourcefile: "tool-halo-fixture.tsx",
+        loader: "tsx",
       },
-      load(id: string) {
-        if (id === "\0/__tool-halo-fixture.tsx") {
-          return transformWithOxc(fixtureCode, "/__tool-halo-fixture.tsx", {
-            lang: "tsx",
-            jsx: { runtime: "automatic" },
-          });
-        }
-      },
-      configureServer(server: {
-        middlewares: {
-          use: (
-            fn: (
-              req: { url?: string },
-              res: { setHeader: (k: string, v: string) => void; end: (b: string) => void },
-              next: () => void,
-            ) => void,
-          ) => void;
-        };
-      }) {
-        server.middlewares.use((req, res, next) => {
-          if (req.url === "/__tool-halo-fixture") {
-            res.setHeader("Content-Type", "text/html; charset=utf-8");
-            res.end(`<!doctype html>
-<html data-color-mode="dark" data-appearance="dark">
-<head><meta charset="utf-8"></head>
-<body><div id="root"></div><script type="module" src="/__tool-halo-fixture.tsx"></script></body>
-</html>`);
-            return;
-          }
-          next();
-        });
-      },
-    };
-    const server = await createServer({
-      configFile: false,
-      css: { postcss: mountedAppPostcss() },
-      root: resolve("apps/web"),
-      cacheDir: cache,
-      logLevel: "error",
-      resolve: {
-        dedupe: ["react", "react-dom"],
-        alias: [
-          { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
-          {
-            find: /^react\/jsx-runtime$/,
-            replacement: resolve("node_modules/react/jsx-runtime.js"),
-          },
-          {
-            find: /^react\/jsx-dev-runtime$/,
-            replacement: resolve("node_modules/react/jsx-dev-runtime.js"),
-          },
-        ],
-      },
-      plugins: [fixturePlugin],
-      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
+      bundle: true,
+      platform: "browser",
+      format: "esm",
+      target: "es2023",
+      jsx: "automatic",
+      define: { "process.env.NODE_ENV": JSON.stringify("development") },
+      write: false,
+      outfile: resolve("tests/.halo-fixture/tool-halo.js"),
+      metafile: true,
+      plugins: [mountedAppAssets()],
     });
-    context.after(() => server.close());
-    await server.listen();
-    const addr = server.httpServer?.address();
+    const compiled = new Set(Object.keys(bundle.metafile.inputs).map((path) => resolve(path)));
+    // PostCSS resolves the CSS imports before esbuild records its input list.
+    // The rules above and the actual computed tokens below cover those files.
+    for (const path of ["Conversation.tsx", "styles/app.css"])
+      assert.ok(compiled.has(resolve("apps/web/src", path)), `Missing actual halo source: ${path}`);
+    const assets = new Map(bundle.outputFiles.map((file) => ["/" + basename(file.path), file.contents]));
+    assert.ok(assets.has("/tool-halo.js") && assets.has("/tool-halo.css"));
+    context.signal.throwIfAborted();
+    const server = createHttpServer((request, response) => {
+      response.setHeader("Cache-Control", "no-store");
+      const path = request.url ?? "";
+      if (path === "/__tool-halo-fixture") {
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
+        response.end(`<!doctype html>
+<html data-color-mode="dark" data-appearance="dark">
+<head><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/tool-halo.css"></head>
+<body><div id="root"></div><script type="module" src="/tool-halo.js"></script></body>
+</html>`);
+        return;
+      }
+      const asset = assets.get(path);
+      if (!asset) {
+        response.writeHead(404).end();
+        return;
+      }
+      response.setHeader(
+        "Content-Type",
+        path.endsWith(".css") ? "text/css; charset=utf-8"
+          : /\.(?:m?js)$/.test(path) ? "text/javascript; charset=utf-8"
+          : "application/octet-stream",
+      );
+      response.end(asset);
+    });
+    context.after(() => new Promise<void>((done, reject) => {
+      server.close((error) => error ? reject(error) : done());
+      server.closeAllConnections();
+    }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
     assert.ok(addr && typeof addr === "object");
 
-    const browser = await chromium.launch({ headless: true });
+    observation.stage("launch isolated browser");
+    const browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || undefined,
+      timeout: 15_000,
+    });
     context.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 960, height: 640 } });
+    observation.observe(page, "conversation");
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
+    observation.stage("mount tool halo");
     await page.goto(`http://127.0.0.1:${addr.port}/__tool-halo-fixture`, {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
+      timeout: 15_000,
     });
-    assert.deepEqual(pageErrors, []);
-
     const msg = page.locator('.human-message[data-tool-execution="true"]');
     await msg.waitFor({ state: "visible", timeout: 15_000 });
     assert.equal(await msg.getAttribute("data-execution-inspectable"), "true");
@@ -466,8 +470,9 @@ createRoot(document.getElementById("root")!).render(<Fixture />);
     await msg.locator("p[data-quotable]").click();
     assert.equal(await page.locator("#inspected-id").textContent(), "input-tool-halo");
 
+    observation.stage("verify light cosmos halo");
     await page.locator("#toggle-light").click();
-    await page.waitForTimeout(150);
+    await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "light");
     const lightMask = await msg.evaluate((el) => {
       const app = el.closest(".app")!;
       const appStyle = getComputedStyle(app);
@@ -484,5 +489,7 @@ createRoot(document.getElementById("root")!).render(<Fixture />);
         path: join(process.env.MORPHZ_HALO_SCREENSHOT_DIR, "tool-halo-light-cosmos.png"),
       });
     }
+    assert.deepEqual(pageErrors, []);
+    observation.complete();
   },
 );

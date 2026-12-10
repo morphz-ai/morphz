@@ -18,6 +18,7 @@ import {
   currentAppCSSImports,
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
+import { pauseRunningBrowserClock } from "./fixtures/browser-clock.js";
 
 test("shouldShowImmediateSplash differentiates desktop local/cloud hints and remote/loopback web hosts", () => {
   assert.equal(isLoopbackHost("localhost"), true);
@@ -472,9 +473,7 @@ test(
       const page = await context.newPage();
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      const clockOrigin = new Date("2026-10-20T00:00:00Z");
-      await page.clock.install({ time: clockOrigin });
-      await page.clock.pauseAt(new Date(clockOrigin.getTime() + 1000));
+      await page.clock.pauseAt(new Date("2026-10-20T00:00:00Z"));
       await page.goto(`http://127.0.0.1:${address.port}/__startup-butterfly`);
       const shell = page.locator(".startup-workspace-shell");
       const overlay = page.locator(".startup-splash-overlay");
@@ -483,7 +482,7 @@ test(
         // The error path must release the overlay without a single fade,
         // hold or animation timer. Keep the page clock frozen and measure
         // that contract independently of slow CI IPC and GL teardown.
-        await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 200));
+        await pauseRunningBrowserClock(page);
         try {
           const before = await page.evaluate(() => performance.now());
           await page.getByRole("button", { name: "切到阻塞错误", exact: true }).evaluate(
@@ -533,7 +532,7 @@ test(
       // rendered scene and unmounts. Hold this fixture's clock for the exact
       // fade boundary; the real software/accelerated GL scene still runs.
       await expect(stage).toHaveAttribute("data-ready", "true");
-      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 500));
+      await pauseRunningBrowserClock(page);
       await page.evaluate(() => {
         const canvas = document.querySelector<HTMLCanvasElement>(".startup-butterfly-canvas")!;
         const gl = canvas.getContext("webgl2")!;
@@ -578,7 +577,7 @@ test(
       await page.clock.resume();
 
       // 4. Fast path (<300ms): overlay never mounts, zero flash
-      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 2000));
+      await pauseRunningBrowserClock(page);
       await page.evaluate(() => {
         (window as unknown as { __splashSeen: number }).__splashSeen = 0;
         const obs = new MutationObserver(() => {
@@ -1449,9 +1448,7 @@ test(
       const pageErrors: string[] = [];
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
-      const clockStart = new Date("2026-10-20T00:00:00Z");
-      await page.clock.install({ time: clockStart });
-      await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
+      await page.clock.pauseAt(new Date("2026-10-20T00:00:00Z"));
       await page.goto(`http://127.0.0.1:${address.port}/__web-butterfly`);
 
       const overlay = page.locator(".startup-splash-overlay");
