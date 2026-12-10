@@ -184,6 +184,63 @@ for (const hasTouch of [false, true]) {
         await expect(home).toBeVisible();
       }
 
+      if (!hasTouch) {
+        await page.setViewportSize({ width: 1440, height: 860 });
+        await expect.poll(
+          async () =>
+            Math.round(
+              (await page.locator("#workspace-sidebar").boundingBox())!.width,
+            ),
+        ).toBe(280);
+        const verifyAligned = async (expectScenery: boolean) => {
+          const sidebarBox = (await page.locator("#workspace-sidebar").boundingBox())!;
+          const topbarBox = (await page.locator(".topbar").boundingBox())!;
+          const topbarMidY = topbarBox.y + topbarBox.height / 2;
+          const homeBox = (await home.boundingBox())!;
+          const appearanceBox = (await appearance.boundingBox())!;
+          const notificationBox = (await notification.boundingBox())!;
+          const toggleBox = (await toggle.boundingBox())!;
+          const inspectorBox = (
+            await page
+              .locator(".workspace-inspector-controls > button")
+              .first()
+              .boundingBox()
+          )!;
+          for (const box of [
+            homeBox,
+            appearanceBox,
+            notificationBox,
+            toggleBox,
+            inspectorBox,
+          ]) {
+            expect(Math.abs(box.y + box.height / 2 - topbarMidY)).toBeLessThanOrEqual(
+              1,
+            );
+          }
+          expect(
+            sidebarBox.x + sidebarBox.width - (toggleBox.x + toggleBox.width),
+          ).toBeCloseTo(16, 0);
+          const toggleGap =
+            toggleBox.x - (notificationBox.x + notificationBox.width);
+          expect(toggleGap).toBeGreaterThanOrEqual(1);
+          expect(toggleGap).toBeLessThanOrEqual(4);
+          if (expectScenery) {
+            await expect(page.locator(".app")).toHaveAttribute(
+              "data-ambient-backdrop",
+              "scenery",
+            );
+          }
+        };
+
+        await verifyAligned(false);
+        await click(appearance);
+        const panel = page.getByRole("group", { name: "外观设置面板" });
+        await expect(panel).toBeVisible();
+        await panel.getByRole("button", { name: "光影", exact: true }).click();
+        await page.keyboard.press("Escape");
+        await verifyAligned(true);
+      }
+
       // Narrow Web uses the drawer rather than the desktop sidebar toggle.
       await page.setViewportSize({ width: 390, height: 740 });
       await expect(toggle).toBeHidden();

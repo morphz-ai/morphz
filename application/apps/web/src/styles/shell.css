@@ -56,7 +56,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    min-height: 52px;
+    min-height: 48px;
     flex-shrink: 0;
     gap: 8px;
     margin-top: 8px;
@@ -1104,6 +1104,9 @@
       --inspector-controls-height: 44px;
       --inspector-controls-space: 68px;
     }
+    .app .sidebar-header {
+      min-height: 52px;
+    }
     .app .workspace-inspector-controls > button,
     .app .sidebar-visibility-toggle,
     .app .subject-tabs > button,
@@ -1121,11 +1124,11 @@
 
   @media (min-width: 561px) {
     /* In the non-Mac shell the compact header shares a row with the
-       overlaid toggle. Account for its full target, the 16px edge inset
-       and an 8px gap, less the sidebar's existing 12px horizontal padding. */
+       overlaid toggle. Reserve its target (32px), its 16px edge inset,
+       and a 2px gap matching .sidebar-tools, minus the sidebar's 12px padding. */
     .app:not([data-desktop="mac"], .sidebar-compact, .sidebar-hidden)
       .sidebar-header {
-      padding-inline-end: calc(var(--sidebar-toggle-size) + var(--ui-space-3));
+      padding-inline-end: calc(var(--sidebar-toggle-size) + 6px);
       flex-wrap: wrap;
       row-gap: var(--ui-space-1);
     }
@@ -2566,6 +2569,38 @@
       .workspace
       > .workspace-canvas {
       margin: 4px;
+    }
+    .app[data-ambient-backdrop]:not(
+        [data-desktop="mac"],
+        .sidebar-hidden,
+        .application-immersive
+      )
+      > .sidebar
+      .sidebar-header {
+      margin-top: 4px;
+    }
+    .app[data-ambient-backdrop]:not(
+        .sidebar-compact,
+        .sidebar-hidden,
+        .application-immersive
+      )
+      .sidebar-toggle {
+      right: calc(100% + 20px);
+    }
+    .app[data-ambient-backdrop]:not(.sidebar-hidden, .application-immersive)
+      .workspace
+      > .workspace-inspector-controls {
+      top: calc(
+        4px +
+          (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) /
+          2
+      );
+      right: 12px;
+    }
+    .app[data-ambient-backdrop]:not(.sidebar-hidden, .application-immersive)
+      .workspace
+      > .workspace-inspector {
+      padding-top: 4px;
     }
   }
 
