@@ -2,7 +2,9 @@ name: Isolated Linux sandbox service implementation
 
 on:
   push:
-    branches: [main, 'release/**', fix/full-application-regressions-20261021]
+    # Main/release already run these exact jobs through CI's mandatory
+    # reusable call. Keep the dedicated diagnosis branch and manual entry.
+    branches: [fix/full-application-regressions-20261021]
     paths:
       - tools/linux-sandbox/**
       - morphz/src/sandbox/**

@@ -89,6 +89,30 @@ test("sandbox validation cannot replace an older caller's queued exact-commit ch
   ]) assert.throws(() => verify(changed));
 });
 
+test("sandbox tests have one automatic owner on main and release branches", () => {
+  const service = fs.readFileSync(path.join(root, ".github/workflows/linux-sandbox-service.yml"), "utf8");
+  const ci = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
+  const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
+  function verify(workflow, owner) {
+    const [header] = workflow.split("\njobs:\n", 1);
+    assert.match(header, /^    branches: \[fix\/full-application-regressions-20261021\]$/m);
+    assert.match(header, /^  workflow_dispatch:$/m);
+    assert.match(header, /^  workflow_call:$/m);
+    assert.match(owner, /^  linux-sandbox-service:\n    needs: impact\n    if: .*outputs\.runtime == 'true'.*\n    uses: \.\/\.github\/workflows\/linux-sandbox-service\.yml$/m);
+    assert.match(owner, /needs: \[[^\n]*\blinux-sandbox-service\b[^\n]*\]/);
+  }
+  verify(service, ci);
+  assert.match(release, /^  linux-sandbox:[\s\S]*?uses: \.\/\.github\/workflows\/linux-sandbox-service\.yml$/m);
+  assert.throws(() => verify(service.replace(
+    "branches: [fix/full-application-regressions-20261021]",
+    "branches: [main, 'release/**', fix/full-application-regressions-20261021]",
+  ), ci));
+  assert.throws(() => verify(service, ci.replace(
+    /(  linux-sandbox-service:\n    needs: impact\n    if: [^\n]+)outputs\.runtime == 'true'/,
+    "$1outputs.runtime == 'false'",
+  )));
+});
+
 test("publish needs exact-commit complete CI and explicit channel flags", () => {
   const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
   const publish = release.split("\n  publish:\n")[1];
