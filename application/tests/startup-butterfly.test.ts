@@ -1652,7 +1652,11 @@ test(
         releaseWings();
         releaseMeadow();
       }
-      await page.clock.runFor(600 + 420);
+      // React installs the fade-out timer after the exiting commit; advancing
+      // both timers in one call can leave it on an already-paused clock.
+      await page.clock.runFor(620);
+      await expect(overlay).toHaveAttribute("data-phase", "exiting");
+      await page.clock.runFor(440);
       await expect(overlay).toHaveCount(0, { timeout: 5000 });
 
       const timing = await page.evaluate(
