@@ -7,7 +7,7 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { navigateWorkspace, openInput } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
 type ShareCall = {
@@ -141,10 +141,7 @@ async function prepare(
       external.push(request.url());
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "对话", exact: true })
-    .click();
+  await navigateWorkspace(page, "对话");
   await (await openInput(page)).fill("TEST 分享和关闭后仍保留的未发送草稿");
   return { ...f, inputs, runtime, writes, external, errors };
 }
@@ -485,7 +482,10 @@ test("分享预览冻结点击时的消息内容，刷新不重新生成；窄�
     // Playwright can return from the viewport update before Chromium renders
     // its resize event. Require the open modal to have applied this exact
     // viewport/zoom, then measure the same pixel and overflow constraints.
-    await expect(dialog).toHaveCSS("--modal-viewport-width", `${width / zoom}px`);
+    await expect(dialog).toHaveCSS(
+      "--modal-viewport-width",
+      `${width / zoom}px`,
+    );
     const geometry = await dialog.evaluate((element) => ({
       width: element.clientWidth,
       scroll: element.scrollWidth,

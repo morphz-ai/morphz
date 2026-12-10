@@ -1295,9 +1295,15 @@
     .app .workspace > .workspace-inspector-controls {
       top: calc(
         env(safe-area-inset-top, 0px) +
-          (52px - var(--inspector-controls-height, 32px)) / 2
+          (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) / 2
       );
       right: 12px;
+    }
+    .app .workspace:not([data-inspector-mode]) > .workspace-inspector-controls {
+      top: calc(
+        env(safe-area-inset-top, 0px) +
+          (52px - var(--inspector-controls-height, 32px)) / 2
+      );
     }
     .app .workspace > .workspace-inspector {
       padding-top: 0;

@@ -357,7 +357,9 @@ test("右上角查找无关闭叉号：外部单击关闭但不穿透，内部�
   await expect(trigger).toBeFocused();
   await workbench.click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "应用", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "应用", exact: true }),
+  ).toBeVisible();
   const draft = await openInput(page);
   await draft.fill("TEST 工作页未发送草稿");
   await page.getByRole("button", { name: "查看交流记录", exact: true }).click();
@@ -423,9 +425,32 @@ test("空输入框收紧，长内容自适应；亮暗与窄窗口保留可点�
       await expect(trigger).toBeInViewport();
       const toolbarBox = (await page.locator(".topbar").boundingBox())!;
       const triggerBox = (await trigger.boundingBox())!;
-      expect(
-        toolbarBox.x + toolbarBox.width - triggerBox.x - triggerBox.width,
-      ).toBeLessThanOrEqual(20);
+      const rightGap =
+        toolbarBox.x + toolbarBox.width - triggerBox.x - triggerBox.width;
+      if (width <= 560) {
+        // The rightmost mobile control is the Morphz inspector. Search sits
+        // beside it, on the same row, not in the reserved hit area.
+        const inspector = page.locator(".workspace-inspector-controls button");
+        await expect(inspector).toBeInViewport();
+        const inspectorBox = (await inspector.boundingBox())!;
+        expect(
+          inspectorBox.x - triggerBox.x - triggerBox.width,
+        ).toBeGreaterThanOrEqual(0);
+        expect(
+          inspectorBox.x - triggerBox.x - triggerBox.width,
+        ).toBeLessThanOrEqual(20);
+        expect(
+          toolbarBox.x + toolbarBox.width - inspectorBox.x - inspectorBox.width,
+        ).toBeLessThanOrEqual(20);
+        expect(
+          Math.abs(
+            triggerBox.y +
+              triggerBox.height / 2 -
+              inspectorBox.y -
+              inspectorBox.height / 2,
+          ),
+        ).toBeLessThanOrEqual(2);
+      } else expect(rightGap).toBeLessThanOrEqual(20);
       expect(triggerBox.y).toBeGreaterThanOrEqual(toolbarBox.y);
       expect(triggerBox.y + triggerBox.height).toBeLessThanOrEqual(
         toolbarBox.y + toolbarBox.height,
@@ -581,7 +606,9 @@ test("查找按中间栏上方居中，两侧栏和缩放不偏移，结果增�
   const empty = await checkPosition();
   await search.fill("TEST");
   await expect(dialog.locator("[data-search-index]")).toHaveCount(12);
-  await expect(dialog.locator("mark.conversation-search-highlight").first()).toHaveText(/test/i);
+  await expect(
+    dialog.locator("mark.conversation-search-highlight").first(),
+  ).toHaveText(/test/i);
   const full = await checkPosition();
   expect(full.height).toBeGreaterThan(empty.height);
   expect(full.y).toBeCloseTo(empty.y, 1);

@@ -4,6 +4,7 @@ import { HttpApplicationClient } from "../packages/core/src/http-application-cli
 import { platformInputState } from "./platform-input-state-fixture.js";
 import {
   composerAction,
+  navigateWorkspace,
   openInput,
   openExchangeReading,
   openComposerMedia,
@@ -26,7 +27,10 @@ async function preserveReadOnlyState(page: Page) {
       !["GET", "HEAD"].includes(request.method()) &&
       path.startsWith("/api/") &&
       path !== "/api/platform/spaces/ensure" &&
-      !(request.method() === "POST" && path === "/api/platform/cognitive-apps/list")
+      !(
+        request.method() === "POST" &&
+        path === "/api/platform/cognitive-apps/list"
+      )
     )
       writes.push(request.method() + " " + path);
   });
@@ -451,10 +455,7 @@ test.describe("触控输入工具", () => {
     await page.goto("/");
     const finish = await preserveReadOnlyState(page);
     for (const name of ["对话", "工作台"]) {
-      await page
-        .getByRole("navigation", { name: "主导航" })
-        .getByRole("button", { name, exact: true })
-        .click();
+      await navigateWorkspace(page, name);
       if (name === "工作台") {
         const contents = page.getByRole("button", {
           name: /^查看(?:内容库|项目内容)$/,

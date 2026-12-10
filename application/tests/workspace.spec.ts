@@ -6,6 +6,7 @@ import {
   openInput,
   openExchangeReading,
   composerAction,
+  navigateWorkspace,
 } from "./interaction-helpers.js";
 test("真实对象、刷新恢复、引用批注、关联、事项和全局输入", async ({ page }) => {
   test.setTimeout(90_000);
@@ -311,18 +312,12 @@ test("对话位于输入框上方的主区域，切换不丢编辑，窄屏也�
   await expect(page.getByRole("region", { name: "当前对话" })).toBeHidden();
   await page.keyboard.press("Control+j");
   await expect(page.getByLabel("AI 输入内容")).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "项目", exact: true })
-    .click();
+  await navigateWorkspace(page, "项目");
   await openExchangeReading(page);
   await expect(page.getByRole("region", { name: "当前对话" })).toContainText(
     "请围绕这个对象继续讨论。",
   );
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: /^事项/ })
-    .click();
+  await navigateWorkspace(page, /^事项/);
   await openExchangeReading(page);
   await expect(page.getByRole("region", { name: "当前对话" })).toContainText(
     "请围绕这个对象继续讨论。",

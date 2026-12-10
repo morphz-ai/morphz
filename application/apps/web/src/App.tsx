@@ -3821,6 +3821,12 @@ function WorkspaceApp({
             }
             allowMotion={prefs.motion !== "reduce"}
             onOpen={(view) => {
+              if (mobileNavOpen)
+                document
+                  .querySelector<HTMLButtonElement>(
+                    '.topbar .mobile-nav-trigger[aria-controls="workspace-sidebar"]',
+                  )
+                  ?.focus({ preventScroll: true });
               setMobileNavOpen(false);
               openSubjectFromLogo(view);
             }}

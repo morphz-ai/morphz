@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { openInput } from "./interaction-helpers.js";
+import { navigateWorkspace, openInput } from "./interaction-helpers.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import {
@@ -67,7 +67,7 @@ test("对话常驻输入：失焦与 Escape 不隐藏，快捷键聚焦，其他
   }
   await input.fill("增长测试。\n".repeat(18));
   expect((await input.boundingBox())!.height).toBeGreaterThan(60);
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await navigateWorkspace(page, "工作台");
   await openInput(page);
   await expect(input).toHaveValue("工作台独立草稿");
 });

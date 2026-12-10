@@ -2,7 +2,7 @@ import { openSettings } from "./settings-helpers.js";
 import { test, expect } from "@playwright/test";
 import { openLibrary } from "./application-helpers.js";
 import { seedLibraryArtifact, humanTask } from "./artifact-fixtures.js";
-import { openInput } from "./interaction-helpers.js";
+import { navigateWorkspace, openInput } from "./interaction-helpers.js";
 
 test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏和四主题", async ({
   page,
@@ -17,10 +17,7 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
     page.getByRole("heading", { name: "设计工作室", exact: true }),
   ).toBeVisible();
   const projects = async () => {
-    await page
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "项目", exact: true })
-      .click();
+    await navigateWorkspace(page, "项目");
     await page
       .locator(".project-card")
       .filter({ hasText: "设计工作室" })

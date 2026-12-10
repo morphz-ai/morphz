@@ -19,9 +19,7 @@ export async function openWorkspaceNavigation(page: Page) {
   await waitForWorkspaceNavigation(page);
   const toggle = mobileNavigationToggle(page);
   const navigation = mainNavigation(page);
-  if (await page.evaluate(() => matchMedia("(max-width: 560px)").matches)) {
-    if (await toggle.isVisible()) await toggle.click();
-  }
+  if (await toggle.isVisible()) await toggle.click();
   await expect(navigation).toBeVisible();
   return navigation;
 }

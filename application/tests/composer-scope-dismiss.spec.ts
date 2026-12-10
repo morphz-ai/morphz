@@ -4,7 +4,11 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openInput, settleTransitions } from "./interaction-helpers.js";
+import {
+  navigateWorkspace,
+  openInput,
+  settleTransitions,
+} from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
 // Real isolated HTTP Host and production UI; only Runtime presentation is
@@ -39,10 +43,7 @@ for (const appearance of ["亮色", "暗色"])
           sent++;
       });
       await page.goto("/");
-      await page
-        .getByRole("navigation", { name: "主导航" })
-        .getByRole("button", { name: "对话", exact: true })
-        .click();
+      await navigateWorkspace(page, "对话");
       const settings = await openSettings(page, "外观");
       await settings
         .getByRole("button", { name: appearance, exact: true })

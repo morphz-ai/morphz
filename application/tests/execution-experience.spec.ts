@@ -1,5 +1,9 @@
 import { expect, type Page } from "@playwright/test";
-import { openInput, openExecutionPanel } from "./interaction-helpers.js";
+import {
+  openInput,
+  openExecutionPanel,
+  openWorkspaceNavigation,
+} from "./interaction-helpers.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import {
@@ -450,13 +454,34 @@ test("live execution retains its animated perimeter and separate footer; card ac
   const toggle = page.locator(".inspector-toggle");
   for (const width of [1440, 1000, 760, 390, 320]) {
     await page.setViewportSize({ width, height: 800 });
+    const mobile = width <= 560;
+    const drawer = page.getByRole("button", {
+      name: "打开导航菜单",
+      exact: true,
+    });
+    if (mobile) {
+      await openWorkspaceNavigation(page);
+      await page
+        .locator(".sidebar")
+        .evaluate((sidebar) =>
+          Promise.all(
+            sidebar
+              .getAnimations()
+              .map((animation) => animation.finished.catch(() => undefined)),
+          ),
+        );
+    }
+    await expect(control).toBeInViewport();
     const before = (await control.boundingBox())!;
     await control.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(control).toBeFocused();
-    await expect(control).toBeInViewport();
-    expect(await control.boundingBox()).toEqual(before);
-    const statusBounds = (await control.boundingBox())!;
+    await expect(mobile ? drawer : control).toBeFocused();
+    if (mobile) await expect(control).toBeHidden();
+    else {
+      await expect(control).toBeInViewport();
+      expect(await control.boundingBox()).toEqual(before);
+    }
+    const statusBounds = mobile ? (await drawer.boundingBox())! : before;
     const toggleBounds = (await toggle.boundingBox())!;
     expect(statusBounds.x + statusBounds.width).toBeLessThanOrEqual(
       toggleBounds.x,
@@ -465,13 +490,21 @@ test("live execution retains its animated perimeter and separate footer; card ac
       page.getByRole("complementary", { name: "Morphz 信息" }),
     ).toBeVisible();
     await expect(composer).toHaveValue("未发送的原草稿");
-    await control.click();
-    await expect(
-      page.getByRole("complementary", { name: "Morphz 信息" }),
-    ).toBeVisible();
+    if (!mobile) {
+      expect(await control.boundingBox()).toEqual(before);
+      await control.click();
+      await expect(
+        page.getByRole("complementary", { name: "Morphz 信息" }),
+      ).toBeVisible();
+    }
     await toggle.click();
     await expect(page.locator(".workspace-inspector")).toHaveCount(0);
-    expect(await control.boundingBox()).toEqual(before);
+    if (mobile) {
+      await openWorkspaceNavigation(page);
+      await expect(control).toBeInViewport();
+      await expect.poll(() => control.boundingBox()).toEqual(before);
+      await page.keyboard.press("Escape");
+    } else expect(await control.boundingBox()).toEqual(before);
     await expect(toggle).toBeInViewport();
   }
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -675,7 +708,23 @@ test("pending approvals remain visible across work surfaces; inline decisions us
   ).toBeVisible();
   for (const width of [390, 320, 1440]) {
     await page.setViewportSize({ width, height: 800 });
-    await expect(control).toBeInViewport();
+    if (width <= 560) {
+      const drawer = page.getByRole("button", {
+        name: "打开导航菜单",
+        exact: true,
+      });
+      // The inspector can cover the full screen. Dismiss it with its own
+      // toggle, then prove the drawer still leads to the same approval.
+      await page
+        .getByRole("button", { name: "隐藏右侧栏", exact: true })
+        .click();
+      await expect(drawer).toBeInViewport();
+      await openWorkspaceNavigation(page);
+      await expect(control).toHaveAttribute("data-state", "approval");
+      await expect(control).toBeInViewport();
+      await control.click();
+      await expect(control).toBeHidden();
+    } else await expect(control).toBeInViewport();
     const header = panel.locator(".inspector-header");
     const toggle = (await page.locator(".inspector-toggle").boundingBox())!;
     const tabs = (await header

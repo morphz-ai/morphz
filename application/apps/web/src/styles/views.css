@@ -14266,6 +14266,12 @@ button.needs-input::before,
 .exchange-panel:has(> .conversation) > .composer-dock {
   margin-top: 8px;
 }
+@media (max-width: 560px) {
+  /* Draft quotation badges need an 18px gutter plus the 4px text gap. */
+  .exchange-panel > .conversation:has([data-quotable]) {
+    padding-inline: 24px;
+  }
+}
 .exchange-controls-slot {
   position: absolute;
   right: 16px;

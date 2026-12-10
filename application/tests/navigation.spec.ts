@@ -1,7 +1,11 @@
 import { openSettings } from "./settings-helpers.js";
 import { test, expect } from "@playwright/test";
 import { openApplicationLauncher, openLibrary } from "./application-helpers.js";
-import { openInput, composerAction } from "./interaction-helpers.js";
+import {
+  openInput,
+  composerAction,
+  navigateWorkspace,
+} from "./interaction-helpers.js";
 
 test("工作台与项目拥有独立空间；白净画布、应用恢复、对话归属和窗口尺寸保持", async ({
   page,
@@ -150,12 +154,12 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
         .locator(".app")
         .evaluate((el) => el.scrollWidth > el.clientWidth + 1),
     ).toBe(false);
-    await nav.getByRole("button", { name: "项目", exact: true }).click();
+    await navigateWorkspace(page, "项目");
     await expect(page.locator(".project-directory")).toBeVisible();
     await page.screenshot({
       path: `test-results/projects-${width}.png`,
       animations: "disabled",
     });
-    await nav.getByRole("button", { name: "工作台", exact: true }).click();
+    await navigateWorkspace(page, "工作台");
   }
 });

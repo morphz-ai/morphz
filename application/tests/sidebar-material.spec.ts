@@ -1,4 +1,5 @@
 import { test, expect, type Locator } from "@playwright/test";
+import { openWorkspaceNavigation } from "./interaction-helpers.js";
 
 async function paint(surface: Locator, underlay = "#fff") {
   return surface.evaluate(async (element, underlay) => {
@@ -115,6 +116,7 @@ test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不�
   ).not.toBe("none");
   for (const width of [1440, 1024, 760, 390, 320]) {
     await page.setViewportSize({ width, height: 760 });
+    if (width <= 560) await openWorkspaceNavigation(page);
     await expect(selected).toBeInViewport();
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
@@ -183,9 +185,9 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
   const appNativeAlpha = (await paint(page.locator(".app"))).rawBackground[3]!;
   expect(appNativeAlpha).toBeGreaterThan(0);
   expect(appNativeAlpha).toBeLessThan(255);
-  expect((await paint(page.locator(".workspace-canvas"))).rawBackground).toEqual(
-    [27, 27, 31, 255],
-  );
+  expect(
+    (await paint(page.locator(".workspace-canvas"))).rawBackground,
+  ).toEqual([27, 27, 31, 255]);
   await page.getByRole("button", { name: "隐藏侧边栏", exact: true }).click();
   await expect(page.locator(".sidebar")).toBeHidden();
   await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();

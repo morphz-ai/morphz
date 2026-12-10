@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { openSettings } from "./settings-helpers.js";
-import { openInput } from "./interaction-helpers.js";
+import { openInput, openWorkspaceNavigation } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 import { seedLibraryArtifact } from "./artifact-fixtures.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
@@ -171,6 +171,7 @@ test("减少动画立即生效且不覆盖系统偏好，窄窗所有设置可�
   await page.reload();
   for (const width of [1380, 760, 380, 320]) {
     await page.setViewportSize({ width, height: 540 });
+    if (width <= 560) await openWorkspaceNavigation(page);
     const trigger = page.getByRole("button", { name: "外观设置", exact: true });
     await expect(trigger).toBeInViewport();
     await trigger.click();
@@ -193,7 +194,11 @@ test("减少动画立即生效且不覆盖系统偏好，窄窗所有设置可�
       path: `test-results/interface-settings-${width}.png`,
     });
     await page.keyboard.press("Escape");
-    await expect(trigger).toBeFocused();
+    const returnTarget =
+      width <= 560
+        ? page.getByRole("button", { name: "打开导航菜单", exact: true })
+        : trigger;
+    await expect(returnTarget).toBeFocused();
   }
   await openSettings(page, "外观");
   await settings.getByLabel("动画效果").selectOption("system");

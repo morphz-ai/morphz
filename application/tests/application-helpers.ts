@@ -1,10 +1,8 @@
 import { expect, type Page } from "@playwright/test";
+import { navigateWorkspace } from "./interaction-helpers.js";
 
 export async function openApplicationLauncher(page: Page) {
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await navigateWorkspace(page, "工作台");
   const launcher = page.getByRole("button", {
     name: "应用启动台",
     exact: true,
@@ -35,16 +33,13 @@ export async function openLibrary(page: Page) {
   if (await exit.isVisible()) await exit.click();
   // New profiles open Dialogue. Wait for the actual navigation owner before
   // choosing either the application's content button or the sidebar route.
-  const navigation = page.getByRole("navigation", { name: "主导航" });
-  await expect(navigation).toBeVisible();
+  await expect(page.locator(".topbar")).toBeVisible();
   const contents = page.getByRole("button", {
     name: /^查看(?:内容库|项目内容)$/,
     exact: true,
   });
   if (!(await contents.isVisible())) {
-    await navigation
-      .getByRole("button", { name: "内容库", exact: true })
-      .click();
+    await navigateWorkspace(page, "内容库");
     await expect(page.locator(".content-actions")).toBeVisible();
     return;
   }

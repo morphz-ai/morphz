@@ -6,7 +6,7 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { navigateWorkspace, openInput } from "./interaction-helpers.js";
 
 const quoteText =
   "这种固定消息提醒可以不经过模型求值。".repeat(10) +
@@ -60,10 +60,7 @@ async function prepare(page: Page, body = "", text = quoteText) {
   ];
   inputs.push(source, sent);
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "对话", exact: true })
-    .click();
+  await navigateWorkspace(page, "对话");
   await openInput(page);
   const message = page.locator(
     '.human-message[data-input-id="quote-preview-sent"]',
@@ -288,10 +285,14 @@ test.describe("触控引用全文", () => {
     await expect(
       page.locator('[data-input-id="quote-preview-source"]'),
     ).not.toHaveAttribute("data-quote-revealed", "true");
-    await page
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "对话", exact: true })
-      .tap();
+    const drawer = page.getByRole("button", {
+      name: "打开导航菜单",
+      exact: true,
+    });
+    await drawer.tap();
     await expect(preview).not.toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "主导航", exact: true }),
+    ).toBeVisible();
   });
 });

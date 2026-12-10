@@ -25,7 +25,11 @@ import {
   test,
 } from "./platform-conversation-fixture.js";
 import { platformBootSchema } from "../apps/web/src/platform-client.js";
-import { openInput } from "./interaction-helpers.js";
+import {
+  navigateWorkspace,
+  openInput,
+  openWorkspaceNavigation,
+} from "./interaction-helpers.js";
 import { WorkspaceStore } from "../apps/service/src/store.js";
 import { IdentityCenter } from "../apps/service/src/identity.js";
 import { createAppServer } from "../apps/service/src/http.js";
@@ -192,10 +196,7 @@ async function profileFixture(page: Page, snapshot = initialProfile()) {
 }
 async function enterDialogue(page: Page) {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "对话", exact: true })
-    .click();
+  await navigateWorkspace(page, "对话");
 }
 async function openAgent(page: Page) {
   const panel = page.locator(".subject-sidebar");
@@ -212,6 +213,7 @@ async function openAgent(page: Page) {
   return editor;
 }
 async function openHuman(page: Page) {
+  await openWorkspaceNavigation(page);
   const trigger = page
     .getByRole("button", { name: "用户菜单", exact: true })
     .filter({ visible: true });
