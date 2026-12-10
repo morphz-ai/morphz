@@ -114,18 +114,16 @@ pub async fn load_context_attachment_by_uri(
         .into_iter()
         .next()
         .ok_or_else(|| {
-            format!(
-                "attachment source event '{event_id}' was not found in context '{context_id}'"
-            )
+            format!("attachment source event '{event_id}' was not found in context '{context_id}'")
         })?;
     let item = event
         .payload
         .get("attachments")
         .and_then(Value::as_array)
         .and_then(|items| {
-            items.iter().find(|entry| {
-                entry.get("id").and_then(Value::as_str) == Some(attachment_id)
-            })
+            items
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(attachment_id))
         })
         .cloned()
         .ok_or_else(|| {
@@ -2919,7 +2917,10 @@ mod tests {
             "user_message".to_string(),
             serde_json::Map::from_iter([
                 ("context_id".to_string(), Value::String("ctx-1".to_string())),
-                ("session_id".to_string(), Value::String("session-uri".to_string())),
+                (
+                    "session_id".to_string(),
+                    Value::String("session-uri".to_string()),
+                ),
                 ("attachments".to_string(), Value::Array(metadata)),
             ]),
         );

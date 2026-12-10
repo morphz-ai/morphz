@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const SESSION_TARGET_FILE_MAX_BYTES = 32 * 1024 * 1024;
+
 export const sessionTargetFileReadSchema = z
   .object({
     projectId: z.string().min(1).max(200),

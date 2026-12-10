@@ -584,12 +584,11 @@ pub(crate) fn format_read_bytes_result(
         content.len(),
         sha256
     );
-    let selected =
-        if args.query.is_none() && args.start_line.is_none() && args.end_line.is_none() {
-            content
-        } else {
-            select_file_lines(&content, args)?
-        };
+    let selected = if args.query.is_none() && args.start_line.is_none() && args.end_line.is_none() {
+        content
+    } else {
+        select_file_lines(&content, args)?
+    };
     Ok(ToolExecutionResult::text(format!(
         "{}{}",
         header,

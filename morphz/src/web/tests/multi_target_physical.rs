@@ -1603,11 +1603,21 @@ async fn handle_read_session_target_file_returns_binary_and_encoded_headers() {
     let headers = resp.headers().clone();
     let bytes = resp.bytes().await.unwrap();
     assert_eq!(bytes.as_ref(), payload);
-    assert_eq!(headers.get("content-type").unwrap(), "application/octet-stream");
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "application/octet-stream"
+    );
     assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
-    assert_eq!(headers.get("content-security-policy").unwrap(), "default-src 'none'");
+    assert_eq!(
+        headers.get("content-security-policy").unwrap(),
+        "default-src 'none'"
+    );
     assert_eq!(headers.get("cache-control").unwrap(), "private, no-store");
-    let disposition = headers.get("content-disposition").unwrap().to_str().unwrap();
+    let disposition = headers
+        .get("content-disposition")
+        .unwrap()
+        .to_str()
+        .unwrap();
     assert!(
         disposition.contains("filename*=UTF-8''%E5%B7%A5%E4%BD%9C%E6%8A%A5%E5%91%8A%202026.md"),
         "unexpected content-disposition: {disposition}"
@@ -1622,15 +1632,27 @@ async fn handle_read_session_target_file_returns_binary_and_encoded_headers() {
     );
     let expected_sha = format!("{:x}", Sha256::digest(payload));
     assert_eq!(
-        headers.get("x-morphz-file-sha256").unwrap().to_str().unwrap(),
+        headers
+            .get("x-morphz-file-sha256")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         expected_sha
     );
     assert_eq!(
-        headers.get("x-morphz-file-target-id").unwrap().to_str().unwrap(),
+        headers
+            .get("x-morphz-file-target-id")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "target-default"
     );
     assert_eq!(
-        headers.get("x-morphz-file-media-type").unwrap().to_str().unwrap(),
+        headers
+            .get("x-morphz-file-media-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "text%2Fmarkdown%3B%20charset%3Dutf-8"
     );
 }
@@ -1644,7 +1666,7 @@ async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes()
     use crate::event::Event;
     use crate::execution::ExecutionJobSpec;
     use crate::execution_target::{
-        attach_edge_artifact_data_channel, attach_artifact_transfer_routes,
+        attach_artifact_transfer_routes, attach_edge_artifact_data_channel,
         edge_artifact_transfer_route_from_job, ArtifactTransferRouteSnapshot,
         EdgeArtifactDataChannel, EdgeArtifactDataDirection, EdgeArtifactPayloadKind,
         ExecutionRouteSnapshot,
@@ -1672,7 +1694,10 @@ async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes()
     config.background_task.artifact_dir = dir.path().join("stages").to_string_lossy().into_owned();
 
     let runtime = MorphzRuntime::builder(config, Arc::new(ReplyClient::default()))
-        .store("upload-cap-test", Arc::clone(&store) as Arc<dyn RuntimeStore>)
+        .store(
+            "upload-cap-test",
+            Arc::clone(&store) as Arc<dyn RuntimeStore>,
+        )
         .build()
         .await
         .unwrap();
@@ -1720,7 +1745,10 @@ async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes()
             "/api/edge/nodes/:node_id/connect",
             post(handle_connect_execution_node),
         )
-        .route("/api/edge/nodes/:node_id/jobs/claim", post(handle_claim_edge_command))
+        .route(
+            "/api/edge/nodes/:node_id/jobs/claim",
+            post(handle_claim_edge_command),
+        )
         .route(
             "/api/edge/nodes/:node_id/jobs/:job_id/artifact/upload",
             get(handle_inspect_edge_artifact_upload).put(handle_upload_edge_artifact),
@@ -1734,7 +1762,12 @@ async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes()
     let device = generate_device_identity().unwrap();
     let gateway = EdgeGatewayClient::new(format!("http://{address}")).unwrap();
     let code = sdk
-        .create_node_pairing_code(&principal_id, CreateNodePairingCodeCommand { expires_in_seconds: 60 })
+        .create_node_pairing_code(
+            &principal_id,
+            CreateNodePairingCodeCommand {
+                expires_in_seconds: 60,
+            },
+        )
         .await
         .unwrap();
     let node = gateway
@@ -1778,7 +1811,11 @@ async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes()
         .await
         .unwrap();
 
-    let source_target = store.get_execution_target(&target_id).await.unwrap().unwrap();
+    let source_target = store
+        .get_execution_target(&target_id)
+        .await
+        .unwrap()
+        .unwrap();
     let dest_target = store
         .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
         .await
@@ -1813,10 +1850,10 @@ async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes()
         destination: ExecutionRouteSnapshot::freeze(&dest_target),
     };
     let mut job_request: serde_json::Value = serde_json::from_str(&arguments).unwrap();
-    job_request
-        .as_object_mut()
-        .unwrap()
-        .insert("request".into(), serde_json::to_value(&transfer_req).unwrap());
+    job_request.as_object_mut().unwrap().insert(
+        "request".into(),
+        serde_json::to_value(&transfer_req).unwrap(),
+    );
     attach_artifact_transfer_routes(&mut job_request, &routes).unwrap();
 
     let event_id = "evt-upload-cap-1".to_string();
@@ -1947,7 +1984,12 @@ async fn upload_edge_artifact_rejects_payload_exceeding_channel_max_size_bytes()
         max_size_bytes: None,
     };
     let err = gateway
-        .upload_artifact(&credentials, &claimed_cmd, &oversized_path, &unupgraded_client_channel)
+        .upload_artifact(
+            &credentials,
+            &claimed_cmd,
+            &oversized_path,
+            &unupgraded_client_channel,
+        )
         .await
         .unwrap_err()
         .to_string();
@@ -1996,7 +2038,10 @@ async fn runtime_edge_transfer_resolves_attachment_uri_and_edge_approval_escalat
     config.background_task.artifact_dir = dir.path().join("stages").to_string_lossy().into_owned();
 
     let runtime = MorphzRuntime::builder(config.clone(), Arc::new(ReplyClient::default()))
-        .store("attach-xfer-test", Arc::clone(&store) as Arc<dyn RuntimeStore>)
+        .store(
+            "attach-xfer-test",
+            Arc::clone(&store) as Arc<dyn RuntimeStore>,
+        )
         .build()
         .await
         .unwrap();
@@ -2082,7 +2127,10 @@ async fn runtime_edge_transfer_resolves_attachment_uri_and_edge_approval_escalat
             "/api/edge/nodes/:node_id/heartbeat",
             post(handle_heartbeat_execution_node),
         )
-        .route("/api/edge/nodes/:node_id/jobs/claim", post(handle_claim_edge_command))
+        .route(
+            "/api/edge/nodes/:node_id/jobs/claim",
+            post(handle_claim_edge_command),
+        )
         .route(
             "/api/edge/nodes/:node_id/jobs/:job_id/heartbeat",
             post(handle_heartbeat_edge_command),
@@ -2153,8 +2201,10 @@ async fn runtime_edge_transfer_resolves_attachment_uri_and_edge_approval_escalat
     let mut edge_config = AppConfig::default();
     edge_config.permissions.mode = PermissionMode::RequestApproval;
     edge_config.permissions.workspace_root = edge_workspace.to_string_lossy().into_owned();
-    edge_config.background_task.artifact_dir =
-        edge_workspace.join("artifacts").to_string_lossy().into_owned();
+    edge_config.background_task.artifact_dir = edge_workspace
+        .join("artifacts")
+        .to_string_lossy()
+        .into_owned();
     let node_runtime = MorphzRuntime::builder(edge_config, Arc::new(ReplyClient::default()))
         .database_path(edge_workspace.join("edge.sqlite").to_string_lossy())
         .secret_store(Arc::new(

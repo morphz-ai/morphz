@@ -46,7 +46,12 @@ const launchable = new Set([
 
 /** Only an explicit trusted-main-frame Human click may call this. Never a
  * generic shell/protocol opener, import, filesystem grant or Agent operation. */
-function createLocalFileOpener({ requireMain, shell, isLocal, allowedRoots = null }) {
+function createLocalFileOpener({
+  requireMain,
+  shell,
+  isLocal,
+  allowedRoots = null,
+}) {
   return async (event, value) => {
     requireMain(event);
     if (!isLocal()) throw new Error("远端工作空间的路径不能作为本机文件打开。");
@@ -78,7 +83,9 @@ function createLocalFileOpener({ requireMain, shell, isLocal, allowedRoots = nul
         if (typeof candidate !== "string" || !candidate.trim()) continue;
         try {
           const resolvedRoot = await realpath(candidate);
-          const prefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;
+          const prefix = resolvedRoot.endsWith(sep)
+            ? resolvedRoot
+            : resolvedRoot + sep;
           if (path === resolvedRoot || path.startsWith(prefix)) {
             permitted = true;
             break;
@@ -86,7 +93,9 @@ function createLocalFileOpener({ requireMain, shell, isLocal, allowedRoots = nul
         } catch {}
       }
       if (!permitted) {
-        throw new Error("云端模式下仅允许打开当前本机执行节点工作目录内的文件。");
+        throw new Error(
+          "云端模式下仅允许打开当前本机执行节点工作目录内的文件。",
+        );
       }
     }
     if (!info.isFile() && !info.isDirectory())
@@ -148,15 +157,41 @@ const REMOTE_REVEAL_EXTENSIONS = new Set([
   ".dylib",
   ".dll",
 ]);
+// A fetched file has no trusted native association. Open only common inert
+// documents/media; keep unknown extensions and active source in the preview.
+const REMOTE_OPEN_EXTENSIONS = new Set([
+  ".pdf",
+  ".md",
+  ".markdown",
+  ".txt",
+  ".log",
+  ".csv",
+  ".tsv",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".ico",
+  ".avif",
+  ".mp3",
+  ".wav",
+  ".ogg",
+  ".m4a",
+  ".mp4",
+  ".webm",
+]);
 
 function sanitizeRemoteFilename(rawName) {
-  const base = String(rawName ?? "")
-    .replace(/\\/g, "/")
-    .split("/")
-    .filter(Boolean)
-    .pop() ?? "";
+  const base =
+    String(rawName ?? "")
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter(Boolean)
+      .pop() ?? "";
   const cleaned = base
-    .replace(/[\u0000-\u001f\u007f]/g, "_")
+    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, "_")
     .replace(/^\.+/, "")
     .trim();
   if (!cleaned || cleaned === "." || cleaned === "..") return "file";
@@ -181,27 +216,47 @@ function createRemoteFileOpener({
     if (!rawPayload || typeof rawPayload !== "object") {
       throw new Error("无效的远程文件请求。");
     }
-    const sha256 = String(rawPayload.sha256 ?? "").trim().toLowerCase();
+    const sha256 = String(rawPayload.sha256 ?? "")
+      .trim()
+      .toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(sha256)) {
       throw new Error("远程文件校验摘要无效。");
     }
     const rawBytes = rawPayload.bytes;
     let buf;
     if (rawBytes instanceof Uint8Array) {
-      buf = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+      buf = Buffer.from(
+        rawBytes.buffer,
+        rawBytes.byteOffset,
+        rawBytes.byteLength,
+      );
     } else if (rawBytes instanceof ArrayBuffer) {
       buf = Buffer.from(rawBytes);
     } else if (ArrayBuffer.isView(rawBytes)) {
-      buf = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+      buf = Buffer.from(
+        rawBytes.buffer,
+        rawBytes.byteOffset,
+        rawBytes.byteLength,
+      );
     } else {
       throw new Error("远程文件内容格式无效。");
     }
     if (buf.byteLength > MAX_REMOTE_FILE_BYTES) {
       throw new Error("文件超过单次打开上限（32 MiB）。");
     }
+    if (
+      require("node:crypto").createHash("sha256").update(buf).digest("hex") !==
+      sha256
+    ) {
+      throw new Error("远程文件内容与校验摘要不一致。");
+    }
     const safeName = sanitizeRemoteFilename(rawPayload.name);
     const ext = remoteFileExtension(safeName);
-    if (SCRIPT_PREVIEW_EXTENSIONS.has(ext)) {
+    const reveal = REMOTE_REVEAL_EXTENSIONS.has(ext) || launchable.has(ext);
+    if (
+      SCRIPT_PREVIEW_EXTENSIONS.has(ext) ||
+      (!reveal && !REMOTE_OPEN_EXTENSIONS.has(ext))
+    ) {
       return { action: "preview" };
     }
     const cacheRoot = nodePath.join(tempDir, REMOTE_FILE_CACHE_DIR);
@@ -215,7 +270,10 @@ function createRemoteFileOpener({
       fs.chmodSync(slotDir, 0o700);
     } catch {}
     const targetPath = nodePath.join(slotDir, safeName);
-    const stagePath = nodePath.join(slotDir, `.tmp-${process.pid}-${Date.now()}`);
+    const stagePath = nodePath.join(
+      slotDir,
+      `.tmp-${process.pid}-${Date.now()}`,
+    );
     fs.writeFileSync(stagePath, buf, { mode: 0o600 });
     fs.renameSync(stagePath, targetPath);
     try {
@@ -238,7 +296,7 @@ function createRemoteFileOpener({
       }
     } catch {}
 
-    if (REMOTE_REVEAL_EXTENSIONS.has(ext)) {
+    if (reveal) {
       shell.showItemInFolder(targetPath);
       return { action: "revealed" };
     }

@@ -209,6 +209,14 @@ function Link({
               if (target) await onOpen(target.id, target.revision);
               else {
                 const requestedPath = path ?? relative!;
+                // Desktop's current workspace describes where new work goes,
+                // not the node that produced this historical message.
+                if (resourceScope?.threadId || resourceScope?.rootTurnId) {
+                  if (!openRemoteFile)
+                    throw new Error("无法验证原始线程的执行节点。");
+                  await openRemoteFile({ path: requestedPath });
+                  return;
+                }
                 if (window.morphzDesktop?.openLocalFile) {
                   let localPath = path;
                   let resolvedTargetId: string | undefined;
@@ -231,7 +239,8 @@ function Link({
                         resourceScope,
                       ),
                     );
-                    resolvedTargetId = permissions.workspace.targetId ?? undefined;
+                    resolvedTargetId =
+                      permissions.workspace.targetId ?? undefined;
                     let allowedLocalTarget =
                       permissions.workspace.targetId === "target-default";
                     if (
@@ -439,9 +448,8 @@ export function SafeMarkdown({
   copyable?: boolean;
   resourceScope?: MarkdownResourceScope;
 }) {
-  const [previewFile, setPreviewFile] = useState<SessionTargetFileResult | null>(
-    null,
-  );
+  const [previewFile, setPreviewFile] =
+    useState<SessionTargetFileResult | null>(null);
   const [loadingPath, setLoadingPath] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<{
     path: string;
@@ -524,7 +532,14 @@ export function SafeMarkdown({
 
   return (
     <MarkdownScope.Provider
-      value={{ state, catalog, onOpen, copyable, resourceScope, openRemoteFile }}
+      value={{
+        state,
+        catalog,
+        onOpen,
+        copyable,
+        resourceScope,
+        openRemoteFile,
+      }}
     >
       <MarkdownBody documentTitle={documentTitle} streaming={streaming}>
         {children}

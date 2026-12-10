@@ -97,6 +97,7 @@ import {
   type SessionPermissionsUpdate,
 } from "../../core/src/session-permissions.js";
 import {
+  SESSION_TARGET_FILE_MAX_BYTES,
   sessionTargetFileReadSchema,
   type SessionTargetFileResult,
 } from "../../core/src/session-target-files.js";
@@ -1214,7 +1215,7 @@ export class RuntimeBridge {
       }
       throw new UpstreamError(status, runtimeMsg);
     }
-    const maxBytes = 32 * 1024 * 1024;
+    const maxBytes = SESSION_TARGET_FILE_MAX_BYTES;
     const headerSize = Number(response.headers.get("content-length") ?? "0");
     if (Number.isFinite(headerSize) && headerSize > maxBytes) {
       await response.body?.cancel().catch(() => {});
@@ -1287,11 +1288,18 @@ export class RuntimeBridge {
       response.headers.get("x-morphz-file-media-type"),
       "application/octet-stream",
     );
-    const sha256Header = response.headers.get("x-morphz-file-sha256")?.trim();
-    const sha256 =
-      sha256Header && /^[0-9a-f]{64}$/i.test(sha256Header)
-        ? sha256Header.toLowerCase()
-        : createHash("sha256").update(buf).digest("hex");
+    const sha256 = createHash("sha256").update(buf).digest("hex");
+    if (
+      response.headers.get("x-morphz-file-sha256")?.trim().toLowerCase() !== sha256 ||
+      response.headers.get("x-morphz-file-size") !== String(buf.byteLength) ||
+      (request.targetId && request.targetId !== targetId)
+    ) {
+      throw new SessionTargetFileError(
+        409,
+        "file_receipt_mismatch",
+        "文件内容或来源与读取回执不一致，文件未打开。",
+      );
+    }
     if (this.teamIdentity) {
       const current = await this.permissionScope(
         { projectId: request.projectId, conversationId: request.conversationId },

@@ -533,8 +533,27 @@ macro_rules! plans {
             .push_bind("page-context")
             .push(" AND t.id=")
             .push_bind("page-noise-75");
+        let file_scope = crate::memory::SessionFileSourceScope {
+            context_id: "page-context",
+            session_id: "page-session",
+            agent_id: "page-agent",
+            principal_id: "page-human",
+            include_legacy_principal: true,
+            thread_id: Some("page-thread-0000"),
+            root_turn_id: None,
+        };
+        let file_source_thread =
+            crate::memory::thread_sources::file_source_query!($db, &file_scope);
+        let file_scope = crate::memory::SessionFileSourceScope {
+            thread_id: None,
+            root_turn_id: Some("page-root-0000"),
+            ..file_scope
+        };
+        let file_source_root = crate::memory::thread_sources::file_source_query!($db, &file_scope);
         vec![
             ("latest_execution_target", execution_target),
+            ("file_source_thread", file_source_thread),
+            ("file_source_root", file_source_root),
             (
                 "attempts_other",
                 attempt_query!($db, "page-context", "page-other", &foreign_attempts).unwrap(),

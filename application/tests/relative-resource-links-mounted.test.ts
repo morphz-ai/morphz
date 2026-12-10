@@ -22,15 +22,22 @@ test(
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {SafeMarkdown} from '/src/SafeMarkdown.tsx';import {initialWorkspace} from '/@fs/${resolve("packages/core/src/model.ts")}';
 ${currentAppCSSImports()}
-const opened=[],reads=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
+const opened=[],reads=[],fileReads=[],received=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
 window.morphzDesktop={application:{cancel(){},async invoke(envelope){
+ if(envelope.method==='session-files.read' && envelope.params.threadId){
+  fileReads.push(structuredClone(envelope.params));
+  return {ok:true,value:{name:'original.jpg',resolvedPath:'/fixture/original.jpg',mediaType:'image/jpeg',sha256:'a'.repeat(64),sizeBytes:1,targetId:'TEST-original-node',targetName:'Original',bytes:new Uint8Array([42])}};
+ }
+ if(envelope.method==='session-files.read'){
+  return {ok:false,error:{status:403,code:'forbidden',message:'TEST 无权在原执行节点打开文件'}};
+ }
  if(envelope.method!=='session-permissions.read')throw Error('Unexpected write or read '+envelope.method);
  reads.push(structuredClone(envelope.params));
  if(mode==='forbidden')return {ok:false,error:{status:403,code:'forbidden',message:'TEST 无权读取原会话'}};
  return {ok:true,value:{scope:{...scope,kind:'conversation',...(mode==='wrong-scope'?{conversationId:'TEST-other'}:{})},runtimeSessionId:'TEST-session',permissionMode:'request_approval',sandboxMode:'workspace-write',reviewer:'user',source:'runtime',canUpdate:false,readOnlyReason:null,fingerprint:'a'.repeat(64),workspace:{targetId:mode==='remote'?'target-ssh':'target-default',targetName:'TEST node',workspaceRoot:'/tmp/TEST execution workspace',ready:true,reason:null}}};
-}},async openLocalFile(path){opened.push(path);return {action:'opened'};}};
-window.linkFixture={opened,reads,mode:value=>mode=value};
-createRoot(document.getElementById('root')).render(<main className="app" style={{display:'block',padding:24}}><textarea aria-label="普通草稿" defaultValue="TEST 普通草稿不应改变"/><section className="reply-content" aria-label="原消息"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{throw Error('not a content link')}} resourceScope={scope}>{${JSON.stringify(markdown)}}</SafeMarkdown></section><section aria-label="无执行来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}}>{'[未绑定文件](artifacts/test.jpg)'}</SafeMarkdown></section></main>);
+}},async openLocalFile(path){opened.push(path);return {action:'opened'};},async openRemoteFile(file){received.push({name:file.name,bytes:[...file.bytes]});return {action:'opened'};}};
+window.linkFixture={opened,reads,fileReads,received,mode:value=>mode=value};
+createRoot(document.getElementById('root')).render(<main className="app" style={{display:'block',padding:24}}><textarea aria-label="普通草稿" defaultValue="TEST 普通草稿不应改变"/><section className="reply-content" aria-label="原消息"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{throw Error('not a content link')}} resourceScope={scope}>{${JSON.stringify(markdown)}}</SafeMarkdown></section><section aria-label="无执行来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}}>{'[未绑定文件](artifacts/test.jpg)'}</SafeMarkdown></section><section aria-label="历史来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}} resourceScope={{...scope,threadId:'TEST-original-thread',rootTurnId:'TEST-original-root'}}>{'[历史文件](artifacts/original.jpg)'}</SafeMarkdown></section></main>);
 `;
     const server = await createServer({
       configFile: false,
@@ -128,13 +135,63 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
         mode,
       );
       await link.click();
-      await expect(body.getByRole("alert")).toBeVisible();
+      if (mode === "forbidden") {
+        await expect(body.getByRole("alert")).toContainText(
+          "TEST 无权读取原会话",
+        );
+      } else {
+        const error = body.getByRole("dialog", { name: "无法打开文件" });
+        await expect(error).toContainText("TEST 无权在原执行节点打开文件");
+        await error.getByRole("button", { name: "关闭" }).last().click();
+        await expect(error).toHaveCount(0);
+      }
       assert.equal(
         (await page.evaluate(() => Reflect.get(window, "linkFixture").opened))
           .length,
         1,
       );
     }
+    await page.evaluate(() => Reflect.get(window, "linkFixture").mode("local"));
+    const history = page.getByRole("button", { name: "历史文件", exact: true });
+    const beforeHistory = await page.evaluate(() => {
+      const { reads, fileReads, opened, received } = Reflect.get(
+        window,
+        "linkFixture",
+      );
+      return {
+        reads: reads.length,
+        opened: opened.length,
+        fileReads,
+        received,
+      };
+    });
+    assert.deepEqual(beforeHistory.fileReads, []);
+    assert.deepEqual(beforeHistory.received, []);
+    await history.click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => Reflect.get(window, "linkFixture").received),
+      )
+      .toEqual([{ name: "original.jpg", bytes: [42] }]);
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const { reads, fileReads, opened } = Reflect.get(window, "linkFixture");
+        return { reads: reads.length, opened: opened.length, fileReads };
+      }),
+      {
+        reads: beforeHistory.reads,
+        opened: beforeHistory.opened,
+        fileReads: [
+          {
+            projectId: "TEST-original-project",
+            conversationId: "TEST-original-conversation",
+            threadId: "TEST-original-thread",
+            rootTurnId: "TEST-original-root",
+            path: "artifacts/original.jpg",
+          },
+        ],
+      },
+    );
     await page.getByRole("button", { name: "未绑定文件", exact: true }).click();
     await expect(
       page.getByRole("region", { name: "无执行来源" }).getByRole("alert"),

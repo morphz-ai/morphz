@@ -1281,7 +1281,8 @@ pub(super) async fn handle_execution_workspace_file(
 fn percent_encode_header_value(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
-        let is_unreserved = byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
         if is_unreserved {
             out.push(*byte as char);
         } else {
@@ -1334,15 +1335,26 @@ pub(super) async fn handle_read_session_target_file(
 
     let encoded_name = percent_encode_header_value(&file.name);
     let ascii_name = ascii_fallback_filename(&file.name);
-    let content_disposition = format!(
-        "attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded_name}"
-    );
+    let content_disposition =
+        format!("attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded_name}");
     let mut response = (
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream")),
-            (header::CACHE_CONTROL, HeaderValue::from_static("private, no-store")),
-            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
-            (header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'"),
+            ),
         ],
         file.bytes,
     )
@@ -1354,12 +1366,24 @@ pub(super) async fn handle_read_session_target_file(
     }
     for (name, value) in [
         ("x-morphz-file-name", encoded_name),
-        ("x-morphz-file-path", percent_encode_header_value(&file.resolved_path)),
-        ("x-morphz-file-target-id", percent_encode_header_value(&file.target_id)),
-        ("x-morphz-file-target-name", percent_encode_header_value(&file.target_name)),
+        (
+            "x-morphz-file-path",
+            percent_encode_header_value(&file.resolved_path),
+        ),
+        (
+            "x-morphz-file-target-id",
+            percent_encode_header_value(&file.target_id),
+        ),
+        (
+            "x-morphz-file-target-name",
+            percent_encode_header_value(&file.target_name),
+        ),
         ("x-morphz-file-sha256", file.sha256),
         ("x-morphz-file-size", file.size_bytes.to_string()),
-        ("x-morphz-file-media-type", percent_encode_header_value(&file.media_type)),
+        (
+            "x-morphz-file-media-type",
+            percent_encode_header_value(&file.media_type),
+        ),
     ] {
         if let Ok(v) = HeaderValue::from_str(&value) {
             headers_mut.insert(header::HeaderName::from_static(name), v);

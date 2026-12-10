@@ -13,10 +13,10 @@ use crate::execution_target::{
     EDGE_APPROVAL_WAIT_CLAIMED_BY,
 };
 use crate::memory::{
-    EdgeCommandStatus, ExecutionJobFilter, ExecutionJobStatus, ExecutionNodeStatus,
-    ExecutionTargetKind, ExecutionTargetRecord, ExecutionTargetStatus,
-    NewArtifactTransferExecution, NewEdgeCommand, NewThread, NewThreadActivation, ThreadKind,
-    ThreadLifecycle, ThreadSupervision,
+    EdgeCommandStatus, ExecutionJobStatus, ExecutionNodeStatus, ExecutionTargetKind,
+    ExecutionTargetRecord, ExecutionTargetStatus, NewArtifactTransferExecution, NewEdgeCommand,
+    NewThread, NewThreadActivation, SessionFileSourceScope, ThreadKind, ThreadLifecycle,
+    ThreadSupervision,
 };
 use crate::permission::{FilesystemAccess, PathDecision, PermissionProfile};
 use crate::sdk::{SdkError, SdkErrorCode};
@@ -67,10 +67,7 @@ fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
             "文件路径不能为空且长度不能超过 4096 字节。",
         ));
     }
-    if trimmed
-        .chars()
-        .any(|ch| ch == '\0' || ch.is_control())
-    {
+    if trimmed.chars().any(|ch| ch == '\0' || ch.is_control()) {
         return Err(SdkError::new(
             SdkErrorCode::InvalidArgument,
             "文件路径包含非法控制字符。",
@@ -95,9 +92,12 @@ fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
         }
         let parsed = Path::new(trimmed);
         if parsed.is_absolute()
-            || parsed
-                .components()
-                .any(|part| matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || parsed.components().any(|part| {
+                matches!(
+                    part,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidArgument,
@@ -120,6 +120,18 @@ fn target_is_proxy_unusable(target: &ExecutionTargetRecord) -> bool {
                         | "disabled_by_configuration"
                 )
             ))
+}
+
+fn file_scope_id(value: Option<&str>) -> Result<Option<&str>, SdkError> {
+    if value.is_some_and(|id| {
+        id.is_empty() || id.len() > 512 || id.trim() != id || id.chars().any(char::is_control)
+    }) {
+        return Err(SdkError::new(
+            SdkErrorCode::InvalidArgument,
+            "文件来源标识无效。",
+        ));
+    }
+    Ok(value)
 }
 
 fn normalize_target_display_name(
@@ -163,9 +175,10 @@ fn infer_media_type(file_name: &str) -> &'static str {
         Some("html" | "htm") => "text/html; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("js" | "mjs" | "cjs") => "text/javascript; charset=utf-8",
-        Some("ts" | "tsx" | "jsx" | "py" | "rs" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "sh" | "sql" | "xml") => {
-            "text/plain; charset=utf-8"
-        }
+        Some(
+            "ts" | "tsx" | "jsx" | "py" | "rs" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "sh"
+            | "sql" | "xml",
+        ) => "text/plain; charset=utf-8",
         Some("pdf") => "application/pdf",
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
@@ -199,7 +212,10 @@ fn new_file_proxy_transfer_id() -> String {
     let seq = RUNTIME_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut random = [0_u8; 12];
     let nonce = if getrandom::fill(&mut random).is_ok() {
-        random.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        random
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     } else {
         chrono::Utc::now()
             .timestamp_nanos_opt()
@@ -226,7 +242,7 @@ fn read_local_file_checked(
         }
     };
     let enforced_profile = profile.clone().with_enforce_protected_paths(true);
-    let resolved = match enforced_profile
+    let permitted = match enforced_profile
         .inspect_path(&candidate.to_string_lossy(), FilesystemAccess::Read)
         .map_err(|e| SdkError::new(SdkErrorCode::Forbidden, e.to_string()))?
     {
@@ -241,6 +257,27 @@ fn read_local_file_checked(
             ));
         }
     };
+    // Open only the authorized canonical path via directory handles. A
+    // changed path fails closed instead of following a new directory alias.
+    if std::fs::symlink_metadata(&permitted)
+        .map_err(map_io_error)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(SdkError::new(
+            SdkErrorCode::Forbidden,
+            "不允许直接打开符号链接。",
+        ));
+    }
+    let resolved = std::fs::canonicalize(&permitted).map_err(map_io_error)?;
+    if !enforced_profile.path_allowed(&resolved, FilesystemAccess::Read)
+        || std::fs::canonicalize(&resolved).map_err(map_io_error)? != resolved
+    {
+        return Err(SdkError::new(
+            SdkErrorCode::Forbidden,
+            "该文件路径不在当前会话已授权的读取范围内。",
+        ));
+    }
     let bytes = read_regular_file_bytes(&resolved, max_bytes)?;
     let name = resolved
         .file_name()
@@ -252,12 +289,45 @@ fn read_local_file_checked(
 
 #[cfg(unix)]
 fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkError> {
-    use nix::fcntl::{open, OFlag};
+    use nix::fcntl::{open, openat, OFlag};
     use nix::sys::stat::Mode;
     use std::os::unix::fs::MetadataExt;
 
-    let fd = open(
-        path,
+    // Server stage paths may be relative or below a system alias; local
+    // requests already passed the profile checks on a canonical path.
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir().map_err(map_io_error)?.join(path)
+    };
+    let parent = path
+        .parent()
+        .ok_or_else(|| SdkError::new(SdkErrorCode::InvalidArgument, "需要普通文件路径。"))?;
+    let directory_flags =
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let mut directory =
+        open(Path::new("/"), directory_flags, Mode::empty()).map_err(map_nix_open_error)?;
+    for component in parent.components() {
+        match component {
+            Component::RootDir => (),
+            Component::Normal(name) => {
+                directory = openat(&directory, Path::new(name), directory_flags, Mode::empty())
+                    .map_err(map_nix_open_error)?;
+            }
+            _ => {
+                return Err(SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    "文件路径未规范化。",
+                ));
+            }
+        }
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| SdkError::new(SdkErrorCode::InvalidArgument, "需要普通文件路径。"))?;
+    let fd = openat(
+        &directory,
+        Path::new(name),
         OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
         Mode::empty(),
     )
@@ -279,7 +349,10 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
     if before.len() > max_bytes {
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
-            format!("文件超过单次打开上限（{} MiB）。", max_bytes / (1024 * 1024)),
+            format!(
+                "文件超过单次打开上限（{} MiB）。",
+                max_bytes / (1024 * 1024)
+            ),
         ));
     }
     let mut bytes = Vec::with_capacity(before.len() as usize);
@@ -290,7 +363,10 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
     if bytes.len() as u64 > max_bytes {
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
-            format!("文件超过单次打开上限（{} MiB）。", max_bytes / (1024 * 1024)),
+            format!(
+                "文件超过单次打开上限（{} MiB）。",
+                max_bytes / (1024 * 1024)
+            ),
         ));
     }
     let after = file.metadata().map_err(map_io_error)?;
@@ -309,10 +385,20 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
     Ok(bytes)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkError> {
-    let meta = std::fs::symlink_metadata(path).map_err(map_io_error)?;
-    if meta.file_type().is_symlink() {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(map_io_error)?;
+    let meta = file.metadata().map_err(map_io_error)?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(SdkError::new(
             SdkErrorCode::Forbidden,
             "不允许直接打开符号链接。",
@@ -333,18 +419,34 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
     if meta.len() > max_bytes {
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
-            format!("文件超过单次打开上限（{} MiB）。", max_bytes / (1024 * 1024)),
+            format!(
+                "文件超过单次打开上限（{} MiB）。",
+                max_bytes / (1024 * 1024)
+            ),
         ));
     }
-    let mut file = std::fs::File::open(path).map_err(map_io_error)?;
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(max_bytes + 1)
+    (&mut file)
+        .take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(map_io_error)?;
     if bytes.len() as u64 > max_bytes {
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
-            format!("文件超过单次打开上限（{} MiB）。", max_bytes / (1024 * 1024)),
+            format!(
+                "文件超过单次打开上限（{} MiB）。",
+                max_bytes / (1024 * 1024)
+            ),
+        ));
+    }
+    let after = file.metadata().map_err(map_io_error)?;
+    if bytes.len() as u64 != meta.len()
+        || meta.len() != after.len()
+        || meta.last_write_time() != after.last_write_time()
+    {
+        return Err(SdkError::new(
+            SdkErrorCode::Conflict,
+            "文件在读取过程中发生变更，请重试。",
         ));
     }
     Ok(bytes)
@@ -357,13 +459,19 @@ fn map_nix_open_error(err: nix::errno::Errno) -> SdkError {
             SdkError::new(SdkErrorCode::NotFound, "文件不存在或已被移动。")
         }
         nix::errno::Errno::EACCES | nix::errno::Errno::EPERM | nix::errno::Errno::ELOOP => {
-            SdkError::new(SdkErrorCode::Forbidden, "无权访问该文件（权限不足或符号链接被拦截）。")
+            SdkError::new(
+                SdkErrorCode::Forbidden,
+                "无权访问该文件（权限不足或符号链接被拦截）。",
+            )
         }
         nix::errno::Errno::EISDIR => SdkError::new(
             SdkErrorCode::InvalidArgument,
             "暂不支持直接打开目录，请指定具体文件路径。",
         ),
-        other => SdkError::new(SdkErrorCode::Unavailable, format!("读取本地文件失败：{other}")),
+        other => SdkError::new(
+            SdkErrorCode::Unavailable,
+            format!("读取本地文件失败：{other}"),
+        ),
     }
 }
 
@@ -392,7 +500,10 @@ fn map_edge_transfer_error(message: &str) -> SdkError {
         || lower.contains("enoent")
         || lower.contains("does not exist")
     {
-        return SdkError::new(SdkErrorCode::NotFound, "远程节点上未找到该文件，可能已被移动或删除。");
+        return SdkError::new(
+            SdkErrorCode::NotFound,
+            "远程节点上未找到该文件，可能已被移动或删除。",
+        );
     }
     if lower.contains("denied")
         || lower.contains("protected")
@@ -427,167 +538,121 @@ impl MorphzRuntime {
         principal_id: &str,
         session: &crate::memory::SessionRecord,
         request: &SessionTargetFileRead,
-    ) -> Result<ExecutionTargetRecord, SdkError> {
-        let context_id = session.context_id.clone();
-        if let Some(explicit_id) = request
-            .target_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let target = self
+    ) -> Result<(ExecutionTargetRecord, String), SdkError> {
+        let explicit_id = file_scope_id(request.target_id.as_deref())?;
+        let source = SessionFileSourceScope {
+            context_id: &session.context_id,
+            session_id: &session.id,
+            agent_id: &session.agent_id,
+            principal_id,
+            include_legacy_principal: principal_id == self.identity().principal_id,
+            thread_id: file_scope_id(request.thread_id.as_deref())?,
+            root_turn_id: file_scope_id(request.root_turn_id.as_deref())?,
+        };
+        let (scope_id, target_id) = if source.thread_id.is_some() || source.root_turn_id.is_some() {
+            let (thread_id, pinned_id) = self
                 .inner
                 .store
-                .get_execution_target(explicit_id)
+                .session_file_source_target(&source)
                 .await
                 .map_err(internal_error)?
-                .ok_or_else(|| SdkError::new(SdkErrorCode::NotFound, "指定的执行节点不存在。"))?;
-            if target_is_proxy_unusable(&target) {
+                .ok_or_else(|| {
+                    SdkError::new(SdkErrorCode::NotFound, "找不到此对话中可访问的原始线程。")
+                })?;
+            let pinned_id = pinned_id.ok_or_else(|| {
+                SdkError::new(SdkErrorCode::Unavailable, "原始线程尚未绑定执行节点。")
+            })?;
+            if explicit_id.is_some_and(|id| id != pinned_id) {
                 return Err(SdkError::new(
-                    SdkErrorCode::Forbidden,
-                    "指定的执行节点已停用或不支持直接读取文件。",
+                    SdkErrorCode::Conflict,
+                    "指定的执行节点与原始线程不一致。",
                 ));
             }
-            self.inner
-                .execution_targets
-                .ensure_target_authorized(
-                    &target,
-                    Some(principal_id),
-                    &session.agent_id,
-                    &context_id,
-                    request.thread_id.as_deref().unwrap_or(&session.id),
-                )
-                .await
-                .map_err(|e| SdkError::new(SdkErrorCode::Forbidden, e.to_string()))?;
-            return Ok(target);
-        }
-
-        let thread_id = request
-            .thread_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let root_turn_id = request
-            .root_turn_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-
-        if thread_id.is_some() || root_turn_id.is_some() {
-            let filter = ExecutionJobFilter {
-                context_id: Some(context_id.clone()),
-                session_id: Some(session.id.clone()),
-                thread_id: thread_id.clone(),
-                root_turn_ids: if thread_id.is_none() {
-                    root_turn_id.into_iter().collect()
-                } else {
-                    Vec::new()
-                },
-                include_terminal: true,
-                newest_first: true,
-                limit: Some(20),
-                ..Default::default()
-            };
-            let jobs = self
-                .inner
-                .store
-                .list_execution_jobs(filter)
-                .await
-                .map_err(internal_error)?;
-            for job in jobs {
-                if job.tool_name == ARTIFACT_TRANSFER_TOOL_NAME {
-                    continue;
-                }
-                if let Some(target) = self
-                    .inner
-                    .store
-                    .get_execution_target(&job.target_id)
-                    .await
-                    .map_err(internal_error)?
-                {
-                    if target_is_proxy_unusable(&target) {
-                        continue;
-                    }
-                    if self
-                        .inner
-                        .execution_targets
-                        .ensure_target_authorized(
-                            &target,
-                            Some(principal_id),
-                            &session.agent_id,
-                            &context_id,
-                            &job.thread_id,
-                        )
-                        .await
-                        .is_ok()
-                    {
-                        return Ok(target);
-                    }
-                }
-            }
-        }
-
-        if let Some(default_id) = session
-            .default_target_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(target) = self
-                .inner
-                .store
-                .get_execution_target(default_id)
-                .await
-                .map_err(internal_error)?
-            {
-                if !target_is_proxy_unusable(&target)
-                    && self
-                        .inner
-                        .execution_targets
-                        .ensure_target_authorized(
-                            &target,
-                            Some(principal_id),
-                            &session.agent_id,
-                            &context_id,
-                            &session.id,
-                        )
-                        .await
-                        .is_ok()
-                {
-                    return Ok(target);
-                }
-            }
-        }
-
-        if let Some(target) = self
+            (thread_id, pinned_id)
+        } else {
+            (
+                session.id.clone(),
+                explicit_id
+                    .or(session.default_target_id.as_deref())
+                    .unwrap_or(DEFAULT_EXECUTION_TARGET_ID)
+                    .to_owned(),
+            )
+        };
+        let target = self
             .inner
             .store
-            .get_execution_target(DEFAULT_EXECUTION_TARGET_ID)
+            .get_execution_target(&target_id)
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(|| SdkError::new(SdkErrorCode::NotFound, "原执行节点已不存在。"))?;
+        self.authorize_session_file_target(principal_id, session, &scope_id, &target)
+            .await?;
+        Ok((target, scope_id))
+    }
+
+    async fn authorize_session_file_target(
+        &self,
+        principal_id: &str,
+        session: &crate::memory::SessionRecord,
+        scope_id: &str,
+        target: &ExecutionTargetRecord,
+    ) -> Result<(), SdkError> {
+        if target_is_proxy_unusable(target) {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "指定的执行节点已停用或不支持直接读取文件。",
+            ));
+        }
+        self.inner
+            .execution_targets
+            .ensure_target_authorized(
+                target,
+                Some(principal_id),
+                &session.agent_id,
+                &session.context_id,
+                scope_id,
+            )
+            .await
+            .map_err(|error| SdkError::new(SdkErrorCode::Forbidden, error.to_string()))
+    }
+
+    async fn verify_session_file_receipt(
+        &self,
+        principal_id: &str,
+        session: &crate::memory::SessionRecord,
+        scope_id: &str,
+        target: &ExecutionTargetRecord,
+    ) -> Result<(), SdkError> {
+        if !self
+            .verify_session_principal(&session.id, principal_id)
             .await
             .map_err(internal_error)?
         {
-            if !target_is_proxy_unusable(&target) {
-                self.inner
-                    .execution_targets
-                    .ensure_target_authorized(
-                        &target,
-                        Some(principal_id),
-                        &session.agent_id,
-                        &context_id,
-                        &session.id,
-                    )
-                    .await
-                    .map_err(|e| SdkError::new(SdkErrorCode::Forbidden, e.to_string()))?;
-                return Ok(target);
-            }
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "当前用户无权访问该对话的文件。",
+            ));
         }
-
-        Err(SdkError::new(
-            SdkErrorCode::Unavailable,
-            "当前对话尚未绑定可用的执行节点，无法读取该文件。",
-        ))
+        let current = self
+            .inner
+            .store
+            .get_execution_target(&target.id)
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(|| SdkError::new(SdkErrorCode::NotFound, "原执行节点已不存在。"))?;
+        self.authorize_session_file_target(principal_id, session, scope_id, &current)
+            .await?;
+        if current.kind != target.kind
+            || current.provider_node_id != target.provider_node_id
+            || current.workspace_root != target.workspace_root
+            || current.policy_digest != target.policy_digest
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::Conflict,
+                "执行节点在读取过程中发生变更，请重试。",
+            ));
+        }
+        Ok(())
     }
 
     async fn finalize_file_proxy_job(
@@ -722,7 +787,7 @@ impl MorphzRuntime {
             ));
         }
 
-        let target = self
+        let (target, scope_id) = self
             .resolve_session_file_target(principal_id, &session, &request)
             .await?;
 
@@ -747,6 +812,8 @@ impl MorphzRuntime {
                 })
                 .await
                 .map_err(|e| internal_error(e.to_string()))??;
+                self.verify_session_file_receipt(principal_id, &session, &scope_id, &target)
+                    .await?;
                 let sha256 = format!("{:x}", Sha256::digest(&bytes));
                 let media_type = infer_media_type(&name).to_string();
                 let target_name = normalize_target_display_name(&target, None);
@@ -771,10 +838,8 @@ impl MorphzRuntime {
                     .get_owned_execution_node(&provider_node_id, principal_id)
                     .await
                     .map_err(internal_error)?;
-                let target_name = normalize_target_display_name(
-                    &target,
-                    node.as_ref().map(|n| n.name.as_str()),
-                );
+                let target_name =
+                    normalize_target_display_name(&target, node.as_ref().map(|n| n.name.as_str()));
                 if target.status != ExecutionTargetStatus::Online
                     || node
                         .as_ref()
@@ -793,10 +858,7 @@ impl MorphzRuntime {
                     .await
                     .map_err(internal_error)?
                     .ok_or_else(|| {
-                        SdkError::new(
-                            SdkErrorCode::Unavailable,
-                            "Runtime 缺少本地中转目标配置。",
-                        )
+                        SdkError::new(SdkErrorCode::Unavailable, "Runtime 缺少本地中转目标配置。")
                     })?;
 
                 let transfer_id = new_file_proxy_transfer_id();
@@ -1128,11 +1190,18 @@ impl MorphzRuntime {
                     return Err(err);
                 }
 
-                let stage_path = self.inner.artifact_transfer_stages.stage_path(
-                    &claimed.id,
-                    ArtifactTransferStageKind::EdgeUpload,
-                );
-                let bytes = match read_regular_file_bytes(&stage_path, max_bytes) {
+                let stage_path = self
+                    .inner
+                    .artifact_transfer_stages
+                    .stage_path(&claimed.id, ArtifactTransferStageKind::EdgeUpload);
+                let bytes = match stage_path
+                    .parent()
+                    .zip(stage_path.file_name())
+                    .ok_or_else(|| internal_error("file proxy stage path is invalid"))
+                    .and_then(|(parent, name)| {
+                        let parent = std::fs::canonicalize(parent).map_err(map_io_error)?;
+                        read_regular_file_bytes(&parent.join(name), max_bytes)
+                    }) {
                     Ok(bytes) => bytes,
                     Err(err) => {
                         self.finalize_file_proxy_job(
@@ -1148,11 +1217,9 @@ impl MorphzRuntime {
 
                 let sha256 = format!("{:x}", Sha256::digest(&bytes));
                 let prefixed_sha256 = format!("sha256:{sha256}");
-                if receipt
-                    .source
-                    .content_digest
-                    .as_deref()
-                    .is_some_and(|expected| expected != prefixed_sha256)
+                if receipt.source.content_digest.as_deref() != Some(prefixed_sha256.as_str())
+                    || receipt.source.size_bytes != Some(bytes.len() as u64)
+                    || receipt.bytes_transferred != bytes.len() as u64
                 {
                     let err = SdkError::new(
                         SdkErrorCode::Conflict,
@@ -1173,7 +1240,8 @@ impl MorphzRuntime {
                 } else {
                     receipt.source.location.path.clone()
                 };
-                let name = file_name_from_path(&resolved_path, &file_name_from_path(&clean_path, "file"));
+                let name =
+                    file_name_from_path(&resolved_path, &file_name_from_path(&clean_path, "file"));
                 let media_type = receipt
                     .source
                     .media_type
@@ -1190,6 +1258,8 @@ impl MorphzRuntime {
                 )
                 .await;
 
+                self.verify_session_file_receipt(principal_id, &session, &scope_id, &target)
+                    .await?;
                 Ok(SessionTargetFileBytes {
                     name,
                     resolved_path,
@@ -1242,11 +1312,7 @@ mod tests {
         }
     }
 
-    async fn build_test_runtime(
-        ws: &Path,
-        db_path: &Path,
-        local_enabled: bool,
-    ) -> MorphzRuntime {
+    async fn build_test_runtime(ws: &Path, db_path: &Path, local_enabled: bool) -> MorphzRuntime {
         let mut config = AppConfig::default();
         config.permissions.mode = PermissionMode::FullAccess;
         config.permissions.workspace_root = ws.to_string_lossy().into_owned();
@@ -1262,7 +1328,10 @@ mod tests {
         runtime
     }
 
-    async fn create_test_session(runtime: &MorphzRuntime, id: &str) -> crate::memory::SessionRecord {
+    async fn create_test_session(
+        runtime: &MorphzRuntime,
+        id: &str,
+    ) -> crate::memory::SessionRecord {
         runtime
             .create_session(NewSession {
                 id: id.to_string(),
@@ -1367,8 +1436,14 @@ mod tests {
         assert!(validate_requested_path("a/../secret.txt").is_err());
         assert!(validate_requested_path("a\\b.txt").is_err());
         assert!(validate_requested_path("a\0b.txt").is_err());
-        assert_eq!(validate_requested_path("docs/readme.md").unwrap(), "docs/readme.md");
-        assert_eq!(validate_requested_path("/tmp/out.pdf").unwrap(), "/tmp/out.pdf");
+        assert_eq!(
+            validate_requested_path("docs/readme.md").unwrap(),
+            "docs/readme.md"
+        );
+        assert_eq!(
+            validate_requested_path("/tmp/out.pdf").unwrap(),
+            "/tmp/out.pdf"
+        );
     }
 
     #[tokio::test]
@@ -1475,6 +1550,136 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(blocked.code, SdkErrorCode::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn historical_file_uses_only_the_authorized_pinned_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = TempSqliteDb::new().unwrap();
+        let runtime = build_test_runtime(dir.path(), db.path(), true).await;
+        let principal = &runtime.identity().principal_id;
+        let session = create_test_session(&runtime, "file-origin").await;
+        let other = create_test_session(&runtime, "other-dialogue").await;
+        tokio::fs::write(dir.path().join("report.md"), b"local original")
+            .await
+            .unwrap();
+        pair_online_edge_target(
+            &runtime,
+            "fixture-edge",
+            "fixture-target",
+            "fixture node",
+            ExecutionNodeStatus::Offline,
+        )
+        .await;
+        runtime
+            .update_session(
+                &session.id,
+                SessionUpdate {
+                    default_target_id: Some(Some("fixture-target".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        for (id, owner, target) in [
+            (
+                "original",
+                principal.as_str(),
+                Some(DEFAULT_EXECUTION_TARGET_ID),
+            ),
+            ("remote", principal.as_str(), Some("fixture-target")),
+            ("unbound", principal.as_str(), None),
+            (
+                "other-reader",
+                "fixture-other-reader",
+                Some(DEFAULT_EXECUTION_TARGET_ID),
+            ),
+        ] {
+            runtime
+                .inner
+                .store
+                .ensure_thread(NewThread {
+                    response_annotations: crate::response_annotations::Protocol::Off,
+                    model_alias: None,
+                    reasoning_effort: None,
+                    id: format!("thread-{id}"),
+                    agent_id: session.agent_id.clone(),
+                    context_id: session.context_id.clone(),
+                    session_id: session.id.clone(),
+                    initiating_principal_id: Some(owner.into()),
+                    root_turn_id: format!("root-{id}"),
+                    kind: ThreadKind::DialogueTurn,
+                    executor_kind: "self".into(),
+                    executor_id: None,
+                    target_id: target.map(str::to_owned),
+                    supervision: ThreadSupervision::runtime("file-test"),
+                })
+                .await
+                .unwrap();
+        }
+        let request = |thread: Option<&str>, root: Option<&str>, target: Option<&str>| {
+            SessionTargetFileRead {
+                path: "report.md".into(),
+                target_id: target.map(str::to_owned),
+                thread_id: thread.map(str::to_owned),
+                root_turn_id: root.map(str::to_owned),
+                max_bytes: None,
+            }
+        };
+        for read in [
+            request(None, Some("root-original"), None),
+            request(Some("thread-original"), Some("root-original"), None),
+        ] {
+            let file = runtime
+                .read_session_target_file(principal, &session.id, read)
+                .await
+                .unwrap();
+            assert_eq!(file.target_id, DEFAULT_EXECUTION_TARGET_ID);
+            assert_eq!(file.bytes, b"local original");
+        }
+        for (session_id, read, code) in [
+            (
+                &other.id,
+                request(Some("thread-original"), None, None),
+                SdkErrorCode::NotFound,
+            ),
+            (
+                &session.id,
+                request(Some("thread-original"), Some("root-remote"), None),
+                SdkErrorCode::NotFound,
+            ),
+            (
+                &session.id,
+                request(None, Some("root-other-reader"), None),
+                SdkErrorCode::NotFound,
+            ),
+            (
+                &session.id,
+                request(None, Some("root-missing"), None),
+                SdkErrorCode::NotFound,
+            ),
+            (
+                &session.id,
+                request(None, Some("root-unbound"), None),
+                SdkErrorCode::Unavailable,
+            ),
+            (
+                &session.id,
+                request(None, Some("root-remote"), None),
+                SdkErrorCode::Unavailable,
+            ),
+            (
+                &session.id,
+                request(None, Some("root-original"), Some("fixture-target")),
+                SdkErrorCode::Conflict,
+            ),
+        ] {
+            let denied = runtime
+                .read_session_target_file(principal, session_id, read)
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code, code, "{}", denied.message);
+        }
     }
 
     #[tokio::test]

@@ -4,6 +4,16 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+pub struct SessionFileSourceScope<'a> {
+    pub context_id: &'a str,
+    pub session_id: &'a str,
+    pub agent_id: &'a str,
+    pub principal_id: &'a str,
+    pub include_legacy_principal: bool,
+    pub thread_id: Option<&'a str>,
+    pub root_turn_id: Option<&'a str>,
+}
+
 /// Durable Signal/Activation scheduler boundary. This owns runnable work and
 /// its lease-fenced outcome, not product-level Session metadata.
 #[async_trait::async_trait]
@@ -843,6 +853,14 @@ pub trait ThreadStore: Send + Sync {
         &self,
         root_turn_id: &str,
     ) -> Result<Option<ThreadRecord>, Box<dyn std::error::Error + Send + Sync>>;
+    /// Exact authorized source for an on-demand file read. The nullable
+    /// target distinguishes an unbound Thread from a missing source.
+    async fn session_file_source_target(
+        &self,
+        _scope: &SessionFileSourceScope<'_>,
+    ) -> Result<Option<(String, Option<String>)>, Box<dyn std::error::Error + Send + Sync>> {
+        Err("indexed file source lookup is not implemented".into())
+    }
     /// Selected Thread first, followed by FIFO descendants through the actual
     /// parent column. Production stores read one stable snapshot and use the
     /// parent index; unsupported stores must never substitute a Context scan.

@@ -17,7 +17,10 @@ import {
   type CognitiveAppViewApplicationRequest,
   type CognitiveAppViewApplicationResponse,
 } from "./cognitive-app-view-methods.js";
-import type { SessionTargetFileResult } from "./session-target-files.js";
+import {
+  SESSION_TARGET_FILE_MAX_BYTES,
+  type SessionTargetFileResult,
+} from "./session-target-files.js";
 export { ApplicationRequestError } from "./application-api.js";
 export type { ApplicationCallOptions as CallOptions } from "./application-api.js";
 
@@ -30,6 +33,69 @@ function binary(value: unknown): ArrayBuffer {
   if (value instanceof ArrayBuffer) return value;
   if (value instanceof Uint8Array) return new Uint8Array(value).buffer;
   throw new Error("需要二进制内容。");
+}
+async function receiveSessionFile(
+  response: Response,
+): Promise<SessionTargetFileResult> {
+  const fail = () =>
+    new ApplicationRequestError(
+      503,
+      "文件传输与读取回执不一致。",
+      "file_receipt_mismatch",
+    );
+  const decode = (name: string, fallback: string) => {
+    const raw = response.headers.get(name);
+    if (!raw) return fallback;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      throw fail();
+    }
+  };
+  const sizeHeader = response.headers.get("X-Morphz-File-Size");
+  const size = Number(sizeHeader);
+  const sha256 = response.headers.get("X-Morphz-File-Sha256");
+  if (
+    sizeHeader === null ||
+    !/^\d+$/.test(sizeHeader) ||
+    !Number.isSafeInteger(size) ||
+    size > SESSION_TARGET_FILE_MAX_BYTES ||
+    !sha256 ||
+    !/^[a-f0-9]{64}$/.test(sha256)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    throw fail();
+  }
+  const bytes = new Uint8Array(size);
+  const reader = response.body?.getReader();
+  let offset = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value.byteLength > size - offset) {
+          await reader.cancel().catch(() => {});
+          throw fail();
+        }
+        bytes.set(value, offset);
+        offset += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  if (offset !== size) throw fail();
+  return {
+    name: decode("X-Morphz-File-Name", "file"),
+    resolvedPath: decode("X-Morphz-File-Path", ""),
+    targetId: decode("X-Morphz-File-Target-Id", "unknown"),
+    targetName: decode("X-Morphz-File-Target-Name", "未知节点"),
+    sha256,
+    sizeBytes: size,
+    mediaType: decode("X-Morphz-File-Media-Type", "application/octet-stream"),
+    bytes,
+  };
 }
 const query = (data: Record<string, unknown>) =>
   new URLSearchParams(
@@ -79,7 +145,8 @@ async function parseApplicationFailure(response: Response): Promise<{
   message: string;
   code: string | undefined;
 }> {
-  let message = response.status === 401 ? "登录状态已失效，请重新登录。" : "请求失败。";
+  let message =
+    response.status === 401 ? "登录状态已失效，请重新登录。" : "请求失败。";
   let code: string | undefined;
   try {
     const failure = (await response.json()) as {
@@ -1184,45 +1251,15 @@ export class HttpApplicationClient {
       const value: unknown = view
         ? await receiveView()
         : sessionFileBytes
-          ? (() => {
-              const decodeHeader = (name: string, fallback: string) => {
-                const raw = response.headers.get(name);
-                if (!raw) return fallback;
-                try {
-                  return decodeURIComponent(raw);
-                } catch {
-                  return raw;
-                }
-              };
-              return response.arrayBuffer().then((buffer): SessionTargetFileResult => {
-                const bytes = new Uint8Array(buffer);
-                const parsedSize = Number(response.headers.get("X-Morphz-File-Size"));
-                return {
-                  name: decodeHeader("X-Morphz-File-Name", "file"),
-                  resolvedPath: decodeHeader("X-Morphz-File-Path", ""),
-                  targetId: decodeHeader("X-Morphz-File-Target-Id", "unknown"),
-                  targetName: decodeHeader("X-Morphz-File-Target-Name", "未知节点"),
-                  sha256: response.headers.get("X-Morphz-File-Sha256") ?? "",
-                  sizeBytes:
-                    Number.isFinite(parsedSize) && parsedSize >= 0
-                      ? parsedSize
-                      : bytes.byteLength,
-                  mediaType: decodeHeader(
-                    "X-Morphz-File-Media-Type",
-                    "application/octet-stream",
-                  ),
-                  bytes,
-                };
-              });
-            })().then((res) => res)
-        : avatarBytes
-          ? {
-              bytes: new Uint8Array(await response.arrayBuffer()),
-              mime: response.headers.get("Content-Type"),
-            }
-          : wav
-            ? new Uint8Array(await response.arrayBuffer())
-            : await response.json();
+          ? await receiveSessionFile(response)
+          : avatarBytes
+            ? {
+                bytes: new Uint8Array(await response.arrayBuffer()),
+                mime: response.headers.get("Content-Type"),
+              }
+            : wav
+              ? new Uint8Array(await response.arrayBuffer())
+              : await response.json();
       if (guarded && options.signal?.aborted)
         throw new ApplicationRequestError(
           408,

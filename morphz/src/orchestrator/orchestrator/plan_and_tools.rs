@@ -2642,8 +2642,11 @@ impl Orchestrator {
             }
             let tool = self.registry.get(&call.func_name);
             let timeout_secs = self.orchestrator_config.tool_timeout_secs;
-            let mut direct_runtime_attachment_read: Option<(crate::tool::ReadFileArgs, bool, usize)> =
-                None;
+            let mut direct_runtime_attachment_read: Option<(
+                crate::tool::ReadFileArgs,
+                bool,
+                usize,
+            )> = None;
             if call.func_name == "read" {
                 if let Some(tool_ref) = tool.as_ref() {
                     if let Ok(invocation) =
@@ -2692,13 +2695,11 @@ impl Orchestrator {
                                         .get_execution_target(&effective_target_id)
                                         .await?
                                     {
-                                        Some(target) => {
-                                            target.kind
-                                                != crate::memory::ExecutionTargetKind::InProcessLocal
-                                                || target.status
-                                                    != crate::memory::ExecutionTargetStatus::Online
-                                                || !target.capabilities.iter().any(|c| c == "read")
-                                        }
+                                        Some(target) => target.kind
+                                            != crate::memory::ExecutionTargetKind::InProcessLocal
+                                            || target.status
+                                                != crate::memory::ExecutionTargetStatus::Online
+                                            || !target.capabilities.iter().any(|c| c == "read"),
                                         None => true,
                                     }
                                 } else {
@@ -2711,8 +2712,7 @@ impl Orchestrator {
                                 let max_bytes = tool_ref
                                     .max_model_input_attachment_bytes()
                                     .unwrap_or(self.model_input_config.max_artifact_bytes);
-                                direct_runtime_attachment_read =
-                                    Some((args, is_uri, max_bytes));
+                                direct_runtime_attachment_read = Some((args, is_uri, max_bytes));
                             }
                         }
                     }
@@ -2726,71 +2726,73 @@ impl Orchestrator {
                 if let (Some(tool), Some(route), Some((agent_id, thread_id))) = (
                     tool.as_ref().filter(|tool| {
                         self.execution_jobs.is_some()
-                            && tool.execution_class() == crate::tool::ToolExecutionClass::PhysicalJob
+                            && tool.execution_class()
+                                == crate::tool::ToolExecutionClass::PhysicalJob
                     }),
                     activation_route.as_ref(),
                     durable_execution_identity.as_ref(),
                 ) {
-                // Physical preflight and physical execution must observe the
-                // same causal Session permission preset. The execution task
-                // below rebuilds this scope after spawning, but preflight runs
-                // before that task exists. Without this scope a Runtime started
-                // in Full Access could skip the durable approval record after
-                // the Session switched to Request Approval, then block later in
-                // the process-local reviewer with nothing for the Dashboard to
-                // display.
-                let prepared = crate::tool::CURRENT_SESSION_ID
-                    .scope(
-                        session_id.to_string(),
-                        // This is a large state machine. Keep preflight on
-                        // the heap, including during default-stack restart.
-                        Box::pin(self.prepare_physical_execution(
-                            tool,
-                            route,
-                            agent_id,
-                            thread_id,
-                            &context_id,
-                            session_id,
-                            attempt_id,
-                            &call,
-                            &output_id,
-                            timeout_secs,
-                            action_group_id.as_deref(),
-                            options.wake_on_output && action_group_id.is_none(),
-                            defer_human,
-                        )),
-                    )
-                    .await;
-                match prepared? {
-                    PreparedPhysicalExecution::Claimed(claimed) => {
-                        execution_arguments = claimed.arguments;
-                        claimed_execution_job = Some(claimed.job);
-                        tool_execution_job_context = Some(claimed.context);
-                        durable_approval_grant = claimed.approval;
-                    }
-                    PreparedPhysicalExecution::Terminal(event) => {
-                        outputs.push((event, true));
-                        continue;
-                    }
-                    PreparedPhysicalExecution::Rejected(mut event) => {
-                        event.payload.insert(
-                            "assistant_call_event_id".to_string(),
-                            json!(&assistant_call_event_id),
-                        );
-                        if let Some(model_attempt_id) = options.model_attempt_id.as_deref() {
-                            event
-                                .payload
-                                .insert("model_attempt_id".to_string(), json!(model_attempt_id));
+                    // Physical preflight and physical execution must observe the
+                    // same causal Session permission preset. The execution task
+                    // below rebuilds this scope after spawning, but preflight runs
+                    // before that task exists. Without this scope a Runtime started
+                    // in Full Access could skip the durable approval record after
+                    // the Session switched to Request Approval, then block later in
+                    // the process-local reviewer with nothing for the Dashboard to
+                    // display.
+                    let prepared = crate::tool::CURRENT_SESSION_ID
+                        .scope(
+                            session_id.to_string(),
+                            // This is a large state machine. Keep preflight on
+                            // the heap, including during default-stack restart.
+                            Box::pin(self.prepare_physical_execution(
+                                tool,
+                                route,
+                                agent_id,
+                                thread_id,
+                                &context_id,
+                                session_id,
+                                attempt_id,
+                                &call,
+                                &output_id,
+                                timeout_secs,
+                                action_group_id.as_deref(),
+                                options.wake_on_output && action_group_id.is_none(),
+                                defer_human,
+                            )),
+                        )
+                        .await;
+                    match prepared? {
+                        PreparedPhysicalExecution::Claimed(claimed) => {
+                            execution_arguments = claimed.arguments;
+                            claimed_execution_job = Some(claimed.job);
+                            tool_execution_job_context = Some(claimed.context);
+                            durable_approval_grant = claimed.approval;
                         }
-                        outputs.push((event, false));
-                        continue;
-                    }
-                    PreparedPhysicalExecution::DeferredHuman(approval_id) => {
-                        pending_approval_ids.push(approval_id);
-                        continue;
+                        PreparedPhysicalExecution::Terminal(event) => {
+                            outputs.push((event, true));
+                            continue;
+                        }
+                        PreparedPhysicalExecution::Rejected(mut event) => {
+                            event.payload.insert(
+                                "assistant_call_event_id".to_string(),
+                                json!(&assistant_call_event_id),
+                            );
+                            if let Some(model_attempt_id) = options.model_attempt_id.as_deref() {
+                                event.payload.insert(
+                                    "model_attempt_id".to_string(),
+                                    json!(model_attempt_id),
+                                );
+                            }
+                            outputs.push((event, false));
+                            continue;
+                        }
+                        PreparedPhysicalExecution::DeferredHuman(approval_id) => {
+                            pending_approval_ids.push(approval_id);
+                            continue;
+                        }
                     }
                 }
-            }
             }
             let session_id = session_id.to_string();
             let context_id = context_id.clone();

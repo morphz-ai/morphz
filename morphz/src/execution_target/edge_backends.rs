@@ -748,74 +748,75 @@ impl ArtifactTransferExecutionBackend for RuntimeEdgeArtifactTransferBackend {
             } else {
                 None
             };
-            let (payload_kind, payload_digest, payload_size_bytes) =
-                if let Some(loaded) = attachment_loaded {
-                    let stage = self
-                        .stages
-                        .prepare_stage_path(
-                            &job.id,
-                            crate::artifact::ArtifactTransferStageKind::RuntimeSource,
-                        )
-                        .await?;
-                    if let Some(parent) = stage.parent() {
-                        tokio::fs::create_dir_all(parent).await?;
-                    }
-                    tokio::fs::write(&stage, &loaded.data).await?;
-                    let digest = format!("sha256:{:x}", Sha256::digest(&loaded.data));
-                    if request
-                        .expected_source_digest
-                        .as_deref()
-                        .is_some_and(|expected| expected != digest)
-                    {
-                        return Err(format!(
-                            "Artifact source digest conflict: expected '{}', actual '{}'",
-                            request.expected_source_digest.as_deref().unwrap_or_default(),
-                            digest
-                        )
-                        .into());
-                    }
-                    (
-                        EdgeArtifactPayloadKind::File,
-                        digest,
-                        loaded.data.len() as u64,
+            let (payload_kind, payload_digest, payload_size_bytes) = if let Some(loaded) =
+                attachment_loaded
+            {
+                let stage = self
+                    .stages
+                    .prepare_stage_path(
+                        &job.id,
+                        crate::artifact::ArtifactTransferStageKind::RuntimeSource,
                     )
-                } else {
-                    let source = self
-                        .authorize_runtime_endpoint(
-                            request,
-                            crate::permission::FilesystemAccess::Read,
-                        )
-                        .await?;
-                    let stage = self
-                        .stages
-                        .prepare_stage_path(
-                            &job.id,
-                            crate::artifact::ArtifactTransferStageKind::RuntimeSource,
-                        )
-                        .await?;
-                    let staged =
-                        spool_local_artifact(&source, &stage, &self.permissions.profile()).await?;
-                    if request
-                        .expected_source_digest
-                        .as_deref()
-                        .is_some_and(|expected| expected != staged.logical_digest())
-                    {
-                        return Err(format!(
-                            "Artifact source digest conflict: expected '{}', actual '{}'",
-                            request
-                                .expected_source_digest
-                                .as_deref()
-                                .unwrap_or_default(),
-                            staged.logical_digest()
-                        )
-                        .into());
-                    }
-                    (
-                        staged.kind.into(),
-                        staged.payload_digest,
-                        staged.payload_size_bytes,
+                    .await?;
+                if let Some(parent) = stage.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                tokio::fs::write(&stage, &loaded.data).await?;
+                let digest = format!("sha256:{:x}", Sha256::digest(&loaded.data));
+                if request
+                    .expected_source_digest
+                    .as_deref()
+                    .is_some_and(|expected| expected != digest)
+                {
+                    return Err(format!(
+                        "Artifact source digest conflict: expected '{}', actual '{}'",
+                        request
+                            .expected_source_digest
+                            .as_deref()
+                            .unwrap_or_default(),
+                        digest
                     )
-                };
+                    .into());
+                }
+                (
+                    EdgeArtifactPayloadKind::File,
+                    digest,
+                    loaded.data.len() as u64,
+                )
+            } else {
+                let source = self
+                    .authorize_runtime_endpoint(request, crate::permission::FilesystemAccess::Read)
+                    .await?;
+                let stage = self
+                    .stages
+                    .prepare_stage_path(
+                        &job.id,
+                        crate::artifact::ArtifactTransferStageKind::RuntimeSource,
+                    )
+                    .await?;
+                let staged =
+                    spool_local_artifact(&source, &stage, &self.permissions.profile()).await?;
+                if request
+                    .expected_source_digest
+                    .as_deref()
+                    .is_some_and(|expected| expected != staged.logical_digest())
+                {
+                    return Err(format!(
+                        "Artifact source digest conflict: expected '{}', actual '{}'",
+                        request
+                            .expected_source_digest
+                            .as_deref()
+                            .unwrap_or_default(),
+                        staged.logical_digest()
+                    )
+                    .into());
+                }
+                (
+                    staged.kind.into(),
+                    staged.payload_digest,
+                    staged.payload_size_bytes,
+                )
+            };
             let edge = &routes.destination;
             (
                 EdgeArtifactDataDirection::RuntimeToEdge,

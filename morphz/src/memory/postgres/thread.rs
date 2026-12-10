@@ -690,6 +690,21 @@ impl ThreadStore for PostgresStore {
             .transpose()
     }
 
+    async fn session_file_source_target(
+        &self,
+        scope: &crate::memory::SessionFileSourceScope<'_>,
+    ) -> Result<Option<(String, Option<String>)>, StoreError> {
+        if scope.thread_id.is_none() && scope.root_turn_id.is_none() {
+            return Err("file source lookup requires an exact Thread or root".into());
+        }
+        Ok(
+            crate::memory::thread_sources::file_source_query!(Postgres, scope)
+                .build_query_as()
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
     async fn read_thread_family_bounded(
         &self,
         context_id: &str,

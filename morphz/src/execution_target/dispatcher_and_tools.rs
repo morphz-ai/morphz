@@ -383,8 +383,12 @@ impl ExecutionTargetDispatcher {
                 && self.message_attachment_store.is_some()
                 && super::routing_and_policy::split_target_argument(arguments)
                     .ok()
-                    .and_then(|inv| serde_json::from_str::<crate::tool::ReadFileArgs>(&inv.tool_arguments).ok())
-                    .is_some_and(|args| crate::model_input::parse_attachment_uri(&args.path).is_some())
+                    .and_then(|inv| {
+                        serde_json::from_str::<crate::tool::ReadFileArgs>(&inv.tool_arguments).ok()
+                    })
+                    .is_some_and(|args| {
+                        crate::model_input::parse_attachment_uri(&args.path).is_some()
+                    })
             {
                 return Ok(target);
             }
