@@ -124,3 +124,34 @@ export function applyLiveRuntimeProjection<T extends RuntimeProjectionContainer>
     },
   };
 }
+
+/** A live frame can certify current work, not the conflicted history read. */
+export function retainRuntimeAfterNavigationConflict(
+  runtime: ConversationRuntime,
+  error: string,
+  hasLiveObservation: boolean,
+): ConversationRuntime {
+  const activity = runtime.activity;
+  return {
+    ...runtime,
+    error,
+    ...(!hasLiveObservation && { attention: undefined }),
+    ...(activity && {
+      activity: {
+        ...activity,
+        ...(!hasLiveObservation && {
+          available: false,
+          openWorkComplete: false,
+          schedulesAvailable: false,
+          delegationsAvailable: false,
+        }),
+        readScopes: activity.readScopes?.map((scope) => ({
+          ...scope,
+          currentAvailable: hasLiveObservation && scope.currentAvailable,
+          historyAvailable: false,
+          historyRetained: scope.historyAvailable || scope.historyRetained,
+        })),
+      },
+    }),
+  };
+}

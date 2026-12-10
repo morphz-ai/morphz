@@ -452,13 +452,28 @@ impl SecretStore {
             .ok_or_else(|| "cannot determine Morphz user configuration directory".to_string())?;
         let env_path = host_env_path()
             .ok_or_else(|| "cannot determine Morphz user environment file".to_string())?;
-        let native: Arc<dyn SecretValueBackend> = Arc::new(NativeKeyringSecretBackend);
-        let default_backend_id = native.backend_id().to_string();
-        Self::with_backends(
+        Self::native_default_with_paths(
             catalog_path,
-            default_backend_id,
-            vec![native, Arc::new(HostEnvFileSecretBackend::new(env_path))],
+            env_path,
+            std::env::var("MORPHZ_DEFAULT_SECRET_BACKEND")
+                .ok()
+                .as_deref(),
         )
+    }
+
+    fn native_default_with_paths(
+        catalog_path: impl Into<PathBuf>,
+        env_path: impl Into<PathBuf>,
+        override_backend: Option<&str>,
+    ) -> Result<Self, String> {
+        let native: Arc<dyn SecretValueBackend> = Arc::new(NativeKeyringSecretBackend);
+        let env_backend: Arc<dyn SecretValueBackend> =
+            Arc::new(HostEnvFileSecretBackend::new(env_path));
+        let default_backend_id = match override_backend.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(HOST_ENV_FILE_SECRET_BACKEND_ID) => HOST_ENV_FILE_SECRET_BACKEND_ID.to_string(),
+            _ => native.backend_id().to_string(),
+        };
+        Self::with_backends(catalog_path, default_backend_id, vec![native, env_backend])
     }
 
     pub fn new(
@@ -2250,6 +2265,46 @@ mod tests {
             Some("eventually-returned")
         );
         assert_eq!(backend.get_calls.load(AtomicOrdering::SeqCst), 2);
+    }
+
+    #[test]
+    fn native_default_respects_explicit_env_file_override_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = directory.path().join("managed-secrets.json");
+        let env_file = directory.path().join(".env");
+
+        let native_id = NativeKeyringSecretBackend.backend_id();
+        let default_store =
+            SecretStore::native_default_with_paths(&catalog, &env_file, None).unwrap();
+        assert_eq!(default_store.backend_id(), native_id);
+
+        let unknown_override =
+            SecretStore::native_default_with_paths(&catalog, &env_file, Some("unknown_backend"))
+                .unwrap();
+        assert_eq!(unknown_override.backend_id(), native_id);
+
+        let env_override = SecretStore::native_default_with_paths(
+            &catalog,
+            &env_file,
+            Some(HOST_ENV_FILE_SECRET_BACKEND_ID),
+        )
+        .unwrap();
+        assert_eq!(env_override.backend_id(), HOST_ENV_FILE_SECRET_BACKEND_ID);
+        env_override
+            .put(
+                "OPENAI_API_KEY",
+                "sk-test-123",
+                SecretScopeKind::Runtime,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            env_override
+                .resolve("OPENAI_API_KEY", SecretUseContext::default())
+                .unwrap()
+                .as_deref(),
+            Some("sk-test-123")
+        );
     }
 }
 

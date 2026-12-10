@@ -5,6 +5,7 @@ import {
   applyLiveRuntimeProjection,
   buildStructuralNavigationKey,
   mergeRuntimeDeliveries,
+  retainRuntimeAfterNavigationConflict,
 } from "../apps/web/src/data/runtime-status-projection.js";
 import {
   disconnectedRuntime,
@@ -247,6 +248,30 @@ test("a bounded push cannot erase the opened terminal-history page or treat omit
   assert.deepEqual(activity.readScopes, [{ contextId: "paged-context", currentAvailable: false, historyAvailable: false, historyRetained: true }]);
 });
 
+test("a navigation conflict never certifies history from a live Runtime status frame", () => {
+  const accepted = baseRuntime({ attention: { available: true, approvals: [] } });
+  const live = retainRuntimeAfterNavigationConflict(accepted, "changed", true);
+  assert.equal(live.error, "changed");
+  assert.equal(live.activity?.available, true);
+  assert.equal(live.activity?.openWorkComplete, true);
+  assert.equal(live.attention, accepted.attention);
+  assert.equal(live.messages, accepted.messages);
+  assert.equal(live.deliveries, accepted.deliveries);
+  assert.deepEqual(live.activity?.readScopes, [{
+    contextId: "ctx-1",
+    currentAvailable: true,
+    historyAvailable: false,
+    historyRetained: true,
+  }]);
+
+  const disconnected = retainRuntimeAfterNavigationConflict(live, "changed", false);
+  assert.equal(disconnected.activity?.available, false);
+  assert.equal(disconnected.activity?.openWorkComplete, false);
+  assert.equal(disconnected.attention, undefined);
+  assert.equal(disconnected.activity?.readScopes?.[0]?.currentAvailable, false);
+  assert.equal(disconnected.activity?.readScopes?.[0]?.historyRetained, true);
+});
+
 test("runtime status stream schemas validate strict push scopes and frames", () => {
   assert.deepEqual(
     runtimeStatusScopeSchema.parse({ kind: "runtime-status" }),
@@ -283,7 +308,7 @@ test("client.ts scopes the Runtime status stream to a live hosted identity", () 
   );
   assert.match(
     clientSource,
-    /return subscribeRuntimeStatus\(\(frame\) => \{\s*if \(!owned\(\)\) return;/,
+    /subscribeRuntimeStatus\(\(frame\) => \{\s*if \(!owned\(\)\) return;/,
   );
   // Stale-activity behavior after navigation conflicts is exercised by the
   // mounted runtime-navigation-client tests, including the retry count.

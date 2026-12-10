@@ -45,7 +45,10 @@ import {
   subscribeWorkspaceDomainChanges,
 } from "./application-transport.js";
 import { createRefreshDrain } from "./refresh-drain.js";
-import { applyLiveRuntimeProjection } from "./data/runtime-status-projection.js";
+import {
+  applyLiveRuntimeProjection,
+  retainRuntimeAfterNavigationConflict,
+} from "./data/runtime-status-projection.js";
 import {
   PlatformClient,
   scriptLibraryEntrySchema,
@@ -1135,6 +1138,7 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
+    latestStreamRuntime.current = null;
     if (navigationReadController.current !== keepRead)
       navigationReadController.current?.abort();
     scriptOverviews.current.clear();
@@ -1242,6 +1246,7 @@ export function useWorkspace() {
   }
   function retireChangeOwner() {
     changeOwner.current = null;
+    latestStreamRuntime.current = null;
     setChangeIdentity(null);
   }
   async function refreshOnce() {
@@ -1807,28 +1812,20 @@ export function useWorkspace() {
           }
           const previous = current.current;
           if (previous) {
+            const frame = latestStreamRuntime.current;
+            const hasLiveObservation =
+              frame !== null &&
+              frame.accessGeneration === accessGeneration &&
+              frame.identity.centerId === previous.centerId &&
+              frame.identity.principalId === previous.principalId &&
+              frame.identity.csrfToken === previous.csrfToken;
             const value: Boot = {
               ...previous,
-              runtime: {
-                ...previous.runtime,
-                error: e.message,
-                attention: undefined,
-                activity: previous.runtime.activity && {
-                  ...previous.runtime.activity,
-                  available: false,
-                  openWorkComplete: false,
-                  schedulesAvailable: false,
-                  delegationsAvailable: false,
-                  readScopes: previous.runtime.activity.readScopes?.map(
-                    (scope) => ({
-                      ...scope,
-                      currentAvailable: false,
-                      historyAvailable: false,
-                      historyRetained: scope.historyAvailable || scope.historyRetained,
-                    }),
-                  ),
-                },
-              },
+              runtime: retainRuntimeAfterNavigationConflict(
+                previous.runtime,
+                e.message,
+                hasLiveObservation,
+              ),
             };
             current.current = value;
             setBoot(value);
@@ -2058,6 +2055,7 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
+    latestStreamRuntime.current = null;
     scriptOverviews.current.clear();
     pendingScriptOverviews.current.clear();
     navigationCacheKey.current = "";
@@ -2094,6 +2092,7 @@ export function useWorkspace() {
     platform.current = null;
     conversationHistory.clear();
     catalogCache.current = null;
+    latestStreamRuntime.current = null;
     scriptOverviews.current.clear();
     pendingScriptOverviews.current.clear();
     navigationCacheKey.current = "";
@@ -2269,7 +2268,7 @@ export function useWorkspace() {
         latest.csrfToken === expected.csrfToken
       );
     };
-    return subscribeRuntimeStatus((frame) => {
+    const unsubscribe = subscribeRuntimeStatus((frame) => {
       if (!owned()) return;
       const accessGen = protectedReadGeneration.current;
       runtimePushEpoch.current += 1;
@@ -2307,7 +2306,16 @@ export function useWorkspace() {
           setBoot(value);
         }
       }
+    }, {
+      onClosed: () => {
+        if (owned()) latestStreamRuntime.current = null;
+      },
     });
+    return () => {
+      unsubscribe();
+      if (latestStreamRuntime.current?.identity === expected)
+        latestStreamRuntime.current = null;
+    };
   }, [changeIdentity, runtimeStreamEnabled, authenticationRequired]);
   async function upload(
     file: File,

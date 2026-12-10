@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import type { ServerResponse } from "node:http";
 import { createServer as portProbe } from "node:net";
 import test from "node:test";
 import { createAppServer } from "../apps/service/src/http.js";
@@ -21,6 +22,8 @@ async function withClient(
     client: ActualMountedClient;
     host: Awaited<ReturnType<typeof platformRuntimeHostFixture>>;
     activity(available: boolean): void;
+    publishActivity(available: boolean, model: string): void;
+    closeRuntimeStream(): void;
     advanceHistoryAfterNavigation(): () => number;
     stopAdvancingHistory(): void;
     record(body: string): Promise<string>;
@@ -29,7 +32,7 @@ async function withClient(
     historyReads(): number;
     historyFailure(error: Error): void;
   }) => Promise<void>,
-  options: { historyUnavailable?: boolean } = {},
+  options: { historyUnavailable?: boolean; hosted?: boolean } = {},
 ) {
   const host = await platformRuntimeHostFixture();
   const web = await mountedClientWebRoot();
@@ -38,12 +41,15 @@ async function withClient(
   const internal = host.runtime as unknown as {
     state: {
       connected: boolean;
+      model: string;
       activity: ExecutionActivity;
       deliveries: { state: string; rootId: string | null }[];
       sessions: Record<string, { cursor: number }>;
     };
     request(path: string, method?: string, body?: unknown): Promise<unknown>;
+    publishRuntimeStatusChange(): void;
   };
+  let runtimeStream: ServerResponse | undefined;
   const schedulerReads: string[] = [];
   let advanceHistory = false,
     navigationReads = 0;
@@ -159,8 +165,12 @@ async function withClient(
       notifications: host.domains.notifications,
       platformTaskRuns: host.domains.taskRuns(host.runtime),
       cognitiveApps: host.domains.cognitiveApps,
+      cloudWorkspaceProjection: options.hosted,
       port,
       webRoot: web.directory,
+    });
+    if (options.hosted) server.prependListener("request", (request, response) => {
+      if (request.url === "/api/platform/runtime/stream") runtimeStream = response;
     });
     await new Promise<void>((resolve) =>
       server!.listen(port, "127.0.0.1", resolve),
@@ -176,6 +186,15 @@ async function withClient(
       client,
       host,
       activity,
+      publishActivity(available, model) {
+        activity(available);
+        internal.state.model = model;
+        internal.publishRuntimeStatusChange();
+      },
+      closeRuntimeStream() {
+        assert.ok(runtimeStream?.headersSent, "the real Runtime status stream is open");
+        runtimeStream.end();
+      },
       record,
       schedulerReads,
       historyAvailable(available) {
@@ -188,8 +207,9 @@ async function withClient(
         historyFailure = error;
       },
       advanceHistoryAfterNavigation() {
+        const firstRead = navigationReads;
         advanceHistory = true;
-        return () => navigationReads;
+        return () => navigationReads - firstRead;
       },
       stopAdvancingHistory() {
         advanceHistory = false;
@@ -606,6 +626,60 @@ test(
         );
       },
     );
+  },
+);
+
+test(
+  "hosted Client keeps current activity through history contention only while the authorized Runtime stream is live",
+  { timeout: 60_000 },
+  async () => {
+    await withClient(true, async ({
+      client,
+      activity,
+      publishActivity,
+      closeRuntimeStream,
+      advanceHistoryAfterNavigation,
+      stopAdvancingHistory,
+    }) => {
+      const waitForModel = async (model: string) => {
+        await client.page.waitForFunction((expected) =>
+          Reflect.get(window, "actualMountedClient").report().snapshot?.runtime.model === expected,
+          model,
+        );
+      };
+      const original = (await client.snapshot())!.workspace.inputs;
+      publishActivity(true, "TEST stream observation");
+      await waitForModel("TEST stream observation");
+      activity(false); // A racing navigation sees this state but cannot commit it.
+      const liveReads = advanceHistoryAfterNavigation();
+      assert.equal(await client.call("refresh"), false);
+      assert.equal(liveReads(), 6);
+      const live = (await client.snapshot())!;
+      assert.equal(live.runtime.activity?.available, true);
+      assert.equal(live.runtime.activity?.openWorkComplete, true);
+      assert.match(live.runtime.error!, /会话在读取期间已更新/);
+      assert.deepEqual(live.workspace.inputs, original);
+
+      // A new coherent navigation still supersedes the already observed frame.
+      stopAdvancingHistory();
+      assert.equal(await client.call("refresh"), true);
+      assert.equal((await client.snapshot())!.runtime.activity?.available, false);
+      publishActivity(true, "TEST last live observation");
+      await waitForModel("TEST last live observation");
+      const stream = "**/api/platform/runtime/stream";
+      await client.page.route(stream, (route) => route.fulfill({ status: 204 }));
+      const reconnect = client.page.waitForResponse(stream);
+      closeRuntimeStream();
+      assert.equal((await reconnect).status(), 204);
+      const staleReads = advanceHistoryAfterNavigation();
+      assert.equal(await client.call("refresh"), false);
+      assert.equal(staleReads(), 6);
+      const stale = (await client.snapshot())!;
+      assert.equal(stale.runtime.activity?.available, false);
+      assert.equal(stale.runtime.activity?.openWorkComplete, false);
+      assert.equal(stale.runtime.attention, undefined);
+      assert.deepEqual(stale.workspace.inputs, original);
+    }, { hosted: true });
   },
 );
 
