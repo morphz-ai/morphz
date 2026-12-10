@@ -951,11 +951,36 @@ test("看板方向键移列正常保持焦点；保存期间聚焦搜索框不�
   );
   await expect(plannedHandle).toBeVisible();
   await plannedHandle.focus();
+  const reorderPath = "**/api/platform/tasks/reorder-selection";
+  let releaseInitial!: () => void, seeInitial!: () => void;
+  const initialQueued = new Promise<void>((resolve) => {
+    seeInitial = resolve;
+  });
+  const initialReleased = new Promise<void>((resolve) => {
+    releaseInitial = resolve;
+  });
+  let initialPosts = 0;
+  await page.route(reorderPath, async (route) => {
+    initialPosts++;
+    seeInitial();
+    await initialReleased;
+    await route.continue();
+  });
   await plannedHandle.press("ArrowRight");
   const activeHandle = activeCol.locator(
     `[data-task-id="${mine}"] .task-drag-handle`,
   );
-  await expect(activeHandle).toBeVisible();
+  try {
+    await initialQueued;
+    await expect(activeHandle).toBeVisible();
+    await expect(activeHandle).toHaveAttribute("aria-disabled", "true");
+    await activeHandle.press("ArrowLeft");
+    expect(initialPosts).toBe(1);
+  } finally {
+    releaseInitial();
+    await page.unroute(reorderPath);
+  }
+  await expect(activeHandle).toHaveAttribute("aria-disabled", "false");
   await expect(activeHandle).toBeFocused();
 
   let holdReorder = true;
@@ -967,7 +992,7 @@ test("看板方向键移列正常保持焦点；保存期间聚焦搜索框不�
   const reorderReleased = new Promise<void>((resolve) => {
     releaseReorder = resolve;
   });
-  await page.route("**/api/platform/tasks/reorder-selection", async (route) => {
+  await page.route(reorderPath, async (route) => {
     if (!holdReorder) {
       await route.continue();
       return;
@@ -990,13 +1015,8 @@ test("看板方向键移列正常保持焦点；保存期间聚焦搜索框不�
   await expect(search).toHaveValue(editedQuery);
 
   releaseReorder();
-  await expect(plannedCol.locator(`[data-task-id="${mine}"]`)).toBeVisible();
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
+  await expect(plannedHandle).toBeVisible();
+  await expect(plannedHandle).toHaveAttribute("aria-disabled", "false");
   await expect(search).toBeFocused();
   await expect(search).toHaveValue(editedQuery);
 });

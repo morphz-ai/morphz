@@ -144,6 +144,7 @@ export function TaskList({
     id: string;
     targetStatus: string;
     origin: HTMLElement;
+    outcome?: "confirmed" | "unconfirmed";
   } | null>(null);
   const cancelBoardFocusWatch = useRef<(() => void) | null>(null);
   function clearPendingBoardFocus() {
@@ -322,11 +323,20 @@ export function TaskList({
   const count = tasks.length;
   useLayoutEffect(() => {
     const target = pendingBoardFocus.current;
-    if (!target || !board || busy || edit.busy || !client.online) return;
+    if (!target) return;
+    if (!board || !client.online) {
+      clearPendingBoardFocus();
+      return;
+    }
+    if (busy || edit.busy || !target.outcome) return;
+    const column =
+      target.outcome === "unconfirmed"
+        ? ""
+        : `[data-task-state="${target.targetStatus}"] `;
     const handle = listRoot.current?.querySelector<HTMLButtonElement>(
-      `[data-task-state="${target.targetStatus}"] [data-task-id="${CSS.escape(target.id)}"] .task-drag-handle`,
+      `${column}[data-task-id="${CSS.escape(target.id)}"] .task-drag-handle`,
     );
-    if (!handle || handle.disabled) return;
+    if (!handle || handle.getAttribute("aria-disabled") === "true") return;
     clearPendingBoardFocus();
     const active = document.activeElement;
     if (
@@ -407,6 +417,10 @@ export function TaskList({
     next.splice(Math.max(0, index), 0, source.id);
     if (!move && JSON.stringify(previous) === JSON.stringify(next)) return;
     pending.current = true;
+    const boardFocus =
+      pendingBoardFocus.current?.id === source.id
+        ? pendingBoardFocus.current
+        : null;
     setBusy(true);
     setError("");
     setOptimisticOrder(next);
@@ -418,6 +432,8 @@ export function TaskList({
         expectedOrderRevision: state.taskOrderRevision,
         ...(move ? { move } : {}),
       });
+      if (boardFocus && pendingBoardFocus.current === boardFocus)
+        boardFocus.outcome = "confirmed";
       setOrderUndo({
         ids: previous,
         revision: state.taskOrderRevision + 1,
@@ -432,6 +448,8 @@ export function TaskList({
           : {}),
       });
     } catch (e) {
+      if (boardFocus && pendingBoardFocus.current === boardFocus)
+        boardFocus.outcome = "unconfirmed";
       setError(e instanceof Error ? e.message : "排序未确认。");
     } finally {
       setOptimisticOrder(null);
@@ -975,10 +993,19 @@ export function TaskList({
                             : "同列拖动排序；执行状态由 Morphz 更新"
                           : "同组拖动排序，或拖到其他日期组调整截止日期；按 ↑ / ↓ 调序"
                       }
-                      disabled={busy || edit.busy || !client.online}
+                      aria-disabled={busy || edit.busy || !client.online}
                       style={{ touchAction: "none" }}
                       onPointerDown={(e) => {
                         if (e.button !== 0) return;
+                        if (
+                          pending.current ||
+                          busy ||
+                          edit.busy ||
+                          !client.online
+                        ) {
+                          e.preventDefault();
+                          return;
+                        }
                         e.preventDefault();
                         e.currentTarget.focus();
                         e.currentTarget.setPointerCapture(e.pointerId);
@@ -1054,6 +1081,13 @@ export function TaskList({
                       }}
                       onKeyDown={(e) => {
                         if (
+                          pending.current ||
+                          busy ||
+                          edit.busy ||
+                          !client.online
+                        )
+                          return;
+                        if (
                           board &&
                           own &&
                           (e.key === "ArrowLeft" || e.key === "ArrowRight")
@@ -1089,6 +1123,8 @@ export function TaskList({
                             const node = event.target as Node | null;
                             if (
                               node &&
+                              node !== document.body &&
+                              node !== document.documentElement &&
                               node !== origin &&
                               !origin.contains(node)
                             ) {
@@ -1118,29 +1154,7 @@ export function TaskList({
                             dest?.tasks.filter((t) => t.id !== a.id).at(-1),
                             true,
                             nextCol.status,
-                          ).finally(() => {
-                            requestAnimationFrame(() => {
-                              if (pendingBoardFocus.current !== target) return;
-                              clearPendingBoardFocus();
-                              const active = document.activeElement;
-                              if (
-                                active === null ||
-                                active === document.body ||
-                                active === target.origin
-                              ) {
-                                const fallback =
-                                  listRoot.current?.querySelector<HTMLElement>(
-                                    `[data-task-id="${CSS.escape(a.id)}"] .task-drag-handle`,
-                                  ) ??
-                                  listRoot.current?.querySelector<HTMLElement>(
-                                    ".task-drag-handle, button:not(:disabled)",
-                                  );
-                                fallback?.focus({
-                                  preventScroll: true,
-                                });
-                              }
-                            });
-                          });
+                          );
                           return;
                         }
                         if (!["ArrowUp", "ArrowDown"].includes(e.key)) return;
