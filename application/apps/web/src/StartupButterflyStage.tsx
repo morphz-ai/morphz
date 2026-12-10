@@ -284,7 +284,12 @@ export function StartupSplashOverlay({
         return;
       }
       const elapsed = performance.now() - shownAtRef.current;
-      const holdMs = Math.max(0, minVisibleMs - elapsed);
+    // The immediate lightweight Web hero is allowed to paint while data is
+    // loading, but never makes a ready workspace wait out a 3D hold it didn't
+    // use. Desktop and actual 3D flights retain the existing minimum.
+    const meta = lastMetaRef.current;
+    const lightweightBrowserHero = meta.defer3D && admitted3D !== meta.id;
+    const holdMs = lightweightBrowserHero ? 0 : Math.max(0, minVisibleMs - elapsed);
       if (holdMs <= 0) {
         setPhase("exiting");
         return;
@@ -302,7 +307,7 @@ export function StartupSplashOverlay({
       setPhase("idle");
     }, effectiveExitMs);
     return () => window.clearTimeout(exitTimer);
-  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs]);
+  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs, admitted3D]);
 
   useLayoutEffect(() => {
     publishSplashOverlayActive(phase !== "idle");

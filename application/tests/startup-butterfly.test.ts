@@ -1367,7 +1367,7 @@ test(
                     return (
                       <div className="app" data-appearance="dark" data-ambient-backdrop="cosmos" style={{ width: "100vw", height: "100vh", position: "relative" }}>
                         {loading && <StartupSplashPresence defer3D statusText="正在唤醒云端，请稍候…" />}
-                        <StartupSplashOverlay ready={!loading} minVisibleMs={50} exitMs={50} />
+                        <StartupSplashOverlay ready={!loading} minVisibleMs={1500} exitMs={50} />
                         {!loading && <CosmicButterflyBackdrop
                           enabled
                           variant="cosmos"

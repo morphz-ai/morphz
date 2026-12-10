@@ -120,6 +120,10 @@ for (const hasTouch of [false, true]) {
         else await control.click();
       };
 
+      // Startup and the interactive shell can coexist while crossfading.
+      // Verify these hit targets once the startup overlay has stopped
+      // intercepting the pointer, without waiting for its visual fade.
+      await expect(page.locator('.startup-splash-overlay[data-phase="visible"]')).toHaveCount(0);
       // At 680px the expanded sidebar is exactly 200px. The minimum width
       // must also work with 44px touch targets and the extra hosted action.
       for (const width of [1440, 680]) {
