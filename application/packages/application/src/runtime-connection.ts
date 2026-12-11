@@ -71,7 +71,9 @@ export async function inspectRuntimeConnection(
     transport(config.url + path, {
       headers: {
         Authorization: `Bearer ${useAdminToken ? adminToken : config.token}`,
-        ...(principalId ? { "X-Morphz-Principal": principalId } : {}),
+        ...(principalId && !useAdminToken
+          ? { "X-Morphz-Principal": principalId }
+          : {}),
       },
       redirect: "error",
       signal: signal
@@ -113,6 +115,17 @@ export async function inspectRuntimeConnection(
         message: "该地址没有返回可识别的运行服务状态，请确认服务地址和版本。",
       };
     }
+    if (
+      ownerTrustedGateway &&
+      status.identity_mode &&
+      status.identity_mode !== "trusted-gateway" &&
+      status.identity_mode !== "trusted_gateway"
+    )
+      return {
+        ...result,
+        state: "error",
+        message: "此地址未启用 trusted_gateway 身份模式，请确认服务配置。",
+      };
     if (
       !config.identityMode &&
       !allowTrustedGatewayPersonal &&
@@ -215,7 +228,9 @@ export class LocalRuntimeConnection {
       ...(config
         ? {
             endpoint: config.url,
-            ...(!config.identityMode ? { modelSettingsAvailable: true } : {}),
+            ...(!config.identityMode || Boolean(config.operatorToken)
+              ? { modelSettingsAvailable: true }
+              : {}),
           }
         : {}),
     };

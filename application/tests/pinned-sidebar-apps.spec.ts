@@ -41,7 +41,7 @@ async function mouseDragBetween(
   await page.mouse.up();
 }
 
-test("默认4个核心应用（含唯一可展开项目）与无图钉交互、展开收起及左右栏独立固定", async ({
+test("默认4个核心应用（对话与项目可展开）与无图钉交互、展开收起及左右栏独立固定", async ({
   page,
 }) => {
   await page.goto("/");

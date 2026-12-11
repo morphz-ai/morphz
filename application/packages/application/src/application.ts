@@ -1,4 +1,13 @@
 import {
+  STATIC_CHANNEL_CATALOG,
+  channelLiveEventSchema,
+  type ChannelAccountView,
+  type ChannelCatalogEntry,
+  type ChannelDeliveryView,
+  type ChannelLiveEvent,
+  type ChannelLoginSnapshot,
+} from "../../core/src/channels.js";
+import {
   composerPreferencesPatchSchema,
   defaultSharedComposerPreferences,
   sharedComposerPreferencesSchema,
@@ -78,6 +87,7 @@ import {
 import {
   runtimeNavigationRequestSchema,
   cognitiveAppApplicationRoute,
+  ApplicationUnavailable,
   type ApplicationMethod,
   type ApplicationFailure,
 } from "../../../packages/core/src/application-api.js";
@@ -296,15 +306,100 @@ export type ApplicationOptions = {
     service: UiPackageService;
   };
   notifications?: Notifications;
+  channels?: {
+    catalog(): Promise<{
+      available: boolean;
+      unavailableReason?: string;
+      channels: ChannelCatalogEntry[];
+    }>;
+    listAccounts(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<{
+      accounts: ChannelAccountView[];
+      hasMore: boolean;
+      nextCursor: { updatedAt: string; accountId: string } | null;
+    }>;
+    getAccount(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelAccountView | null>;
+    updateAccount(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelAccountView>;
+    deleteAccount(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<{
+      accountId: string;
+      channel: string;
+      externalAccountId: string;
+      deleted: boolean;
+    }>;
+    claimManual(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelAccountView>;
+    regenerateClaimCode(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelAccountView>;
+    startLogin(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelLoginSnapshot>;
+    getLogin(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelLoginSnapshot>;
+    submitVerifyCode(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelLoginSnapshot>;
+    cancelLogin(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelLoginSnapshot>;
+    listDeliveries(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<{
+      deliveries: ChannelDeliveryView[];
+      hasMore: boolean;
+      nextCursor: { createdAt: string; deliveryId: string } | null;
+    }>;
+    retryDelivery(
+      access: AccessContext,
+      raw: unknown,
+      assertActive: () => void,
+    ): Promise<ChannelDeliveryView>;
+    observeEvents(
+      access: AccessContext,
+      scope: { loginId?: string },
+      emit: (event: ChannelLiveEvent) => void,
+      onClose: () => void,
+      signal?: AbortSignal,
+    ): () => void;
+  };
   platformTaskRuns?: {
     authority: HumanPlatformAuthority;
     store: PlatformStore;
     runtimeStatus?: RuntimeTaskRunStatusReader;
   };
 };
-export class ApplicationUnavailable extends Error {
-  readonly status = 503;
-}
+export { ApplicationUnavailable };
 function isPostgresPoolCapacityError(error: unknown): boolean {
   if (
     error &&
@@ -735,12 +830,14 @@ export class Application {
   ) {
     if (!options.identity && requiresIdentity(store))
       throw new Error("当前应用数据已启用身份认证，不能在缺失身份配置时启动。");
-    if (options.identity && options.runtime && !options.runtime.teamIdentity)
+    if (
+      options.identity &&
+      options.runtime &&
+      !(options.runtime.usesTrustedGateway ?? options.runtime.teamIdentity)
+    )
       throw new Error(
         "多人工作空间需要 trusted_gateway Runtime 连接，不能使用单用户管理令牌。",
       );
-    if (!options.identity && options.runtime?.teamIdentity)
-      throw new Error("trusted_gateway 连接必须启用应用身份认证。");
     this.speechStreams = new SpeechStreams(options.speech);
   }
   session(access: AccessContext, assertActive: () => void = () => {}) {
@@ -908,9 +1005,14 @@ export class ApplicationSession {
   }
   private canChooseRequestApproval() {
     const runtime = this.options.runtime;
-    return !!runtime && !runtime.teamIdentity && !this.options.identity &&
+    return (
+      !!runtime &&
+      runtime.canAuthorizeRequestApproval &&
+      !runtime.teamIdentity &&
+      !this.options.identity &&
       this.access.principalId === localAccess.principalId &&
-      this.access.actantId === localAccess.actantId;
+      this.access.actantId === localAccess.actantId
+    );
   }
   /** Client identity without serializing the legacy workspace, app objects,
    * inputs or Runtime event history. Domain pages query their own authorities.
@@ -5163,6 +5265,183 @@ export class ApplicationSession {
       throw error;
     }
   }
+
+  async channelCatalog() {
+    this.active();
+    if (!this.options.channels) {
+      return {
+        available: false,
+        unavailableReason: "channels_unconfigured",
+        channels: [...STATIC_CHANNEL_CATALOG],
+      };
+    }
+    return this.options.channels.catalog();
+  }
+
+  async listChannelAccounts(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.listAccounts(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async getChannelAccount(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.getAccount(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async updateChannelAccount(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.updateAccount(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async deleteChannelAccount(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.deleteAccount(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async claimChannelAccountManual(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.claimManual(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async regenerateChannelClaimCode(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.regenerateClaimCode(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async startChannelLogin(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.startLogin(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async getChannelLogin(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.getLogin(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async submitChannelVerifyCode(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.submitVerifyCode(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async cancelChannelLogin(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.cancelLogin(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async listChannelDeliveries(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.listDeliveries(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async retryChannelDelivery(raw: unknown) {
+    this.active();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.retryDelivery(
+      this.access,
+      raw,
+      () => this.active(),
+    );
+  }
+
+  async observeChannelEvents(
+    raw: unknown,
+    emit: (value: ChannelLiveEvent) => void,
+    onClose: () => void,
+    signal?: AbortSignal,
+  ): Promise<() => void> {
+    const scope = z
+      .object({
+        kind: z.literal("channels").optional(),
+        loginId: z.string().min(1).max(128).optional(),
+      })
+      .strict()
+      .parse(raw ?? {});
+    this.active();
+    signal?.throwIfAborted();
+    if (!this.options.channels)
+      throw new ApplicationUnavailable("消息通道服务尚未启用。");
+    return this.options.channels.observeEvents(
+      this.access,
+      { ...(scope.loginId ? { loginId: scope.loginId } : {}) },
+      (value) => {
+        try {
+          this.active();
+          emit(channelLiveEventSchema.parse(value));
+        } catch {
+          onClose();
+        }
+      },
+      onClose,
+      signal,
+    );
+  }
 }
 
 /** Narrow adapter dispatch. Business methods remain callable directly by hosts. */
@@ -5476,6 +5755,32 @@ export function invokeApplication(
       return session.browserRegister(params);
     case "browser.exchange":
       return session.browserRegister(params, true);
+    case "channels.catalog":
+      return session.channelCatalog();
+    case "channels.list":
+      return session.listChannelAccounts(params);
+    case "channels.get":
+      return session.getChannelAccount(params);
+    case "channels.update":
+      return session.updateChannelAccount(params);
+    case "channels.delete":
+      return session.deleteChannelAccount(params);
+    case "channels.claim.manual":
+      return session.claimChannelAccountManual(params);
+    case "channels.claim.regenerate":
+      return session.regenerateChannelClaimCode(params);
+    case "channels.login.start":
+      return session.startChannelLogin(params);
+    case "channels.login.get":
+      return session.getChannelLogin(params);
+    case "channels.login.verify-code":
+      return session.submitChannelVerifyCode(params);
+    case "channels.login.cancel":
+      return session.cancelChannelLogin(params);
+    case "channels.deliveries.list":
+      return session.listChannelDeliveries(params);
+    case "channels.deliveries.retry":
+      return session.retryChannelDelivery(params);
     default:
       throw new DomainError("invalid", "不支持这个应用操作。");
   }

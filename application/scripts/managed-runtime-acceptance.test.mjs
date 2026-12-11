@@ -49,9 +49,14 @@ test(
       );
       assert.equal(runtimeCfg.url, prepared.url);
       assert.equal(runtimeCfg.token, prepared.token);
+      assert.equal(runtimeCfg.operatorToken, prepared.operatorToken);
+      assert.notEqual(runtimeCfg.token, runtimeCfg.operatorToken);
+      assert.equal(runtimeCfg.identityMode, "trusted_gateway");
       assert.equal(runtimeCfg.namespace, prepared.namespace);
       assert.equal(managedMeta.managed, true);
+      assert.equal(managedMeta.version, 2);
       assert.equal(managedMeta.token, runtimeCfg.token);
+      assert.equal(managedMeta.operatorToken, runtimeCfg.operatorToken);
 
       const toml = readFileSync(
         join(dataDir, "managed-runtime", "morphz.toml"),
@@ -69,18 +74,25 @@ test(
       assert.equal(ready, true, "bundled morphz must respond 200 on /api/admin/status");
 
       const statusRes = await fetch(`${prepared.url}/api/admin/status`, {
-        headers: { Authorization: `Bearer ${prepared.token}` },
+        headers: { Authorization: `Bearer ${prepared.operatorToken}` },
       });
       assert.equal(statusRes.status, 200);
       const status = await statusRes.json();
       assert.equal(status.started, true);
+      assert.equal(status.identity_mode, "trusted-gateway");
       assert.ok(status.tool_count >= 30);
+
+      // Gateway service token must NOT authorize operator-only admin routes.
+      const nonOperatorStatusRes = await fetch(`${prepared.url}/api/admin/status`, {
+        headers: { Authorization: `Bearer ${prepared.token}` },
+      });
+      assert.equal(nonOperatorStatusRes.status, 401);
 
       // Restarting manager with existing dataDir must preserve exact url/port/token.
       await manager.stop();
       await assert.rejects(
         fetch(`${prepared.url}/api/admin/status`, {
-          headers: { Authorization: `Bearer ${prepared.token}` },
+          headers: { Authorization: `Bearer ${prepared.operatorToken}` },
           signal: AbortSignal.timeout(400),
         }),
       );
@@ -90,6 +102,7 @@ test(
       assert.equal(prepared2.managed, true);
       assert.equal(prepared2.url, prepared.url);
       assert.equal(prepared2.token, prepared.token);
+      assert.equal(prepared2.operatorToken, prepared.operatorToken);
       assert.equal(prepared2.namespace, prepared.namespace);
       await manager2.startPrepared(prepared2);
       assert.equal(await manager2.whenReady({ timeoutMs: 12_000 }), true);

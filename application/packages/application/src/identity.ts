@@ -320,6 +320,20 @@ export class IdentityCenter {
       ? { principalId: member.principalId, kind: "human" as const }
       : null;
   }
+  resolveHumanPrincipal(principalId: string) {
+    const member = this.config.members.find(
+      (m) => m.enabled && m.principalId === principalId,
+    );
+    if (!member) return null;
+    const op = this.operatorMembers?.find(
+      (m) => m.enabled && m.principalId === principalId,
+    );
+    return {
+      principalId: member.principalId,
+      actantId: member.actantId,
+      name: op?.name,
+    };
+  }
   /** Host-only directory snapshot; no login tokens or session credentials.
    * Runtime provenance reads still recheck the authoritative team revision. */
   currentHumanAccesses(): AccessContext[] {

@@ -1,4 +1,5 @@
 import { conditionalInterruptSchema } from "./composer-preferences.js";
+import { channelOriginSchema } from "./channels.js";
 import { sessionPermissionPresetSchema } from "./session-permissions.js";
 import { executionFilesSchema } from "./execution-files.js";
 import { z } from "zod";
@@ -447,6 +448,7 @@ export const stateSchema = z
           model: z.string().trim().min(1).max(256).optional(),
           reasoningEffort: reasoningEffortSchema.optional(),
           application: inputApplicationSchema.optional(),
+          channelOrigin: channelOriginSchema.optional(),
           createdAt: timestamp,
         })
         .strict()

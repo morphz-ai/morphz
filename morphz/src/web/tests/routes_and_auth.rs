@@ -4182,3 +4182,141 @@ async fn session_io_stream_recovers_in_place_after_broadcast_lag() {
     read_until("[tail]", &mut received).await;
     forwarder.abort();
 }
+
+#[tokio::test]
+async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_for_asserted_principal()
+{
+    let (_database, default_state, runtime) = test_state().await;
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: default_state.broadcast_tx.clone(),
+        auth_token: Some("dashboard-secret".to_string()),
+        gateway_token: Some("gateway-secret".to_string()),
+        default_agent_id: "agent-test".to_string(),
+        default_context_id: "context-test".to_string(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "morphz-host".to_string(),
+            service_token_env: "MORPHZ_API_TOKEN".to_string(),
+        },
+        core_config_path: default_state.core_config_path.clone(),
+        managed_config_path: default_state.managed_config_path.clone(),
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+
+    let created = handle_create_session(
+        State(Arc::clone(&state)),
+        gateway_headers(Some("owner-principal")),
+        Query(AuthQuery::default()),
+        Json(CreateSessionRequest {
+            initial_evaluation: None,
+            id: Some("gw-delegated-io".to_string()),
+            agent_id: None,
+            parent_session_id: None,
+            title: Some("Delegated IO".to_string()),
+            mount: None,
+            context_sharing: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    let make_body = |msg_id: &str| {
+        Body::from(
+            json!({
+                "io_version": "1",
+                "client_message_id": msg_id,
+                "message": {
+                    "format": { "id": "morphz.chat", "version": "1" },
+                    "content": { "encoding": "utf8", "value": "hello with permission_mode" }
+                },
+                "activation": {
+                    "mode": "evaluate",
+                    "dispatch_mode": "parallel",
+                    "permission_mode": "auto_review"
+                }
+            })
+            .to_string(),
+        )
+    };
+
+    // 1. Missing X-Morphz-Operator-Token -> 403 Forbidden
+    let missing_op = session_io_http::send(
+        State(Arc::clone(&state)),
+        Path("gw-delegated-io".to_string()),
+        gateway_headers(Some("owner-principal")),
+        make_body("msg-missing-op"),
+    )
+    .await;
+    assert_eq!(missing_op.status(), StatusCode::FORBIDDEN);
+
+    // 2. Wrong X-Morphz-Operator-Token -> 403 Forbidden
+    let mut wrong_headers = gateway_headers(Some("owner-principal"));
+    wrong_headers.insert("x-morphz-operator-token", "wrong-secret".parse().unwrap());
+    let wrong_op = session_io_http::send(
+        State(Arc::clone(&state)),
+        Path("gw-delegated-io".to_string()),
+        wrong_headers,
+        make_body("msg-wrong-op"),
+    )
+    .await;
+    assert_eq!(wrong_op.status(), StatusCode::FORBIDDEN);
+
+    // 3. Invalid gateway Bearer + valid X-Morphz-Operator-Token -> 401 Unauthorized
+    let mut bad_bearer = HeaderMap::new();
+    bad_bearer.insert(header::AUTHORIZATION, "Bearer wrong-gateway".parse().unwrap());
+    bad_bearer.insert("x-morphz-principal", "owner-principal".parse().unwrap());
+    bad_bearer.insert("x-morphz-operator-token", "dashboard-secret".parse().unwrap());
+    let bad_bearer_resp = session_io_http::send(
+        State(Arc::clone(&state)),
+        Path("gw-delegated-io".to_string()),
+        bad_bearer,
+        make_body("msg-bad-bearer"),
+    )
+    .await;
+    assert_eq!(bad_bearer_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Valid gateway Bearer + asserted principal + X-Morphz-Operator-Token -> 200 OK
+    //    and request_principal remains owner-principal (never downgraded to principal-default).
+    let mut delegated_headers = gateway_headers(Some("owner-principal"));
+    delegated_headers.insert("x-morphz-operator-token", "dashboard-secret".parse().unwrap());
+    let ok_resp = session_io_http::send(
+        State(Arc::clone(&state)),
+        Path("gw-delegated-io".to_string()),
+        delegated_headers,
+        make_body("msg-ok-op"),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_bytes = axum::body::to_bytes(ok_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let receipt: Value = serde_json::from_slice(&ok_bytes).unwrap();
+    assert_eq!(receipt["accepted"], true);
+
+    let event_id = receipt["event_id"].as_str().unwrap();
+    let events = runtime
+        .query_events(crate::memory::QueryFilter {
+            session_id: Some("gw-delegated-io".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let event = events
+        .iter()
+        .find(|ev| ev.id == event_id)
+        .expect("accepted event stored");
+    assert_eq!(event.payload["principal_id"], "owner-principal");
+    let bindings = runtime
+        .list_session_principals("gw-delegated-io")
+        .await
+        .unwrap();
+    assert!(bindings.iter().any(|b| b.principal_id == "owner-principal"));
+    assert!(
+        !bindings.iter().any(|b| b.principal_id == "principal-default"),
+        "delegated operator header must not bind principal-default"
+    );
+}

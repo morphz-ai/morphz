@@ -409,10 +409,20 @@ export function selectedHistoryScope(
             projects.some((item) => item.id === prefs.contentScope)
           ? prefs.contentScope
           : personal.deskId);
-  const chosen = project && prefs?.selectedConversations?.[project.id];
-  const named = chosen
-    ? exact({ projectId: project.id, conversationId: chosen })
-    : null;
+  const dialogueSelected =
+    prefs?.view === "dialogue" &&
+    prefs.selectedConversations?.[personal.dialogueId] &&
+    prefs.selectedConversations[personal.dialogueId] !== personal.dialogueId
+      ? prefs.selectedConversations[personal.dialogueId]
+      : undefined;
+  const chosen =
+    (project && prefs?.selectedConversations?.[project.id]) || dialogueSelected;
+  const chosenProjectId =
+    project?.id ?? (dialogueSelected ? personal.dialogueId : undefined);
+  const named =
+    chosen && chosenProjectId
+      ? exact({ projectId: chosenProjectId, conversationId: chosen })
+      : null;
   if (named) return named;
   const defaultId = teamAuthentication
     ? navigationProjectId

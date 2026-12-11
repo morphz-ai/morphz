@@ -952,6 +952,7 @@ export function useWorkspace() {
       scriptStudio: 0,
       runtime: 0,
       ocr: 0,
+      channels: 0,
     }),
     [workspaceConnection, setWorkspaceConnection] = useState<
       "connecting" | "connected" | "reconnecting"
@@ -2139,6 +2140,7 @@ export function useWorkspace() {
           scriptStudio: prev.scriptStudio + 1,
           runtime: prev.runtime + 1,
           ocr: prev.ocr + 1,
+          channels: prev.channels + 1,
         }));
       }
     };
@@ -2165,6 +2167,7 @@ export function useWorkspace() {
             prev.scriptStudio + (domainSet.has("script-studio") ? 1 : 0),
           runtime: prev.runtime + (domainSet.has("runtime") ? 1 : 0),
           ocr: prev.ocr + (domainSet.has("ocr") ? 1 : 0),
+          channels: prev.channels + (domainSet.has("channels") ? 1 : 0),
         }));
         return;
       }
@@ -2178,6 +2181,7 @@ export function useWorkspace() {
         scriptStudio: prev.scriptStudio + 1,
         runtime: prev.runtime + 1,
         ocr: prev.ocr + 1,
+        channels: prev.channels + 1,
       }));
     });
     return () => {

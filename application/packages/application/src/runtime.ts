@@ -104,6 +104,7 @@ import {
 } from "../../core/src/session-target-files.js";
 import { workInputRequest } from "./session-io.js";
 import { executionFilesSchema } from "../../core/src/execution-files.js";
+import { channelOriginSchema } from "../../core/src/channels.js";
 import { scriptGenerationSchema } from "../../core/src/script-studio.js";
 import { internalModelOutput } from "../../core/src/model-publication.js";
 import {
@@ -537,6 +538,7 @@ const platformInputSourceSchema = z.object({
   localFile: localFileReferenceSchema.optional(),
   directories: z.array(directoryGrantSchema).max(8).optional(),
   scriptGeneration: scriptGenerationSchema.optional(),
+  channelOrigin: channelOriginSchema.optional(),
   sharedDefault: z.boolean(),
   firstInputId: z.string().optional(),
   newConversationTitle: z.string().optional(),
@@ -844,6 +846,7 @@ export type PlatformConversationHistory = {
     textQuotes?: RecordedInput["textQuotes"];
     localFile?: RecordedInput["localFile"];
     directories?: RecordedInput["directories"];
+    channelOrigin?: RecordedInput["channelOrigin"];
     model?: RecordedInput["model"];
     reasoningEffort?: RecordedInput["reasoningEffort"];
     createdAt: string;
@@ -1118,11 +1121,13 @@ export class RuntimeBridge {
     const request = sessionTargetFileReadSchema.parse(raw);
     active();
     if (
-      this.teamIdentity &&
+      this.isTeamWorkspace &&
       access.principalId !== "morphz-service" &&
       !this.identity!.allows(access)
     )
       throw new DomainError("forbidden", "Runtime 调用身份已撤销。");
+    if (this.pendingTrustedGatewayUpgrade)
+      await this.completeTrustedGatewayUpgrade();
     const route = await this.permissionScope(
       { projectId: request.projectId, conversationId: request.conversationId },
       access,
@@ -1131,15 +1136,13 @@ export class RuntimeBridge {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.config.token}`,
       "Content-Type": "application/json",
-      ...(this.teamIdentity
-        ? { "X-Morphz-Principal": this.principalId(access.principalId) }
-        : {}),
+      ...this.principalHeaders(access),
     };
     const combinedSignal = signal
       ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
       : AbortSignal.timeout(45_000);
     if (
-      this.teamIdentity &&
+      this.usesTrustedGateway &&
       session?.runtimePrincipalId &&
       access.principalId !== "morphz-service"
     ) {
@@ -1490,11 +1493,16 @@ export class RuntimeBridge {
         "Runtime 会话绑定不匹配，无法读取审批方式。",
       );
     const knownPrincipal = this.state.sessions[route.id]?.runtimePrincipalId;
+    const expectedPrincipal = knownPrincipal
+      ? this.usesTrustedGateway
+        ? this.principalId(access.principalId)
+        : knownPrincipal
+      : null;
     if (this.state.sessions[route.id]?.permissionInitializationRequired) {
-      if (knownPrincipal) {
+      if (expectedPrincipal) {
         const principal = z
           .object({
-            principal_id: z.literal(knownPrincipal),
+            principal_id: z.literal(expectedPrincipal),
             session_id: z.literal(route.id),
             context_id: z.literal(session.context_id),
           })
@@ -1521,15 +1529,16 @@ export class RuntimeBridge {
     const preset = permissionPreset(mode);
     const needsAdminStatus =
       !preset &&
-      !this.teamIdentity &&
+      !this.isTeamWorkspace &&
+      (!this.usesTrustedGateway || Boolean(this.config.operatorToken)) &&
       access.principalId === localAccess.principalId &&
       access.actantId === localAccess.actantId;
     const [, defaults, targets] = await Promise.all([
-      knownPrincipal
+      expectedPrincipal
         ? (async () => {
             const principal = z
               .object({
-                principal_id: z.literal(knownPrincipal),
+                principal_id: z.literal(expectedPrincipal),
                 session_id: z.literal(route.id),
                 context_id: z.literal(session.context_id),
               })
@@ -2081,10 +2090,15 @@ export class RuntimeBridge {
         "Runtime 会话绑定不匹配，无法读取模型设置。",
       );
     const knownPrincipal = this.state.sessions[route.id]?.runtimePrincipalId;
-    if (knownPrincipal) {
+    const expectedPrincipal = knownPrincipal
+      ? this.usesTrustedGateway
+        ? this.principalId(access.principalId)
+        : knownPrincipal
+      : null;
+    if (expectedPrincipal) {
       const principal = z
         .object({
-          principal_id: z.literal(knownPrincipal),
+          principal_id: z.literal(expectedPrincipal),
           session_id: z.literal(route.id),
           context_id: z.literal(session.context_id),
         })
@@ -2190,6 +2204,7 @@ export class RuntimeBridge {
     { id: string; version: string; title?: string }[] | null = null;
   private retainedHarnesses:
     { id: string; version: string; title?: string }[] | null = null;
+  private channelInputFormatSupported = false;
   private feeds = new Set<ConversationFeed>();
   private discussionReplyListeners = new Map<string, Set<() => void>>();
   private changedDiscussionReplyOwners = new Set<string>();
@@ -2408,7 +2423,7 @@ export class RuntimeBridge {
         event,
         sessionId,
         inputId,
-        (id) => (this.teamIdentity ? this.principalId(id) : null),
+        (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
       );
       const native = z
         .object({ id: z.string() })
@@ -2685,9 +2700,7 @@ export class RuntimeBridge {
       sessions: () => [sessionId],
       headers: () => ({
         Authorization: "Bearer " + this.config.token,
-        ...(this.teamIdentity
-          ? { "X-Morphz-Principal": this.principalId(access.principalId) }
-          : {}),
+        ...this.principalHeaders(access),
       }),
       request: (path) =>
         this.request(path, "GET", undefined, access, undefined),
@@ -2723,9 +2736,468 @@ export class RuntimeBridge {
       feed?.close();
     };
   }
+  /** Returns the Runtime session ID bound to a non-default (named) channel conversation. */
+  channelSessionId(projectId: string, conversationId: string): string {
+    return this.objectSessionId(projectId, conversationId, false);
+  }
+
+  private async notifyChannelSessionWatchers(
+    sessionId: string,
+    reconnectGap = false,
+  ): Promise<void> {
+    const watchers = this.channelSessionWatchers.get(sessionId);
+    if (!watchers) return;
+    await Promise.allSettled([...watchers].map((wake) => wake(reconnectGap)));
+  }
+
+  /**
+   * Host-only background observer for a bound IM channel session.
+   * Does not require any frontend UI page to be open and never polls an empty
+   * uncreated session on a timer; wakes when `ensureSession` / `enqueuePlatformInput`
+   * activates the session or when `SharedRuntimeChangeObserver` reports changes.
+   */
+  async observeChannelSession(
+    scope: {
+      projectId: string;
+      conversationId: string;
+      initialCursor?: number;
+    },
+    access: AccessContext,
+    handlers: {
+      onStreamDelta?: (delta: {
+        sessionId: string;
+        rootId: string;
+        inputId: string | null;
+        text: string;
+      }) => void | Promise<void>;
+      onFinalOutput: (output: {
+        sessionId: string;
+        eventId: string;
+        sequence: number;
+        rootId: string;
+        inputId: string | null;
+        kind: "reply" | "error";
+        text: string;
+        origin: "im" | "morphz_ui";
+      }) => void | Promise<void>;
+      onApprovalRequired?: (approval: {
+        sessionId: string;
+        eventId: string;
+        sequence: number;
+        rootId: string;
+        inputId: string | null;
+      }) => void | Promise<void>;
+    },
+    onError?: (error: unknown) => void,
+  ): Promise<() => void> {
+    const sessionId = this.objectSession(
+      scope.projectId,
+      null,
+      scope.conversationId,
+      false,
+    );
+    this.state.sessions[sessionId]!.platform = true;
+
+    let closed = false;
+    let feed: ConversationFeed | null = null;
+    let attachPromise: Promise<void> | null = null;
+    let attachAgain = false;
+    let transientRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let sessionMissingInitially = false;
+    let lastHandledSequence = Math.max(0, scope.initialCursor ?? 0);
+    const seenSequences = new Set<number>();
+    let serialQueue = Promise.resolve();
+
+    type RootMeta = { inputId: string | null; origin: "im" | "morphz_ui" };
+    const roots = new Map<string, Promise<RootMeta>>();
+    const cacheRoot = (rootId: string, promise: Promise<RootMeta>) => {
+      roots.delete(rootId);
+      roots.set(rootId, promise);
+      while (roots.size > 200) {
+        const oldest = roots.keys().next().value!;
+        roots.delete(oldest);
+      }
+    };
+    const parseRootMeta = (event: RuntimeEvent): RootMeta | null => {
+      const inputId = payloadString(event, "client_message_id");
+      if (!inputId) return null;
+      const source = platformSourceFromRuntimeRoot(
+        event,
+        sessionId,
+        inputId,
+        (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+      );
+      if (!source) return null;
+      return {
+        inputId,
+        origin: source.channelOrigin ? "im" : "morphz_ui",
+      };
+    };
+    const resolveRootMeta = (rootId: string): Promise<RootMeta> => {
+      const cached = roots.get(rootId);
+      if (cached) {
+        cacheRoot(rootId, cached);
+        return cached;
+      }
+      const lookup = this.platformOutputRoot(sessionId, rootId, access)
+        .then(async (root): Promise<RootMeta> => {
+          const direct = root && parseRootMeta(root);
+          if (direct) return direct;
+          const raw = await this.request(
+            `/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(rootId)}/source`,
+            "GET",
+            undefined,
+            access,
+            undefined,
+          );
+          const { input_event } = z
+            .object({ input_event: eventSchema.nullable() })
+            .parse(raw);
+          const resolved = input_event ? parseRootMeta(input_event) : null;
+          return resolved ?? { inputId: null, origin: "im" };
+        })
+        .catch((): RootMeta => ({ inputId: null, origin: "im" }));
+      cacheRoot(rootId, lookup);
+      return lookup;
+    };
+
+    const strVal = (v: unknown): string => (typeof v === "string" ? v : "");
+
+    const enqueueEvent = (raw: {
+      id: string;
+      timestamp: string;
+      topic: string;
+      type?: string;
+      actor?: string;
+      sequence?: number;
+      payload: Record<string, unknown>;
+    }) => {
+      if (closed || raw.payload.session_id !== sessionId) return;
+      const event: RuntimeEvent = { ...raw, sequence: raw.sequence ?? 0 };
+      if (["chat/user_message", "chat/steering"].includes(event.topic)) {
+        const meta = parseRootMeta(event);
+        if (meta) cacheRoot(event.id, Promise.resolve(meta));
+        return;
+      }
+      const kind: "reply" | "error" | null = [
+        "chat/reply",
+        "chat/outbound_message",
+      ].includes(event.topic)
+        ? "reply"
+        : [
+              "chat/runtime_error",
+              "session/io_state",
+              "runtime/response_protocol_fused",
+              "runtime/response_protocol_error",
+            ].includes(event.topic)
+          ? "error"
+          : null;
+      const visibility = raw.payload.model_output_visibility;
+      const isRelevantChannelEvent =
+        event.topic === "runtime/approval_requested" ||
+        (kind !== null &&
+          !(typeof visibility === "string" && visibility !== "public"));
+      if (typeof raw.sequence !== "number" || !Number.isFinite(raw.sequence)) {
+        // Real Runtime process-local EventBus pushes live WS frames with `sequence`
+        // omitted before/around SQL sequence assignment. Pull durable sequenced events
+        // on demand only for channel-relevant terminal or approval topics.
+        if (isRelevantChannelEvent) {
+          void feed?.sync();
+        }
+        return;
+      }
+      const seq = raw.sequence;
+      if (seq <= lastHandledSequence || seenSequences.has(seq)) return;
+
+      const rootId =
+        ["root_turn_id", "trigger_event_id", "source_turn_id"]
+          .map((key) => raw.payload[key])
+          .find((val): val is string => typeof val === "string") ?? event.id;
+
+      if (event.topic === "runtime/approval_requested") {
+        seenSequences.add(seq);
+        if (seenSequences.size > 1000) {
+          seenSequences.delete(seenSequences.values().next().value!);
+        }
+        serialQueue = serialQueue
+          .then(async () => {
+            if (closed) return;
+            const meta = await resolveRootMeta(rootId);
+            if (closed) return;
+            await handlers.onApprovalRequired?.({
+              sessionId,
+              eventId: event.id,
+              sequence: seq,
+              rootId,
+              inputId: meta.inputId,
+            });
+          })
+          .catch((error) => onError?.(error));
+        return;
+      }
+
+      if (!kind) return;
+      if (typeof visibility === "string" && visibility !== "public") return;
+
+      const text = strVal(
+        raw.payload.text ??
+          raw.payload.error ??
+          raw.payload.message ??
+          (event.topic === "runtime/response_protocol_error"
+            ? raw.payload.reason
+            : undefined),
+      );
+      if (!text) return;
+
+      seenSequences.add(seq);
+      if (seenSequences.size > 1000) {
+        seenSequences.delete(seenSequences.values().next().value!);
+      }
+      serialQueue = serialQueue
+        .then(async () => {
+          if (closed) return;
+          const meta = await resolveRootMeta(rootId);
+          if (closed) return;
+          lastHandledSequence = Math.max(lastHandledSequence, seq);
+          await handlers.onFinalOutput({
+            sessionId,
+            eventId: event.id,
+            sequence: seq,
+            rootId,
+            inputId: meta.inputId,
+            kind,
+            text,
+            origin: meta.origin,
+          });
+        })
+        .catch((error) => onError?.(error));
+    };
+
+    const attachFeed = async (): Promise<void> => {
+      if (closed || feed) return;
+      try {
+        const head = z
+          .object({ latest_sequence: z.number().int().nullable() })
+          .parse(
+            await this.request(
+              `/api/sessions/${encodeURIComponent(sessionId)}/events?limit=1` +
+                (this.supportsCommentDiscussions ? "&head_only=true" : ""),
+              "GET",
+              undefined,
+              access,
+              undefined,
+            ),
+          );
+        if (closed || feed) return;
+        const initialFeedCursor =
+          scope.initialCursor !== undefined
+            ? scope.initialCursor
+            : sessionMissingInitially
+              ? 0
+              : (head.latest_sequence ?? 0);
+        lastHandledSequence = Math.max(lastHandledSequence, initialFeedCursor);
+        feed = new ConversationFeed({
+          authorize: () => {},
+          failed: () => {
+            if (closed) return;
+            onError?.(new Error("通道会话实时流已断开。"));
+          },
+          changed: (snapshot) => {
+            if (closed || !handlers.onStreamDelta) return;
+            for (const msg of snapshot.messages) {
+              if (!msg.id.startsWith("stream:") || !msg.streaming || !msg.text)
+                continue;
+              const rootId = msg.rootId;
+              if (!rootId) continue;
+              const cachedPromise = roots.get(rootId);
+              if (cachedPromise) {
+                void cachedPromise.then((meta) => {
+                  if (!closed)
+                    void handlers.onStreamDelta?.({
+                      sessionId,
+                      rootId,
+                      inputId: meta.inputId,
+                      text: msg.text,
+                    });
+                });
+              } else {
+                void handlers.onStreamDelta({
+                  sessionId,
+                  rootId,
+                  inputId: msg.inputId,
+                  text: msg.text,
+                });
+              }
+            }
+          },
+          url: this.config.url,
+          initialCursor: () => initialFeedCursor,
+          messageLimit: 40,
+          sessions: () => [sessionId],
+          headers: () => ({
+            Authorization: "Bearer " + this.config.token,
+            ...this.principalHeaders(access),
+          }),
+          request: (path) =>
+            this.request(path, "GET", undefined, access, undefined),
+          onEvent: (_id, raw) => enqueueEvent(raw),
+          route: (_id, event) => ({
+            projectId: scope.projectId,
+            conversationId: scope.conversationId,
+            artifactId: null,
+            inputId: null,
+            rootId:
+              ["root_turn_id", "trigger_event_id", "source_turn_id"]
+                .map((key) => event.payload[key])
+                .find((value): value is string => typeof value === "string") ??
+              null,
+          }),
+        });
+        this.feeds.add(feed);
+      } catch (error) {
+        if (closed) return;
+        if (error instanceof UpstreamError && error.status === 404) {
+          // Session has not been created yet; remain completely idle until woken.
+          sessionMissingInitially = true;
+          return;
+        }
+        onError?.(error);
+        if (!transientRetryTimer) {
+          transientRetryTimer = setTimeout(() => {
+            transientRetryTimer = null;
+            void triggerAttach();
+          }, 5000);
+          transientRetryTimer.unref?.();
+        }
+      }
+    };
+
+    const triggerAttach = (): Promise<void> => {
+      if (closed || feed) return Promise.resolve();
+      if (attachPromise) {
+        attachAgain = true;
+        return attachPromise;
+      }
+      attachPromise = Promise.resolve()
+        .then(async () => {
+          do {
+            attachAgain = false;
+            await attachFeed();
+          } while (attachAgain && !closed && !feed);
+        })
+        .finally(() => {
+          attachPromise = null;
+        });
+      return attachPromise;
+    };
+
+    let watcherSet = this.channelSessionWatchers.get(sessionId);
+    if (!watcherSet) {
+      watcherSet = new Set();
+      this.channelSessionWatchers.set(sessionId, watcherSet);
+    }
+    const wake = (reconnectGap?: boolean) =>
+      closed
+        ? Promise.resolve()
+        : !feed
+          ? triggerAttach()
+          : reconnectGap
+            ? feed.sync()
+            : Promise.resolve();
+    watcherSet.add(wake);
+
+    await triggerAttach();
+
+    return () => {
+      closed = true;
+      if (transientRetryTimer) {
+        clearTimeout(transientRetryTimer);
+        transientRetryTimer = null;
+      }
+      const set = this.channelSessionWatchers.get(sessionId);
+      if (set) {
+        set.delete(wake);
+        if (set.size === 0) this.channelSessionWatchers.delete(sessionId);
+      }
+      if (feed) {
+        this.feeds.delete(feed);
+        feed.close();
+        feed = null;
+      }
+    };
+  }
+
+  /** Host-only bounded point read of a specific sequence event for recovery/manual retry. */
+  async readChannelEventForRetry(
+    projectId: string,
+    conversationId: string,
+    sequence: number,
+    access: AccessContext,
+  ): Promise<{ kind: "reply" | "error"; text: string } | null> {
+    const sessionId = this.objectSessionId(projectId, conversationId, false);
+    const afterSequence = Math.max(0, sequence - 1);
+    try {
+      const data = z
+        .object({ events: z.array(eventSchema) })
+        .parse(
+          await this.request(
+            `/api/sessions/${encodeURIComponent(sessionId)}/events?after_sequence=${afterSequence}&limit=10`,
+            "GET",
+            undefined,
+            access,
+            undefined,
+          ),
+        );
+      const match = data.events.find((e) => e.sequence === sequence);
+      if (!match) return null;
+      const kind: "reply" | "error" | null = [
+        "chat/reply",
+        "chat/outbound_message",
+      ].includes(match.topic)
+        ? "reply"
+        : [
+              "chat/runtime_error",
+              "session/io_state",
+              "runtime/response_protocol_fused",
+              "runtime/response_protocol_error",
+            ].includes(match.topic)
+          ? "error"
+          : null;
+      if (!kind) return null;
+      const rawText =
+        match.payload.text ??
+        match.payload.error ??
+        match.payload.message ??
+        (match.topic === "runtime/response_protocol_error"
+          ? match.payload.reason
+          : undefined);
+      if (typeof rawText !== "string" || !rawText) return null;
+      return { kind, text: rawText };
+    } catch (error) {
+      if (error instanceof UpstreamError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   private caller = new AsyncLocalStorage<AccessContext>();
-  get teamIdentity() {
+  get usesTrustedGateway() {
     return this.config.identityMode === "trusted_gateway";
+  }
+  get isTeamWorkspace() {
+    return this.usesTrustedGateway && Boolean(this.identity);
+  }
+  get teamIdentity() {
+    return this.isTeamWorkspace;
+  }
+  private get hasOwnerOperatorAdmin() {
+    return (
+      this.usesTrustedGateway &&
+      !this.isTeamWorkspace &&
+      Boolean(this.config.operatorToken)
+    );
+  }
+  get canAuthorizeRequestApproval() {
+    return !this.usesTrustedGateway || this.hasOwnerOperatorAdmin;
   }
   as<T>(access: AccessContext, action: () => T): T {
     return this.caller.run(access, action);
@@ -2733,7 +3205,7 @@ export class RuntimeBridge {
   private actor() {
     return (
       this.caller.getStore() ??
-      (this.teamIdentity
+      (this.usesTrustedGateway
         ? { principalId: "morphz-service", actantId: "morphz-agent" }
         : localAccess)
     );
@@ -2746,13 +3218,27 @@ export class RuntimeBridge {
         .digest("hex")
     );
   }
+  private principalHeaders(access: AccessContext): Record<string, string> {
+    if (!this.usesTrustedGateway) return {};
+    const headers: Record<string, string> = {
+      "X-Morphz-Principal": this.principalId(access.principalId),
+    };
+    const resolvedName =
+      access.principalId === "morphz-service"
+        ? undefined
+        : this.identity?.resolveHumanPrincipal(access.principalId)?.name?.trim();
+    if (resolvedName && /^[\x20-\x7e]{1,200}$/.test(resolvedName)) {
+      headers["X-Morphz-Principal-Name"] = resolvedName;
+    }
+    return headers;
+  }
   /** Read Runtime-owned evidence through the configured, authenticated bridge.
    * A model or browser cannot choose the Runtime origin or credentials.
    */
   inputEvidenceReader(viewer?: AccessContext): RuntimeInputEvidenceReader {
     return runtimeHttpInputEvidenceReader(
       async (path, runtimePrincipalId) => {
-        if (!this.teamIdentity)
+        if (!this.usesTrustedGateway)
           return this.request(
             path,
             "GET",
@@ -2762,6 +3248,29 @@ export class RuntimeBridge {
             "json",
             true,
           );
+        if (!this.isTeamWorkspace) {
+          const access =
+            viewer ??
+            (runtimePrincipalId
+              ? this.principalId(localAccess.principalId) === runtimePrincipalId
+                ? localAccess
+                : undefined
+              : (this.caller.getStore() ?? localAccess));
+          if (!access)
+            throw new DomainError(
+              "forbidden",
+              "原始 Runtime 发起身份不可用或已撤销。",
+            );
+          return this.request(
+            path,
+            "GET",
+            undefined,
+            access,
+            undefined,
+            "json",
+            true,
+          );
+        }
         // Only a signed Runtime invocation supplies this identity. Map it back
         // to a current Host Human, never elevate a gateway to the operator plane
         // or reclaim Session membership as a side effect of reading evidence.
@@ -2789,7 +3298,7 @@ export class RuntimeBridge {
           true,
         );
       },
-      { sessionScoped: this.teamIdentity },
+      { sessionScoped: this.usesTrustedGateway },
     );
   }
   /** The Platform link is authorized before this reader is called. Runtime
@@ -2905,7 +3414,7 @@ export class RuntimeBridge {
     // The trusted Host has already rechecked the persisted Human and Platform
     // project. The gateway must bind that same Human to this Session before
     // Runtime can attribute the scheduled root to them.
-    if (this.teamIdentity)
+    if (this.usesTrustedGateway)
       await this.request(
         `${base}/principal`,
         "POST",
@@ -3023,7 +3532,7 @@ export class RuntimeBridge {
       );
     const thread = detail.snapshot.thread;
     if (
-      this.teamIdentity &&
+      this.usesTrustedGateway &&
       thread.initiating_principal_id !== this.principalId(admission.principalId)
     )
       throw new DomainError("forbidden", "来源执行的实际发起身份不一致。");
@@ -3081,7 +3590,7 @@ export class RuntimeBridge {
       payload.session_id !== event.admission.sessionId ||
       payload.client_message_id !== event.eventId ||
       payload.principal_id !== event.destination.principalId ||
-      (this.teamIdentity &&
+      (this.usesTrustedGateway &&
         payload.principal_id !==
           this.principalId(event.admission.principalId)) ||
       !matchesTaskSourceRequest(event, accepted.request)
@@ -3508,7 +4017,7 @@ export class RuntimeBridge {
       () => ({
         sessionId: ref.sessionId,
         contextId: session.context_id,
-        principalId: this.teamIdentity
+        principalId: this.usesTrustedGateway
           ? this.principalId(access.principalId)
           : (this.state.sessions[ref.sessionId]?.runtimePrincipalId ??
             access.principalId),
@@ -3531,12 +4040,16 @@ export class RuntimeBridge {
   readonly modelSettings = new RuntimeModelSettings(
     () => this.config,
     (...args) => this.fetchRuntime(...args),
-    () => Boolean(this.host.allowCloudOwnerModelSettings),
+    () =>
+      !this.isTeamWorkspace &&
+      (Boolean(this.host.allowCloudOwnerModelSettings) ||
+        Boolean(this.config.operatorToken)),
   );
   readonly profiles = new RuntimeProfileClient(
     () => this.config,
     (...args) => this.fetchRuntime(...args),
     () => this.publishWorkspaceChange(),
+    () => this.isTeamWorkspace,
   );
   private state: z.infer<typeof storedSchema>;
   private dirtyDeliveries = new Map<string, StoredDelivery>();
@@ -3550,6 +4063,10 @@ export class RuntimeBridge {
   private deliveriesIndexedArray: StoredDelivery[] | null = null;
   private deliveriesIndexedLength = 0;
   private inputAdmissionListeners = new Map<string, Set<() => void>>();
+  private channelSessionWatchers = new Map<
+    string,
+    Set<(reconnectGap?: boolean) => Promise<void>>
+  >();
   // Ephemeral: approvals must be refreshed after restart, never restored as live.
   private attention: ExecutionAttention = { available: false, approvals: [] };
   private attentionReconcileVersion = 0;
@@ -3685,7 +4202,7 @@ export class RuntimeBridge {
   }
   private ensureExecutionObserver() {
     if (!this.executionObserver && !this.stopped) {
-      const access = this.teamIdentity
+      const access = this.usesTrustedGateway
         ? { principalId: "morphz-service", actantId: "morphz-agent" }
         : localAccess;
       this.executionObserver = new SharedRuntimeChangeObserver({
@@ -3697,7 +4214,7 @@ export class RuntimeBridge {
           })),
         headers: () => ({
           Authorization: "Bearer " + this.config.token,
-          ...(this.teamIdentity
+          ...(this.usesTrustedGateway
             ? { "X-Morphz-Principal": this.principalId(access.principalId) }
             : {}),
         }),
@@ -3710,6 +4227,10 @@ export class RuntimeBridge {
           if (plan.history) this.activityHistoryVersion++;
           if (plan.attention) this.attentionHintPending = true;
           for (const sessionId of sessionIds) {
+            void this.notifyChannelSessionWatchers(
+              sessionId,
+              topic === undefined,
+            );
             this.executionChangeVersions.set(
               sessionId,
               (this.executionChangeVersions.get(sessionId) ?? 0) + 1,
@@ -3908,6 +4429,8 @@ export class RuntimeBridge {
     route: HostInvocation,
     allowDelegatedReader: boolean,
   ) => Promise<ToolScope>;
+  private pendingTrustedGatewayUpgrade = false;
+  private trustedGatewayUpgrade?: Promise<void>;
   constructor(
     private store: WorkspaceStore,
     private config: RuntimeConfig,
@@ -3919,8 +4442,6 @@ export class RuntimeBridge {
       allowCloudOwnerModelSettings?: boolean;
     } = {},
   ) {
-    if (this.teamIdentity && !identity)
-      throw new Error("可信网关适配需要应用身份配置。");
     const saved = store.runtimeBridgeState();
     this.state = saved
       ? storedSchema.parse(saved)
@@ -3941,14 +4462,20 @@ export class RuntimeBridge {
           deliveries: [],
         };
     if (saved) store.adoptValidatedRuntimeEvents(saved, this.state);
+    const isOneWayPersonalUpgrade =
+      !this.isTeamWorkspace &&
+      !this.state.identityMode &&
+      config.identityMode === "trusted_gateway";
     if (
       this.state.namespace !== config.namespace ||
       this.state.endpoint !== config.url ||
-      this.state.identityMode !== config.identityMode
+      (this.state.identityMode !== config.identityMode &&
+        !isOneWayPersonalUpgrade)
     )
       throw new Error(
         "Runtime 连接与已保存的对话不匹配，请勿覆盖已有连接配置。",
       );
+    this.pendingTrustedGatewayUpgrade = isOneWayPersonalUpgrade;
     this.state.connected = false;
     for (let index = 0; index < this.state.deliveries.length; index++) {
       const delivery = this.state.deliveries[index]!;
@@ -4408,7 +4935,7 @@ export class RuntimeBridge {
   ) {
     if (scope.runtime.delegation)
       throw new DomainError("forbidden", "委派执行不属于普通线程控制。");
-    const owner = this.teamIdentity
+    const owner = this.usesTrustedGateway
       ? this.principalId(access.principalId)
       : access.principalId;
     const verify = () => {
@@ -4510,7 +5037,7 @@ export class RuntimeBridge {
                 event,
                 scope.runtime.sessionId,
                 inputId,
-                (id) => (this.teamIdentity ? this.principalId(id) : null),
+                (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
               )
             : null;
           if (source) addAssociation(source.projectId, source.conversationId);
@@ -4753,7 +5280,7 @@ export class RuntimeBridge {
             root,
             record.parent_session_id,
             inputId,
-            (id) => (this.teamIdentity ? this.principalId(id) : null),
+            (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
           )
         : null;
     if (
@@ -4884,10 +5411,10 @@ export class RuntimeBridge {
         proof.record.child_session_id !== scope.runtime.sessionId ||
         proof.record.child_context_id !== scope.runtime.contextId ||
         !proof.record.initiating_principal_id ||
-        (this.teamIdentity &&
+        (this.usesTrustedGateway &&
           proof.record.initiating_principal_id !==
             this.principalId(access.principalId)) ||
-        (!this.teamIdentity &&
+        (!this.usesTrustedGateway &&
           this.state.sessions[proof.record.parent_session_id]
             ?.runtimePrincipalId &&
           proof.record.initiating_principal_id !==
@@ -5329,7 +5856,7 @@ export class RuntimeBridge {
       event,
       row.sessionId,
       row.inputId,
-      (id) => (this.teamIdentity ? this.principalId(id) : null),
+      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
     );
     if (
       !source ||
@@ -5361,7 +5888,7 @@ export class RuntimeBridge {
         threadId: row.threadId,
         rootId: row.rootId,
         sourceTurnId: row.sourceTurnId,
-        principalId: this.teamIdentity
+        principalId: this.usesTrustedGateway
           ? this.principalId(access.principalId)
           : (this.state.sessions[row.sessionId]?.runtimePrincipalId ??
             access.principalId),
@@ -5552,7 +6079,7 @@ export class RuntimeBridge {
       viewer: new ExecutionControls(request, () => ({
         sessionId: entry.sessionId,
         contextId: entry.contextId,
-        principalId: this.teamIdentity
+        principalId: this.usesTrustedGateway
           ? this.principalId(access.principalId)
           : (this.state.sessions[entry.sessionId]?.runtimePrincipalId ??
             access.principalId),
@@ -6040,7 +6567,7 @@ export class RuntimeBridge {
         "forbidden",
         "工具调用未绑定到此中心的已授权工作范围。",
       );
-    if (!this.teamIdentity) {
+    if (!this.usesTrustedGateway) {
       // Current Runtime identity, not a Host-local outbox entry. This exact
       // read neither creates a Session nor claims membership on a cold Host.
       const identity = z
@@ -6137,7 +6664,7 @@ export class RuntimeBridge {
       evidence.inputEvent,
       route.session_id,
       scope.inputId,
-      (id) => (this.teamIdentity ? this.principalId(id) : null),
+      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
     );
     if (
       !source ||
@@ -6290,14 +6817,69 @@ export class RuntimeBridge {
     return true;
   }
   private healthConfirmation?: Promise<void>;
+  private completeTrustedGatewayUpgrade(): Promise<void> {
+    if (!this.pendingTrustedGatewayUpgrade) return Promise.resolve();
+    return (this.trustedGatewayUpgrade ??= (async () => {
+      const sessionIds = new Set<string>(Object.keys(this.state.sessions));
+      if (this.platformSessionCandidates) {
+        try {
+          const candidates = await this.platformSessionCandidates(localAccess);
+          const projects = new Set<string>();
+          for (const candidate of candidates.slice(0, 100)) {
+            projects.add(candidate.projectId);
+            sessionIds.add(
+              this.objectSessionId(
+                candidate.projectId,
+                candidate.conversationId,
+                candidate.sharedDefault,
+              ),
+            );
+          }
+          for (const projectId of [...projects].slice(0, 50)) {
+            sessionIds.add(this.platformTaskSessionId(projectId));
+          }
+        } catch {
+          // Best-effort candidate expansion; state.sessions still claimed below.
+        }
+      }
+      const principals = ["morphz-service", localAccess.principalId];
+      for (const sessionId of [...sessionIds].slice(0, 150)) {
+        for (const principal of principals) {
+          const claim = await this.runtimeFetch(
+            `${this.config.url}/api/sessions/${encodeURIComponent(sessionId)}/principal`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${this.config.token}`,
+                "Content-Type": "application/json",
+                "X-Morphz-Principal": this.principalId(principal),
+              },
+              redirect: "error",
+              signal: AbortSignal.timeout(8000),
+            },
+          );
+          if (claim.status === 404) break;
+          if (!claim.ok) throw new UpstreamError(claim.status);
+        }
+        const entry = this.state.sessions[sessionId];
+        if (entry) entry.runtimePrincipalId = this.principalId("morphz-service");
+      }
+      this.state.identityMode = "trusted_gateway";
+      this.pendingTrustedGatewayUpgrade = false;
+      this.save();
+    })().finally(() => {
+      this.trustedGatewayUpgrade = undefined;
+    }));
+  }
   private confirmHealthAfterReadFailure() {
     return (this.healthConfirmation ??= (async () => {
       try {
-        const status = this.teamIdentity
-          ? (await this.observedRead("status", "/api/sessions"), null)
-          : z
-              .object({ model: z.string() })
-              .parse(await this.observedRead("status", "/api/admin/status"));
+        const status =
+          this.usesTrustedGateway && !this.hasOwnerOperatorAdmin
+            ? (await this.observedRead("status", "/api/sessions"), null)
+            : z
+                .object({ model: z.string() })
+                .parse(await this.observedRead("status", "/api/admin/status"));
         this.state.connected = true;
         if (status) this.state.model = status.model;
         this.state.error = "";
@@ -6325,8 +6907,27 @@ export class RuntimeBridge {
     // not an option in a public request/SDK DTO; ordinary calls keep claiming.
     if (readOnlySession && (method !== "GET" || body !== undefined || binary))
       throw new Error("只读 Runtime 核对不能执行写入。");
+    const useOperatorAdmin =
+      this.hasOwnerOperatorAdmin &&
+      (path === "/api/admin" || path.startsWith("/api/admin/"));
+    const sendDelegatedOperatorToken =
+      !useOperatorAdmin &&
+      this.hasOwnerOperatorAdmin &&
+      method === "POST" &&
+      path.endsWith("/io/messages") &&
+      access.principalId === localAccess.principalId &&
+      access.actantId === localAccess.actantId &&
+      Boolean(
+        body &&
+          typeof body === "object" &&
+          "activation" in body &&
+          (body as { activation?: { permission_mode?: unknown } }).activation
+            ?.permission_mode,
+      );
+    if (this.pendingTrustedGatewayUpgrade && !useOperatorAdmin)
+      await this.completeTrustedGatewayUpgrade();
     if (
-      this.teamIdentity &&
+      this.isTeamWorkspace &&
       access.principalId !== "morphz-service" &&
       !this.identity!.allows(access)
     )
@@ -6334,20 +6935,23 @@ export class RuntimeBridge {
     const id = /^\/api\/sessions\/([^/?]+)/.exec(path)?.[1],
       session = id ? this.state.sessions[id] : undefined;
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.config.token}`,
+      Authorization: `Bearer ${useOperatorAdmin ? this.config.operatorToken! : this.config.token}`,
       "Content-Type": binary ? "application/octet-stream" : "application/json",
       ...(binary ? { "X-Morphz-Upload-Offset": String(binary.offset) } : {}),
-      ...(this.teamIdentity
-        ? { "X-Morphz-Principal": this.principalId(access.principalId) }
+      ...(!useOperatorAdmin ? this.principalHeaders(access) : {}),
+      ...(sendDelegatedOperatorToken
+        ? { "X-Morphz-Operator-Token": this.config.operatorToken! }
         : {}),
     };
     // Only the center can assert this mapping. A browser never supplies a Runtime identity.
     // Claiming is idempotent and rechecked on every request, including after revocation.
     if (
-      this.teamIdentity &&
+      this.usesTrustedGateway &&
+      !useOperatorAdmin &&
       !readOnlySession &&
       session?.runtimePrincipalId &&
-      access.principalId !== "morphz-service"
+      access.principalId !== "morphz-service" &&
+      !(method === "POST" && path === `/api/sessions/${id}/principal`)
     ) {
       const claim = await this.runtimeFetch(
         `${this.config.url}/api/sessions/${id}/principal`,
@@ -6546,9 +7150,13 @@ export class RuntimeBridge {
     const details = await inspectRuntimeConnection(
       this.config,
       signal,
-      this.teamIdentity ? this.principalId("morphz-service") : undefined,
+      this.usesTrustedGateway
+        ? this.principalId("morphz-service")
+        : undefined,
       (...args) => this.fetchRuntime(...args),
-      Boolean(this.host.allowCloudOwnerModelSettings),
+      !this.isTeamWorkspace &&
+        (Boolean(this.host.allowCloudOwnerModelSettings) ||
+          this.hasOwnerOperatorAdmin),
     );
     return {
       ...details,
@@ -6963,7 +7571,7 @@ export class RuntimeBridge {
       root,
       sessionId,
       inputId,
-      (id) => (this.teamIdentity ? this.principalId(id) : null),
+      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
     );
     if (
       !source ||
@@ -7216,7 +7824,7 @@ export class RuntimeBridge {
       root,
       sessionId,
       inputId,
-      (id) => (this.teamIdentity ? this.principalId(id) : null),
+      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
     );
     if (
       !source ||
@@ -7309,7 +7917,7 @@ export class RuntimeBridge {
       root,
       sessionId,
       inputId,
-      (id) => (this.teamIdentity ? this.principalId(id) : null),
+      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
     );
     if (
       !source ||
@@ -7354,6 +7962,7 @@ export class RuntimeBridge {
         ...(source.directories?.length
           ? { directories: source.directories }
           : {}),
+        ...(source.channelOrigin ? { channelOrigin: source.channelOrigin } : {}),
         createdAt: source.createdAt,
       };
       return {
@@ -7735,7 +8344,7 @@ export class RuntimeBridge {
           route.sessionId,
           inputId,
           (principal) =>
-            this.teamIdentity ? this.principalId(principal) : null,
+            this.usesTrustedGateway ? this.principalId(principal) : null,
         )
       )
         throw new DomainError(
@@ -7748,7 +8357,8 @@ export class RuntimeBridge {
         root,
         route.sessionId,
         inputId,
-        (principal) => (this.teamIdentity ? this.principalId(principal) : null),
+        (principal) =>
+          this.usesTrustedGateway ? this.principalId(principal) : null,
       );
       if (!source)
         throw new DomainError("forbidden", "原消息的读取权限已变化。");
@@ -8086,6 +8696,7 @@ export class RuntimeBridge {
         ...(source.directories?.length
           ? { directories: source.directories }
           : {}),
+        ...(source.channelOrigin ? { channelOrigin: source.channelOrigin } : {}),
         createdAt: source.createdAt,
       };
       const entry: HistoryEntry = {
@@ -8417,7 +9028,7 @@ export class RuntimeBridge {
             ? thread : readOnly }];
       }
       if (thread.projectId !== null || thread.inputId !== null || thread.conversationId !== null ||
-        thread.initiatingPrincipalId !== (this.teamIdentity ? this.principalId(access.principalId) : access.principalId)) return [];
+        thread.initiatingPrincipalId !== (this.usesTrustedGateway ? this.principalId(access.principalId) : access.principalId)) return [];
       const session = this.state.sessions[thread.sessionId];
       if (!session?.platform || thread.contextId !== this.contextId(session.projectId)) return [];
       const binding = this.state.threadBindings[thread.id];
@@ -8644,7 +9255,7 @@ export class RuntimeBridge {
           !!session?.platform &&
           thread.contextId === this.contextId(session.projectId) &&
           thread.initiatingPrincipalId ===
-            (this.teamIdentity
+            (this.usesTrustedGateway
               ? this.principalId(access.principalId)
               : access.principalId)
         );
@@ -9173,7 +9784,7 @@ export class RuntimeBridge {
           if (this.activityPageReads.size >= 128)
             throw new DomainError("conflict", "活动读取繁忙，请稍后重试。");
           const request = this.as(
-            this.teamIdentity
+            this.usesTrustedGateway
               ? { principalId: "morphz-service", actantId: "morphz-agent" }
               : localAccess,
             async () => {
@@ -9539,7 +10150,7 @@ export class RuntimeBridge {
           const inputId = payloadString(event, "client_message_id");
           const source = inputId
             ? platformSourceFromRuntimeRoot(event, sessionId, inputId, (id) =>
-                this.teamIdentity ? this.principalId(id) : null,
+                this.usesTrustedGateway ? this.principalId(id) : null,
               )
             : null;
           const session = sessionsById.get(sessionId);
@@ -11155,7 +11766,7 @@ export class RuntimeBridge {
   }
   async loadMorePlatformApprovals() {
     await this.as(
-      this.teamIdentity
+      this.usesTrustedGateway
         ? { principalId: "morphz-service", actantId: "morphz-agent" }
         : localAccess,
       () => this.refreshAttention(true),
@@ -11585,7 +12196,7 @@ export class RuntimeBridge {
             `/api/sessions?include_archived=true&limit=50&ids=${encodeURIComponent(JSON.stringify(batch))}`,
             "GET",
             undefined,
-            this.teamIdentity ? access : undefined,
+            this.usesTrustedGateway ? access : undefined,
           ),
         );
         for (const found of parsed.sessions) {
@@ -11800,7 +12411,7 @@ export class RuntimeBridge {
       snapshot.source?.root_turn_id === delivery.rootId &&
       snapshot.source.session_id === delivery.sessionId &&
       snapshot.source.context_id === this.contextId(projectId);
-    const expectedPrincipal = this.teamIdentity
+    const expectedPrincipal = this.usesTrustedGateway
       ? this.principalId(this.actor().principalId)
       : this.state.sessions[delivery.sessionId]?.runtimePrincipalId;
     if (
@@ -12152,6 +12763,11 @@ export class RuntimeBridge {
             ),
           }
         : {}),
+      ...(input.channelOrigin
+        ? {
+            channelOrigin: channelOriginSchema.parse(input.channelOrigin),
+          }
+        : {}),
       sharedDefault: route.sharedDefault,
     };
     let model = input.model;
@@ -12166,7 +12782,23 @@ export class RuntimeBridge {
       model = z
         .object({ model_alias: z.string().optional() })
         .parse(previous.request.activation ?? {}).model_alias;
-    const prepared = workInputRequest(input, model);
+    const previousFormatVersion = previous
+      ? z
+          .object({
+            message: z
+              .object({
+                format: z.object({ version: z.string() }).optional(),
+              })
+              .optional(),
+          })
+          .safeParse(previous.request)
+          .data?.message?.format?.version
+      : undefined;
+    const prepared = workInputRequest(input, model, undefined, undefined, {
+      channelFormat: previous
+        ? previousFormatVersion === "17"
+        : this.channelInputFormatSupported,
+    });
     const activation: Record<string, unknown> = { ...prepared.activation };
     if (previous) {
       const retained =
@@ -12294,6 +12926,8 @@ export class RuntimeBridge {
           JSON.stringify(platformSource.directories) ||
         JSON.stringify(previous.platformSource.scriptGeneration) !==
           JSON.stringify(platformSource.scriptGeneration) ||
+        JSON.stringify(previous.platformSource.channelOrigin) !==
+          JSON.stringify(platformSource.channelOrigin) ||
         previous.platformSource.sharedDefault !==
           platformSource.sharedDefault ||
         JSON.stringify(previous.request) !== JSON.stringify(request)
@@ -12384,6 +13018,7 @@ export class RuntimeBridge {
       this.deliveriesIndexedLength = deliveryIndex + 1;
     }
     this.save(created);
+    void this.notifyChannelSessionWatchers(sessionId);
     if (!newConversation) void this.reconcile();
     return input.id;
   }
@@ -12410,6 +13045,29 @@ export class RuntimeBridge {
       delivery.platformHeld = false;
       this.save(delivery);
       void this.reconcile();
+    }
+  }
+  private repairLegacyChannelDeliveryRequest(delivery: StoredDelivery) {
+    const request = delivery.request as Record<string, unknown>;
+    const message = request.message as Record<string, unknown> | undefined;
+    if (!message || typeof message !== "object") return;
+    const format = message.format as Record<string, unknown> | undefined;
+    const content = message.content as Record<string, unknown> | undefined;
+    const value = content?.value;
+    if (
+      !format ||
+      format.id !== "morphz.application.input" ||
+      format.version !== "1" ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      !("channel_origin" in value)
+    )
+      return;
+    if (this.channelInputFormatSupported) {
+      format.version = "17";
+    } else {
+      delete (value as Record<string, unknown>).channel_origin;
     }
   }
   /** Retry only an unaccepted Platform input owned by this Human. The saved
@@ -12462,6 +13120,7 @@ export class RuntimeBridge {
         "conflict",
         "这条消息已发送或送达状态尚未确认，不能重复投递。",
       );
+    this.repairLegacyChannelDeliveryRequest(delivery);
     delivery.state = "queued";
     delivery.error = null;
     this.save(delivery);
@@ -12535,7 +13194,12 @@ export class RuntimeBridge {
     initialEvaluation?: SessionEvaluationDefaults,
   ) {
     return this.serialSessionPolicy(id, () =>
-      this.ensureSessionPolicy(id, initialEvaluation),
+      this.usesTrustedGateway
+        ? this.as(
+            { principalId: "morphz-service", actantId: "morphz-agent" },
+            () => this.ensureSessionPolicy(id, initialEvaluation),
+          )
+        : this.ensureSessionPolicy(id, initialEvaluation),
     );
   }
   private async ensureSessionPolicy(
@@ -12636,7 +13300,7 @@ export class RuntimeBridge {
         throw new Error("Runtime 会话身份发生变化，已停止发送。");
       binding.runtimePrincipalId = identity.principal_id;
       if (
-        this.teamIdentity &&
+        this.usesTrustedGateway &&
         identity.principal_id !== this.principalId("morphz-service")
       )
         throw new Error("Runtime 未提供可信网关身份，停止发送。");
@@ -12679,6 +13343,7 @@ export class RuntimeBridge {
       delete binding.permissionInitializationRequired;
     }
     this.save();
+    await this.notifyChannelSessionWatchers(id);
   }
   private async readEdgeNodesById(access?: AccessContext) {
     const byId = new Map<string, { name: string | null; status: string | null }>();
@@ -12962,7 +13627,7 @@ export class RuntimeBridge {
         root,
         sessionId,
         delivery.inputId,
-        (id) => (this.teamIdentity ? this.principalId(id) : null),
+        (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
       );
       if (!isDeepStrictEqual(acceptedSource, source)) return;
       const accepted = z
@@ -13197,6 +13862,7 @@ export class RuntimeBridge {
     this.executionObserver = undefined;
     for (const feed of this.feeds) feed.close();
     this.feeds.clear();
+    this.channelSessionWatchers.clear();
     await this.reconciliation;
     await this.busyCompletion;
   }
@@ -13221,7 +13887,7 @@ export class RuntimeBridge {
           const scope = this.reconcileSessions;
           this.reconcileSessions = new Set();
           await this.as(
-            this.teamIdentity
+            this.usesTrustedGateway
               ? { principalId: "morphz-service", actantId: "morphz-agent" }
               : localAccess,
             () => this.tickAsService(scope ?? undefined),
@@ -13252,16 +13918,19 @@ export class RuntimeBridge {
       complete = resolve;
     });
     try {
-      const status = this.teamIdentity
-        ? (await this.observedRead("status", "/api/sessions"),
-          { model: "Runtime 默认模型" })
-        : z
-            .object({ model: z.string() })
-            .passthrough()
-            .parse(await this.observedRead("status", "/api/admin/status"));
+      const status =
+        this.usesTrustedGateway && !this.hasOwnerOperatorAdmin
+          ? (await this.observedRead("status", "/api/sessions"),
+            { model: "Runtime 默认模型" })
+          : z
+              .object({ model: z.string() })
+              .passthrough()
+              .parse(await this.observedRead("status", "/api/admin/status"));
       this.state.connected = true;
       this.state.model = status.model;
       this.state.error = "";
+      if (this.pendingTrustedGatewayUpgrade)
+        await this.completeTrustedGatewayUpgrade();
       let clientMetadataCapability:
         "supported" | "unsupported" | "unavailable" = "unavailable";
       const previousHarnessesKey = JSON.stringify([
@@ -13324,6 +13993,13 @@ export class RuntimeBridge {
               f.definition.id === "morphz.application.input" &&
               f.definition.version === "4",
           );
+        this.channelInputFormatSupported =
+          io.enabled &&
+          io.formats.some(
+            (format) =>
+              format.definition.id === "morphz.application.input" &&
+              format.definition.version === "17",
+          );
       } catch (error) {
         // A missing endpoint is an older Runtime contract. A timeout or 5xx
         // is not evidence of that: keep the original queued input for retry.
@@ -13335,6 +14011,7 @@ export class RuntimeBridge {
         this.state.directedInput = false;
         this.state.commentDiscussions = false;
         this.state.browserEdge = false;
+        this.channelInputFormatSupported = false;
         this.loadedHarnesses = null;
         this.retainedHarnesses = null;
       }
@@ -13491,7 +14168,7 @@ export class RuntimeBridge {
               );
             for (const upload of delivery.resourceUploads) {
               if (upload.ready) continue;
-              const access = this.teamIdentity ? author : this.actor();
+              const access = this.usesTrustedGateway ? author : this.actor();
               let bytes: Buffer;
               if (upload.assetId) {
                 if (!this.messageAttachments)
@@ -13580,7 +14257,7 @@ export class RuntimeBridge {
                 `/api/sessions/${delivery.sessionId}/${delivery.request.io_version === "1" ? "io/messages" : "messages"}`,
                 "POST",
                 delivery.request,
-                this.teamIdentity ? author : undefined,
+                this.usesTrustedGateway ? author : undefined,
               ),
             );
           if (isDirectedContinuation(delivery.platformSource.continuation)) {

@@ -673,10 +673,16 @@ function changed(
   after: NavigationRevisions,
   names: (keyof NavigationRevisions)[],
 ) {
-  for (const name of ["projects", "conversations", "tasks", "access"] as const)
+  for (const name of [
+    "projects",
+    "conversations",
+    "tasks",
+    "access",
+    "channels",
+  ] as const)
     assert.equal(
       after[name],
-      before[name] + (names.includes(name) ? 1 : 0),
+      (before[name] ?? 0) + (names.includes(name) ? 1 : 0),
       `revision ${name}`,
     );
 }

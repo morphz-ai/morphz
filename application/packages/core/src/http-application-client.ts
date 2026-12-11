@@ -1152,6 +1152,84 @@ export class HttpApplicationClient {
         headers["X-Desktop-Key"] = String(p.key);
         break;
       }
+      case "channels.catalog":
+        path = "/api/platform/channels/catalog";
+        break;
+      case "channels.list": {
+        const p = fields(params ?? {});
+        path =
+          "/api/platform/channels/accounts?" +
+          query({
+            limit: p.limit,
+            afterUpdatedAt: p.afterUpdatedAt,
+            afterAccountId: p.afterAccountId,
+          });
+        break;
+      }
+      case "channels.get": {
+        const p = fields(params);
+        if (typeof p.conversationId === "string" && p.conversationId) {
+          path =
+            "/api/platform/channels/accounts?" +
+            query({ conversationId: p.conversationId });
+        } else {
+          path = `/api/platform/channels/accounts/${encodeURIComponent(String(p.accountId))}`;
+        }
+        break;
+      }
+      case "channels.update":
+        path = "/api/platform/channels/accounts/update";
+        post(params);
+        break;
+      case "channels.delete":
+        path = "/api/platform/channels/accounts/delete";
+        post(params);
+        break;
+      case "channels.claim.manual":
+        path = "/api/platform/channels/accounts/claim";
+        post(params);
+        break;
+      case "channels.claim.regenerate":
+        path = "/api/platform/channels/accounts/claim-code";
+        post(params);
+        break;
+      case "channels.login.start":
+        path = "/api/platform/channels/logins";
+        post(params);
+        break;
+      case "channels.login.get": {
+        const p = fields(params);
+        path = `/api/platform/channels/logins/${encodeURIComponent(String(p.loginId))}`;
+        break;
+      }
+      case "channels.login.verify-code": {
+        const p = fields(params);
+        path = `/api/platform/channels/logins/${encodeURIComponent(String(p.loginId))}/verify-code`;
+        post({ code: p.code });
+        break;
+      }
+      case "channels.login.cancel": {
+        const p = fields(params);
+        path = `/api/platform/channels/logins/${encodeURIComponent(String(p.loginId))}/cancel`;
+        post({});
+        break;
+      }
+      case "channels.deliveries.list": {
+        const p = fields(params);
+        path =
+          `/api/platform/channels/accounts/${encodeURIComponent(String(p.accountId))}/deliveries?` +
+          query({
+            limit: p.limit,
+            afterCreatedAt: p.afterCreatedAt,
+            afterDeliveryId: p.afterDeliveryId,
+            runtimeInputId: p.runtimeInputId,
+          });
+        break;
+      }
+      case "channels.deliveries.retry":
+        path = "/api/platform/channels/deliveries/retry";
+        post(params);
+        break;
       default:
         throw new Error("不支持这个应用操作。");
     }

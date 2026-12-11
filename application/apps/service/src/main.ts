@@ -240,7 +240,7 @@ const hostTools = config
       dataDirectory(),
       port,
       config.namespace,
-      runtime!.teamIdentity,
+      runtime!.isTeamWorkspace,
     )
   : undefined;
 const server = createAppServer(store, {
@@ -273,6 +273,7 @@ const server = createAppServer(store, {
   uiPackages: domains.uiPackages,
   cognitiveApps: domains.cognitiveApps,
   notifications: domains.notifications,
+  channels: domains.channels,
   platformTaskRuns: domains.taskRuns(runtime),
   speech: new SpeechService(process.env.DOUBAO_API_KEY),
   agentTools:
@@ -305,6 +306,7 @@ server.listen(port, bindHost, () => {
   );
   runtime?.start();
   bookmarkAgent?.dispatcher.start();
+  void bookmarkAgent?.channels.start();
 });
 server.on("error", (error) => {
   console.error(error.message);
@@ -320,6 +322,7 @@ function stop() {
   server.close(() => {
     void (async () => {
       await identityReload;
+      await bookmarkAgent?.channels.stop();
       await bookmarkAgent?.dispatcher.stop();
       await runtime?.stop();
       await domains.close();

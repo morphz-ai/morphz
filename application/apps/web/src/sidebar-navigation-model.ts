@@ -123,6 +123,12 @@ export function sidebarPresentationApplications(
 export function sidebarCapabilityForKey(
   key: string,
 ): SidebarNavigationCapability | undefined {
+  if (key === DIALOGUE_SIDEBAR_KEY) {
+    return {
+      expandable: true,
+      maxDepth: 2,
+    };
+  }
   if (key === PROJECTS_SIDEBAR_KEY) {
     return {
       expandable: true,

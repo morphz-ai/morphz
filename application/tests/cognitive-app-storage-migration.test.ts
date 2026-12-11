@@ -21,7 +21,16 @@ const v9Hash =
   "95bd108425eacc274efd75837ea7f47e5dcea853d4c23128171efe87e18f0161";
 const v11Hash =
   "d4b180364680faffd2956dc079b3f0838ef31c9252e2aa975df8d4d05455837d";
-const v12Sql = platformSchemaSql.replace(
+const v13Sql = platformSchemaSql
+  .replace(
+    /\n-- BEGIN dialogue-channels-v14\n[\s\S]*?-- END dialogue-channels-v14\n?$/,
+    "",
+  )
+  .replace(
+    /,\n  channels_revision BIGINT NOT NULL DEFAULT 0 CHECK \(channels_revision >= 0\)/,
+    "",
+  );
+const v12Sql = v13Sql.replace(
   /\n-- BEGIN performance-indexes-v13\n[\s\S]*?-- END performance-indexes-v13\n?$/,
   "",
 );
@@ -316,7 +325,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     skip: backend === "postgres" && !process.env.MORPHZ_TEST_POSTGRES_URL,
   };
   test(
-    `cognitive ${backend} fresh initialization is v13 and concurrent-safe`,
+    `cognitive ${backend} fresh initialization is v14 and concurrent-safe`,
     options,
     async () => {
       await isolated(backend, async (h) => {
@@ -326,7 +335,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           "SELECT version,schema_sha256 FROM platform_schema_version",
         );
         assert.equal(rows.length, 1);
-        assert.equal(Number(rows[0]!.version), 13);
+        assert.equal(Number(rows[0]!.version), 14);
         assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
         for (const table of cognitiveTables)
           assert.equal((await h.q.all(`SELECT * FROM ${table}`)).length, 0);
@@ -335,7 +344,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
   );
   for (const version of [9, 10] as const)
     test(
-      `cognitive ${backend} v${version} upgrades to v13 preserving exact originals and reopens`,
+      `cognitive ${backend} v${version} upgrades to v14 preserving exact originals and reopens`,
       options,
       async () => {
         await isolated(backend, async (h) => {
@@ -362,7 +371,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             const rows = await h.q.all(
               "SELECT version,schema_sha256 FROM platform_schema_version",
             );
-            assert.equal(Number(rows[0]!.version), 13);
+            assert.equal(Number(rows[0]!.version), 14);
             assert.equal(rows[0]!.schema_sha256, schemaHash(platformSchemaSql));
             assert.deepEqual(
               await h.q.all("SELECT * FROM profile_avatar_versions"),
@@ -422,7 +431,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
                 .version,
             ),
-            13,
+            14,
           );
         }
       }),
@@ -556,7 +565,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
     },
   );
   test(
-    `cognitive ${backend} rejects future markers forged v13 hashes and interrupted schemas`,
+    `cognitive ${backend} rejects future markers forged v14 hashes and interrupted schemas`,
     options,
     async () => {
       await isolated(backend, async (h) => {
@@ -564,17 +573,17 @@ for (const backend of ["sqlite", "postgres"] as const) {
         await store.close();
         const conflict = (error: unknown) =>
           error instanceof PlatformStorageError && error.code === "conflict";
-        await h.q.all("UPDATE platform_schema_version SET version=14");
+        await h.q.all("UPDATE platform_schema_version SET version=15");
         await assert.rejects(h.open(), conflict);
         assert.equal(
           Number(
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          14,
+          15,
         );
         await h.q.all(
-          "UPDATE platform_schema_version SET version=13,schema_sha256=?",
+          "UPDATE platform_schema_version SET version=14,schema_sha256=?",
           [hash],
         );
         await assert.rejects(h.open(), conflict);
@@ -597,7 +606,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             (await h.q.all("SELECT version FROM platform_schema_version"))[0]!
               .version,
           ),
-          13,
+          14,
         );
       });
     },

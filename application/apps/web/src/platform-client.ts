@@ -60,6 +60,7 @@ import {
   textQuotesSchema,
   type TextQuote,
 } from "../../../packages/core/src/text-quotes.js";
+import { channelOriginSchema } from "../../../packages/core/src/channels.js";
 import {
   directoryGrantSchema,
   localFileReferenceSchema,
@@ -302,6 +303,7 @@ export const platformHistorySchema = z.object({
       directories: z.array(directoryGrantSchema).max(8).optional(),
       model: z.string().trim().min(1).max(256).optional(),
       reasoningEffort: reasoningEffortSchema.optional(),
+      channelOrigin: channelOriginSchema.optional(),
       createdAt: isoTime,
     }),
   ),

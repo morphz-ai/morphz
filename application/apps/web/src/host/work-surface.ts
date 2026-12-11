@@ -77,6 +77,7 @@ export type WorkSurfaceInput<
   conversationDrafts: Readonly<Record<string, Draft>>;
   restoredPlace: { artifactId: string | null } | null;
   cognitiveSurface?: CognitiveWorkSurface | null;
+  activeChannelConversation?: Workspace["conversations"][number] | null;
 };
 
 /** Derive the visible work surface without changing its objects or routing.
@@ -94,6 +95,7 @@ export function deriveWorkSurface<
   conversationDrafts,
   restoredPlace,
   cognitiveSurface,
+  activeChannelConversation,
 }: WorkSurfaceInput<Draft, Script>) {
   const personalSpace = (kind: "desk" | "inbox" | "dialogue") =>
     state?.projects.find(
@@ -115,6 +117,25 @@ export function deriveWorkSurface<
               ) ??
               state?.projects.find((p) => spaceKind(p) === "project") ??
               personalSpace("desk"));
+  const selectedDialogueChannelId =
+    prefs.view === "dialogue" && navigationProject?.kind === "dialogue"
+      ? prefs.selectedConversations?.[navigationProject.id]
+      : undefined;
+  const selectedDialogueChannel =
+    selectedDialogueChannelId &&
+    navigationProject?.kind === "dialogue" &&
+    selectedDialogueChannelId !== navigationProject.id
+      ? (state?.conversations.find(
+          (c) =>
+            c.projectId === navigationProject.id &&
+            c.id === selectedDialogueChannelId,
+        ) ??
+        (activeChannelConversation &&
+        activeChannelConversation.projectId === navigationProject.id &&
+        activeChannelConversation.id === selectedDialogueChannelId
+          ? activeChannelConversation
+          : undefined))
+      : undefined;
   // An open object owns the next input; it does not retarget the shared
   // conversation or any already admitted activation.
   const deliveredProduction =
@@ -142,10 +163,12 @@ export function deriveWorkSurface<
           p.id ===
           state.artifacts.find((a) => a.id === prefs.artifactId)?.projectId,
       ) ??
-      (navigationProject &&
-      ["dialogue", "inbox"].includes(navigationProject.kind ?? "")
-        ? personalSpace("desk")
-        : navigationProject));
+      (selectedDialogueChannel
+        ? navigationProject
+        : navigationProject &&
+            ["dialogue", "inbox"].includes(navigationProject.kind ?? "")
+          ? personalSpace("desk")
+          : navigationProject));
   const sharedDefault = !teamAuthentication;
   const defaultConversation = sharedDefault
     ? personalSpace("dialogue")?.id
@@ -203,6 +226,7 @@ export function deriveWorkSurface<
       )
     : undefined;
   const selectedConversation =
+    selectedDialogueChannel ??
     state?.conversations.find(
       (c) =>
         prefs.view === "projects" &&
@@ -210,7 +234,8 @@ export function deriveWorkSurface<
         c.projectId === navigationProject?.id &&
         c.id === prefs.selectedConversations?.[navigationProject?.id ?? ""] &&
         (!sharedDefault || c.id !== navigationProject?.id),
-    ) ?? state?.conversations.find((c) => c.id === defaultConversation);
+    ) ??
+    state?.conversations.find((c) => c.id === defaultConversation);
   const pendingConversation =
     prefs.view === "projects" && prefs.projectOpen
       ? conversationDrafts[navigationProject?.id ?? ""]

@@ -20,6 +20,7 @@ CREATE TABLE navigation_heads (
   conversations_revision BIGINT NOT NULL DEFAULT 0 CHECK (conversations_revision >= 0),
   tasks_revision BIGINT NOT NULL DEFAULT 0 CHECK (tasks_revision >= 0),
   access_revision BIGINT NOT NULL DEFAULT 0 CHECK (access_revision >= 0),
+  channels_revision BIGINT NOT NULL DEFAULT 0 CHECK (channels_revision >= 0),
   FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
 );
 
@@ -767,3 +768,112 @@ CREATE INDEX task_run_links_stop_pending ON task_run_links(tenant_id, sequence) 
 CREATE INDEX task_run_links_control_pending ON task_run_links(tenant_id, sequence) WHERE bridge_control_pending IS NOT NULL;
 CREATE INDEX task_run_links_watched ON task_run_links(tenant_id, sequence) WHERE bridge_paused = 0 AND bridge_source_stopped = 0 AND bridge_stop_requested = 0 AND bridge_control_pending IS NULL;
 -- END performance-indexes-v13
+
+-- BEGIN dialogue-channels-v14
+-- Trusted host ledger mapping external/internal subjects to Runtime principals.
+CREATE TABLE principal_identities (
+  tenant_id TEXT NOT NULL,
+  identity_id TEXT NOT NULL,
+  platform_principal_id TEXT NOT NULL,
+  runtime_principal_id TEXT NOT NULL,
+  subject_kind TEXT NOT NULL CHECK (subject_kind IN ('owner','member','family_member','external_peer','channel_group')),
+  provider_kind TEXT NOT NULL CHECK (provider_kind IN ('local','team','wechat','wecom','feishu','dingtalk','telegram','discord')),
+  provider_account_id TEXT NOT NULL,
+  external_subject_id TEXT NOT NULL,
+  display_name TEXT,
+  verified_by TEXT NOT NULL CHECK (verified_by IN ('host_bootstrap','qr_user_info','claim_code','manual_owner','team_operator')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  revoked_at TEXT,
+  PRIMARY KEY (tenant_id, identity_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
+);
+CREATE UNIQUE INDEX principal_identities_active_external ON principal_identities(tenant_id, provider_kind, provider_account_id, external_subject_id) WHERE revoked_at IS NULL;
+CREATE INDEX principal_identities_by_platform ON principal_identities(tenant_id, platform_principal_id, revoked_at, identity_id);
+CREATE INDEX principal_identities_by_runtime ON principal_identities(tenant_id, runtime_principal_id, revoked_at, identity_id);
+
+CREATE TABLE channel_accounts (
+  tenant_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  owner_principal_id TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('wechat','wecom','feishu','dingtalk','telegram','discord')),
+  external_account_id TEXT NOT NULL,
+  display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 180),
+  credential_ref TEXT NOT NULL,
+  owner_identity_id TEXT,
+  owner_peer_id TEXT,
+  claim_code_hash TEXT CHECK (claim_code_hash IS NULL OR length(claim_code_hash) = 64),
+  claim_expires_at TEXT,
+  status TEXT NOT NULL CHECK (status IN ('connecting','online','reconnecting','paused','auth_expired','error','stopped')),
+  auto_reply BIGINT NOT NULL DEFAULT 1 CHECK (auto_reply IN (0,1)),
+  sync_ui_replies BIGINT NOT NULL DEFAULT 1 CHECK (sync_ui_replies IN (0,1)),
+  allow_external_peers BIGINT NOT NULL DEFAULT 0 CHECK (allow_external_peers IN (0,1)),
+  allow_groups BIGINT NOT NULL DEFAULT 0 CHECK (allow_groups IN (0,1)),
+  conversation_id TEXT NOT NULL,
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  last_error TEXT CHECK (last_error IS NULL OR length(last_error) <= 500),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT,
+  PRIMARY KEY (tenant_id, account_id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id),
+  FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations(tenant_id, conversation_id),
+  FOREIGN KEY (tenant_id, owner_identity_id) REFERENCES principal_identities(tenant_id, identity_id)
+);
+CREATE UNIQUE INDEX channel_accounts_active_external ON channel_accounts(tenant_id, owner_principal_id, channel, external_account_id) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX channel_accounts_active_conversation ON channel_accounts(tenant_id, conversation_id) WHERE deleted_at IS NULL;
+CREATE INDEX channel_accounts_by_owner ON channel_accounts(tenant_id, owner_principal_id, updated_at DESC, account_id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX channel_accounts_by_channel_external ON channel_accounts(tenant_id, channel, external_account_id, account_id) WHERE deleted_at IS NULL;
+CREATE INDEX channel_accounts_active_by_status ON channel_accounts(tenant_id, account_id) WHERE deleted_at IS NULL AND status <> 'paused';
+
+CREATE TABLE channel_peer_bindings (
+  tenant_id TEXT NOT NULL,
+  binding_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('owner_dm','family_dm','family_group','external_dm','group')),
+  peer_id TEXT NOT NULL,
+  peer_name TEXT,
+  identity_id TEXT NOT NULL,
+  runtime_principal_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('active','muted','blocked')),
+  last_inbound_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, binding_id),
+  FOREIGN KEY (tenant_id, account_id) REFERENCES channel_accounts(tenant_id, account_id),
+  FOREIGN KEY (tenant_id, identity_id) REFERENCES principal_identities(tenant_id, identity_id),
+  FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations(tenant_id, conversation_id),
+  FOREIGN KEY (tenant_id, project_id) REFERENCES projects(tenant_id, project_id)
+);
+CREATE UNIQUE INDEX channel_peer_bindings_unique_peer ON channel_peer_bindings(tenant_id, account_id, scope, peer_id);
+CREATE INDEX channel_peer_by_conv ON channel_peer_bindings(tenant_id, conversation_id, state, binding_id);
+
+CREATE TABLE channel_deliveries (
+  tenant_id TEXT NOT NULL,
+  delivery_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('inbound','outbound')),
+  external_message_id TEXT,
+  runtime_session_id TEXT,
+  runtime_input_id TEXT,
+  runtime_event_seq BIGINT,
+  origin TEXT NOT NULL CHECK (origin IN ('im','morphz_ui')),
+  state TEXT NOT NULL CHECK (state IN ('pending','streaming','delivered','quarantined','failed')),
+  peer_id TEXT,
+  delivery_mode TEXT CHECK (delivery_mode IS NULL OR delivery_mode IN ('typing','progress_chunk','final_reply','error_notice','proactive_text')),
+  reply_to_message_id TEXT,
+  error_class TEXT CHECK (error_class IS NULL OR length(error_class) <= 200),
+  attempt_count BIGINT NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, delivery_id),
+  FOREIGN KEY (tenant_id, account_id) REFERENCES channel_accounts(tenant_id, account_id)
+);
+CREATE UNIQUE INDEX channel_deliveries_inbound_dedup ON channel_deliveries(tenant_id, account_id, direction, external_message_id) WHERE direction = 'inbound' AND external_message_id IS NOT NULL;
+CREATE UNIQUE INDEX channel_deliveries_outbound_dedup ON channel_deliveries(tenant_id, account_id, runtime_session_id, runtime_event_seq) WHERE direction = 'outbound' AND runtime_session_id IS NOT NULL AND runtime_event_seq IS NOT NULL;
+CREATE INDEX channel_deliveries_by_account ON channel_deliveries(tenant_id, account_id, created_at DESC, delivery_id DESC);
+CREATE INDEX channel_deliveries_by_input ON channel_deliveries(tenant_id, account_id, direction, runtime_input_id, created_at DESC, delivery_id DESC) WHERE runtime_input_id IS NOT NULL;
+CREATE INDEX channel_deliveries_pending ON channel_deliveries(tenant_id, updated_at, delivery_id) WHERE state IN ('pending','streaming');
+-- END dialogue-channels-v14

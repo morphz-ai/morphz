@@ -6,6 +6,7 @@ export const desktopIdentity = Object.freeze({
   name: "Morphz",
   bundleId: "ai.morphz.desktop",
   helperBundleId: "ai.morphz.desktop.helper",
+  runtimeId: "ai.morphz.runtime",
 });
 
 const helperSuffixes = [

@@ -24,7 +24,7 @@ const {
   ClipboardItem,
   safeStorage,
 } = require("electron");
-const { join, isAbsolute } = require("node:path");
+const { join, isAbsolute, resolve } = require("node:path");
 const { tmpdir } = require("node:os");
 const { lstatSync, writeFileSync } = require("node:fs");
 const {
@@ -58,7 +58,10 @@ const { registerDesktopShutdown } = require("./shutdown.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
 const { CloudSessionManager } = require("./cloud-session.cjs");
 const { CloudEdgeManager } = require("./cloud-edge-manager.cjs");
-const { ManagedRuntimeManager } = require("./managed-runtime.cjs");
+const {
+  ManagedRuntimeManager,
+  devRuntimeBinaryCandidates,
+} = require("./managed-runtime.cjs");
 const {
   restorePath,
   emptyPage,
@@ -487,6 +490,13 @@ else {
       managedRuntime = new ManagedRuntimeManager({
         resourcesPath: process.resourcesPath,
         env: process.env,
+        binaryCandidates:
+          !app.isPackaged || developmentBundle
+            ? devRuntimeBinaryCandidates(
+                resolve(__dirname, "../../.."),
+                process.platform,
+              )
+            : undefined,
       });
 
       const onPowerResume = async () => {

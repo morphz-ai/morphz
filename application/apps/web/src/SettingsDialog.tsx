@@ -4,12 +4,18 @@ import {
   Bell,
   Cloud,
   Keyboard,
+  MessageSquare,
   Palette,
   Plug,
   Settings2,
   UserRound,
 } from "lucide-react";
 import { ProfileEditor } from "./ProfileEditor.js";
+import type {
+  ChannelAccountView,
+  ChannelKind,
+} from "../../../packages/core/src/channels.js";
+import { SettingsChannelsSection } from "./channels/SettingsChannelsSection.js";
 import type { ProfileController } from "./useProfile.js";
 import type { WorkspaceClient } from "./client.js";
 import { ModelSettings } from "./ModelSettings.js";
@@ -36,6 +42,7 @@ export type SettingsSection =
   | "appearance"
   | "input"
   | "notifications"
+  | "channels"
   | "connection"
   | "cloud";
 
@@ -50,6 +57,8 @@ export function SettingsDialog({
   onPreviewWelcome,
   onStartTour,
   composerPreferences,
+  onOpenChannelConversation,
+  onStartChannelOnboarding,
 }: {
   client: WorkspaceClient;
   initialSection?: SettingsSection;
@@ -61,6 +70,11 @@ export function SettingsDialog({
   onPreviewWelcome?: () => void;
   onStartTour?: () => void;
   composerPreferences?: ComposerPreferences;
+  onOpenChannelConversation?: (account: ChannelAccountView) => void;
+  onStartChannelOnboarding?: (options?: {
+    channel?: ChannelKind;
+    account?: ChannelAccountView;
+  }) => void;
 }) {
   const sections = [
     ...(profile
@@ -72,6 +86,7 @@ export function SettingsDialog({
     { id: "appearance" as const, label: "外观", icon: Palette },
     { id: "input" as const, label: "输入", icon: Keyboard },
     { id: "notifications" as const, label: "通知", icon: Bell },
+    { id: "channels" as const, label: "消息通道", icon: MessageSquare },
     { id: "connection" as const, label: "智能体连接", icon: Plug },
     ...(typeof window !== "undefined" &&
     (window.morphzDesktop?.cloud ||
@@ -93,9 +108,15 @@ export function SettingsDialog({
   const [modelBusy, setModelBusy] = useState(false);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
+  const [channelsBusy, setChannelsBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [, setProfileBusy] = useState(false);
-  const busy = modelBusy || connectionBusy || notificationBusy || cloudBusy;
+  const busy =
+    modelBusy ||
+    connectionBusy ||
+    notificationBusy ||
+    channelsBusy ||
+    cloudBusy;
   const content = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null),
     titleId = useId();
@@ -407,6 +428,23 @@ export function SettingsDialog({
               <NotificationPreferences
                 client={client}
                 onBusy={setNotificationBusy}
+              />
+            </div>
+          )}
+          {visited.includes("channels") && (
+            <div hidden={active !== "channels"}>
+              <SettingsChannelsSection
+                active={active === "channels"}
+                revision={client.domainChangeRevisions.channels}
+                onBusy={setChannelsBusy}
+                onOpenConversation={(account) => {
+                  onClose();
+                  onOpenChannelConversation?.(account);
+                }}
+                onStartOnboarding={(options) => {
+                  onClose();
+                  onStartChannelOnboarding?.(options);
+                }}
               />
             </div>
           )}

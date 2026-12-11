@@ -713,6 +713,7 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
     "外观",
     "输入",
     "通知",
+    "消息通道",
     "智能体连接",
   ]);
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();

@@ -59,6 +59,18 @@ import {
 } from "./cognitive-app-input-source.js";
 import { coherentCognitiveAppInput } from "../../core/src/cognitive-app-object-locator.js";
 import { coherentCognitiveAppApplicationInput } from "../../core/src/cognitive-app-application-target.js";
+import { ApplicationUnavailable } from "../../core/src/application-api.js";
+import {
+  STATIC_CHANNEL_CATALOG,
+  channelAccountsListRequestSchema,
+  channelAccountGetRequestSchema,
+  channelDeliveriesListRequestSchema,
+} from "../../core/src/channels.js";
+import {
+  ChannelGatewaySupervisor,
+  type ChannelGatewayEndpoint,
+} from "./channel-gateway-supervisor.js";
+import { ChannelRouter } from "./channel-router.js";
 import {
   embeddedApplicationInstanceIds,
   sealEmbeddedApplicationInstances,
@@ -267,6 +279,11 @@ export async function openApplicationDomainsHost(
       s3Client?: S3Client;
     };
     cognitiveApps?: CognitiveAppHostOptions;
+    channels?: {
+      binaryPath?: string;
+      resourcesPath?: string;
+      externalEndpoint?: ChannelGatewayEndpoint;
+    };
   } = {},
 ) {
   const tenantId = workspace.identity();
@@ -330,7 +347,7 @@ export async function openApplicationDomainsHost(
         };
         if (!(await humanIsCurrent(access))) return null;
         if (
-          runtime.teamIdentity &&
+          (runtime.usesTrustedGateway ?? runtime.teamIdentity) &&
           runtime.principalId(access.principalId) !== runtimePrincipalId
         )
           return null;
@@ -384,7 +401,7 @@ export async function openApplicationDomainsHost(
             if (
               !runtimeAgentId ||
               admission.tenantId !== tenantId ||
-              (runtime.teamIdentity &&
+              ((runtime.usesTrustedGateway ?? runtime.teamIdentity) &&
                 runtime.principalId(admission.principalId) !==
                   runtimePrincipalId)
             )
@@ -524,6 +541,7 @@ export async function openApplicationDomainsHost(
         authority: RuntimePlatformAuthority;
         resolveActor: PlatformAuthorityVerifier["resolveActor"];
         dispatcher: PlatformTaskRunDispatcher;
+        channels: ChannelRouter;
       }
     | undefined;
   const verifier = human.verifier({
@@ -983,6 +1001,17 @@ export async function openApplicationDomainsHost(
       ...(options.cognitiveApps ? { config: options.cognitiveApps } : {}),
     });
     cognitiveHost.start();
+    const channelSupervisor = new ChannelGatewaySupervisor({
+      dataDir: join(directory, "morphlink"),
+      binaryPath: options.channels?.binaryPath,
+      resourcesPath: options.channels?.resourcesPath,
+      externalEndpoint: options.channels?.externalEndpoint,
+      shouldStayRunning: () =>
+        activeAgent?.channels.shouldStayRunning() ?? false,
+      onReady: () => {
+        void activeAgent?.channels.handleSupervisorReady();
+      },
+    });
     return {
       cognitiveApps: {
         authority: human,
@@ -1156,6 +1185,7 @@ export async function openApplicationDomainsHost(
                 "script-studio": finalStudio,
                 reader: finalReader,
                 bookmarks: finalBookmarks,
+                channels: after.domainVersions.channels ?? "",
                 runtime: "",
                 ocr: "",
                 "composer-preferences": "",
@@ -1231,6 +1261,206 @@ export async function openApplicationDomainsHost(
         ? { authority: human, service: uiPackages }
         : undefined,
       notifications,
+      channels: {
+        catalog: async () => {
+          if (activeAgent?.channels) return activeAgent.channels.catalog();
+          const availability = channelSupervisor.availability();
+          return {
+            available: availability.available,
+            ...(availability.available
+              ? {}
+              : { unavailableReason: availability.reason }),
+            channels: [...STATIC_CHANNEL_CATALOG],
+          };
+        },
+        listAccounts: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (activeAgent?.channels)
+            return activeAgent.channels.listAccounts(access, raw, assertActive);
+          const req = channelAccountsListRequestSchema.parse(raw ?? {});
+          return human.withSession(access, assertActive, (actor) =>
+            platform.listChannelAccounts(actor, {
+              limit: req.limit,
+              ...(req.afterUpdatedAt && req.afterAccountId
+                ? {
+                    after: {
+                      updatedAt: req.afterUpdatedAt,
+                      accountId: req.afterAccountId,
+                    },
+                  }
+                : {}),
+            }),
+          );
+        },
+        getAccount: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (activeAgent?.channels)
+            return activeAgent.channels.getAccount(access, raw, assertActive);
+          const req = channelAccountGetRequestSchema.parse(raw);
+          return human.withSession(access, assertActive, (actor) =>
+            platform.getChannelAccount(actor, req),
+          );
+        },
+        listDeliveries: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (activeAgent?.channels)
+            return activeAgent.channels.listDeliveries(access, raw, assertActive);
+          const req = channelDeliveriesListRequestSchema.parse(raw);
+          return human.withSession(access, assertActive, (actor) =>
+            platform.listChannelDeliveries(actor, {
+              accountId: req.accountId,
+              runtimeInputId: req.runtimeInputId,
+              limit: req.limit,
+              ...(req.afterCreatedAt && req.afterDeliveryId
+                ? {
+                    after: {
+                      createdAt: req.afterCreatedAt,
+                      deliveryId: req.afterDeliveryId,
+                    },
+                  }
+                : {}),
+            }),
+          );
+        },
+        updateAccount: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法修改消息通道。",
+            );
+          return activeAgent.channels.updateAccount(access, raw, assertActive);
+        },
+        deleteAccount: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法删除消息通道。",
+            );
+          return activeAgent.channels.deleteAccount(access, raw, assertActive);
+        },
+        claimManual: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法绑定通道。",
+            );
+          return activeAgent.channels.claimManual(access, raw, assertActive);
+        },
+        regenerateClaimCode: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法刷新认领码。",
+            );
+          return activeAgent.channels.regenerateClaimCode(
+            access,
+            raw,
+            assertActive,
+          );
+        },
+        startLogin: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法登录消息通道。",
+            );
+          return activeAgent.channels.startLogin(access, raw, assertActive);
+        },
+        getLogin: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法查询通道登录状态。",
+            );
+          return activeAgent.channels.getLogin(access, raw, assertActive);
+        },
+        submitVerifyCode: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法提交验证码。",
+            );
+          return activeAgent.channels.submitVerifyCode(
+            access,
+            raw,
+            assertActive,
+          );
+        },
+        cancelLogin: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法取消登录。",
+            );
+          return activeAgent.channels.cancelLogin(access, raw, assertActive);
+        },
+        retryDelivery: (
+          access: AccessContext,
+          raw: unknown,
+          assertActive: () => void,
+        ) => {
+          if (!activeAgent?.channels)
+            throw new ApplicationUnavailable(
+              "智能体运行服务尚未连接，无法重推消息。",
+            );
+          return activeAgent.channels.retryDelivery(access, raw, assertActive);
+        },
+        observeEvents: (
+          access: AccessContext,
+          scope: { loginId?: string },
+          emit: (
+            event: import("../../core/src/channels.js").ChannelLiveEvent,
+          ) => void,
+          onClose: () => void,
+          signal?: AbortSignal,
+        ) => {
+          if (activeAgent?.channels)
+            return activeAgent.channels.observeEvents(
+              access,
+              scope,
+              emit,
+              onClose,
+              signal,
+            );
+          emit({ type: "connected" });
+          const close = () => onClose();
+          signal?.addEventListener("abort", close, { once: true });
+          return () => signal?.removeEventListener("abort", close);
+        },
+      },
       taskRuns(runtime?: RuntimeBridge) {
         return {
           authority: human,
@@ -1601,16 +1831,38 @@ export async function openApplicationDomainsHost(
               runtime.observeWorkspaceChanges(listener),
           },
         );
+        const channels = new ChannelRouter({
+          platform,
+          tenantId,
+          human,
+          messageAttachments: contentMessageAttachments,
+          runtime,
+          supervisor: channelSupervisor,
+          resolveOwnerAccess: (principalId) =>
+            identity
+              ? identity.resolveHumanPrincipal(principalId)
+              : principalId === localAccess.principalId
+                ? localAccess
+                : null,
+          humanIsCurrent,
+          onError: (error, context) => {
+            console.warn(
+              `ChannelRouter ${context ?? "事件"} 异常：${error instanceof Error ? error.message : "未知错误"}`,
+            );
+          },
+        });
         activeAgent = {
           runtime,
           authority,
           resolveActor: authority.verifier(remaining).resolveActor,
           dispatcher,
+          channels,
         };
-        return { authority, service, dispatcher };
+        return { authority, service, dispatcher, channels };
       },
       async unbindRuntime(authority: RuntimePlatformAuthority) {
         if (activeAgent?.authority === authority) {
+          await activeAgent.channels.stop();
           await activeAgent.dispatcher.stop();
           work.bindRetirementRuntime(undefined);
           activeAgent.runtime.bindPlatformInputAuthority(undefined);
@@ -1623,7 +1875,9 @@ export async function openApplicationDomainsHost(
       },
       async close() {
         await cognitiveHost?.close();
+        await activeAgent?.channels.stop();
         await activeAgent?.dispatcher.stop();
+        await channelSupervisor.stop();
         activeAgent = undefined;
         await contentBrowser.close();
         await contentReader.close();

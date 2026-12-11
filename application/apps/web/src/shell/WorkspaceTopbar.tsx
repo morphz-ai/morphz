@@ -44,6 +44,7 @@ export function WorkspaceTopbar({
   mobileMenuBadge,
   slots,
   projectControls,
+  channelControls,
   onToggleSidebar,
   onSidebarToggleContextMenu,
   onToggleMobileMenu,
@@ -62,6 +63,7 @@ export function WorkspaceTopbar({
   mobileMenuBadge?: boolean;
   slots: WorkspaceToolbarSlots;
   projectControls: ReactNode;
+  channelControls?: ReactNode;
   onToggleSidebar: () => void;
   onSidebarToggleContextMenu?: (point: {
     x: number;
@@ -181,7 +183,7 @@ export function WorkspaceTopbar({
         !view.applicationWorkspaceOpen && (
           <div className="breadcrumb">
             <h1 className="toolbar-title">
-              {view.artifact || view.cognitiveTitle ? (
+              {view.artifact || view.cognitiveTitle || channelControls ? (
                 <Button unstyled onClick={onNavigateView}>
                   {view.viewLabel}
                 </Button>
@@ -189,6 +191,12 @@ export function WorkspaceTopbar({
                 view.viewLabel
               )}
             </h1>
+            {channelControls && (
+              <>
+                <ChevronRight />
+                {channelControls}
+              </>
+            )}
             {view.view === "projects" && view.projectOpen && (
               <>
                 <ChevronRight />

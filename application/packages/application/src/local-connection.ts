@@ -20,9 +20,11 @@ import {
   type DiscussionReplyNotices,
 } from "../../core/src/comment-discussions.js";
 import {
+  channelEventsScopeSchema,
   workspaceChangeScopeSchema,
   type WorkspaceChange,
 } from "../../core/src/workspace-changes.js";
+import type { ChannelLiveEvent } from "../../core/src/channels.js";
 import {
   runtimeStatusScopeSchema,
   type RuntimeStatusFrame,
@@ -386,7 +388,8 @@ export class LocalApplicationConnection {
         | WorkspaceChange
         | RuntimeStatusFrame
         | TerminalChange
-        | DiscussionReplyNotices,
+        | DiscussionReplyNotices
+        | ChannelLiveEvent,
     ) => void,
     onClose: () => void,
   ) {
@@ -445,6 +448,17 @@ export class LocalApplicationConnection {
       if (replies.success) {
         dispose = await session.observeDiscussionReplies(
           replies.data,
+          emit,
+          close,
+          controller.signal,
+        );
+        if (disposed) dispose();
+        return;
+      }
+      const channels = channelEventsScopeSchema.safeParse(scope);
+      if (channels.success) {
+        dispose = await session.observeChannelEvents(
+          channels.data,
           emit,
           close,
           controller.signal,

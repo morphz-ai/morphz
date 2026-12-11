@@ -25,12 +25,18 @@ import {
   applyMacBundleIdentity,
   desktopIdentity,
 } from "./mac-bundle-identity.mjs";
+import {
+  buildCodesignArgs,
+  resolveMacSigningConfig,
+} from "./mac-codesign.mjs";
 
 const require = createRequire(import.meta.url);
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const repoRoot = resolve(appRoot, "..");
-const SIGNING_IDENTITY = process.env.MORPHZ_CODESIGN_IDENTITY || "-";
-const SIGNING_MODE = SIGNING_IDENTITY === "-" ? "adhoc" : "developer-id";
+const signingConfig = resolveMacSigningConfig();
+const SIGNING_IDENTITY = signingConfig.identity;
+const SIGNING_MODE = signingConfig.mode;
+const TIMESTAMP_FLAGS = signingConfig.timestampFlags;
 
 function resolveVersionTag() {
   const arg = process.argv.find((v) => v.startsWith("--version="));
@@ -200,20 +206,28 @@ function removeMatchingFiles(dir, predicate) {
   }
 }
 
-function signNativeModules(dir) {
+function signNativeModules(
+  dir,
+  identity = "-",
+  timestampFlags = ["--timestamp=none"],
+) {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      signNativeModules(full);
+      signNativeModules(full, identity, timestampFlags);
     } else if (
       entry.isFile() &&
       (entry.name.endsWith(".node") || entry.name.endsWith(".dylib"))
     ) {
       execFileSync(
         "/usr/bin/codesign",
-        ["--force", "--sign", "-", "--timestamp=none", full],
+        buildCodesignArgs({
+          identity,
+          timestampFlags,
+          targetPath: full,
+        }),
         { stdio: "pipe" },
       );
     }
@@ -307,15 +321,20 @@ async function smokeLaunchBundle(executablePath, tempRoot) {
       try {
         if (existsSync(runtimeJsonPath) && existsSync(managedMetaPath)) {
           const cfg = JSON.parse(readFileSync(runtimeJsonPath, "utf8"));
+          const adminToken = cfg.operatorToken || cfg.token;
           const res = await fetch(`${cfg.url}/api/admin/status`, {
-            headers: { Authorization: `Bearer ${cfg.token}` },
+            headers: { Authorization: `Bearer ${adminToken}` },
             redirect: "error",
             signal: AbortSignal.timeout(500),
           });
           if (res.ok) {
             const status = await res.json();
             if (status.started && Number(status.tool_count) >= 30) {
-              verifiedManagedRuntime = { url: cfg.url, token: cfg.token, toolCount: status.tool_count };
+              verifiedManagedRuntime = {
+                url: cfg.url,
+                token: adminToken,
+                toolCount: status.tool_count,
+              };
               break;
             }
             lastProbeError = `unexpected status: ${JSON.stringify(status)}`;
@@ -563,17 +582,21 @@ async function main() {
     );
 
     console.log(
-      `[dmg] Signing Frameworks, native binary, Helpers, and Morphz.app (mode=${SIGNING_MODE})...`,
+      `[dmg] Signing Frameworks, native binary, Helpers, and Morphz.app (mode=${SIGNING_MODE}, source=${signingConfig.source})...`,
     );
     sealFreshDevelopmentFrameworks(join(contents, "Frameworks"));
-    const timestampFlags = SIGNING_IDENTITY === "-" ? ["--timestamp=none"] : [];
     const runtimeBinTarget = join(resources, "bin", "morphz");
     execFileSync(
       "/usr/bin/codesign",
-      ["--force", "--sign", SIGNING_IDENTITY, ...timestampFlags, runtimeBinTarget],
+      buildCodesignArgs({
+        identity: SIGNING_IDENTITY,
+        identifier: desktopIdentity.runtimeId,
+        timestampFlags: TIMESTAMP_FLAGS,
+        targetPath: runtimeBinTarget,
+      }),
       { stdio: "pipe" },
     );
-    signNativeModules(join(appDir, "node_modules"));
+    signNativeModules(join(appDir, "node_modules"), SIGNING_IDENTITY, TIMESTAMP_FLAGS);
     for (const helper of identity.helpers) {
       const identifier = execFileSync(
         "/usr/libexec/PlistBuddy",
@@ -586,29 +609,23 @@ async function main() {
       ).trim();
       execFileSync(
         "/usr/bin/codesign",
-        [
-          "--force",
-          "--sign",
-          SIGNING_IDENTITY,
-          "--identifier",
+        buildCodesignArgs({
+          identity: SIGNING_IDENTITY,
           identifier,
-          ...timestampFlags,
-          helper,
-        ],
+          timestampFlags: TIMESTAMP_FLAGS,
+          targetPath: helper,
+        }),
         { stdio: "pipe" },
       );
     }
     execFileSync(
       "/usr/bin/codesign",
-      [
-        "--force",
-        "--sign",
-        SIGNING_IDENTITY,
-        "--identifier",
-        desktopIdentity.bundleId,
-        ...timestampFlags,
-        bundle,
-      ],
+      buildCodesignArgs({
+        identity: SIGNING_IDENTITY,
+        identifier: desktopIdentity.bundleId,
+        timestampFlags: TIMESTAMP_FLAGS,
+        targetPath: bundle,
+      }),
       { stdio: "pipe" },
     );
     execFileSync(
@@ -616,6 +633,19 @@ async function main() {
       ["--verify", "--deep", "--strict", bundle],
       { stdio: "pipe" },
     );
+    const runtimeSig = spawnSync(
+      "/usr/bin/codesign",
+      ["--display", "--verbose=2", runtimeBinTarget],
+      { encoding: "utf8" },
+    );
+    if (
+      runtimeSig.status !== 0 ||
+      !runtimeSig.stderr.includes(`Identifier=${desktopIdentity.runtimeId}`)
+    ) {
+      throw new Error(
+        `Bundled morphz runtime signature missing expected identifier ${desktopIdentity.runtimeId}:\n${runtimeSig.stderr}`,
+      );
+    }
 
     if (existsSync(join(resources, "bin", "morphz-edge"))) {
       throw new Error("Unexpected duplicate morphz-edge binary inside Morphz.app/Contents/Resources/bin/");

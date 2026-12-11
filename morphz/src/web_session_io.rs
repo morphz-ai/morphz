@@ -127,7 +127,9 @@ pub(super) async fn send(
         Ok(value) => value,
         Err(error) => return io_error(error),
     };
-    if request.activation.permission_mode.is_some() && !is_operator_authorized(&state, &headers) {
+    if request.activation.permission_mode.is_some()
+        && !is_delegated_operator_authorized(&state, &headers)
+    {
         return io_error(IoError::new(
             "forbidden",
             "Changing the execution approval preset requires Runtime operator authority",
