@@ -650,7 +650,7 @@
     }
 
     .composer-dock {
-      padding: 6px 12px max(10px, env(safe-area-inset-bottom, 0px));
+      padding: 6px 12px max(12px, env(safe-area-inset-bottom, 0px));
     }
 
     :root[data-keyboard-open="true"] .composer-dock {
@@ -660,6 +660,16 @@
     .composer {
       padding: 9px 12px 7px;
       border-radius: 20px;
+      box-shadow:
+        0 2px 10px -2px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.28)),
+        var(--studio-glass-rim);
+    }
+
+    .composer:focus-within {
+      box-shadow:
+        0 2px 10px -2px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.28)),
+        var(--studio-composer-focus-ring),
+        var(--studio-glass-rim);
     }
 
     .composer textarea {

@@ -2693,23 +2693,26 @@
       --mobile-chrome-bottom-feather: linear-gradient(
         0deg,
         var(--mobile-chrome-edge) 0px,
-        var(--mobile-chrome-edge) env(safe-area-inset-bottom, 0px),
+        var(--mobile-chrome-edge) calc(env(safe-area-inset-bottom, 0px) + 18px),
         color-mix(in srgb, var(--mobile-chrome-edge) 95%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 11px),
-        color-mix(in srgb, var(--mobile-chrome-edge) 79%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 23px),
-        color-mix(in srgb, var(--mobile-chrome-edge) 50%, transparent)
           calc(env(safe-area-inset-bottom, 0px) + 38px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 79%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 64px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 50%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 94px),
         color-mix(in srgb, var(--mobile-chrome-edge) 21%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 53px),
+          calc(env(safe-area-inset-bottom, 0px) + 124px),
         color-mix(in srgb, var(--mobile-chrome-edge) 5%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 65px),
-        transparent calc(env(safe-area-inset-bottom, 0px) + 76px)
+          calc(env(safe-area-inset-bottom, 0px) + 148px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 168px)
       );
       background: var(--mobile-chrome-edge);
     }
 
     .app[data-ambient-backdrop] > .cosmic-backdrop {
+      position: absolute;
+      inset: 0;
+      min-height: 0;
       background: var(--mobile-chrome-edge);
     }
 
