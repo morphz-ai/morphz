@@ -2663,6 +2663,71 @@
     border-left: 1px solid var(--studio-cosmos-glass-edge);
   }
 
+  @media (max-width: 560px) {
+    .app:not([data-ambient-backdrop]),
+    .app.sidebar-hidden:not([data-ambient-backdrop]) {
+      background: var(--studio-canvas);
+    }
+
+    .app[data-ambient-backdrop] {
+      --mobile-chrome-edge: var(
+        --studio-browser-chrome,
+        var(--studio-cosmos-void)
+      );
+      --mobile-chrome-top-feather: linear-gradient(
+        180deg,
+        var(--mobile-chrome-edge) 0px,
+        var(--mobile-chrome-edge) env(safe-area-inset-top, 0px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 95%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 12px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 79%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 25px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 50%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 42px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 21%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 59px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 5%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 72px),
+        transparent calc(env(safe-area-inset-top, 0px) + 84px)
+      );
+      --mobile-chrome-bottom-feather: linear-gradient(
+        0deg,
+        var(--mobile-chrome-edge) 0px,
+        var(--mobile-chrome-edge) env(safe-area-inset-bottom, 0px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 95%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 11px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 79%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 23px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 50%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 38px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 21%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 53px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 5%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 65px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 76px)
+      );
+      background: var(--mobile-chrome-edge);
+    }
+
+    .app[data-ambient-backdrop] > .cosmic-backdrop {
+      background: var(--mobile-chrome-edge);
+    }
+
+    .app[data-ambient-backdrop] .workspace > .workspace-canvas {
+      background:
+        var(--mobile-chrome-top-feather),
+        var(--mobile-chrome-bottom-feather),
+        var(--studio-cosmos-canvas-glass);
+    }
+
+    .app[data-ambient-backdrop] .workspace > .workspace-inspector {
+      background-color: var(--studio-cosmos-sidebar-glass);
+      background-image:
+        var(--mobile-chrome-top-feather),
+        var(--mobile-chrome-bottom-feather);
+    }
+  }
+
   :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
     :is(.startup, .connection-shell, #root:has(> .connection-screen)) {
     background: var(--studio-shell);

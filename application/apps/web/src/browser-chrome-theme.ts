@@ -6,11 +6,13 @@ export function resolveBrowserChromeColor({
   welcomePending,
   ambientBackdropMode,
   effectiveDark,
+  compactViewport,
 }: {
   splashActive: boolean;
   welcomePending: boolean;
   ambientBackdropMode?: BrowserChromeBackdrop;
   effectiveDark: boolean;
+  compactViewport?: boolean;
 }): string {
   if (welcomePending) {
     return "#000000";
@@ -19,7 +21,10 @@ export function resolveBrowserChromeColor({
     return effectiveDark ? "#000000" : "#f3f6fa";
   }
   if (ambientBackdropMode === "scenery" || ambientBackdropMode === "butterfly") {
-    return effectiveDark ? "#050811" : "#edf5fc";
+    return effectiveDark ? "#050811" : "#f3f6fa";
+  }
+  if (compactViewport) {
+    return effectiveDark ? "#1b1b1f" : "#ffffff";
   }
   return effectiveDark ? "#121214" : "#ececef";
 }
@@ -72,6 +77,9 @@ export function syncBrowserChromeTheme(
   if (root?.style) {
     const style = root.style as CSSStyleDeclaration & { colorScheme?: string };
     style.colorScheme = targetScheme ?? "";
+    if (typeof root.style.setProperty === "function") {
+      root.style.setProperty("--studio-browser-chrome", color);
+    }
     if (root.dataset?.nativeMaterial !== "sidebar") {
       style.backgroundColor = color;
     }

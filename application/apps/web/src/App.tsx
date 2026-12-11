@@ -3088,6 +3088,9 @@ function WorkspaceApp({
         ?.matches ||
         window.matchMedia?.("(prefers-contrast: more)")?.matches ||
         window.matchMedia?.("(forced-colors: active)")?.matches);
+    const compactMq =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(max-width: 560px)")?.matches;
     const ds =
       typeof document !== "undefined" ? document.documentElement.dataset : {};
     return {
@@ -3098,6 +3101,7 @@ function WorkspaceApp({
           ds.reducedTransparency === "true" ||
           ds.nativeContrast === "more",
       ),
+      compactViewport: Boolean(compactMq),
     };
   });
   useEffect(() => {
@@ -3109,6 +3113,7 @@ function WorkspaceApp({
     );
     const contrastMq = window.matchMedia?.("(prefers-contrast: more)");
     const forcedMq = window.matchMedia?.("(forced-colors: active)");
+    const compactMq = window.matchMedia?.("(max-width: 560px)");
     const sync = () => {
       const ds = document.documentElement.dataset;
       setAmbientEnv({
@@ -3121,6 +3126,7 @@ function WorkspaceApp({
             ds.reducedTransparency === "true" ||
             ds.nativeContrast === "more",
         ),
+        compactViewport: Boolean(compactMq?.matches),
       });
     };
     sync();
@@ -3129,6 +3135,7 @@ function WorkspaceApp({
     redTransMq?.addEventListener("change", sync);
     contrastMq?.addEventListener("change", sync);
     forcedMq?.addEventListener("change", sync);
+    compactMq?.addEventListener("change", sync);
     const mo = new MutationObserver(sync);
     mo.observe(document.documentElement, {
       attributes: true,
@@ -3140,6 +3147,7 @@ function WorkspaceApp({
       redTransMq?.removeEventListener("change", sync);
       contrastMq?.removeEventListener("change", sync);
       forcedMq?.removeEventListener("change", sync);
+      compactMq?.removeEventListener("change", sync);
       mo.disconnect();
     };
   }, []);
@@ -3169,6 +3177,7 @@ function WorkspaceApp({
         welcomePending: previewWelcomeOpen,
         ambientBackdropMode,
         effectiveDark,
+        compactViewport: ambientEnv.compactViewport,
       }),
       {
         keepSplashPaint: effectiveSplashActive || previewWelcomeOpen,
@@ -3184,6 +3193,7 @@ function WorkspaceApp({
     previewWelcomeOpen,
     ambientBackdropMode,
     effectiveDark,
+    ambientEnv.compactViewport,
   ]);
   useLayoutEffect(() => {
     document.documentElement.dataset.appMotion = prefs.motion;

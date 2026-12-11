@@ -646,3 +646,152 @@ test("移动端顶部与安全区之间无高光亮线，桌面浮层画布保�
   );
   expect(desktopCanvasShadow).toContain("inset");
 });
+
+test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留悬浮原样", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+
+  const setAppearance = async (themeLabel: string, scenery: boolean) => {
+    await page.getByRole("button", { name: "打开导航菜单", exact: true }).click();
+    await page
+      .locator(".sidebar-header")
+      .getByRole("button", { name: "外观设置", exact: true })
+      .click();
+    const panel = page.getByRole("group", { name: "外观设置面板" });
+    await expect(panel).toBeVisible();
+    await panel.getByRole("button", { name: themeLabel, exact: true }).click();
+    await panel
+      .getByRole("button", { name: scenery ? "光影" : "纯色", exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+    await page.locator(".mobile-sidebar-close").click();
+  };
+
+  for (const mode of [
+    {
+      themeLabel: "亮色",
+      scenery: true,
+      hex: "#f3f6fa",
+      rgb: "rgb(243, 246, 250)",
+    },
+    {
+      themeLabel: "暗色",
+      scenery: true,
+      hex: "#050811",
+      rgb: "rgb(5, 8, 17)",
+    },
+  ]) {
+    await setAppearance(mode.themeLabel, mode.scenery);
+    const metrics = await page.evaluate(() => {
+      const root = document.documentElement;
+      const meta = document.querySelector<HTMLMetaElement>(
+        'meta[name="theme-color"]',
+      );
+      const htmlBg = getComputedStyle(root).backgroundColor;
+      const bodyBg = getComputedStyle(document.body).backgroundColor;
+      const appBg = getComputedStyle(
+        document.querySelector(".app")!,
+      ).backgroundColor;
+      const backdropBg = getComputedStyle(
+        document.querySelector(".cosmic-backdrop")!,
+      ).backgroundColor;
+      const canvasBgImage = getComputedStyle(
+        document.querySelector(".workspace-canvas")!,
+      ).backgroundImage;
+      return {
+        themeColor: meta?.content ?? null,
+        chromeVar: root.style.getPropertyValue("--studio-browser-chrome").trim(),
+        htmlBg,
+        bodyBg,
+        appBg,
+        backdropBg,
+        canvasBgImage,
+        layerCount: (canvasBgImage.match(/linear-gradient\(/g) ?? []).length,
+      };
+    });
+
+    expect(metrics.themeColor).toBe(mode.hex);
+    expect(metrics.chromeVar).toBe(mode.hex);
+    expect(metrics.htmlBg).toBe(mode.rgb);
+    expect(metrics.bodyBg).toBe(mode.rgb);
+    expect(metrics.appBg).toBe(mode.rgb);
+    expect(metrics.backdropBg).toBe(mode.rgb);
+    expect(metrics.layerCount).toBe(3);
+    expect(metrics.canvasBgImage).toContain(mode.rgb);
+    expect(metrics.canvasBgImage).toContain(`linear-gradient(${mode.rgb} 0px`);
+    expect(metrics.canvasBgImage).toContain("84px)");
+    expect(metrics.canvasBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
+    expect(metrics.canvasBgImage).toContain("76px)");
+  }
+
+  for (const solidMode of [
+    { themeLabel: "亮色", hex: "#ffffff", rgb: "rgb(255, 255, 255)" },
+    { themeLabel: "暗色", hex: "#1b1b1f", rgb: "rgb(27, 27, 31)" },
+  ]) {
+    await setAppearance(solidMode.themeLabel, false);
+    const solidMetrics = await page.evaluate(() => {
+      const root = document.documentElement;
+      const meta = document.querySelector<HTMLMetaElement>(
+        'meta[name="theme-color"]',
+      );
+      return {
+        themeColor: meta?.content ?? null,
+        chromeVar: root.style.getPropertyValue("--studio-browser-chrome").trim(),
+        htmlBg: getComputedStyle(root).backgroundColor,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        appBg: getComputedStyle(document.querySelector(".app")!)
+          .backgroundColor,
+        canvasBg: getComputedStyle(
+          document.querySelector(".workspace-canvas")!,
+        ).backgroundColor,
+      };
+    });
+
+    expect(solidMetrics.themeColor).toBe(solidMode.hex);
+    expect(solidMetrics.chromeVar).toBe(solidMode.hex);
+    expect(solidMetrics.htmlBg).toBe(solidMode.rgb);
+    expect(solidMetrics.bodyBg).toBe(solidMode.rgb);
+    expect(solidMetrics.appBg).toBe(solidMode.rgb);
+    expect(solidMetrics.canvasBg).toBe(solidMode.rgb);
+  }
+
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document
+          .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+          ?.getAttribute("content"),
+      ),
+    )
+    .toBe("#121214");
+
+  await page.getByRole("button", { name: "外观设置", exact: true }).click();
+  const desktopPanel = page.getByRole("group", { name: "外观设置面板" });
+  await desktopPanel.getByRole("button", { name: "亮色", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document
+          .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+          ?.getAttribute("content"),
+      ),
+    )
+    .toBe("#ececef");
+
+  await desktopPanel.getByRole("button", { name: "光影", exact: true }).click();
+  await expect(page.locator(".app")).toHaveAttribute(
+    "data-ambient-backdrop",
+    "scenery",
+  );
+  const desktopCanvasBgLayers = await page.evaluate(() => {
+    const img = getComputedStyle(
+      document.querySelector(".workspace-canvas")!,
+    ).backgroundImage;
+    return (img.match(/linear-gradient\(/g) ?? []).length;
+  });
+  expect(desktopCanvasBgLayers).toBe(1);
+});

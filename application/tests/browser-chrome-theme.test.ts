@@ -50,7 +50,27 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
       ambientBackdropMode: "scenery",
       effectiveDark: false,
     }),
-    "#edf5fc",
+    "#f3f6fa",
+  );
+  assert.equal(
+    resolveBrowserChromeColor({
+      splashActive: false,
+      welcomePending: false,
+      ambientBackdropMode: "scenery",
+      effectiveDark: false,
+      compactViewport: true,
+    }),
+    "#f3f6fa",
+  );
+  assert.equal(
+    resolveBrowserChromeColor({
+      splashActive: false,
+      welcomePending: false,
+      ambientBackdropMode: "butterfly",
+      effectiveDark: true,
+      compactViewport: true,
+    }),
+    "#050811",
   );
   assert.equal(
     resolveBrowserChromeColor({
@@ -66,9 +86,29 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
       splashActive: false,
       welcomePending: false,
       ambientBackdropMode: undefined,
+      effectiveDark: true,
+      compactViewport: true,
+    }),
+    "#1b1b1f",
+  );
+  assert.equal(
+    resolveBrowserChromeColor({
+      splashActive: false,
+      welcomePending: false,
+      ambientBackdropMode: undefined,
       effectiveDark: false,
     }),
     "#ececef",
+  );
+  assert.equal(
+    resolveBrowserChromeColor({
+      splashActive: false,
+      welcomePending: false,
+      ambientBackdropMode: undefined,
+      effectiveDark: false,
+      compactViewport: true,
+    }),
+    "#ffffff",
   );
 });
 
@@ -118,10 +158,17 @@ test("resolveBrowserChromeScheme tracks light/dark splash and keeps dark during 
 test("syncBrowserChromeTheme updates color-scheme, theme-color, background colors, and preserves desktop native material", () => {
   const themeMeta = { name: "theme-color", content: "#000000" };
   const schemeMeta = { name: "color-scheme", content: "dark" };
+  const props: Record<string, string> = {};
   const doc = {
     documentElement: {
       dataset: { startupPaint: "splash", splashTheme: "dark" } as Record<string, string>,
-      style: { backgroundColor: "#000000", colorScheme: "dark" },
+      style: {
+        backgroundColor: "#000000",
+        colorScheme: "dark",
+        setProperty(name: string, value: string) {
+          props[name] = value;
+        },
+      },
     },
     body: {
       style: { backgroundColor: "#000000" },
@@ -140,17 +187,18 @@ test("syncBrowserChromeTheme updates color-scheme, theme-color, background color
   } as unknown as Document;
 
   syncBrowserChromeTheme(
-    "#edf5fc",
+    "#f3f6fa",
     { keepSplashPaint: false, colorScheme: "light" },
     doc,
   );
-  assert.equal(themeMeta.content, "#edf5fc");
+  assert.equal(themeMeta.content, "#f3f6fa");
   assert.equal(schemeMeta.content, "light");
   assert.equal(doc.documentElement.dataset.startupPaint, undefined);
   assert.equal(doc.documentElement.dataset.splashTheme, undefined);
   assert.equal(doc.documentElement.style.colorScheme, "light");
-  assert.equal(doc.documentElement.style.backgroundColor, "#edf5fc");
-  assert.equal(doc.body.style.backgroundColor, "#edf5fc");
+  assert.equal(doc.documentElement.style.backgroundColor, "#f3f6fa");
+  assert.equal(doc.body.style.backgroundColor, "#f3f6fa");
+  assert.equal(props["--studio-browser-chrome"], "#f3f6fa");
 
   syncBrowserChromeTheme(
     "#f3f6fa",
@@ -164,6 +212,7 @@ test("syncBrowserChromeTheme updates color-scheme, theme-color, background color
   assert.equal(doc.documentElement.style.colorScheme, "light");
   assert.equal(doc.documentElement.style.backgroundColor, "#f3f6fa");
   assert.equal(doc.body.style.backgroundColor, "#f3f6fa");
+  assert.equal(props["--studio-browser-chrome"], "#f3f6fa");
 
   syncBrowserChromeTheme("#000000", { keepSplashPaint: true }, doc);
   assert.equal(themeMeta.content, "#000000");
@@ -173,6 +222,7 @@ test("syncBrowserChromeTheme updates color-scheme, theme-color, background color
   assert.equal(doc.documentElement.style.colorScheme, "dark");
   assert.equal(doc.documentElement.style.backgroundColor, "#000000");
   assert.equal(doc.body.style.backgroundColor, "#000000");
+  assert.equal(props["--studio-browser-chrome"], "#000000");
 
   doc.documentElement.dataset.nativeMaterial = "sidebar";
   doc.documentElement.style.backgroundColor = "transparent";
@@ -186,4 +236,5 @@ test("syncBrowserChromeTheme updates color-scheme, theme-color, background color
   assert.equal(schemeMeta.content, "dark");
   assert.equal(doc.documentElement.style.backgroundColor, "transparent");
   assert.equal(doc.body.style.backgroundColor, "transparent");
+  assert.equal(props["--studio-browser-chrome"], "#121214");
 });
