@@ -421,7 +421,7 @@ fn arguments_select_the_backend_without_mixing_file_or_web_fields() {
 fn markdown_pages_preserve_blocks_and_fragment_only_oversized_ones() {
     let body = "# 标题\n\n第一段正文。\n\n```rust\nlet a = 1;\n```\n\n第二段正文。";
     let parsed = content::extract(
-        format!("<html><main><h1>标题</h1><p>第一段正文。</p><pre><code class='language-rust'>let a = 1;</code></pre><p>第二段正文。</p></main></html>").into_bytes(),
+        "<html><main><h1>标题</h1><p>第一段正文。</p><pre><code class='language-rust'>let a = 1;</code></pre><p>第二段正文。</p></main></html>".as_bytes().to_vec(),
         &mime::TEXT_HTML, &Url::parse(ORIGIN).unwrap(), false,
     ).unwrap();
     let mut offset = 0;
