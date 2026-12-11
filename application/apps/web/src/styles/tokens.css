@@ -317,6 +317,46 @@
     rgba(86, 208, 222, 0.15)
   );
   --studio-shadow: light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.28));
+  --studio-morpho-wing-root: light-dark(
+    rgba(16, 72, 204, 0.92),
+    rgba(20, 74, 214, 0.9)
+  );
+  --studio-morpho-wing-mid: light-dark(
+    rgba(28, 148, 255, 0.92),
+    rgba(52, 174, 255, 0.92)
+  );
+  --studio-morpho-wing-tip: light-dark(
+    rgba(78, 214, 255, 0.86),
+    rgba(118, 232, 255, 0.88)
+  );
+  --studio-morpho-wing-edge: light-dark(
+    rgba(14, 52, 142, 0.78),
+    rgba(18, 86, 198, 0.72)
+  );
+  --studio-morpho-hind-mid: light-dark(
+    rgba(24, 126, 240, 0.8),
+    rgba(38, 152, 250, 0.8)
+  );
+  --studio-morpho-hind-tip: light-dark(
+    rgba(96, 208, 255, 0.7),
+    rgba(110, 224, 255, 0.72)
+  );
+  --studio-morpho-vein: light-dark(
+    rgba(12, 48, 132, 0.28),
+    rgba(202, 244, 255, 0.34)
+  );
+  --studio-morpho-body: light-dark(
+    rgba(18, 48, 118, 0.86),
+    rgba(164, 224, 255, 0.82)
+  );
+  --studio-morpho-glint: light-dark(
+    rgba(210, 248, 255, 0.82),
+    rgba(190, 246, 255, 0.86)
+  );
+  --studio-morpho-spec: light-dark(
+    rgba(255, 255, 255, 0.72),
+    rgba(214, 248, 255, 0.56)
+  );
   --sidebar-width: 260px;
 
   /* =====================================================================
@@ -400,6 +440,46 @@
     rgba(104, 78, 208, 0.11),
     rgba(165, 140, 255, 0.16)
   );
+  --studio-morpho-wing-root: light-dark(
+    rgba(76, 48, 192, 0.92),
+    rgba(92, 62, 224, 0.9)
+  );
+  --studio-morpho-wing-mid: light-dark(
+    rgba(124, 92, 245, 0.92),
+    rgba(148, 120, 255, 0.92)
+  );
+  --studio-morpho-wing-tip: light-dark(
+    rgba(168, 174, 255, 0.86),
+    rgba(194, 184, 255, 0.88)
+  );
+  --studio-morpho-wing-edge: light-dark(
+    rgba(54, 34, 142, 0.78),
+    rgba(76, 52, 188, 0.72)
+  );
+  --studio-morpho-hind-mid: light-dark(
+    rgba(104, 76, 228, 0.8),
+    rgba(128, 102, 246, 0.8)
+  );
+  --studio-morpho-hind-tip: light-dark(
+    rgba(162, 152, 255, 0.7),
+    rgba(182, 172, 255, 0.72)
+  );
+  --studio-morpho-vein: light-dark(
+    rgba(50, 32, 132, 0.28),
+    rgba(226, 222, 255, 0.34)
+  );
+  --studio-morpho-body: light-dark(
+    rgba(58, 38, 134, 0.86),
+    rgba(202, 192, 255, 0.82)
+  );
+  --studio-morpho-glint: light-dark(
+    rgba(232, 234, 255, 0.82),
+    rgba(228, 224, 255, 0.86)
+  );
+  --studio-morpho-spec: light-dark(
+    rgba(255, 255, 255, 0.72),
+    rgba(236, 232, 255, 0.56)
+  );
 }
 
 .app[data-accent="coral"],
@@ -411,6 +491,46 @@
     rgba(188, 82, 70, 0.11),
     rgba(240, 138, 126, 0.16)
   );
+  --studio-morpho-wing-root: light-dark(
+    rgba(182, 58, 42, 0.92),
+    rgba(198, 70, 54, 0.9)
+  );
+  --studio-morpho-wing-mid: light-dark(
+    rgba(236, 108, 72, 0.92),
+    rgba(248, 128, 92, 0.92)
+  );
+  --studio-morpho-wing-tip: light-dark(
+    rgba(255, 178, 118, 0.88),
+    rgba(255, 198, 144, 0.88)
+  );
+  --studio-morpho-wing-edge: light-dark(
+    rgba(134, 42, 32, 0.78),
+    rgba(168, 56, 44, 0.72)
+  );
+  --studio-morpho-hind-mid: light-dark(
+    rgba(222, 92, 64, 0.82),
+    rgba(238, 114, 84, 0.82)
+  );
+  --studio-morpho-hind-tip: light-dark(
+    rgba(255, 166, 116, 0.72),
+    rgba(255, 186, 138, 0.72)
+  );
+  --studio-morpho-vein: light-dark(
+    rgba(128, 38, 28, 0.28),
+    rgba(255, 224, 206, 0.34)
+  );
+  --studio-morpho-body: light-dark(
+    rgba(124, 40, 32, 0.86),
+    rgba(255, 196, 168, 0.84)
+  );
+  --studio-morpho-glint: light-dark(
+    rgba(255, 236, 214, 0.84),
+    rgba(255, 232, 208, 0.86)
+  );
+  --studio-morpho-spec: light-dark(
+    rgba(255, 255, 255, 0.72),
+    rgba(255, 234, 218, 0.56)
+  );
 }
 
 .app[data-accent="mono"],
@@ -421,6 +541,46 @@
   --studio-accent-soft: light-dark(
     rgba(39, 41, 48, 0.09),
     rgba(226, 228, 235, 0.13)
+  );
+  --studio-morpho-wing-root: light-dark(
+    rgba(68, 92, 126, 0.9),
+    rgba(114, 144, 186, 0.88)
+  );
+  --studio-morpho-wing-mid: light-dark(
+    rgba(116, 154, 198, 0.9),
+    rgba(156, 192, 232, 0.9)
+  );
+  --studio-morpho-wing-tip: light-dark(
+    rgba(182, 214, 246, 0.86),
+    rgba(206, 232, 255, 0.88)
+  );
+  --studio-morpho-wing-edge: light-dark(
+    rgba(48, 66, 94, 0.76),
+    rgba(96, 124, 164, 0.72)
+  );
+  --studio-morpho-hind-mid: light-dark(
+    rgba(98, 134, 178, 0.8),
+    rgba(142, 178, 220, 0.8)
+  );
+  --studio-morpho-hind-tip: light-dark(
+    rgba(168, 204, 238, 0.72),
+    rgba(196, 224, 252, 0.72)
+  );
+  --studio-morpho-vein: light-dark(
+    rgba(46, 62, 88, 0.26),
+    rgba(224, 238, 255, 0.34)
+  );
+  --studio-morpho-body: light-dark(
+    rgba(44, 58, 82, 0.86),
+    rgba(204, 222, 246, 0.84)
+  );
+  --studio-morpho-glint: light-dark(
+    rgba(232, 246, 255, 0.84),
+    rgba(228, 244, 255, 0.86)
+  );
+  --studio-morpho-spec: light-dark(
+    rgba(255, 255, 255, 0.76),
+    rgba(232, 244, 255, 0.58)
   );
 }
 

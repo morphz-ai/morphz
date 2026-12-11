@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
 import { evaluationDisplayValue } from "../../../packages/core/src/evaluation-result.js";
+import { ThinkingButterfly } from "./ThinkingButterfly.js";
 
 /** A result is readable evidence of a computation, not a claim that the
  * caller, its task, or an Objective has finished. Never execute returned code. */
@@ -56,15 +57,12 @@ export function EvaluationMessage({
     <div className="evaluation-body">
       <div className="evaluation-value">{value(display)}</div>
       {(streaming ?? message.streaming) && !message.incomplete && (
-        <span
+        <ThinkingButterfly
           className="response-dots"
-          data-animated="true"
-          aria-label="正在回复"
-        >
-          <i />
-          <i />
-          <i />
-        </span>
+          size="md"
+          animated
+          ariaLabel="正在回复"
+        />
       )}
     </div>
   );

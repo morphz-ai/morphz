@@ -362,7 +362,22 @@ test("只有输入精确关联的持久恢复状态才显示重试；已有前�
   );
   assert.match(markup, /data-connected="true"/);
   assert.match(markup, /data-animated="false"/);
+  assert.match(markup, /thinking-butterfly/);
   assert.doesNotMatch(markup, /response-elapsed/);
+  const animatedMarkup = renderToStaticMarkup(
+    createElement(ResponseWaiting, {
+      inputId: delivery.inputId,
+      createdAt: base.createdAt,
+      label: "正在思考…",
+      connected: true,
+      animated: true,
+      showElapsed: true,
+    }),
+  );
+  assert.match(animatedMarkup, /thinking-butterfly response-dots/);
+  assert.match(animatedMarkup, /data-animated="true"/);
+  assert.match(animatedMarkup, /thinking-butterfly-wing-left/);
+  assert.match(animatedMarkup, /thinking-butterfly-wing-right/);
   assert.equal(
     responseWaitingPresentation(delivery, [recovery], true).animated,
     true,

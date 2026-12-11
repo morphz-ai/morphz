@@ -81,9 +81,9 @@ test("发布进展后真实工作仍运行，在最新进展之后保留一个�
   await expect(
     page.locator('[data-waiting-input-id="TEST-cue-b"]'),
   ).toHaveCount(0);
-  await expect(cue.locator(".response-dots i").first()).toHaveCSS(
+  await expect(cue.locator(".thinking-butterfly-wing-left")).toHaveCSS(
     "animation-name",
-    "response-waiting-pulse",
+    "thinking-butterfly-flap-left",
   );
   const first = page.locator('[data-message-id="TEST-progress-a-1"]');
   expect((await cue.boundingBox())!.y).toBeGreaterThanOrEqual(
@@ -133,7 +133,7 @@ test("继续处理提示遵循减少动态且窄窗和两倍布局不溢出；�
   const f = await prepare(page);
   const cue = page.locator('[data-waiting-input-id="TEST-cue-a"]');
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(cue.locator(".response-dots i").first()).toHaveCSS(
+  await expect(cue.locator(".thinking-butterfly-wing-left")).toHaveCSS(
     "animation-name",
     "none",
   );

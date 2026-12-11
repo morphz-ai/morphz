@@ -580,24 +580,56 @@ test("等待、发送、断线、停止确认与终态不混淆，亮暗和减�
       expect((await waiting(page).boundingBox())!.height).toBeLessThanOrEqual(
         56,
       );
+      const [labelBox, butterflyBox, containerBox] = await Promise.all([
+        waiting(page).locator(".response-label").boundingBox(),
+        waiting(page).locator(".thinking-butterfly-perched").boundingBox(),
+        waiting(page).boundingBox(),
+      ]);
+      expect(butterflyBox).not.toBeNull();
+      expect(labelBox).not.toBeNull();
+      expect(containerBox).not.toBeNull();
+      expect(butterflyBox!.x).toBeGreaterThanOrEqual(
+        labelBox!.x + labelBox!.width - 6,
+      );
+      expect(butterflyBox!.x + butterflyBox!.width).toBeLessThanOrEqual(
+        containerBox!.x + containerBox!.width + 2,
+      );
       await page.screenshot({
         path: `test-results/response-waiting-${theme}-${width}.png`,
       });
     }
   }
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(waiting(page).locator(".response-dots i").first()).toHaveCSS(
+  await expect(waiting(page).locator(".thinking-butterfly-flight")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  await expect(waiting(page).locator(".thinking-butterfly-wing-left")).toHaveCSS(
     "animation-name",
     "none",
   );
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(waiting(page).locator(".response-dots i").first()).toHaveCSS(
+  await expect(waiting(page).locator(".thinking-butterfly-flight")).toHaveCSS(
     "animation-name",
-    "response-waiting-pulse",
+    "thinking-butterfly-hover",
   );
+  await expect(waiting(page).locator(".thinking-butterfly-wing-left")).toHaveCSS(
+    "animation-name",
+    "thinking-butterfly-flap-left",
+  );
+  await page.locator("html").evaluate((el) => el.setAttribute("data-app-motion", "reduce"));
+  await expect(waiting(page).locator(".thinking-butterfly-wing-left")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  await page.locator("html").evaluate((el) => el.removeAttribute("data-app-motion"));
   await f.update(false);
   await expect(waiting(page)).toContainText("连接中断，等待恢复");
-  await expect(waiting(page).locator(".response-dots i").first()).toHaveCSS(
+  await expect(waiting(page).locator(".thinking-butterfly-flight")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  await expect(waiting(page).locator(".thinking-butterfly-wing-left")).toHaveCSS(
     "animation-name",
     "none",
   );
@@ -764,4 +796,131 @@ test("并发等待各自归属，补充送达不冒充新回复，结束线程�
   // Only A's real text ends A's waiting; this is not a global spinner.
   await f.stream("A 的回复");
   await expect(waiting(page)).toHaveCount(0);
+});
+
+test("等待文案变长或变短时，栖蝶惊飞划弧跃迁至新位置并受减少动态约束", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const f = await setup(page);
+  const butterfly = waiting(page).locator(".thinking-butterfly-perched");
+  await expect(waiting(page).getByRole("status")).toHaveText("等待回复…");
+  const initialBox = (await butterfly.boundingBox())!;
+
+  const inspectScriptAnimations = () =>
+    butterfly.evaluate((node) =>
+      node
+        .getAnimations()
+        .filter((anim) => !(anim instanceof CSSAnimation))
+        .map((anim) => ({
+          playState: anim.playState,
+          duration: Number(anim.effect?.getTiming().duration ?? 0),
+          transforms:
+            anim.effect && "getKeyframes" in anim.effect
+              ? (anim.effect as KeyframeEffect)
+                  .getKeyframes()
+                  .map((kf) => String(kf.transform ?? ""))
+              : [],
+        })),
+    );
+
+  const scope = f.scope();
+  f.threads.push({
+    id: "hop-thread",
+    kind: "execution",
+    projectId: scope.projectId,
+    conversationId: scope.conversationId,
+    inputId: "waiting-a",
+    rootId: "waiting-root",
+    sessionId: "s",
+    title: "read",
+    summary: "正在读取第二章原文并核对已返回的段落范围",
+    annotationProtocol: "on",
+    phase: "running",
+    lifecycle: "open",
+    revision: 1,
+    updatedAt: new Date().toISOString(),
+  });
+  await f.update();
+  await f.streamTool("running", "hop-thread");
+  await expect(waiting(page).getByRole("status")).toHaveText(
+    "正在读取第二章原文并核对已返回的段落范围",
+  );
+
+  let forwardAnim: { duration: number; transforms: string[] } = {
+    duration: 0,
+    transforms: [],
+  };
+  await expect
+    .poll(async () => {
+      const anims = await inspectScriptAnimations();
+      if (anims.length > 0 && anims[0]!.playState === "running") {
+        forwardAnim = {
+          duration: anims[0]!.duration,
+          transforms: anims[0]!.transforms,
+        };
+        return true;
+      }
+      return false;
+    })
+    .toBe(true);
+  expect(forwardAnim.duration).toBeGreaterThanOrEqual(1300);
+  const ys = forwardAnim.transforms
+    .map((t) => t.match(/translate3d\([^,]+,\s*(-?\d+(?:\.\d+)?)px/))
+    .filter((m): m is RegExpMatchArray => Boolean(m))
+    .map((m) => Number(m[1]));
+  const minY = Math.min(...ys);
+  expect(minY).toBeLessThanOrEqual(-24);
+  const earlyQuarter = Math.max(1, Math.floor(ys.length * 0.25));
+  const lateThreeQuarters = Math.floor(ys.length * 0.75);
+  expect(ys.slice(0, earlyQuarter).some((y) => y <= minY * 0.75)).toBe(true);
+  const dropIdx = ys.findIndex((y, idx) => idx > earlyQuarter && y >= minY * 0.15);
+  expect(dropIdx).toBeGreaterThan(lateThreeQuarters);
+
+  await expect
+    .poll(async () => (await inspectScriptAnimations()).length, {
+      timeout: 4500,
+    })
+    .toBe(0);
+  const expandedBox = (await butterfly.boundingBox())!;
+  const expandedLabelBox = (await waiting(page)
+    .locator(".response-label")
+    .boundingBox())!;
+  expect(expandedBox.x).toBeGreaterThan(initialBox.x + 15);
+  expect(expandedBox.x).toBeGreaterThanOrEqual(
+    expandedLabelBox.x + expandedLabelBox.width - 6,
+  );
+
+  f.threads[0]!.summary = "正在读取…";
+  f.threads[0]!.revision = 2;
+  await f.update();
+  await expect(waiting(page).getByRole("status")).toHaveText("正在读取…");
+  await expect
+    .poll(async () => {
+      const anims = await inspectScriptAnimations();
+      return anims.some((a) => a.playState === "running");
+    })
+    .toBe(true);
+  await expect
+    .poll(async () => (await inspectScriptAnimations()).length, {
+      timeout: 4500,
+    })
+    .toBe(0);
+  const returnedBox = (await butterfly.boundingBox())!;
+  const returnedLabelBox = (await waiting(page)
+    .locator(".response-label")
+    .boundingBox())!;
+  expect(returnedBox.x).toBeLessThan(expandedBox.x - 15);
+  expect(returnedBox.x).toBeGreaterThanOrEqual(
+    returnedLabelBox.x + returnedLabelBox.width - 6,
+  );
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  f.threads[0]!.summary = "正在读取第二章原文并核对已返回的段落范围";
+  f.threads[0]!.revision = 3;
+  await f.update();
+  await expect(waiting(page).getByRole("status")).toHaveText(
+    "正在读取第二章原文并核对已返回的段落范围",
+  );
+  expect(await inspectScriptAnimations()).toHaveLength(0);
 });

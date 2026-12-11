@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import type { CollapsedComposerState } from "./collapsed-composer-state.js";
 import { Badge, Button } from "../../components/ui/index.js";
+import { ThinkingButterfly } from "../../ThinkingButterfly.js";
 
 export function CollapsedComposerEntry({
   buttonRef,
@@ -58,11 +59,11 @@ export function CollapsedComposerEntry({
     >
       <span className="composer-entry-symbol" aria-hidden="true">
         {state.animated ? (
-          <span className="composer-entry-pulse">
-            <i />
-            <i />
-            <i />
-          </span>
+          <ThinkingButterfly
+            className="composer-entry-pulse"
+            size="sm"
+            animated={allowMotion && state.animated}
+          />
         ) : (
           <Icon />
         )}

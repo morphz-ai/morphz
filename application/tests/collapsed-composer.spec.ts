@@ -121,14 +121,24 @@ test("收起入口跟随真实形状的运行、并行、等待、重试、审�
       });
     }
   }
+  expect(
+    await entry
+      .locator(".composer-entry-pulse .thinking-butterfly-wing-left")
+      .evaluate((el) => getComputedStyle(el).animationName),
+  ).toBe("thinking-butterfly-flap-left");
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   expect(
     await entry
-      .locator(".composer-entry-pulse i")
-      .first()
+      .locator(".composer-entry-pulse .thinking-butterfly-flight")
       .evaluate((el) => getComputedStyle(el).animationName),
   ).toBe("none");
+  expect(
+    await entry
+      .locator(".composer-entry-pulse .thinking-butterfly-wing-left")
+      .evaluate((el) => getComputedStyle(el).animationName),
+  ).toBe("none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   runtime.activity!.threads = [
     {
       ...runtime.activity!.threads[0]!,

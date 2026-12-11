@@ -188,7 +188,10 @@ test("real Desktop and Dashboard discussion components preserve main drafts, sco
           await expect(dots).toBeVisible();
           const paint = (node: Element) => {
             const dot = getComputedStyle(node.firstElementChild!);
-            const label = getComputedStyle(node.nextElementSibling!);
+            const label = getComputedStyle(
+              (node.parentElement?.querySelector(".response-label") ??
+                node.nextElementSibling)!,
+            );
             return [
               dot.animationName,
               dot.animationDuration,

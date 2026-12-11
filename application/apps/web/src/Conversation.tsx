@@ -27,6 +27,7 @@ import {
   type MessageActionProps,
 } from "./message-action-presentation.js";
 import { ResponseWaiting } from "./ResponseWaiting.js";
+import { PerchedButterflyTakeoff } from "./ThinkingButterfly.js";
 import type { ActivityStatus, ActivityThread } from "./execution-activity.js";
 import { ConversationSearch } from "./ConversationSearch.js";
 import { inputIntents } from "../../../packages/core/src/input-intent.js";
@@ -587,6 +588,39 @@ export function Conversation({
         connected: true,
       });
   }
+  const prevWaitingInputsRef = useRef<Set<string>>(new Set());
+  const launchedTakeoffsRef = useRef<Set<string>>(new Set());
+  const [takeoffMessageIds, setTakeoffMessageIds] = useState<string[]>([]);
+  const currentWaitingInputIds = new Set<string>();
+  for (const group of groups) {
+    if (group.inputId && waitingResponses.has(group.id)) {
+      currentWaitingInputIds.add(group.inputId);
+    }
+  }
+  for (const entry of continuingResponses.values()) {
+    currentWaitingInputIds.add(entry.inputId);
+  }
+  useEffect(() => {
+    const newTakeoffIds: string[] = [];
+    const prevWaiting = prevWaitingInputsRef.current;
+    for (const row of timeline) {
+      const reply = row.reply;
+      if (
+        reply?.streaming &&
+        reply.kind !== "evaluation" &&
+        reply.inputId &&
+        prevWaiting.has(reply.inputId) &&
+        !launchedTakeoffsRef.current.has(reply.inputId)
+      ) {
+        launchedTakeoffsRef.current.add(reply.inputId);
+        newTakeoffIds.push(row.id);
+      }
+    }
+    prevWaitingInputsRef.current = currentWaitingInputIds;
+    if (newTakeoffIds.length > 0) {
+      setTakeoffMessageIds((prev) => [...prev, ...newTakeoffIds]);
+    }
+  });
   const receipts = replyReceipts(
     items.flatMap((item) =>
       item.reply ? (item.reply.representedMessages ?? [item.reply]) : [],
@@ -1124,6 +1158,15 @@ export function Conversation({
                       undefined
                     }
                   >
+                    {reply && takeoffMessageIds.includes(id) && (
+                      <PerchedButterflyTakeoff
+                        onDone={() =>
+                          setTakeoffMessageIds((prev) =>
+                            prev.filter((entry) => entry !== id),
+                          )
+                        }
+                      />
+                    )}
                     {item?.continuation && (
                       <Button
                         unstyled

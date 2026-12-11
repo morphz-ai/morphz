@@ -140,12 +140,12 @@ test("讨论正文直接流式可读，无内部术语和重复行，复制正�
   const result = page.locator('[data-message-id="evaluation:TEST-infer"]');
   await expect(result).not.toContainText("求值结果");
   await expect(result).not.toContainText("execute");
-  await expect(result.locator(".response-dots i").first()).toHaveCSS(
+  await expect(result.locator(".thinking-butterfly-wing-left")).toHaveCSS(
     "animation-name",
-    "response-waiting-pulse",
+    "thinking-butterfly-flap-left",
   );
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(result.locator(".response-dots i").first()).toHaveCSS(
+  await expect(result.locator(".thinking-butterfly-wing-left")).toHaveCSS(
     "animation-name",
     "none",
   );
