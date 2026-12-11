@@ -12783,10 +12783,7 @@ mod tests {
             response_line.spans[0].style.fg,
             Some(state.theme.text_primary)
         );
-        assert!(response_line
-            .spans
-            .iter()
-            .all(|span| span.content != "◆ "));
+        assert!(response_line.spans.iter().all(|span| span.content != "◆ "));
 
         state.composer.insert_str("draft");
         let mut terminal = Terminal::new(TestBackend::new(60, 3)).unwrap();
@@ -12844,10 +12841,7 @@ mod tests {
             response_line.spans[0].style.fg,
             Some(streaming.theme.text_primary)
         );
-        assert!(response_line
-            .spans
-            .iter()
-            .all(|span| span.content != "◆ "));
+        assert!(response_line.spans.iter().all(|span| span.content != "◆ "));
     }
 
     #[test]
