@@ -20,6 +20,12 @@ if (initialWelcomePending && typeof document !== "undefined") {
   }
 }
 
+async function invokeComposerFiles(channel, ...args) {
+  const reply = await ipcRenderer.invoke(channel, ...args);
+  if (reply.error) throw new Error(reply.error);
+  return reply.value;
+}
+
 // Explicit methods only: no raw IPC, Node, filesystems, paths or shell execution.
 contextBridge.exposeInMainWorld(
   "morphzDesktop",
@@ -77,8 +83,27 @@ contextBridge.exposeInMainWorld(
     }),
     openExternal: (url) => ipcRenderer.invoke("open-external", url),
     openLocalFile: (path) => ipcRenderer.invoke("open-local-file", path),
-    pathForDroppedFile: hasApplicationBridge
-      ? (file) => webUtils.getPathForFile(file)
+    composerFiles: hasApplicationBridge
+      ? Object.freeze({
+          stage: (scope, generation, files) =>
+            invokeComposerFiles(
+              "composer-files:stage",
+              scope,
+              generation,
+              files.map((file) => ({
+                path: webUtils.getPathForFile(file),
+                name: file.name,
+                mime: file.type,
+              })),
+            ),
+          upload: (scope, generation, source) =>
+            invokeComposerFiles(
+              "composer-files:upload",
+              scope,
+              generation,
+              source,
+            ),
+        })
       : undefined,
     openRemoteFile: (payload) =>
       ipcRenderer.invoke("open-remote-file", payload),

@@ -40,6 +40,8 @@ export type InputDraft = {
   browserFiles?: BrowserWorkspaceFile[];
   browserWorkspace?: BrowserWorkspaceSelection;
   executionFiles?: ExecutionFile[];
+  /** Desktop-only selection receipts. Never included in Session IO. */
+  desktopFileSources?: Record<string, string>;
   annotation?: boolean;
   model?: string;
   reasoningEffort?: ReasoningEffort;

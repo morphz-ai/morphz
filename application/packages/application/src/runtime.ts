@@ -1375,6 +1375,32 @@ export class RuntimeBridge {
       redirect: "error",
     });
   }
+  /** Desktop has a specific in-process node, independent of Session defaults. */
+  async localFileExecutionNode(access: AccessContext) {
+    if (!this.isConnected) return;
+    const target = z
+      .object({
+        id: z.literal("target-default"),
+        kind: z.string(),
+        status: z.string(),
+        capabilities: z.array(z.string()),
+      })
+      .parse(
+        await this.request(
+          "/api/execution-targets/target-default",
+          "GET",
+          undefined,
+          access,
+        ),
+      );
+    if (
+      target.kind === "in_process_local" &&
+      target.status === "online" &&
+      target.capabilities.includes("read")
+    )
+      return target.id;
+  }
+
   private async readSessionPolicy(
     scope: SessionPermissionsRead,
     access: AccessContext,

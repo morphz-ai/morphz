@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { join } from "node:path";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 
@@ -11,17 +12,19 @@ async function dragFiles(
   files: DroppedFile[],
   options: {
     event?: "dragenter" | "dragover" | "dragleave" | "drop";
-    target?: "input" | "button" | "outside";
+    target?: "input" | "button" | "content" | "outside";
     text?: string;
     directory?: boolean;
   } = {},
 ) {
   const target =
     options.target === "outside"
-      ? page.locator(".primary-panel > main")
-      : options.target === "button"
-        ? page.getByRole("button", { name: "新建或添加", exact: true })
-        : page.getByLabel("AI 输入内容");
+      ? page.getByRole("navigation", { name: "主导航" })
+      : options.target === "input"
+        ? page.getByLabel("AI 输入内容")
+        : options.target === "button"
+          ? page.getByRole("button", { name: "新建或添加", exact: true })
+          : page.locator(".primary-panel > main");
   return target.evaluate(
     (element, { files, options, png }) => {
       const data = new DataTransfer();
@@ -75,7 +78,7 @@ test.beforeEach(async ({ page }) => {
     .click();
 });
 
-test("仅输入框接收文件拖入；提示只在拖入期间出现，附件不发送也不创建内容", async ({
+test("消息区和输入框各自高亮；离开内容区清除提示，附件不发送也不创建内容", async ({
   page,
 }) => {
   const source = await PlatformClient.connect(
@@ -98,13 +101,38 @@ test("仅输入框接收文件拖入；提示只在拖入期间出现，附件�
     { name: "TEST-image.png", image: true },
   ];
   expect(await dragFiles(page, files, { event: "dragenter" })).toBe(true);
-  await expect(composer).toHaveAttribute("data-file-drop", "ready");
-  expect(await dragFiles(page, files, { event: "dragover" })).toBe(true);
+  await expect(composer).toHaveAttribute("data-file-drop", "choose");
+  await expect(page.locator(".composer-drop-hint-content")).toHaveAttribute(
+    "data-current",
+    "true",
+  );
+  expect(
+    await dragFiles(page, files, { event: "dragover", target: "input" }),
+  ).toBe(true);
+  await expect(page.locator(".composer-drop-hint-local")).toHaveAttribute(
+    "data-current",
+    "true",
+  );
   await dragFiles(page, files, { event: "dragenter", target: "button" });
-  await dragFiles(page, files, { event: "dragleave" });
-  await expect(composer).toHaveAttribute("data-file-drop", "ready");
+  await dragFiles(page, files, { event: "dragleave", target: "input" });
+  await expect(composer).toHaveAttribute("data-file-drop", "choose");
   await dragFiles(page, files, { event: "dragleave", target: "button" });
   await expect(composer).not.toHaveAttribute("data-file-drop");
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "2";
+  });
+  await dragFiles(page, files, { event: "dragenter", target: "input" });
+  const contentBounds = (await page
+    .locator(".composer-drop-hint-content")
+    .boundingBox())!;
+  const composerBounds = (await composer.boundingBox())!;
+  expect(contentBounds.y + contentBounds.height).toBeLessThanOrEqual(
+    composerBounds.y,
+  );
+  await dragFiles(page, files, { event: "dragleave", target: "input" });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "";
+  });
   expect(await dragFiles(page, files, { target: "outside" })).toBe(false);
   await expect(page.getByLabel("消息附件", { exact: true })).toHaveCount(0);
   await dragFiles(page, files, { event: "dragenter" });
@@ -146,6 +174,7 @@ test("文字、路径和URL拖动保留原生行为，文件夹不递归读取",
     expect(
       await dragFiles(page, [], {
         event,
+        target: "input",
         text: "文字\nfile:///private/example.txt\nhttps://example.com/image.png",
       }),
     ).toBe(false);
@@ -241,7 +270,7 @@ test("上传中重复拖入不会新增上传；切换场景后迟到附件仍�
   await dragFiles(page, [{ name: "TEST-retry.txt" }], { event: "dragenter" });
   await expect(page.locator(".composer")).not.toHaveAttribute("data-file-drop");
   await dragFiles(page, [{ name: "TEST-retry.txt" }]);
-  await expect(page.getByRole("alert")).toContainText("请稍后再添加附件");
+  await expect(page.getByRole("alert")).toContainText("请稍后再添加文件");
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "工作台", exact: true })
@@ -260,4 +289,139 @@ test("上传中重复拖入不会新增上传；切换场景后迟到附件仍�
   ).toHaveCount(0);
   await expect(page.getByLabel("AI 输入内容")).toHaveValue("TEST 原范围草稿");
   expect(uploads).toBe(1);
+});
+
+test("＋可以选本地或附件，同一个草稿里的本地文件上传失败可重试", async ({
+  page,
+}) => {
+  let requests = 0;
+  await page.route("**/api/attachments", async (route) => {
+    if (++requests === 1)
+      await route.fulfill({
+        status: 503,
+        json: { message: "TEST 附件服务暂不可用" },
+      });
+    else await route.continue();
+  });
+  const name = "TEST-local-to-attachment.txt";
+  const input = page.getByLabel("AI 输入内容");
+  await input.fill("TEST 保留原草稿");
+  const plus = page.getByRole("button", { name: "新建或添加", exact: true });
+  await plus.click();
+  const chooseLocal = page.getByRole("button", {
+    name: "供 AI 读取本地文件",
+    exact: true,
+  });
+  const directUpload = page.getByRole("button", {
+    name: "上传到会话",
+    exact: true,
+  });
+  await expect(chooseLocal).toBeVisible();
+  await expect(directUpload).toBeVisible();
+  const selected = page.waitForEvent("filechooser");
+  await chooseLocal.click();
+  await (
+    await selected
+  ).setFiles({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from("TEST browser local file"),
+  });
+  await expect(
+    page.getByRole("button", { name: "移除文件 " + name }),
+  ).toBeVisible();
+  expect(requests).toBe(0);
+  await page.reload();
+  const convert = page.getByRole("button", { name: "转为附件 " + name });
+  await convert.click();
+  await expect(page.getByRole("alert")).toContainText("TEST 附件服务暂不可用");
+  await expect(convert).toBeEnabled();
+  await expect(input).toHaveValue("TEST 保留原草稿");
+  await convert.click();
+  await expect(
+    page.getByRole("button", { name: "移除附件 " + name }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByRole("button", { name: "移除文件 " + name }),
+  ).toHaveCount(0);
+  await expect(input).toHaveValue("TEST 保留原草稿");
+  expect(requests).toBe(2);
+
+  await plus.click();
+  const explicit = page.waitForEvent("filechooser");
+  await directUpload.click();
+  await (
+    await explicit
+  ).setFiles({
+    name: "TEST-explicit-upload.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("TEST explicit upload"),
+  });
+  await expect(
+    page.getByRole("button", { name: "移除附件 TEST-explicit-upload.txt" }),
+  ).toBeVisible();
+  expect(requests).toBe(3);
+});
+
+test("输入框收起时，拖到内容区仍可上传到草稿", async ({ page }) => {
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  const input = page.getByLabel("AI 输入内容");
+  if (await input.isVisible()) await page.getByLabel("收起 AI 输入框").click();
+  await expect(input).toHaveCount(0);
+  const files = [{ name: "TEST-collapsed-drop.txt" }];
+  await dragFiles(page, files, { event: "dragenter" });
+  await expect(page.locator(".composer-drop-hint-content")).toHaveAttribute(
+    "data-current",
+    "true",
+  );
+  await expect(page.locator(".composer-drop-hint-local")).toHaveCount(0);
+  await dragFiles(page, files);
+  await expect(input).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "移除附件 TEST-collapsed-drop.txt" }),
+  ).toBeVisible();
+});
+
+test("云端会话明确字节上传，浏览器本地读取给出独立说明", async ({ page }) => {
+  await page.route(/\/api\/platform\/bootstrap(?:\?.*)?$/, async (route) => {
+    const { "if-none-match": _etag, ...headers } = route.request().headers();
+    const response = await route.fetch({ headers });
+    const boot = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...boot,
+        capabilities: { ...boot.capabilities, cloudWorkspaceProjection: true },
+      },
+    });
+  });
+  await page.reload();
+  const input = page.getByLabel("AI 输入内容");
+  await input.fill("TEST 文件留存位置");
+  await dragFiles(page, [{ name: "TEST-cloud.txt" }], { event: "dragenter" });
+  const content = page.locator(".composer-drop-hint-content");
+  await expect(content).toHaveAttribute("data-current", "true");
+  await expect(content).toContainText("上传到云端");
+  await expect(content).toContainText("完整文件将保存为消息附件");
+  await expect(page.locator(".composer-drop-hint-local")).toContainText(
+    "文件仅暂存在当前浏览器",
+  );
+  const screenshotDir = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
+  if (screenshotDir) {
+    await page.screenshot({
+      path: join(screenshotDir, "cloud-drag-upload.png"),
+      animations: "disabled",
+      scale: "css",
+    });
+  }
+  await dragFiles(page, [{ name: "TEST-cloud.txt" }], { event: "dragleave" });
+  await page.getByRole("button", { name: "新建或添加", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "上传到云端", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "供 AI 读取本地文件", exact: true }),
+  ).toBeVisible();
 });

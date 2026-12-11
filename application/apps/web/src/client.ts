@@ -2334,12 +2334,17 @@ export function useWorkspace() {
       mime: string;
     }>;
   }
-  async function uploadAttachment(file: File): Promise<{
+  async function uploadAttachment(
+    file: File,
+    expectedGeneration?: string,
+  ): Promise<{
     assetId: string;
     mime: import("../../../packages/core/src/model.js").InputAttachment["mime"];
   }> {
     const identity = current.current;
     if (!identity) throw new Error("应用尚未就绪，请稍后重试。");
+    if (expectedGeneration && identity.csrfToken !== expectedGeneration)
+      throw new Error("当前登录已变化，请重新添加文件。");
     return applicationCall(
       "attachment.add",
       {

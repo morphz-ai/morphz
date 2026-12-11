@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { chromium, expect } from "@playwright/test";
+import { _electron, chromium, expect } from "@playwright/test";
 import {
   executionFilesSchema,
   importedFilePath,
@@ -239,15 +250,22 @@ test(
       };
       await drop("dragenter");
       await expect(
-        page.getByText("在浏览器暂存", { exact: true }),
+        page.getByText("供 AI 读取本地文件", { exact: true }),
       ).toBeVisible();
-      await expect(page.getByText("上传为附件", { exact: true })).toBeVisible();
+      await expect(page.getByText("上传到会话", { exact: true })).toBeVisible();
+      await expect(
+        page.getByText("完整文件将保存为消息附件", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("文件仅暂存在当前浏览器", { exact: true }),
+      ).toBeVisible();
       const screenshotDir = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
       if (screenshotDir) {
         await page.screenshot({
           path: join(screenshotDir, "browser-edge-drag-wide.png"),
         });
         await page.setViewportSize({ width: 430, height: 820 });
+        await drop("dragenter");
         await page.screenshot({
           path: join(screenshotDir, "browser-edge-drag-narrow.png"),
         });
@@ -537,147 +555,200 @@ test(
 );
 
 test(
-  "a machine-path drop needs the trusted Desktop path and the matching default node",
+  "Native Desktop stages an actual disk path, handles an offline node, and converts only after explicit upload",
   {
     skip: process.env.MORPHZ_BROWSER_EDGE_E2E !== "1",
-    timeout: 35_000,
+    timeout: 70_000,
   },
   async () => {
-    const fixture = await profileActualTransportFixture();
-    const browser = await chromium.launch();
+    const fixture = await profileActualTransportFixture({
+      localModelManagement: true,
+    });
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "morphz-embedded-electron-")),
+    );
+    const isolatedEnv = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !key.startsWith("MORPHZ") && key !== "ELECTRON_RUN_AS_NODE",
+      ),
+    );
+    const directory = join(root, "data");
+    mkdirSync(directory, { mode: 0o700 });
+    copyFileSync(
+      join(fixture.runtimeRoot, "../host-control/runtime.json"),
+      join(directory, "runtime.json"),
+    );
+    const name = "TEST-本机引用.txt";
+    const path = join(root, name);
+    writeFileSync(path, "TEST existing local bytes");
+    let app: Awaited<ReturnType<typeof _electron.launch>> | undefined;
+    let closedRuntime = false;
     try {
-      const page = await browser.newPage();
-      const targetId = "target-fixture-desktop";
-      const filename = "TEST-本机引用.txt";
-      await page.addInitScript({
-        content: `
-      window.morphzDesktop = {
-        pathForDroppedFile: file => "/fixture/" + file.name,
-        cloud: {
-          onState: () => () => {},
-          state: async () => ({
-            mode: "cloud",
-            hasSession: true,
-            welcomeCompleted: true,
-            tourCompleted: true,
-            workspaceOrigin: location.origin,
-            cloudApiOrigin: location.origin,
-            account: { githubId: 1, githubLogin: "fixture", inviteRequired: false },
-            edge: { enabled: true, state: "managed_online", targetId: ${JSON.stringify(targetId)} },
-          }),
+      app = await _electron.launch({
+        args: ["tests/fixtures/production-desktop-entry.cjs"],
+        env: {
+          ...isolatedEnv,
+          MORPHZ_APP_EMBEDDED_FIXTURE: root,
+          MORPHZ_APP_DISABLE_MANAGED_RUNTIME: "1",
+          MORPHZ_APP_ENV_FILE: "",
         },
-      };
-    `,
       });
-      let defaultId = "target-other";
-      await page.route("**/api/session-permissions?*", async (route) => {
-        const search = new URL(route.request().url()).searchParams;
-        await route.fulfill({
-          json: {
-            scope: {
-              projectId: search.get("projectId"),
-              conversationId: search.get("conversationId"),
-              kind: "global",
-            },
-            runtimeSessionId: "session-fixture",
-            permissionMode: "request_approval",
-            sandboxMode: "workspace-write",
-            reviewer: "user",
-            source: "runtime",
-            canUpdate: true,
-            readOnlyReason: null,
-            fingerprint: null,
-            targets: [],
-            workspace: {
-              targetId: defaultId,
-              targetName: "本机",
-              workspaceRoot: "/fixture",
-              ready: true,
-              reason: null,
-            },
+      await expect
+        .poll(
+          () => app!.windows().some((page) => page.url() === "morphz://app/"),
+          {
+            timeout: 20_000,
           },
-        });
-      });
-      let refs: ExecutionFile[] | undefined;
-      let attachments = 0;
-      page.on("request", (request) => {
-        if (request.method() !== "POST") return;
-        const path = new URL(request.url()).pathname;
-        if (path.includes("/attachments")) attachments++;
-        if (path === "/api/platform/messages")
-          refs = executionFilesSchema.safeParse(
-            request.postDataJSON()?.operation?.executionFiles,
-          ).data;
-      });
-      await page.goto(fixture.origin);
+        )
+        .toBe(true);
+      const page = app
+        .windows()
+        .find((window) => window.url() === "morphz://app/")!;
+      const welcome = page.getByTestId("first-launch-welcome");
+      if (await welcome.isVisible())
+        await welcome
+          .getByRole("button", { name: "先在本地使用", exact: true })
+          .click();
+      const tour = page.getByTestId("butterfly-guided-tour");
+      if (await tour.isVisible())
+        await tour
+          .getByRole("button", { name: "跳过功能引导", exact: true })
+          .click();
       await page
         .getByRole("navigation", { name: "主导航" })
         .getByRole("button", { name: "对话", exact: true })
         .click();
+      await expect
+        .poll(async () =>
+          page.evaluate(async () => {
+            const reply = await window.morphzDesktop!.application!.invoke({
+              id: crypto.randomUUID(),
+              method: "platform.bootstrap",
+            });
+            return (
+              reply.ok &&
+              (reply.value as { capabilities: { browserEdge: boolean } })
+                .capabilities.browserEdge
+            );
+          }),
+        )
+        .toBe(true);
       const input = page.getByLabel("AI 输入内容");
-      await input.fill("保留原文字。");
-      async function drag(name: "dragenter" | "dragleave" | "drop") {
-        await input.evaluate(
-          (element, event) => {
-            const dataTransfer = new DataTransfer();
-            dataTransfer.items.add(
-              new File(["TEST"], event.filename, { type: "text/plain" }),
-            );
-            const bounds = element
-              .closest(".composer")!
-              .getBoundingClientRect();
-            element.dispatchEvent(
-              new DragEvent(event.name, {
-                dataTransfer,
-                bubbles: true,
-                cancelable: true,
-                clientX: bounds.left + bounds.width * 0.84,
-                clientY: bounds.top + bounds.height / 2,
-              }),
-            );
-          },
-          { name, filename },
-        );
+      await input.fill("TEST 未发送的草稿。");
+      const local = page.getByRole("button", { name: "移除文件 " + name });
+      const uploaded = page.getByRole("button", { name: "移除附件 " + name });
+      await page.evaluate(() => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.id = "fixture-native-source";
+        input.hidden = true;
+        document.body.append(input);
+      });
+      await page.locator("#fixture-native-source").setInputFiles(path);
+      async function drag(event: "dragenter" | "drop") {
+        const result = await input.evaluate((element, type) => {
+          const source = document.querySelector<HTMLInputElement>(
+            "#fixture-native-source",
+          )!;
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(source.files![0]!);
+          return !element.dispatchEvent(
+            new DragEvent(type, {
+              dataTransfer,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        }, event);
+        assert.equal(result, true);
       }
-      const firstProbe = page.waitForResponse((response) =>
-        response.url().includes("/api/session-permissions?"),
-      );
+      const screenshotDir = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
+      if (screenshotDir) {
+        await page
+          .getByRole("button", { name: "外观设置", exact: true })
+          .click();
+        await page.getByRole("button", { name: "暗色", exact: true }).click();
+        await page.keyboard.press("Escape");
+        await expect(page.locator(".app")).toHaveAttribute(
+          "data-appearance",
+          "dark",
+        );
+        await input.focus();
+      }
       await drag("dragenter");
-      await firstProbe;
-      await expect(page.getByText("使用本机路径", { exact: true })).toHaveCount(
-        0,
+      await expect(page.locator(".composer-drop-hint-local")).toHaveAttribute(
+        "data-current",
+        "true",
       );
+      await expect(
+        page.getByText("只添加文件路径，原文件留在本机", { exact: true }),
+      ).toBeVisible();
+      if (screenshotDir) {
+        await page.screenshot({
+          path: join(screenshotDir, "desktop-local-drop.png"),
+          animations: "disabled",
+          scale: "css",
+        });
+      }
       await drag("drop");
-      const removeUpload = page.getByRole("button", {
-        name: "移除附件 " + filename,
+      await expect(local).toBeVisible();
+      await expect(uploaded).toHaveCount(0);
+      await local.click();
+
+      const plus = page.getByRole("button", {
+        name: "新建或添加",
         exact: true,
       });
-      await expect(removeUpload).toBeVisible();
-      assert.equal(attachments, 1);
-      await removeUpload.click();
-      defaultId = targetId;
-      await drag("dragenter");
+      async function chooseLocal() {
+        await plus.click();
+        const chosen = page.waitForEvent("filechooser");
+        await page
+          .getByRole("button", { name: "供 AI 读取本地文件", exact: true })
+          .click();
+        await (await chosen).setFiles(path);
+      }
+      await chooseLocal();
+      await expect(local).toBeVisible();
+      await expect(uploaded).toHaveCount(0);
+      await expect(input).toHaveValue("TEST 未发送的草稿。");
+      if (screenshotDir) {
+        await input.focus();
+        await page.screenshot({
+          path: join(screenshotDir, "desktop-local-file.png"),
+          animations: "disabled",
+          scale: "css",
+        });
+      }
+      await page.reload();
+      const convert = page.getByRole("button", { name: "转为附件 " + name });
+      await expect(convert).toBeVisible();
+      renameSync(path, path + ".moved");
+      await convert.click();
+      await expect(page.getByRole("alert")).toContainText("请重新添加");
+      await expect(convert).toBeEnabled();
+      await expect(uploaded).toHaveCount(0);
+      renameSync(path + ".moved", path);
+      await convert.click();
+      await expect(uploaded).toHaveCount(1);
+      await expect(local).toHaveCount(0);
+      await expect(input).toHaveValue("TEST 未发送的草稿。");
+      await page.getByRole("button", { name: "预览附件 " + name }).click();
       await expect(
-        page.getByText("使用本机路径", { exact: true }),
+        page.getByText("TEST existing local bytes", { exact: true }),
       ).toBeVisible();
-      await drag("drop");
-      await expect(page.getByText(filename, { exact: true })).toBeVisible();
-      await expect(input).toHaveValue("保留原文字。");
-      await input.press("Enter");
-      await expect
-        .poll(() => refs)
-        .toEqual([
-          {
-            kind: "machine",
-            targetId,
-            name: filename,
-            path: "/fixture/" + filename,
-          },
-        ]);
-      assert.equal(attachments, 1);
-    } finally {
-      await browser.close();
+      await page.keyboard.press("Escape");
+
+      closedRuntime = true;
       await fixture.close();
+      await chooseLocal();
+      await expect(page.getByRole("alert")).toContainText("本机执行节点未连接");
+      await expect(local).toHaveCount(0);
+      await expect(uploaded).toHaveCount(1);
+      await expect(input).toHaveValue("TEST 未发送的草稿。");
+    } finally {
+      await app?.close();
+      if (!closedRuntime) await fixture.close();
+      rmSync(root, { recursive: true, force: true });
     }
   },
 );

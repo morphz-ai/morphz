@@ -8,6 +8,7 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import {
   AppWindow,
+  CloudUpload,
   FilePlus,
   FilePenLine,
   Film,
@@ -20,6 +21,7 @@ import {
   Paperclip,
   Plus,
   SquareBottomDashedScissors,
+  Upload,
   X,
 } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
@@ -37,17 +39,24 @@ import { messageAttachmentSizeIssue } from "../../../packages/core/src/message-a
 import { Button } from "./components/ui/index.js";
 import { composerFileLimit } from "../../../packages/core/src/execution-files.js";
 
-type Destination = "attachment" | "browser" | "machine";
-const dropLabels: Record<Destination, string> = {
-  attachment: "上传为附件",
-  browser: "在浏览器暂存",
-  machine: "使用本机路径",
+type Destination = "attachment" | "local";
+type DropHint = {
+  composer: HTMLElement | null;
+  panel: HTMLElement;
+  contentHeight: number;
+  over: Destination;
 };
 
 export type ComposerFileDrop = {
-  references: { key: string; name: string; label: string; remove(): void }[];
-  browser?: (files: File[]) => Promise<void>;
-  machine?: () => Promise<((files: File[]) => void) | undefined>;
+  references: {
+    key: string;
+    name: string;
+    label: string;
+    remove(): void;
+    upload?(): Promise<void>;
+  }[];
+  localSource: "browser" | "desktop";
+  addLocal?: (files: File[]) => Promise<void>;
   selectBrowserWorkspace?: () => void;
   mountBrowserDirectory?: () => Promise<void>;
 };
@@ -63,6 +72,8 @@ export function MessageAttachments({
   onBusy,
   previewTarget,
   inputRef,
+  contentRef,
+  onFileDrop,
   variant = "tool",
   capture,
   creation,
@@ -71,6 +82,8 @@ export function MessageAttachments({
 }: {
   previewTarget: HTMLElement | null;
   inputRef: RefObject<HTMLTextAreaElement | null>;
+  contentRef?: RefObject<HTMLElement | null>;
+  onFileDrop?(): void;
   client: WorkspaceClient;
   attachments: InputAttachment[];
   disabled: boolean;
@@ -78,7 +91,7 @@ export function MessageAttachments({
   onChange(value: (previous: InputAttachment[]) => InputAttachment[]): void;
   onError(message: string): void;
   onBusy(busy: boolean): void;
-  variant?: "tool" | "menu";
+  variant?: "tool" | "menu" | "drop";
   capture?: {
     disabled?: boolean;
     title?: string;
@@ -101,11 +114,8 @@ export function MessageAttachments({
   const adding = useRef(false);
   const [busy, setBusy] = useState(false);
   const [selecting, setSelecting] = useState(false);
-  const [dropChoices, setDropChoices] = useState<{
-    composer: HTMLElement;
-    actions: Destination[];
-    over: Destination;
-  }>();
+  const [dropHint, setDropHint] = useState<DropHint>();
+  const [uploadingKey, setUploadingKey] = useState<string>();
   const pickerDestination = useRef<Destination>("attachment");
   const referenceCount = fileDrop?.references.length ?? 0;
   function finishSelection(restoreFocus = false) {
@@ -123,7 +133,6 @@ export function MessageAttachments({
     files: File[],
     fromPicker = false,
     destination: Destination = "attachment",
-    useMachine?: (files: File[]) => void,
   ) {
     const origin = fromPicker ? trigger.current : null;
     if (!files.length) {
@@ -149,21 +158,20 @@ export function MessageAttachments({
     const added: InputAttachment[] = [];
     const errors: string[] = [];
     try {
-      if (destination === "browser") {
-        if (!fileDrop?.browser) throw new Error("浏览器暂存当前不可用。");
-        await fileDrop.browser(files);
+      if (destination === "local") {
+        if (!fileDrop?.addLocal) throw new Error("当前无法添加本地文件。");
+        await fileDrop.addLocal(files);
         return;
       }
-      if (destination === "machine") {
-        if (!useMachine) throw new Error("本机路径当前不可用。");
-        useMachine(files);
-        return;
-      }
+      const generation = client.boot?.csrfToken;
       for (const value of files) {
         try {
           const sizeIssue = messageAttachmentSizeIssue(value);
           if (sizeIssue) throw new Error(sizeIssue);
-          const { assetId, mime } = await client.uploadAttachment(value);
+          const { assetId, mime } = await client.uploadAttachment(
+            value,
+            generation,
+          );
           added.push({ assetId, mime, name: value.name.slice(0, 180) });
         } catch (error) {
           errors.push(
@@ -206,100 +214,115 @@ export function MessageAttachments({
     return () => input?.removeEventListener("paste", paste);
   });
   const dropEnabled = useEffectEvent(() =>
-    Boolean(allowAdd && !disabled && !adding.current),
+    Boolean(allowAdd && !disabled && !adding.current && !selecting),
   );
-  const initialDropActions = useEffectEvent((): Destination[] =>
-    fileDrop?.browser ? ["browser", "attachment"] : ["attachment"],
-  );
-  const probeMachine = useEffectEvent(() => fileDrop?.machine?.());
   const consumeDrop = useEffectEvent(
-    (
-      files: File[],
-      destination: Destination,
-      machine?: (files: File[]) => void,
-    ) => void addFiles(files, false, destination, machine),
+    (files: File[], destination: Destination) => {
+      onFileDrop?.();
+      void addFiles(files, false, destination);
+    },
   );
   const explainDropFailure = useEffectEvent((message: string) =>
     onError(message),
   );
   const explainUnavailableDrop = useEffectEvent(() =>
     onError(
-      allowAdd ? "正在处理输入，请稍后再添加附件。" : "当前输入无法添加文件。",
+      !client.online
+        ? "应用连接已断开，请在连接恢复后重试。"
+        : allowAdd
+          ? "正在处理输入，请稍后再添加文件。"
+          : "当前输入无法添加文件。",
     ),
   );
+  const hasLocalDestination = Boolean(fileDrop?.addLocal);
+  const cloud = Boolean(client.boot?.capabilities.cloudWorkspaceProjection);
+  const attachmentLabel = cloud ? "上传到云端" : "上传到会话";
+  const localLabel = "供 AI 读取本地文件";
+  const desktopFile = fileDrop?.localSource === "desktop";
+  const LocalIcon = desktopFile ? Monitor : AppWindow;
+  const AttachmentIcon = cloud ? CloudUpload : Upload;
+  const localDetail = desktopFile
+    ? "只添加文件路径，原文件留在本机"
+    : "文件仅暂存在当前浏览器";
+  const attachmentDetail = "完整文件将保存为消息附件";
   useEffect(() => {
     const input = inputRef.current;
     const composer = input?.closest<HTMLElement>(".composer") ?? input;
-    if (!composer) return;
-    let depth = 0;
-    let drag = 0;
-    let actions: Destination[] = ["attachment"];
-    let machine: ((files: File[]) => void) | undefined;
+    const panel = hasLocalDestination
+      ? (composer ?? contentRef?.current)?.closest<HTMLElement>(
+          ".primary-panel",
+        )
+      : null;
+    const surface = panel ?? composer;
+    if (!surface) return;
+    let hovered: EventTarget | null = null;
+    const clear = () => {
+      hovered = null;
+      if (composer) delete composer.dataset.fileDrop;
+      setDropHint(undefined);
+    };
     const hasFiles = (event: DragEvent) =>
       !!event.dataTransfer &&
       (Array.from(event.dataTransfer.types).includes("Files") ||
         Array.from(event.dataTransfer.items).some(
           (item) => item.kind === "file",
         ));
-    const clear = () => {
-      depth = 0;
-      drag++;
-      machine = undefined;
-      delete composer.dataset.fileDrop;
-      setDropChoices(undefined);
-    };
-    const choice = (event: DragEvent) => {
-      const bounds = composer.getBoundingClientRect();
-      const section = Math.floor(
-        ((event.clientX - bounds.left) / Math.max(1, bounds.width)) *
-          actions.length,
-      );
-      return actions[Math.max(0, Math.min(actions.length - 1, section))]!;
-    };
-    const indicate = (event: DragEvent) => {
-      const over = choice(event);
-      composer.dataset.fileDrop = actions.length > 1 ? "choose" : "ready";
-      if (actions.length > 1)
-        setDropChoices((previous) =>
-          previous?.actions === actions && previous.over === over
-            ? previous
-            : { composer, actions, over },
-        );
-    };
-    const enter = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      depth++;
-      if (!dropEnabled() || depth !== 1) return;
-      const thisDrag = ++drag;
-      actions = initialDropActions();
-      indicate(event);
-      void probeMachine()
-        ?.then((handler) => {
-          if (!handler || drag !== thisDrag || !depth) return;
-          machine = handler;
-          actions = [...actions, "machine"];
-          indicate(event);
-        })
-        .catch(() => undefined);
-    };
-    const over = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
+    function destination(event: DragEvent): Destination {
+      return hasLocalDestination && composer?.contains(event.target as Node)
+        ? "local"
+        : "attachment";
+    }
+    function indicate(event: DragEvent) {
+      if (!hasFiles(event)) {
+        clear();
+        return;
+      }
       event.preventDefault();
       const available = dropEnabled();
       event.dataTransfer!.dropEffect = available ? "copy" : "none";
-      if (available && depth) indicate(event);
-    };
+      if (!available) {
+        clear();
+        return;
+      }
+      hovered = event.target;
+      if (composer) composer.dataset.fileDrop = panel ? "choose" : "ready";
+      if (panel) {
+        const over = destination(event);
+        const bounds = panel.getBoundingClientRect();
+        const contentHeight =
+          composer && bounds.height
+            ? Math.round(
+                ((composer.getBoundingClientRect().top - bounds.top) /
+                  bounds.height) *
+                  panel.offsetHeight,
+              )
+            : panel.offsetHeight;
+        setDropHint((previous) =>
+          previous?.over === over &&
+          previous.composer === composer &&
+          previous.contentHeight === contentHeight
+            ? previous
+            : { composer, panel, contentHeight, over },
+        );
+      }
+    }
     const leave = (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      depth = Math.max(0, depth - 1);
-      if (!depth) clear();
+      if (
+        event.relatedTarget instanceof Node &&
+        surface.contains(event.relatedTarget)
+      )
+        return;
+      if (
+        event.relatedTarget ||
+        event.target === hovered ||
+        event.target === surface
+      )
+        clear();
     };
     const drop = (event: DragEvent) => {
-      if (!hasFiles(event)) return; // Text dragging retains native insertion.
+      if (!hasFiles(event)) return;
       event.preventDefault();
-      const destination = depth ? choice(event) : "attachment";
-      const useMachine = machine;
+      const intent = destination(event);
       clear();
       if (!dropEnabled()) {
         explainUnavailableDrop();
@@ -314,26 +337,28 @@ export function MessageAttachments({
         explainDropFailure("请拖入文件，不支持文件夹。");
         return;
       }
-      const files = Array.from(data.files); // Capture only this explicit gesture.
+      const files = Array.from(data.files);
       if (!files.length) return;
       input?.focus({ preventScroll: true });
-      consumeDrop(files, destination, useMachine);
+      consumeDrop(files, intent);
     };
-    composer.addEventListener("dragenter", enter);
-    composer.addEventListener("dragover", over);
-    composer.addEventListener("dragleave", leave);
-    composer.addEventListener("drop", drop);
+    surface.addEventListener("dragenter", indicate);
+    surface.addEventListener("dragover", indicate);
+    surface.addEventListener("dragleave", leave);
+    surface.addEventListener("drop", drop);
     window.addEventListener("blur", clear);
+    window.addEventListener("drop", clear);
     return () => {
       clear();
-      composer.removeEventListener("dragenter", enter);
-      composer.removeEventListener("dragover", over);
-      composer.removeEventListener("dragleave", leave);
-      composer.removeEventListener("drop", drop);
+      surface.removeEventListener("dragenter", indicate);
+      surface.removeEventListener("dragover", indicate);
+      surface.removeEventListener("dragleave", leave);
+      surface.removeEventListener("drop", drop);
       window.removeEventListener("blur", clear);
+      window.removeEventListener("drop", clear);
     };
-  }, [inputRef, previewTarget]);
-  function chooseFiles(destination: Destination = "attachment") {
+  }, [contentRef, hasLocalDestination, inputRef, previewTarget]);
+  function chooseFiles(destination: Destination) {
     pickerDestination.current = destination;
     // Native file pickers blur the window. Suspend collapse before opening.
     flushSync(() => {
@@ -347,34 +372,71 @@ export function MessageAttachments({
       onError(error instanceof Error ? error.message : "无法打开文件选择器。");
     }
   }
+  async function uploadLocal(entry: ComposerFileDrop["references"][number]) {
+    if (!entry.upload || adding.current || disabled) return;
+    adding.current = true;
+    setUploadingKey(entry.key);
+    onBusy(true);
+    onError("");
+    try {
+      await entry.upload();
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "上传失败，请重试。");
+    } finally {
+      adding.current = false;
+      setUploadingKey(undefined);
+      onBusy(false);
+    }
+  }
   const fileDisabled =
     disabled ||
     busy ||
+    !!uploadingKey ||
     selecting ||
     attachments.length + referenceCount >= composerFileLimit;
   return (
     <>
-      {dropChoices &&
+      {dropHint &&
+        dropHint.contentHeight > 24 &&
         createPortal(
-          <div className="composer-drop-choices" aria-hidden="true">
-            {dropChoices.actions.map((action) => (
-              <div
-                key={action}
-                className="composer-drop-zone"
-                data-current={dropChoices.over === action || undefined}
-              >
-                {action === "attachment" ? (
-                  <Paperclip />
-                ) : action === "browser" ? (
-                  <AppWindow />
-                ) : (
-                  <FolderOpen />
-                )}
-                <span>{dropLabels[action]}</span>
-              </div>
-            ))}
+          <div
+            className="composer-drop-hint composer-drop-hint-content"
+            style={{ height: dropHint.contentHeight - 8 }}
+            data-current={dropHint.over === "attachment" || undefined}
+            data-paired={!!dropHint.composer || undefined}
+            data-shallow={dropHint.contentHeight < 145 || undefined}
+            aria-hidden="true"
+          >
+            <div className="composer-drop-caption">
+              <span className="composer-drop-icon">
+                <AttachmentIcon />
+              </span>
+              <span className="composer-drop-copy">
+                <strong>{attachmentLabel}</strong>
+                <small>{attachmentDetail}</small>
+              </span>
+            </div>
           </div>,
-          dropChoices.composer,
+          dropHint.panel,
+        )}
+      {dropHint?.composer &&
+        createPortal(
+          <div
+            className="composer-drop-hint composer-drop-hint-local"
+            data-current={dropHint.over === "local" || undefined}
+            aria-hidden="true"
+          >
+            <div className="composer-drop-caption">
+              <span className="composer-drop-icon">
+                <LocalIcon />
+              </span>
+              <span className="composer-drop-copy">
+                <strong>{localLabel}</strong>
+                <small>{localDetail}</small>
+              </span>
+            </div>
+          </div>,
+          dropHint.composer,
         )}
       {previewTarget &&
         (attachments.length > 0 || referenceCount > 0 || busy) &&
@@ -390,10 +452,31 @@ export function MessageAttachments({
                   <span title={entry.name}>{entry.name}</span>
                   <span className="muted">{entry.label}</span>
                 </span>
+                {entry.upload && (
+                  <Button
+                    unstyled
+                    className="composer-file-upload"
+                    disabled={disabled || busy || !!uploadingKey}
+                    aria-label={`转为附件 ${entry.name}`}
+                    title={
+                      cloud ? "上传到云端并转为附件" : "上传到会话并转为附件"
+                    }
+                    onClick={() => {
+                      inputRef.current?.focus({ preventScroll: true });
+                      void uploadLocal(entry);
+                    }}
+                  >
+                    {uploadingKey === entry.key ? (
+                      <LoaderCircle className="spin" aria-hidden="true" />
+                    ) : (
+                      <Upload aria-hidden="true" />
+                    )}
+                  </Button>
+                )}
                 <Button
                   unstyled
                   className="remove-attachment"
-                  disabled={disabled || busy}
+                  disabled={disabled || busy || !!uploadingKey}
                   aria-label={"移除文件 " + entry.name}
                   onClick={entry.remove}
                 >
@@ -428,7 +511,7 @@ export function MessageAttachments({
                 role="status"
               >
                 <LoaderCircle size={12} className="spin" aria-hidden="true" />
-                正在添加附件…
+                正在添加文件…
               </span>
             )}
           </div>,
@@ -491,19 +574,72 @@ export function MessageAttachments({
               }))}
               attachments={
                 <>
-                  {fileDrop?.browser && (
+                  {association && (
                     <Button
                       unstyled
                       className="composer-creation-attachment"
+                      disabled={disabled || association.disabled}
+                      onClick={() => {
+                        close();
+                        association.onRestore();
+                      }}
+                    >
+                      <Link2 />
+                      <span>关联当前页面</span>
+                    </Button>
+                  )}
+                  {capture && (
+                    <Button
+                      unstyled
+                      className="composer-capture-action composer-creation-attachment"
+                      aria-label="截图输入"
+                      title={capture.title}
+                      disabled={capture.disabled}
+                      onClick={(event) => {
+                        // Move focus to the persistent + before the capture panel opens.
+                        trigger.current?.focus({ preventScroll: true });
+                        close();
+                        capture.onSelect(event.altKey);
+                      }}
+                    >
+                      <SquareBottomDashedScissors />
+                      <span>截图</span>
+                    </Button>
+                  )}
+                  {fileDrop?.addLocal && (
+                    <Button
+                      unstyled
+                      className="composer-creation-attachment composer-file-destination"
+                      aria-label={localLabel}
+                      aria-description={localDetail}
                       disabled={fileDisabled}
                       onClick={() => {
                         close();
-                        chooseFiles("browser");
+                        chooseFiles("local");
                       }}
                     >
-                      <Monitor /> <span>在浏览器暂存文件</span>
+                      <LocalIcon />
+                      <span>{localLabel}</span>
+                      <small>
+                        {desktopFile ? "引用本机路径" : "暂存到浏览器"}
+                      </small>
                     </Button>
                   )}
+                  <Button
+                    unstyled
+                    className="composer-creation-attachment composer-file-destination"
+                    aria-label={attachmentLabel}
+                    aria-description={attachmentDetail}
+                    disabled={fileDisabled}
+                    onClick={() => {
+                      close();
+                      chooseFiles("attachment");
+                    }}
+                  >
+                    <AttachmentIcon />
+                    <span>{attachmentLabel}</span>
+                    <small>作为消息附件</small>
+                  </Button>
                   {fileDrop?.selectBrowserWorkspace && (
                     <Button
                       unstyled
@@ -543,84 +679,36 @@ export function MessageAttachments({
                       <FolderOpen /> <span>连接本机文件夹</span>
                     </Button>
                   )}
-                  {association && (
-                    <Button
-                      unstyled
-                      className="composer-creation-attachment"
-                      disabled={disabled || association.disabled}
-                      onClick={() => {
-                        close();
-                        association.onRestore();
-                      }}
-                    >
-                      <Link2 />
-                      <span>关联当前页面</span>
-                    </Button>
-                  )}
-                  {capture && (
-                    <Button
-                      unstyled
-                      className="composer-capture-action composer-creation-attachment"
-                      aria-label="截图输入"
-                      title={capture.title}
-                      disabled={capture.disabled}
-                      onClick={(event) => {
-                        // Move focus to the persistent + before the capture panel opens.
-                        trigger.current?.focus({ preventScroll: true });
-                        close();
-                        capture.onSelect(event.altKey);
-                      }}
-                    >
-                      <SquareBottomDashedScissors />
-                      <span>截图</span>
-                    </Button>
-                  )}
-                  <Button
-                    unstyled
-                    className="composer-creation-attachment"
-                    aria-label="附加文件"
-                    title="附加任意文件到这条消息，不保存为内容库对象"
-                    disabled={fileDisabled}
-                    onClick={() => {
-                      close();
-                      chooseFiles();
-                    }}
-                  >
-                    <FilePlus />
-                    <span>
-                      {selecting
-                        ? "正在选择文件…"
-                        : busy
-                          ? "正在添加…"
-                          : "图片或文件"}
-                    </span>
-                  </Button>
                 </>
               }
             />
           )}
         />
       )}
-      {allowAdd && variant !== "menu" && (
+      {allowAdd && variant === "tool" && (
         <Button
           unstyled
           ref={trigger}
           className="icon-button"
-          aria-label="附加文件"
+          aria-label={hasLocalDestination ? localLabel : attachmentLabel}
           disabled={fileDisabled}
           title={
             selecting
               ? "正在选择文件…"
               : busy
                 ? "正在添加…"
-                : "附加文件到这条消息，不保存为内容"
+                : hasLocalDestination
+                  ? localDetail
+                  : attachmentDetail
           }
-          onClick={() => chooseFiles()}
+          onClick={() =>
+            chooseFiles(hasLocalDestination ? "local" : "attachment")
+          }
         >
           <Paperclip />
         </Button>
       )}
-      {allowAdd && (
+      {allowAdd && variant !== "drop" && (
         <input
           className="hidden-file"
           aria-label="消息附件文件"

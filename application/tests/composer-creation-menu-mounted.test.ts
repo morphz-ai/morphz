@@ -158,7 +158,7 @@ test(
     );
     assert(
       await menu()
-        .getByRole("button", { name: "附加文件", exact: true })
+        .getByRole("button", { name: "上传到会话", exact: true })
         .isVisible(),
     );
     for (const [index, shortcut] of [

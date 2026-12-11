@@ -43,6 +43,10 @@ const {
 const { rendererURL } = require("./development.cjs");
 const { registerApplicationBridge } = require("./application-bridge.cjs");
 const { registerWritingBridge } = require("./writing-bridge.cjs");
+const {
+  createComposerFileSelections,
+  registerComposerFiles,
+} = require("./composer-files.cjs");
 const { createDesktopRuntimeRequest } = require("./runtime-network.cjs");
 const { createScriptExportSaver } = require("./script-export.cjs");
 const { createMessageImageOutput } = require("./message-images.cjs");
@@ -799,6 +803,37 @@ else {
         messageImages?.invalidate();
         host?.persistAuthentication();
       });
+      const { messageAttachmentSizeIssue } =
+        await import("../../dist/service/packages/core/src/message-attachment-policy.js");
+      const { composerFileLimit } =
+        await import("../../dist/service/packages/core/src/execution-files.js");
+      registerComposerFiles(
+        ipcMain,
+        requireMain,
+        application,
+        createComposerFileSelections(
+          profilePath,
+          composerFileLimit,
+          messageAttachmentSizeIssue,
+        ),
+        (boot) => {
+          if (connection.mode === "cloud") {
+            return cloudEdgeManager.isConnectedLocal()
+              ? cloudEdgeManager.getEdgeState().targetId ?? undefined
+              : undefined;
+          }
+          if (connection.mode !== "local" || !boot.capabilities.runtime)
+            return undefined;
+          if (!boot.capabilities.browserEdge)
+            throw new Error("当前 Runtime 无法使用本地文件，请更新后重试。");
+          return host
+            ?.localFileExecutionNode({
+              principalId: boot.principalId,
+              actantId: boot.actantId,
+            })
+            ?.catch(() => undefined);
+        },
+      );
       if (connection.mode === "local" || !lockedToRemoteCenter)
         registerWritingBridge(
           ipcMain,

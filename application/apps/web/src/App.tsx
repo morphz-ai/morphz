@@ -3433,7 +3433,7 @@ function WorkspaceApp({
     inspectExecution,
   } = subjectInspector;
   const executionComposer = useComposerExecutionFiles(
-    client.boot,
+    client,
     project &&
       client.boot &&
       !draft.continuation &&
@@ -3453,7 +3453,6 @@ function WorkspaceApp({
         }
       : undefined,
     draft,
-    cloudState,
     (change) => updateDraft(contextKey, change),
   );
   const { send, supplement } = createExchangeSubmissionCommands({
@@ -5734,6 +5733,35 @@ function WorkspaceApp({
                         }}
                         allowMotion={prefs.motion !== "reduce"}
                       />
+                      {executionComposer.fileDrop.addLocal && (
+                        <MessageAttachments
+                          key={`collapsed-attachments:${contextKey}`}
+                          variant="drop"
+                          inputRef={input}
+                          contentRef={main}
+                          previewTarget={null}
+                          client={client}
+                          attachments={draft.attachments ?? []}
+                          fileDrop={executionComposer.fileDrop}
+                          disabled={
+                            sending ||
+                            !!uploadingDrafts[contextKey] ||
+                            !client.online
+                          }
+                          onFileDrop={showInput}
+                          onBusy={inputTools.attachmentsBusyChanged}
+                          onChange={inputTools.attachmentsChanged}
+                          onError={(message) => {
+                            if (
+                              message &&
+                              origin.isActive() &&
+                              currentContext.current === contextKey
+                            )
+                              showInput();
+                            inputTools.attachmentError(message);
+                          }}
+                        />
+                      )}
                       {draft.textQuotes?.some((quote) =>
                         quote.comment.trim(),
                       ) && sendButton}

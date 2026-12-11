@@ -92,7 +92,7 @@ test("选区批注使用同一输入但不发送 Agent；对象交流可以切�
     page.getByRole("button", { name: "截图输入", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "附加文件", exact: true }),
+    page.getByRole("button", { name: "上传到会话", exact: true }),
   ).toHaveCount(0);
   await page.getByLabel("AI 输入内容").fill("这是我自己的批注。");
   await page.getByRole("button", { name: "保存批注", exact: true }).click();

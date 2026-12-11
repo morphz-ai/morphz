@@ -28,7 +28,7 @@ test("系统附件选择期间失焦不卸载输入，取消和选中后均恢�
       includeHidden: true,
     })
     .getByRole("button", {
-      name: "附加文件",
+      name: "上传到会话",
       exact: true,
       includeHidden: true,
     });

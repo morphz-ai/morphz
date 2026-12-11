@@ -341,7 +341,7 @@ test("Web 内容页不展示无法原位访问的文件入口，不再展示导�
   await openInput(page);
   const media = await openComposerMedia(page);
   await expect(
-    media.getByRole("button", { name: "附加文件", exact: true }),
+    media.getByRole("button", { name: "上传到会话", exact: true }),
   ).toBeVisible();
   await expect(
     media.getByRole("button", { name: "打开文件", exact: true }),

@@ -294,7 +294,7 @@ test(
         .getByRole("button", { name: "添加输入内容", exact: true })
         .click();
       const chooser = page.waitForEvent("filechooser");
-      await page.getByRole("button", { name: "附加文件", exact: true }).click();
+      await page.getByRole("button", { name: "上传到会话", exact: true }).click();
       await (
         await chooser
       ).setFiles({
