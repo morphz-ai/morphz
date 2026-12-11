@@ -1,4 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  Copy,
+  Download,
+  File,
+  FileCode,
+  FileImage,
+  FileText,
+  LoaderCircle,
+} from "lucide-react";
 import type { SessionExecutionTarget } from "../../../packages/core/src/session-permissions.js";
 import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
 import {
@@ -11,7 +21,6 @@ import {
 } from "./browser-file-preview.js";
 import { copyText } from "./clipboard-text.js";
 import {
-  Badge,
   Button,
   Dialog,
   DialogBody,
@@ -237,11 +246,24 @@ export function RemoteFilePreviewModal({
     } catch {}
   };
 
-  const title = file
-    ? file.name
-    : loading
-      ? "正在从执行节点读取文件..."
-      : "无法打开文件";
+  const title = file ? file.name : loading ? "正在打开文件…" : "无法打开文件";
+  const path =
+    file && !("blob" in file)
+      ? file.resolvedPath
+      : (loading?.path ?? error?.path);
+  const canCopy = file && previewKind && "text" in previewKind;
+  const canDownload = Boolean(file && blobUrl);
+  const showRetry = Boolean(error && onRetry);
+  const FileIcon =
+    previewKind?.kind === "image"
+      ? FileImage
+      : previewKind?.kind === "text"
+        ? FileText
+        : previewKind?.kind === "html" ||
+            previewKind?.kind === "browser-html" ||
+            previewKind?.kind === "source-safe"
+          ? FileCode
+          : File;
 
   return (
     <Dialog
@@ -249,16 +271,23 @@ export function RemoteFilePreviewModal({
       onClose={onClose}
       lightDismiss={!loading}
       size="xl"
+      className="file-preview-dialog"
+      data-preview-kind={previewKind?.kind}
       aria-label={title}
     >
-      <DialogHeader>
-        <div className="min-w-0 flex-1 pr-6">
-          <div className="flex flex-wrap items-center gap-2">
-            <DialogTitle className="truncate">{title}</DialogTitle>
+      <DialogHeader className="file-preview-header">
+        <span className="file-preview-icon" aria-hidden="true">
+          <FileIcon size={20} strokeWidth={1.65} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <DialogTitle className="file-preview-title truncate" title={title}>
+            {title}
+          </DialogTitle>
+          <div className="file-preview-meta">
             {selectableTargets.length > 1 && onSelectTarget ? (
               <Select
                 aria-label="切换执行节点"
-                className="h-7 max-w-[200px] py-0 text-xs"
+                className="max-w-[180px]"
                 disabled={Boolean(loading)}
                 value={activeTargetId}
                 onChange={(event) => {
@@ -283,34 +312,38 @@ export function RemoteFilePreviewModal({
                 ))}
               </Select>
             ) : file ? (
-              <Badge variant="accent">{file.targetName}</Badge>
+              <span className="truncate">{file.targetName}</span>
             ) : null}
             {file ? (
-              <Badge variant="default">{formatBytes(file.sizeBytes)}</Badge>
+              <span className="file-preview-size">
+                {formatBytes(file.sizeBytes)}
+              </span>
             ) : null}
           </div>
-          {file && previewKind?.kind !== "browser-html" ? (
-            <DialogDescription className="truncate font-mono text-[11px]">
-              {file.resolvedPath}
-            </DialogDescription>
-          ) : loading ? (
-            <DialogDescription className="truncate font-mono text-[11px]">
-              {loading.path}
-            </DialogDescription>
-          ) : error ? (
-            <DialogDescription className="truncate font-mono text-[11px]">
-              {error.path}
+          {path ? (
+            <DialogDescription
+              className="file-preview-path truncate"
+              title={path}
+            >
+              {path}
             </DialogDescription>
           ) : null}
         </div>
-        <DialogClose onClick={onClose} aria-label="关闭" />
+        <DialogClose className="file-preview-close" onClick={onClose} />
       </DialogHeader>
 
-      <DialogBody className="flex min-h-[160px] flex-col gap-3">
+      <DialogBody className="file-preview-body">
         {loading ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-sm text-ink-secondary">
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-brand border-t-transparent" />
-            <span>正在从目标节点按需拉取文件内容，请稍候...</span>
+          <div
+            className="file-preview-loading"
+            role="status"
+            aria-label="正在读取文件"
+          >
+            <LoaderCircle
+              className="motion-safe:animate-spin"
+              size={22}
+              aria-hidden="true"
+            />
           </div>
         ) : error ? (
           <div className="rounded-lg border border-destructive/30 bg-destructive/8 p-4 text-sm text-destructive">
@@ -325,7 +358,7 @@ export function RemoteFilePreviewModal({
         ) : file && previewKind ? (
           <>
             {previewKind.kind === "browser-html" ? (
-              <div className="h-[61vh] overflow-hidden rounded-lg border border-border/50">
+              <div className="file-preview-document">
                 <BrowserHtmlPreview
                   key={file.resolvedPath}
                   source={previewKind.source}
@@ -335,7 +368,7 @@ export function RemoteFilePreviewModal({
               </div>
             ) : null}
             {previewKind.kind === "html" ? (
-              <div className="h-[61vh] overflow-hidden rounded-lg border border-border/50">
+              <div className="file-preview-document">
                 <StaticBrowserHtmlPreview
                   html={previewKind.html}
                   title={file.name}
@@ -343,11 +376,11 @@ export function RemoteFilePreviewModal({
               </div>
             ) : null}
             {previewKind.kind === "image" && blobUrl ? (
-              <div className="flex items-center justify-center rounded-lg border border-border/50 bg-black/20 p-3">
+              <div className="file-preview-media">
                 <img
                   src={blobUrl}
                   alt={file.name}
-                  className="max-h-[66vh] max-w-full rounded object-contain"
+                  className="file-preview-image"
                 />
               </div>
             ) : null}
@@ -357,7 +390,7 @@ export function RemoteFilePreviewModal({
                 <iframe
                   src={blobUrl}
                   title={file.name}
-                  className="h-[66vh] w-full rounded-lg border border-border/50 bg-white"
+                  className="file-preview-document w-full"
                 />
                 <p className="text-[11px] text-ink-tertiary">
                   如当前浏览器未内联显示
@@ -388,16 +421,12 @@ export function RemoteFilePreviewModal({
                   为避免脚本执行风险，HTML / SVG
                   文件在浏览器中以源码只读视图展示；如需渲染可下载后查看。
                 </div>
-                <pre className="max-h-[60vh] overflow-auto rounded-lg border border-border/50 bg-surface-subtle/60 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-ink">
-                  {previewKind.text}
-                </pre>
+                <pre className="file-preview-text">{previewKind.text}</pre>
               </div>
             ) : null}
 
             {previewKind.kind === "text" ? (
-              <pre className="max-h-[66vh] overflow-auto rounded-lg border border-border/50 bg-surface-subtle/60 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-ink">
-                {previewKind.text}
-              </pre>
+              <pre className="file-preview-text">{previewKind.text}</pre>
             ) : null}
 
             {previewKind.kind === "binary" ? (
@@ -425,32 +454,31 @@ export function RemoteFilePreviewModal({
         ) : null}
       </DialogBody>
 
-      <DialogFooter>
-        {error && onRetry ? (
-          <Button variant="secondary" size="sm" onClick={onRetry}>
-            重试
-          </Button>
-        ) : null}
-        {file && previewKind && "text" in previewKind ? (
-          <Button variant="secondary" size="sm" onClick={handleCopyText}>
-            {copied ? "已复制" : "复制内容"}
-          </Button>
-        ) : null}
-        {file && blobUrl ? (
-          <Button
-            variant={
-              previewKind?.kind === "browser-html" ? "secondary" : "primary"
-            }
-            size="sm"
-            onClick={handleDownload}
-          >
-            下载文件
-          </Button>
-        ) : null}
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          {loading ? "取消" : "关闭"}
-        </Button>
-      </DialogFooter>
+      {canCopy || canDownload || showRetry ? (
+        <DialogFooter className="file-preview-toolbar">
+          {showRetry ? (
+            <Button variant="primary" size="sm" onClick={onRetry}>
+              重试
+            </Button>
+          ) : null}
+          {canCopy ? (
+            <Button variant="ghost" size="sm" onClick={handleCopyText}>
+              {copied ? (
+                <Check size={15} aria-hidden="true" />
+              ) : (
+                <Copy size={15} aria-hidden="true" />
+              )}
+              {copied ? "已复制" : "复制内容"}
+            </Button>
+          ) : null}
+          {canDownload ? (
+            <Button variant="secondary" size="sm" onClick={handleDownload}>
+              <Download size={16} aria-hidden="true" />
+              下载文件
+            </Button>
+          ) : null}
+        </DialogFooter>
+      ) : null}
     </Dialog>
   );
 }

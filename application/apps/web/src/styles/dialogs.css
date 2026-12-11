@@ -941,6 +941,144 @@
     background: var(--studio-canvas);
   }
 
+  .app .file-preview-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    width: min(620px, calc(100vw - 32px));
+    gap: var(--ui-space-4);
+    padding: clamp(14px, 2.5vw, 24px);
+  }
+
+  .app .file-preview-dialog[open]:is(
+    [data-preview-kind="html"],
+    [data-preview-kind="browser-html"],
+    [data-preview-kind="pdf"],
+    [data-preview-kind="image"],
+    [data-preview-kind="video"]
+  ) {
+    width: min(940px, calc(100vw - 32px));
+  }
+
+  .app .file-preview-header {
+    align-items: flex-start;
+    gap: var(--ui-space-3);
+  }
+
+  .app .file-preview-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    inline-size: 40px;
+    block-size: 40px;
+    border-radius: var(--radius-control);
+    background: var(--studio-surface-subtle);
+    color: var(--studio-ink-secondary);
+  }
+
+  .app .file-preview-title {
+    margin-block: 1px 2px;
+    font-size: 17px;
+    font-weight: 620;
+  }
+
+  .app .file-preview-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    color: var(--studio-ink-secondary);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .app .file-preview-meta:empty {
+    display: none;
+  }
+
+  .app .file-preview-size {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .app .file-preview-size::before {
+    content: "·";
+    margin-inline-end: var(--ui-space-2);
+    opacity: 0.7;
+  }
+
+  .app .file-preview-path {
+    margin-block-start: 2px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  .app .file-preview-dialog button.file-preview-close {
+    inline-size: 40px;
+    block-size: 40px;
+    flex: none;
+  }
+
+  .app .file-preview-document,
+  .app .file-preview-text,
+  .app .file-preview-media {
+    border: 1px solid var(--studio-border);
+    border-radius: var(--radius-card);
+    background: var(--studio-surface-subtle);
+  }
+
+  .app .file-preview-document {
+    flex: none;
+    block-size: min(62dvh, 640px);
+    overflow: hidden;
+  }
+
+  .app .file-preview-text {
+    flex: none;
+    margin: 0;
+    padding: var(--ui-space-4);
+    color: var(--studio-ink);
+    font: 13px/1.72 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+  }
+
+  .app .file-preview-media {
+    display: grid;
+    place-items: center;
+    padding: var(--ui-space-3);
+  }
+
+  .app .file-preview-image {
+    max-block-size: min(62dvh, 640px);
+    max-inline-size: 100%;
+    object-fit: contain;
+  }
+
+  .app .file-preview-loading {
+    display: grid;
+    place-items: center;
+    padding: var(--ui-space-6);
+    color: var(--studio-accent);
+  }
+
+  .app .file-preview-toolbar {
+    gap: var(--ui-space-2);
+  }
+
+  .app .file-preview-dialog .file-preview-toolbar button {
+    min-block-size: 38px;
+    gap: 7px;
+    padding-inline: var(--ui-space-3);
+  }
+
+  @media (pointer: coarse) {
+    .app .file-preview-dialog button.file-preview-close,
+    .app .file-preview-dialog .file-preview-toolbar button {
+      min-inline-size: 44px;
+      min-block-size: 44px;
+    }
+  }
+
   @media (max-width: 560px) {
     .app .html-preview-dialog[open] {
       width: 100vw;

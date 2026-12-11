@@ -1140,13 +1140,25 @@ test(
         modal.getByRole("button", { name: "复制内容", exact: true }),
       ).toHaveCount(1);
       await expect(
+        modal.getByRole("button", { name: "关闭", exact: true }),
+      ).toHaveCount(1);
+      await expect(
         modal.getByRole("button", { name: "下载文件", exact: true }),
       ).toBeVisible();
       const screenshots = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
-      if (screenshots)
+      if (screenshots) {
         await page.screenshot({
           path: join(screenshots, "browser-file-preview-mobile.png"),
         });
+        if (browserEngine === chromium) {
+          await page.setViewportSize({ width: 1280, height: 808 });
+          await page.screenshot({
+            path: join(screenshots, "browser-file-preview-desktop.png"),
+          });
+        }
+      }
+      await modal.getByRole("button", { name: "关闭", exact: true }).click();
+      await expect(modal).not.toBeVisible();
     } finally {
       await context.close();
       await browser?.close();
