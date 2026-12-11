@@ -43,6 +43,12 @@ function verify(source) {
       assert.ok(dashboard > install && dashboard < firstConsumer, `${name}: actual Dashboard component dependencies must precede the full Node inventory`);
       const dashboardStep = job.slice(job.lastIndexOf("      - ", dashboard), job.indexOf("\n      - ", dashboard));
       assert.doesNotMatch(dashboardStep, /\bif:|continue-on-error|\|\|/);
+      assert.match(job.slice(steps, cacheSetup),
+        /cache-dependency-path: \|\n +application\/package-lock\.json\n +dashboard\/package-lock\.json\n/,
+        `${name}: cache keys cover both application and Dashboard dependency locks`);
+      assert.match(dashboardStep,
+        /timeout-minutes: 8\n +run: npm ci --prefix \.\.\/dashboard --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000 --fetch-timeout=90000\s*$/,
+        `${name}: only bounded registry recovery may precede the full tests`);
     }
     // Do not fix a cold cache failure by giving the test process a network
     // fallback or by making the dependency-preparation failure non-fatal.
@@ -102,5 +108,10 @@ for (const name of ["web-node", "storage-postgres", "macos-node", "desktop"]) {
   test(`${name}: missing cross-surface dependencies cannot reach the full Node inventory`, () => {
     const job = jobSource(workflow, name);
     assert.throws(() => verify(workflow.replace(job, job.replace("npm ci --prefix ../dashboard", "echo omitted"))), /Dashboard component dependencies/);
+  });
+  test(`${name}: dropping the Dashboard cache identity or bounded download setup is rejected`, () => {
+    const job = jobSource(workflow, name);
+    assert.throws(() => verify(workflow.replace(job, job.replace("            dashboard/package-lock.json\n", ""))), /cache keys cover/);
+    assert.throws(() => verify(workflow.replace(job, job.replace("--fetch-retries=4", "--fetch-retries=0"))), /only bounded registry recovery/);
   });
 }

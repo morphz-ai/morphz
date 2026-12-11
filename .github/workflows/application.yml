@@ -90,11 +90,15 @@ jobs:
         with:
           node-version: 24.13.0
           cache: npm
-          cache-dependency-path: application/package-lock.json
+          cache-dependency-path: |
+            application/package-lock.json
+            dashboard/package-lock.json
       - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
-        run: npm ci --prefix ../dashboard
+        # Network recovery applies only to archives, never to the tests below.
+        timeout-minutes: 8
+        run: npm ci --prefix ../dashboard --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000 --fetch-timeout=90000
       - name: Verify independent SDK cache preparation in every full-test job
         run: node --test ../scripts/tests/application-cognitive-ci-setup.test.mjs ../scripts/tests/application-electron-ci-setup.test.mjs ../scripts/tests/application-runtime-ci-coverage.test.mjs
       - name: Prepare pinned Electron before parallel test imports
@@ -277,11 +281,14 @@ jobs:
         with:
           node-version: 24.13.0
           cache: npm
-          cache-dependency-path: application/package-lock.json
+          cache-dependency-path: |
+            application/package-lock.json
+            dashboard/package-lock.json
       - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
-        run: npm ci --prefix ../dashboard
+        timeout-minutes: 8
+        run: npm ci --prefix ../dashboard --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000 --fetch-timeout=90000
       - name: Prepare pinned Electron before parallel test imports
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
@@ -331,11 +338,14 @@ jobs:
         with:
           node-version: 24.13.0
           cache: npm
-          cache-dependency-path: application/package-lock.json
+          cache-dependency-path: |
+            application/package-lock.json
+            dashboard/package-lock.json
       - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
-        run: npm ci --prefix ../dashboard
+        timeout-minutes: 8
+        run: npm ci --prefix ../dashboard --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000 --fetch-timeout=90000
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       - uses: ./.github/actions/setup-test-electron
@@ -385,11 +395,14 @@ jobs:
         with:
           node-version: 24.13.0
           cache: npm
-          cache-dependency-path: application/package-lock.json
+          cache-dependency-path: |
+            application/package-lock.json
+            dashboard/package-lock.json
       - uses: ./.github/actions/select-cognitive-npm-cache
       - run: npm ci
       - name: Prepare actual Dashboard components used by the shared Node inventory
-        run: npm ci --prefix ../dashboard
+        timeout-minutes: 8
+        run: npm ci --prefix ../dashboard --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000 --fetch-timeout=90000
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
       # Download the pinned runtime before timed UI tests, not on first launch.
