@@ -705,9 +705,11 @@ test("Host 工具凭据保持稳定、只在主机文件中，不接受不同中
     ["host_morphz"],
   );
   assert.deepEqual(current.tools[0].context_ids, cached.tools[0].context_ids);
+  assert.deepEqual(current.formats, data.formats);
   assert.deepEqual(
-    data.formats.map((f: any) => [f.id, f.version]),
+    current.formats.map((f: any) => [f.id, f.version]),
     [
+      ["morphz.application.input", "16"],
       ["morphz.application.input", "15"],
       ["morphz.application.input", "14"],
       ["morphz.application.input", "13"],

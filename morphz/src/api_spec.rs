@@ -1968,31 +1968,25 @@ mod tests {
     #[test]
     fn generated_api_docs_have_no_drift() {
         let dir = docs_dir();
-        let json_path = dir.join("openapi.json");
-        let yaml_path = dir.join("openapi.yaml");
-        let explorer_path = dir.join("api-explorer.html");
-
-        let actual_json = std::fs::read_to_string(&json_path)
-            .unwrap_or_else(|e| panic!("missing {}: {e}", json_path.display()));
-        let actual_yaml = std::fs::read_to_string(&yaml_path)
-            .unwrap_or_else(|e| panic!("missing {}: {e}", yaml_path.display()));
-        let actual_html = std::fs::read_to_string(&explorer_path)
-            .unwrap_or_else(|e| panic!("missing {}: {e}", explorer_path.display()));
-
-        assert_eq!(
-            actual_json,
-            render_openapi_json(),
-            "docs/openapi.json drifted; run `cargo run --release -p morphz --bin morphz-api-docs`"
-        );
-        assert_eq!(
-            actual_yaml,
-            render_openapi_yaml(),
-            "docs/openapi.yaml drifted; run `cargo run --release -p morphz --bin morphz-api-docs`"
-        );
-        assert_eq!(
-            actual_html,
-            render_api_explorer_html(),
-            "docs/api-explorer.html drifted; run `cargo run --release -p morphz --bin morphz-api-docs`"
+        let mut drifted = Vec::new();
+        for (name, expected) in [
+            ("openapi.json", render_openapi_json()),
+            ("openapi.yaml", render_openapi_yaml()),
+            ("api-explorer.html", render_api_explorer_html()),
+        ] {
+            let path = dir.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(actual) if actual == expected => {}
+                Ok(_) => drifted.push(format!("docs/{name}: contents drifted")),
+                Err(error) => drifted.push(format!("docs/{name}: {error}")),
+            }
+        }
+        // A mismatch should identify each affected file, not dump both specs
+        // (or the explorer's complete embedded JSON) into the test log.
+        assert!(
+            drifted.is_empty(),
+            "API docs are not current:\n{}\nRegenerate with `cargo run --release -p morphz --bin morphz-api-docs`",
+            drifted.join("\n")
         );
     }
 

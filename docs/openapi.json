@@ -6973,6 +6973,44 @@
         "x-scenarios": []
       }
     },
+    "/api/edge/nodes/{node_id}/jobs/wakeups": {
+      "get": {
+        "description": "由 web.rs `handle_browser_edge_wakeups` 处理。",
+        "operationId": "getApiEdgeNodesByNodeIdJobsWakeups",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "GET /api/edge/nodes/:node_id/jobs/wakeups",
+        "tags": [
+          "Edge Nodes"
+        ],
+        "x-auth-scope": "EdgeNodeSignature",
+        "x-handler": "handle_browser_edge_wakeups",
+        "x-scenarios": []
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "node_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
     "/api/edge/nodes/{node_id}/jobs/{job_id}/artifact/download": {
       "get": {
         "description": "由 web.rs `handle_download_edge_artifact` 处理。",
@@ -9324,6 +9362,46 @@
           "core"
         ],
         "x-sdk-method": "uploadMessageAttachmentStageContent"
+      }
+    },
+    "/api/sessions/{session_id}/browser-edge": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "session_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "由 web.rs `handle_provision_browser_edge` 处理。",
+        "operationId": "postApiSessionsBySessionIdBrowserEdge",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "POST /api/sessions/:session_id/browser-edge",
+        "tags": [
+          "Sessions & Messaging"
+        ],
+        "x-auth-scope": "GatewayOrOperatorToken",
+        "x-handler": "handle_provision_browser_edge",
+        "x-scenarios": [
+          "sessions"
+        ]
       }
     },
     "/api/sessions/{session_id}/cancel": {

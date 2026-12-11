@@ -11,6 +11,10 @@ for (const legacy of [false, true])
   test(`${legacy ? "旧" : "新"}应用协议握手与恢复，加载 iframe 时宿主弹窗单击创建有效`, async ({
     page,
   }) => {
+    // Each reload runs the real startup splash. On hosted Linux seven
+    // successful rounds can consume almost the entire 30s outer test budget;
+    // keep the eight-round persistence test and bound each round separately.
+    test.setTimeout(75_000);
     // Protocol fixtures must not add launcher tiles to other tests' shared
     // center: coordinate-based background checks must still hit background.
     const directory = mkdtempSync(join(tmpdir(), "morphz-app-compat-"));
@@ -76,29 +80,35 @@ for (const legacy of [false, true])
       await frame.locator("#note").fill("old and new keep unsaved text local");
       await expect(frame.locator("#status")).toContainText("尚未保存");
       for (let index = 0; index < 8; index++) {
-        await page.getByRole("button", { name: "工作台", exact: true }).click();
-        await page
-          .getByRole("tab", { name: manifest.title, exact: true })
-          .click();
-        await page.reload();
-        // Do not wait for iframe readiness before opening the outer modal: a late
-        // iframe load must not steal the one create click from the native dialog.
-        await page
-          .getByRole("button", { name: "新建项目", exact: true })
-          .click();
-        await expect(
-          page.locator(`iframe[title="${manifest.title}应用界面"]`),
-        ).toHaveCSS("pointer-events", "none");
-        const title = `名称兼容-${legacy}-${index}-${crypto.randomUUID()}`;
-        await page.getByLabel("项目名称", { exact: true }).fill(title);
-        await page.getByRole("button", { name: "创建", exact: true }).click();
-        await expect(page.getByRole("dialog")).toHaveCount(0);
-        const projects = await (
-          await page.request.get(origin + "/api/platform/projects")
-        ).json();
-        expect(
-          projects.filter((p: { title: string }) => p.title === title),
-        ).toHaveLength(1);
+        await test.step(
+          `刷新并单击创建 ${index + 1}/8`,
+          async () => {
+            await page.getByRole("button", { name: "工作台", exact: true }).click();
+            await page
+              .getByRole("tab", { name: manifest.title, exact: true })
+              .click();
+            await page.reload();
+            // Do not wait for iframe readiness before opening the outer modal: a late
+            // iframe load must not steal the one create click from the native dialog.
+            await page
+              .getByRole("button", { name: "新建项目", exact: true })
+              .click();
+            await expect(
+              page.locator(`iframe[title="${manifest.title}应用界面"]`),
+            ).toHaveCSS("pointer-events", "none");
+            const title = `名称兼容-${legacy}-${index}-${crypto.randomUUID()}`;
+            await page.getByLabel("项目名称", { exact: true }).fill(title);
+            await page.getByRole("button", { name: "创建", exact: true }).click();
+            await expect(page.getByRole("dialog")).toHaveCount(0);
+            const projects = await (
+              await page.request.get(origin + "/api/platform/projects")
+            ).json();
+            expect(
+              projects.filter((p: { title: string }) => p.title === title),
+            ).toHaveLength(1);
+          },
+          { timeout: 7_000 },
+        );
       }
       await page.getByRole("button", { name: "工作台", exact: true }).click();
       await page

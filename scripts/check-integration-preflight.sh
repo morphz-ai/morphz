@@ -12,6 +12,9 @@ if [[ -n "$(git status --porcelain=v1)" ]]; then
   exit 1
 fi
 
+# Check the generated spec against the candidate's compiled routes and types
+# before any push starts the full hosted Runtime inventory.
+bash scripts/cargo-dev.sh run --locked -p morphz --features remote-store --bin morphz-api-docs -- --check
 perl scripts/check-diagnostic-logs.pl
 # Both GitHub workflows run these before admission; failure here would skip
 # every substantively selected job, even when the shipped code builds.
@@ -27,6 +30,9 @@ python3 -B -m unittest discover -s scripts/tests -p test_release_ci.py -q
     ../scripts/tests/application-electron-ci-setup.test.mjs \
     ../scripts/tests/application-runtime-ci-coverage.test.mjs \
     ../scripts/tests/ci-ubuntu-archives.test.mjs
+  # Catch stale published input-format identities and Host manifest fixtures
+  # before they fail an otherwise long complete Application inventory.
+  npm test -- tests/agent-tools.test.ts tests/application-names.test.ts tests/browser-edge.test.ts
 )
 dashboard_changed=$(git diff --name-only "$base" HEAD -- \
   dashboard/ application/packages/core/ sdk/typescript/ third_party/npm/)
