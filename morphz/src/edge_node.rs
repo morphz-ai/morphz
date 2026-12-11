@@ -1333,6 +1333,31 @@ async fn decode_response<T: DeserializeOwned>(
     decode_response_with_scope(response, false).await
 }
 
+fn is_transient_cell_or_gateway_error(
+    has_fence_error_header: bool,
+    status: StatusCode,
+    error_code: Option<&str>,
+) -> bool {
+    has_fence_error_header
+        || matches!(
+            error_code,
+            Some(
+                "cell_not_active_on_node"
+                    | "cell_parking"
+                    | "cell_starting"
+                    | "stale_compute_fence"
+                    | "cell_proxy_unavailable"
+                    | "edge_gateway_unavailable"
+            )
+        )
+        || matches!(
+            status,
+            StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        )
+}
+
 fn is_revoked_node_response(
     status: StatusCode,
     error_code: Option<&str>,
@@ -1341,7 +1366,9 @@ fn is_revoked_node_response(
     matches!(
         error_code,
         Some("edge_node_route_not_found" | "edge_node_revoked")
-    ) || (is_node_lifecycle && matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN))
+    ) || (is_node_lifecycle
+        && ((status == StatusCode::NOT_FOUND && error_code == Some("not_found"))
+            || (status == StatusCode::FORBIDDEN && error_code == Some("forbidden"))))
 }
 
 async fn decode_response_with_scope<T: DeserializeOwned>(
@@ -1349,6 +1376,11 @@ async fn decode_response_with_scope<T: DeserializeOwned>(
     is_node_lifecycle: bool,
 ) -> Result<T, EdgeNodeError> {
     let status = response.status();
+    let has_fence_error_header = response
+        .headers()
+        .get("x-morphz-node-fence-error")
+        .and_then(|value| value.to_str().ok())
+        == Some("1");
     let bytes = response.bytes().await?;
     if !status.is_success() {
         if is_runtime_sleep_response(status, &bytes) {
@@ -1376,14 +1408,11 @@ async fn decode_response_with_scope<T: DeserializeOwned>(
         if status == StatusCode::UNAUTHORIZED {
             return Err(Box::new(EdgeAuthUnauthorized { detail }));
         }
+        if is_transient_cell_or_gateway_error(has_fence_error_header, status, error_code) {
+            return Err(Box::new(EdgeRetryableGatewayError { status, detail }));
+        }
         if is_revoked_node_response(status, error_code, is_node_lifecycle) {
             return Err(Box::new(EdgeNodeRevoked { detail }));
-        }
-        if matches!(
-            status,
-            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
-        ) {
-            return Err(Box::new(EdgeRetryableGatewayError { status, detail }));
         }
         return Err(format!("Edge Gateway returned HTTP {status}: {detail}").into());
     }
@@ -3212,6 +3241,9 @@ mod tests {
                 true,
                 false,
             ),
+            (404, r#"{"error":"cell_not_active_on_node"}"#, true, false),
+            (403, "<html>Cloudflare challenge</html>", true, false),
+            (404, "<html>404 Not Found</html>", true, false),
         ] {
             let response = reqwest::Response::from(
                 axum::http::Response::builder()
@@ -3228,6 +3260,41 @@ mod tests {
                 "{status}, node lifecycle: {node_lifecycle}: {error}"
             );
         }
+
+        let transient_cell_res = reqwest::Response::from(
+            axum::http::Response::builder()
+                .status(404)
+                .body(r#"{"error":"cell_not_active_on_node"}"#)
+                .unwrap(),
+        );
+        let transient_cell_err =
+            decode_response_with_scope::<serde_json::Value>(transient_cell_res, true)
+                .await
+                .unwrap_err();
+        assert!(transient_cell_err.downcast_ref::<EdgeNodeRevoked>().is_none());
+        assert!(
+            transient_cell_err
+                .downcast_ref::<EdgeRetryableGatewayError>()
+                .is_some()
+        );
+
+        let fence_header_res = reqwest::Response::from(
+            axum::http::Response::builder()
+                .status(404)
+                .header("x-morphz-node-fence-error", "1")
+                .body(r#"{"error":{"code":"not_found"}}"#)
+                .unwrap(),
+        );
+        let fence_header_err =
+            decode_response_with_scope::<serde_json::Value>(fence_header_res, true)
+                .await
+                .unwrap_err();
+        assert!(fence_header_err.downcast_ref::<EdgeNodeRevoked>().is_none());
+        assert!(
+            fence_header_err
+                .downcast_ref::<EdgeRetryableGatewayError>()
+                .is_some()
+        );
     }
 
     #[tokio::test]
