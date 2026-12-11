@@ -24,7 +24,7 @@ declare global {
     documentViewAuthorObserved(
       receipt: DocumentViewAuthorReceipt,
     ): Promise<void>;
-    documentViewParentCommitted(): Promise<void>;
+    documentViewHostMounted(owner: string): Promise<void>;
     documentViewSettings: { initiallyValid?: boolean; holdAuthorize?: boolean };
     documentViewFixture: ReturnType<typeof controls>;
   }
@@ -305,7 +305,7 @@ flushSync(() =>
     </StrictMode>,
   ),
 );
-// The real parent layout has committed. A Node observer subscribes before the
-// bundle is released; unlike browser polling, it does not enqueue evaluation
-// on the same renderer while StrictMode starts its genuine child Documents.
-void window.documentViewParentCommitted();
+// Wait for the fixture's real parent layout and synchronous StrictMode effect
+// replay, not for the author. The 5s readiness/receipt checks own what follows.
+if (publishedOwner !== "owner-1") throw new Error("Missing initial parent layout publication");
+void window.documentViewHostMounted(publishedOwner);

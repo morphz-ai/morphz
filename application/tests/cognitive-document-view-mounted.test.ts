@@ -241,13 +241,14 @@ test(
           ]);
           const page = await context.newPage();
           page.setDefaultTimeout(5_000);
-          let acceptParentCommit!: () => void;
-          const parentCommit = new Promise<void>((resolve) => {
-            acceptParentCommit = resolve;
+          let acceptHostMount!: () => void;
+          const hostMount = new Promise<void>((resolve) => {
+            acceptHostMount = resolve;
           });
-          await page.exposeBinding("documentViewParentCommitted", ({ frame }) => {
-            assert.equal(frame, page.mainFrame(), "only the actual fixture parent can publish layout");
-            acceptParentCommit();
+          await page.exposeBinding("documentViewHostMounted", ({ frame }, owner: string) => {
+            assert.equal(frame, page.mainFrame(), "only the actual fixture parent can publish its mount");
+            assert.equal(owner, "owner-1", "the initial layout must publish its owner");
+            acceptHostMount();
           });
           const authorReceipts = {
             recent: [] as ObservedAuthorReceipt[],
@@ -468,9 +469,10 @@ test(
             assert.ok(parent?.ok(), "nonce-scoped document fixture parent");
             mark("parent-shell-loaded");
             try {
-              // Separate the actual bundle delivery budget from the 5s
-              // React/author witnesses, as with the parent navigation. The
-              // requestfinished event includes the last byte, unlike headers.
+              // Renderer setup includes parsing development React and the
+              // StrictMode host mount. Its independent 15s budget does not
+              // change the 5s protocol/author deadlines below. Observe the
+              // last byte of the actual script rather than just its headers.
               const script = page.waitForEvent("requestfinished", {
                 predicate: (request) => request.url() === f.origin + fixture + "/host.js",
                 timeout: 15_000,
@@ -479,18 +481,18 @@ test(
               const loaded = await (await script).response();
               assert.ok(loaded?.ok(), "the actual bundled JS must be served");
               mark("host-script-received");
-              let parentDeadline: ReturnType<typeof setTimeout> | undefined;
+              let hostDeadline: ReturnType<typeof setTimeout> | undefined;
               try {
                 await Promise.race([
-                  parentCommit,
+                  hostMount,
                   new Promise<never>((_, reject) => {
-                    parentDeadline = setTimeout(() =>
-                      reject(new Error("Actual React parent layout did not publish within 5000ms")),
-                    5_000);
+                    hostDeadline = setTimeout(() =>
+                      reject(new Error("Actual React host did not mount within 15000ms")),
+                    15_000);
                   }),
                 ]);
               } finally {
-                clearTimeout(parentDeadline);
+                clearTimeout(hostDeadline);
               }
               mark("parent-fixture-ready");
               await work(page, source, resourceRequests);
