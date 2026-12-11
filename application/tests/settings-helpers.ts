@@ -26,10 +26,15 @@ export async function openSettings(page: Page, section?: string) {
     await settings.click();
   }
   await expect(dialog).toBeVisible();
-  if (section)
-    await dialog
+  if (section) {
+    const target = dialog
       .getByRole("navigation", { name: "设置分类" })
-      .getByRole("button", { name: section, exact: true })
-      .click();
+      .getByRole("button", { name: section, exact: true });
+    // Reopening Settings can already restore this section. A second pointer
+    // action on the active tab is neither a navigation nor a readiness check.
+    if ((await target.getAttribute("aria-current")) !== "page")
+      await target.click();
+    await expect(target).toHaveAttribute("aria-current", "page");
+  }
   return dialog;
 }

@@ -141,6 +141,9 @@ test("工作台与项目拥有独立空间；应用恢复、对话归属和各�
 });
 
 test("工作台明暗主题分别保留光影和纯色画布的材质与尺寸", async ({ page }) => {
+  // This checks the real App's visual materials and geometry. The independent
+  // native graphics gate checks the actual WebGL frames and motion instead.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await openApplicationLauncher(page);
   await openLibrary(page);
@@ -164,6 +167,10 @@ test("工作台明暗主题分别保留光影和纯色画布的材质与尺寸",
   await expect(page.locator(".app")).toHaveAttribute(
     "data-ambient-theme",
     "dark",
+  );
+  await expect(page.getByTestId("cosmic-backdrop")).toHaveAttribute(
+    "data-reduced-motion",
+    "true",
   );
   await expect(page.locator(".sidebar")).toHaveCSS("width", "280px");
   await expect(page.locator(".sidebar")).toHaveCSS(
