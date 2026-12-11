@@ -1,5 +1,7 @@
-const { contextBridge, ipcRenderer } = require("electron");
-const hasApplicationBridge = process.argv.includes("--morphz-application-bridge");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
+const hasApplicationBridge = process.argv.includes(
+  "--morphz-application-bridge",
+);
 const initialWelcomePending =
   hasApplicationBridge && process.argv.includes("--morphz-welcome-pending");
 
@@ -75,7 +77,11 @@ contextBridge.exposeInMainWorld(
     }),
     openExternal: (url) => ipcRenderer.invoke("open-external", url),
     openLocalFile: (path) => ipcRenderer.invoke("open-local-file", path),
-    openRemoteFile: (payload) => ipcRenderer.invoke("open-remote-file", payload),
+    pathForDroppedFile: hasApplicationBridge
+      ? (file) => webUtils.getPathForFile(file)
+      : undefined,
+    openRemoteFile: (payload) =>
+      ipcRenderer.invoke("open-remote-file", payload),
     capture: Object.freeze({
       select: (options) => ipcRenderer.invoke("capture:select", options),
       cancel: () => ipcRenderer.invoke("capture:cancel"),

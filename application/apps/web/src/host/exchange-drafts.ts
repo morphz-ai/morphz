@@ -16,6 +16,11 @@ import type { TextQuote } from "../../../../packages/core/src/text-quotes.js";
 import type { CognitiveAppObjectLocator } from "../../../../packages/core/src/cognitive-app-object-locator.js";
 import type { CognitiveAppApplicationTarget } from "../../../../packages/core/src/cognitive-app-application-target.js";
 import { draftKey, type scopedStorage } from "../local-preferences.js";
+import type {
+  BrowserWorkspaceFile,
+  BrowserWorkspaceSelection,
+  ExecutionFile,
+} from "../../../../packages/core/src/execution-files.js";
 
 export type InputDraft = {
   cognitiveObject?: CognitiveAppObjectLocator;
@@ -32,6 +37,9 @@ export type InputDraft = {
   continuationFailure?: "closed" | "changed" | "unknown";
   pendingSupplement?: { commandId: string; operation: Operation };
   attachments?: InputAttachment[];
+  browserFiles?: BrowserWorkspaceFile[];
+  browserWorkspace?: BrowserWorkspaceSelection;
+  executionFiles?: ExecutionFile[];
   annotation?: boolean;
   model?: string;
   reasoningEffort?: ReasoningEffort;

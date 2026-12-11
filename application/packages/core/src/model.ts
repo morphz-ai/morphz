@@ -1,3 +1,4 @@
+import { executionFilesSchema } from "./execution-files.js";
 import { z } from "zod";
 import { contentRefSchema } from "./content-ref.js";
 import { scriptLocationSchema } from "./script-delivery.js";
@@ -429,6 +430,7 @@ export const stateSchema = z
           textQuotes: textQuotesSchema.optional(),
           commentDiscussion: commentDiscussionReferenceSchema.optional(),
           attachments: z.array(inputAttachmentSchema).max(8).optional(),
+          executionFiles: executionFilesSchema.optional(),
           browser: browserReferenceSchema.optional(),
           localFile: localFileReferenceSchema.optional(),
           directories: z.array(directoryGrantSchema).max(8).optional(),
@@ -705,6 +707,7 @@ export const operationSchema = z.discriminatedUnion("type", [
       textQuotes: textQuotesSchema.optional(),
       commentDiscussion: commentDiscussionReferenceSchema.optional(),
       attachments: z.array(inputAttachmentSchema).max(8).optional(),
+      executionFiles: executionFilesSchema.optional(),
       browser: browserReferenceSchema.optional(),
       localFile: localFileReferenceSchema.optional(),
       directories: z.array(directoryGrantSchema).max(8).optional(),
@@ -732,6 +735,7 @@ export const operationSchema = z.discriminatedUnion("type", [
       (value) =>
         !!value.body.trim() ||
         !!value.attachments?.length ||
+        !!value.executionFiles?.length ||
         !!value.textQuotes?.length,
       "请输入文字或添加附件。",
     ),

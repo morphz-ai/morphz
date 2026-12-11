@@ -13,6 +13,11 @@ import { MarkdownTable } from "./MarkdownTable.js";
 import { MarkdownTextBlock } from "./MarkdownTextBlock.js";
 import { Button } from "./components/ui/index.js";
 import { RemoteFilePreviewModal } from "./RemoteFilePreviewModal.js";
+import {
+  browserFilePreview,
+  type BrowserFilePreview,
+} from "./browser-file-preview.js";
+import { browserNodeId } from "../../../packages/core/src/execution-files.js";
 import { markdownRemarkPlugins } from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
 import { omitRepeatedDocumentTitle } from "./document-presentation.js";
@@ -47,6 +52,7 @@ import {
 type MarkdownResourceScope = SessionPermissionsRead & {
   threadId?: string;
   rootTurnId?: string;
+  browserWorkspace?: { centerId: string; principalId: string };
 };
 const noPreviewTargets: readonly SessionExecutionTarget[] = [];
 
@@ -558,8 +564,9 @@ export function SafeMarkdown({
   copyable?: boolean;
   resourceScope?: MarkdownResourceScope;
 }) {
-  const [previewFile, setPreviewFile] =
-    useState<SessionTargetFileResult | null>(null);
+  const [previewFile, setPreviewFile] = useState<
+    SessionTargetFileResult | BrowserFilePreview | null
+  >(null);
   const [loadingPath, setLoadingPath] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<{
     path: string;
@@ -627,7 +634,9 @@ export function SafeMarkdown({
       setActiveRequest({ path, ...(targetId ? { targetId } : {}) });
       setLoadingPath(path);
 
+      const browserTarget = browserNodeId.safeParse(targetId).data;
       if (
+        !browserTarget &&
         !resourceScope.threadId &&
         !resourceScope.rootTurnId &&
         !targetRequestRef.current
@@ -662,25 +671,36 @@ export function SafeMarkdown({
           });
       }
       try {
-        const file = (await applicationCall(
-          "session-files.read",
-          {
-            projectId: resourceScope.projectId,
-            conversationId: resourceScope.conversationId,
-            path,
-            ...(targetId ? { targetId } : {}),
-            ...(resourceScope.threadId
-              ? { threadId: resourceScope.threadId }
-              : {}),
-            ...(resourceScope.rootTurnId
-              ? { rootTurnId: resourceScope.rootTurnId }
-              : {}),
-          },
-          { signal: controller.signal },
-        )) as SessionTargetFileResult;
+        if (browserTarget && !resourceScope.browserWorkspace)
+          throw new Error("请在保存文件的原浏览器打开。");
+        const file = browserTarget
+          ? await browserFilePreview(
+              {
+                ...resourceScope.browserWorkspace!,
+                projectId: resourceScope.projectId,
+                conversationId: resourceScope.conversationId,
+              },
+              { path, targetId: browserTarget },
+            )
+          : ((await applicationCall(
+              "session-files.read",
+              {
+                projectId: resourceScope.projectId,
+                conversationId: resourceScope.conversationId,
+                path,
+                ...(targetId ? { targetId } : {}),
+                ...(resourceScope.threadId
+                  ? { threadId: resourceScope.threadId }
+                  : {}),
+                ...(resourceScope.rootTurnId
+                  ? { rootTurnId: resourceScope.rootTurnId }
+                  : {}),
+              },
+              { signal: controller.signal },
+            )) as SessionTargetFileResult);
         if (controller.signal.aborted || applicationIdentity() !== identity)
           return;
-        if (window.morphzDesktop?.openRemoteFile) {
+        if ("bytes" in file && window.morphzDesktop?.openRemoteFile) {
           const desktopResult = await window.morphzDesktop.openRemoteFile({
             name: file.name,
             sha256: file.sha256,

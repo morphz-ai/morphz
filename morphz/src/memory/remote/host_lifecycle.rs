@@ -207,7 +207,7 @@ struct GuardedBody {
 /// Idle maintenance does not renew the business activity clock. Authentication
 /// and every actual Store operation still run under normal native admission.
 pub fn is_passive_edge_request(method: &str, path: &str) -> bool {
-    if method != "POST" {
+    if method != "POST" && method != "GET" {
         return false;
     }
     let Some(rest) = path.strip_prefix("/api/edge/nodes/") else {
@@ -221,10 +221,14 @@ pub fn is_passive_edge_request(method: &str, path: &str) -> bool {
         && node
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-        && matches!(
-            operation,
-            "challenge" | "connect" | "heartbeat" | "jobs/claim"
-        )
+        && ((method == "POST"
+            && matches!(
+                operation,
+                "challenge" | "connect" | "heartbeat" | "jobs/claim"
+            ))
+            || (method == "GET"
+                && crate::browser_edge::is_browser_edge(node)
+                && operation == "jobs/wakeups"))
 }
 impl http_body::Body for GuardedBody {
     type Data = axum::body::Bytes;

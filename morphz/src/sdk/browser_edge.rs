@@ -1,0 +1,186 @@
+use super::errors::{classify_node_pairing_store_error, decode_hex, hash_secret};
+use super::{CreateNodePairingCodeCommand, MorphzSdk, SdkError, SdkErrorCode, SdkResult};
+use crate::browser_edge::{CAPABILITIES, PREFIX, WORKSPACE};
+use crate::memory::{
+    ExecutionNodeRecord, ExecutionNodeStatus, ExecutionTargetKind, ExecutionTargetRegistration,
+    ExecutionTargetStatus, PairExecutionNode, SessionStatus,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProvisionBrowserEdge {
+    pub public_key: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct BrowserEdgeBinding {
+    pub target_id: String,
+    pub node_id: String,
+}
+
+fn capabilities() -> Vec<String> {
+    CAPABILITIES.iter().map(|name| (*name).to_owned()).collect()
+}
+
+impl MorphzSdk {
+    pub(crate) async fn subscribe_browser_edge_jobs(
+        &self,
+        node_id: &str,
+        token: &str,
+    ) -> SdkResult<tokio::sync::broadcast::Receiver<String>> {
+        if !crate::browser_edge::is_browser_edge(node_id) {
+            return Err(SdkError::new(
+                SdkErrorCode::NotFound,
+                "Browser Edge is unavailable",
+            ));
+        }
+        self.authenticate_node(node_id, token).await?;
+        self.runtime.subscribe_browser_edge_jobs().ok_or_else(|| {
+            SdkError::new(
+                SdkErrorCode::NotFound,
+                "Browser Edge notifications are unavailable",
+            )
+        })
+    }
+    pub(super) async fn verify_browser_edge_session(
+        &self,
+        node: &ExecutionNodeRecord,
+    ) -> SdkResult<()> {
+        let session_id = node.metadata["session_id"].as_str().ok_or_else(|| {
+            SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Browser Edge has no Session binding",
+            )
+        })?;
+        let session = self
+            .authorize_session(&node.owner_principal_id, session_id)
+            .await?;
+        if session.status != SessionStatus::Active {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Browser Edge requires an active Session",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn provision_browser_edge(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        command: ProvisionBrowserEdge,
+    ) -> SdkResult<BrowserEdgeBinding> {
+        let session = self.authorize_session(principal_id, session_id).await?;
+        if session.status != SessionStatus::Active {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Browser Edge requires an active Session",
+            ));
+        }
+        let public_key = command.public_key.to_ascii_lowercase();
+        let key = decode_hex(&public_key)
+            .ok()
+            .filter(|bytes| bytes.len() == 32)
+            .ok_or_else(|| {
+                SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    "Expected a raw Ed25519 public key",
+                )
+            })?;
+        let identity = serde_json::to_vec(&(principal_id, session_id, &public_key))
+            .map_err(SdkError::internal)?;
+        let node_id = format!("{PREFIX}{:x}", Sha256::digest(identity));
+        let existing = self
+            .runtime
+            .get_owned_execution_node(&node_id, principal_id)
+            .await
+            .map_err(SdkError::internal)?;
+        let node = match existing {
+            Some(node) => node,
+            None => {
+                let code = self
+                    .create_node_pairing_code(
+                        principal_id,
+                        CreateNodePairingCodeCommand {
+                            expires_in_seconds: 60,
+                        },
+                    )
+                    .await?;
+                let paired = self
+                    .runtime
+                    .pair_execution_node(PairExecutionNode {
+                        code_hash: hash_secret(&code.code),
+                        node_id: node_id.clone(),
+                        name: "Browser".into(),
+                        device_key_fingerprint: format!("sha256:{:x}", Sha256::digest(key)),
+                        device_public_key: public_key.clone(),
+                        protocol_version: 1,
+                        platform: Some("browser".into()),
+                        capabilities: capabilities(),
+                        metadata: json!({"node_class": "browser", "session_id": session_id}),
+                    })
+                    .await;
+                match paired {
+                    Ok(node) => node,
+                    Err(error) => self
+                        .runtime
+                        .get_owned_execution_node(&node_id, principal_id)
+                        .await
+                        .map_err(SdkError::internal)?
+                        .ok_or_else(|| classify_node_pairing_store_error(error))?,
+                }
+            }
+        };
+        if node.device_public_key != public_key
+            || node.metadata["session_id"].as_str() != Some(session_id)
+            || node.status == ExecutionNodeStatus::Revoked
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Browser Edge binding is unavailable",
+            ));
+        }
+        Ok(BrowserEdgeBinding {
+            target_id: node.id.clone(),
+            node_id: node.id,
+        })
+    }
+
+    pub(super) async fn heartbeat_browser_edge(
+        &self,
+        node: ExecutionNodeRecord,
+    ) -> SdkResult<ExecutionNodeRecord> {
+        let online = self
+            .runtime
+            .heartbeat_execution_node(
+                &node.id,
+                node.platform.clone(),
+                capabilities(),
+                node.metadata.clone(),
+            )
+            .await
+            .map_err(SdkError::internal)?
+            .ok_or_else(|| SdkError::new(SdkErrorCode::NotFound, "Browser Edge is unavailable"))?;
+        self.runtime
+            .register_execution_target(ExecutionTargetRegistration {
+                id: node.id.clone(),
+                owner_principal_id: Some(node.owner_principal_id),
+                provider_node_id: Some(node.id),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: node.name,
+                status: ExecutionTargetStatus::Online,
+                platform: node.platform,
+                workspace_root: Some(WORKSPACE.into()),
+                capabilities: capabilities(),
+                metadata: node.metadata,
+                policy_digest: "browser-edge-v1".into(),
+                last_seen_at: online.last_seen_at,
+            })
+            .await
+            .map_err(SdkError::internal)?;
+        Ok(online)
+    }
+}

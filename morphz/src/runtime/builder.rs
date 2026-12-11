@@ -1159,6 +1159,7 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         Arc::clone(permissions),
         config.model_input.max_artifact_bytes,
     )));
+    registry.register(Arc::new(crate::browser_edge::BrowserCsvStats));
     registry.register(Arc::new(EditFileTool::new_with_runtime(
         Arc::clone(permissions),
         Arc::clone(bus),

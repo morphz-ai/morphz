@@ -116,6 +116,7 @@ declare global {
       };
       openExternal?(url: string): Promise<void>;
       openLocalFile?(path: string): Promise<{ action: "opened" | "revealed" }>;
+      pathForDroppedFile?(file: File): string;
       openRemoteFile?(payload: {
         name: string;
         sha256: string;

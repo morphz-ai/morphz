@@ -141,6 +141,27 @@ pub(super) async fn migrate_edge_command_notifications(pool: &PgPool) -> Result<
     Ok(())
 }
 
+pub(super) async fn migrate_browser_edge_notifications(pool: &PgPool) -> Result<(), StoreError> {
+    for statement in [
+        r#"CREATE OR REPLACE FUNCTION morphz_notify_browser_edge_queue()
+           RETURNS trigger AS $function$
+           BEGIN
+             PERFORM pg_notify('morphz_browser_edge_queue',
+               json_build_array(TG_TABLE_SCHEMA, NEW.provider_node_id)::text);
+             RETURN NEW;
+           END;
+           $function$ LANGUAGE plpgsql"#,
+        r#"DROP TRIGGER IF EXISTS trg_morphz_browser_edge_queue ON edge_execution_commands"#,
+        r#"CREATE TRIGGER trg_morphz_browser_edge_queue
+           AFTER INSERT OR UPDATE OF status ON edge_execution_commands FOR EACH ROW
+           WHEN (NEW.status = 'queued' AND NEW.provider_node_id LIKE 'browser-edge-%')
+           EXECUTE FUNCTION morphz_notify_browser_edge_queue()"#,
+    ] {
+        sqlx::query(statement).execute(pool).await?;
+    }
+    Ok(())
+}
+
 fn parse_time(value: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(value)
         .expect("PostgreSQL timestamp must be RFC3339")
@@ -234,6 +255,9 @@ async fn get_node(pool: &PgPool, node_id: &str) -> Result<Option<ExecutionNodeRe
 
 #[async_trait::async_trait]
 impl EdgeExecutionStore for PostgresStore {
+    fn subscribe_browser_edge_jobs(&self) -> Option<tokio::sync::broadcast::Receiver<String>> {
+        Some(self.browser_edge_jobs.subscribe())
+    }
     async fn wait_for_edge_command_change(&self, timeout: std::time::Duration) {
         let _ = tokio::time::timeout(timeout, self.edge_command_notify.notified()).await;
     }
@@ -647,6 +671,11 @@ impl EdgeExecutionStore for PostgresStore {
         }
         if inserted {
             self.edge_command_notify.notify_one();
+            if crate::browser_edge::is_browser_edge(&current.provider_node_id) {
+                let _ = self
+                    .browser_edge_jobs
+                    .send(current.provider_node_id.clone());
+            }
         }
         Ok(current)
     }
@@ -975,16 +1004,21 @@ impl EdgeExecutionStore for PostgresStore {
         .await?
         .rows_affected();
         let requeued = sqlx::query(
-            r#"UPDATE edge_execution_commands SET revision = revision + 1, status = 'queued',
+            r#"WITH requeued AS (
+               UPDATE edge_execution_commands SET revision = revision + 1, status = 'queued',
                claimed_by = NULL, claim_token = NULL, lease_expires_at = NULL,
                heartbeat_at = NULL, updated_at = $1
                WHERE status = 'claimed' AND lease_expires_at <= $1
-                 AND side_effect_started_at IS NULL"#,
+                 AND side_effect_started_at IS NULL RETURNING provider_node_id)
+               SELECT COUNT(*) AS count,
+                 COALESCE(BOOL_OR(provider_node_id LIKE 'browser-edge-%'), FALSE) AS browser
+               FROM requeued"#,
         )
         .bind(&now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .fetch_one(&mut *tx)
+        .await?;
+        let browser_job_requeued = requeued.try_get("browser")?;
+        let requeued = u64::try_from(requeued.try_get::<i64, _>("count")?)?;
         let lost = sqlx::query(
             r#"UPDATE edge_execution_commands SET revision = revision + 1, status = 'lost',
                error = 'Edge Worker lease expired after side-effect boundary or cancellation request',
@@ -1007,6 +1041,7 @@ impl EdgeExecutionStore for PostgresStore {
             targets_marked_offline: targets,
             commands_requeued: requeued,
             commands_marked_lost: lost,
+            browser_job_requeued,
         })
     }
 
@@ -1149,6 +1184,11 @@ impl EdgeExecutionStore for PostgresStore {
         tx.commit().await?;
         if updated.rows_affected() == 1 {
             self.edge_command_notify.notify_waiters();
+            if crate::browser_edge::is_browser_edge(&current.provider_node_id) {
+                let _ = self
+                    .browser_edge_jobs
+                    .send(current.provider_node_id.clone());
+            }
             Ok(EdgeCommandMutation::Updated(current))
         } else {
             Ok(EdgeCommandMutation::Conflict { current })

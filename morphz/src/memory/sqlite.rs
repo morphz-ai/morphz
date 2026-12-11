@@ -149,6 +149,7 @@ pub struct SqliteStore {
     pub(in crate::memory::sqlite) event_changes:
         std::sync::Mutex<Option<super::event_changes::SqliteEventChanges>>,
     pub(in crate::memory::sqlite) edge_command_notify: Arc<Notify>,
+    pub(in crate::memory::sqlite) browser_edge_jobs: tokio::sync::broadcast::Sender<String>,
     pub(in crate::memory::sqlite) context_db: crate::context_db_runtime::ContextDbRuntimeAdapter,
 }
 
@@ -2268,6 +2269,7 @@ impl SqliteStore {
             },
             event_changes: std::sync::Mutex::new(None),
             edge_command_notify: Arc::new(Notify::new()),
+            browser_edge_jobs: tokio::sync::broadcast::channel(128).0,
             context_db,
         })
     }

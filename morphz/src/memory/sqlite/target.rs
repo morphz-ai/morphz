@@ -195,6 +195,9 @@ impl ExecutionTargetStore for SqliteStore {
         if let Some(status) = filter.status {
             query.push(" AND status = ").push_bind(status.as_str());
         }
+        if filter.exclude_browser_edge {
+            query.push(" AND id NOT LIKE 'browser-edge-%'");
+        }
         query.push(" ORDER BY updated_at DESC, id");
         if let Some(limit) = filter.limit {
             query

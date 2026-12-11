@@ -61,6 +61,54 @@ pub fn generate() {
                 // A process-local receiver cannot be forwarded as an RPC.
                 // The owned remote Store publishes hints after remote receipts.
                 "subscribe_event_changes" => quote! { self.event_change_subscription() },
+                "subscribe_browser_edge_jobs" => {
+                    quote! { Some(self.browser_edge_jobs.subscribe()) }
+                }
+                "create_edge_command" => {
+                    let operation_name = format!("{name}::{method_name}");
+                    operation_names.push(operation_name.clone());
+                    quote! {
+                        let result = self.execute(#operation_name, |store| async move {
+                            #name::#method_name(&*store, command).await
+                        }).await?;
+                        if let Ok(record) = &result {
+                            if record.status == EdgeCommandStatus::Queued
+                                && crate::browser_edge::is_browser_edge(&record.provider_node_id) {
+                                let _ = self.browser_edge_jobs.send(record.provider_node_id.clone());
+                            }
+                        }
+                        result
+                    }
+                }
+                "requeue_edge_command_with_authority" => {
+                    let operation_name = format!("{name}::{method_name}");
+                    operation_names.push(operation_name.clone());
+                    quote! {
+                        let result = self.execute(#operation_name, |store| async move {
+                            #name::#method_name(&*store, job_id, expected_revision, authority).await
+                        }).await?;
+                        if let Ok(EdgeCommandMutation::Updated(record)) = &result {
+                            if record.status == EdgeCommandStatus::Queued
+                                && crate::browser_edge::is_browser_edge(&record.provider_node_id) {
+                                let _ = self.browser_edge_jobs.send(record.provider_node_id.clone());
+                            }
+                        }
+                        result
+                    }
+                }
+                "reconcile_edge_execution" => {
+                    let operation_name = format!("{name}::{method_name}");
+                    operation_names.push(operation_name.clone());
+                    quote! {
+                        let result = self.execute(#operation_name, |store| async move {
+                            #name::#method_name(&*store, now, node_stale_before).await
+                        }).await?;
+                        if result.as_ref().is_ok_and(|report| report.browser_job_requeued) {
+                            let _ = self.browser_edge_jobs.send("*".into());
+                        }
+                        result
+                    }
+                }
                 "as_remote_store" => quote! { Some(self) },
                 // execute() already announces the validated remote revision;
                 // the kernel's post-commit hook must not announce speculation

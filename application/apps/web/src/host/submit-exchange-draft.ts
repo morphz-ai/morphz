@@ -54,6 +54,10 @@ export type ExchangeSubmissionContext = {
   };
 };
 export type ExchangeSubmissionPorts = {
+  prepareBrowserFiles?(
+    files: NonNullable<InputDraft["browserFiles"]>,
+    workspace?: InputDraft["browserWorkspace"],
+  ): Promise<NonNullable<RecordInput["executionFiles"]>>;
   execute(
     operation: Operation,
     dispatch?: boolean,
@@ -108,6 +112,21 @@ export async function submitExchangeDraft(
     capabilities,
   } = inputSurfaceContext(context, captured);
   try {
+    const browserInput =
+      captured.browserFiles?.length || captured.browserWorkspace;
+    if (browserInput && !ports.prepareBrowserFiles)
+      throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
+    const executionFiles = [
+      ...(captured.executionFiles ?? []),
+      ...(browserInput
+        ? await ports.prepareBrowserFiles!(
+            captured.browserFiles ?? [],
+            captured.browserWorkspace,
+          )
+        : []),
+    ];
+    if (executionFiles.length && !ports.isCurrentSurface())
+      throw new Error("对话已切换，原草稿已保留。");
     guardCognitiveAppApplicationCommand({ operation: captured });
     const applicationSlot = Object.getOwnPropertyDescriptor(
       captured,
@@ -394,6 +413,7 @@ export async function submitExchangeDraft(
           ...(captured.attachments?.length
             ? { attachments: captured.attachments }
             : {}),
+          ...(executionFiles.length ? { executionFiles } : {}),
           ...(browserPage &&
           !cognitive &&
           activeInstance?.applicationId === "morphz.browser"

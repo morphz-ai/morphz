@@ -901,6 +901,7 @@ export class ApplicationSession {
         directedInput: this.options.runtime?.supportsDirectedInput ?? false,
         commentDiscussions:
           this.options.runtime?.supportsCommentDiscussions ?? false,
+        browserEdge: this.options.runtime?.supportsBrowserEdge ?? false,
         localFiles: !!this.options.localFiles,
         browserBookmarks: !!this.options.bookmarkDomain,
         modelSettings: this.canManageModelSettings(),
@@ -2467,6 +2468,21 @@ export class ApplicationSession {
     const op = command.operation;
     if (op.type !== "record-input" || command.applicationInstanceId)
       throw new DomainError("invalid", "消息入口只接受输入。");
+    if (
+      op.executionFiles?.length &&
+      (op.continuation ||
+        op.commentDiscussion ||
+        op.application ||
+        op.cognitiveApplication ||
+        op.cognitiveObject ||
+        op.scriptGeneration ||
+        op.reading)
+    ) {
+      throw new DomainError(
+        "invalid",
+        "请在普通对话输入中使用执行节点文件。草稿已保留。",
+      );
+    }
     let savedDiscussion:
       | Awaited<ReturnType<RuntimeBridge["platformCommentDiscussion"]>>
       | undefined;
@@ -2965,6 +2981,7 @@ export class ApplicationSession {
           }
         : {}),
       ...(op.attachments?.length ? { attachments: op.attachments } : {}),
+      ...(op.executionFiles ? { executionFiles: op.executionFiles } : {}),
       ...(op.continuation ? { continuation: op.continuation } : {}),
       ...(op.reading ? { reading: op.reading } : {}),
       ...(application ? { application } : {}),
@@ -3743,6 +3760,15 @@ export class ApplicationSession {
     const runtime = this.runtime();
     const value = await runtime.as(this.access, () =>
       runtime.readSessionTargetFile(raw, this.access, () => this.active(), signal),
+    );
+    this.active();
+    return value;
+  }
+  async bindBrowserEdge(raw: unknown) {
+    this.active();
+    const runtime = this.runtime();
+    const value = await runtime.as(this.access, () =>
+      runtime.bindBrowserEdge(raw, this.access, () => this.active()),
     );
     this.active();
     return value;

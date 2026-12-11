@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SessionExecutionTarget } from "../../../packages/core/src/session-permissions.js";
 import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
+import { HtmlPreviewFrame } from "./HtmlPreviewDialog.js";
+import {
+  inlineFileTextLimit,
+  type BrowserFilePreview,
+} from "./browser-file-preview.js";
 import { copyText } from "./clipboard-text.js";
 import {
   Badge,
@@ -15,7 +20,6 @@ import {
   Select,
 } from "./components/ui/index.js";
 
-const MAX_INLINE_TEXT_BYTES = 2 * 1024 * 1024;
 const SAFE_IMAGE_MEDIA_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -86,8 +90,8 @@ function baseMime(mediaType: string): string {
   return mediaType.split(";")[0]?.trim().toLowerCase() ?? "application/octet-stream";
 }
 
-function decodeUtf8Text(bytes: Uint8Array): string | null {
-  if (bytes.byteLength > MAX_INLINE_TEXT_BYTES) return null;
+function decodeUtf8Text(bytes?: Uint8Array): string | null {
+  if (!bytes || bytes.byteLength > inlineFileTextLimit) return null;
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -96,7 +100,7 @@ function decodeUtf8Text(bytes: Uint8Array): string | null {
 }
 
 export interface RemoteFilePreviewModalProps {
-  file: SessionTargetFileResult | null;
+  file: SessionTargetFileResult | BrowserFilePreview | null;
   loading: { path: string } | null;
   error: { path: string; message: string } | null;
   targets?: readonly SessionExecutionTarget[];
@@ -137,9 +141,10 @@ export function RemoteFilePreviewModal({
       return;
     }
     const mime = baseMime(file.mediaType);
-    const copy = new Uint8Array(file.bytes.byteLength);
-    copy.set(file.bytes);
-    const blob = new Blob([copy], { type: mime });
+    const blob =
+      "blob" in file
+        ? file.blob.slice(0, file.blob.size, mime)
+        : new Blob([new Uint8Array(file.bytes)], { type: mime });
     const url = URL.createObjectURL(blob);
     setBlobUrl(url);
     return () => {
@@ -149,15 +154,23 @@ export function RemoteFilePreviewModal({
 
   useEffect(() => {
     setCopied(false);
-  }, [file?.sha256, loading?.path, error?.path]);
+  }, [file, loading?.path, error?.path]);
 
   const previewKind = useMemo(() => {
     if (!file) return null;
     const ext = fileExt(file.name);
     const mime = baseMime(file.mediaType);
-    if (SOURCE_ONLY_HTML_OR_SVG_EXTS.has(ext) || mime === "text/html" || mime === "image/svg+xml") {
-      const text = decodeUtf8Text(file.bytes);
-      return text !== null ? { kind: "source-safe" as const, text } : { kind: "binary" as const };
+    const bytes = "bytes" in file ? file.bytes : file.inlineBytes;
+    if (
+      SOURCE_ONLY_HTML_OR_SVG_EXTS.has(ext) ||
+      mime === "text/html" ||
+      mime === "image/svg+xml"
+    ) {
+      if ("blob" in file && file.html !== undefined) return { kind: "html" as const, html: file.html };
+      const text = decodeUtf8Text(bytes);
+      return text !== null
+        ? { kind: "source-safe" as const, text }
+        : { kind: "binary" as const };
     }
     if (SAFE_IMAGE_MEDIA_TYPES.has(mime)) {
       return { kind: "image" as const };
@@ -176,10 +189,10 @@ export function RemoteFilePreviewModal({
       mime === "application/json" ||
       CODE_OR_TEXT_EXTS.has(ext)
     ) {
-      const text = decodeUtf8Text(file.bytes);
+      const text = decodeUtf8Text(bytes);
       if (text !== null) return { kind: "text" as const, text };
     }
-    const fallbackText = decodeUtf8Text(file.bytes);
+    const fallbackText = decodeUtf8Text(bytes);
     if (fallbackText !== null) {
       return { kind: "text" as const, text: fallbackText };
     }
@@ -308,6 +321,11 @@ export function RemoteFilePreviewModal({
           </div>
         ) : file && previewKind ? (
           <>
+            {previewKind.kind === "html" ? (
+              <div className="h-[61vh] overflow-hidden rounded-lg border border-border/50">
+                <HtmlPreviewFrame html={previewKind.html} title={file.name} />
+              </div>
+            ) : null}
             {previewKind.kind === "image" && blobUrl ? (
               <div className="flex items-center justify-center rounded-lg border border-border/50 bg-black/20 p-3">
                 <img
@@ -374,8 +392,12 @@ export function RemoteFilePreviewModal({
                   <dd className="truncate text-ink">{file.mediaType}</dd>
                   <dt className="text-ink-tertiary">大小</dt>
                   <dd className="text-ink">{formatBytes(file.sizeBytes)}</dd>
-                  <dt className="text-ink-tertiary">SHA-256</dt>
-                  <dd className="truncate text-ink">{file.sha256}</dd>
+                  {file.sha256 ? (
+                    <>
+                      <dt className="text-ink-tertiary">SHA-256</dt>
+                      <dd className="truncate text-ink">{file.sha256}</dd>
+                    </>
+                  ) : null}
                 </dl>
               </div>
             ) : null}

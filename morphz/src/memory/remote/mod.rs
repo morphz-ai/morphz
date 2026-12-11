@@ -99,6 +99,7 @@ pub struct RemoteRuntimeStore {
     _lease_guard: Option<lease::LeaseGuard>,
     observer_progress: OnceLock<Arc<host_observers::ObserverProgress>>,
     event_changes: tokio::sync::watch::Sender<u64>,
+    browser_edge_jobs: tokio::sync::broadcast::Sender<String>,
 }
 
 /// Once a park RPC starts, only an explicit busy receipt proves this owner may
@@ -136,6 +137,7 @@ impl RemoteRuntimeStore {
             _lease_guard: None,
             observer_progress: OnceLock::new(),
             event_changes: tokio::sync::watch::channel(0).0,
+            browser_edge_jobs: tokio::sync::broadcast::channel(128).0,
         };
         // Connecting validates schema/ownership and restores the complete state;
         // never create a local empty Runtime because the remote is unreachable.
@@ -181,6 +183,7 @@ impl RemoteRuntimeStore {
             _lease_guard: Some(guard),
             observer_progress: OnceLock::new(),
             event_changes: tokio::sync::watch::channel(0).0,
+            browser_edge_jobs: tokio::sync::broadcast::channel(128).0,
         };
         let replica = store.restore().await?;
         store.notify_validated_revision(replica.revision);

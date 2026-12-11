@@ -876,6 +876,7 @@ export async function profileActualTransportFixture(
     const callOptions = { identityGeneration: boot.csrfToken };
     return {
       origin,
+      runtimeRoot,
       disconnectWorkspaceStreams() {
         const connected = workspaceStreams.size;
         for (const stream of workspaceStreams) stream.destroy();

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { executionFilesSchema } from "../../../packages/core/src/execution-files.js";
 import type { DocumentRevisionBody } from "../../../packages/core/src/document-edits.js";
 import {
   applicationInstanceSchema,
@@ -96,6 +97,7 @@ export const platformBootSchema = z.object({
     teamAuthentication: z.boolean(),
     directedInput: z.boolean(),
     commentDiscussions: z.boolean().default(false),
+    browserEdge: z.boolean().optional(),
     localFiles: z.boolean(),
     browserBookmarks: z.boolean(),
     modelSettings: z.boolean(),
@@ -294,6 +296,7 @@ export const platformHistorySchema = z.object({
       browser: browserReferenceSchema.optional(),
       textQuotes: textQuotesSchema.optional(),
       attachments: z.array(inputAttachmentSchema).optional(),
+      executionFiles: executionFilesSchema.optional(),
       localFile: localFileReferenceSchema.optional(),
       directories: z.array(directoryGrantSchema).max(8).optional(),
       model: z.string().trim().min(1).max(256).optional(),

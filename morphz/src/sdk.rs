@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 mod api_connections;
+mod browser_edge;
 mod context_and_objectives;
 mod errors;
 mod overview_and_threads;
@@ -45,6 +46,7 @@ mod tests;
 mod types;
 
 pub use api_connections::{ApiConnectionSettings, ApiConnectionUpdate};
+pub(crate) use browser_edge::ProvisionBrowserEdge;
 pub use errors::{execution_node_connection_proof_message, SdkError, SdkErrorCode, SdkResult};
 pub(crate) use types::conversation_event_topics;
 pub use types::*;

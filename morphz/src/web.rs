@@ -650,6 +650,10 @@ impl Server {
                 "/api/edge/pairing-codes",
                 post(handle_create_node_pairing_code),
             )
+            .route(
+                "/api/sessions/:session_id/browser-edge",
+                post(handle_provision_browser_edge),
+            )
             .route("/api/edge/pair", post(handle_pair_execution_node))
             .route(
                 "/api/edge/nodes/:node_id/challenge",
@@ -675,6 +679,10 @@ impl Server {
             .route(
                 "/api/edge/nodes/:node_id/jobs/claim",
                 post(handle_claim_edge_command),
+            )
+            .route(
+                "/api/edge/nodes/:node_id/jobs/wakeups",
+                get(handle_browser_edge_wakeups),
             )
             .route(
                 "/api/edge/nodes/:node_id/jobs/:job_id/heartbeat",
