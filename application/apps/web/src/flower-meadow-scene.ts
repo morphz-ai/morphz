@@ -186,6 +186,7 @@ export interface SunlitFlowerMeadow {
   root: THREE.Group;
   setVisible: (visible: boolean) => void;
   setAspect: (aspect: number) => void;
+  setPixelRatio: (ratio: number) => void;
   upgradeTextures: () => Promise<void>;
   update: (
     worldTime: number,
@@ -413,6 +414,9 @@ export function createSunlitFlowerMeadow(
       if (loadedVariant !== null && targetVariant !== loadedVariant) {
         void ensurePlateVariant(targetVariant);
       }
+    },
+    setPixelRatio(ratio: number) {
+      pollenMat.uniforms.uPr!.value = ratio;
     },
     upgradeTextures,
     update(

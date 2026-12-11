@@ -1373,6 +1373,28 @@ test(
       const canvas = stage.locator(".startup-butterfly-canvas");
       await expect(canvas).toHaveCSS("opacity", "1", { timeout: 5_000 });
       await requirePaintedWebGL(page, ".startup-butterfly-stage .startup-butterfly-canvas");
+      // Resize a live scene past the software raster budget even on the
+      // half-DPR Intel lane. The stage still occupies the logical viewport.
+      await page.setViewportSize({ width: 1920, height: 1200 });
+      await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => {
+        const gl = element.getContext("webgl2");
+        const info = gl?.getExtension("WEBGL_debug_renderer_info");
+        const backend = info ? String(gl!.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
+        const software = /SwiftShader|llvmpipe|softpipe|software rasterizer/i.test(backend);
+        const { width, height } = element.parentElement!.getBoundingClientRect();
+        const pixels = element.width * element.height;
+        const ratio = Math.min(devicePixelRatio, 2);
+        return {
+          live: Boolean(gl && !gl.isContextLost()),
+          width,
+          height,
+          bounded: software
+            ? pixels > 310_000 && pixels <= 320_000
+            : element.width === Math.floor(width * ratio) &&
+              element.height === Math.floor(height * ratio),
+          sameAspect: Math.abs(element.width / element.height - width / height) < 0.01,
+        };
+      })).toEqual({ live: true, width: 1920, height: 1200, bounded: true, sameAspect: true });
       assert.deepEqual(pageErrors, []);
     } finally {
       try {

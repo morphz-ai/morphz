@@ -10,6 +10,15 @@ import {
 import { createNightSky } from "./night-sky-scene.js";
 
 const wingImageCache = new Map<string, Promise<HTMLImageElement>>();
+const SOFTWARE_SPLASH_PIXEL_BUDGET = 320_000;
+
+function usesSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  if (!info) return false;
+  const renderer = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+  return typeof renderer === "string" &&
+    /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(renderer);
+}
 
 function wingTextureUrls(): readonly [string, string] {
   return [
@@ -658,6 +667,11 @@ export async function mountStartupButterflyEngine(
   }
 
   const pr = Math.min(window.devicePixelRatio || 1, isAmbient ? 1.25 : 2);
+  // Dark startup runs a full-screen sky shader and several bloom passes.
+  // Keep immediate 3D, but don't let CPU rasterization starve the renderer
+  // that must also receive workspace data and retire the opening curtain.
+  // Accelerated graphics, the tour, and the selected backdrop are unchanged.
+  const softwareSplash = mode === "splash" && usesSoftwareWebGL(renderer.getContext());
   renderer.setPixelRatio(pr);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
@@ -937,7 +951,10 @@ export async function mountStartupButterflyEngine(
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRig = createButterflyEnvScene();
-  const envTarget = pmrem.fromScene(envRig.scene, 0.04);
+  // The tiny reflections on the eyes and antennae do not need a 256px
+  // cube face on a software CPU. PMREM submission is synchronous.
+  const envTarget = pmrem.fromScene(envRig.scene, 0.04, 0.1, 100,
+    softwareSplash ? { size: 64 } : undefined);
   const envTex = envTarget.texture;
   envRig.dispose();
 
@@ -1472,6 +1489,7 @@ export async function mountStartupButterflyEngine(
 
   const safeMinWorld = new THREE.Vector3();
   const safeMaxWorld = new THREE.Vector3();
+  let composerPixelRatio = pr;
 
   const measureAndResize = () => {
     const rect = container.getBoundingClientRect();
@@ -1480,7 +1498,19 @@ export async function mountStartupButterflyEngine(
     stageLeft = rect.left;
     stageTop = rect.top;
 
-    renderer.setSize(vw, vh, false);
+    if (softwareSplash) {
+      const ratio = Math.min(pr, Math.sqrt(SOFTWARE_SPLASH_PIXEL_BUDGET / (vw * vh)));
+      renderer.setDrawingBufferSize(vw, vh, ratio);
+      if (composerPixelRatio !== ratio) {
+        composerPixelRatio = ratio;
+        composer.setPixelRatio(ratio);
+      }
+      for (const material of [dustMat, starMat, daylightMotesMat, arrPollenMat, spMat])
+        material.uniforms.uPr!.value = ratio;
+      flowerMeadow?.setPixelRatio(ratio);
+    } else {
+      renderer.setSize(vw, vh, false);
+    }
     composer.setSize(vw, vh);
 
     const aspect = vw / Math.max(1, vh);
@@ -1535,7 +1565,7 @@ export async function mountStartupButterflyEngine(
   let firstFrameNotified = false;
   let externalPaused = false;
   let windowBlurred = false;
-  const minFrameMs = isAmbient ? 33 : 0;
+  const minFrameMs = softwareSplash ? 100 : isAmbient ? 33 : 0;
   let lastNow = performance.now();
   let lastRenderNow = 0;
   let fadeElapsed = 0;
@@ -1827,13 +1857,13 @@ export async function mountStartupButterflyEngine(
     rafId = 0;
     if (disposed || externalPaused || (firstFrameNotified && isPaused())) return;
 
-    if (isAmbient && firstFrameNotified && now - lastRenderNow < minFrameMs) {
+    if (firstFrameNotified && now - lastRenderNow < minFrameMs) {
       rafId = window.requestAnimationFrame(step);
       return;
     }
     lastRenderNow = now;
 
-    const rawDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+    const rawDt = Math.min(softwareSplash ? 0.14 : 0.05, Math.max(0.001, (now - lastNow) / 1000));
     lastNow = now;
     fadeElapsed += rawDt;
     const dt = rawDt * (isAmbient ? 0.56 : 1);
