@@ -60,6 +60,8 @@ require review whenever the release contents change. The audit record and limita
 
 ## Other separately licensed material
 
+The execution-node selector bundles [browser identification marks](application/apps/web/src/assets/browser-brands/README.md).
+
 Research papers, patent materials, website editorial content, model weights, benchmark corpora,
 and generated job artifacts may have separate terms. See [LICENSE_SCOPE.md](LICENSE_SCOPE.md).
 

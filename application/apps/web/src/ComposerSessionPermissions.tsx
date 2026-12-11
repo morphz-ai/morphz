@@ -9,7 +9,12 @@ import { flushSync } from "react-dom";
 import { ChevronDown, Cloud, Cpu, FolderKey, Laptop } from "lucide-react";
 import type { DesktopCloudState } from "./desktop.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
+import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import {
+  browserTargetPresentation,
+  type BrowserBrand,
+} from "../../../packages/browser-edge/src/presentation.js";
 import {
   sessionPermissionsSnapshotSchema,
   type SessionPermissionsSnapshot,
@@ -38,6 +43,8 @@ export type ComposerTargetOption = {
   hostName?: string | null;
   isCloud: boolean;
   isBrowser?: boolean;
+  browserBrand?: BrowserBrand;
+  browserDetail?: string;
   isLocalEdge: boolean;
   online: boolean;
   workspaceRoot: string | null;
@@ -48,6 +55,7 @@ export type ComposerTargetControls = {
   displayLabel: string;
   selectedIsCloud: boolean;
   selectedIsBrowser?: boolean;
+  selectedBrowserBrand?: BrowserBrand;
   selectedOnline: boolean;
   disabled: boolean;
   targets: ComposerTargetOption[];
@@ -789,7 +797,12 @@ export function ComposerSessionPermissions({
   }) => {
     const cloud = isCloudSandboxTarget(target);
     const browser = target.id.startsWith("browser-edge-");
-    const browserName = target.name === "Browser" ? "浏览器" : target.name;
+    const presentation = browser
+      ? browserTargetPresentation(target.name)
+      : undefined;
+    const browserName = presentation
+      ? presentation.nickname || presentation.name
+      : "";
     const duplicateBrowser =
       browser &&
       selectableTargets.some(
@@ -801,7 +814,7 @@ export function ComposerSessionPermissions({
       );
     const base = browser
       ? target.id === currentBrowserTargetId
-        ? "当前浏览器"
+        ? presentation?.nickname || "当前浏览器"
         : duplicateBrowser
           ? `${browserName} · ${target.id.slice(-5)}`
           : browserName
@@ -881,6 +894,9 @@ export function ComposerSessionPermissions({
     const targetOptions: ComposerTargetOption[] = selectableTargets.map((t) => {
       const online = t.status === "online" || t.status === "ready";
       const cloud = isCloudSandboxTarget(t);
+      const isBrowser = t.id.startsWith("browser-edge-");
+      const ownBrowser = t.id === currentBrowserTargetId;
+      const browser = isBrowser ? browserTargetPresentation(t.name) : undefined;
       return {
         id: t.id,
         label: formatTargetLabel(t),
@@ -889,7 +905,14 @@ export function ComposerSessionPermissions({
             ? stripLegacyLocalPrefix(t.name)
             : null,
         isCloud: cloud,
-        isBrowser: t.id.startsWith("browser-edge-"),
+        isBrowser,
+        browserBrand: browser?.brand,
+        browserDetail:
+          browser && (ownBrowser || browser.nickname)
+            ? [ownBrowser && browser.nickname ? "当前浏览器" : "", browser.name]
+                .filter(Boolean)
+                .join(" · ")
+            : undefined,
         isLocalEdge: t.id === localEdgeTargetId,
         online,
         workspaceRoot: t.workspaceRoot ?? null,
@@ -909,6 +932,7 @@ export function ComposerSessionPermissions({
         ? selectedOption.isCloud
         : currentTargetIsCloud,
       selectedIsBrowser: selectedOption?.isBrowser ?? false,
+      selectedBrowserBrand: selectedOption?.browserBrand,
       selectedOnline: emptyCloudEntry
         ? false
         : selectedOption
@@ -972,7 +996,14 @@ export function ComposerSessionPermissions({
             }
             options={selectableTargets.map((target) => ({
               label: formatTargetLabel(target),
-              icon: isCloudSandboxTarget(target) ? (
+              icon: target.id.startsWith("browser-edge-") ? (
+                <ComposerBrowserIcon
+                  brand={browserTargetPresentation(target.name).brand}
+                  online={
+                    target.status === "online" || target.status === "ready"
+                  }
+                />
+              ) : isCloudSandboxTarget(target) ? (
                 <Cloud size={14} aria-hidden="true" />
               ) : target.kind === "edge_node" ||
                 target.id === "target-default" ? (

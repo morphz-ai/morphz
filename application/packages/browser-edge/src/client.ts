@@ -10,6 +10,13 @@ import {
   browserMountedDirectory,
   browserSessionBinding,
 } from "./identity.js";
+import {
+  browserDisplayName,
+  browserNicknameKey,
+  browserNicknameLimit,
+  detectBrowser,
+  readBrowserNickname,
+} from "./presentation.js";
 import type { BrowserWorkerStart } from "./worker.js";
 
 export type BrowserConversation = {
@@ -27,34 +34,6 @@ export function browserWorkspaceScope(conversation: BrowserConversation) {
     conversation.projectId,
     conversation.conversationId,
   ]);
-}
-
-function browserName() {
-  const agent = navigator.userAgent;
-  const browser = /Edg(?:A|iOS)?\//u.test(agent)
-    ? "Edge"
-    : /Firefox\/|FxiOS\//u.test(agent)
-      ? "Firefox"
-      : /Chrome\/|CriOS\//u.test(agent)
-        ? "Chrome"
-        : /Safari\//u.test(agent)
-          ? "Safari"
-          : "浏览器";
-  const device = /iPhone/u.test(agent)
-    ? "iPhone"
-    : /iPad/u.test(agent) ||
-        (/Macintosh/u.test(agent) && navigator.maxTouchPoints > 1)
-      ? "iPad"
-      : /Android/u.test(agent)
-        ? "Android"
-        : /Macintosh/u.test(agent)
-          ? "Mac"
-          : /Windows/u.test(agent)
-            ? "Windows"
-            : /Linux/u.test(agent)
-              ? "Linux"
-              : null;
-  return device ? `${browser} · ${device}` : browser;
 }
 
 type WorkerState = "ready" | "offline" | "error";
@@ -144,7 +123,62 @@ export class BrowserEdgeClient {
     return references;
   }
 
+  async setNickname(
+    conversation: BrowserConversation,
+    csrfToken: string,
+    value: string,
+    connected: boolean,
+  ) {
+    this.lifetime.signal.throwIfAborted();
+    const nickname = value.trim();
+    if (nickname.length > browserNicknameLimit || /\p{Cc}/u.test(nickname))
+      throw new Error(
+        `名称最多 ${browserNicknameLimit} 个字符，请使用单行文字。`,
+      );
+    const key = browserNicknameKey(conversation);
+    localStorage.setItem(key, nickname);
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    // Naming a draft is a browser preference. Only publish when this browser
+    // already has a target for the conversation.
+    if (connected) {
+      try {
+        await this.enroll(
+          conversation,
+          browserWorkspaceScope(conversation),
+          csrfToken,
+        );
+      } catch {
+        throw new Error(
+          "名称已保存在当前浏览器，暂时没有同步到此对话。请重试。",
+        );
+      }
+    }
+  }
+
   private async enroll(
+    conversation: BrowserConversation,
+    scope: string,
+    csrfToken: string,
+    preferAsDefault = false,
+    initialSessionEvaluation?: SessionEvaluationDefaults,
+  ) {
+    // Tabs in a profile share its nickname. Serialize publication for the
+    // same target so a delayed bind cannot restore a preceding nickname.
+    return navigator.locks.request(
+      `morphz-browser-edge-enroll:${scope}`,
+      { signal: this.lifetime.signal },
+      () =>
+        this.provision(
+          conversation,
+          scope,
+          csrfToken,
+          preferAsDefault,
+          initialSessionEvaluation,
+        ),
+    );
+  }
+
+  private async provision(
     conversation: BrowserConversation,
     scope: string,
     csrfToken: string,
@@ -168,7 +202,11 @@ export class BrowserEdgeClient {
         conversationId: conversation.conversationId,
         firstInputId: conversation.firstInputId,
         publicKey: identity.publicKey,
-        displayName: browserName(),
+        displayName: browserDisplayName(
+          detectBrowser().name,
+          readBrowserNickname(browserNicknameKey(conversation)),
+        ),
+        updateDisplayName: true,
         ...(initialSessionEvaluation ? { initialSessionEvaluation } : {}),
         ...(preferAsDefault ? { preferAsDefault: true } : {}),
       }),

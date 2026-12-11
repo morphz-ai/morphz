@@ -222,6 +222,9 @@ impl ExecutionTargetStore for PostgresStore {
             tx.commit().await?;
             return Ok(current);
         }
+        if crate::browser_edge::is_browser_edge(&registration.id) {
+            registration.name.clone_from(&current.name);
+        }
         let changed = current.provider_node_id != registration.provider_node_id
             || current.name != registration.name
             || current.status != registration.status
@@ -265,6 +268,27 @@ impl ExecutionTargetStore for PostgresStore {
         let target = target_from_row(&row)?;
         tx.commit().await?;
         Ok(target)
+    }
+
+    async fn set_browser_target_name(
+        &self,
+        id: &str,
+        principal_id: &str,
+        session_id: &str,
+        name: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            r#"UPDATE execution_targets SET name = $1
+               WHERE id = $2 AND owner_principal_id = $3 AND provider_node_id = id
+                 AND metadata_json->>'session_id' = $4 AND name <> $1"#,
+        )
+        .bind(name)
+        .bind(id)
+        .bind(principal_id)
+        .bind(session_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn get_execution_target(

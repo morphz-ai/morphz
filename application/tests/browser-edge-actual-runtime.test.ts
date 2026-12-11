@@ -1010,7 +1010,7 @@ test(
 );
 
 test(
-  "Browser is an ordinary selectable execution node with three isolated profiles",
+  "Browser is an ordinary selectable execution node with three named or branded profiles",
   { skip: process.env.MORPHZ_BROWSER_EDGE_E2E !== "1", timeout: 90_000 },
   async () => {
     const initial = "FIRST_BROWSER_SELECTION_CHECK";
@@ -1044,15 +1044,22 @@ test(
       },
     });
     const browser = await chromium.launch();
+    const edgeAgent =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0";
     const contexts = await Promise.all(
       [
-        "BrowserFixture Chrome",
-        "Mozilla/5.0 (iPhone) Safari/1",
-        "Mozilla/5.0 (Macintosh) Firefox/1",
-      ].map((userAgent) =>
+        edgeAgent,
+        "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+        edgeAgent,
+      ].map((userAgent, index) =>
         browser.newContext({
           userAgent,
-          viewport: { width: 1280, height: 820 },
+          viewport:
+            index === 1
+              ? { width: 390, height: 844 }
+              : { width: 1280, height: 820 },
+          isMobile: index === 1,
+          hasTouch: index === 1,
           extraHTTPHeaders: {
             "X-Morphz-Cloud-Proxy-Token": fixture.cloudProxyToken!,
           },
@@ -1060,8 +1067,8 @@ test(
       ),
     );
     const browserTargets = () =>
-      fixture.sql<{ id: string; name: string }>(
-        "SELECT id, name FROM execution_targets WHERE id LIKE 'browser-edge-%' AND status='online' ORDER BY name",
+      fixture.sql<{ id: string; name: string; revision: number }>(
+        "SELECT id, name, revision FROM execution_targets WHERE id LIKE 'browser-edge-%' AND status='online' ORDER BY name",
       );
     try {
       const pages = await Promise.all(
@@ -1070,11 +1077,28 @@ test(
       const openDialogue = async (page: (typeof pages)[number]) => {
         await page.goto(fixture.origin);
         const input = page.getByLabel("AI 输入内容");
-        if (!(await input.isVisible()))
-          await page
-            .getByRole("navigation", { name: "主导航" })
-            .getByRole("button", { name: "对话", exact: true })
-            .click();
+        const dialogue = page
+          .getByRole("navigation", { name: "主导航" })
+          .getByRole("button", { name: "对话", exact: true });
+        const mobileNavigation = page.getByRole("button", {
+          name: "打开导航菜单",
+          exact: true,
+        });
+        await expect(
+          input
+            .or(dialogue)
+            .or(mobileNavigation)
+            .filter({ visible: true })
+            .first(),
+        ).toBeVisible();
+        if (!(await input.isVisible())) {
+          if (
+            (await mobileNavigation.isVisible()) &&
+            !(await dialogue.isVisible())
+          )
+            await mobileNavigation.click();
+          await dialogue.click();
+        }
         await expect(input).toBeVisible();
         return input;
       };
@@ -1085,6 +1109,9 @@ test(
         exact: true,
       });
       await expect(selector).toContainText("当前浏览器");
+      await expect(
+        selector.locator('[data-browser-brand="Edge"]'),
+      ).toBeVisible();
       await input.fill(initial);
       await input.press("Enter");
       await expect(
@@ -1104,6 +1131,12 @@ test(
 
       await Promise.all([openDialogue(phone!), openDialogue(laptop!)]);
       await expect.poll(() => browserTargets().length).toBe(3);
+      const latest = browserTargets();
+      const laptopId = latest.find(
+        (target) =>
+          target.id !== firstBrowser.id && target.name === "Edge · Mac",
+      )?.id;
+      assert.ok(laptopId);
       const sameBrowserTab = await contexts[0]!.newPage();
       await openDialogue(sameBrowserTab);
       await expect.poll(() => browserTargets().length).toBe(3);
@@ -1113,17 +1146,78 @@ test(
         menu.getByRole("menuitemradio", { name: "当前浏览器", exact: true }),
       ).toBeVisible();
       await expect(
-        menu.getByRole("menuitemradio", { name: /Firefox · Mac/ }),
+        menu.getByRole("menuitemradio", { name: "Edge · Mac", exact: true }),
       ).toBeVisible();
-      const peer = menu.getByRole("menuitemradio", { name: /Safari · iPhone/ });
-      await expect(peer.locator("svg.lucide-app-window")).toBeVisible();
-      const phoneId = browserTargets().find(
-        (target) => target.name === "Safari · iPhone",
-      )?.id;
-      assert.ok(phoneId);
+      await expect(
+        menu
+          .getByRole("menuitemradio", { name: "Safari · iPhone" })
+          .locator('[data-browser-brand="Safari"]'),
+      ).toBeVisible();
+      await menu.getByRole("menuitem", { name: "给当前浏览器命名…" }).click();
+      const ownDialog = primary!.getByRole("dialog", {
+        name: "给当前浏览器命名",
+      });
+      await ownDialog
+        .getByRole("textbox", { name: "浏览器名称" })
+        .fill("书房 Mac");
+      await ownDialog
+        .getByRole("button", { name: "保存", exact: true })
+        .click();
+      await expect(ownDialog).toBeHidden();
+
+      const rename = async (
+        page: (typeof pages)[number],
+        name: string,
+        existing = false,
+      ) => {
+        await page
+          .getByRole("button", { name: "默认执行节点", exact: true })
+          .click();
+        await page
+          .getByRole("menuitem", {
+            name: existing ? "更改当前浏览器名称…" : "给当前浏览器命名…",
+          })
+          .click();
+        const dialog = page.getByRole("dialog", { name: "给当前浏览器命名" });
+        await dialog.getByRole("textbox", { name: "浏览器名称" }).fill(name);
+        await dialog.getByRole("button", { name: "保存", exact: true }).click();
+        await expect(dialog).toBeHidden();
+      };
+      await rename(laptop!, "临时名字");
+      await rename(laptop!, "", true);
+      assert.equal(
+        browserTargets().find((target) => target.id === laptopId)!.name,
+        "Edge · Mac",
+      );
+      await rename(laptop!, "随身 Mac");
+      assert.deepEqual(
+        browserTargets()
+          .map(({ id, revision }) => [id, revision])
+          .sort(),
+        latest.map(({ id, revision }) => [id, revision]).sort(),
+      );
+      // A fresh tab on the same profile publishes the saved name with its
+      // original key. It neither creates a fourth node nor restores the UA name.
+      await openDialogue(sameBrowserTab);
+      await expect(
+        sameBrowserTab.getByRole("button", {
+          name: "默认执行节点",
+          exact: true,
+        }),
+      ).toContainText("书房 Mac");
+
+      await selector.click();
+      await expect(
+        menu.getByRole("menuitemradio", { name: "书房 Mac", exact: true }),
+      ).toContainText("当前浏览器 · Edge · Mac");
+      const peer = menu.getByRole("menuitemradio", {
+        name: "随身 Mac",
+        exact: true,
+      });
+      await expect(peer.locator('[data-browser-brand="Edge"]')).toBeVisible();
       expectedNodes = browserTargets().map((target) => target.id);
       await peer.click();
-      await expect(selector).toContainText("Safari · iPhone");
+      await expect(selector).toContainText("随身 Mac");
       await input.fill(switched);
       await input.press("Enter");
       await expect
@@ -1136,14 +1230,48 @@ test(
               .map((job) => job.target_id),
           { timeout: 25_000 },
         )
-        .toEqual([firstBrowser.id, phoneId]);
+        .toEqual([firstBrowser.id, laptopId]);
       assert.equal(browserTargets().length, 3);
 
       const screenshots = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
       if (screenshots) {
         await selector.click();
+        await expect(
+          menu.getByRole("menuitemradio", { name: "随身 Mac", exact: true }),
+        ).toBeVisible();
         await primary!.screenshot({
           path: join(screenshots, "browser-target-selector.png"),
+          animations: "disabled",
+        });
+        await phone!
+          .getByRole("button", { name: "默认执行节点", exact: true })
+          .click();
+        const phoneMenu = phone!.getByRole("menu", { name: "执行节点选项" });
+        await expect(
+          phoneMenu.getByRole("menuitemradio", {
+            name: "书房 Mac",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(
+          phoneMenu.getByRole("menuitemradio", {
+            name: "随身 Mac",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await phone!.screenshot({
+          path: join(screenshots, "browser-target-selector-mobile.png"),
+          animations: "disabled",
+        });
+        await phoneMenu
+          .getByRole("menuitem", { name: "给当前浏览器命名…" })
+          .click();
+        await expect(
+          phone!.getByRole("dialog", { name: "给当前浏览器命名" }),
+        ).toBeVisible();
+        await phone!.screenshot({
+          path: join(screenshots, "browser-target-naming-mobile.png"),
+          animations: "disabled",
         });
       }
     } finally {

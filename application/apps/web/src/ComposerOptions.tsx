@@ -10,10 +10,13 @@ import { Check, MoreHorizontal } from "lucide-react";
 import { Button, PopoverSurface } from "./components/ui/index.js";
 
 export type ComposerOption = {
+  id?: string;
   label: string;
   text?: string;
+  detail?: string;
   icon: ReactNode;
   onSelect: () => void;
+  action?: boolean;
   disabled?: boolean;
   destructive?: boolean;
   title?: string;
@@ -408,12 +411,22 @@ export function ComposerOptions({
         {options.map((option) => (
           <Button
             unstyled
-            key={option.label}
-            role={singleChoice ? "menuitemradio" : undefined}
+            key={option.id ?? option.label}
+            role={
+              singleChoice
+                ? option.action
+                  ? "menuitem"
+                  : "menuitemradio"
+                : undefined
+            }
             aria-label={option.label}
+            aria-description={option.detail}
             title={option.title}
             aria-pressed={singleChoice ? undefined : option.pressed}
-            aria-checked={singleChoice ? !!option.pressed : undefined}
+            aria-checked={
+              singleChoice && !option.action ? !!option.pressed : undefined
+            }
+            data-option-action={option.action || undefined}
             aria-keyshortcuts={option.keyShortcut}
             data-destructive={option.destructive ? "true" : undefined}
             disabled={option.disabled}
@@ -423,7 +436,14 @@ export function ComposerOptions({
             }}
           >
             {option.icon}
-            <span>{option.text ?? option.label}</span>
+            {option.detail ? (
+              <span className="composer-option-label">
+                <span>{option.text ?? option.label}</span>
+                <small>{option.detail}</small>
+              </span>
+            ) : (
+              <span>{option.text ?? option.label}</span>
+            )}
             {option.shortcut && <kbd>{option.shortcut}</kbd>}
             {singleChoice && option.pressed && (
               <Check className="composer-option-check" aria-hidden="true" />

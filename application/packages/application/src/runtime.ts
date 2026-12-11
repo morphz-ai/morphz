@@ -1333,12 +1333,13 @@ export class RuntimeBridge {
     active: () => void,
   ) {
     const {
-      publicKey, firstInputId, displayName, preferAsDefault,
+      publicKey, firstInputId, displayName, updateDisplayName, preferAsDefault,
       initialSessionEvaluation, ...scope
     } = sessionPermissionsReadSchema
       .extend({
         publicKey: z.string().regex(/^[0-9a-f]{64}$/u),
         displayName: z.string().trim().min(1).max(64).optional(),
+        updateDisplayName: z.boolean().optional(),
         preferAsDefault: z.boolean().optional(),
         initialSessionEvaluation: sessionEvaluationDefaultsSchema.optional(),
         firstInputId: z.string().min(1).max(200).optional(),
@@ -1378,6 +1379,7 @@ export class RuntimeBridge {
       {
         public_key: publicKey,
         ...(displayName ? { display_name: displayName } : {}),
+        ...(updateDisplayName ? { update_display_name: true } : {}),
         ...(preferAsDefault && !this.teamIdentity
           ? { prefer_as_default: true }
           : {}),

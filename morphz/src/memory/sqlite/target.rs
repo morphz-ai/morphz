@@ -104,6 +104,11 @@ impl ExecutionTargetStore for SqliteStore {
                 tx.commit().await?;
                 return Ok(current);
             }
+            // A heartbeat republishes the pairing descriptor. The owning
+            // Session can change the displayed name independently of it.
+            if crate::browser_edge::is_browser_edge(&registration.id) {
+                registration.name.clone_from(&current.name);
+            }
             let descriptor_changed = current.provider_node_id != registration.provider_node_id
                 || current.name != registration.name
                 || current.status != registration.status
@@ -149,6 +154,28 @@ impl ExecutionTargetStore for SqliteStore {
         let target = execution_target_from_row(&row)?;
         tx.commit().await?;
         Ok(target)
+    }
+
+    async fn set_browser_target_name(
+        &self,
+        id: &str,
+        principal_id: &str,
+        session_id: &str,
+        name: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        sqlx::query(
+            r#"UPDATE execution_targets SET name = ?
+               WHERE id = ? AND owner_principal_id = ? AND provider_node_id = id
+                 AND json_extract(metadata_json, '$.session_id') = ? AND name <> ?"#,
+        )
+        .bind(name)
+        .bind(id)
+        .bind(principal_id)
+        .bind(session_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn get_execution_target(

@@ -240,6 +240,15 @@ pub trait ExecutionTargetStore: Send + Sync {
         &self,
         registration: ExecutionTargetRegistration,
     ) -> Result<ExecutionTargetRecord, Box<dyn std::error::Error + Send + Sync>>;
+    /// Browser presentation is set by the owning Session ingress. It does not
+    /// change the route revision, capabilities, or liveness of the target.
+    async fn set_browser_target_name(
+        &self,
+        id: &str,
+        principal_id: &str,
+        session_id: &str,
+        name: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
     async fn get_execution_target(
         &self,
         id: &str,
