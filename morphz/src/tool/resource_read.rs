@@ -2,6 +2,7 @@
 
 mod decoders;
 mod documents;
+pub(crate) mod help;
 mod local;
 mod media;
 
@@ -18,6 +19,7 @@ use std::path::Path;
 use super::{filesystem::supported_image_media_type, ToolExecutionResult};
 
 pub type ReadError = Box<dyn std::error::Error + Send + Sync>;
+const MAX_ARGUMENT_BYTES: usize = 32_768;
 pub(crate) const INPUT_BUDGET: usize = 32 * 1024 * 1024;
 pub(crate) const PAGE_BUDGET: usize = 24 * 1024;
 const TEXT_BUDGET: usize = 2 * 1024 * 1024;
@@ -208,7 +210,7 @@ pub(crate) struct ReadRequest {
 
 impl ReadRequest {
     pub(crate) fn parse(arguments: &str) -> Result<Self, ReadError> {
-        if arguments.len() > 32_768 {
+        if arguments.len() > MAX_ARGUMENT_BYTES {
             return Err("READ_INVALID: arguments exceed the read budget".into());
         }
         let mut input: Self = serde_json::from_str(arguments)?;

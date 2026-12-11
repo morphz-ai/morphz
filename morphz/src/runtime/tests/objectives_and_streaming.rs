@@ -2072,6 +2072,139 @@ async fn runtime_anthropic_tool_roundtrip_preserves_text_signature_and_zero_args
 }
 
 #[tokio::test]
+async fn native_read_help_is_on_demand_in_provider_wire_and_creates_no_execution_job() {
+    use axum::response::IntoResponse as _;
+
+    let artifacts = tempfile::tempdir().unwrap();
+    let database = TempSqliteDb::new().unwrap();
+    let mut config = AppConfig::default();
+    config.execution_targets.local_enabled = false;
+    config.orchestrator.session_posture.enabled = false;
+    config.permissions.mode = PermissionMode::Custom;
+    config.permissions.reviewer = ReviewerKind::Deny;
+    config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
+    let args = r#"{"help":true}"#;
+    let (client, requests, server) = anthropic_fixture_provider(&mut config, move |index, _| {
+        match index {
+            0 => anthropic_fixture_stream(
+                [
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"fixture-read-help","name":"read","input":{}}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args}}),
+                    json!({"type":"content_block_stop","index":0}),
+                ],
+                "tool_use",
+            ),
+            1 => anthropic_fixture_stream(
+                anthropic_fixture_block(0, json!({"type":"text","text":"Read help received."})),
+                "end_turn",
+            ),
+            _ => (axum::http::StatusCode::BAD_REQUEST, "unexpected model call").into_response(),
+        }
+    })
+    .await;
+    let runtime = MorphzRuntime::builder(config, client)
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: false,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    runtime.start().await.unwrap();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "native-read-help-fixture".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            title: "Native Read help".into(),
+            parent_session_id: None,
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let sent = session
+        .send("How does Read work?", "User-Test", None)
+        .await
+        .unwrap();
+    let received = tokio::time::timeout(std::time::Duration::from_secs(15), replies.recv()).await;
+    server.abort();
+    {
+        let packets = requests.lock().unwrap();
+        assert_eq!(
+            packets.len(),
+            2,
+            "expected one help call and one reply: {received:?}"
+        );
+        let get_read = |packet: &Value| {
+            packet["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "read")
+                .unwrap()
+                .clone()
+        };
+        let read = get_read(&packets[0]);
+        assert_eq!(get_read(&packets[1]), read);
+        assert_eq!(
+            read["input_schema"]["properties"]["help"]["type"],
+            "boolean"
+        );
+        assert!(read["description"].as_str().unwrap().contains(args));
+        assert!(packets[0]["system"]
+            .to_string()
+            .contains("public URLs, Session attachments"));
+        assert!(!packets[0].to_string().contains("at most 10 seconds"));
+        let messages = packets[1]["messages"].as_array().unwrap();
+        let (call, outcome) = messages
+            .windows(2)
+            .find_map(|pair| {
+                let call = pair[0]["content"]
+                    .as_array()?
+                    .iter()
+                    .find(|block| block["id"] == "fixture-read-help")?;
+                let outcome = pair[1]["content"]
+                    .as_array()?
+                    .iter()
+                    .find(|block| block["tool_use_id"] == "fixture-read-help")?;
+                Some((call, outcome))
+            })
+            .expect("help receipt must follow its native tool call");
+        assert_eq!(call["input"], json!({"help":true}));
+        let output: Value = serde_json::from_str(outcome["content"].as_str().unwrap()).unwrap();
+        assert_eq!(output["status"], "success");
+        assert_eq!(output["truncated"], false);
+        let usage = output["result"].as_str().unwrap();
+        assert!(usage.contains("at most 10 seconds"));
+        assert!(usage.contains("pass next unchanged"));
+    }
+    assert_eq!(
+        received.unwrap().unwrap().payload["text"],
+        "Read help received."
+    );
+    let thread = runtime
+        .inner
+        .store
+        .get_thread_by_root(&sent.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(thread.target_id.is_none(), "help must not bind a node");
+    assert!(runtime
+        .list_execution_jobs(crate::memory::ExecutionJobFilter {
+            thread_id: Some(thread.id),
+            include_terminal: true,
+            limit: Some(4),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn runtime_anthropic_output_limit_continues_without_executing_partial_tool() {
     use axum::response::IntoResponse as _;
 

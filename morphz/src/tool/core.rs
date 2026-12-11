@@ -402,6 +402,11 @@ pub trait Tool: Send + Sync {
     fn execution_class(&self) -> ToolExecutionClass {
         ToolExecutionClass::PhysicalJob
     }
+    /// A multiplexed tool may serve a pure, inline operation without planning
+    /// a physical Job. Classify the original arguments before target stripping.
+    fn execution_class_for_arguments(&self, _arguments: &str) -> ToolExecutionClass {
+        self.execution_class()
+    }
     /// Default physical routing and the shape advertised in the tool catalog.
     fn execution_routing(&self) -> ToolExecutionRouting {
         ToolExecutionRouting::ThreadTarget

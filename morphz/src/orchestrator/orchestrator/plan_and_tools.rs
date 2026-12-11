@@ -71,14 +71,16 @@ impl Orchestrator {
             .registry
             .get(tool_name)
             .ok_or_else(|| format!("Yao Plan called unregistered tool '{tool_name}'"))?;
-        if tool.execution_class() != crate::tool::ToolExecutionClass::PhysicalJob {
+        let raw_arguments = serde_json::to_string(arguments)?;
+        if tool.execution_class_for_arguments(&raw_arguments)
+            != crate::tool::ToolExecutionClass::PhysicalJob
+        {
             return Err(format!(
                 "Yao Plan (call {tool_name} ...) must enter a Physical Execution Job; a LogicalInline tool cannot bypass its control plane"
             )
             .into());
         }
 
-        let raw_arguments = serde_json::to_string(arguments)?;
         let invocation = crate::execution_target::split_target_argument(&raw_arguments)?;
         let session_store = self
             .context_engine
@@ -2840,7 +2842,7 @@ impl Orchestrator {
                 if let (Some(tool), Some(route), Some((agent_id, thread_id))) = (
                     tool.as_ref().filter(|tool| {
                         self.execution_jobs.is_some()
-                            && tool.execution_class()
+                            && tool.execution_class_for_arguments(&call.arguments)
                                 == crate::tool::ToolExecutionClass::PhysicalJob
                     }),
                     activation_route.as_ref(),

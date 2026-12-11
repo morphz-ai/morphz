@@ -1611,7 +1611,8 @@ impl Orchestrator {
             let physical_tool = if has_valid_jobs && !invalid_tool_arguments.contains_key(&call.id)
             {
                 self.registry.get(&call.func_name).filter(|tool| {
-                    tool.execution_class() == crate::tool::ToolExecutionClass::PhysicalJob
+                    tool.execution_class_for_arguments(&call.arguments)
+                        == crate::tool::ToolExecutionClass::PhysicalJob
                 })
             } else {
                 None

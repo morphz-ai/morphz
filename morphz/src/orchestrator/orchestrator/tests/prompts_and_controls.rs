@@ -87,6 +87,10 @@ fn system_prompt_has_a_deterministic_generated_contract_prefix() {
             prompt.contains("persisted Event") || prompt.contains("event-sequence"),
             "system prompt lost durable Event semantics"
         );
+        assert!(prompt.contains("public URLs, Session attachments"));
+        assert!(prompt.contains("registered resources"));
+        assert!(!prompt.contains("read --help"));
+        assert!(!prompt.contains("max_frames"));
     }
 }
 

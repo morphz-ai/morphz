@@ -4,6 +4,9 @@
 或 `ref`（确切来源与资源）。返回的 `next` 可原样作为下一次 `read` 参数；
 `complete` 只表示请求的视图已读完，不表示整个站点、视频或文件内所有信息已读。
 
+Agent 不确定用法时，可单独调用 `read({"help":true})`，相当于 `read --help`。
+帮助由 Runtime 就地返回，不选择执行节点、不读取资源；手册不会随普通模型请求发送。
+
 ```json
 {"ref":{"source":"workspace:target-mac","id":"clips/demo.mov"},"view":"frames","select":{"at_ms":12000}}
 ```

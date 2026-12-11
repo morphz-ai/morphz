@@ -18,6 +18,37 @@ async fn observation(tool: &ReadFileTool, input: Value) -> Value {
     serde_json::from_str(&result.text).unwrap()
 }
 
+#[tokio::test]
+async fn native_read_help_accepts_only_the_standalone_flag() {
+    use crate::tool::ToolExecutionClass::{LogicalInline, PhysicalJob};
+    let reader = ReadFileTool::default();
+    let args = r#"{"help":true}"#;
+    assert_eq!(reader.execution_class_for_arguments(args), LogicalInline);
+    assert!(reader.approval_requirement(args).unwrap().is_none());
+    let result = reader.execute_result(args).await.unwrap();
+    assert_eq!(result.text, help::USAGE);
+    assert!(result.text.len() < 3_000);
+    assert!(result.text.contains("at most 10 seconds"));
+    assert!(result.model_attachments.is_empty());
+    for invalid in [
+        r#"{"help":false}"#,
+        r#"{"help":"true"}"#,
+        r#"{"help":true,"help":true}"#,
+        r#"{"help":true,"target":null}"#,
+        r#"{"help":true,"target":"target-default"}"#,
+        r#"{"help":true,"path":"report.pdf"}"#,
+        r#"{"help":true,"url":"https://example.com/"}"#,
+        r#"{"help":true,"select":{}}"#,
+    ] {
+        assert_eq!(reader.execution_class_for_arguments(invalid), PhysicalJob);
+        assert!(reader.execute_result(invalid).await.is_err(), "{invalid}");
+    }
+    assert_eq!(
+        reader.execution_class_for_arguments(r#"{"path":"paper.pdf"}"#),
+        PhysicalJob
+    );
+}
+
 pub(crate) fn pdf_fixture() -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let streams = [
