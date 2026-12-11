@@ -539,7 +539,10 @@ export function StartupButterflyStage({
           theme: themeRef.current,
           onFirstFrame: () => {
             if (cancelled) return;
-            if (stageRef.current) stageRef.current.dataset.ready = "true";
+            if (stageRef.current) {
+              stageRef.current.dataset.ready = "true";
+              stageRef.current.dataset.heroReady = "true";
+            }
             setReady(true);
             onFlightPaintRef.current?.();
             cancelReadySchedule = scheduleVisualReady(() => {

@@ -1,9 +1,11 @@
 // Shared resource security policy, independent of HTTP or Electron.
+import { STARTUP_THEME_SYNC_CSP_HASH } from "./startup-theme-sync.js";
+
 export const browserPreviewDomain = "morphzusercontent.com";
 export const browserPreviewFrameSources = `frame-src 'self' https://*.${browserPreviewDomain}`;
 
 export const appContentSecurityPolicy =
-  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; ${browserPreviewFrameSources}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
+  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' '${STARTUP_THEME_SYNC_CSP_HASH}'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; ${browserPreviewFrameSources}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 export const applicationViewPolicy =
   "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 export const applicationViewPermissions =

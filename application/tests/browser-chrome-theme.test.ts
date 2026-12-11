@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import {
@@ -6,7 +7,11 @@ import {
   resolveBrowserChromeScheme,
   syncBrowserChromeTheme,
 } from "../apps/web/src/browser-chrome-theme.js";
-import { STARTUP_THEME_SYNC_SCRIPT } from "../apps/web/src/startup-theme-sync-script.js";
+import { appContentSecurityPolicy } from "../packages/core/src/resource-policy.js";
+import {
+  STARTUP_THEME_SYNC_CSP_HASH,
+  STARTUP_THEME_SYNC_SCRIPT,
+} from "../packages/core/src/startup-theme-sync.js";
 
 test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop themes", () => {
   assert.equal(
@@ -459,4 +464,13 @@ test("STARTUP_THEME_SYNC_SCRIPT primes mobile visual viewport properties synchro
   });
   assert.equal(res.props["--visual-viewport-height"], "744px");
   assert.equal(res.props["--visual-viewport-offset-top"], "0px");
+});
+
+test("STARTUP_THEME_SYNC_CSP_HASH matches script bytes and is allowed by strict appContentSecurityPolicy", () => {
+  const actualHash = `sha256-${createHash("sha256")
+    .update(STARTUP_THEME_SYNC_SCRIPT)
+    .digest("base64")}`;
+  assert.equal(actualHash, STARTUP_THEME_SYNC_CSP_HASH);
+  assert.ok(appContentSecurityPolicy.includes(`'${STARTUP_THEME_SYNC_CSP_HASH}'`));
+  assert.ok(!appContentSecurityPolicy.includes("script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'"));
 });

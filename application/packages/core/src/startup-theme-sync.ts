@@ -97,3 +97,6 @@ export const STARTUP_THEME_SYNC_SCRIPT = `(function () {
   } catch (e) {}
 })();
 `;
+
+export const STARTUP_THEME_SYNC_CSP_HASH =
+  "sha256-plykJ3PLZk9V6oGqB9edp8223ymRPQ/GxofBUlTVj0k=";

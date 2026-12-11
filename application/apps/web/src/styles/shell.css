@@ -1687,7 +1687,6 @@
 
   .startup-butterfly-stage[data-mode="3d"][data-hero-ready="false"]
     :is(
-      .startup-butterfly-scrim,
       .startup-butterfly-hero,
       .startup-butterfly-status
     ) {
@@ -2099,28 +2098,30 @@
       --splash-top-feather: linear-gradient(
         180deg,
         var(--splash-edge-color) 0px,
-        color-mix(in srgb, var(--splash-edge-color) 72%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 4px),
-        color-mix(in srgb, var(--splash-edge-color) 44%, transparent)
+        var(--splash-edge-color) env(safe-area-inset-top, 0px),
+        color-mix(in srgb, var(--splash-edge-color) 74%, transparent)
           calc(env(safe-area-inset-top, 0px) + 14px),
-        color-mix(in srgb, var(--splash-edge-color) 20%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 28px),
-        color-mix(in srgb, var(--splash-edge-color) 6%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 44px),
-        transparent calc(env(safe-area-inset-top, 0px) + 56px)
+        color-mix(in srgb, var(--splash-edge-color) 48%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 34px),
+        color-mix(in srgb, var(--splash-edge-color) 24%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 62px),
+        color-mix(in srgb, var(--splash-edge-color) 8%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 92px),
+        transparent calc(env(safe-area-inset-top, 0px) + 116px)
       );
       --splash-bottom-feather: linear-gradient(
         0deg,
         var(--splash-edge-color) 0px,
-        color-mix(in srgb, var(--splash-edge-color) 72%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 6px),
-        color-mix(in srgb, var(--splash-edge-color) 42%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 18px),
-        color-mix(in srgb, var(--splash-edge-color) 19%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 34px),
-        color-mix(in srgb, var(--splash-edge-color) 5%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 52px),
-        transparent calc(env(safe-area-inset-bottom, 0px) + 68px)
+        var(--splash-edge-color) calc(env(safe-area-inset-bottom, 0px) + 12px),
+        color-mix(in srgb, var(--splash-edge-color) 74%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 28px),
+        color-mix(in srgb, var(--splash-edge-color) 48%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 54px),
+        color-mix(in srgb, var(--splash-edge-color) 24%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 86px),
+        color-mix(in srgb, var(--splash-edge-color) 8%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 118px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 144px)
       );
     }
 
@@ -2130,33 +2131,33 @@
         180deg,
         var(--splash-edge-color) 0px,
         var(--splash-edge-color) calc(env(safe-area-inset-top, 0px) + 4px),
-        color-mix(in srgb, var(--splash-edge-color) 94%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 12px),
-        color-mix(in srgb, var(--splash-edge-color) 78%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 20px),
+        color-mix(in srgb, var(--splash-edge-color) 95%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 16px),
+        color-mix(in srgb, var(--splash-edge-color) 79%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 28px),
         color-mix(in srgb, var(--splash-edge-color) 50%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 30px),
-        color-mix(in srgb, var(--splash-edge-color) 22%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 40px),
-        color-mix(in srgb, var(--splash-edge-color) 6%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 48px),
-        transparent calc(env(safe-area-inset-top, 0px) + 56px)
+          calc(env(safe-area-inset-top, 0px) + 44px),
+        color-mix(in srgb, var(--splash-edge-color) 21%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 60px),
+        color-mix(in srgb, var(--splash-edge-color) 5%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 74px),
+        transparent calc(env(safe-area-inset-top, 0px) + 84px)
       );
       --splash-bottom-feather: linear-gradient(
         0deg,
         var(--splash-edge-color) 0px,
-        var(--splash-edge-color) calc(env(safe-area-inset-bottom, 0px) + 6px),
-        color-mix(in srgb, var(--splash-edge-color) 94%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 15px),
-        color-mix(in srgb, var(--splash-edge-color) 78%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 25px),
+        var(--splash-edge-color) calc(env(safe-area-inset-bottom, 0px) + 18px),
+        color-mix(in srgb, var(--splash-edge-color) 95%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 38px),
+        color-mix(in srgb, var(--splash-edge-color) 79%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 64px),
         color-mix(in srgb, var(--splash-edge-color) 50%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 37px),
-        color-mix(in srgb, var(--splash-edge-color) 22%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 49px),
-        color-mix(in srgb, var(--splash-edge-color) 6%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 59px),
-        transparent calc(env(safe-area-inset-bottom, 0px) + 68px)
+          calc(env(safe-area-inset-bottom, 0px) + 94px),
+        color-mix(in srgb, var(--splash-edge-color) 21%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 124px),
+        color-mix(in srgb, var(--splash-edge-color) 5%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 148px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 168px)
       );
     }
 

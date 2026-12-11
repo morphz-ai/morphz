@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/postcss";
@@ -10,7 +9,7 @@ import {
   htmlPreviewDocumentHeaders,
   htmlPreviewDocumentPath,
 } from "./packages/core/src/resource-policy.js";
-import { STARTUP_THEME_SYNC_SCRIPT } from "./apps/web/src/startup-theme-sync-script.js";
+import { STARTUP_THEME_SYNC_SCRIPT } from "./packages/core/src/startup-theme-sync.js";
 
 function developmentHtmlPreview(): import("vite").Plugin {
   return {
@@ -83,38 +82,17 @@ function pdfAssets() {
   };
 }
 function startupPreloadPlugin(): import("vite").Plugin {
-  const startupThemeSyncHash = createHash("sha256")
-    .update(STARTUP_THEME_SYNC_SCRIPT)
-    .digest("hex")
-    .slice(0, 8);
-  const startupThemeSyncFileName = `assets/startup-theme-sync-${startupThemeSyncHash}.js`;
+  const inlineSyncHtml = (html: string) =>
+    html.includes("</style>")
+      ? html.replace("</style>", `</style>\n    <script>${STARTUP_THEME_SYNC_SCRIPT}</script>`)
+      : html;
   return {
     name: "startup-preload-entry",
-    generateBundle(this: {
-      emitFile: (asset: {
-        type: "asset";
-        fileName: string;
-        source: string;
-      }) => unknown;
-    }) {
-      this.emitFile({
-        type: "asset",
-        fileName: startupThemeSyncFileName,
-        source: STARTUP_THEME_SYNC_SCRIPT,
-      });
-    },
-    configureServer(server: import("vite").ViteDevServer) {
-      server.middlewares.use((req, res, next) => {
-        if (req.url !== "/assets/startup-theme-sync.js") return next();
-        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-        res.setHeader("Cache-Control", "no-store");
-        res.end(STARTUP_THEME_SYNC_SCRIPT);
-      });
-    },
     transformIndexHtml: {
       order: "post",
-      handler(_html, ctx) {
+      handler(html, ctx) {
         if (!ctx.filename.endsWith("index.html")) return;
+        const syncedHtml = inlineSyncHtml(html);
         if (ctx.bundle) {
           const items = Object.values(ctx.bundle);
           const preloadChunk = items.find(
@@ -198,62 +176,51 @@ function startupPreloadPlugin(): import("vite").Plugin {
               });
             }
           }
-          tags.push({
-            tag: "script",
-            attrs: {
-              src: `/${startupThemeSyncFileName}`,
-            },
-            injectTo: "head",
-          });
-          return tags;
+          return { html: syncedHtml, tags };
         }
-        return [
-          {
-            tag: "script",
-            attrs: {
-              src: "/assets/startup-theme-sync.js",
+        return {
+          html: syncedHtml,
+          tags: [
+            {
+              tag: "script",
+              attrs: {
+                type: "module",
+                src: "/src/startup-preload.ts",
+              },
+              injectTo: "head-prepend",
             },
-            injectTo: "head",
-          },
-          {
-            tag: "script",
-            attrs: {
-              type: "module",
-              src: "/src/startup-preload.ts",
+            {
+              tag: "link",
+              attrs: {
+                rel: "modulepreload",
+                href: "/src/startup-butterfly-engine.ts",
+              },
+              injectTo: "head-prepend",
             },
-            injectTo: "head-prepend",
-          },
-          {
-            tag: "link",
-            attrs: {
-              rel: "modulepreload",
-              href: "/src/startup-butterfly-engine.ts",
+            {
+              tag: "link",
+              attrs: {
+                rel: "preload",
+                as: "image",
+                crossorigin: true,
+                fetchpriority: "high",
+                href: "/src/assets/wing-fore.webp",
+              },
+              injectTo: "head-prepend",
             },
-            injectTo: "head-prepend",
-          },
-          {
-            tag: "link",
-            attrs: {
-              rel: "preload",
-              as: "image",
-              crossorigin: true,
-              fetchpriority: "high",
-              href: "/src/assets/wing-fore.webp",
+            {
+              tag: "link",
+              attrs: {
+                rel: "preload",
+                as: "image",
+                crossorigin: true,
+                fetchpriority: "high",
+                href: "/src/assets/wing-hind.webp",
+              },
+              injectTo: "head-prepend",
             },
-            injectTo: "head-prepend",
-          },
-          {
-            tag: "link",
-            attrs: {
-              rel: "preload",
-              as: "image",
-              crossorigin: true,
-              fetchpriority: "high",
-              href: "/src/assets/wing-hind.webp",
-            },
-            injectTo: "head-prepend",
-          },
-        ];
+          ],
+        };
       },
     },
   };
