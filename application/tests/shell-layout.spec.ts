@@ -667,7 +667,15 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
       .getByRole("button", { name: scenery ? "光影" : "纯色", exact: true })
       .click();
     await page.keyboard.press("Escape");
+    const drawerBg = await page.evaluate(() => ({
+      sidebarBgImage: getComputedStyle(document.querySelector(".sidebar")!)
+        .backgroundImage,
+      sidebarBackdropBgImage: getComputedStyle(
+        document.querySelector(".mobile-sidebar-backdrop")!,
+      ).backgroundImage,
+    }));
     await page.locator(".mobile-sidebar-close").click();
+    return drawerBg;
   };
 
   for (const mode of [
@@ -688,7 +696,7 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
       bottomFadeEnd: "144px)",
     },
   ]) {
-    await setAppearance(mode.themeLabel, mode.scenery);
+    const drawerBg = await setAppearance(mode.themeLabel, mode.scenery);
     const metrics = await page.evaluate(() => {
       const root = document.documentElement;
       const meta = document.querySelector<HTMLMetaElement>(
@@ -738,6 +746,12 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     expect(metrics.canvasBgImage).toContain(mode.topFadeEnd);
     expect(metrics.canvasBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
     expect(metrics.canvasBgImage).toContain(mode.bottomFadeEnd);
+    for (const img of [drawerBg.sidebarBgImage, drawerBg.sidebarBackdropBgImage]) {
+      expect(img).toContain(`linear-gradient(${mode.rgb} 0px`);
+      expect(img).toContain(mode.topFadeEnd);
+      expect(img).toMatch(/linear-gradient\((?:0deg|to top)/);
+      expect(img).toContain(mode.bottomFadeEnd);
+    }
   }
 
   for (const solidMode of [
@@ -754,7 +768,7 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
       canvasRgb: "rgb(27, 27, 31)",
     },
   ]) {
-    await setAppearance(solidMode.themeLabel, false);
+    const drawerBg = await setAppearance(solidMode.themeLabel, false);
     const solidMetrics = await page.evaluate(() => {
       const root = document.documentElement;
       const meta = document.querySelector<HTMLMetaElement>(
@@ -794,6 +808,12 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     if (solidMetrics.composerDockBg !== null) {
       expect(solidMetrics.composerDockBg).toBe("rgba(0, 0, 0, 0)");
     }
+    for (const img of [drawerBg.sidebarBgImage, drawerBg.sidebarBackdropBgImage]) {
+      expect(img).toContain(`linear-gradient(${solidMode.chromeRgb} 0px`);
+      expect(img).toContain("72px)");
+      expect(img).toMatch(/linear-gradient\((?:0deg|to top)/);
+      expect(img).toContain("84px)");
+    }
   }
 
   await page.setViewportSize({ width: 1440, height: 860 });
@@ -820,10 +840,14 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     )
     .toBe("#ececef");
 
-  const desktopSolidCanvasBgImage = await page.evaluate(
-    () => getComputedStyle(document.querySelector(".workspace-canvas")!).backgroundImage,
-  );
-  expect(desktopSolidCanvasBgImage).toBe("none");
+  const desktopSolidMetrics = await page.evaluate(() => ({
+    canvasBgImage: getComputedStyle(document.querySelector(".workspace-canvas")!)
+      .backgroundImage,
+    sidebarBgImage: getComputedStyle(document.querySelector(".sidebar")!)
+      .backgroundImage,
+  }));
+  expect(desktopSolidMetrics.canvasBgImage).toBe("none");
+  expect(desktopSolidMetrics.sidebarBgImage).toBe("none");
 
   await desktopPanel.getByRole("button", { name: "光影", exact: true }).click();
   await expect(page.locator(".app")).toHaveAttribute(

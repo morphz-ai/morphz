@@ -1174,6 +1174,7 @@
     @media (display-mode: standalone) {
       .app,
       .app.sidebar-hidden,
+      .mobile-sidebar-backdrop,
       .app[data-mobile-nav-open="true"] > .sidebar,
       .app.sidebar-hidden[data-mobile-nav-open="true"] > .sidebar {
         height: var(--visual-viewport-height, 100vh);
@@ -1185,9 +1186,13 @@
     }
     .mobile-sidebar-backdrop {
       position: fixed;
-      inset: 0;
+      top: var(--visual-viewport-offset-top, 0px);
+      left: 0;
+      right: 0;
+      bottom: auto;
+      height: var(--visual-viewport-height, 100dvh);
       z-index: calc(var(--z-popover) - 1);
-      background: var(--studio-mobile-scrim);
+      background-color: var(--studio-mobile-scrim);
       -webkit-backdrop-filter: blur(2px);
       backdrop-filter: blur(2px);
     }
@@ -2842,6 +2847,22 @@
         var(--solid-mobile-bottom-feather);
     }
 
+    .app:not([data-ambient-backdrop])[data-mobile-nav-open="true"] > .sidebar,
+    .app.sidebar-hidden:not([data-ambient-backdrop])[data-mobile-nav-open="true"]
+      > .sidebar {
+      background-color: var(--studio-canvas);
+      background-image:
+        var(--solid-mobile-top-feather),
+        var(--solid-mobile-bottom-feather);
+    }
+
+    .app:not([data-ambient-backdrop]) > .mobile-sidebar-backdrop {
+      background-color: var(--studio-mobile-scrim);
+      background-image:
+        var(--solid-mobile-top-feather),
+        var(--solid-mobile-bottom-feather);
+    }
+
     .app[data-ambient-backdrop] {
       --mobile-chrome-edge: var(
         --studio-browser-chrome,
@@ -2927,6 +2948,22 @@
 
     .app[data-ambient-backdrop] .workspace > .workspace-inspector {
       background-color: var(--studio-cosmos-sidebar-glass);
+      background-image:
+        var(--mobile-chrome-top-feather),
+        var(--mobile-chrome-bottom-feather);
+    }
+
+    .app[data-ambient-backdrop][data-mobile-nav-open="true"] > .sidebar,
+    .app.sidebar-hidden[data-ambient-backdrop][data-mobile-nav-open="true"]
+      > .sidebar {
+      background-color: var(--studio-surface-dialog);
+      background-image:
+        var(--mobile-chrome-top-feather),
+        var(--mobile-chrome-bottom-feather);
+    }
+
+    .app[data-ambient-backdrop] > .mobile-sidebar-backdrop {
+      background-color: var(--studio-mobile-scrim);
       background-image:
         var(--mobile-chrome-top-feather),
         var(--mobile-chrome-bottom-feather);
