@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import {
   resolveBrowserChromeColor,
   resolveBrowserChromeScheme,
   syncBrowserChromeTheme,
 } from "../apps/web/src/browser-chrome-theme.js";
+import { STARTUP_THEME_SYNC_SCRIPT } from "../apps/web/src/startup-theme-sync-script.js";
 
 test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop themes", () => {
   assert.equal(
@@ -237,4 +239,224 @@ test("syncBrowserChromeTheme updates color-scheme, theme-color, background color
   assert.equal(doc.documentElement.style.backgroundColor, "transparent");
   assert.equal(doc.body.style.backgroundColor, "transparent");
   assert.equal(props["--studio-browser-chrome"], "#121214");
+});
+
+test("syncBrowserChromeTheme skips redundant root style writes when already synced", () => {
+  let setPropertyCount = 0;
+  let rootBgWrites = 0;
+  let bodyBgWrites = 0;
+  let rootBg = "#000000";
+  let bodyBg = "#000000";
+  const themeMeta = { name: "theme-color", content: "#000000" };
+  const schemeMeta = { name: "color-scheme", content: "dark" };
+  const doc = {
+    documentElement: {
+      dataset: { startupPaint: "splash", splashTheme: "dark" } as Record<string, string>,
+      style: {
+        colorScheme: "dark",
+        get backgroundColor() {
+          return rootBg;
+        },
+        set backgroundColor(value: string) {
+          rootBg = value;
+          rootBgWrites += 1;
+        },
+        getPropertyValue(name: string) {
+          return name === "--studio-browser-chrome" ? "#000000" : "";
+        },
+        setProperty() {
+          setPropertyCount += 1;
+        },
+      },
+    },
+    body: {
+      style: {
+        get backgroundColor() {
+          return bodyBg;
+        },
+        set backgroundColor(value: string) {
+          bodyBg = value;
+          bodyBgWrites += 1;
+        },
+      },
+    },
+    head: { appendChild() {} },
+    querySelector(selector: string) {
+      if (selector === 'meta[name="theme-color"]') return themeMeta;
+      if (selector === 'meta[name="color-scheme"]') return schemeMeta;
+      return null;
+    },
+    querySelectorAll(selector: string) {
+      if (selector === 'meta[name="theme-color"]') return [themeMeta];
+      return [];
+    },
+    createElement() {
+      return { name: "", content: "" };
+    },
+  } as unknown as Document;
+
+  syncBrowserChromeTheme("#000000", { keepSplashPaint: true, colorScheme: "dark" }, doc);
+  assert.equal(setPropertyCount, 0);
+  assert.equal(rootBgWrites, 0);
+  assert.equal(bodyBgWrites, 0);
+});
+
+function createSyncHarness(options: {
+  storedHint?: string | null;
+  systemDark?: boolean;
+  welcomePending?: boolean;
+  nativeMaterial?: string;
+  innerWidth?: number;
+  visualViewport?: { height: number; offsetTop: number; scale?: number };
+}) {
+  const props: Record<string, string> = {};
+  const metas: Array<{
+    name: string;
+    content: string;
+    media?: string;
+    parentNode?: { removeChild: (node: unknown) => void };
+    removeAttribute: (attr: string) => void;
+  }> = [];
+  const head = {
+    appendChild(node: (typeof metas)[number]) {
+      node.parentNode = head;
+      metas.push(node);
+    },
+    removeChild(node: unknown) {
+      const idx = metas.indexOf(node as (typeof metas)[number]);
+      if (idx >= 0) metas.splice(idx, 1);
+    },
+  };
+  const makeMeta = (name: string, content: string, media?: string) => {
+    const meta = {
+      name,
+      content,
+      media,
+      parentNode: head,
+      removeAttribute(attr: string) {
+        if (attr === "media") delete meta.media;
+      },
+    };
+    return meta;
+  };
+  metas.push(
+    makeMeta("color-scheme", "light dark"),
+    makeMeta("theme-color", "#f3f6fa", "(prefers-color-scheme: light)"),
+    makeMeta("theme-color", "#000000", "(prefers-color-scheme: dark)"),
+  );
+  const root = {
+    dataset: {
+      startupPaint: "splash",
+      ...(options.nativeMaterial ? { nativeMaterial: options.nativeMaterial } : {}),
+    } as Record<string, string>,
+    style: {
+      colorScheme: "",
+      backgroundColor: "",
+      setProperty(name: string, value: string) {
+        props[name] = value;
+      },
+    },
+  };
+  const document = {
+    documentElement: root,
+    head,
+    querySelector(selector: string) {
+      if (selector === 'meta[name="color-scheme"]') {
+        return metas.find((m) => m.name === "color-scheme") ?? null;
+      }
+      if (selector === 'meta[name="theme-color"]') {
+        return metas.find((m) => m.name === "theme-color") ?? null;
+      }
+      return null;
+    },
+    querySelectorAll(selector: string) {
+      if (selector === 'meta[name="theme-color"]') {
+        return metas.filter((m) => m.name === "theme-color");
+      }
+      return [];
+    },
+    createElement() {
+      return makeMeta("", "");
+    },
+  };
+  const windowObj: Record<string, unknown> = {
+    localStorage: {
+      getItem: (key: string) =>
+        key === "morphz:appearance-hint" ? (options.storedHint ?? null) : null,
+    },
+    matchMedia: (query: string) => ({
+      matches:
+        query === "(prefers-color-scheme: dark)" && Boolean(options.systemDark),
+    }),
+    innerWidth: options.innerWidth ?? 1280,
+    ...(options.visualViewport ? { visualViewport: options.visualViewport } : {}),
+    ...(options.welcomePending
+      ? { morphzDesktop: { cloud: { initialWelcomePending: true } } }
+      : {}),
+  };
+  const context = { window: windowObj, document };
+  runInNewContext(STARTUP_THEME_SYNC_SCRIPT, context);
+  return {
+    root,
+    props,
+    themeMetas: metas.filter((m) => m.name === "theme-color"),
+    schemeMeta: metas.find((m) => m.name === "color-scheme"),
+  };
+}
+
+test("STARTUP_THEME_SYNC_SCRIPT overrides system light with stored dark before first paint", () => {
+  const res = createSyncHarness({ storedHint: "dark", systemDark: false });
+  assert.equal(res.root.dataset.splashTheme, "dark");
+  assert.equal(res.root.style.colorScheme, "dark");
+  assert.equal(res.root.style.backgroundColor, "#000000");
+  assert.equal(res.props["--studio-browser-chrome"], "#000000");
+  assert.equal(res.schemeMeta?.content, "dark");
+  assert.equal(res.themeMetas.length, 1);
+  assert.equal(res.themeMetas[0]?.content, "#000000");
+  assert.equal(res.themeMetas[0]?.media, undefined);
+});
+
+test("STARTUP_THEME_SYNC_SCRIPT overrides system dark with stored light before first paint", () => {
+  const res = createSyncHarness({ storedHint: "light", systemDark: true });
+  assert.equal(res.root.dataset.splashTheme, "light");
+  assert.equal(res.root.style.colorScheme, "light");
+  assert.equal(res.root.style.backgroundColor, "#f3f6fa");
+  assert.equal(res.props["--studio-browser-chrome"], "#f3f6fa");
+  assert.equal(res.schemeMeta?.content, "light");
+  assert.equal(res.themeMetas.length, 1);
+  assert.equal(res.themeMetas[0]?.content, "#f3f6fa");
+  assert.equal(res.themeMetas[0]?.media, undefined);
+});
+
+test("STARTUP_THEME_SYNC_SCRIPT follows prefers-color-scheme when hint is missing or system", () => {
+  const missingDark = createSyncHarness({ storedHint: null, systemDark: true });
+  assert.equal(missingDark.root.dataset.splashTheme, "dark");
+  assert.equal(missingDark.themeMetas[0]?.content, "#000000");
+
+  const systemLight = createSyncHarness({ storedHint: "system", systemDark: false });
+  assert.equal(systemLight.root.dataset.splashTheme, "light");
+  assert.equal(systemLight.themeMetas[0]?.content, "#f3f6fa");
+});
+
+test("STARTUP_THEME_SYNC_SCRIPT forces dark on initialWelcomePending and respects sidebar material", () => {
+  const res = createSyncHarness({
+    storedHint: "light",
+    systemDark: false,
+    welcomePending: true,
+    nativeMaterial: "sidebar",
+  });
+  assert.equal(res.root.dataset.splashTheme, "dark");
+  assert.equal(res.root.style.colorScheme, "dark");
+  assert.equal(res.root.style.backgroundColor, "");
+  assert.equal(res.themeMetas[0]?.content, "#000000");
+});
+
+test("STARTUP_THEME_SYNC_SCRIPT primes mobile visual viewport properties synchronously", () => {
+  const res = createSyncHarness({
+    storedHint: "dark",
+    innerWidth: 390,
+    visualViewport: { height: 744.4, offsetTop: 0, scale: 1 },
+  });
+  assert.equal(res.props["--visual-viewport-height"], "744px");
+  assert.equal(res.props["--visual-viewport-offset-top"], "0px");
 });

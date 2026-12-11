@@ -76,17 +76,32 @@ export function syncBrowserChromeTheme(
 
   if (root?.style) {
     const style = root.style as CSSStyleDeclaration & { colorScheme?: string };
-    style.colorScheme = targetScheme ?? "";
-    if (typeof root.style.setProperty === "function") {
+    const nextScheme = targetScheme ?? "";
+    const prevColor =
+      typeof root.style.getPropertyValue === "function"
+        ? root.style.getPropertyValue("--studio-browser-chrome").trim()
+        : "";
+    if (style.colorScheme !== nextScheme) {
+      style.colorScheme = nextScheme;
+    }
+    if (typeof root.style.setProperty === "function" && prevColor !== color) {
       root.style.setProperty("--studio-browser-chrome", color);
     }
-    if (root.dataset?.nativeMaterial !== "sidebar") {
+    if (
+      root.dataset?.nativeMaterial !== "sidebar" &&
+      (prevColor !== color || !style.backgroundColor)
+    ) {
       style.backgroundColor = color;
     }
   }
 
   if (root?.dataset?.nativeMaterial !== "sidebar" && doc.body?.style) {
-    doc.body.style.backgroundColor = color;
+    if (
+      !doc.body.style.backgroundColor ||
+      doc.body.style.backgroundColor !== color
+    ) {
+      doc.body.style.backgroundColor = color;
+    }
   }
 
   const head = doc.head;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/postcss";
@@ -9,6 +10,7 @@ import {
   htmlPreviewDocumentHeaders,
   htmlPreviewDocumentPath,
 } from "./packages/core/src/resource-policy.js";
+import { STARTUP_THEME_SYNC_SCRIPT } from "./apps/web/src/startup-theme-sync-script.js";
 
 function developmentHtmlPreview(): import("vite").Plugin {
   return {
@@ -81,8 +83,34 @@ function pdfAssets() {
   };
 }
 function startupPreloadPlugin(): import("vite").Plugin {
+  const startupThemeSyncHash = createHash("sha256")
+    .update(STARTUP_THEME_SYNC_SCRIPT)
+    .digest("hex")
+    .slice(0, 8);
+  const startupThemeSyncFileName = `assets/startup-theme-sync-${startupThemeSyncHash}.js`;
   return {
     name: "startup-preload-entry",
+    generateBundle(this: {
+      emitFile: (asset: {
+        type: "asset";
+        fileName: string;
+        source: string;
+      }) => unknown;
+    }) {
+      this.emitFile({
+        type: "asset",
+        fileName: startupThemeSyncFileName,
+        source: STARTUP_THEME_SYNC_SCRIPT,
+      });
+    },
+    configureServer(server: import("vite").ViteDevServer) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url !== "/assets/startup-theme-sync.js") return next();
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.end(STARTUP_THEME_SYNC_SCRIPT);
+      });
+    },
     transformIndexHtml: {
       order: "post",
       handler(_html, ctx) {
@@ -170,9 +198,23 @@ function startupPreloadPlugin(): import("vite").Plugin {
               });
             }
           }
+          tags.push({
+            tag: "script",
+            attrs: {
+              src: `/${startupThemeSyncFileName}`,
+            },
+            injectTo: "head",
+          });
           return tags;
         }
         return [
+          {
+            tag: "script",
+            attrs: {
+              src: "/assets/startup-theme-sync.js",
+            },
+            injectTo: "head",
+          },
           {
             tag: "script",
             attrs: {
