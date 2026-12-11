@@ -332,6 +332,7 @@ test.describe("移动端全新浏览与交互体验", () => {
         const touchIconLink = document.querySelector<HTMLLinkElement>(
           'link[rel="apple-touch-icon"]',
         );
+        const scrim = document.querySelector(".startup-butterfly-scrim");
         return {
           startupPaint: document.documentElement.dataset.startupPaint ?? null,
           splashTheme: document.documentElement.dataset.splashTheme ?? null,
@@ -344,11 +345,16 @@ test.describe("移动端全新浏览与交互体验", () => {
             .colorScheme,
           width: rect?.width ?? 0,
           height: rect?.height ?? 0,
+          overlayMinHeight: overlay ? getComputedStyle(overlay).minHeight : null,
+          overlayBg: overlay ? getComputedStyle(overlay).backgroundColor : null,
+          scrimBgImage: scrim ? getComputedStyle(scrim).backgroundImage : "",
           manifestHref: manifestLink?.getAttribute("href") ?? null,
           touchIconHref: touchIconLink?.getAttribute("href") ?? null,
         };
       });
 
+      const expectedRgb =
+        mode === "dark" ? "rgb(0, 0, 0)" : "rgb(243, 246, 250)";
       expect(splashState.startupPaint).toBe("splash");
       expect(splashState.splashTheme).toBe(mode);
       expect(splashState.overlayTheme).toBe(mode);
@@ -356,8 +362,26 @@ test.describe("移动端全新浏览与交互体验", () => {
       expect(splashState.computedColorScheme).toContain(mode);
       expect(splashState.width).toBeGreaterThanOrEqual(389);
       expect(splashState.height).toBeGreaterThanOrEqual(843);
+      expect(splashState.overlayMinHeight).toBe("0px");
+      expect(splashState.overlayBg).toBe(expectedRgb);
+      expect(splashState.scrimBgImage).toContain(
+        `linear-gradient(${expectedRgb} 0px`,
+      );
+      expect(splashState.scrimBgImage).toContain("56px)");
+      expect(splashState.scrimBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
+      expect(splashState.scrimBgImage).toContain("68px)");
+      expect(splashState.scrimBgImage).toContain("radial-gradient(");
       expect(splashState.manifestHref).toBe("/assets/pwa/manifest-v1.webmanifest");
       expect(splashState.touchIconHref).toBe("/assets/pwa/apple-touch-icon.png");
+
+      await page.setViewportSize({ width: 1440, height: 860 });
+      const desktopScrimBgImage = await page.evaluate(() => {
+        const scrim = document.querySelector(".startup-butterfly-scrim");
+        return scrim ? getComputedStyle(scrim).backgroundImage : "";
+      });
+      expect(desktopScrimBgImage).not.toContain("linear-gradient(");
+      expect(desktopScrimBgImage).toContain("radial-gradient(");
+      await page.setViewportSize({ width: 390, height: 844 });
 
       const manifestResponse = await page.request.get(
         "/assets/pwa/manifest-v1.webmanifest",

@@ -2066,6 +2066,92 @@
     pointer-events: none;
   }
 
+  @media (max-width: 560px) {
+    .startup-splash-overlay,
+    .welcome-butterfly-overlay {
+      top: var(--visual-viewport-offset-top, 0px);
+      left: 0;
+      right: 0;
+      bottom: auto;
+      height: var(--visual-viewport-height, 100dvh);
+      min-height: 0;
+    }
+
+    @media (display-mode: standalone) {
+      .startup-splash-overlay,
+      .welcome-butterfly-overlay {
+        height: var(--visual-viewport-height, 100vh);
+      }
+    }
+
+    .startup-splash-overlay::before,
+    .startup-splash-overlay::after {
+      position: absolute;
+    }
+
+    .startup-butterfly-stage {
+      --splash-edge-color: var(--studio-splash-void);
+      --splash-top-feather: linear-gradient(
+        180deg,
+        var(--splash-edge-color) 0px,
+        var(--splash-edge-color) calc(env(safe-area-inset-top, 0px) + 4px),
+        color-mix(in srgb, var(--splash-edge-color) 94%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 12px),
+        color-mix(in srgb, var(--splash-edge-color) 78%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 20px),
+        color-mix(in srgb, var(--splash-edge-color) 50%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 30px),
+        color-mix(in srgb, var(--splash-edge-color) 22%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 40px),
+        color-mix(in srgb, var(--splash-edge-color) 6%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 48px),
+        transparent calc(env(safe-area-inset-top, 0px) + 56px)
+      );
+      --splash-bottom-feather: linear-gradient(
+        0deg,
+        var(--splash-edge-color) 0px,
+        var(--splash-edge-color) calc(env(safe-area-inset-bottom, 0px) + 6px),
+        color-mix(in srgb, var(--splash-edge-color) 94%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 15px),
+        color-mix(in srgb, var(--splash-edge-color) 78%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 25px),
+        color-mix(in srgb, var(--splash-edge-color) 50%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 37px),
+        color-mix(in srgb, var(--splash-edge-color) 22%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 49px),
+        color-mix(in srgb, var(--splash-edge-color) 6%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 59px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 68px)
+      );
+    }
+
+    .startup-butterfly-stage[data-theme="light"] {
+      --splash-edge-color: var(--studio-splash-light-void);
+    }
+
+    .startup-butterfly-stage .startup-butterfly-scrim {
+      background:
+        var(--splash-top-feather),
+        var(--splash-bottom-feather),
+        radial-gradient(
+          ellipse 46% 24% at 50% 50%,
+          rgba(0, 0, 0, 0.36) 0%,
+          transparent 78%
+        );
+    }
+
+    .startup-butterfly-stage[data-theme="light"] .startup-butterfly-scrim {
+      background:
+        var(--splash-top-feather),
+        var(--splash-bottom-feather),
+        radial-gradient(
+          ellipse 48% 26% at 50% 50%,
+          rgba(255, 255, 255, 0.38) 0%,
+          transparent 78%
+        );
+    }
+  }
+
   .startup-butterfly-footer {
     position: absolute;
     left: 50%;
