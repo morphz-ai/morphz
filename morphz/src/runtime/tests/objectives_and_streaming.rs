@@ -2205,6 +2205,152 @@ async fn native_read_help_is_on_demand_in_provider_wire_and_creates_no_execution
 }
 
 #[tokio::test]
+async fn native_search_uses_one_host_job_with_no_local_workspace_target() {
+    use crate::tool::resource_search::{
+        SearchError, SearchHit, SearchSource, SearchSourceReply, SearchSourceRequest, SearchStatus,
+    };
+    use axum::response::IntoResponse as _;
+
+    #[derive(Default)]
+    struct PublicSource(
+        std::sync::Mutex<Vec<(crate::tool::ToolExecutionJobContext, SearchSourceRequest)>>,
+    );
+    #[async_trait::async_trait]
+    impl SearchSource for PublicSource {
+        fn namespace(&self) -> &str {
+            "host:public-fixture"
+        }
+        async fn search(
+            &self,
+            route: &crate::tool::ToolExecutionJobContext,
+            request: SearchSourceRequest,
+        ) -> Result<SearchSourceReply, SearchError> {
+            self.0.lock().unwrap().push((route.clone(), request));
+            Ok(SearchSourceReply {
+                protocol: 1,
+                source: self.namespace().into(),
+                status: SearchStatus::Ok,
+                hits: vec![SearchHit {
+                    title: "Public document".into(),
+                    url: "https://example.org/official".into(),
+                    snippet: "Short preview".into(),
+                }],
+                retry_after_seconds: None,
+            })
+        }
+    }
+
+    let database = TempSqliteDb::new().unwrap();
+    let artifacts = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::default();
+    config.execution_targets.local_enabled = false;
+    config.orchestrator.session_posture.enabled = false;
+    config.permissions.mode = PermissionMode::Custom;
+    config.permissions.network = true;
+    config.permissions.reviewer = ReviewerKind::Deny;
+    config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
+    let query = "公共文档";
+    let (client, requests, server) = anthropic_fixture_provider(&mut config, move |index, _| {
+        let (id, args) = match index {
+            0 => ("search-help", json!({"help":true})),
+            1 => ("search-web", json!({"source":"host:public-fixture","query":query})),
+            2 => return anthropic_fixture_stream(
+                anthropic_fixture_block(0, json!({"type":"text","text":"Search complete."})),
+                "end_turn",
+            ),
+            _ => return (axum::http::StatusCode::BAD_REQUEST, "unexpected model call").into_response(),
+        };
+        anthropic_fixture_stream([
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":id,"name":"search","input":{}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args.to_string()}}),
+            json!({"type":"content_block_stop","index":0}),
+        ],"tool_use")
+    }).await;
+    let source = Arc::new(PublicSource::default());
+    let runtime = MorphzRuntime::builder(config, client)
+        .database_path(database.path().to_string_lossy())
+        .search_source(source.clone())
+        .build()
+        .await
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    runtime.start().await.unwrap();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "native-search-fixture".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            title: "Native Search".into(),
+            parent_session_id: None,
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let sent = session
+        .send("Find the public document.", "User-Test", None)
+        .await
+        .unwrap();
+    let received = tokio::time::timeout(std::time::Duration::from_secs(15), replies.recv()).await;
+    server.abort();
+    let thread = runtime
+        .inner
+        .store
+        .get_thread_by_root(&sent.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        thread.target_id.is_none(),
+        "source search must not bind the workspace thread"
+    );
+    let jobs = runtime
+        .list_execution_jobs(crate::memory::ExecutionJobFilter {
+            thread_id: Some(thread.id),
+            include_terminal: true,
+            limit: Some(4),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        jobs.len(),
+        1,
+        "help is inline and search is a single Job: {received:?}"
+    );
+    assert_eq!(jobs[0].tool_name, "search");
+    assert_eq!(
+        jobs[0].target_id,
+        crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+    );
+    assert_eq!(
+        jobs[0].status,
+        crate::memory::ExecutionJobStatus::Succeeded,
+        "{:?}",
+        jobs[0].error
+    );
+    assert_eq!(
+        jobs[0].retry_safety,
+        crate::memory::ExecutionRetrySafety::AtMostOnce
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[0].to_string().contains("host:public-fixture"));
+    assert!(requests[1].to_string().contains("host:public-fixture"));
+    assert!(requests[2]
+        .to_string()
+        .contains("https://example.org/official"));
+    let calls = source.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.parent_job_id, jobs[0].id);
+    assert_eq!(calls[0].1.query, query);
+    assert_eq!(calls[0].1.limit, 5);
+    assert_eq!(
+        received.unwrap().unwrap().payload["text"],
+        "Search complete."
+    );
+}
+
+#[tokio::test]
 async fn runtime_anthropic_output_limit_continues_without_executing_partial_tool() {
     use axum::response::IntoResponse as _;
 

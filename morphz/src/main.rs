@@ -454,6 +454,9 @@ async fn main() -> Result<(), AppError> {
     for source in host_tools.read_sources {
         runtime_builder = runtime_builder.read_source(source);
     }
+    for source in host_tools.search_sources {
+        runtime_builder = runtime_builder.search_source(source);
+    }
     let bootstrap_runtime = async {
         let runtime = runtime_builder.build().await?;
         let serves_runtime = pending_setup_oauth

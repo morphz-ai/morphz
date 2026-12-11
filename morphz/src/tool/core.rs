@@ -484,6 +484,8 @@ pub enum ToolExecutionRouting {
     PublicWebRead,
     /// Runtime-owned attachment or trusted registered read-only source.
     ResourceHost,
+    /// Trusted registered search source; never routed to a workspace node.
+    SearchHost,
     /// An exact ResourceRef names an authorized node without rebinding the Thread.
     SourceTarget,
 }
@@ -492,7 +494,7 @@ impl ToolExecutionRouting {
     pub(crate) fn uses_runtime_host(self) -> bool {
         matches!(
             self,
-            Self::RuntimeHost | Self::PublicWebRead | Self::ResourceHost
+            Self::RuntimeHost | Self::PublicWebRead | Self::ResourceHost | Self::SearchHost
         )
     }
 
@@ -577,6 +579,7 @@ impl Registry {
                         ToolExecutionRouting::ArtifactTransfer
                         | ToolExecutionRouting::RuntimeHost
                         | ToolExecutionRouting::ResourceHost
+                        | ToolExecutionRouting::SearchHost
                         | ToolExecutionRouting::SourceTarget
                         | ToolExecutionRouting::PublicWebRead => None,
                     };

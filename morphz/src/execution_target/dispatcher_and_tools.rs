@@ -317,12 +317,16 @@ impl ExecutionTargetDispatcher {
         }
         if matches!(
             routing,
-            ToolExecutionRouting::PublicWebRead | ToolExecutionRouting::ResourceHost
+            ToolExecutionRouting::PublicWebRead
+                | ToolExecutionRouting::ResourceHost
+                | ToolExecutionRouting::SearchHost
         ) && (target.id != DEFAULT_EXECUTION_TARGET_ID
             || target.kind != ExecutionTargetKind::InProcessLocal
             || route.backend_kind != ExecutionTargetKind::InProcessLocal)
         {
-            return Err("Runtime-owned reads can only execute on the Runtime host".into());
+            return Err(
+                "Runtime-owned reads and searches can only execute on the Runtime host".into(),
+            );
         }
         if routing == ToolExecutionRouting::SourceTarget
             && crate::tool::resource_read::workspace_target(arguments)?.as_deref()
@@ -335,6 +339,7 @@ impl ExecutionTargetDispatcher {
         let capability = match routing {
             ToolExecutionRouting::PublicWebRead => crate::tool::web_read::CAPABILITY,
             ToolExecutionRouting::ResourceHost => crate::tool::resource_read::HOST_CAPABILITY,
+            ToolExecutionRouting::SearchHost => crate::tool::resource_search::HOST_CAPABILITY,
             _ => tool.name(),
         };
         if target.id == DEFAULT_EXECUTION_TARGET_ID
@@ -459,6 +464,9 @@ impl ExecutionTargetDispatcher {
         if routing == ToolExecutionRouting::ResourceHost && tool_name != "read" {
             return Err("The Runtime resource capability only runs native read".into());
         }
+        if routing == ToolExecutionRouting::SearchHost && tool_name != "search" {
+            return Err("The Runtime search source capability only runs native search".into());
+        }
         if routing == ToolExecutionRouting::SourceTarget
             && (tool_name != "read"
                 || crate::tool::resource_read::workspace_target(arguments)?.as_deref()
@@ -499,15 +507,20 @@ impl ExecutionTargetDispatcher {
         }
         if matches!(
             routing,
-            ToolExecutionRouting::PublicWebRead | ToolExecutionRouting::ResourceHost
+            ToolExecutionRouting::PublicWebRead
+                | ToolExecutionRouting::ResourceHost
+                | ToolExecutionRouting::SearchHost
         ) && (target.id != DEFAULT_EXECUTION_TARGET_ID
             || target.kind != ExecutionTargetKind::InProcessLocal)
         {
-            return Err("Runtime-owned reads can only execute on the Runtime host".into());
+            return Err(
+                "Runtime-owned reads and searches can only execute on the Runtime host".into(),
+            );
         }
         let capability = match routing {
             ToolExecutionRouting::PublicWebRead => crate::tool::web_read::CAPABILITY,
             ToolExecutionRouting::ResourceHost => crate::tool::resource_read::HOST_CAPABILITY,
+            ToolExecutionRouting::SearchHost => crate::tool::resource_search::HOST_CAPABILITY,
             _ => tool_name,
         };
         if !target.capabilities.iter().any(|name| name == capability) {

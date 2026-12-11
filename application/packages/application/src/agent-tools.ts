@@ -59,6 +59,11 @@ import {
 } from "../../core/src/cognitive-app-tool.js";
 import { parseWireJson } from "../../cognitive-app-sdk/src/protocol.js";
 import { conversationSearchToolSchema } from "../../core/src/conversation-search.js";
+import {
+  anonymousWebSearchEnabled,
+  anonymousWebSearchSource,
+  searchAnonymousWeb,
+} from "./keyless-web-search.js";
 
 const workTaskSchema = z.discriminatedUnion("action", [
   z
@@ -505,6 +510,34 @@ export const nativeObjectsReadSource = {
   protocol: 1,
   views: ["text"],
 } as const;
+const nativeWebSearchEnvelope = z
+  .object({
+    protocol: z.literal(1),
+    tool: z.literal(objectToolName),
+    invocation: invocationSchema,
+    arguments: z
+      .object({
+        action: z.literal("native-search"),
+        search: z
+          .object({
+            protocol: z.literal(1),
+            source: z.literal(anonymousWebSearchSource.namespace),
+            query: z
+              .string()
+              .trim()
+              .refine(
+                (query) =>
+                  Array.from(query).length >= 1 &&
+                  Array.from(query).length <= 512 &&
+                  !/[\u0000-\u001f\u007f-\u009f]/u.test(query),
+              ),
+            limit: z.number().int().min(1).max(10),
+          })
+          .strict(),
+      })
+      .strict(),
+  })
+  .strict();
 const nativeObjectsReadEnvelope = z
   .object({
     protocol: z.literal(1),
@@ -740,6 +773,13 @@ export function prepareHostTools(
     formats: workInputFormats,
     tools,
     read_sources: [{ ...nativeObjectsReadSource, transport: tools[0] }],
+    ...(anonymousWebSearchEnabled()
+      ? {
+          search_sources: [
+            { ...anonymousWebSearchSource, transport_tool: objectToolName },
+          ],
+        }
+      : {}),
   });
   const temporary = path + "." + randomBytes(6).toString("hex");
   writeFileSync(temporary, value, { mode: 0o600, flag: "wx" });
@@ -763,6 +803,7 @@ export type AgentToolOptions = {
   };
   platformInput?: (route: HostInvocation) => Promise<unknown>;
   platformAgent?: PlatformAgentTools;
+  webSearch?: typeof searchAnonymousWeb;
 };
 
 /** Runtime routing and protocol validation only; all business data belongs to
@@ -811,6 +852,8 @@ export class AgentTools {
     const action = ownData(argumentsValue, "action", true);
     if (action === "native-read")
       return this.callNativeRead(nativeObjectsReadEnvelope.parse(raw));
+    if (action === "native-search")
+      return this.callNativeSearch(nativeWebSearchEnvelope.parse(raw));
     const operations =
       action === "operations"
         ? ownData(argumentsValue, "operations", true)
@@ -883,6 +926,18 @@ export class AgentTools {
     return scope instanceof Promise
       ? scope.then((resolved) => this.callScoped(envelope, resolved))
       : this.callScoped(envelope, scope);
+  }
+  private async callNativeSearch(
+    envelope: z.infer<typeof nativeWebSearchEnvelope>,
+  ) {
+    const search = this.options.webSearch;
+    if (!search) throw new DomainError("forbidden", "当前宿主未启用公网搜索。");
+    const scope = await this.options.resolveScope(envelope.invocation, false);
+    if (!scope.platform || scope.delegatedReaderContextId)
+      throw new DomainError("forbidden", "当前会话不能调用此搜索来源。");
+    const { query, limit } = envelope.arguments.search;
+    // Never forward the invocation, original input, attachments or cookies.
+    return search(query, limit);
   }
   private async callNativeRead(
     envelope: z.infer<typeof nativeObjectsReadEnvelope>,
@@ -1152,6 +1207,7 @@ export function runtimeAgentTools(
   const { browser, localFiles, readerOcr, bookmarkDomain } = capabilities;
   return new AgentTools({
     token,
+    webSearch: anonymousWebSearchEnabled() ? searchAnonymousWeb : undefined,
     resolveScope: (route, allowDelegatedReader) =>
       runtime.toolScope(route, allowDelegatedReader),
     localFiles,

@@ -240,6 +240,9 @@ async fn run() -> Result<(), StoreError> {
     for source in host_tools.read_sources {
         runtime_builder = runtime_builder.read_source(source);
     }
+    for source in host_tools.search_sources {
+        runtime_builder = runtime_builder.search_source(source);
+    }
     let runtime = runtime_builder.build().await?;
     startup_phase("runtime_build");
     // Register before capturing the startup frontier. Reset old readers before

@@ -267,6 +267,7 @@ pub(in crate::tool) use self::filesystem::READ_TEXT_DEFAULT_CHARS;
 pub(in crate::tool) use self::filesystem::READ_TEXT_MAX_CHARS;
 pub(crate) use self::filesystem::{format_read_bytes_result, parse_file_read_args, ReadFileArgs};
 pub mod resource_read;
+pub mod resource_search;
 pub(crate) mod web_read;
 pub(in crate::tool) use self::messaging::new_background_claimant_id;
 #[cfg(test)]

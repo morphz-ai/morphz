@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::tool::resource_read::{
     host_namespace, ReadSource, ReadSourceReply, ReadSourceRequest, ReadView,
 };
+use crate::tool::resource_search::{SearchSource, SearchSourceReply, SearchSourceRequest};
 use crate::{
     llm::ToolDefinition,
     memory::{DelegationStatus, ExecutionRetrySafety, SessionStore},
@@ -42,6 +43,8 @@ struct Manifest {
     #[serde(default)]
     read_sources: Vec<SourceRegistration>,
     #[serde(default)]
+    search_sources: Vec<SearchSourceRegistration>,
+    #[serde(default)]
     formats: Vec<crate::session_io::Descriptor>,
 }
 
@@ -50,6 +53,7 @@ pub struct HostExtensions {
     pub tools: Vec<Arc<dyn Tool>>,
     pub formats: Vec<crate::session_io::Descriptor>,
     pub read_sources: Vec<Arc<dyn ReadSource>>,
+    pub search_sources: Vec<Arc<dyn SearchSource>>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +65,14 @@ struct SourceRegistration {
     transport: Registration,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchSourceRegistration {
+    namespace: String,
+    protocol: u32,
+    /// Refer to an existing transport without repeating its schema or credential.
+    transport_tool: String,
+}
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
     #[serde(default)]
@@ -163,6 +175,39 @@ struct HostReadSource {
     namespace: String,
     views: Vec<ReadView>,
     transport: HostTool,
+}
+
+struct HostSearchSource {
+    namespace: String,
+    transport: HostTool,
+}
+
+#[async_trait::async_trait]
+impl SearchSource for HostSearchSource {
+    fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    async fn search(
+        &self,
+        route: &ToolExecutionJobContext,
+        input: SearchSourceRequest,
+    ) -> Result<SearchSourceReply, Error> {
+        if !self
+            .transport
+            .registration
+            .allows_context(&route.context_id)
+        {
+            return Err("SEARCH_FORBIDDEN: source is not authorized for this Context".into());
+        }
+        let bytes = self
+            .transport
+            .request(route, json!({"action":"native-search","search":input}))
+            .await
+            .map_err(|_| "SEARCH_SOURCE_UNAVAILABLE: search Host did not return a receipt")?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| "SEARCH_UPSTREAM_INVALID: Host returned no valid search page".into())
+    }
 }
 
 #[async_trait::async_trait]
@@ -360,6 +405,7 @@ fn validate(manifest: &Manifest) -> Result<(), Error> {
         || manifest.tools.is_empty() && manifest.read_sources.is_empty()
         || manifest.tools.len() > 16
         || manifest.read_sources.len() > 16
+        || manifest.search_sources.len() > 16
     {
         return Err("invalid host tool manifest version or count".into());
     }
@@ -379,6 +425,19 @@ fn validate(manifest: &Manifest) -> Result<(), Error> {
             || source.views.contains(&ReadView::Auto)
         {
             return Err("invalid host read namespace, protocol, or views".into());
+        }
+    }
+    let mut search_sources = HashSet::new();
+    for source in &manifest.search_sources {
+        if source.protocol != 1
+            || !host_namespace(&source.namespace)
+            || !search_sources.insert(&source.namespace)
+            || !manifest
+                .tools
+                .iter()
+                .any(|entry| entry.definition.name == source.transport_tool)
+        {
+            return Err("invalid host search namespace, protocol, or transport tool".into());
         }
     }
     for (tool, standalone) in manifest.tools.iter().map(|r| (r, true)).chain(
@@ -511,6 +570,22 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
             }) as Arc<dyn ReadSource>
         })
         .collect();
+    let search_sources = manifest
+        .search_sources
+        .into_iter()
+        .map(|entry| {
+            let registration = manifest
+                .tools
+                .iter()
+                .find(|tool| tool.definition.name == entry.transport_tool)
+                .cloned()
+                .ok_or("missing validated Host search transport")?;
+            Ok(Arc::new(HostSearchSource {
+                namespace: entry.namespace,
+                transport: transport(registration),
+            }) as Arc<dyn SearchSource>)
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
     let tools = manifest
         .tools
         .into_iter()
@@ -520,6 +595,7 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
         tools,
         formats: manifest.formats,
         read_sources,
+        search_sources,
     })
 }
 
@@ -552,6 +628,11 @@ impl Tool for HostTool {
         let arguments: Value = serde_json::from_str(arguments)?;
         if !arguments.is_object() {
             return Err("host tool arguments must be an object".into());
+        }
+        if arguments.get("action").and_then(Value::as_str) == Some("native-search") {
+            return Err(
+                "SEARCH_FORBIDDEN: registered search must use the native search tool".into(),
+            );
         }
         if !self.registration.allows_context(&route.context_id)
             && !self.allows_delegated_reader(&route, &arguments).await?
@@ -708,6 +789,7 @@ mod tests {
             tools: vec![registration()],
             formats: vec![],
             read_sources: vec![],
+            search_sources: vec![],
         };
         for selectors in [
             vec![BTreeMap::new()],
@@ -743,6 +825,7 @@ mod tests {
             tools: vec![tool],
             formats: vec![],
             read_sources: vec![],
+            search_sources: vec![],
         };
         assert!(validate(&manifest).is_ok());
         for prefix in [
@@ -763,6 +846,7 @@ mod tests {
             tools: vec![registration()],
             formats: vec![],
             read_sources: vec![],
+            search_sources: vec![],
         };
         assert!(validate(&manifest).is_ok());
         for endpoint in [
@@ -799,6 +883,34 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("ExecutionJob"));
+    }
+
+    #[tokio::test]
+    async fn native_search_cannot_be_reached_as_a_standalone_host_tool_action() {
+        let tool = HostTool {
+            registration: registration(),
+            client: reqwest::Client::new(),
+            #[cfg(unix)]
+            owner: None,
+        };
+        let route = ToolExecutionJobContext {
+            parent_job_id: "job".into(),
+            activation_id: "activation".into(),
+            thread_id: "thread".into(),
+            agent_id: "agent".into(),
+            context_id: "work-context".into(),
+            session_id: "session".into(),
+            initiating_principal_id: Some("user".into()),
+            target_id: "target-default".into(),
+            tool_call_id: "call".into(),
+        };
+        let error = CURRENT_EXECUTION_JOB
+            .scope(Some(route), tool.execute(r#"{"action":"native-search"}"#))
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("must use the native search tool"));
     }
 
     #[cfg(unix)]

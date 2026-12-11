@@ -20,6 +20,7 @@ pub struct MorphzRuntimeBuilder {
     pub(in crate::runtime) harness_packages: Vec<HarnessPackage>,
     pub(in crate::runtime) extra_tools: Vec<Arc<dyn Tool>>,
     read_sources: Vec<Arc<dyn crate::tool::resource_read::ReadSource>>,
+    search_sources: Vec<Arc<dyn crate::tool::resource_search::SearchSource>>,
     read_decoders: Vec<Arc<dyn crate::tool::resource_read::ReadDecoder>>,
     pub(in crate::runtime) session_io: crate::session_io::Registry,
 }
@@ -49,6 +50,7 @@ impl MorphzRuntimeBuilder {
             harness_packages: Vec::new(),
             extra_tools: Vec::new(),
             read_sources: Vec::new(),
+            search_sources: Vec::new(),
             read_decoders: Vec::new(),
             session_io,
             config,
@@ -156,6 +158,15 @@ impl MorphzRuntimeBuilder {
     /// read only. Project configuration and model arguments cannot register it.
     pub fn read_source(mut self, source: Arc<dyn crate::tool::resource_read::ReadSource>) -> Self {
         self.read_sources.push(source);
+        self
+    }
+
+    /// Registers a trusted public search source, never an Agent-supplied endpoint.
+    pub fn search_source(
+        mut self,
+        source: Arc<dyn crate::tool::resource_search::SearchSource>,
+    ) -> Self {
+        self.search_sources.push(source);
         self
     }
 
@@ -596,6 +607,8 @@ impl MorphzRuntimeBuilder {
             ))));
         }
         let read_decoders = crate::tool::resource_read::Decoders::new(self.read_decoders)?;
+        let search_sources = crate::tool::resource_search::Sources::new(self.search_sources)?;
+        let registered_search = !search_sources.is_empty() && !self.tool_policy.context_only;
         register_default_tools(DefaultToolDependencies {
             registry: &registry,
             context_engine: &context_engine,
@@ -611,6 +624,7 @@ impl MorphzRuntimeBuilder {
                 as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
             permissions: &permissions,
             read_sources: crate::tool::resource_read::Sources::new(self.read_sources)?,
+            search_sources,
             read_decoders: read_decoders.clone(),
             bus: &bus,
             thread_scheduler: &thread_scheduler,
@@ -683,8 +697,13 @@ impl MorphzRuntimeBuilder {
             local_target
                 .capabilities
                 .push(crate::tool::resource_read::HOST_CAPABILITY.into());
-            local_target.capabilities.sort();
         }
+        if registered_search {
+            local_target
+                .capabilities
+                .push(crate::tool::resource_search::HOST_CAPABILITY.into());
+        }
+        local_target.capabilities.sort();
         if !self.config.execution_targets.local_enabled {
             // Keep one durable disabled descriptor so a deployment changing
             // roles cannot accidentally retain a previously-online local
@@ -709,8 +728,11 @@ impl MorphzRuntimeBuilder {
             if public_reader {
                 runtime_host_tools.push(crate::tool::web_read::CAPABILITY.into());
                 runtime_host_tools.push(crate::tool::resource_read::HOST_CAPABILITY.into());
-                runtime_host_tools.sort();
             }
+            if registered_search {
+                runtime_host_tools.push(crate::tool::resource_search::HOST_CAPABILITY.into());
+            }
+            runtime_host_tools.sort();
             if transfer_enabled || !runtime_host_tools.is_empty() {
                 // Transfer and host services (public URL read and Host tools)
                 // remain available without publishing workspace capabilities.
@@ -1063,6 +1085,7 @@ pub(in crate::runtime) struct DefaultToolDependencies<'a> {
     pub(in crate::runtime) target_authorizations: Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
     pub(in crate::runtime) permissions: &'a Arc<PermissionBroker>,
     pub(in crate::runtime) read_sources:crate::tool::resource_read::Sources,
+    pub(in crate::runtime) search_sources: crate::tool::resource_search::Sources,
     pub(in crate::runtime) read_decoders: crate::tool::resource_read::Decoders,
     pub(in crate::runtime) bus: &'a Arc<InMemoryEventBus>,
     pub(in crate::runtime) thread_scheduler: &'a Arc<ThreadScheduler>,
@@ -1093,6 +1116,7 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         target_authorizations,
         permissions,
         read_sources,
+        search_sources,
         read_decoders,
         bus,
         thread_scheduler,
@@ -1221,9 +1245,9 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
     registry.register(Arc::new(ListFilesTool::new_with_permissions(Arc::clone(
         permissions,
     ))));
-    registry.register(Arc::new(SearchTool::new_with_permissions(Arc::clone(
-        permissions,
-    ))));
+    registry.register(Arc::new(
+        SearchTool::new_with_permissions(Arc::clone(permissions)).with_sources(search_sources),
+    ));
     registry.register(Arc::new(crate::artifact::TransferTool::new(Arc::clone(
         permissions,
     ))));

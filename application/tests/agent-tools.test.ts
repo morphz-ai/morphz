@@ -692,9 +692,15 @@ test("Host 工具凭据保持稳定、只在主机文件中，不接受不同中
     ["host_morphz"],
   );
   const cached = structuredClone(data);
+  // Simulate the retired name/scope, not an oversized manifest. Repeating
+  // today's full schema for both cached tools exceeds the production limit.
   cached.tools.push({
     ...cached.tools[0],
-    definition: { ...cached.tools[0].definition, name: "host_morphz_work" },
+    definition: {
+      name: "host_morphz_work",
+      description: "Retired cached definition",
+      parameters: { type: "object" },
+    },
   });
   writeFileSync(first.path, JSON.stringify(cached), { mode: 0o600 });
   const refreshed = prepareHostTools(directory, 65420, namespace);

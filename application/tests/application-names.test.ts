@@ -35,7 +35,22 @@ test("all registered input contracts use the canonical Host tool without retired
   const current = workInputFormats;
   assert.deepEqual(
     current.map((format) => format.version),
-    ["16", "15", "14", "13", "12", "11", "10", "9", "8", "5", "4", "3", "2", "1"],
+    [
+      "16",
+      "15",
+      "14",
+      "13",
+      "12",
+      "11",
+      "10",
+      "9",
+      "8",
+      "5",
+      "4",
+      "3",
+      "2",
+      "1",
+    ],
   );
   for (const format of current) {
     assert.equal(format.publisher, "Morphz application");
@@ -130,7 +145,11 @@ test("重新生成清单只有唯一当前定义；重复缓存撤下，凭据�
     manifest.formats = workInputFormats.slice(1);
     manifest.tools.push({
       ...manifest.tools[0],
-      definition: { ...manifest.tools[0].definition, name: "host_morphz_work" },
+      definition: {
+        name: "host_morphz_work",
+        description: "Retired cached definition",
+        parameters: { type: "object" },
+      },
     });
     writeFileSync(first.path, JSON.stringify(manifest), { mode: 0o600 });
     const next = prepareLocalHostTools(directory, namespace);
@@ -146,7 +165,15 @@ test("重新生成清单只有唯一当前定义；重复缓存撤下，凭据�
       updated.tools[0].context_ids,
       manifest.tools[0].context_ids,
     );
-    updated.tools.push({ ...updated.tools[0], token: "f".repeat(64) });
+    updated.tools.push({
+      ...updated.tools[0],
+      token: "f".repeat(64),
+      definition: {
+        name: "host_morphz",
+        description: "Conflicting cached definition",
+        parameters: { type: "object" },
+      },
+    });
     const conflicting = JSON.stringify(updated);
     writeFileSync(first.path, conflicting);
     assert.throws(() => prepareLocalHostTools(directory, namespace), /不匹配/);

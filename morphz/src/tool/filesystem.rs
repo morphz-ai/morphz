@@ -1409,17 +1409,52 @@ impl Tool for ListFilesTool {
 
 pub struct SearchTool {
     pub(in crate::tool) permissions: Arc<PermissionBroker>,
+    sources: super::resource_search::Sources,
 }
 
 impl SearchTool {
     pub fn new(config: Arc<PermissionConfig>) -> Self {
         Self {
             permissions: broker_from_config(config),
+            sources: Default::default(),
         }
     }
 
     pub fn new_with_permissions(permissions: Arc<PermissionBroker>) -> Self {
-        Self { permissions }
+        Self {
+            permissions,
+            sources: Default::default(),
+        }
+    }
+
+    pub(crate) fn with_sources(mut self, sources: super::resource_search::Sources) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    fn public_search_approval(
+        &self,
+        source: &str,
+    ) -> Result<Option<ApprovalRequirement>, super::resource_search::SearchError> {
+        if self.permissions.profile().network {
+            return Ok(None);
+        }
+        let mut requirement = self.permissions.approval_requirement_for_delta(
+            ApprovalAction::ToolOperation {
+                tool: "search".into(),
+                operation: "public_search".into(),
+                target: Some(PathBuf::from(source)),
+            },
+            CapabilityDelta {
+                network: true,
+                ..CapabilityDelta::default()
+            },
+            format!("Send one public query to the registered search source {source}"),
+        )?;
+        if let Some(requirement) = requirement.as_mut() {
+            requirement.requested_scope = ApprovalScope::Once;
+        }
+        Ok(requirement)
     }
 }
 
@@ -1462,14 +1497,43 @@ impl Tool for SearchTool {
         ExecutionRetrySafety::Idempotent
     }
 
+    fn retry_safety_for_arguments(&self, arguments: &str) -> ExecutionRetrySafety {
+        match super::resource_search::SourceArgs::parse(arguments) {
+            Ok(None) => ExecutionRetrySafety::Idempotent,
+            // Do not silently consume the upstream quota again after a lost receipt.
+            _ => ExecutionRetrySafety::AtMostOnce,
+        }
+    }
+
+    fn execution_class_for_arguments(&self, arguments: &str) -> super::ToolExecutionClass {
+        if super::resource_read::help::is_request(arguments) {
+            super::ToolExecutionClass::LogicalInline
+        } else {
+            self.execution_class()
+        }
+    }
+
+    fn execution_routing_for_arguments(
+        &self,
+        arguments: &str,
+    ) -> Result<super::ToolExecutionRouting, super::resource_search::SearchError> {
+        if let Some(args) = super::resource_search::SourceArgs::parse(arguments)? {
+            self.sources.require(&args.source)?;
+            Ok(super::ToolExecutionRouting::SearchHost)
+        } else {
+            Ok(super::ToolExecutionRouting::ThreadTarget)
+        }
+    }
+
     fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
+        let mut definition = ToolDefinition {
             name: "search".to_string(),
             description: "Bounded literal text search across UTF-8 workspace files (prefer over exec rg/grep).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "minLength": 1, "description": "Literal (not regex)" },
+                    "help": { "type": "boolean", "description": "Usage and registered sources; call with help alone" },
+                    "query": { "type": "string", "minLength": 1, "description": "Literal workspace text (not regex)" },
                     "paths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
                     "glob": { "type": "string", "default": "**/*" },
                     "max_matches": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 },
@@ -1482,15 +1546,35 @@ impl Tool for SearchTool {
                         "default": "thread"
                     }
                 },
-                "required": ["query", "paths"]
+                "required": []
             }),
+        };
+        if !self.sources.is_empty() {
+            definition.description = "Find literal text in workspace files or search a registered public source. Use help for source IDs.".into();
+            definition.parameters["properties"]["query"]["description"] = serde_json::json!(
+                "Literal workspace text, or non-private keywords for the selected public source"
+            );
+            definition.parameters["properties"]["source"] = serde_json::json!({
+                "type":"string","description":"Explicit registered source for a public query; omit for workspace paths"
+            });
+            definition.parameters["properties"]["limit"] = serde_json::json!({
+                "type":"integer","minimum":1,"maximum":super::resource_search::MAX_HITS,"default":5
+            });
         }
+        definition
     }
 
     fn approval_requirement(
         &self,
         arguments: &str,
     ) -> Result<Option<ApprovalRequirement>, Box<dyn std::error::Error + Send + Sync>> {
+        if super::resource_read::help::is_request(arguments) {
+            return Ok(None);
+        }
+        if let Some(args) = super::resource_search::SourceArgs::parse(arguments)? {
+            self.sources.require(&args.source)?;
+            return self.public_search_approval(&args.source);
+        }
         let args: SearchArgs = serde_json::from_str(arguments)?;
         if args.paths.is_empty() {
             return Err("search.paths requires at least one path".into());
@@ -1548,6 +1632,28 @@ impl Tool for SearchTool {
         &self,
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        if super::resource_read::help::is_request(arguments) {
+            return Ok(self.sources.help());
+        }
+        if let Some(args) = super::resource_search::SourceArgs::parse(arguments)? {
+            let route = super::CURRENT_EXECUTION_JOB
+                .try_with(Clone::clone)
+                .ok()
+                .flatten()
+                .ok_or("SEARCH_FORBIDDEN: public search requires a Runtime-owned Job")?;
+            self.sources.require(&args.source)?;
+            if let Some(requirement) = self.public_search_approval(&args.source)? {
+                self.permissions
+                    .authorize_delta(
+                        requirement.action,
+                        requirement.requested,
+                        requirement.justification,
+                        approval_context(),
+                    )
+                    .await?;
+            }
+            return self.sources.search(&route, args).await;
+        }
         let args: SearchArgs = serde_json::from_str(arguments)?;
         if args.query.trim().is_empty() {
             return Err("search.query must not be empty".into());
