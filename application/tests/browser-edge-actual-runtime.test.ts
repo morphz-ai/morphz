@@ -1153,43 +1153,39 @@ test(
           .getByRole("menuitemradio", { name: "Safari · iPhone" })
           .locator('[data-browser-brand="Safari"]'),
       ).toBeVisible();
-      await menu.getByRole("menuitem", { name: "给当前浏览器命名…" }).click();
-      const ownDialog = primary!.getByRole("dialog", {
-        name: "给当前浏览器命名",
+      const phoneSelector = phone!.getByRole("button", {
+        name: "默认执行节点",
+        exact: true,
       });
-      await ownDialog
-        .getByRole("textbox", { name: "浏览器名称" })
-        .fill("书房 Mac");
-      await ownDialog
-        .getByRole("button", { name: "保存", exact: true })
-        .click();
-      await expect(ownDialog).toBeHidden();
+      const phoneMenu = phone!.getByRole("menu", { name: "执行节点选项" });
+      await phoneSelector.click();
+      await expect(
+        phoneMenu.getByRole("menuitemradio", {
+          name: "Edge · Mac",
+          exact: true,
+        }),
+      ).toHaveCount(2);
+      await phone!.keyboard.press("Escape");
+      await expect(phoneMenu).toBeHidden();
 
-      const rename = async (
-        page: (typeof pages)[number],
-        name: string,
-        existing = false,
-      ) => {
-        await page
-          .getByRole("button", { name: "默认执行节点", exact: true })
+      const renameFromMenu = async (rowLabel: string, name: string) => {
+        await menu
+          .getByRole("menuitem", { name: `重命名 ${rowLabel}`, exact: true })
           .click();
-        await page
-          .getByRole("menuitem", {
-            name: existing ? "更改当前浏览器名称…" : "给当前浏览器命名…",
-          })
-          .click();
-        const dialog = page.getByRole("dialog", { name: "给当前浏览器命名" });
-        await dialog.getByRole("textbox", { name: "浏览器名称" }).fill(name);
+        const dialog = primary!.getByRole("dialog", { name: "重命名执行节点" });
+        await dialog.getByRole("textbox", { name: "节点名称" }).fill(name);
         await dialog.getByRole("button", { name: "保存", exact: true }).click();
         await expect(dialog).toBeHidden();
       };
-      await rename(laptop!, "临时名字");
-      await rename(laptop!, "", true);
-      assert.equal(
-        browserTargets().find((target) => target.id === laptopId)!.name,
-        "Edge · Mac",
-      );
-      await rename(laptop!, "随身 Mac");
+      await renameFromMenu("当前浏览器", "书房 Mac");
+      await expect(selector).toContainText("书房 Mac");
+      await selector.click();
+      await renameFromMenu("Edge · Mac", "临时名字");
+      await selector.click();
+      await renameFromMenu("临时名字", "");
+      await selector.click();
+      await renameFromMenu("Edge · Mac", "随身 Mac");
+      await expect(selector).toContainText("书房 Mac");
       assert.deepEqual(
         browserTargets()
           .map(({ id, revision }) => [id, revision])
@@ -1233,20 +1229,77 @@ test(
         .toEqual([firstBrowser.id, laptopId]);
       assert.equal(browserTargets().length, 3);
 
+      const fixtures = [
+        ["fixture-node-studio", "工作电脑", "edge_node", "办公室 Mac"],
+        [
+          "fixture-node-sandbox",
+          "Cloud Sandbox",
+          "managed_cloud_worker",
+          "项目沙盒",
+        ],
+      ] as const;
+      for (const [id, baseName, kind, displayName] of fixtures) {
+        const registration = await fixture.registerTestTarget(
+          id,
+          baseName,
+          kind,
+        );
+        assert.equal(registration.status, 201);
+        const registered = await registration.json();
+        await selector.click();
+        await renameFromMenu(
+          kind === "managed_cloud_worker" ? "云端沙盒" : baseName,
+          displayName,
+        );
+        await expect(selector).toContainText("随身 Mac");
+        const heartbeat = await fixture.registerTestTarget(id, baseName, kind);
+        assert.equal(heartbeat.status, 201);
+        const after = await heartbeat.json();
+        assert.equal(after.name, baseName);
+        assert.equal(after.revision, registered.revision);
+        assert.equal(after.metadata.user_display_name, displayName);
+      }
+      await selector.press("ArrowDown");
+      await expect(
+        menu.getByRole("menuitemradio", { name: "项目沙盒", exact: true }),
+      ).toContainText("云端沙盒");
+      await expect(
+        menu.getByRole("menuitem", { name: "重命名 办公室 Mac", exact: true }),
+      ).toBeVisible();
+      await expect(
+        menu.getByRole("menuitemradio", { name: "随身 Mac", exact: true }),
+      ).toHaveAttribute("aria-checked", "true");
+      const focused = menu.getByRole("menuitemradio", {
+        name: "随身 Mac",
+        exact: true,
+      });
+      await expect(focused).toBeFocused();
+      await focused.press("ArrowDown");
+      const edit = menu.getByRole("menuitem", {
+        name: "重命名 随身 Mac",
+        exact: true,
+      });
+      await expect(edit).toBeFocused();
+      await edit.press("Enter");
+      await expect(
+        primary!.getByRole("dialog", { name: "重命名执行节点" }),
+      ).toBeVisible();
+      await primary!.keyboard.press("Escape");
+      await expect(selector).toBeFocused();
+      await selector.click();
+
       const screenshots = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
       if (screenshots) {
-        await selector.click();
-        await expect(
-          menu.getByRole("menuitemradio", { name: "随身 Mac", exact: true }),
-        ).toBeVisible();
         await primary!.screenshot({
-          path: join(screenshots, "browser-target-selector.png"),
+          path: join(screenshots, "node-picker-light.png"),
           animations: "disabled",
         });
-        await phone!
-          .getByRole("button", { name: "默认执行节点", exact: true })
-          .click();
-        const phoneMenu = phone!.getByRole("menu", { name: "执行节点选项" });
+        await primary!.emulateMedia({ colorScheme: "dark" });
+        await primary!.screenshot({
+          path: join(screenshots, "node-picker-dark.png"),
+          animations: "disabled",
+        });
+        await phoneSelector.click();
         await expect(
           phoneMenu.getByRole("menuitemradio", {
             name: "书房 Mac",
@@ -1259,18 +1312,30 @@ test(
             exact: true,
           }),
         ).toBeVisible();
+        await expect(
+          phoneMenu.getByRole("menuitem", {
+            name: "重命名 项目沙盒",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(
+          phoneMenu.getByRole("menuitemradio", {
+            name: "书房 Mac",
+            exact: true,
+          }),
+        ).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
         await phone!.screenshot({
-          path: join(screenshots, "browser-target-selector-mobile.png"),
+          path: join(screenshots, "node-picker-mobile.png"),
           animations: "disabled",
         });
         await phoneMenu
-          .getByRole("menuitem", { name: "给当前浏览器命名…" })
+          .getByRole("menuitem", { name: "重命名 当前浏览器", exact: true })
           .click();
         await expect(
-          phone!.getByRole("dialog", { name: "给当前浏览器命名" }),
+          phone!.getByRole("dialog", { name: "重命名执行节点" }),
         ).toBeVisible();
         await phone!.screenshot({
-          path: join(screenshots, "browser-target-naming-mobile.png"),
+          path: join(screenshots, "node-rename-mobile.png"),
           animations: "disabled",
         });
       }

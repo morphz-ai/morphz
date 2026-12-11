@@ -47,6 +47,7 @@ impl ExecutionTargetStore for SqliteStore {
         mut registration: ExecutionTargetRegistration,
     ) -> Result<ExecutionTargetRecord, Box<dyn std::error::Error + Send + Sync>> {
         validate_execution_target_registration(&registration)?;
+        registration.retain_display_name(None);
         registration.capabilities.sort();
         registration.capabilities.dedup();
         let capabilities_json = serde_json::to_string(&registration.capabilities)?;
@@ -109,6 +110,7 @@ impl ExecutionTargetStore for SqliteStore {
             if crate::browser_edge::is_browser_edge(&registration.id) {
                 registration.name.clone_from(&current.name);
             }
+            registration.retain_display_name(Some(&current));
             let descriptor_changed = current.provider_node_id != registration.provider_node_id
                 || current.name != registration.name
                 || current.status != registration.status
@@ -131,7 +133,7 @@ impl ExecutionTargetStore for SqliteStore {
                 .bind(&registration.platform)
                 .bind(&registration.workspace_root)
                 .bind(&capabilities_json)
-                .bind(&metadata_json)
+                .bind(serde_json::to_string(&registration.metadata)?)
                 .bind(&registration.policy_digest)
                 .bind(&now)
                 .bind(&last_seen_at)
@@ -176,6 +178,30 @@ impl ExecutionTargetStore for SqliteStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    async fn set_target_display_name(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        browser_session: Option<&str>,
+        expected: Option<&str>,
+        name: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let updated = sqlx::query(
+            r#"UPDATE execution_targets SET metadata_json = json_set(metadata_json, '$.user_display_name', ?1)
+               WHERE id = ?2 AND owner_principal_id IS ?3
+                 AND (?4 IS NULL OR (provider_node_id = id AND json_extract(metadata_json, '$.session_id') = ?4))
+                 AND json_extract(metadata_json, '$.user_display_name') IS ?5"#,
+        )
+        .bind(name)
+        .bind(id)
+        .bind(owner)
+        .bind(browser_session)
+        .bind(expected)
+        .execute(&self.pool)
+        .await?;
+        Ok(updated.rows_affected() == 1)
     }
 
     async fn get_execution_target(

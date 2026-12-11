@@ -88,6 +88,7 @@ import {
   type ConversationSearchPage,
 } from "../../core/src/conversation-search.js";
 import {
+  renameSessionTargetSchema,
   sessionPermissionModeSchema,
   sessionPermissionsReadSchema,
   sessionPermissionsUpdateSchema,
@@ -482,6 +483,8 @@ const sessionTargetsSchema = z.object({
     z.object({
       id: z.string(),
       name: z.string(),
+      can_rename: z.boolean().optional(),
+      metadata: z.object({ user_display_name: z.string().max(64).optional() }).nullish(),
       kind: z.string().optional(),
       provider_node_id: z.string().nullable().optional(),
       status: z.string().optional(),
@@ -1697,6 +1700,8 @@ export class RuntimeBridge {
       targets: visibleTargets.map((item) => ({
         id: item.id,
         name: resolveTargetName(item) ?? item.name,
+        displayName: item.metadata?.user_display_name ?? null,
+        canRename: canUpdate && item.can_rename === true,
         kind: item.kind ?? null,
         providerNodeId: item.provider_node_id ?? null,
         status: item.status ?? null,
@@ -1773,6 +1778,43 @@ export class RuntimeBridge {
         );
       return after;
     });
+  }
+  async renameSessionTarget(
+    request: z.infer<typeof renameSessionTargetSchema>,
+    access: AccessContext,
+    authorizeWrite: () => Promise<void>,
+  ) {
+    const scope = {
+      projectId: request.projectId,
+      conversationId: request.conversationId,
+    };
+    await authorizeWrite();
+    const route = await this.permissionScope(scope, access);
+    await authorizeWrite();
+    try {
+      const result = z.object({ target_id: z.string(), name: z.string() }).parse(
+        await this.request(
+          `/api/sessions/${encodeURIComponent(route.id)}/execution-targets`,
+          "PATCH",
+          {
+            target_id: request.targetId,
+            expected_name: request.expectedName,
+            name: request.name,
+          },
+          access,
+        ),
+      );
+      await authorizeWrite();
+      if (result.target_id !== request.targetId || result.name !== request.name)
+        throw new DomainError("conflict", "未能确认节点名称，请重新打开选择器。");
+      return { targetId: result.target_id, name: result.name };
+    } catch (error) {
+      if (error instanceof UpstreamError && error.status === 409)
+        throw new DomainError("conflict", "节点名称已变化，请重新打开选择器。");
+      if (error instanceof UpstreamError && error.status === 403)
+        throw new DomainError("forbidden", "当前会话无权重命名这个执行节点。");
+      throw error;
+    }
   }
   async readSessionEvaluation(
     raw: SessionEvaluationScope,

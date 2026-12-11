@@ -924,7 +924,7 @@ impl Server {
             )
             .route(
                 "/api/sessions/:session_id/execution-targets",
-                get(handle_get_session_execution_targets),
+                get(handle_get_session_execution_targets).patch(handle_rename_session_target),
             )
             .route(
                 "/api/sessions/:session_id/messages",

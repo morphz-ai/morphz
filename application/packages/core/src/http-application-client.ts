@@ -922,6 +922,10 @@ export class HttpApplicationClient {
         path = "/api/session-permissions/update";
         post(params);
         break;
+      case "session-execution-target.rename":
+        path = "/api/session-execution-target/rename";
+        post(params);
+        break;
       case "session-evaluation.read":
         path = "/api/session-evaluation?" + query(fields(params));
         break;

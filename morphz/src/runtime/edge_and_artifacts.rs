@@ -384,6 +384,20 @@ impl MorphzRuntime {
         self.inner.store.list_execution_targets(filter).await
     }
 
+    pub(crate) async fn set_target_display_name(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        browser_session: Option<&str>,
+        expected: Option<&str>,
+        name: &str,
+    ) -> Result<bool, RuntimeError> {
+        self.inner
+            .store
+            .set_target_display_name(id, owner, browser_session, expected, name)
+            .await
+    }
+
     pub async fn set_execution_target_status(
         &self,
         target_id: &str,

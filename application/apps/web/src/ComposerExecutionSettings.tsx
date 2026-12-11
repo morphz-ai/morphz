@@ -5,12 +5,12 @@ import {
   Cloud,
   FolderKey,
   Monitor,
-  PencilLine,
   Plus,
 } from "lucide-react";
 import type { BrowserBrand } from "../../../packages/browser-edge/src/presentation.js";
-import { BrowserNicknameDialog } from "./BrowserNicknameDialog.js";
 import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
+import { ExecutionNodeRenameDialog } from "./ExecutionNodeRenameDialog.js";
+import { ExecutionNodeRows } from "./ExecutionNodeRows.js";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
 import type { ReasoningEffort } from "../../../packages/core/src/inference.js";
@@ -20,6 +20,7 @@ import { composerSettingsSummary } from "./composer-settings-summary.js";
 import {
   ComposerSessionPermissions,
   type ComposerTargetControls,
+  type ComposerTargetOption,
 } from "./ComposerSessionPermissions.js";
 import { Button } from "./components/ui/index.js";
 
@@ -38,7 +39,7 @@ export type ComposerExecutionSettingsProps = {
     brand?: BrowserBrand;
     name: string;
     nickname: string;
-    rename(name: string): Promise<void>;
+    rename(name: string, rememberOnly?: boolean): Promise<void>;
   };
   currentBrowserTargetId?: string;
   onConfigureModels?(): void;
@@ -89,24 +90,50 @@ export function ComposerExecutionSettings({
 }: ComposerExecutionSettingsProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
-  const [renameScope, setRenameScope] = useState<string>();
+  const [editing, setEditing] = useState<{
+    scope: string;
+    target: ComposerTargetOption;
+    save(name: string): Promise<void>;
+  }>();
   const [loadedTargetControls, setTargetControls] =
     useState<ComposerTargetControls | null>(null);
   const showingBrowserBeforeSelection =
     browserAvailable &&
     (!loadedTargetControls || loadedTargetControls.targets.length === 0);
-  const targetControls = showingBrowserBeforeSelection
-    ? {
-        displayLabel: currentBrowser?.nickname || "当前浏览器",
-        selectedIsCloud: false,
-        selectedIsBrowser: true,
-        selectedBrowserBrand: currentBrowser?.brand,
-        selectedOnline: Boolean(currentBrowserTargetId),
-        disabled: false,
-        targets: [],
-        onSelect() {},
-      }
-    : loadedTargetControls;
+  const targetControls: ComposerTargetControls | null =
+    showingBrowserBeforeSelection
+      ? {
+          displayLabel: currentBrowser?.nickname || "当前浏览器",
+          selectedIsCloud: false,
+          selectedIsBrowser: true,
+          selectedBrowserBrand: currentBrowser?.brand,
+          selectedOnline: Boolean(currentBrowserTargetId),
+          disabled: false,
+          targets: currentBrowser
+            ? [
+                {
+                  id: "current-browser",
+                  label: currentBrowser.nickname || "当前浏览器",
+                  detail: currentBrowser.nickname
+                    ? `当前浏览器 · ${currentBrowser.name}`
+                    : currentBrowser.name,
+                  defaultName: currentBrowser.name,
+                  nickname: currentBrowser.nickname,
+                  displayName: null,
+                  canRename: true,
+                  isCloud: false,
+                  isBrowser: true,
+                  browserBrand: currentBrowser.brand,
+                  isLocalEdge: false,
+                  online: Boolean(currentBrowserTargetId),
+                  workspaceRoot: null,
+                  selected: true,
+                },
+              ]
+            : [],
+          onSelect() {},
+        }
+      : loadedTargetControls;
   const evaluationRef = useRef(evaluation);
   evaluationRef.current = evaluation;
   const onSettingsOpen = useCallback(
@@ -123,6 +150,28 @@ export function ComposerExecutionSettings({
     sessionScope?.projectId,
     sessionScope?.conversationId,
   ]);
+  const isCurrentBrowser = (target: ComposerTargetOption) =>
+    target.isBrowser &&
+    (target.id === currentBrowserTargetId || target.id === "current-browser");
+  const editTarget = (target: ComposerTargetOption) => {
+    const rename = target.canRename ? targetControls?.onRename : undefined;
+    const own = isCurrentBrowser(target) ? currentBrowser : undefined;
+    if (!rename && !own) return;
+    setEditing({
+      scope: permissionKey,
+      target,
+      async save(value) {
+        if (rename) {
+          await rename(target.id, target.displayName, value);
+          // Seed future bindings in this browser. The bound node's committed
+          // name stays authoritative even when browser storage is unavailable.
+          await own?.rename(value, true).catch(() => {});
+        } else {
+          await own?.rename(value);
+        }
+      },
+    });
+  };
   const [permissionPreview, setPermissionPreview] = useState<{
     key: string;
     snapshot: SessionPermissionsSnapshot | null;
@@ -215,74 +264,45 @@ export function ComposerExecutionSettings({
               />
             </>
           }
-          options={[
-            ...targetControls.targets.map((target) => ({
-              id: target.id,
-              label: target.label,
-              detail: target.browserDetail,
-              title:
-                [
-                  target.isLocalEdge && target.hostName ? target.hostName : "",
-                  target.workspaceRoot
-                    ? `工作目录：${target.workspaceRoot}`
-                    : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ") || undefined,
-              icon: target.isBrowser ? (
-                <ComposerBrowserIcon
-                  brand={target.browserBrand}
-                  online={target.online}
-                />
-              ) : target.isCloud ? (
-                <Cloud
-                  className="composer-target-icon"
-                  data-online={target.online}
-                  aria-hidden="true"
-                />
-              ) : (
-                <Monitor
-                  className="composer-target-icon"
-                  data-online={target.online}
-                  aria-hidden="true"
-                />
-              ),
-              pressed: target.selected,
-              disabled: targetControls.disabled,
-              onSelect: () => {
+          content={(close) => (
+            <ExecutionNodeRows
+              targets={targetControls.targets}
+              disabled={targetControls.disabled}
+              canEdit={(target) =>
+                target.canRename ||
+                Boolean(currentBrowser && isCurrentBrowser(target))
+              }
+              select={(target) => {
+                close();
                 if (!target.selected) targetControls.onSelect(target.id);
-              },
-            })),
-            ...(onAddExecutionNode
+              }}
+              edit={(target) => {
+                close();
+                editTarget(target);
+              }}
+            />
+          )}
+          options={
+            onAddExecutionNode
               ? [
                   {
                     label: "添加执行节点…",
                     icon: <Plus size={14} aria-hidden="true" />,
+                    action: true,
                     onSelect: onAddExecutionNode,
                   },
                 ]
-              : []),
-            ...(currentBrowser
-              ? [
-                  {
-                    label: currentBrowser.nickname
-                      ? "更改当前浏览器名称…"
-                      : "给当前浏览器命名…",
-                    icon: <PencilLine size={14} aria-hidden="true" />,
-                    action: true,
-                    onSelect: () => setRenameScope(permissionKey),
-                  },
-                ]
-              : []),
-          ]}
+              : []
+          }
         />
       )}
-      {!continuation && currentBrowser && renameScope === permissionKey && (
-        <BrowserNicknameDialog
-          name={currentBrowser.name}
-          nickname={currentBrowser.nickname}
-          save={currentBrowser.rename}
-          close={() => setRenameScope(undefined)}
+      {!continuation && editing?.scope === permissionKey && (
+        <ExecutionNodeRenameDialog
+          key={editing.target.id}
+          defaultName={editing.target.defaultName}
+          initialName={editing.target.nickname || editing.target.defaultName}
+          save={editing.save}
+          close={() => setEditing(undefined)}
         />
       )}
       <ComposerOptions

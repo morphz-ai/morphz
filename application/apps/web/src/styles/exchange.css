@@ -2,6 +2,77 @@
   /* =========================================================================
      Exchange Panel, Conversation Stream, Floating Composer & App Dock
      ========================================================================= */
+  .composer-target-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding-inline-end: 3px;
+    border-radius: var(--radius-control);
+  }
+
+  .app .composer-target-row[data-selected] {
+    background: var(--soft);
+  }
+
+  .app .composer-target-menu .composer-target-row > button {
+    border: 0;
+    background: transparent;
+    border-radius: var(--radius-control);
+  }
+
+  .app .composer-target-choice {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    align-self: stretch;
+    gap: 8px;
+    min-width: 0;
+    min-height: 34px;
+    padding: 6px 8px;
+    color: var(--studio-ink);
+    text-align: start;
+    font-size: var(--text-base);
+  }
+
+  .app .composer-target-edit {
+    display: grid;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    place-items: center;
+    color: var(--studio-ink-secondary);
+  }
+
+  .app .composer-target-row > .composer-target-edit:focus-visible {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .app .composer-target-row:has(.composer-target-choice:hover:not(:disabled)) {
+      background: var(--soft);
+    }
+
+    .app .composer-target-row > .composer-target-edit:hover {
+      background: var(--studio-hover);
+      color: var(--studio-ink);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .app .composer-target-edit {
+      flex-basis: 44px;
+      width: 44px;
+      height: 44px;
+    }
+  }
+
+  .app .composer-target-menu[data-keyboard-navigation] .composer-target-row > button:focus-visible {
+    outline: 2px solid var(--studio-accent);
+    outline-offset: -2px;
+  }
+
   .exchange-panel {
     position: relative;
     display: flex;
@@ -692,6 +763,12 @@
       min-height: 44px;
       font-size: 14px;
       padding: 10px 12px;
+    }
+
+    .app .composer-target-menu[data-mobile-sheet="true"] .composer-target-choice {
+      min-height: 44px;
+      padding: 9px 12px;
+      font-size: var(--text-md);
     }
 
     @keyframes mobile-sheet-up {

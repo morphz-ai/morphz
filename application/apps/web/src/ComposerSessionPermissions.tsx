@@ -16,7 +16,9 @@ import {
   type BrowserBrand,
 } from "../../../packages/browser-edge/src/presentation.js";
 import {
+  renameSessionTargetReceiptSchema,
   sessionPermissionsSnapshotSchema,
+  type SessionExecutionTarget,
   type SessionPermissionsSnapshot,
   type SessionPermissionsUpdate,
 } from "../../../packages/core/src/session-permissions.js";
@@ -44,7 +46,11 @@ export type ComposerTargetOption = {
   isCloud: boolean;
   isBrowser?: boolean;
   browserBrand?: BrowserBrand;
-  browserDetail?: string;
+  detail?: string;
+  defaultName: string;
+  nickname: string;
+  displayName: string | null;
+  canRename: boolean;
   isLocalEdge: boolean;
   online: boolean;
   workspaceRoot: string | null;
@@ -60,6 +66,11 @@ export type ComposerTargetControls = {
   disabled: boolean;
   targets: ComposerTargetOption[];
   onSelect(targetId: string): void;
+  onRename?(
+    targetId: string,
+    expectedName: string | null,
+    name: string,
+  ): Promise<void>;
 };
 
 export { isCloudSandboxTarget };
@@ -789,42 +800,32 @@ export function ComposerSessionPermissions({
   const selectableTargets = (snapshot?.targets ?? []).filter(
     (target) => target.kind !== "in_process_local" && target.id !== "local",
   );
-  const formatTargetLabel = (target: {
-    id: string;
-    name: string;
-    status?: string | null;
-    workspaceRoot?: string | null;
-  }) => {
-    const cloud = isCloudSandboxTarget(target);
-    const browser = target.id.startsWith("browser-edge-");
-    const presentation = browser
-      ? browserTargetPresentation(target.name)
-      : undefined;
-    const browserName = presentation
-      ? presentation.nickname || presentation.name
-      : "";
-    const duplicateBrowser =
-      browser &&
-      selectableTargets.some(
-        (other) =>
-          other.id !== target.id &&
-          other.id !== currentBrowserTargetId &&
-          other.id.startsWith("browser-edge-") &&
-          other.name === target.name,
-      );
-    const base = browser
-      ? target.id === currentBrowserTargetId
-        ? presentation?.nickname || "当前浏览器"
-        : duplicateBrowser
-          ? `${browserName} · ${target.id.slice(-5)}`
-          : browserName
-      : cloud
-        ? "云端沙盒"
-        : target.id === localEdgeTargetId
-          ? "本机"
-          : target.name === "Edge Workspace"
-            ? "Edge 节点"
-            : stripLegacyLocalPrefix(target.name);
+  const defaultTargetName = (target: SessionExecutionTarget) => {
+    if (target.id.startsWith("browser-edge-"))
+      return browserTargetPresentation(target.name).name;
+    if (isCloudSandboxTarget(target)) return "云端沙盒";
+    if (target.id === localEdgeTargetId) return "本机";
+    if (
+      !target.name ||
+      target.name === target.id ||
+      target.name === target.providerNodeId ||
+      target.name === "Edge Workspace" ||
+      /^[a-f0-9]{12,}$/iu.test(target.name)
+    )
+      return target.kind === "edge_node" ? "电脑" : "执行节点";
+    return stripLegacyLocalPrefix(target.name);
+  };
+  const targetNickname = (target: SessionExecutionTarget) =>
+    target.displayName ??
+    (target.id.startsWith("browser-edge-")
+      ? browserTargetPresentation(target.name).nickname
+      : "");
+  const formatTargetLabel = (target: SessionExecutionTarget) => {
+    const base =
+      targetNickname(target) ||
+      (target.id === currentBrowserTargetId
+        ? "当前浏览器"
+        : defaultTargetName(target));
     const online = target.status === "online" || target.status === "ready";
     return online ? base : `${base}（离线）`;
   };
@@ -897,22 +898,33 @@ export function ComposerSessionPermissions({
       const isBrowser = t.id.startsWith("browser-edge-");
       const ownBrowser = t.id === currentBrowserTargetId;
       const browser = isBrowser ? browserTargetPresentation(t.name) : undefined;
+      const nickname = targetNickname(t);
+      const defaultName = defaultTargetName(t);
       return {
         id: t.id,
         label: formatTargetLabel(t),
         hostName:
-          !cloud && t.name && t.name !== "Edge Workspace"
+          !cloud &&
+          t.name &&
+          t.name !== "Edge Workspace" &&
+          t.name !== t.id &&
+          t.name !== t.providerNodeId &&
+          !/^[a-f0-9]{12,}$/iu.test(t.name)
             ? stripLegacyLocalPrefix(t.name)
             : null,
         isCloud: cloud,
         isBrowser,
         browserBrand: browser?.brand,
-        browserDetail:
-          browser && (ownBrowser || browser.nickname)
-            ? [ownBrowser && browser.nickname ? "当前浏览器" : "", browser.name]
-                .filter(Boolean)
-                .join(" · ")
-            : undefined,
+        defaultName,
+        nickname,
+        displayName: t.displayName ?? null,
+        canRename: t.canRename === true && !targetDisabled,
+        detail:
+          ownBrowser && nickname
+            ? `当前浏览器 · ${defaultName}`
+            : ownBrowser || (nickname && nickname !== defaultName)
+              ? defaultName
+              : undefined,
         isLocalEdge: t.id === localEdgeTargetId,
         online,
         workspaceRoot: t.workspaceRoot ?? null,
@@ -940,6 +952,44 @@ export function ComposerSessionPermissions({
           : Boolean(snapshot?.workspace.ready),
       disabled: emptyCloudEntry ? !canAddExecutionNode : targetDisabled,
       targets: targetOptions,
+      onRename: async (targetId, expectedName, name) => {
+        if (
+          currentKey.current !== key ||
+          !scope ||
+          !identityGeneration ||
+          !targetOptions.some(
+            (target) => target.id === targetId && target.canRename,
+          )
+        ) {
+          throw new Error("当前会话已变化，请重新打开执行节点列表。");
+        }
+        const renamed = renameSessionTargetReceiptSchema.parse(
+          await applicationCall(
+            "session-execution-target.rename",
+            { ...scope, targetId, expectedName, name },
+            { identityGeneration },
+          ),
+        );
+        if (currentKey.current !== key) return;
+        // Publish only the confirmed display value and retire an older read.
+        ++readSequence.current;
+        setView((old) =>
+          old.key === key && old.snapshot
+            ? {
+                ...old,
+                snapshot: {
+                  ...old.snapshot,
+                  targets: old.snapshot.targets.map((target) =>
+                    target.id === renamed.targetId
+                      ? { ...target, displayName: renamed.name }
+                      : target,
+                  ),
+                },
+              }
+            : old,
+        );
+        invalidateExecutionTargetsCache();
+      },
       onSelect: (targetId: string) => {
         if (currentKey.current !== key || targetDisabled || !scope) return;
         const chosen = selectableTargets.find((t) => t.id === targetId);

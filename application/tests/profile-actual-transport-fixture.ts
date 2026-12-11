@@ -920,6 +920,15 @@ export async function profileActualTransportFixture(
       runtime,
       client,
       options: callOptions,
+      registerTestTarget: (id: string, name: string, kind: "edge_node" | "managed_cloud_worker") =>
+        fetch(runtimeUrl + "/api/execution-targets", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + operator, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id, name, kind, status: "online", workspace_root: "/workspace",
+            capabilities: [], metadata: {}, policy_digest: "test",
+          }),
+        }),
       /** Same isolated stores and real Host operations through the production
        * embedded transport, not an HTTP write bypass or a second profile. */
       async embeddedClient() {

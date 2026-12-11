@@ -173,6 +173,7 @@ impl ExecutionTargetStore for PostgresStore {
         mut registration: ExecutionTargetRegistration,
     ) -> Result<ExecutionTargetRecord, StoreError> {
         validate_registration(&registration)?;
+        registration.retain_display_name(None);
         registration.capabilities.sort();
         registration.capabilities.dedup();
         let now = now_text();
@@ -225,6 +226,7 @@ impl ExecutionTargetStore for PostgresStore {
         if crate::browser_edge::is_browser_edge(&registration.id) {
             registration.name.clone_from(&current.name);
         }
+        registration.retain_display_name(Some(&current));
         let changed = current.provider_node_id != registration.provider_node_id
             || current.name != registration.name
             || current.status != registration.status
@@ -289,6 +291,30 @@ impl ExecutionTargetStore for PostgresStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    async fn set_target_display_name(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        browser_session: Option<&str>,
+        expected: Option<&str>,
+        name: &str,
+    ) -> Result<bool, StoreError> {
+        let updated = sqlx::query(
+            r#"UPDATE execution_targets SET metadata_json = jsonb_set(metadata_json, '{user_display_name}', to_jsonb($1::text))
+               WHERE id = $2 AND owner_principal_id IS NOT DISTINCT FROM $3
+                 AND ($4::text IS NULL OR (provider_node_id = id AND metadata_json->>'session_id' = $4))
+                 AND metadata_json->>'user_display_name' IS NOT DISTINCT FROM $5"#,
+        )
+        .bind(name)
+        .bind(id)
+        .bind(owner)
+        .bind(browser_session)
+        .bind(expected)
+        .execute(&self.pool)
+        .await?;
+        Ok(updated.rows_affected() == 1)
     }
 
     async fn get_execution_target(

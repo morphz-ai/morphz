@@ -47,6 +47,7 @@ import type { WorkspaceChangeDomain } from "../../core/src/workspace-changes.js"
 import type { RuntimeStatusFrame } from "../../core/src/runtime-status-stream.js";
 import { sessionContextBudgetUpdateSchema } from "../../core/src/session-context-budget.js";
 import {
+  renameSessionTargetSchema,
   sessionPermissionsReadSchema,
   sessionPermissionsUpdateSchema,
 } from "../../core/src/session-permissions.js";
@@ -3446,6 +3447,33 @@ export class ApplicationSession {
     this.active();
     return result;
   }
+  async renameSessionTarget(raw: unknown) {
+    const request = renameSessionTargetSchema.parse(raw);
+    const runtime = this.runtime();
+    if (
+      this.options.identity ||
+      runtime.teamIdentity ||
+      this.access.principalId !== localAccess.principalId ||
+      this.access.actantId !== localAccess.actantId
+    ) {
+      throw new DomainError("forbidden", "当前身份不能重命名执行节点。");
+    }
+    const authorizeWrite = async () => {
+      this.active();
+      await this.work((service, actor) =>
+        service.authorizeLocalDirectory(
+          actor,
+          request.projectId,
+          request.conversationId,
+          true,
+        ),
+      );
+      this.active();
+    };
+    return runtime.as(this.access, () =>
+      runtime.renameSessionTarget(request, this.access, authorizeWrite),
+    );
+  }
   async readSessionContextBudget(raw: unknown) {
     this.active();
     const scope = sessionEvaluationScopeSchema.parse(raw);
@@ -5269,6 +5297,8 @@ export function invokeApplication(
       return session.readSessionPermissions(params);
     case "session-permissions.update":
       return session.updateSessionPermissions(params);
+    case "session-execution-target.rename":
+      return session.renameSessionTarget(params);
     case "session-evaluation.read":
       return session.readSessionEvaluation(params);
     case "session-context-budget.read":

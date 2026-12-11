@@ -124,6 +124,20 @@ pub struct ExecutionTargetFilter {
     pub limit: Option<usize>,
 }
 
+impl ExecutionTargetRegistration {
+    /// Provider announcements can refresh the descriptor and liveness.
+    /// Retain the name saved through the separate presentation operation.
+    pub(crate) fn retain_display_name(&mut self, current: Option<&ExecutionTargetRecord>) {
+        if let Some(metadata) = self.metadata.as_object_mut() {
+            metadata.remove("user_display_name");
+            if let Some(name) = current.and_then(|target| target.metadata.get("user_display_name"))
+            {
+                metadata.insert("user_display_name".into(), name.clone());
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ExecutionTargetMutation {
     Updated(ExecutionTargetRecord),
@@ -249,6 +263,16 @@ pub trait ExecutionTargetStore: Send + Sync {
         session_id: &str,
         name: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    /// CAS on the displayed name at an exact owned target. The routing
+    /// revision, liveness, and permissions are independent of presentation.
+    async fn set_target_display_name(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        browser_session: Option<&str>,
+        expected: Option<&str>,
+        name: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
     async fn get_execution_target(
         &self,
         id: &str,

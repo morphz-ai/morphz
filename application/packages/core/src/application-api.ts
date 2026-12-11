@@ -208,6 +208,7 @@ export const applicationMethods = [
   "model-settings.update",
   "session-permissions.read",
   "session-permissions.update",
+  "session-execution-target.rename",
   "session-evaluation.read",
   "session-evaluation.update",
   "session-context-budget.read",

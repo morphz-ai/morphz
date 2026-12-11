@@ -2133,6 +2133,20 @@ export function createAppServer(
           );
           return;
         }
+        if (url.pathname === "/api/session-execution-target/rename") {
+          if (!allowCloudOwnerSessionSettings)
+            throw new DomainError("forbidden", "当前身份不能重命名执行节点。");
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.renameSessionTarget(await jsonBody(req, 2048)),
+          );
+          return;
+        }
         if (url.pathname === "/api/session-evaluation/update") {
           if (!allowCloudOwnerSessionSettings)
             throw new DomainError(

@@ -34,6 +34,64 @@ use crate::memory::{
 use sha2::{Digest, Sha256};
 
 impl MorphzSdk {
+    pub(crate) fn can_rename_target(
+        target: &ExecutionTargetRecord,
+        principal: &str,
+        session: &str,
+        allow_unowned: bool,
+    ) -> bool {
+        crate::browser_edge::accepts_session(target, session)
+            && (target.owner_principal_id.as_deref() == Some(principal)
+                || (allow_unowned
+                    && target.owner_principal_id.is_none()
+                    && !crate::browser_edge::is_browser_edge(&target.id)))
+    }
+
+    pub(crate) async fn rename_session_target(
+        &self,
+        principal: &str,
+        session: &str,
+        target_id: &str,
+        expected: Option<&str>,
+        name: &str,
+        allow_unowned: bool,
+    ) -> SdkResult<String> {
+        let name = name.trim();
+        if name.chars().count() > 32 || name.chars().any(char::is_control) {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "Execution node name must be a single line of at most 32 characters",
+            ));
+        }
+        self.authorize_session(principal, session).await?;
+        let target = self.inspect_execution_target(principal, target_id).await?;
+        if !Self::can_rename_target(&target, principal, session, allow_unowned) {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "This execution node cannot be renamed in the current Session",
+            ));
+        }
+        let browser_session = crate::browser_edge::is_browser_edge(target_id).then_some(session);
+        let updated = self
+            .runtime
+            .set_target_display_name(
+                target_id,
+                target.owner_principal_id.as_deref(),
+                browser_session,
+                expected,
+                name,
+            )
+            .await
+            .map_err(SdkError::internal)?;
+        if !updated {
+            return Err(SdkError::new(
+                SdkErrorCode::Conflict,
+                "Execution node name has changed. Reopen the picker and try again",
+            ));
+        }
+        Ok(name.to_owned())
+    }
+
     pub async fn list_execution_targets(
         &self,
         principal_id: &str,

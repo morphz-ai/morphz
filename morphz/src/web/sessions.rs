@@ -493,6 +493,20 @@ pub(super) async fn handle_get_session_execution_targets(
             (None, "none", false, "target_selection_required")
         };
     let onboarding_required = reason == "execution_target_required";
+    let allow_unowned = personal_target_authority(&state, &headers);
+    let targets = targets
+        .iter()
+        .map(|target| {
+            let mut view = json!(target);
+            view["can_rename"] = json!(crate::sdk::MorphzSdk::can_rename_target(
+                target,
+                &principal.principal_id,
+                &session_id,
+                allow_unowned,
+            ));
+            view
+        })
+        .collect::<Vec<_>>();
 
     Json(json!({
         "session_id": session.id,
@@ -511,6 +525,48 @@ pub(super) async fn handle_get_session_execution_targets(
         }
     }))
     .into_response()
+}
+
+fn personal_target_authority(state: &AppState, headers: &HeaderMap) -> bool {
+    state.identity.mode == ServerIdentityMode::Default && is_operator_authorized(state, headers)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RenameSessionTargetRequest {
+    target_id: String,
+    expected_name: Option<String>,
+    name: String,
+}
+
+pub(super) async fn handle_rename_session_target(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<RenameSessionTargetRequest>,
+) -> Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    match state
+        .sdk
+        .rename_session_target(
+            &principal.principal_id,
+            &session_id,
+            &request.target_id,
+            request.expected_name.as_deref(),
+            &request.name,
+            personal_target_authority(&state, &headers),
+        )
+        .await
+    {
+        Ok(name) => Json(json!({ "target_id": request.target_id, "name": name })).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
 }
 
 pub(super) async fn handle_update_session(

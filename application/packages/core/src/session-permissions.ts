@@ -19,6 +19,8 @@ export type SessionPermissionsRead = z.infer<
 export const sessionExecutionTargetSchema = z.object({
   id: z.string().min(1).max(200),
   name: z.string(),
+  displayName: z.string().nullable().optional(),
+  canRename: z.boolean().optional(),
   kind: z.string().nullable().optional(),
   providerNodeId: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
@@ -27,6 +29,23 @@ export const sessionExecutionTargetSchema = z.object({
 export type SessionExecutionTarget = z.infer<
   typeof sessionExecutionTargetSchema
 >;
+
+export const renameSessionTargetSchema = sessionPermissionsReadSchema
+  .extend({
+    targetId: identifier,
+    name: z
+      .string()
+      .trim()
+      .max(32)
+      .regex(/^[^\p{Cc}]*$/u),
+    expectedName: z.string().max(64).nullable(),
+  })
+  .strict();
+
+export const renameSessionTargetReceiptSchema = z.object({
+  targetId: identifier,
+  name: z.string().max(32),
+});
 export const sessionPermissionsUpdateSchema = sessionPermissionsReadSchema
   .extend({
     permissionMode: sessionPermissionPresetSchema.optional(),

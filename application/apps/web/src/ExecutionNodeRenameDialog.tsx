@@ -11,20 +11,20 @@ import {
   Input,
 } from "./components/ui/index.js";
 
-export function BrowserNicknameDialog({
-  name,
-  nickname,
+export function ExecutionNodeRenameDialog({
+  defaultName,
+  initialName,
   save,
   close,
 }: {
-  name: string;
-  nickname: string;
+  defaultName: string;
+  initialName: string;
   save(value: string): Promise<void>;
   close(): void;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState(nickname);
+  const [value, setValue] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -44,7 +44,7 @@ export function BrowserNicknameDialog({
           setSaving(true);
           setError("");
           try {
-            await save(value);
+            await save(value.trim());
             close();
           } catch (error) {
             setError(
@@ -58,18 +58,18 @@ export function BrowserNicknameDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle id={`${id}-title`}>给当前浏览器命名</DialogTitle>
+          <DialogTitle id={`${id}-title`}>重命名执行节点</DialogTitle>
         </DialogHeader>
         <DialogBody>
           <DialogDescription id={`${id}-help`}>
-            名称会显示在执行节点列表。留空恢复为 {name}。
+            清空可恢复默认名称。
           </DialogDescription>
           <Input
             ref={input}
-            aria-label="浏览器名称"
+            aria-label="节点名称"
             aria-describedby={`${id}-help`}
             maxLength={browserNicknameLimit}
-            placeholder="例如：书房 Mac"
+            placeholder={defaultName}
             value={value}
             onChange={(event) => setValue(event.currentTarget.value)}
             autoComplete="off"
@@ -90,7 +90,12 @@ export function BrowserNicknameDialog({
           >
             取消
           </Button>
-          <Button type="submit" variant="primary" className="primary" disabled={saving}>
+          <Button
+            type="submit"
+            variant="primary"
+            className="primary"
+            disabled={saving}
+          >
             {saving ? "保存中…" : "保存"}
           </Button>
         </DialogFooter>

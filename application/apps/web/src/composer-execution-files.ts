@@ -393,7 +393,7 @@ export function useComposerExecutionFiles(
       ? {
           ...detectBrowser(),
           nickname,
-          async rename(value: string) {
+          async rename(value: string, rememberOnly = false) {
             const active = service.current;
             if (active?.generation !== generation)
               throw new Error("当前登录已变化，请重试。");
@@ -401,9 +401,9 @@ export function useComposerExecutionFiles(
               conversation,
               generation,
               value,
-              Boolean(currentBrowserTargetId),
+              Boolean(currentBrowserTargetId) && !rememberOnly,
             );
-            if (currentBrowserTargetId)
+            if (currentBrowserTargetId && !rememberOnly)
               window.dispatchEvent(
                 new Event("morphz:execution-targets-changed"),
               );
