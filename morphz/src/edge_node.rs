@@ -1352,9 +1352,7 @@ fn is_transient_cell_or_gateway_error(
         )
         || matches!(
             status,
-            StatusCode::BAD_GATEWAY
-                | StatusCode::SERVICE_UNAVAILABLE
-                | StatusCode::GATEWAY_TIMEOUT
+            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
         )
 }
 
@@ -3271,12 +3269,12 @@ mod tests {
             decode_response_with_scope::<serde_json::Value>(transient_cell_res, true)
                 .await
                 .unwrap_err();
-        assert!(transient_cell_err.downcast_ref::<EdgeNodeRevoked>().is_none());
-        assert!(
-            transient_cell_err
-                .downcast_ref::<EdgeRetryableGatewayError>()
-                .is_some()
-        );
+        assert!(transient_cell_err
+            .downcast_ref::<EdgeNodeRevoked>()
+            .is_none());
+        assert!(transient_cell_err
+            .downcast_ref::<EdgeRetryableGatewayError>()
+            .is_some());
 
         let fence_header_res = reqwest::Response::from(
             axum::http::Response::builder()
@@ -3290,11 +3288,9 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(fence_header_err.downcast_ref::<EdgeNodeRevoked>().is_none());
-        assert!(
-            fence_header_err
-                .downcast_ref::<EdgeRetryableGatewayError>()
-                .is_some()
-        );
+        assert!(fence_header_err
+            .downcast_ref::<EdgeRetryableGatewayError>()
+            .is_some());
     }
 
     #[tokio::test]
