@@ -140,6 +140,14 @@ function appSeams() {
       value.body.trim() || value.attachments?.length || value.textQuotes?.length || value.selection || value.intent));
 }
 function currentStorageSeam() { const { readLocal, writeLocal } = host.storage; }
+function currentDraftPresence() {
+  const hasConversationDraft = (id: string) =>
+    state?.inputs.some((input) => discussionId(input) === id && client.boot?.localSavedInputIds.includes(input.id)) ||
+    Object.entries(drafts).some(([key, value]) => key.startsWith(id + ":") && !!(
+      value.body.trim() || value.attachments?.length || value.executionFiles?.length ||
+      value.browserFiles?.length || value.browserWorkspace ||
+      value.textQuotes?.length || value.selection || value.intent));
+}
 function privateOriginGuard() { if (!origin.isActive()) return; }
 function setDraft(key: string, value: InputDraft) {
   if (key === currentContext.current && value.body !== drafts[key]?.body) dictationControls.current?.interrupt();
@@ -1915,7 +1923,7 @@ function currentDraftOwnership(
     .filter(isFunctionDeclaration)
     .find((node) => node.name?.text === "projectConversationDraftPresence");
   const presenceReturn = presence?.body?.statements[0];
-  const expectedPresence = declaration("hasConversationDraft").initializer;
+  const expectedPresence = declarations(body("currentDraftPresence"), "hasConversationDraft")[0]?.initializer;
   if (presence)
     for (const parameter of presence.parameters) {
       for (const name of ["state", "client", "drafts"])

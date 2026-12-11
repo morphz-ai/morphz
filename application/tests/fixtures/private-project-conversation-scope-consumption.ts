@@ -210,6 +210,17 @@ const { ${privateProjectScopeActions.join(", ")} } = createPrivateProjectConvers
 });
 `;
 
+// Only the current projection recognizes the new persisted draft families.
+// The archived owner and its whole-App inverse keep the original witness.
+const expectedCurrentOwner = expectedOwner.replace(
+  "          value.attachments?.length ||\n          value.textQuotes?.length ||",
+  "          value.attachments?.length ||\n" +
+    "          value.executionFiles?.length ||\n" +
+    "          value.browserFiles?.length ||\n" +
+    "          value.browserWorkspace ||\n" +
+    "          value.textQuotes?.length ||",
+);
+
 function walk(node: Node, visit: (node: Node) => void) {
   visit(node);
   node.forEachChild((child) => walk(child, visit));
@@ -808,7 +819,7 @@ export function verifyCurrentPrivateProjectConversationScopeConsumption(
   const parsed = parse({
     App: appText,
     Owner: ownerText,
-    ExpectedOwner: expectedOwner,
+    ExpectedOwner: expectedCurrentOwner,
     ExpectedApp: expectedAppSeams,
   });
   const app = parsed.get("App")!,

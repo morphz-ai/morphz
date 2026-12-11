@@ -165,6 +165,10 @@ test("current private project scope: keep independent original hook registration
     draft,
     /complete original private scope hook\/projection recipe projectConversationDraftPresence/,
   );
+  for (const field of ["executionFiles?.length", "browserFiles?.length", "browserWorkspace"]) {
+    rejected(app, changed(owner, `          value.${field} ||\n`, ""),
+      /complete original private scope hook\/projection recipe projectConversationDraftPresence/);
+  }
   const moved = changed(
     app,
     "  useCommittedConversationDraftRetirement(draftCommands, state);\n  const projectMetrics = useMemo(() => {",

@@ -827,6 +827,28 @@ test("two factual projections preserve local-saved versus persisted identity, op
   }
 });
 
+test("file-only draft families count only for the exact conversation and cannot be mistaken for a started Session", () => {
+  const state = projection().workspace;
+  const client = { boot: null };
+  const drafts: Inputs = {
+    "browser:object": { ...empty, browserFiles: [
+      { id: "11111111-1111-4111-8111-111111111116", name: "local.txt", size: 1, mime: "text/plain" },
+    ] },
+    "machine:object": { ...empty, executionFiles: [
+      { kind: "machine", targetId: "local", path: "/example/local.txt", name: "local.txt" },
+    ] },
+    "folder:object": { ...empty, browserWorkspace: { path: "/workspace", name: "浏览器工作区" } },
+    "empty-files:object": { ...empty, browserFiles: [], executionFiles: [] },
+  };
+  const present = projectConversationDraftPresence({ state, client, drafts });
+  for (const id of ["browser", "machine", "folder"]) {
+    assert.equal(present(id), true);
+    assert.equal(startedProjectConversationIds({ state, client }).has(id), false);
+  }
+  assert.equal(present("empty-files"), false);
+  assert.equal(present("browse"), false);
+});
+
 test("created-project completion captures preparation activity but uses latest authorized Host and personal/team routes, without transferring private UI", () => {
   for (const mode of ["fixed", "production"] as const) {
     const f = fixture(mode),
