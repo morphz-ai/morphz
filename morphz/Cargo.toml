@@ -55,6 +55,11 @@ base64 = "0.22"
 # a fresh Linux host; Rustls with native roots preserves OS trust-store behavior
 # without adding a platform C-toolchain dependency.
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
+dom_smoothie = "0.20.0"
+encoding_rs = "0.8"
+hmac = "0.12"
+mime = "0.3"
+url = "2"
 chrono = { version = "0.4", features = ["serde"] }
 iana-time-zone = "0.1"
 dashmap = "5.5"

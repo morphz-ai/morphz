@@ -76,8 +76,7 @@ impl ExecutionTargetDispatcher {
         session_id: &str,
     ) -> Option<(crate::tool::ReadFileArgs, bool)> {
         let invocation = super::routing_and_policy::split_target_argument(arguments).ok()?;
-        let args: crate::tool::ReadFileArgs =
-            serde_json::from_str(&invocation.tool_arguments).ok()?;
+        let args = crate::tool::parse_file_read_args(&invocation.tool_arguments)?;
         if crate::model_input::parse_attachment_uri(&args.path).is_some() {
             return Some((args, true));
         }
@@ -180,7 +179,8 @@ impl ExecutionTargetDispatcher {
         arguments: &str,
     ) -> Result<Box<ToolExecutionResult>, TargetExecutionError> {
         let route = route_snapshot_from_job(job)?;
-        if tool.execution_routing() == ToolExecutionRouting::ArtifactTransfer {
+        let routing = tool.execution_routing_for_arguments(arguments)?;
+        if routing == ToolExecutionRouting::ArtifactTransfer {
             let routes = artifact_transfer_routes_from_job(job)?;
             let transfer = crate::artifact::transfer_request_from_tool_arguments(
                 arguments,
@@ -241,9 +241,20 @@ impl ExecutionTargetDispatcher {
         if target.status == ExecutionTargetStatus::Disabled {
             return Err(format!("Execution Target '{}' is disabled", target.id).into());
         }
+        if routing == ToolExecutionRouting::PublicWebRead
+            && (target.id != DEFAULT_EXECUTION_TARGET_ID
+                || target.kind != ExecutionTargetKind::InProcessLocal
+                || route.backend_kind != ExecutionTargetKind::InProcessLocal)
+        {
+            return Err("Public URL reads can only execute on the Runtime host".into());
+        }
+        let capability = match routing {
+            ToolExecutionRouting::PublicWebRead => crate::tool::web_read::CAPABILITY,
+            _ => tool.name(),
+        };
         if target.id == DEFAULT_EXECUTION_TARGET_ID
             && (!target.status.accepts_jobs()
-                || (!target.capabilities.iter().any(|name| name == tool.name())
+                || (!target.capabilities.iter().any(|name| name == capability)
                     && !(tool.name() == "read"
                         && self.message_attachment_store.is_some()
                         && Self::parse_runtime_attachment_read(arguments, &job.session_id)
@@ -251,9 +262,7 @@ impl ExecutionTargetDispatcher {
         {
             return Err(Box::new(ExecutionTargetRequired::no_default()));
         }
-        if tool.execution_routing() == ToolExecutionRouting::TargetInspection
-            && !target.status.accepts_jobs()
-        {
+        if routing == ToolExecutionRouting::TargetInspection && !target.status.accepts_jobs() {
             return Err(format!(
                 "Execution Target '{}' is currently {} and cannot execute '{}'",
                 target.id,
@@ -357,6 +366,11 @@ impl ExecutionTargetDispatcher {
         context_id: &str,
         thread_id: &str,
     ) -> Result<ExecutionTargetRecord, TargetExecutionError> {
+        if routing == ToolExecutionRouting::PublicWebRead
+            && (tool_name != "read" || crate::tool::web_read::web_args(arguments)?.is_none())
+        {
+            return Err("The Runtime URL capability requires a valid public URL read".into());
+        }
         let target = self
             .targets
             .get_execution_target(target_id)
@@ -386,14 +400,22 @@ impl ExecutionTargetDispatcher {
             )
             .into());
         }
-        if !target.capabilities.iter().any(|name| name == tool_name) {
+        if routing == ToolExecutionRouting::PublicWebRead
+            && (target.id != DEFAULT_EXECUTION_TARGET_ID
+                || target.kind != ExecutionTargetKind::InProcessLocal)
+        {
+            return Err("Public URL reads can only execute on the Runtime host".into());
+        }
+        let capability = match routing {
+            ToolExecutionRouting::PublicWebRead => crate::tool::web_read::CAPABILITY,
+            _ => tool_name,
+        };
+        if !target.capabilities.iter().any(|name| name == capability) {
             if tool_name == "read"
                 && self.message_attachment_store.is_some()
                 && super::routing_and_policy::split_target_argument(arguments)
                     .ok()
-                    .and_then(|inv| {
-                        serde_json::from_str::<crate::tool::ReadFileArgs>(&inv.tool_arguments).ok()
-                    })
+                    .and_then(|inv| crate::tool::parse_file_read_args(&inv.tool_arguments))
                     .is_some_and(|args| {
                         crate::model_input::parse_attachment_uri(&args.path).is_some()
                     })

@@ -2676,6 +2676,16 @@ impl MorphzRuntime {
             )
             .into());
         }
+        if tool
+            .execution_routing_for_arguments(&command.arguments)?
+            .uses_runtime_host()
+        {
+            return Err(format!(
+                "Edge Node cannot approve Runtime-host tool '{}'",
+                command.tool_name
+            )
+            .into());
+        }
         let remote_secrets_delegated = serde_json::from_value::<
             crate::execution_target::ExecutionRouteSnapshot,
         >(command.route.clone())
@@ -2786,7 +2796,8 @@ impl MorphzRuntime {
             )
             .into());
         }
-        if tool.execution_routing() == crate::tool::ToolExecutionRouting::RuntimeHost {
+        let routing = tool.execution_routing_for_arguments(&command.arguments)?;
+        if routing.uses_runtime_host() {
             return Err(format!(
                 "Edge Node rejected Runtime host tool '{}'; host tools run only on the Runtime host",
                 command.tool_name
@@ -2798,8 +2809,7 @@ impl MorphzRuntime {
         let execution_target_scope = Some(command.target_id.clone());
         let job_scope = command.job_id.clone();
         let principal_scope = Some(self.inner.identity.principal_id.clone());
-        let artifact_transfer =
-            tool.execution_routing() == crate::tool::ToolExecutionRouting::ArtifactTransfer;
+        let artifact_transfer = routing == crate::tool::ToolExecutionRouting::ArtifactTransfer;
         let runtime = self.clone();
         let remote_secrets_delegated = materialized_secrets.is_some();
         let durable_grant = if provider_local_preauthorized {

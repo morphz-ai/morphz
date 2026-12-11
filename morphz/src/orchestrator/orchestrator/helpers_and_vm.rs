@@ -1503,7 +1503,9 @@ pub(in crate::orchestrator::orchestrator) fn resolve_preview_physical_target(
     session_default_target_id: Option<&str>,
 ) -> Option<(String, Option<String>, Option<String>)> {
     let invocation = crate::execution_target::split_target_argument(arguments).ok()?;
-    let routing = tool.execution_routing();
+    let routing = tool
+        .execution_routing_for_arguments(&invocation.tool_arguments)
+        .ok()?;
     if routing == crate::tool::ToolExecutionRouting::ArtifactTransfer {
         let transfer = crate::artifact::transfer_request_from_tool_arguments(
             &invocation.tool_arguments,
@@ -1516,7 +1518,13 @@ pub(in crate::orchestrator::orchestrator) fn resolve_preview_physical_target(
             Some(transfer.destination.target_id),
         ));
     }
-    if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
+    if routing.uses_runtime_host() {
+        if invocation.explicit_target
+            && (routing == crate::tool::ToolExecutionRouting::PublicWebRead
+                || invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+        {
+            return None;
+        }
         return Some((
             crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string(),
             None,

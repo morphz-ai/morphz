@@ -402,12 +402,17 @@ pub trait Tool: Send + Sync {
     fn execution_class(&self) -> ToolExecutionClass {
         ToolExecutionClass::PhysicalJob
     }
-    /// Physical routing shape. Most tools execute at the Thread's single
-    /// Target. Artifact Transfer is deliberately different: it freezes and
-    /// authorizes an independent source and destination without rebinding the
-    /// caller's Thread affinity.
+    /// Default physical routing and the shape advertised in the tool catalog.
     fn execution_routing(&self) -> ToolExecutionRouting {
         ToolExecutionRouting::ThreadTarget
+    }
+    /// Classify an invocation before resolving or binding any physical target.
+    /// Arguments do not give the model authority to select a Runtime service.
+    fn execution_routing_for_arguments(
+        &self,
+        _arguments: &str,
+    ) -> Result<ToolExecutionRouting, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.execution_routing())
     }
     /// Conservative restart policy for a physical Action. Tools should opt in
     /// to idempotent replay only when repeating the exact causal request is safe.
@@ -469,6 +474,15 @@ pub enum ToolExecutionRouting {
     /// execute on `target-default` inside the Runtime host, never on an
     /// Edge/SSH node and without reading or binding Thread target affinity.
     RuntimeHost,
+    /// A built-in public URL read, not a file read. Available on the Runtime
+    /// host even when user-controlled local filesystem execution is disabled.
+    PublicWebRead,
+}
+
+impl ToolExecutionRouting {
+    pub(crate) fn uses_runtime_host(self) -> bool {
+        matches!(self, Self::RuntimeHost | Self::PublicWebRead)
+    }
 }
 
 pub struct Registry {
@@ -545,7 +559,8 @@ impl Registry {
                             Some("Target ID to inspect (omit=active/default; no rebind)")
                         }
                         ToolExecutionRouting::ArtifactTransfer
-                        | ToolExecutionRouting::RuntimeHost => None,
+                        | ToolExecutionRouting::RuntimeHost
+                        | ToolExecutionRouting::PublicWebRead => None,
                     };
                     if let Some(description) = target_description {
                         if let Some(properties) = definition

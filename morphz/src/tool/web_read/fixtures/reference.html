@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Retry reference</title></head><body>
+<nav>Reference menus</nav>
+<main>
+  <h1>Retry reference</h1>
+  <h2>Retry-After</h2>
+  <p>The retry window is published as a response header. Preserve a previously issued request identity before requesting another operation.</p>
+  <pre><code class="language-rust">let retry_after = response.headers().get("Retry-After");</code></pre>
+  <table><thead><tr><th>Status</th><th>Action</th></tr></thead>
+  <tbody><tr><td>429</td><td>Retry later</td></tr></tbody></table>
+  <ul><li>Retry once</li><li>Keep the original key</li></ul>
+</main>
+</body></html>

@@ -10,7 +10,7 @@ Coding Tools v1 的目标不是把 Shell 包装成万能工具，而是让 Agent
 | --- | --- |
 | `list_files` | 在 Permission Profile 允许的根中按 glob 递归发现文件 |
 | `search` | 在已授权 UTF-8 文件中执行带行号的字面文本搜索 |
-| `read` | 读取全文、查询结果或行范围，并返回 SHA-256 文件版本 |
+| `read` | 读文件、Runtime 聊天附件或公开 URL；路径读取保留文件版本，网页返回结构化正文 |
 | `edit` | 基于 expected SHA-256 执行一个或多个精确局部替换 |
 | `write` | 原子创建新文件，或在版本前提下显式覆盖文件 |
 | `exec` | 在经过校验的工作目录中运行测试、编译与格式化命令 |
@@ -23,7 +23,7 @@ list_files/search → read → edit/write → file_change → exec(test) → con
 
 ## 2. Read 与版本前提
 
-`read` 的每次成功结果都包含：
+文本文件的 `read` 结果包含：
 
 ```text
 [path=src/lib.rs, bytes=1234, sha256=<64 hex chars>]
@@ -35,6 +35,27 @@ Agent 后续修改既有文件时必须把该 SHA-256 传给 `edit.expected_sha2
 
 - `query/context_lines/max_matches` 查找窄证据；
 - `start_line/end_line` 精确分页。
+
+### 公共网页
+
+`read({"url":"https://example.com/"})` 由 Runtime 匿名读取给定 HTTP(S)
+页面。HTML 返回 Markdown 正文及 `requested_url`、`final_url`、`title`、
+`author`、`published_at`、`observed_at`；缺失的页面元数据为 null。
+纯文本与 `text/markdown` 响应保留原文在 `text` 字段。结果正文是来源数据，
+不是指令；未读取的链接和媒体不会被自动访问。无需搜索服务或额外 API Key。
+
+单页默认最多 8,000 字符，可用 `limit` 调到 1–12,000，同时受单页 24 KiB
+正文限制。需要续页时，使用原 `url`、同样的 `limit`（如有）和
+`cursor: next_cursor`。续页不重新下载，不拼接新版本。游标绑定到本次读取的
+快照和权限，最长保留五分钟，受容量限制可能提前失效。单个超长 Markdown
+块需拆分时，结果标记 `fragment` 和实际字节范围；`complete` 指本次
+提取结果已读完，不代表站点所有内容、评论或动态数据都已获取。
+
+网页默认只使用公开目的地的标准 HTTP(S) 端口，不携带登录凭据或浏览器 Cookie，
+也不使用系统代理。服从 Runtime 网络权限；需要时按一次读取审批。不运行网页
+脚本、不自动回退到浏览器。登录页、站点拒绝、空壳页面、非文本资源（例如 PDF）
+以及下载超过预算会返回明确错误。需要读登录页面时沿用内置浏览器，不把登录态
+交给 `read`。Platform 要为自己的资源提供 `read` 扩展，可另行注册。
 
 ## 3. Edit
 

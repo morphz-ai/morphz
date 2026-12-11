@@ -265,7 +265,8 @@ pub(in crate::tool) use self::exec::RequestedExecPermissions;
 pub(in crate::tool) use self::filesystem::READ_TEXT_DEFAULT_CHARS;
 #[cfg(test)]
 pub(in crate::tool) use self::filesystem::READ_TEXT_MAX_CHARS;
-pub(crate) use self::filesystem::{format_read_bytes_result, ReadFileArgs};
+pub(crate) use self::filesystem::{format_read_bytes_result, parse_file_read_args, ReadFileArgs};
+pub(crate) mod web_read;
 pub(in crate::tool) use self::messaging::new_background_claimant_id;
 #[cfg(test)]
 pub(in crate::tool) use self::tasks_and_discovery::discover_skills_in_roots;

@@ -1,0 +1,389 @@
+use super::{WebReadError, FETCH_TIMEOUT, MAX_BODY_BYTES, MAX_URL_BYTES};
+use chrono::{DateTime, Utc};
+use reqwest::dns::{Name, Resolve, Resolving};
+use reqwest::{header, Client, StatusCode, Url};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+const MAX_REDIRECTS: usize = 4;
+const MAX_DNS_ADDRESSES: usize = 16;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+const PUBLIC_ONLY: WebReadError = WebReadError::new(
+    "WEB_READ_PUBLIC_ONLY",
+    "Only public HTTP(S) destinations on their standard port are allowed.",
+);
+const BAD_URL: WebReadError = WebReadError::new(
+    "WEB_READ_INVALID_URL",
+    "Provide an absolute public HTTP(S) URL without credentials.",
+);
+pub(super) const BODY_LIMIT: WebReadError = WebReadError::new(
+    "WEB_READ_LIMIT",
+    "The response exceeds the public URL read byte budget.",
+);
+
+pub(super) fn parse_url(raw: &str) -> Result<Url, WebReadError> {
+    let authority = raw
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
+        .ok_or(BAD_URL)?;
+    if raw.len() > MAX_URL_BYTES
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+        || authority.is_empty()
+        || authority.contains('@')
+    {
+        return Err(BAD_URL);
+    }
+    let mut url = Url::parse(raw).map_err(|_| BAD_URL)?;
+    validate_url(&url)?;
+    url.set_fragment(None);
+    Ok(url)
+}
+
+pub(super) fn validate_url(url: &Url) -> Result<(), WebReadError> {
+    if url.as_str().len() > MAX_URL_BYTES
+        || !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(BAD_URL);
+    }
+    // URL normalizes explicit default ports. Do not turn a webpage reader into
+    // a general endpoint client for arbitrary services.
+    if url.port().is_some() {
+        return Err(PUBLIC_ONLY);
+    }
+    match url.host().ok_or(BAD_URL)? {
+        url::Host::Domain(domain) if public_domain(domain) => Ok(()),
+        url::Host::Ipv4(ip) if public_address(ip.into()) => Ok(()),
+        url::Host::Ipv6(ip) if public_address(ip.into()) => Ok(()),
+        _ => Err(PUBLIC_ONLY),
+    }
+}
+
+fn public_domain(domain: &str) -> bool {
+    let domain = domain.trim_end_matches('.');
+    domain.contains('.')
+        && ![
+            ".local",
+            ".localhost",
+            ".internal",
+            ".home.arpa",
+            ".lan",
+            ".test",
+            ".invalid",
+            ".onion",
+        ]
+        .iter()
+        .any(|suffix| domain.ends_with(suffix))
+        && domain != "home.arpa"
+}
+
+fn public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !ip.is_private()
+                && !ip.is_documentation()
+                && !matches!(
+                    (a, b, c),
+                    (0 | 127 | 224..=255, _, _)
+                        | (100, 64..=127, _)
+                        | (169, 254, _)
+                        | (192, 0, 0)
+                        | (192, 88, 99)
+                        | (198, 18 | 19, _)
+                )
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.segments();
+            // Conservatively accept only the allocated global-unicast space;
+            // no mapped addresses, NAT64, multicast, local networks or tunnels.
+            (0x2000..=0x3fff).contains(&a)
+                && !matches!(
+                    (a, b),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x2002 | 0x3ffe, _) | (0x3fff, 0..=0xfff)
+                )
+        }
+    }
+}
+
+fn public_answers(
+    results: impl Iterator<Item = SocketAddr>,
+) -> Result<Vec<SocketAddr>, WebReadError> {
+    let answers: Vec<_> = results.take(MAX_DNS_ADDRESSES + 1).collect();
+    if answers.is_empty() {
+        return Err(WebReadError::new(
+            "WEB_READ_DNS",
+            "The public hostname did not resolve.",
+        ));
+    }
+    if answers.len() > MAX_DNS_ADDRESSES || answers.iter().any(|addr| !public_address(addr.ip())) {
+        return Err(PUBLIC_ONLY);
+    }
+    Ok(answers)
+}
+
+struct PublicDns;
+
+impl Resolve for PublicDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let name = name.as_str().trim_end_matches('.');
+            if !public_domain(name) {
+                return Err(PUBLIC_ONLY.into());
+            }
+            // The connector consumes these very answers, rather than doing a
+            // second lookup after a hostname was checked. A fully qualified
+            // name also prevents a local resolver search-suffix expansion.
+            let addresses = tokio::net::lookup_host((format!("{name}."), 0)).await?;
+            Ok(Box::new(public_answers(addresses)?.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        // A system HTTP proxy could resolve the destination independently and
+        // defeat the connection-time public-address policy.
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .retry(reqwest::retry::never())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(FETCH_TIMEOUT)
+        .pool_max_idle_per_host(0)
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .user_agent(concat!(
+            "Morphz/",
+            env!("CARGO_PKG_VERSION"),
+            " public-read"
+        ))
+}
+
+pub(super) fn client() -> Result<Client, WebReadError> {
+    client_builder()
+        .dns_resolver(Arc::new(PublicDns))
+        .build()
+        .map_err(|_| {
+            WebReadError::new(
+                "WEB_READ_UNAVAILABLE",
+                "The anonymous HTTP reader is unavailable.",
+            )
+        })
+}
+
+pub(super) struct Fetched {
+    pub body: Vec<u8>,
+    pub media: mime::Mime,
+    pub final_url: Url,
+    pub observed_at: DateTime<Utc>,
+    pub gzip: bool,
+}
+
+pub(super) async fn fetch(client: &Client, mut url: Url) -> Result<Fetched, WebReadError> {
+    for hop in 0..=MAX_REDIRECTS {
+        validate_url(&url)?;
+        let response = client
+            .get(url.clone())
+            .header(
+                header::ACCEPT,
+                "text/html, application/xhtml+xml, text/plain;q=0.9, text/markdown;q=0.9",
+            )
+            .header(header::ACCEPT_ENCODING, "gzip, identity")
+            .send()
+            .await
+            .map_err(transport_error)?;
+        let status = response.status();
+        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_REDIRECTS {
+                return Err(WebReadError::new(
+                    "WEB_READ_REDIRECT_LIMIT",
+                    "The page redirected too many times.",
+                ));
+            }
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| {
+                    value.len() <= MAX_URL_BYTES
+                        && !value.contains('\\')
+                        && !value.chars().any(char::is_control)
+                })
+                .ok_or_else(|| {
+                    WebReadError::new("WEB_READ_REDIRECT", "The page sent an invalid redirect.")
+                })?;
+            url = url.join(location).map_err(|_| BAD_URL)?;
+            url.set_fragment(None);
+            continue;
+        }
+        return read_response(url, response).await;
+    }
+    unreachable!("the redirect limit always returns");
+}
+
+async fn read_response(url: Url, mut response: reqwest::Response) -> Result<Fetched, WebReadError> {
+    match response.status() {
+        StatusCode::OK => {}
+        StatusCode::UNAUTHORIZED | StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
+            return Err(WebReadError::new(
+                "WEB_READ_LOGIN_REQUIRED",
+                "The site requires authentication.",
+            ))
+        }
+        StatusCode::PAYMENT_REQUIRED
+        | StatusCode::FORBIDDEN
+        | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => {
+            return Err(WebReadError::new(
+                "WEB_READ_ACCESS_DENIED",
+                "The site refused an anonymous read.",
+            ))
+        }
+        StatusCode::NOT_FOUND | StatusCode::GONE => {
+            return Err(WebReadError::new(
+                "WEB_READ_NOT_FOUND",
+                "The public page is unavailable.",
+            ))
+        }
+        StatusCode::TOO_MANY_REQUESTS => {
+            return Err(WebReadError::new(
+                "WEB_READ_RATE_LIMITED",
+                "The site is rate limiting requests; wait before retrying.",
+            ))
+        }
+        StatusCode::NO_CONTENT => {
+            return Err(WebReadError::new(
+                "WEB_READ_NO_CONTENT",
+                "The site returned no readable content.",
+            ))
+        }
+        _ => {
+            return Err(WebReadError::new(
+                "WEB_READ_HTTP_ERROR",
+                "The site did not return a complete successful response.",
+            ))
+        }
+    }
+    if response
+        .headers()
+        .get("cf-mitigated")
+        .is_some_and(|h| h == "challenge")
+    {
+        return Err(WebReadError::new(
+            "WEB_READ_ACCESS_DENIED",
+            "The site returned a verification page.",
+        ));
+    }
+    let media: mime::Mime = response.headers().get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .filter(|value: &mime::Mime| {
+            matches!(value.essence_str(), "text/html" | "application/xhtml+xml" | "text/plain" | "text/markdown")
+        })
+        .ok_or_else(|| WebReadError::new(
+            "WEB_READ_UNSUPPORTED_TYPE", "The public URL reader currently supports HTML and plain text, not this content type.",
+        ))?;
+    let encoding = response.headers().get_all(header::CONTENT_ENCODING);
+    let mut encodings = encoding.iter();
+    let gzip = match (encodings.next(), encodings.next()) {
+        (None, None) => false,
+        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+        _ => {
+            return Err(WebReadError::new(
+                "WEB_READ_UNSUPPORTED_ENCODING",
+                "The page used an unsupported HTTP encoding.",
+            ))
+        }
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+    {
+        return Err(BODY_LIMIT);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+        if chunk.len() > MAX_BODY_BYTES - body.len() {
+            return Err(BODY_LIMIT);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Fetched {
+        body,
+        media,
+        final_url: url,
+        observed_at: Utc::now(),
+        gzip,
+    })
+}
+
+fn transport_error(error: reqwest::Error) -> WebReadError {
+    // Do not include request URLs, query strings, response bodies or raw
+    // resolver diagnostics in messages persisted with tool results.
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        if let Some(error) = cause.downcast_ref::<WebReadError>() {
+            return *error;
+        }
+        source = cause.source();
+    }
+    if error.is_timeout() {
+        WebReadError::new("WEB_READ_TIMEOUT", "The public URL request timed out.")
+    } else {
+        WebReadError::new(
+            "WEB_READ_TRANSPORT",
+            "Could not complete the public URL request.",
+        )
+    }
+}
+
+#[cfg(test)]
+pub(super) fn loopback_fixture_client(address: SocketAddr) -> Client {
+    client_builder()
+        .resolve("public-read.example.com", address)
+        .build()
+        .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_public_destination_policy_excludes_nonpublic_addresses() {
+        for address in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.65.0.1",
+            "127.0.0.1",
+            "169.254.1.2",
+            "172.16.0.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::1",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
+            "2001:db8::1",
+            "2002::1",
+        ] {
+            assert!(!public_address(address.parse().unwrap()), "{address}");
+        }
+        for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+            assert!(public_address(address.parse().unwrap()), "{address}");
+        }
+        let mixed = ["1.1.1.1:0".parse().unwrap(), "127.0.0.1:0".parse().unwrap()];
+        assert_eq!(public_answers(mixed.into_iter()), Err(PUBLIC_ONLY));
+    }
+}

@@ -21,6 +21,8 @@ FALLBACK_LICENSES = {
     "MIT": REPOSITORY_ROOT / "third_party" / "licenses" / "MIT.txt",
     "BSD-2-Clause": REPOSITORY_ROOT / "third_party" / "licenses" / "BSD-2-Clause.txt",
     "BSL-1.0": REPOSITORY_ROOT / "third_party" / "licenses" / "BSL-1.0.txt",
+    # selectors publishes MPL-2.0 source via crates.io without the license text.
+    "MPL-2.0": REPOSITORY_ROOT / "third_party" / "licenses" / "MPL-2.0.txt",
 }
 
 
@@ -52,6 +54,8 @@ def read_license(path: Path) -> str:
 
 def fallback_license_files(expression: str) -> list[Path]:
     """Resolve an SPDX OR-expression to one distributable permissive license."""
+    if expression.strip() == "MPL-2.0":
+        return [FALLBACK_LICENSES["MPL-2.0"]]
     for identifier in ("Apache-2.0", "MIT", "BSD-2-Clause", "BSL-1.0"):
         if identifier in expression:
             return [FALLBACK_LICENSES[identifier]]

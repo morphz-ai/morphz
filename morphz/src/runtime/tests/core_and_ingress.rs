@@ -2560,9 +2560,9 @@ async fn cloud_config_removes_local_execution_fallback_with_machine_readable_bou
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(local.status, crate::memory::ExecutionTargetStatus::Offline);
-    assert!(local.capabilities.is_empty());
-    assert_eq!(local.metadata["availability"], "disabled_by_configuration");
+    assert_eq!(local.status, crate::memory::ExecutionTargetStatus::Online);
+    assert_eq!(local.capabilities, [crate::tool::web_read::CAPABILITY]);
+    assert_eq!(local.metadata["availability"], "runtime_host_only");
 
     let error = runtime
         .inner
@@ -2584,7 +2584,182 @@ async fn cloud_config_removes_local_execution_fallback_with_machine_readable_bou
 }
 
 #[tokio::test]
-async fn cloud_config_artifact_transfer_only_keeps_physical_tools_disabled() {
+async fn public_url_read_keeps_an_offline_session_target_and_returns_one_runtime_observation() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::WARN)
+        .try_init();
+
+    struct WebReadClient(std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl Client for WebReadClient {
+        async fn create_completion(
+            &self,
+            messages: Vec<Message>,
+            tools: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let read = tools
+                    .iter()
+                    .find(|tool| tool.name == "read")
+                    .expect("read tool was not advertised");
+                assert!(read.parameters["properties"]["url"].is_object());
+                return Ok(Response {
+                    content: String::new(),
+                    tool_calls: vec![ToolCallRepr {
+                        id: "read-public-url".into(),
+                        r#type: "function".into(),
+                        func_name: "read".into(),
+                        arguments: json!({"url":"http://public-read.example.com/article"})
+                            .to_string(),
+                    }],
+                });
+            }
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| message.content.contains("public evidence")
+                        && message.content.contains("final_url")),
+                "the next inference did not receive the structured web observation"
+            );
+            Ok(Response {
+                content: "read confirmed".into(),
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        while !received.ends_with(b"\r\n\r\n") {
+            let mut buffer = [0; 1024];
+            let count = socket.read(&mut buffer).await.unwrap();
+            assert!(count > 0 && received.len() < 8192);
+            received.extend_from_slice(&buffer[..count]);
+        }
+        assert!(received.starts_with(b"GET /article "));
+        let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 15\r\nConnection: close\r\n\r\npublic evidence";
+        socket.write_all(response).await.unwrap();
+    });
+
+    let database = TempSqliteDb::new().unwrap();
+    let mut config = AppConfig::default();
+    config.execution_targets.local_enabled = false;
+    config.permissions.mode = PermissionMode::FullAccess;
+    config.orchestrator.session_posture.enabled = false;
+    let tool = Arc::new(
+        crate::tool::ReadFileTool::new(Arc::new(config.permissions.clone()))
+            .with_http_fixture(address),
+    );
+    let runtime = MorphzRuntime::builder(config, Arc::new(WebReadClient(false.into())))
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: false,
+            coding_eval: true,
+        })
+        .extra_tool(tool)
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "public-web-read-offline-session".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Public URL with an offline execution node".into(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let edge = "edge-web-read-offline";
+    runtime
+        .register_execution_target(crate::memory::ExecutionTargetRegistration {
+            id: edge.into(),
+            owner_principal_id: Some(runtime.identity().principal_id.clone()),
+            provider_node_id: Some("edge-web-reader-test".into()),
+            kind: crate::memory::ExecutionTargetKind::EdgeNode,
+            name: "Offline user computer".into(),
+            status: crate::memory::ExecutionTargetStatus::Offline,
+            platform: None,
+            workspace_root: None,
+            capabilities: vec!["read".into()],
+            metadata: json!({}),
+            policy_digest: "edge-web-reader-test".into(),
+            last_seen_at: None,
+        })
+        .await
+        .unwrap();
+    runtime
+        .update_session(
+            &session.id,
+            SessionUpdate {
+                default_target_id: Some(Some(edge.into())),
+                ..SessionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    let sent = session
+        .send("Read the public page", "User-Test", None)
+        .await
+        .unwrap();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(20), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.payload["text"], "read confirmed");
+    server.await.unwrap();
+    let thread = runtime
+        .inner
+        .store
+        .get_thread_by_root(&sent.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        thread.target_id.as_deref(),
+        Some(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+    );
+    assert_eq!(
+        runtime
+            .inner
+            .store
+            .get_session(&session.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .default_target_id
+            .as_deref(),
+        Some(edge),
+    );
+    let jobs = runtime
+        .list_execution_jobs(crate::memory::ExecutionJobFilter {
+            thread_id: Some(thread.id),
+            tool_name: Some("read".into()),
+            include_terminal: true,
+            limit: Some(4),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(
+        jobs[0].target_id,
+        crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+    );
+    assert_eq!(jobs[0].status, crate::memory::ExecutionJobStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn cloud_config_transfer_and_public_read_keep_workspace_tools_disabled() {
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();
     config.execution_targets.local_enabled = false;
@@ -2600,8 +2775,14 @@ async fn cloud_config_artifact_transfer_only_keeps_physical_tools_disabled() {
         .unwrap()
         .unwrap();
     assert_eq!(local.status, crate::memory::ExecutionTargetStatus::Online);
-    assert_eq!(local.capabilities, vec!["transfer".to_string()]);
-    assert_eq!(local.metadata["availability"], "artifact_transfer_only");
+    assert_eq!(
+        local.capabilities,
+        [crate::tool::web_read::CAPABILITY, "transfer"]
+    );
+    assert_eq!(
+        local.metadata["availability"],
+        "runtime_host_and_artifact_transfer"
+    );
     let dispatcher = &runtime.inner.execution_targets;
     for tool in [
         "exec",
@@ -3629,7 +3810,11 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
     assert_eq!(local.status, crate::memory::ExecutionTargetStatus::Online);
     assert_eq!(
         local.capabilities,
-        vec!["host_morphz".to_string(), "transfer".to_string()]
+        vec![
+            "host_morphz".to_string(),
+            crate::tool::web_read::CAPABILITY.to_string(),
+            "transfer".to_string(),
+        ]
     );
     assert_eq!(
         local.metadata["availability"],

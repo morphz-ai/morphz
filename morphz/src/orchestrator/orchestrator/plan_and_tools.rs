@@ -103,7 +103,8 @@ impl Orchestrator {
         // same durable supervision scope that physical preflight uses below.
         let objective_scope_id =
             active_objective_scope_id(self.plan_store.as_deref(), &thread).await?;
-        if tool.execution_routing() == crate::tool::ToolExecutionRouting::ArtifactTransfer {
+        let routing = tool.execution_routing_for_arguments(&invocation.tool_arguments)?;
+        if routing == crate::tool::ToolExecutionRouting::ArtifactTransfer {
             let transfer = crate::artifact::transfer_request_from_tool_arguments(
                 &raw_arguments,
                 format!("transfer:{effect_tool_call_id}"),
@@ -186,10 +187,10 @@ impl Orchestrator {
             .execution_targets
             .as_ref()
             .ok_or("Yao Plan Physical Execution is missing ExecutionTargetDispatcher")?;
-        let routing = tool.execution_routing();
-        let effective_target_id = if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
+        let effective_target_id = if routing.uses_runtime_host() {
             if invocation.explicit_target
-                && invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+                && (routing == crate::tool::ToolExecutionRouting::PublicWebRead
+                    || invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
             {
                 return Err(format!(
                     "Host tool '{}' executes only on '{}'; the Yao Plan cannot route it to '{}'",
@@ -1005,7 +1006,23 @@ impl Orchestrator {
             active_objective_scope_id(self.plan_store.as_deref(), &thread).await?;
         let deterministic_job_id =
             crate::execution::deterministic_job_id(&route.activation_id, &call.id)?;
-        let routing = tool.execution_routing();
+        let routing = match tool.execution_routing_for_arguments(&invocation.tool_arguments) {
+            Ok(routing) => routing,
+            Err(error) => {
+                let mut output = physical_execution_preflight_rejected_tool_output(
+                    output_id,
+                    context_id,
+                    session_id,
+                    attempt_id,
+                    call,
+                    route,
+                    action_group_id,
+                    error.as_ref(),
+                );
+                self.stamp_objective_activation_route(attempt_id, &mut output.payload);
+                return Ok(PreparedPhysicalExecution::Rejected(output));
+            }
+        };
         let artifact_transfer = if routing == crate::tool::ToolExecutionRouting::ArtifactTransfer {
             match crate::artifact::transfer_request_from_tool_arguments(
                 &invocation.tool_arguments,
@@ -1036,9 +1053,10 @@ impl Orchestrator {
             .ok_or("Physical Execution is missing ExecutionTargetDispatcher")?;
         let effective_target_id = if let Some(transfer) = artifact_transfer.as_ref() {
             transfer.destination.target_id.clone()
-        } else if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
+        } else if routing.uses_runtime_host() {
             if invocation.explicit_target
-                && invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+                && (routing == crate::tool::ToolExecutionRouting::PublicWebRead
+                    || invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
             {
                 let rejection = std::io::Error::other(format!(
                     "Host tool '{}' executes only on '{}' and cannot target '{}'",
@@ -2724,9 +2742,9 @@ impl Orchestrator {
                     if let Ok(invocation) =
                         crate::execution_target::split_target_argument(&call.arguments)
                     {
-                        if let Ok(args) = serde_json::from_str::<crate::tool::ReadFileArgs>(
-                            &invocation.tool_arguments,
-                        ) {
+                        if let Some(args) =
+                            crate::tool::parse_file_read_args(&invocation.tool_arguments)
+                        {
                             let is_uri =
                                 crate::model_input::parse_attachment_uri(&args.path).is_some();
                             let is_legacy_workspace_path = !is_uri

@@ -648,6 +648,16 @@ impl MorphzRuntimeBuilder {
             registry.physical_tool_names(),
             permissions.policy_digest(),
         );
+        let public_reader = registry.get("read").is_some_and(|tool| {
+            tool.execution_routing_for_arguments(r#"{"url":"https://example.com/"}"#)
+                .is_ok_and(|routing| routing == crate::tool::ToolExecutionRouting::PublicWebRead)
+        });
+        if public_reader {
+            local_target
+                .capabilities
+                .push(crate::tool::web_read::CAPABILITY.into());
+            local_target.capabilities.sort();
+        }
         if !self.config.execution_targets.local_enabled {
             // Keep one durable disabled descriptor so a deployment changing
             // roles cannot accidentally retain a previously-online local
@@ -668,12 +678,14 @@ impl MorphzRuntimeBuilder {
                     .physical_tool_names()
                     .iter()
                     .any(|name| name == crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME);
-            let runtime_host_tools = registry.runtime_host_tool_names();
+            let mut runtime_host_tools = registry.runtime_host_tool_names();
+            if public_reader {
+                runtime_host_tools.push(crate::tool::web_read::CAPABILITY.into());
+                runtime_host_tools.sort();
+            }
             if transfer_enabled || !runtime_host_tools.is_empty() {
-                // Hosted data-plane transfer and host-owned IPC/loopback tools
-                // (`MORPHZ_HOST_TOOLS_FILE`) remain available on `target-default`
-                // without publishing exec/read/write or making this host a
-                // fallback computer for ThreadTarget tools.
+                // Transfer and host services (public URL read and Host tools)
+                // remain available without publishing workspace capabilities.
                 local_target.status = crate::memory::ExecutionTargetStatus::Online;
                 let mut capabilities = Vec::new();
                 if transfer_enabled {
