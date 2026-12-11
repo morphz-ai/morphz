@@ -10,7 +10,9 @@ import {
   type HostInvocation,
 } from "../packages/application/src/agent-tools.js";
 import { prepareLocalHostTools } from "../packages/application/src/host-tools-ipc.js";
-import { createAnonymousWebSearch } from "../packages/application/src/keyless-web-search.js";
+import { createWebSearch } from "../packages/application/src/web-search-providers.js";
+
+const exaKey = "fixture-key-not-a-real-exa-key";
 
 test("Platform registers the optional source in both transports without adding a tool or changing credentials", (t) => {
   const root = mkdtempSync(join(tmpdir(), "morphz-search-manifest-"));
@@ -32,98 +34,67 @@ test("Platform registers the optional source in both transports without adding a
     rmSync(root, { recursive: true, force: true });
   });
   for (const prepare of fixtures) {
-    const previous = process.env.MORPHZ_APP_WEB_SEARCH;
-    try {
-      delete process.env.MORPHZ_APP_WEB_SEARCH;
-      const disabled = prepare();
-      assert.equal(
-        JSON.parse(readFileSync(disabled.path, "utf8")).search_sources,
-        undefined,
-      );
-      process.env.MORPHZ_APP_WEB_SEARCH = "exa";
-      const enabled = prepare();
-      assert.equal(enabled.token, disabled.token);
-      const manifest = JSON.parse(readFileSync(enabled.path, "utf8"));
-      assert.equal(manifest.tools.length, 1);
-      assert.equal(manifest.search_sources.length, 1);
-      assert.equal(manifest.search_sources[0].namespace, "host:exa");
-      assert.equal(
-        manifest.search_sources[0].transport_tool,
-        manifest.tools[0].definition.name,
-      );
-      assert.equal(manifest.search_sources[0].transport, undefined);
-      assert.ok(
-        Buffer.byteLength(JSON.stringify(manifest), "utf8") < 256 * 1024,
-      );
-    } finally {
-      if (previous === undefined) delete process.env.MORPHZ_APP_WEB_SEARCH;
-      else process.env.MORPHZ_APP_WEB_SEARCH = previous;
+    const previous = prepare();
+    const current = prepare();
+    assert.equal(current.token, previous.token);
+    const manifest = JSON.parse(readFileSync(current.path, "utf8"));
+    assert.equal(manifest.tools.length, 1);
+    assert.deepEqual(
+      manifest.search_sources.map(
+        ({ namespace }: { namespace: string }) => namespace,
+      ),
+      ["host:exa", "host:firecrawl", "host:deepseek"],
+    );
+    for (const source of manifest.search_sources) {
+      assert.equal(source.transport_tool, manifest.tools[0].definition.name);
+      assert.deepEqual(Object.keys(source).sort(), [
+        "namespace",
+        "protocol",
+        "transport_tool",
+      ]);
     }
+    assert.ok(Buffer.byteLength(JSON.stringify(manifest), "utf8") < 256 * 1024);
   }
 });
 
-const resultText = [
-  "Title: 故宫博物院\nURL: https://www.dpm.org.cn/Visit.html\nPublished: N/A\nHighlights:\n公开导览",
-  "Title: Duplicate\nURL: https://www.dpm.org.cn/Visit.html#opening\nHighlights:\nDuplicate",
-].join("\n---\n\n");
-
-function provider(
+function exaProvider(
   mode: "success" | "limited" | "large" | "changed" | "empty" = "success",
 ) {
-  const methods: string[] = [];
+  const queries: unknown[] = [];
   const fetcher: typeof fetch = async (input, init) => {
-    assert.equal(input, "https://mcp.exa.ai/mcp");
+    assert.equal(input, "https://api.exa.ai/search");
     assert.equal(init?.redirect, "error");
     assert.equal(init.credentials, "omit");
     const headers = new Headers(init.headers);
     assert.equal(headers.get("authorization"), null);
     assert.equal(headers.get("cookie"), null);
-    assert.equal(headers.get("x-api-key"), null);
+    assert.equal(headers.get("x-api-key"), exaKey);
     const body = JSON.parse(init.body as string);
-    methods.push(body.method);
-    if (body.method === "initialize") {
-      if (mode === "limited")
-        return new Response(null, {
-          status: 429,
-          headers: { "retry-after": "60" },
-        });
-      return Response.json(
-        {
-          jsonrpc: "2.0",
-          id: body.id,
-          result: { protocolVersion: "2025-03-26" },
-        },
-        { headers: { "mcp-session-id": "upstream-search-session" } },
-      );
-    }
-    assert.equal(headers.get("mcp-session-id"), "upstream-search-session");
-    if (body.method === "notifications/initialized")
-      return new Response(null, { status: 202 });
-    assert.equal(body.method, "tools/call");
-    assert.equal(body.params.name, "web_search_exa");
-    assert.equal(body.params.arguments.query, "故宫 开放时间");
-    assert.deepEqual(Object.keys(body.params.arguments).sort(), [
-      "numResults",
-      "objective",
-      "query",
-    ]);
-    const text =
-      mode === "large"
-        ? "x".repeat(256 * 1024)
-        : mode === "changed"
-          ? "new wire format"
-          : mode === "empty"
-            ? "No results found."
-            : resultText;
+    queries.push(body);
+    if (mode === "limited")
+      return new Response(null, {
+        status: 429,
+        headers: { "retry-after": "60" },
+      });
+    if (mode === "large")
+      return Response.json({ results: [], data: "x".repeat(256 * 1024) });
+    if (mode === "changed") return Response.json({ data: "new wire format" });
+    if (mode === "empty") return Response.json({ results: [] });
     const bytes = new TextEncoder().encode(
-      'event: message\r\ndata: {"jsonrpc":"2.0","method":"notice"}\r\n\r\n' +
-        "event: message\r\ndata: " +
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          result: { content: [{ type: "text", text }] },
-        }) +
-        "\r\n\r\n",
+      JSON.stringify({
+        results: [
+          {
+            title: "故宫博物院",
+            url: "https://www.dpm.org.cn/Visit.html",
+            highlights: ["公开导览"],
+          },
+          {
+            title: "Duplicate",
+            url: "https://www.dpm.org.cn/Visit.html#opening",
+            highlights: ["Duplicate"],
+          },
+        ],
+      }),
     );
     return new Response(
       new ReadableStream({
@@ -131,27 +102,30 @@ function provider(
           const split = bytes.findIndex((byte) => byte >= 0xe0) + 1;
           controller.enqueue(bytes.subarray(0, split));
           controller.enqueue(bytes.subarray(split));
-          // The upstream may keep SSE open after the correlated result.
-          // A client must not wait for EOF to return it.
-          if (mode !== "success") controller.close();
+          controller.close();
         },
       }),
-      { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+      { headers: { "content-type": "application/json; charset=utf-8" } },
     );
   };
-  return { fetcher, methods };
+  return { fetcher, queries };
 }
 
-test("anonymous Platform search makes one search call, keeps source links, and discards duplicate fragments", async () => {
-  const wire = provider();
-  const actual = await createAnonymousWebSearch(wire.fetcher)(
+test("keyed Exa REST makes one search call, keeps source links, and discards duplicate fragments", async () => {
+  const wire = exaProvider();
+  const actual = await createWebSearch(wire.fetcher)(
+    "exa",
+    exaKey,
     "故宫 开放时间",
     5,
   );
-  assert.deepEqual(wire.methods, [
-    "initialize",
-    "notifications/initialized",
-    "tools/call",
+  assert.deepEqual(wire.queries, [
+    {
+      query: "故宫 开放时间",
+      numResults: 5,
+      type: "auto",
+      contents: { highlights: { maxCharacters: 300 } },
+    },
   ]);
   assert.deepEqual(actual, {
     protocol: 1,
@@ -168,29 +142,203 @@ test("anonymous Platform search makes one search call, keeps source links, and d
 });
 
 test("upstream limits, malformed or oversized responses, and a genuine empty page are distinct", async () => {
-  const wire = provider("limited");
-  const search = createAnonymousWebSearch(wire.fetcher);
-  const limited = await search("故宫 开放时间", 5);
+  const wire = exaProvider("limited");
+  const search = createWebSearch(wire.fetcher);
+  const limited = await search("exa", exaKey, "故宫 开放时间", 5);
   assert.equal(limited.status, "rate_limited");
   assert.equal(limited.retry_after_seconds, 60);
-  assert.equal((await search("故宫 开放时间", 5)).status, "rate_limited");
-  assert.deepEqual(
-    wire.methods,
-    ["initialize"],
-    "do not burn quota while cooling down",
+  assert.equal(
+    (await search("exa", exaKey, "故宫 开放时间", 5)).status,
+    "rate_limited",
   );
+  assert.equal(wire.queries.length, 1, "do not burn quota while cooling down");
   for (const mode of ["large", "changed", "empty"] as const) {
-    const source = provider(mode);
-    const page = await createAnonymousWebSearch(source.fetcher)(
+    const source = exaProvider(mode);
+    const page = await createWebSearch(source.fetcher)(
+      "exa",
+      exaKey,
       "故宫 开放时间",
       3,
     );
     assert.equal(page.status, mode === "empty" ? "ok" : "invalid_response");
     assert.deepEqual(page.hits, []);
+    assert.equal(source.queries.length, 1);
+  }
+});
+
+test("Firecrawl and DeepSeek send only the keyed web-search request and normalize their official result shape", async () => {
+  const urls = {
+    firecrawl: "https://api.firecrawl.dev/v2/search",
+    deepseek: "https://api.deepseek.com/v1/tools/search",
+  };
+  for (const source of ["firecrawl", "deepseek"] as const) {
+    let calls = 0;
+    const key = `fixture-fake-${source}-credential`;
+    const query = "故宫 开放时间";
+    const expected =
+      source === "firecrawl"
+        ? {
+            query,
+            limit: 2,
+            sources: [{ type: "web" }],
+            enrichment: false,
+            domainTools: false,
+            highlights: false,
+            timeout: 10_000,
+          }
+        : { query, count: 2, need_content: false };
+    const fetcher: typeof fetch = async (url, init) => {
+      calls++;
+      assert.equal(url, urls[source]);
+      assert.equal(init?.redirect, "error");
+      assert.equal(init?.credentials, "omit");
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), `Bearer ${key}`);
+      assert.equal(headers.get("x-api-key"), null);
+      assert.equal(headers.get("cookie"), null);
+      assert.deepEqual(JSON.parse(init!.body as string), expected);
+      const hit = {
+        url: "https://www.dpm.org.cn/Visit.html",
+        title: "故宫博物院",
+      };
+      return Response.json(
+        source === "firecrawl"
+          ? {
+              success: true,
+              data: {
+                web: [{ ...hit, description: "公开导览" }],
+                tools: [{ secret: "not a tool discovery path" }],
+              },
+            }
+          : {
+              results: [
+                {
+                  ...hit,
+                  snippet: "公开导览",
+                  summary: "not emitted",
+                  content: "not emitted",
+                },
+              ],
+            },
+      );
+    };
+    const search = createWebSearch(fetcher);
+    assert.deepEqual(await search(source, key, query, 2), {
+      protocol: 1,
+      source: `host:${source}`,
+      status: "ok",
+      hits: [
+        {
+          title: "故宫博物院",
+          url: "https://www.dpm.org.cn/Visit.html",
+          snippet: "公开导览",
+        },
+      ],
+    });
+    assert.equal(calls, 1);
     assert.equal(
-      source.methods.filter((name) => name === "tools/call").length,
+      (await search(source, "", query, 2)).status,
+      "credentials_unavailable",
+    );
+    assert.equal(
+      (await search(source, key, "中".repeat(501), 2)).status,
+      "invalid_query",
+    );
+    assert.equal(calls, 1);
+  }
+});
+
+test("HTTP auth and billing failures never downgrade; cooldown stays isolated by credential and provider", async () => {
+  let calls = 0;
+  let clock = 10_000;
+  const limitedKey = "fixture-limited-key";
+  const search = createWebSearch(
+    async (url, init) => {
+      calls++;
+      const headers = new Headers(init?.headers);
+      if (
+        headers.get("authorization") === `Bearer ${limitedKey}` &&
+        url === "https://api.deepseek.com/v1/tools/search"
+      )
+        return new Response(null, {
+          status: 429,
+          headers: { "retry-after": "60" },
+        });
+      if (headers.get("authorization") === "Bearer fixture-no-credit")
+        return new Response("do not expose response", { status: 402 });
+      if (headers.get("x-api-key") === "fixture-refused-by-exa")
+        return new Response("fixture-refused-by-exa", { status: 401 });
+      return Response.json(
+        url === "https://api.firecrawl.dev/v2/search"
+          ? { success: true, data: { web: [] } }
+          : { results: [] },
+      );
+    },
+    () => clock,
+  );
+  assert.equal(
+    (await search("deepseek", limitedKey, "query", 2)).retry_after_seconds,
+    60,
+  );
+  assert.equal(
+    (await search("deepseek", limitedKey, "query", 2)).status,
+    "rate_limited",
+  );
+  assert.equal(calls, 1);
+  assert.equal(
+    (await search("firecrawl", limitedKey, "query", 2)).status,
+    "ok",
+  );
+  assert.equal(
+    (await search("deepseek", "fixture-other-key", "query", 2)).status,
+    "ok",
+  );
+  assert.equal(
+    (await search("firecrawl", "fixture-no-credit", "query", 2)).status,
+    "insufficient_credits",
+  );
+  assert.equal(
+    (await search("exa", "fixture-refused-by-exa", "query", 2)).status,
+    "auth_failed",
+  );
+  assert.equal(calls, 5);
+  clock += 60_000;
+  await search("deepseek", limitedKey, "query", 2);
+  assert.equal(calls, 6);
+});
+
+test("JSON adapters reject false empty results, large bodies, and echoed credentials", async () => {
+  const key = "fixture-secret-that-must-not-be-returned";
+  for (const [response, status] of [
+    [() => Response.json({ success: true, data: {} }), "invalid_response"],
+    [() => Response.json({ success: false, error: key }), "unavailable"],
+    [
+      () => Response.json({ success: true, data: { web: [null] } }),
+      "invalid_response",
+    ],
+    [() => Response.json({ padding: key.repeat(32_000) }), "invalid_response"],
+    [
+      () =>
+        Response.json({
+          success: true,
+          data: {
+            web: [
+              { url: "https://example.com", title: "Title", description: key },
+            ],
+          },
+        }),
+      "invalid_response",
+    ],
+  ] as const) {
+    const result = await createWebSearch(async () => response())(
+      "firecrawl",
+      key,
+      "query",
       1,
     );
+    assert.equal(result.status, status);
+    assert.deepEqual(result.hits, []);
+    assert.equal(JSON.stringify(result).includes(key), false);
   }
 });
 
@@ -219,22 +367,19 @@ const envelope = {
   },
 };
 
-test("Host search requires the current Platform scope and forwards no route or input", async () => {
+test("Host tool dispatch passes only a validated source request to the Platform authority handler", async () => {
   let permitted = false;
   let calls = 0;
   const search = new AgentTools({
     token: "fixture-host-control-token",
-    async resolveScope(route, allowDelegated) {
-      assert.deepEqual(route, invocation);
-      assert.equal(allowDelegated, false);
-      return {
-        platform: permitted,
-        projectId: "desk",
-        access: { principalId: "principal-1", actantId: "agent-1" },
-      };
+    async resolveScope() {
+      throw new Error("web search uses its own verified input authority");
     },
-    async webSearch(query, limit) {
+    async webSearch(route, provider, query, limit) {
+      assert.deepEqual(route, invocation);
+      if (!permitted) throw new Error("当前会话不能调用此搜索来源。");
       calls++;
+      assert.equal(provider, "exa");
       assert.equal(query, "故宫 开放时间");
       assert.equal(limit, 3);
       return { protocol: 1, source: "host:exa", status: "ok", hits: [] };

@@ -60,10 +60,14 @@ import {
 import { parseWireJson } from "../../cognitive-app-sdk/src/protocol.js";
 import { conversationSearchToolSchema } from "../../core/src/conversation-search.js";
 import {
-  anonymousWebSearchEnabled,
-  anonymousWebSearchSource,
-  searchAnonymousWeb,
-} from "./keyless-web-search.js";
+  nativeWebSearchSources,
+  type WebSearchReply,
+} from "./web-search-providers.js";
+import {
+  webSearchProviderSchema,
+  type WebSearchProvider,
+} from "../../core/src/web-search-settings.js";
+import type { WebSearch } from "./web-search.js";
 
 const workTaskSchema = z.discriminatedUnion("action", [
   z
@@ -521,7 +525,14 @@ const nativeWebSearchEnvelope = z
         search: z
           .object({
             protocol: z.literal(1),
-            source: z.literal(anonymousWebSearchSource.namespace),
+            source: z.string().max(20).transform((value, ctx) => {
+              const provider = value.startsWith("host:")
+                ? webSearchProviderSchema.safeParse(value.slice(5))
+                : null;
+              if (provider?.success) return provider.data;
+              ctx.addIssue({ code: "custom", message: "未知网页搜索来源。" });
+              return z.NEVER;
+            }),
             query: z
               .string()
               .trim()
@@ -773,13 +784,10 @@ export function prepareHostTools(
     formats: workInputFormats,
     tools,
     read_sources: [{ ...nativeObjectsReadSource, transport: tools[0] }],
-    ...(anonymousWebSearchEnabled()
-      ? {
-          search_sources: [
-            { ...anonymousWebSearchSource, transport_tool: objectToolName },
-          ],
-        }
-      : {}),
+    search_sources: nativeWebSearchSources.map((source) => ({
+      ...source,
+      transport_tool: objectToolName,
+    })),
   });
   const temporary = path + "." + randomBytes(6).toString("hex");
   writeFileSync(temporary, value, { mode: 0o600, flag: "wx" });
@@ -803,7 +811,12 @@ export type AgentToolOptions = {
   };
   platformInput?: (route: HostInvocation) => Promise<unknown>;
   platformAgent?: PlatformAgentTools;
-  webSearch?: typeof searchAnonymousWeb;
+  webSearch?: (
+    route: HostInvocation,
+    provider: WebSearchProvider,
+    query: string,
+    limit: number,
+  ) => Promise<WebSearchReply>;
 };
 
 /** Runtime routing and protocol validation only; all business data belongs to
@@ -932,12 +945,8 @@ export class AgentTools {
   ) {
     const search = this.options.webSearch;
     if (!search) throw new DomainError("forbidden", "当前宿主未启用公网搜索。");
-    const scope = await this.options.resolveScope(envelope.invocation, false);
-    if (!scope.platform || scope.delegatedReaderContextId)
-      throw new DomainError("forbidden", "当前会话不能调用此搜索来源。");
-    const { query, limit } = envelope.arguments.search;
-    // Never forward the invocation, original input, attachments or cookies.
-    return search(query, limit);
+    const { source, query, limit } = envelope.arguments.search;
+    return search(envelope.invocation, source, query, limit);
   }
   private async callNativeRead(
     envelope: z.infer<typeof nativeObjectsReadEnvelope>,
@@ -1202,12 +1211,22 @@ export function runtimeAgentTools(
     localFiles?: import("./local-files.js").LocalFiles;
     readerOcr?: import("./reader-ocr.js").ReaderOcr;
     bookmarkDomain?: AgentToolOptions["bookmarkDomain"];
+    webSearch?: WebSearch;
   } = {},
 ): AgentTools {
-  const { browser, localFiles, readerOcr, bookmarkDomain } = capabilities;
+  const { browser, localFiles, readerOcr, bookmarkDomain, webSearch } = capabilities;
   return new AgentTools({
     token,
-    webSearch: anonymousWebSearchEnabled() ? searchAnonymousWeb : undefined,
+    webSearch: webSearch
+      ? (route, provider, query, limit) =>
+          platformDomain.authority.withInvocation(
+            route,
+            async (actor, scope) => {
+              await runtime.verifyPlatformToolContext(route, scope.projectId);
+              return webSearch.search(actor, provider, query, limit);
+            },
+          )
+      : undefined,
     resolveScope: (route, allowDelegatedReader) =>
       runtime.toolScope(route, allowDelegatedReader),
     localFiles,

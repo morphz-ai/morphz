@@ -767,3 +767,17 @@ CREATE INDEX task_run_links_stop_pending ON task_run_links(tenant_id, sequence) 
 CREATE INDEX task_run_links_control_pending ON task_run_links(tenant_id, sequence) WHERE bridge_control_pending IS NOT NULL;
 CREATE INDEX task_run_links_watched ON task_run_links(tenant_id, sequence) WHERE bridge_paused = 0 AND bridge_source_stopped = 0 AND bridge_stop_requested = 0 AND bridge_control_pending IS NULL;
 -- END performance-indexes-v13
+
+-- BEGIN web-search-settings-v14
+CREATE TABLE web_search_settings (
+  tenant_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK (provider IN ('exa', 'firecrawl', 'deepseek')),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  sealed_key TEXT CHECK (length(sealed_key) BETWEEN 1 AND 1500),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  PRIMARY KEY (tenant_id, principal_id, provider),
+  CHECK (enabled = 0 OR sealed_key IS NOT NULL),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
+);
+-- END web-search-settings-v14

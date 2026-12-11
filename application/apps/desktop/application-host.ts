@@ -171,6 +171,7 @@ export async function openEmbeddedApplication(
       uiPackages: domains.uiPackages,
       cognitiveApps: domains.cognitiveApps,
       notifications: domains.notifications,
+      webSearch: domains.webSearch,
       platformTaskRuns: domains.taskRuns(runtime),
     });
     const authentication = authenticationFile(profile, store.identity());
@@ -219,6 +220,7 @@ export async function openEmbeddedApplication(
             localFiles: localFiles,
             readerOcr: readerOcr,
             bookmarkDomain: bookmarkAgent,
+            webSearch: domains.webSearch.service,
           },
         ),
       );
@@ -268,6 +270,7 @@ export async function openEmbeddedApplication(
                   localFiles: localFiles,
                   readerOcr: readerOcr,
                   bookmarkDomain: candidateBookmarks,
+                  webSearch: domains!.webSearch.service,
                 },
               ),
             );

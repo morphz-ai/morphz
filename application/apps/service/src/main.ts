@@ -152,6 +152,7 @@ const domains = await openApplicationDomainsHost(
   identity,
   {
     cognitiveApps: cognitiveAppLaunchConfig(),
+    searchCredentialsKey: process.env.MORPHZ_APP_SEARCH_CREDENTIALS_KEY,
     recoverHostedRuntimeSessions: Boolean(rawCloudProxyToken),
     // A proxy credential authenticates requests, not the completeness of the
     // Host-local outbox. A relocated Cloud container can lose that local
@@ -273,6 +274,7 @@ const server = createAppServer(store, {
   uiPackages: domains.uiPackages,
   cognitiveApps: domains.cognitiveApps,
   notifications: domains.notifications,
+  webSearch: domains.webSearch,
   platformTaskRuns: domains.taskRuns(runtime),
   speech: new SpeechService(process.env.DOUBAO_API_KEY),
   agentTools:
@@ -291,6 +293,7 @@ const server = createAppServer(store, {
           {
             browser: browser,
             bookmarkDomain: bookmarkAgent,
+            webSearch: domains.webSearch.service,
           },
         )
       : undefined,

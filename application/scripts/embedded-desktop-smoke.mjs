@@ -58,6 +58,34 @@ try {
     .toEqual({ mode: "local", welcomeCompleted: true, tourCompleted: true });
   assert.equal(page.url(), "morphz://app/");
   assert.equal(await page.evaluate(() => typeof window.require), "undefined");
+  const searchTransport = await page.evaluate(async () => {
+    const bridge = window.morphzDesktop.application;
+    const boot = await bridge.invoke({ id: crypto.randomUUID(), method: "platform.bootstrap" });
+    if (!boot.ok) throw new Error("Failed to open the isolated desktop center");
+    const invoke = (method, params) => bridge.invoke({
+      id: crypto.randomUUID(), method, identityGeneration: boot.value.csrfToken, params,
+    });
+    const initial = await invoke("web-search-settings.read");
+    const key = await invoke("web-search-settings.update", {
+      provider: "exa", action: "save-key", apiKey: "fixture-not-a-provider-key",
+      expectedRevision: 0, commandId: crypto.randomUUID(),
+    });
+    const on = await invoke("web-search-settings.update", {
+      provider: "exa", action: "toggle", enabled: true,
+      expectedRevision: 1, commandId: crypto.randomUUID(),
+    });
+    const removed = await invoke("web-search-settings.update", {
+      provider: "exa", action: "remove-key",
+      expectedRevision: 2, commandId: crypto.randomUUID(),
+    });
+    return { initial, key, on, removed };
+  });
+  assert.ok(searchTransport.initial.ok && searchTransport.initial.value.sources.length === 3);
+  assert.ok(searchTransport.initial.value.sources.every((source) => !source.enabled && !source.hasApiKey));
+  assert.deepEqual(searchTransport.key, { ok: true, value: { provider: "exa", enabled: false, hasApiKey: true, revision: 1 } });
+  assert.deepEqual(searchTransport.on, { ok: true, value: { provider: "exa", enabled: true, hasApiKey: true, revision: 2 } });
+  assert.deepEqual(searchTransport.removed, { ok: true, value: { provider: "exa", enabled: false, hasApiKey: false, revision: 3 } });
+  console.log("Embedded Electron: web-search settings round trip over the real preload/IPC.");
   const state = await page.evaluate(async () => {
     const bridge = window.morphzDesktop.application;
     const boot = await bridge.invoke({
@@ -376,10 +404,16 @@ try {
       state: {},
     });
   }, manifest);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  // The desk no longer has a permanent sidebar item. Reach it through the
+  // current application launcher without dropping the sandbox assertions.
+  const reopenInput = page.locator(".composer-reopen");
+  if (await reopenInput.isVisible()) await reopenInput.click();
+  const expandDock = page.getByRole("button", { name: "展开应用 Dock", exact: true });
+  const allApps = page.getByRole("button", { name: "全部应用", exact: true });
+  if (!(await allApps.isVisible()) && await expandDock.isVisible()) await expandDock.click();
+  await allApps.click();
+  await page.getByRole("button", { name: "在工作台管理应用", exact: true }).click();
+  await page.getByRole("button", { name: "关闭应用管理", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "认知应用工作空间" }),
   ).toBeVisible();

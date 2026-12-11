@@ -24,10 +24,7 @@ import { RuntimeInputSourceError } from "./runtime-input-evidence.js";
 import { PlatformStorageError } from "../../platform/src/store.js";
 import { ReaderStorageError } from "../../reader/src/store.js";
 import { hostToolValidationFailure } from "./host-tool-validation.js";
-import {
-  anonymousWebSearchEnabled,
-  anonymousWebSearchSource,
-} from "./keyless-web-search.js";
+import { nativeWebSearchSources } from "./web-search-providers.js";
 
 const maxRequest = 4 * 1024 * 1024,
   maxResponse = 2 * 1024 * 1024;
@@ -136,16 +133,9 @@ export function prepareLocalHostTools(
       formats: workInputFormats,
       tools,
       read_sources: [{ ...nativeObjectsReadSource, transport: tools[0] }],
-      ...(anonymousWebSearchEnabled()
-        ? {
-            search_sources: [
-              {
-                ...anonymousWebSearchSource,
-                transport_tool: workToolDefinitions[0]!.name,
-              },
-            ],
-          }
-        : {}),
+      search_sources: nativeWebSearchSources.map((source) => ({
+        ...source, transport_tool: workToolDefinitions[0]!.name,
+      })),
     }),
     { flag: "wx", mode: 0o600 },
   );

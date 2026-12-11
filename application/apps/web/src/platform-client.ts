@@ -101,6 +101,7 @@ export const platformBootSchema = z.object({
     localFiles: z.boolean(),
     browserBookmarks: z.boolean(),
     modelSettings: z.boolean(),
+    webSearchSettings: z.literal(true).optional(),
     requestApprovalSettings: z.boolean().optional(),
     cloudWorkspaceProjection: z.literal(true).optional(),
   }),

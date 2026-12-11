@@ -215,6 +215,10 @@ import {
 } from "../../core/src/cognitive-app-document-resource.js";
 
 export type ApplicationOptions = {
+  webSearch?: {
+    authority: HumanPlatformAuthority;
+    service: import("./web-search.js").WebSearch;
+  };
   cognitiveApps?: {
     authority: HumanPlatformAuthority;
     service: CognitiveAppService;
@@ -933,6 +937,7 @@ export class ApplicationSession {
         localFiles: !!this.options.localFiles,
         browserBookmarks: !!this.options.bookmarkDomain,
         modelSettings: this.canManageModelSettings(),
+        ...(this.options.webSearch ? { webSearchSettings: true } : {}),
         requestApprovalSettings: this.canChooseRequestApproval(),
         ...(this.options.cloudWorkspaceProjection ? { cloudWorkspaceProjection: true } : {}),
       },
@@ -1166,6 +1171,43 @@ export class ApplicationSession {
           : {}),
       },
     };
+  }
+  private webSearchDomain() {
+    this.active();
+    const domain = this.options.webSearch;
+    if (!domain)
+      throw new ApplicationUnavailable("此中心不提供网页搜索设置。");
+    return domain;
+  }
+  readWebSearchSettings() {
+    const domain = this.webSearchDomain();
+    return domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) => domain.service.read(actor),
+    );
+  }
+  async updateWebSearchSettings(raw: unknown) {
+    const domain = this.webSearchDomain();
+    // Normalize credential-ingress failures so DB/provider diagnostics never
+    // include a submitted secret or a sealed database parameter.
+    try {
+      return await domain.authority.withSession(
+        this.access,
+        () => this.active(),
+        (actor) => domain.service.control(actor, raw, () => this.active()),
+      );
+    } catch (error) {
+      if (
+        error instanceof DomainError ||
+        error instanceof PlatformStorageError ||
+        error instanceof ZodError
+      )
+        throw error;
+      throw new ApplicationUnavailable(
+        "网页搜索设置保存未确认。可重试原操作；如果持续失败，请检查中心存储及凭据配置。",
+      );
+    }
   }
   private profileDomain() {
     this.active();
@@ -5186,6 +5228,10 @@ export function invokeApplication(
         : session.platformBootstrap(identityGeneration);
     case "profile.read":
       return session.readProfile();
+    case "web-search-settings.read":
+      return session.readWebSearchSettings();
+    case "web-search-settings.update":
+      return session.updateWebSearchSettings(params);
     case "profile.update":
       return session.updateProfile(params);
     case "profile.avatar.set":

@@ -760,6 +760,13 @@ export function createAppServer(
           json(res, 200, await business.readProfile());
           return;
         }
+        if (url.pathname === "/api/platform/web-search-settings") {
+          platformQuery(url, []);
+          if (!applicationTokenMatches(req.headers, requestToken))
+            throw new DomainError("forbidden", "身份已切换，请重新打开设置。");
+          json(res, 200, await business.readWebSearchSettings());
+          return;
+        }
         if (url.pathname === "/api/profile/avatar") {
           const query = platformQuery(url, ["subject", "revision", "variant"]);
           const file = await business.readProfileAvatar({
@@ -2038,6 +2045,16 @@ export function createAppServer(
             message: "请求验证已失效，请重新连接后再试。",
             code: "forbidden",
           });
+          return;
+        }
+        if (url.pathname === "/api/platform/web-search-settings") {
+          platformQuery(url, []);
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const request = await cognitiveJsonBody(req, 4096);
+          json(res, 200, await business.updateWebSearchSettings(request));
           return;
         }
         if (url.pathname === "/api/composer-preferences") {

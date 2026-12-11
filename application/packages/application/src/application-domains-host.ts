@@ -30,6 +30,8 @@ import {
   platformBrowserBookmarkAuthority,
 } from "./browser-bookmark-service.js";
 import { HumanPlatformAuthority } from "./human-platform-authority.js";
+import { WebSearchCredentials } from "../../platform/src/web-search-credentials.js";
+import { WebSearch } from "./web-search.js";
 import { platformObjectsAuthority } from "./document-service.js";
 import { platformScriptStudioAuthority } from "./script-production-service.js";
 import { recoverEmbeddedDirectory } from "./directory-recovery.js";
@@ -267,6 +269,7 @@ export async function openApplicationDomainsHost(
       s3Client?: S3Client;
     };
     cognitiveApps?: CognitiveAppHostOptions;
+    searchCredentialsKey?: string;
   } = {},
 ) {
   const tenantId = workspace.identity();
@@ -334,27 +337,17 @@ export async function openApplicationDomainsHost(
           runtime.principalId(access.principalId) !== runtimePrincipalId
         )
           return null;
-        let project;
-        try {
-          project = await human.withSession(
-            access,
-            () => {},
-            (actor) => platform.getProject(actor, projectId),
-          );
-        } catch (error) {
-          if (
-            error instanceof PlatformStorageError &&
-            ["forbidden", "not_found"].includes(error.code)
-          )
-            return null;
-          throw error;
-        }
-        if (
-          project.deleted_at ||
-          !project.member_principal_ids.includes(access.principalId) ||
-          !project.member_principal_ids.includes(morphzAgentAccess.principalId)
-        )
-          return null;
+        const allowed = await human.withSession(
+          access,
+          () => {},
+          (actor) =>
+            platform.allowsRuntimeProject(
+              actor,
+              projectId,
+              morphzAgentAccess.principalId,
+            ),
+        );
+        if (!allowed) return null;
         return {
           tenantId,
           principalId: access.principalId,
@@ -396,31 +389,20 @@ export async function openApplicationDomainsHost(
               }))
             )
               return null;
-            let project;
-            try {
-              project = await human.withSession(
-                {
-                  principalId: admission.principalId,
-                  actantId: admission.humanActantId,
-                },
-                () => {},
-                (actor) => platform.getProject(actor, admission.projectId),
-              );
-            } catch (error) {
-              if (
-                error instanceof PlatformStorageError &&
-                ["forbidden", "not_found"].includes(error.code)
-              )
-                return null;
-              throw error;
-            }
-            if (
-              !project.member_principal_ids.includes(admission.principalId) ||
-              !project.member_principal_ids.includes(
-                morphzAgentAccess.principalId,
-              )
-            )
-              return null;
+            const allowed = await human.withSession(
+              {
+                principalId: admission.principalId,
+                actantId: admission.humanActantId,
+              },
+              () => {},
+              (actor) =>
+                platform.allowsRuntimeProject(
+                  actor,
+                  admission.projectId,
+                  morphzAgentAccess.principalId,
+                ),
+            );
+            if (!allowed) return null;
             return {
               tenantId,
               principalId: admission.principalId,
@@ -975,6 +957,13 @@ export async function openApplicationDomainsHost(
       readerOriginalStoreId,
     );
     const notifications = new Notifications(platform, human);
+    const webSearch = new WebSearch(
+      platform,
+      new WebSearchCredentials(
+        options.platform?.kind === "postgres" ? undefined : directory,
+        options.searchCredentialsKey,
+      ),
+    );
     cognitiveHost = createCognitiveAppHost({
       tenantId,
       platform,
@@ -1231,6 +1220,7 @@ export async function openApplicationDomainsHost(
         ? { authority: human, service: uiPackages }
         : undefined,
       notifications,
+      webSearch: { authority: human, service: webSearch },
       taskRuns(runtime?: RuntimeBridge) {
         return {
           authority: human,

@@ -365,6 +365,13 @@ export class HttpApplicationClient {
       case "profile.read":
         path = "/api/profile";
         break;
+      case "web-search-settings.read":
+        path = "/api/platform/web-search-settings";
+        break;
+      case "web-search-settings.update":
+        path = "/api/platform/web-search-settings";
+        post(params);
+        break;
       case "profile.update":
         path = "/api/profile";
         post(params);

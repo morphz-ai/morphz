@@ -6031,10 +6031,24 @@ export class RuntimeBridge {
     if (!this.platformAgentScope)
       throw new DomainError("forbidden", "Platform Agent 来源校验不可用。");
     const scope = await this.platformAgentScope(route, allowDelegatedReader);
+    if (!scope.platform)
+      throw new DomainError("forbidden", "工具调用未绑定到已授权的工作范围。");
+    await this.verifyPlatformToolContext(
+      route,
+      scope.projectId,
+      scope.delegatedReaderContextId,
+    );
+    return scope;
+  }
+
+  /** A verified Platform origin still has to bind to this Runtime Context. */
+  async verifyPlatformToolContext(
+    route: HostInvocation,
+    projectId: string,
+    delegatedReaderContextId?: string,
+  ) {
     if (
-      !scope.platform ||
-      (scope.delegatedReaderContextId ?? route.context_id) !==
-        this.contextId(scope.projectId)
+      (delegatedReaderContextId ?? route.context_id) !== this.contextId(projectId)
     )
       throw new DomainError(
         "forbidden",
@@ -6066,7 +6080,6 @@ export class RuntimeBridge {
           "Runtime 当前身份与执行发起身份不符。",
         );
     }
-    return scope;
   }
   /** Runtime reads bytes under the active Job's route and permission profile;
    * Host never opens a Runtime path locally or creates an extra file grant. */

@@ -105,6 +105,8 @@ export const applicationMethods = [
   ...cognitiveAppViewApplicationMethods,
   "platform.bootstrap",
   "profile.read",
+  "web-search-settings.read",
+  "web-search-settings.update",
   "profile.update",
   "profile.avatar.set",
   "profile.avatar.clear",

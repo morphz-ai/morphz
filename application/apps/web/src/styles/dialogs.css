@@ -640,6 +640,37 @@
     min-width: 130px;
   }
 
+  .web-search-settings > header,
+  .web-search-settings .settings-row {
+    margin: 0;
+  }
+
+  .web-search-provider {
+    border-bottom: 1px solid var(--studio-hairline);
+    padding-block: 8px;
+  }
+
+  .web-search-provider .settings-row > span:first-child {
+    flex-basis: 100px;
+  }
+
+  .web-search-provider strong {
+    font-weight: 600;
+  }
+
+  .web-search-key-form {
+    display: grid;
+    gap: 8px;
+    padding-block: 6px;
+  }
+
+  .web-search-key-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   @container (max-width: 560px) {
     .settings-layout {
       grid-template-columns: minmax(0, 1fr);

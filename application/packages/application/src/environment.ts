@@ -5,7 +5,7 @@ import { parseEnv } from "node:util";
 
 // Read configuration only in the center process, not in Vite or the renderer.
 // A project .env is not permission to replace PATH, NODE_OPTIONS or other settings.
-const privateKeys = ["DOUBAO_API_KEY", "MORPHZ_APP_WEB_SEARCH"] as const;
+const privateKeys = ["DOUBAO_API_KEY", "MORPHZ_APP_SEARCH_CREDENTIALS_KEY"] as const;
 
 export function defaultEnvironmentFile(moduleURL = import.meta.url): string {
   const compiled = new URL(moduleURL).pathname.includes("/dist/service/");

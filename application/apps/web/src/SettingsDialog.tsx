@@ -3,6 +3,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Bell,
   Cloud,
+  Globe,
   Keyboard,
   Palette,
   Plug,
@@ -15,6 +16,7 @@ import type { WorkspaceClient } from "./client.js";
 import { ModelSettings } from "./ModelSettings.js";
 import { ConnectionSettings } from "./ConnectionDetails.js";
 import { NotificationPreferences } from "./Notifications.js";
+import { WebSearchSettings } from "./WebSearchSettings.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
 import { CloudWorkspaceSettings } from "./CloudWorkspaceSettings.js";
@@ -36,6 +38,7 @@ export type SettingsSection =
   | "appearance"
   | "input"
   | "notifications"
+  | "web-search"
   | "connection"
   | "cloud";
 
@@ -72,6 +75,9 @@ export function SettingsDialog({
     { id: "appearance" as const, label: "外观", icon: Palette },
     { id: "input" as const, label: "输入", icon: Keyboard },
     { id: "notifications" as const, label: "通知", icon: Bell },
+    ...(client.boot!.capabilities.webSearchSettings
+      ? [{ id: "web-search" as const, label: "网页搜索", icon: Globe }]
+      : []),
     { id: "connection" as const, label: "智能体连接", icon: Plug },
     ...(typeof window !== "undefined" &&
     (window.morphzDesktop?.cloud ||
@@ -94,8 +100,10 @@ export function SettingsDialog({
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [webSearchBusy, setWebSearchBusy] = useState(false);
   const [, setProfileBusy] = useState(false);
-  const busy = modelBusy || connectionBusy || notificationBusy || cloudBusy;
+  const busy =
+    modelBusy || connectionBusy || notificationBusy || cloudBusy || webSearchBusy;
   const content = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null),
     titleId = useId();
@@ -410,6 +418,15 @@ export function SettingsDialog({
               />
             </div>
           )}
+          {active === "web-search" &&
+            client.boot?.capabilities.webSearchSettings && (
+              <WebSearchSettings
+                key={`${client.boot.centerId}:${client.boot.principalId}:${client.boot.csrfToken}`}
+                identityGeneration={client.boot.csrfToken}
+                online={client.online}
+                onBusy={setWebSearchBusy}
+              />
+            )}
           {visited.includes("connection") && (
             <div hidden={active !== "connection"}>
               <ConnectionSettings

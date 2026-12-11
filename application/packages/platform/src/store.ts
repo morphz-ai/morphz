@@ -40,6 +40,14 @@ import {
   notificationIdSchema,
   type NotificationState,
 } from "../../core/src/notification-state.js";
+import {
+  webSearchProviders,
+  webSearchSettingsCommandSchema,
+  webSearchSettingsStateSchema,
+  type WebSearchProvider,
+  type WebSearchSettingsState,
+} from "../../core/src/web-search-settings.js";
+import type { WebSearchCredentials } from "./web-search-credentials.js";
 import { platformSchemaSql } from "./schema.js";
 import { ensureApplicationInstallation } from "./application-installation.js";
 import {
@@ -813,6 +821,23 @@ function validTaskAgentSettings(request: {
 }
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+type WebSearchSettingsRow = {
+  provider: WebSearchProvider;
+  enabled: number;
+  revision: number | string;
+  has_api_key: number;
+};
+function webSearchState(
+  provider: WebSearchProvider,
+  row?: WebSearchSettingsRow,
+): WebSearchSettingsState {
+  return {
+    provider,
+    enabled: row?.enabled === 1,
+    hasApiKey: row?.has_api_key === 1,
+    revision: row ? safeInteger(row.revision, "网页搜索设置修订") : 0,
+  };
 }
 function nullableSafeInteger(value: number | string | null, label: string) {
   return value === null ? null : safeInteger(value, label);
@@ -3019,6 +3044,8 @@ export class PlatformStore {
         "d4b180364680faffd2956dc079b3f0838ef31c9252e2aa975df8d4d05455837d";
       const v12SchemaSha256 =
         "88a8e0c6d44ebca9b1b0789ad108c00cb008d51e3fa4e188ded7f1110fb6c7ab";
+      const v13SchemaSha256 =
+        "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
       if (versions.length > 1)
         throw new PlatformStorageError(
           "conflict",
@@ -3051,7 +3078,8 @@ export class PlatformStore {
           version !== 10 &&
           version !== 11 &&
           version !== 12 &&
-          version !== 13
+          version !== 13 &&
+          version !== 14
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3084,24 +3112,14 @@ export class PlatformStore {
           (version === 10 && installedHash !== v10SchemaSha256) ||
           (version === 11 && installedHash !== v11SchemaSha256) ||
           (version === 12 && installedHash !== v12SchemaSha256) ||
-          (version === 13 && installedHash !== schemaSha256)
+          (version === 13 && installedHash !== v13SchemaSha256) ||
+          (version === 14 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
             "Platform 数据库结构与当前程序不一致，拒绝打开。",
           );
-        if (
-          version !== 4 &&
-          version !== 5 &&
-          version !== 6 &&
-          version !== 7 &&
-          version !== 8 &&
-          version !== 9 &&
-          version !== 10 &&
-          version !== 11 &&
-          version !== 12 &&
-          version !== 13
-        ) {
+        if (version < 4) {
           await q.exec(
             "CREATE INDEX content_by_app_object ON content_entries(tenant_id, app_id, app_object_id, deleted_at, content_id)",
           );
@@ -3287,7 +3305,18 @@ export class PlatformStore {
           await q.exec(platformSchemaSql.slice(begin, end));
           await q.change(
             "UPDATE platform_schema_version SET version=13,schema_sha256=? WHERE version=12 AND schema_sha256=?",
-            [schemaSha256, v12SchemaSha256],
+            [v13SchemaSha256, v12SchemaSha256],
+          );
+        }
+        if (version < 14) {
+          const begin = platformSchemaSql.indexOf("-- BEGIN web-search-settings-v14");
+          const end = platformSchemaSql.indexOf("-- END web-search-settings-v14", begin);
+          if (begin < 0 || end < begin)
+            throw new PlatformStorageError("conflict", "网页搜索设置迁移定义不完整。");
+          await q.exec(platformSchemaSql.slice(begin, end));
+          await q.change(
+            "UPDATE platform_schema_version SET version=14,schema_sha256=? WHERE version=13 AND schema_sha256=?",
+            [schemaSha256, v13SchemaSha256],
           );
         }
         try {
@@ -3306,7 +3335,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(13,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(14,?)",
         [schemaSha256],
       );
     });
@@ -4208,6 +4237,139 @@ export class PlatformStore {
       await this.receipt(q, actor, request.commandId, hash, "profile-avatar", JSON.stringify(result), now, actor.runtimeInputId, false);
       return result;
     });
+  }
+
+  async readWebSearchSettings(access: PlatformActor) {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "网页搜索设置仅供本人查看。");
+    const settings = await this.transaction(async (q) => {
+      const rows = await q.all<WebSearchSettingsRow>(
+        "SELECT provider,enabled,revision,CASE WHEN sealed_key IS NULL THEN 0 ELSE 1 END AS has_api_key FROM web_search_settings WHERE tenant_id=? AND principal_id=? AND provider IN (?,?,?) LIMIT 3",
+        [actor.tenantId, actor.principalId, ...webSearchProviders],
+      );
+      return webSearchProviders.map((provider) =>
+        webSearchState(provider, rows.find((row) => row.provider === provider)),
+      );
+    }, "read");
+    await this.authorize(access);
+    return settings;
+  }
+
+  async updateWebSearchSettings(
+    access: PlatformActor,
+    raw: unknown,
+    credentials: WebSearchCredentials,
+    assertActive: () => void,
+  ): Promise<WebSearchSettingsState> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "网页搜索凭据和开关仅由本人管理。");
+    const request = webSearchSettingsCommandSchema.parse(raw);
+    const { provider, commandId, expectedRevision } = request;
+    const owner = { tenantId: actor.tenantId, principalId: actor.principalId, provider };
+    const identity = [owner, actor.actantId, "web-search-settings", request];
+    const hash = request.action === "save-key"
+      ? credentials.commandHash(owner, identity)
+      : fingerprint(identity);
+    return this.transaction(async (q) => {
+      const previous = await this.replay(q, actor, commandId, hash);
+      assertActive();
+      if (previous !== null)
+        return webSearchSettingsStateSchema.parse(JSON.parse(previous));
+      const current = (
+        await q.all<{ enabled: number; revision: number | string; sealed_key: string | null }>(
+          "SELECT enabled,revision,sealed_key FROM web_search_settings WHERE tenant_id=? AND principal_id=? AND provider=?",
+          [owner.tenantId, owner.principalId, provider],
+        )
+      )[0];
+      const currentRevision = current ? safeInteger(current.revision, "网页搜索设置修订") : 0;
+      if (expectedRevision !== currentRevision || !Number.isSafeInteger(currentRevision + 1))
+        throw new PlatformStorageError("conflict", "网页搜索设置已变化，请重新读取。");
+      let sealed = current?.sealed_key ?? null;
+      let enabled = current?.enabled === 1;
+      switch (request.action) {
+        case "save-key":
+          sealed = credentials.seal(owner, request.apiKey);
+          break;
+        case "remove-key":
+          sealed = null;
+          enabled = false;
+          break;
+        case "toggle":
+          enabled = request.enabled;
+          if (enabled) {
+            if (sealed === null)
+              throw new PlatformStorageError("invalid", "请先保存此来源的 API Key。");
+            credentials.open(owner, sealed);
+          }
+          break;
+      }
+      // The authenticated session may have closed while this command was
+      // waiting. The callback never starts a second SQL transaction.
+      assertActive();
+      const revision = currentRevision + 1;
+      const changed = current
+        ? await q.change(
+            "UPDATE web_search_settings SET enabled=?,sealed_key=?,revision=? WHERE tenant_id=? AND principal_id=? AND provider=? AND revision=?",
+            [Number(enabled), sealed, revision, owner.tenantId, owner.principalId, provider, currentRevision],
+          )
+        : await q.change(
+            "INSERT INTO web_search_settings(tenant_id,principal_id,provider,enabled,sealed_key,revision) VALUES(?,?,?,?,?,?) ON CONFLICT(tenant_id,principal_id,provider) DO NOTHING",
+            [owner.tenantId, owner.principalId, provider, Number(enabled), sealed, revision],
+          );
+      if (changed !== 1)
+        throw new PlatformStorageError("conflict", "网页搜索设置已变化，请重新读取。");
+      assertActive();
+      const receipt = { provider, enabled, hasApiKey: sealed !== null, revision };
+      await this.receipt(
+        q, actor, commandId, hash, "web-search-settings", JSON.stringify(receipt),
+        new Date().toISOString(), null, false,
+      );
+      return receipt;
+    });
+  }
+
+  /** Trusted Host only. Never serialize the credential into a tool response. */
+  async webSearchKeyForInvocation(
+    access: PlatformActor,
+    provider: WebSearchProvider,
+    credentials: WebSearchCredentials,
+  ) {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "agent" || !actor.initiatingHumanActantId)
+      throw new PlatformStorageError("forbidden", "网页搜索缺少已验证的发起人。");
+    const owner = { tenantId: actor.tenantId, principalId: actor.principalId, provider };
+    const saved = await this.transaction(async (q) => {
+      await this.assertMember(q, actor, actor.scopeProjectId!, false);
+      return (await q.all<{ sealed_key: string }>(
+        "SELECT sealed_key FROM web_search_settings WHERE tenant_id=? AND principal_id=? AND provider=? AND enabled=1",
+        [owner.tenantId, owner.principalId, provider],
+      ))[0];
+    }, "read");
+    if (!saved) return null;
+    await this.authorize(access);
+    return credentials.open(owner, saved.sealed_key);
+  }
+
+  /** Prove the two required memberships without materializing the roster. */
+  async allowsRuntimeProject(
+    access: PlatformActor,
+    projectId: string,
+    agentPrincipalId: string,
+  ) {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human") return false;
+    requireId(projectId, "项目标识");
+    requireId(agentPrincipalId, "Agent 标识");
+    return this.transaction(
+      async (q) =>
+        !!(await q.all(
+          "SELECT 1 AS allowed FROM projects p WHERE p.tenant_id=? AND p.project_id=? AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM project_members m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?) AND EXISTS (SELECT 1 FROM project_members m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.project_id AND m.principal_id=?)",
+          [actor.tenantId, projectId, actor.principalId, agentPrincipalId],
+        ))[0],
+      "read",
+    );
   }
 
   private async notificationState(

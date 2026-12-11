@@ -94,6 +94,8 @@ node scripts/connect-local-runtime.mjs <Runtime进程PID> http://127.0.0.1:<Runt
 
 Service 使用 PostgreSQL Platform 时必须配置同一稳定的 `MORPHZ_APP_TENANT_ID`（UUID）。每台 Host 有自己的 `MORPHZ_APP_DATA_DIR` 和本机投递库，不复制其他 Host 的 `workspace.sqlite`；Platform、内置应用私库和云 Store 则指向该中心的同一组共享保存方。已有本机库若绑定另一中心会拒绝启动，不自动改绑。
 
+「设置 → 网页搜索」可按账号配置 Exa、Firecrawl 和 DeepSeek。各来源默认关闭，普通文件搜索不受影响。PostgreSQL 中心如要启用，请给所有 Platform Host 注入同一份 `MORPHZ_APP_SEARCH_CREDENTIALS_KEY`（随机 32 字节的 64 位十六进制编码），并在独立的部署密钥库备份。SQLite 中心首次保存 API Key 时自动生成私有的 `web-search-credentials.key`；`backup:center` 不打包这份主密钥，须独立保护与恢复，否则恢复后要重新填写各来源 Key。此配置不用于独立部署的 Runtime。
+
 已有 `MorphzWork` 数据目录、profile 和 Chromium 分区就地继续使用，不自动搬移；同时发现新旧两份数据时拒绝猜测，要求显式选择。旧 `MORPHZWORK_*` 配置继续兼容，新名称优先（包括显式空字符串）；`MORPHZWORK_TEST_PROFILE` 对应 `MORPHZ_APP_PROFILE`。不要为了改名直接更改运行中的数据路径。
 
 离线备份前正常关闭持有数据库的应用或服务，并备份整个数据目录。不要只复制运行中的 SQLite 主文件而忽略 WAL。桌面草稿和界面偏好属于原 Chromium profile，应在桌面退出后连同 profile 备份；应用数据库备份不包含它们。同一桌面的刷新、正常退出重开可恢复已保存草稿，但不承诺草稿跨设备同步。

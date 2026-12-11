@@ -80,6 +80,11 @@ pub struct SearchHit {
 #[serde(rename_all = "snake_case")]
 pub enum SearchStatus {
     Ok,
+    Disabled,
+    CredentialsUnavailable,
+    AuthFailed,
+    InsufficientCredits,
+    InvalidQuery,
     RateLimited,
     Unavailable,
     InvalidResponse,
@@ -144,7 +149,7 @@ impl Sources {
              Literal UTF-8 file search on the selected execution node. Optional glob, context_lines, case_sensitive, include_hidden.\n\
              Public web: {{\"source\":\"<registered id>\",\"query\":\"public search terms\",\"limit\":5}}. \
              Only the query is sent; do not include private data. Hits are top results, not verified content. Open a hit with read({{\"ref\":hit.ref}}).\n\
-             Registered public sources: {}",
+             Registered public sources (subject to Host settings): {}",
             if sources.is_empty() { "(none)" } else { &sources }
         )
     }
@@ -185,6 +190,27 @@ fn render_page(
         return Err(INVALID.into());
     }
     match reply.status {
+        SearchStatus::Disabled => {
+            return Err(format!(
+                "SEARCH_SOURCE_DISABLED: {source} is turned off; enable it in Platform settings"
+            )
+            .into())
+        }
+        SearchStatus::CredentialsUnavailable => {
+            return Err(format!(
+                "SEARCH_CREDENTIALS_UNAVAILABLE: check the saved API key for {source} in Platform settings"
+            )
+            .into())
+        }
+        SearchStatus::AuthFailed => {
+            return Err(format!("SEARCH_AUTH_FAILED: {source} refused the saved API key").into())
+        }
+        SearchStatus::InsufficientCredits => {
+            return Err(format!("SEARCH_INSUFFICIENT_CREDITS: check the balance for {source}").into())
+        }
+        SearchStatus::InvalidQuery => {
+            return Err(format!("SEARCH_INVALID_QUERY: shorten the search query for {source}").into())
+        }
         SearchStatus::RateLimited => {
             return Err(match reply.retry_after_seconds {
                 Some(secs) => format!(
@@ -236,6 +262,9 @@ mod tests {
 
     #[test]
     fn source_search_requires_explicit_scope_and_bounded_query() {
+        let standalone = Sources::default();
+        assert!(standalone.help().ends_with("(none)"));
+        assert!(standalone.require("host:exa").is_err());
         assert!(SourceArgs::parse(r#"{"query":"hello","paths":["."]}"#)
             .unwrap()
             .is_none());
@@ -273,6 +302,22 @@ mod tests {
             url: url.into(),
             snippet: "Preview".into(),
         };
+        for (status, diagnostic) in [
+            (SearchStatus::Disabled, "SEARCH_SOURCE_DISABLED"),
+            (
+                SearchStatus::CredentialsUnavailable,
+                "SEARCH_CREDENTIALS_UNAVAILABLE",
+            ),
+            (SearchStatus::AuthFailed, "SEARCH_AUTH_FAILED"),
+            (
+                SearchStatus::InsufficientCredits,
+                "SEARCH_INSUFFICIENT_CREDITS",
+            ),
+            (SearchStatus::InvalidQuery, "SEARCH_INVALID_QUERY"),
+        ] {
+            let error = render_page("host:exa", 5, page(status, vec![])).unwrap_err();
+            assert!(error.to_string().starts_with(diagnostic));
+        }
         let result = render_page(
             "host:exa",
             5,
