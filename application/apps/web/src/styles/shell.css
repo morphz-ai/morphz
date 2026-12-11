@@ -2778,40 +2778,53 @@
   @media (max-width: 560px) {
     .app:not([data-ambient-backdrop]),
     .app.sidebar-hidden:not([data-ambient-backdrop]) {
-      --solid-mobile-edge: light-dark(#ffffff, #121214);
+      --solid-mobile-edge: var(
+        --studio-browser-chrome,
+        light-dark(#ffffff, #000000)
+      );
       --solid-mobile-top-feather: linear-gradient(
         180deg,
         var(--solid-mobile-edge) 0px,
-        color-mix(in srgb, var(--solid-mobile-edge) 72%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 6px),
+        color-mix(in srgb, var(--solid-mobile-edge) 68%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 8px),
         color-mix(in srgb, var(--solid-mobile-edge) 38%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 20px),
-        color-mix(in srgb, var(--solid-mobile-edge) 12%, transparent)
-          calc(env(safe-area-inset-top, 0px) + 38px),
-        transparent calc(env(safe-area-inset-top, 0px) + 56px)
+          calc(env(safe-area-inset-top, 0px) + 22px),
+        color-mix(in srgb, var(--solid-mobile-edge) 16%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 42px),
+        color-mix(in srgb, var(--solid-mobile-edge) 4%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 60px),
+        transparent calc(env(safe-area-inset-top, 0px) + 72px)
       );
       --solid-mobile-bottom-feather: linear-gradient(
         0deg,
         var(--solid-mobile-edge) 0px,
-        color-mix(in srgb, var(--solid-mobile-edge) 76%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 8px),
+        color-mix(in srgb, var(--solid-mobile-edge) 72%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 10px),
         color-mix(in srgb, var(--solid-mobile-edge) 42%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 24px),
-        color-mix(in srgb, var(--solid-mobile-edge) 14%, transparent)
-          calc(env(safe-area-inset-bottom, 0px) + 44px),
-        transparent calc(env(safe-area-inset-bottom, 0px) + 64px)
+          calc(env(safe-area-inset-bottom, 0px) + 26px),
+        color-mix(in srgb, var(--solid-mobile-edge) 18%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 48px),
+        color-mix(in srgb, var(--solid-mobile-edge) 5%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 68px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 84px)
       );
-      background: var(--studio-canvas);
+      background: var(--solid-mobile-edge);
     }
 
     .app:not([data-ambient-backdrop]) > .workspace {
       background: var(--studio-canvas);
     }
 
-    .app:not([data-ambient-backdrop]) .workspace > .topbar,
-    .app:not([data-ambient-backdrop]) .workspace-canvas > .topbar,
-    .app:not([data-ambient-backdrop]) .workspace > .workspace-body,
-    .app:not([data-ambient-backdrop]) .workspace-canvas > .workspace-body {
+    .app:not([data-ambient-backdrop])
+      :is(
+        .workspace > .topbar,
+        .workspace-canvas > .topbar,
+        .workspace > .workspace-body,
+        .workspace-canvas > .workspace-body,
+        .composer-dock,
+        .object-paper,
+        .collaboration
+      ) {
       background: transparent;
     }
 

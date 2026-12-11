@@ -743,15 +743,15 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
   for (const solidMode of [
     {
       themeLabel: "亮色",
-      hex: "#ffffff",
-      rgb: "rgb(255, 255, 255)",
-      edgeRgb: "rgb(255, 255, 255)",
+      chromeHex: "#ffffff",
+      chromeRgb: "rgb(255, 255, 255)",
+      canvasRgb: "rgb(255, 255, 255)",
     },
     {
       themeLabel: "暗色",
-      hex: "#1b1b1f",
-      rgb: "rgb(27, 27, 31)",
-      edgeRgb: "rgb(18, 18, 20)",
+      chromeHex: "#000000",
+      chromeRgb: "rgb(0, 0, 0)",
+      canvasRgb: "rgb(27, 27, 31)",
     },
   ]) {
     await setAppearance(solidMode.themeLabel, false);
@@ -763,6 +763,7 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
       const canvasStyle = getComputedStyle(
         document.querySelector(".workspace-canvas")!,
       );
+      const composerDock = document.querySelector(".composer-dock");
       return {
         themeColor: meta?.content ?? null,
         chromeVar: root.style.getPropertyValue("--studio-browser-chrome").trim(),
@@ -772,21 +773,27 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
           .backgroundColor,
         canvasBg: canvasStyle.backgroundColor,
         canvasBgImage: canvasStyle.backgroundImage,
+        composerDockBg: composerDock
+          ? getComputedStyle(composerDock).backgroundColor
+          : null,
       };
     });
 
-    expect(solidMetrics.themeColor).toBe(solidMode.hex);
-    expect(solidMetrics.chromeVar).toBe(solidMode.hex);
-    expect(solidMetrics.htmlBg).toBe(solidMode.rgb);
-    expect(solidMetrics.bodyBg).toBe(solidMode.rgb);
-    expect(solidMetrics.appBg).toBe(solidMode.rgb);
-    expect(solidMetrics.canvasBg).toBe(solidMode.rgb);
+    expect(solidMetrics.themeColor).toBe(solidMode.chromeHex);
+    expect(solidMetrics.chromeVar).toBe(solidMode.chromeHex);
+    expect(solidMetrics.htmlBg).toBe(solidMode.chromeRgb);
+    expect(solidMetrics.bodyBg).toBe(solidMode.chromeRgb);
+    expect(solidMetrics.appBg).toBe(solidMode.chromeRgb);
+    expect(solidMetrics.canvasBg).toBe(solidMode.canvasRgb);
     expect(solidMetrics.canvasBgImage).toContain(
-      `linear-gradient(${solidMode.edgeRgb} 0px`,
+      `linear-gradient(${solidMode.chromeRgb} 0px`,
     );
-    expect(solidMetrics.canvasBgImage).toContain("56px)");
+    expect(solidMetrics.canvasBgImage).toContain("72px)");
     expect(solidMetrics.canvasBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
-    expect(solidMetrics.canvasBgImage).toContain("64px)");
+    expect(solidMetrics.canvasBgImage).toContain("84px)");
+    if (solidMetrics.composerDockBg !== null) {
+      expect(solidMetrics.composerDockBg).toBe("rgba(0, 0, 0, 0)");
+    }
   }
 
   await page.setViewportSize({ width: 1440, height: 860 });

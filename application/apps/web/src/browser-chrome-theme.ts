@@ -24,7 +24,7 @@ export function resolveBrowserChromeColor({
     return effectiveDark ? "#000000" : "#f3f6fa";
   }
   if (compactViewport) {
-    return effectiveDark ? "#1b1b1f" : "#ffffff";
+    return effectiveDark ? "#000000" : "#ffffff";
   }
   return effectiveDark ? "#121214" : "#ececef";
 }
