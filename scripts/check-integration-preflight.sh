@@ -25,7 +25,8 @@ python3 -B -m unittest discover -s scripts/tests -p test_release_ci.py -q
   node --test \
     ../scripts/tests/application-cognitive-ci-setup.test.mjs \
     ../scripts/tests/application-electron-ci-setup.test.mjs \
-    ../scripts/tests/application-runtime-ci-coverage.test.mjs
+    ../scripts/tests/application-runtime-ci-coverage.test.mjs \
+    ../scripts/tests/ci-ubuntu-archives.test.mjs
 )
 dashboard_changed=$(git diff --name-only "$base" HEAD -- \
   dashboard/ application/packages/core/ sdk/typescript/ third_party/npm/)

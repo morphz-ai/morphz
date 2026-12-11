@@ -1,0 +1,18 @@
+name: Use the hosted runner's Ubuntu archives
+description: Restrict APT dependency setup to the runner's signed Ubuntu sources for this disposable job.
+runs:
+  using: composite
+  steps:
+    - name: Select the Ubuntu archive for all APT subprocesses
+      shell: bash
+      run: |
+        if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != Linux ]]; then
+          echo 'This APT configuration is only for disposable GitHub-hosted Ubuntu jobs.' >&2
+          exit 1
+        fi
+        test -s /etc/apt/sources.list.d/ubuntu.sources
+        test -r /usr/share/keyrings/ubuntu-archive-keyring.gpg
+        # Playwright also invokes apt-get under sudo; an environment override
+        # or apt-get flags on the workflow's explicit command would miss it.
+        sudo install -o root -g root -m 0644 -- \
+          "$GITHUB_ACTION_PATH/ubuntu-archives.conf" /etc/apt/apt.conf.d/zz-morphz-ci-ubuntu-archives

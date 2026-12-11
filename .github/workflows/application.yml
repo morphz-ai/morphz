@@ -100,7 +100,7 @@ jobs:
         timeout-minutes: 8
         run: npm ci --prefix ../dashboard --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000 --fetch-timeout=90000
       - name: Verify independent SDK cache preparation in every full-test job
-        run: node --test ../scripts/tests/application-cognitive-ci-setup.test.mjs ../scripts/tests/application-electron-ci-setup.test.mjs ../scripts/tests/application-runtime-ci-coverage.test.mjs
+        run: node --test ../scripts/tests/application-cognitive-ci-setup.test.mjs ../scripts/tests/application-electron-ci-setup.test.mjs ../scripts/tests/application-runtime-ci-coverage.test.mjs ../scripts/tests/ci-ubuntu-archives.test.mjs
       - name: Prepare pinned Electron before parallel test imports
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
@@ -111,6 +111,7 @@ jobs:
         run: python3 -m unittest discover -s ../scripts/tests -p test_npm_license_records.py -v
       - run: python3 ../scripts/generate-third-party-licenses.py application --check
       - run: npm run build
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 lsof xvfb xauth
       - name: Verify historical SQLite cleanup safety boundaries
         run: node --test ../scripts/tests/prune-orphan-test-sqlite.test.mjs
@@ -193,6 +194,7 @@ jobs:
         timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 lsof xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npx playwright install --with-deps chrome
@@ -294,6 +296,7 @@ jobs:
         timeout-minutes: 8
       - name: Prepare exact independent SDK and author dependencies
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npm run build
@@ -515,6 +518,7 @@ jobs:
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - run: npm run build
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16
       - name: Verify cognitive CI completion, omission and redaction gates
         run: npm test -- tests/ci-cognitive-runtime.test.ts
@@ -565,6 +569,7 @@ jobs:
         uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - run: npm --prefix application run build
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16
       - name: Run the actual Runtime annotation, nested-thread, Profile and notification contracts
         env:

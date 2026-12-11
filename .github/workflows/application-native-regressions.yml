@@ -99,6 +99,7 @@ jobs:
           cache: npm
           cache-dependency-path: application/package-lock.json
       - run: npm ci
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth
       - run: npx playwright install --with-deps chrome
       - name: Reproduce every remaining full Web failure without retries
@@ -145,6 +146,7 @@ jobs:
       - uses: ./.github/actions/setup-test-electron
         timeout-minutes: 8
       - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts --offline
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npm run build

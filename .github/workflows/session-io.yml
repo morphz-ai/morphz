@@ -41,6 +41,7 @@ jobs:
         with:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - name: Prepare isolated PostgreSQL fixtures
         run: |
           sudo apt-get update

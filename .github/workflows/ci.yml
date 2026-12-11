@@ -167,6 +167,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: 1.97.1
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - name: Install native sandbox dependencies without global security changes
         run: |
           sudo apt-get update
@@ -409,6 +410,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: 1.97.1
+      - uses: ./.github/actions/use-ubuntu-ci-archives
       - name: Install native sandbox dependencies without global security changes
         run: |
           sudo apt-get update
