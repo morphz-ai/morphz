@@ -12,6 +12,15 @@ if [[ -n "$(git status --porcelain=v1)" ]]; then
   exit 1
 fi
 
+# A successful Runtime binary build does not type-check integration tests.
+# Check those targets too when Rust sources or build configuration change.
+rust_changed=$(git diff --name-only --no-renames "$base" HEAD -- \
+  ':(glob)**/*.rs' ':(glob)**/Cargo.toml' ':(glob)**/Cargo.lock' \
+  .cargo/ rust-toolchain rust-toolchain.toml)
+if [[ -n "$rust_changed" ]]; then
+  bash scripts/cargo-dev.sh check --locked --workspace --all-targets --all-features
+fi
+
 # Check the generated spec against the candidate's compiled routes and types
 # before any push starts the full hosted Runtime inventory.
 bash scripts/cargo-dev.sh run --locked -p morphz --features remote-store --bin morphz-api-docs -- --check
