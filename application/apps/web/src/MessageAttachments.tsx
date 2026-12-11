@@ -403,8 +403,7 @@ export function MessageAttachments({
             className="composer-drop-hint composer-drop-hint-content"
             style={{ height: dropHint.contentHeight - 8 }}
             data-current={dropHint.over === "attachment" || undefined}
-            data-paired={!!dropHint.composer || undefined}
-            data-shallow={dropHint.contentHeight < 145 || undefined}
+            data-shallow={dropHint.contentHeight < 180 || undefined}
             aria-hidden="true"
           >
             <div className="composer-drop-caption">

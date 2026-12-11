@@ -113,6 +113,24 @@ test("消息区和输入框各自高亮；离开内容区清除提示，附件�
     "data-current",
     "true",
   );
+  // Both entire regions remain visible as destinations while the input is active.
+  const inactiveContent = page.locator(".composer-drop-hint-content");
+  await expect(inactiveContent).not.toHaveAttribute("data-current");
+  await expect(inactiveContent).not.toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  const upper = (await inactiveContent.boundingBox())!;
+  const panel = (await page.locator(".primary-panel").boundingBox())!;
+  const inputArea = (await composer.boundingBox())!;
+  expect(upper.width).toBeGreaterThan(panel.width * 0.97);
+  expect(upper.height).toBeGreaterThan((inputArea.y - panel.y) * 0.95);
+  expect(upper.y + upper.height).toBeLessThanOrEqual(inputArea.y);
+  const lower = (await page
+    .locator(".composer-drop-hint-local")
+    .boundingBox())!;
+  expect(lower.width).toBeGreaterThan(inputArea.width * 0.98);
+  expect(lower.height).toBeGreaterThan(inputArea.height * 0.98);
   await dragFiles(page, files, { event: "dragenter", target: "button" });
   await dragFiles(page, files, { event: "dragleave", target: "input" });
   await expect(composer).toHaveAttribute("data-file-drop", "choose");
