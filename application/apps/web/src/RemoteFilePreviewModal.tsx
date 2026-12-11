@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SessionExecutionTarget } from "../../../packages/core/src/session-permissions.js";
 import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
-import { BrowserHtmlPreview } from "./BrowserHtmlPreview.js";
-import { HtmlPreviewFrame } from "./HtmlPreviewDialog.js";
+import {
+  BrowserHtmlPreview,
+  StaticBrowserHtmlPreview,
+} from "./BrowserHtmlPreview.js";
 import {
   inlineFileTextLimit,
   type BrowserFilePreview,
@@ -88,7 +90,9 @@ function formatBytes(bytes: number): string {
 }
 
 function baseMime(mediaType: string): string {
-  return mediaType.split(";")[0]?.trim().toLowerCase() ?? "application/octet-stream";
+  return (
+    mediaType.split(";")[0]?.trim().toLowerCase() ?? "application/octet-stream"
+  );
 }
 
 function decodeUtf8Text(bytes?: Uint8Array): string | null {
@@ -168,8 +172,13 @@ export function RemoteFilePreviewModal({
       mime === "image/svg+xml"
     ) {
       if ("blob" in file && file.interactiveHtml)
-        return { kind: "browser-html" as const, source: file.interactiveHtml, html: file.html };
-      if ("blob" in file && file.html !== undefined) return { kind: "html" as const, html: file.html };
+        return {
+          kind: "browser-html" as const,
+          source: file.interactiveHtml,
+          html: file.html,
+        };
+      if ("blob" in file && file.html !== undefined)
+        return { kind: "html" as const, html: file.html };
       const text = decodeUtf8Text(bytes);
       return text !== null
         ? { kind: "source-safe" as const, text }
@@ -214,7 +223,11 @@ export function RemoteFilePreviewModal({
   };
 
   const handleCopyText = async () => {
-    if (!previewKind || !("text" in previewKind) || typeof previewKind.text !== "string") {
+    if (
+      !previewKind ||
+      !("text" in previewKind) ||
+      typeof previewKind.text !== "string"
+    ) {
       return;
     }
     try {
@@ -290,19 +303,6 @@ export function RemoteFilePreviewModal({
             </DialogDescription>
           ) : null}
         </div>
-        {previewKind &&
-        (previewKind.kind === "text" || previewKind.kind === "source-safe") &&
-        previewKind.text ? (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="mr-7 shrink-0"
-            onClick={() => void handleCopyText()}
-          >
-            {copied ? "已复制" : "复制内容"}
-          </Button>
-        ) : null}
         <DialogClose onClick={onClose} aria-label="关闭" />
       </DialogHeader>
 
@@ -336,7 +336,10 @@ export function RemoteFilePreviewModal({
             ) : null}
             {previewKind.kind === "html" ? (
               <div className="h-[61vh] overflow-hidden rounded-lg border border-border/50">
-                <HtmlPreviewFrame html={previewKind.html} title={file.name} />
+                <StaticBrowserHtmlPreview
+                  html={previewKind.html}
+                  title={file.name}
+                />
               </div>
             ) : null}
             {previewKind.kind === "image" && blobUrl ? (
@@ -357,7 +360,8 @@ export function RemoteFilePreviewModal({
                   className="h-[66vh] w-full rounded-lg border border-border/50 bg-white"
                 />
                 <p className="text-[11px] text-ink-tertiary">
-                  如当前浏览器未内联显示 PDF，请点击下方“下载文件”在本地阅读器中查看。
+                  如当前浏览器未内联显示
+                  PDF，请点击下方“下载文件”在本地阅读器中查看。
                 </p>
               </div>
             ) : null}
@@ -381,7 +385,8 @@ export function RemoteFilePreviewModal({
             {previewKind.kind === "source-safe" ? (
               <div className="flex flex-col gap-2">
                 <div className="rounded-md border border-warning/25 bg-warning/8 px-3 py-1.5 text-[11px] text-ink-secondary">
-                  为避免脚本执行风险，HTML / SVG 文件在浏览器中以源码只读视图展示；如需渲染可下载后查看。
+                  为避免脚本执行风险，HTML / SVG
+                  文件在浏览器中以源码只读视图展示；如需渲染可下载后查看。
                 </div>
                 <pre className="max-h-[60vh] overflow-auto rounded-lg border border-border/50 bg-surface-subtle/60 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-ink">
                   {previewKind.text}
@@ -397,7 +402,9 @@ export function RemoteFilePreviewModal({
 
             {previewKind.kind === "binary" ? (
               <div className="rounded-lg border border-border/50 bg-surface-subtle/40 p-4 text-xs text-ink-secondary">
-                <p className="text-sm font-medium text-ink">暂不支持在线直接预览该文件格式</p>
+                <p className="text-sm font-medium text-ink">
+                  暂不支持在线直接预览该文件格式
+                </p>
                 <dl className="mt-3 grid grid-cols-[88px_1fr] gap-y-1.5 font-mono text-[11px]">
                   <dt className="text-ink-tertiary">文件名</dt>
                   <dd className="truncate text-ink">{file.name}</dd>
@@ -431,7 +438,9 @@ export function RemoteFilePreviewModal({
         ) : null}
         {file && blobUrl ? (
           <Button
-            variant={previewKind?.kind === "browser-html" ? "secondary" : "primary"}
+            variant={
+              previewKind?.kind === "browser-html" ? "secondary" : "primary"
+            }
             size="sm"
             onClick={handleDownload}
           >

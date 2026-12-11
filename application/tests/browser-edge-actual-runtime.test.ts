@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { _electron, chromium, expect } from "@playwright/test";
+import { _electron, chromium, expect, webkit } from "@playwright/test";
 import {
   executionFilesSchema,
   importedFilePath,
@@ -648,6 +648,42 @@ test(
         .first()
         .click();
 
+      const shellUrl = (url: URL) =>
+        url.hostname.endsWith("." + previewDomain) && url.pathname === "/";
+      const requestedFallbackDocuments: string[] = [];
+      const watchFallback = (request: import("@playwright/test").Request) => {
+        const path = new URL(request.url()).pathname;
+        if (path === "/html-preview-frame.html" || path.startsWith("/content/"))
+          requestedFallbackDocuments.push(path);
+      };
+      await page.route(shellUrl, (route) => route.abort());
+      page.on("request", watchFallback);
+      await page.setViewportSize({ width: 393, height: 852 });
+      await page
+        .getByRole("button", { name: "打开互动报告", exact: true })
+        .click();
+      await expect(
+        dialog.getByText("互动预览暂不可用，已显示静态内容。", { exact: true }),
+      ).toBeVisible({ timeout: 12_000 });
+      await expect(
+        dialog.frameLocator("iframe[srcdoc]").getByRole("heading", {
+          name: "浏览器统计报告",
+        }),
+      ).toBeVisible();
+      assert.deepEqual(requestedFallbackDocuments, []);
+      if (screenshotDir) {
+        await page.screenshot({
+          path: join(screenshotDir, "browser-preview-static-mobile.png"),
+        });
+      }
+      await dialog
+        .getByRole("button", { name: "关闭", exact: true })
+        .first()
+        .click();
+      page.off("request", watchFallback);
+      await page.unroute(shellUrl);
+      await page.setViewportSize({ width: 1280, height: 820 });
+
       await input.fill(wasmText);
       await drop("drop", {
         filename: moduleName,
@@ -968,6 +1004,152 @@ test(
     } finally {
       await browser.close();
       await previewHost.close();
+      await fixture.close();
+    }
+  },
+);
+
+test(
+  "Browser Edge sends local PNG bytes as a model image and displays one copy action for local text",
+  { skip: process.env.MORPHZ_BROWSER_EDGE_E2E !== "1", timeout: 70_000 },
+  async () => {
+    const imageBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=";
+    const inputText = "请读取浏览器工作区里的 PNG。";
+    type BrowserFile = Extract<ExecutionFile, { kind: "browser" }>;
+    let image: BrowserFile | undefined;
+    let note: BrowserFile | undefined;
+    let issuedRead = false;
+    let receivedImage = false;
+    const filePath = (file: BrowserFile) =>
+      "/workspace/imports/" + file.id + "/source";
+    const fixture = await profileActualTransportFixture({
+      deterministicTool(request) {
+        const wire = JSON.stringify(request.messages);
+        if (!image || !note || !wire.includes(inputText)) return;
+        if (!issuedRead) {
+          issuedRead = true;
+          return {
+            name: "read",
+            arguments: { target: image.targetId, path: filePath(image) },
+          };
+        }
+        receivedImage =
+          wire.includes('"type":"image_url"') &&
+          wire.includes("data:image/png;base64," + imageBase64);
+        return {
+          text: receivedImage
+            ? "[打开测试文本](morphz://file/" +
+              note.targetId +
+              "?path=" +
+              encodeURIComponent(filePath(note)) +
+              ")"
+            : "BROWSER_IMAGE_MISSING",
+        };
+      },
+    });
+    const browserEngine =
+      process.env.MORPHZ_BROWSER_EDGE_TEST_BROWSER === "webkit"
+        ? webkit
+        : chromium;
+    const options = {
+      viewport: { width: 1280, height: 820 },
+      colorScheme: "dark" as const,
+      ...(browserEngine === webkit ? { isMobile: true, hasTouch: true } : {}),
+    };
+    const browser =
+      browserEngine === webkit ? undefined : await chromium.launch();
+    const context = browser
+      ? await browser.newContext(options)
+      : await webkit.launchPersistentContext(
+          join(fixture.runtimeRoot, "webkit-profile"),
+          options,
+        );
+    try {
+      const page = await context.newPage();
+      const attachments: string[] = [];
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "POST") return;
+        if (path.includes("/attachments")) attachments.push(path);
+        if (path !== "/api/platform/messages") return;
+        const files =
+          executionFilesSchema.safeParse(
+            request.postDataJSON()?.operation?.executionFiles,
+          ).data ?? [];
+        for (const file of files) {
+          if (file.kind !== "browser") continue;
+          if (file.name === "read-in-browser.png") image = file;
+          if (file.name === "browser-note.txt") note = file;
+        }
+      });
+      await page.goto(fixture.origin);
+      const input = page.getByLabel("AI 输入内容");
+      if (!(await input.isVisible())) {
+        await page
+          .getByRole("navigation", { name: "主导航" })
+          .getByRole("button", { name: "对话", exact: true })
+          .click();
+      }
+      await expect(input).toBeVisible();
+      await page.setViewportSize({ width: 393, height: 852 });
+      await expect(input).toBeVisible();
+      await input.fill(inputText);
+      await input.evaluate((element, png) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(
+          new File(
+            [
+              Uint8Array.from(atob(png), (character) =>
+                character.charCodeAt(0),
+              ),
+            ],
+            "read-in-browser.png",
+            { type: "image/png" },
+          ),
+        );
+        dataTransfer.items.add(
+          new File(["只显示一个复制按钮。"], "browser-note.txt", {
+            type: "text/plain",
+          }),
+        );
+        const composer = element.closest(".composer")!;
+        const rect = composer.getBoundingClientRect();
+        element.dispatchEvent(
+          new DragEvent("drop", {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer,
+            clientX: rect.left + rect.width / 4,
+            clientY: rect.top + rect.height / 2,
+          }),
+        );
+      }, imageBase64);
+      await expect(
+        page.getByText("read-in-browser.png", { exact: true }),
+      ).toBeVisible();
+      await input.press("Enter");
+      await page
+        .getByRole("button", { name: "打开测试文本", exact: true })
+        .click({ timeout: 25_000 });
+      assert.equal(receivedImage, true);
+      assert.deepEqual(attachments, []);
+      const modal = page.getByRole("dialog");
+      await expect(modal.getByText("只显示一个复制按钮。")).toBeVisible();
+      await expect(
+        modal.getByRole("button", { name: "复制内容", exact: true }),
+      ).toHaveCount(1);
+      await expect(
+        modal.getByRole("button", { name: "下载文件", exact: true }),
+      ).toBeVisible();
+      const screenshots = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
+      if (screenshots)
+        await page.screenshot({
+          path: join(screenshots, "browser-file-preview-mobile.png"),
+        });
+    } finally {
+      await context.close();
+      await browser?.close();
       await fixture.close();
     }
   },

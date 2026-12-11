@@ -1,9 +1,37 @@
 import { useEffect, useRef, useState } from "react";
 import { browserPreviewDomain } from "../../../packages/core/src/resource-policy.js";
-import { HtmlPreviewFrame } from "./HtmlPreviewDialog.js";
 import type { BrowserPreviewSource } from "./browser-file-preview.js";
 
 const previewTimeoutMs = 8_000;
+
+export function StaticBrowserHtmlPreview({
+  html,
+  title,
+}: {
+  html: string;
+  title: string;
+}) {
+  // Browser file previews supply sanitized markup. Keep the fallback entirely
+  // in this document, even when the hosted preview shell is unavailable.
+  const csp =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+  const srcDoc =
+    '<!doctype html><html><head><meta charset="utf-8">' +
+    '<meta http-equiv="Content-Security-Policy" content="' +
+    csp +
+    '"></head><body>' +
+    html +
+    "</body></html>";
+  return (
+    <iframe
+      title={title}
+      className="html-preview-frame"
+      sandbox=""
+      referrerPolicy="no-referrer"
+      srcDoc={srcDoc}
+    />
+  );
+}
 
 export function BrowserHtmlPreview({
   source,
@@ -105,7 +133,7 @@ export function BrowserHtmlPreview({
       </p>
       {html === undefined ? null : (
         <div className="min-h-0 flex-1">
-          <HtmlPreviewFrame html={html} title={title} />
+          <StaticBrowserHtmlPreview html={html} title={title} />
         </div>
       )}
     </div>

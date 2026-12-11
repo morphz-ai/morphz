@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { z } from "zod";
+import { maxMessageImageBytes } from "../../core/src/message-attachment-policy.js";
 import { hex } from "./identity.js";
 import {
   BrowserEdgeHttpError,
@@ -146,6 +147,74 @@ async function hashFile(file: Blob, signal: AbortSignal) {
     { signal },
   );
   return `sha256:${hex(hasher.digest())}`;
+}
+
+async function readBrowserImage(
+  file: Blob,
+  args: z.infer<typeof textReadArgs>,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  const header = String.fromCharCode(
+    ...new Uint8Array(await file.slice(0, 12).arrayBuffer()),
+  );
+  signal.throwIfAborted();
+
+  let mediaType: string;
+  if (header.startsWith("\x89PNG\r\n\x1a\n")) mediaType = "image/png";
+  else if (header.startsWith("\xff\xd8\xff")) mediaType = "image/jpeg";
+  else if (header.startsWith("GIF87a") || header.startsWith("GIF89a"))
+    mediaType = "image/gif";
+  else if (header.startsWith("RIFF") && header.slice(8) === "WEBP")
+    mediaType = "image/webp";
+  else return;
+
+  if (
+    [args.offset, args.limit, args.start_line, args.end_line].some(
+      (value) => value !== undefined,
+    )
+  )
+    throw new Error("读取图片时请只提供文件路径和可选的文件版本。");
+  if (file.size > maxMessageImageBytes)
+    throw new Error("浏览器工作区的图片读取上限为 6 MB。");
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  signal.throwIfAborted();
+  const digest = "sha256:" + hex(sha256(bytes));
+  if (args.expected_sha256 && !matchingDigest(digest, args.expected_sha256))
+    throw new Error("文件版本已变更。");
+
+  // Align chunks to complete Base64 groups and bound spread arguments on mobile WebKit.
+  const chunkSize = 24 * 1024;
+  const encoded: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    encoded.push(
+      btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))),
+    );
+  }
+  const name = args.path.split("/").pop() || "image";
+  // Edge's versioned ToolExecutionResult transport carries the image separately
+  // from the text receipt so the Runtime can send it to vision-capable models.
+  return JSON.stringify({
+    _morphz_tool_result: {
+      version: 1,
+      text: JSON.stringify({
+        kind: "model_visible_artifact",
+        status: "loaded",
+        path: args.path,
+        name,
+        media_type: mediaType,
+        size_bytes: bytes.length,
+        sha256: digest.slice(7),
+      }),
+      model_attachments: [
+        {
+          name,
+          media_type: mediaType,
+          data_base64: encoded.join(""),
+        },
+      ],
+    },
+  });
 }
 
 function sizeAndDigestMatch(
@@ -337,21 +406,26 @@ export async function runBrowserJob(
     if (job.tool_name === "read") {
       const args = textReadArgs.parse(JSON.parse(job.arguments));
       const file = await workspace.file(args.path);
-      const digest =
-        args.expected_sha256 || file.size <= 65536
-          ? await hashFile(file, signal)
-          : undefined;
-      if (
-        args.expected_sha256 &&
-        (!digest || !matchingDigest(digest, args.expected_sha256))
-      )
-        throw new Error("文件版本已变更。");
-      result = {
-        output: JSON.stringify({
-          ...(digest ? { sha256: digest.slice(7) } : {}),
-          ...(await readBrowserText(file, args, signal)),
-        }),
-      };
+      const image = await readBrowserImage(file, args, signal);
+      if (image !== undefined) {
+        result = { output: image };
+      } else {
+        const digest =
+          args.expected_sha256 || file.size <= 65536
+            ? await hashFile(file, signal)
+            : undefined;
+        if (
+          args.expected_sha256 &&
+          (!digest || !matchingDigest(digest, args.expected_sha256))
+        )
+          throw new Error("文件版本已变更。");
+        result = {
+          output: JSON.stringify({
+            ...(digest ? { sha256: digest.slice(7) } : {}),
+            ...(await readBrowserText(file, args, signal)),
+          }),
+        };
+      }
     } else if (job.tool_name === "run_program") {
       result = {
         output: JSON.stringify(
