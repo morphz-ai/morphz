@@ -249,7 +249,7 @@ impl ExecutionTargetDispatcher {
                         && Self::parse_runtime_attachment_read(arguments, &job.session_id)
                             .is_some_and(|(_, is_uri)| is_uri))))
         {
-            return Err(Box::new(ExecutionTargetRequired));
+            return Err(Box::new(ExecutionTargetRequired::no_default()));
         }
         if tool.execution_routing() == ToolExecutionRouting::TargetInspection
             && !target.status.accepts_jobs()
@@ -363,7 +363,7 @@ impl ExecutionTargetDispatcher {
             .await?
             .ok_or_else(|| -> TargetExecutionError {
                 if target_id == DEFAULT_EXECUTION_TARGET_ID {
-                    Box::new(ExecutionTargetRequired)
+                    Box::new(ExecutionTargetRequired::no_default())
                 } else {
                     format!("Execution Target '{target_id}' does not exist").into()
                 }
@@ -377,7 +377,7 @@ impl ExecutionTargetDispatcher {
                     && target.provider_node_id.is_some()));
         if !target.status.accepts_jobs() && !durable_offline_queue {
             if target.id == DEFAULT_EXECUTION_TARGET_ID {
-                return Err(Box::new(ExecutionTargetRequired));
+                return Err(Box::new(ExecutionTargetRequired::no_default()));
             }
             return Err(format!(
                 "Execution Target '{}' is currently {} and cannot execute a new action",
@@ -413,7 +413,7 @@ impl ExecutionTargetDispatcher {
                 // Hosting uploaded files or host-owned extensions must not make
                 // this service host a fallback computer for shell or ordinary
                 // filesystem tools.
-                return Err(Box::new(ExecutionTargetRequired));
+                return Err(Box::new(ExecutionTargetRequired::no_default()));
             }
             return Err(format!(
                 "Execution Target '{}' has not published tool capability '{}'",
@@ -524,7 +524,7 @@ impl ExecutionTargetDispatcher {
                     .iter()
                     .any(|name| name == crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME))
         {
-            return Err(Box::new(ExecutionTargetRequired));
+            return Err(Box::new(ExecutionTargetRequired::no_default()));
         }
         self.ensure_target_authorized(&target, principal_id, agent_id, context_id, thread_id)
             .await?;

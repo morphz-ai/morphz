@@ -61,14 +61,59 @@ pub type TargetExecutionError = Box<dyn Error + Send + Sync>;
 /// Machine-readable boundary used when a deployment intentionally has no
 /// local executor. Public API adapters can turn this into Morphz Edge
 /// onboarding instead of presenting a generic tool failure.
-#[derive(Debug)]
-pub struct ExecutionTargetRequired;
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ExecutionTargetRequired {
+    pub selected_target_id: Option<String>,
+    pub selected_target_name: Option<String>,
+    pub selected_target_status: Option<String>,
+}
+
+impl ExecutionTargetRequired {
+    pub fn no_default() -> Self {
+        Self::default()
+    }
+
+    pub fn selected_unavailable(
+        target_id: impl Into<String>,
+        target_name: Option<String>,
+        status: impl Into<String>,
+    ) -> Self {
+        Self {
+            selected_target_id: Some(target_id.into()),
+            selected_target_name: target_name,
+            selected_target_status: Some(status.into()),
+        }
+    }
+}
 
 impl std::fmt::Display for ExecutionTargetRequired {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(
-            "No usable default Execution Target is connected; connect morphz-edge and select that device before running physical tools",
-        )
+        if let Some(target_id) = self.selected_target_id.as_deref() {
+            let status = self
+                .selected_target_status
+                .as_deref()
+                .unwrap_or("unavailable");
+            if let Some(name) = self
+                .selected_target_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && *name != target_id)
+            {
+                write!(
+                    formatter,
+                    "Selected Execution Target '{name}' ({target_id}) is currently {status} and cannot run physical tools; bring it online or select an online Execution Target before retrying"
+                )
+            } else {
+                write!(
+                    formatter,
+                    "Selected Execution Target '{target_id}' is currently {status} and cannot run physical tools; bring it online or select an online Execution Target before retrying"
+                )
+            }
+        } else {
+            formatter.write_str(
+                "No usable default Execution Target is connected; connect morphz-edge and select that device before running physical tools",
+            )
+        }
     }
 }
 

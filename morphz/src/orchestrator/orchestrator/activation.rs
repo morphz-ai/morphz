@@ -451,24 +451,42 @@ impl Orchestrator {
         error: &(dyn std::error::Error + Send + Sync + 'static),
     ) -> Result<(), DynError> {
         let execution_target_required = error
-            .downcast_ref::<crate::execution_target::ExecutionTargetRequired>()
-            .is_some();
+            .downcast_ref::<crate::execution_target::ExecutionTargetRequired>();
         let storage_contention = is_transient_storage_contention(error);
-        let failure_kind = if execution_target_required {
+        let failure_kind = if execution_target_required.is_some() {
             "execution_target_required"
         } else if storage_contention {
             "storage_contention"
         } else {
             "runtime_internal"
         };
-        let message = if execution_target_required {
-            "This task needs a connected computer before it can run physical tools. Connect morphz-edge, select that computer for this Session, and continue this same task; no physical action was started."
+        let message = if let Some(required) = execution_target_required {
+            if let Some(target_id) = required.selected_target_id.as_deref() {
+                let target_label = match required
+                    .selected_target_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && *name != target_id)
+                {
+                    Some(name) => format!("{name} ({target_id})"),
+                    None => target_id.to_string(),
+                };
+                let status = required
+                    .selected_target_status
+                    .as_deref()
+                    .unwrap_or("offline");
+                format!(
+                    "This task needs to run physical tools on Execution Target '{target_label}', which is currently {status}. Bring that computer back online or select an online Execution Target for this Session, and continue this same task; no physical action was started."
+                )
+            } else {
+                "This task needs a connected computer before it can run physical tools. Connect morphz-edge, select that computer for this Session, and continue this same task; no physical action was started.".to_string()
+            }
         } else if storage_contention {
-            "Runtime storage remained busy, so this request could not begin. The turn has been closed and was not left running; please send the message again."
+            "Runtime storage remained busy, so this request could not begin. The turn has been closed and was not left running; please send the message again.".to_string()
         } else {
-            "Runtime encountered an internal error while processing this request. The turn has been closed and was not left running; please retry or inspect the service logs."
+            "Runtime encountered an internal error while processing this request. The turn has been closed and was not left running; please retry or inspect the service logs.".to_string()
         };
-        let failure_stage = if execution_target_required {
+        let failure_stage = if execution_target_required.is_some() {
             "execution_target_preflight"
         } else {
             "activation_evaluation"
@@ -479,7 +497,7 @@ impl Orchestrator {
             ("terminal_kind".to_string(), json!("failed")),
             ("unresolved_failures".to_string(), json!([failure_kind])),
         ];
-        if execution_target_required {
+        if let Some(required) = execution_target_required {
             attributes.extend([
                 ("recoverable".to_string(), json!(true)),
                 (
@@ -492,12 +510,22 @@ impl Orchestrator {
                     json!("EXECUTION_TARGET_REQUIRED"),
                 ),
             ]);
+            if let Some(target_id) = required.selected_target_id.as_deref() {
+                attributes.push(("selected_target_id".to_string(), json!(target_id)));
+                attributes.push((
+                    "selected_target_status".to_string(),
+                    json!(required
+                        .selected_target_status
+                        .as_deref()
+                        .unwrap_or("offline")),
+                ));
+            }
         }
         self.publish_reply_with_attributes(
             session_id,
             activation_id,
             None,
-            message.to_string(),
+            message,
             None,
             attributes,
         )

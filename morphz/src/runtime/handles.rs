@@ -432,16 +432,11 @@ impl SessionHandle {
         } else {
             None
         };
-        // A one-shot caller choice wins; otherwise resolve the Session's
-        // persisted default before the user Event and Thread are committed.
-        // The resulting target_id is therefore immutable for this root even
-        // if the user changes the selector while work is still running.
-        let target_id = target_id.or_else(|| {
-            input_destination
-                .is_none()
-                .then(|| session.default_target_id.clone())
-                .flatten()
-        });
+        // A one-shot caller choice must be online and authorized at ingress.
+        // An inherited Session default is only snapshotted if it is currently
+        // usable; when it is offline or unavailable, plain dialogue and
+        // RuntimeHost tools proceed normally and physical tool preflight
+        // enforces target availability only when a physical tool is called.
         let target_id = if let Some(target_id) = target_id {
             let target_id = target_id.trim().to_string();
             if target_id.is_empty() {
@@ -479,6 +474,31 @@ impl SessionHandle {
                 )));
             }
             Some(target_id)
+        } else if input_destination.is_none() {
+            if let Some(default_id) = session
+                .default_target_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                let target = self
+                    .runtime
+                    .inner
+                    .store
+                    .get_execution_target(default_id)
+                    .await?;
+                if target.as_ref().is_some_and(|target| {
+                    (target.owner_principal_id.is_none()
+                        || target.owner_principal_id.as_deref() == Some(principal_id.as_str()))
+                        && target.status.accepts_jobs()
+                }) {
+                    Some(default_id.to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
         } else {
             None
         };

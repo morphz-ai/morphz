@@ -1607,7 +1607,6 @@ impl Orchestrator {
         let has_valid_jobs = self.execution_jobs.is_some();
         let mut resolved_tools = Vec::with_capacity(selected_tool_calls.len());
         let mut has_physical = false;
-        let mut needs_session_default = false;
         for call in selected_tool_calls {
             let physical_tool = if has_valid_jobs && !invalid_tool_arguments.contains_key(&call.id)
             {
@@ -1617,11 +1616,8 @@ impl Orchestrator {
             } else {
                 None
             };
-            if let Some(tool) = physical_tool.as_ref() {
+            if physical_tool.is_some() {
                 has_physical = true;
-                if tool.execution_routing() == crate::tool::ToolExecutionRouting::TargetInspection {
-                    needs_session_default = true;
-                }
             }
             resolved_tools.push((call, physical_tool));
         }
@@ -1635,15 +1631,14 @@ impl Orchestrator {
                         .and_then(|thread| thread.target_id),
                     None => None,
                 };
-                let session_default_target_id =
-                    if thread_target_id.is_none() && needs_session_default {
-                        session_store
-                            .get_session(session_id)
-                            .await?
-                            .and_then(|session| session.default_target_id)
-                    } else {
-                        None
-                    };
+                let session_default_target_id = if thread_target_id.is_none() {
+                    session_store
+                        .get_session(session_id)
+                        .await?
+                        .and_then(|session| session.default_target_id)
+                } else {
+                    None
+                };
                 (thread_target_id, session_default_target_id)
             } else {
                 (None, None)

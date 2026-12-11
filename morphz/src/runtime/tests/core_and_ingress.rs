@@ -2873,6 +2873,259 @@ async fn message_ingress_rejects_missing_offline_and_foreign_targets_before_comm
 }
 
 #[tokio::test]
+async fn offline_session_default_target_allows_plain_dialogue_without_409() {
+    let database = TempSqliteDb::new().unwrap();
+    let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(ReplyClient))
+        .database_path(database.path().to_string_lossy())
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let principal_id = runtime.identity().principal_id.clone();
+
+    runtime
+        .register_execution_target(crate::memory::ExecutionTargetRegistration {
+            id: "edge-session-offline".to_string(),
+            owner_principal_id: Some(principal_id.clone()),
+            provider_node_id: Some("node-session-offline".to_string()),
+            kind: crate::memory::ExecutionTargetKind::EdgeNode,
+            name: "Offline Computer".to_string(),
+            status: crate::memory::ExecutionTargetStatus::Offline,
+            platform: Some("darwin".to_string()),
+            workspace_root: Some("/workspace".to_string()),
+            capabilities: vec!["exec".to_string()],
+            metadata: json!({}),
+            policy_digest: "policy-edge-session-offline".to_string(),
+            last_seen_at: Some(chrono::Utc::now()),
+        })
+        .await
+        .unwrap();
+
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-offline-dialogue".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Offline dialogue".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime.bind_default_principal(&session.id).await.unwrap();
+    runtime
+        .update_session(
+            &session.id,
+            SessionUpdate {
+                default_target_id: Some(Some("edge-session-offline".to_string())),
+                ..SessionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    let receipt = session
+        .send_as_principal_with_options(
+            "我现在困了",
+            "User-Test",
+            principal_id,
+            Some("client-offline-dialogue".to_string()),
+            SessionMessageOptions::default(),
+        )
+        .await
+        .expect("plain dialogue must succeed even when session default target is offline");
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .expect("plain dialogue must emit an assistant reply")
+        .unwrap();
+    assert!(reply.payload.get("runtime_failure_kind").is_none());
+
+    let thread = runtime
+        .inner
+        .store
+        .get_thread_by_root(&receipt.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(thread.lifecycle, crate::memory::ThreadLifecycle::Completed);
+    assert!(
+        thread.target_id.is_none(),
+        "plain dialogue must not bind an offline session default target"
+    );
+}
+
+#[tokio::test]
+async fn offline_session_default_target_defers_error_until_physical_tool_without_local_fallback_and_recovers(
+) {
+    let database = TempSqliteDb::new().unwrap();
+    let mut config = AppConfig::default();
+    // Prove local_enabled = true does NOT silently fall back to target-default
+    // when the user's selected session default target is offline.
+    config.execution_targets.local_enabled = true;
+    config.permissions.mode = PermissionMode::FullAccess;
+    // White-box fixture asserts exec is offered on Turn 1 before returning its mock call.
+    config.orchestrator.session_posture.enabled = false;
+    let runtime = MorphzRuntime::builder(config, Arc::new(MissingTargetExecClient))
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: false,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let principal_id = runtime.identity().principal_id.clone();
+
+    runtime
+        .register_execution_target(crate::memory::ExecutionTargetRegistration {
+            id: "edge-deferred-offline".to_string(),
+            owner_principal_id: Some(principal_id.clone()),
+            provider_node_id: Some("node-deferred-offline".to_string()),
+            kind: crate::memory::ExecutionTargetKind::EdgeNode,
+            name: "mbp-offline".to_string(),
+            status: crate::memory::ExecutionTargetStatus::Offline,
+            platform: Some("darwin".to_string()),
+            workspace_root: Some("/workspace".to_string()),
+            capabilities: vec!["exec".to_string()],
+            metadata: json!({}),
+            policy_digest: "policy-edge-deferred-offline".to_string(),
+            last_seen_at: Some(chrono::Utc::now()),
+        })
+        .await
+        .unwrap();
+
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-deferred-offline-physical".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Deferred offline physical".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime.bind_default_principal(&session.id).await.unwrap();
+    runtime
+        .update_session(
+            &session.id,
+            SessionUpdate {
+                default_target_id: Some(Some("edge-deferred-offline".to_string())),
+                ..SessionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    let receipt = session
+        .send_as_principal_with_options(
+            "run a command",
+            "User-Test",
+            principal_id,
+            Some("client-deferred-offline-exec".to_string()),
+            SessionMessageOptions::default(),
+        )
+        .await
+        .expect("ingress must accept the turn and fail only when physical execution starts");
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .expect("physical preflight failure must close the turn cleanly")
+        .unwrap();
+    assert_eq!(
+        reply.payload["runtime_failure_kind"],
+        "execution_target_required"
+    );
+    assert_eq!(reply.payload["recovery_action"], "connect_execution_target");
+    assert_eq!(reply.payload["physical_action_started"], false);
+    assert_eq!(
+        reply.payload["selected_target_id"],
+        "edge-deferred-offline"
+    );
+    assert_eq!(reply.payload["selected_target_status"], "offline");
+
+    let thread = runtime
+        .inner
+        .store
+        .get_thread_by_root(&receipt.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(thread.lifecycle, crate::memory::ThreadLifecycle::Failed);
+    assert!(
+        thread.target_id.is_none(),
+        "failed physical preflight must not bind target-default or offline target"
+    );
+    let jobs = runtime
+        .inner
+        .store
+        .list_execution_jobs(crate::memory::ExecutionJobFilter {
+            session_id: Some(session.id.clone()),
+            include_terminal: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        jobs.is_empty(),
+        "no ExecutionJob must be created on target-default or edge-deferred-offline: {jobs:?}"
+    );
+
+    runtime
+        .register_execution_target(crate::memory::ExecutionTargetRegistration {
+            id: "edge-deferred-online".to_string(),
+            owner_principal_id: Some(runtime.identity().principal_id.clone()),
+            provider_node_id: Some("node-deferred-online".to_string()),
+            kind: crate::memory::ExecutionTargetKind::EdgeNode,
+            name: "mbp-online".to_string(),
+            status: crate::memory::ExecutionTargetStatus::Online,
+            platform: Some("darwin".to_string()),
+            workspace_root: Some("/workspace".to_string()),
+            capabilities: vec!["exec".to_string()],
+            metadata: json!({}),
+            policy_digest: "policy-edge-deferred-online".to_string(),
+            last_seen_at: Some(chrono::Utc::now()),
+        })
+        .await
+        .unwrap();
+    runtime
+        .update_session(
+            &session.id,
+            SessionUpdate {
+                default_target_id: Some(Some("edge-deferred-online".to_string())),
+                ..SessionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    let retry = session
+        .retry_dialogue_turn(
+            &receipt.event_id,
+            thread.revision,
+            &reply.id,
+            "retry-deferred-offline-exec",
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry.generation, 2);
+    let recovered = runtime
+        .inner
+        .store
+        .get_thread(&thread.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.target_id.as_deref(), Some("edge-deferred-online"));
+    assert_eq!(recovered.generation, 2);
+    runtime
+        .cancel_session_durable(&session.id, "deferred target recovery test complete")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn attention_acknowledgement_is_durable_audit_not_scheduler_work() {
     let database = TempSqliteDb::new().unwrap();
     let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(ReplyClient))

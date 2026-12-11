@@ -1527,10 +1527,8 @@ pub(in crate::orchestrator::orchestrator) fn resolve_preview_physical_target(
         invocation.target_id
     } else if let Some(bound_target_id) = thread_target_id {
         bound_target_id.to_string()
-    } else if routing == crate::tool::ToolExecutionRouting::TargetInspection {
-        session_default_target_id
-            .unwrap_or(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
-            .to_string()
+    } else if let Some(default_target_id) = session_default_target_id {
+        default_target_id.to_string()
     } else {
         crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
     };

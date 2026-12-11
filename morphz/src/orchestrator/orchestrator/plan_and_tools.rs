@@ -1,6 +1,44 @@
 use super::*;
 
 impl Orchestrator {
+    async fn resolve_unbound_session_physical_target(
+        &self,
+        session_store: &Arc<dyn crate::memory::SessionStore>,
+        dispatcher: &crate::execution_target::ExecutionTargetDispatcher,
+        session_id: &str,
+        routing: crate::tool::ToolExecutionRouting,
+    ) -> Result<String, DynError> {
+        let session_default = session_store
+            .get_session(session_id)
+            .await?
+            .and_then(|session| session.default_target_id)
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+        let Some(selected_id) = session_default else {
+            return Ok(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string());
+        };
+        let target = dispatcher
+            .target_store()
+            .get_execution_target(&selected_id)
+            .await?;
+        if target.as_ref().is_some_and(|t| t.status.accepts_jobs())
+            || routing == crate::tool::ToolExecutionRouting::TargetInspection
+        {
+            return Ok(selected_id);
+        }
+        let target_name = target.as_ref().map(|t| t.name.clone());
+        let status = target
+            .map(|t| t.status.as_str().to_string())
+            .unwrap_or_else(|| "missing".to_string());
+        Err(Box::new(
+            crate::execution_target::ExecutionTargetRequired::selected_unavailable(
+                selected_id,
+                target_name,
+                status,
+            ),
+        ))
+    }
+
     pub(in crate::orchestrator::orchestrator) async fn plan_execution_job(
         &self,
         plan: &PlanExecutionRecord,
@@ -130,6 +168,10 @@ impl Orchestrator {
             }
             .into_new_job();
         }
+        let dispatcher = self
+            .execution_targets
+            .as_ref()
+            .ok_or("Yao Plan Physical Execution is missing ExecutionTargetDispatcher")?;
         let routing = tool.execution_routing();
         let effective_target_id = if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
             if invocation.explicit_target
@@ -148,14 +190,14 @@ impl Orchestrator {
             invocation.target_id.clone()
         } else if let Some(bound_target_id) = thread.target_id.clone() {
             bound_target_id
-        } else if routing == crate::tool::ToolExecutionRouting::TargetInspection {
-            session_store
-                .get_session(&plan.session_id)
-                .await?
-                .and_then(|session| session.default_target_id)
-                .unwrap_or_else(|| crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string())
         } else {
-            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
+            self.resolve_unbound_session_physical_target(
+                &session_store,
+                dispatcher,
+                &plan.session_id,
+                routing,
+            )
+            .await?
         };
         if routing == crate::tool::ToolExecutionRouting::ThreadTarget {
             if let Some(bound_target_id) = thread.target_id.as_deref() {
@@ -168,10 +210,7 @@ impl Orchestrator {
                 }
             }
         }
-        let target = self
-            .execution_targets
-            .as_ref()
-            .ok_or("Yao Plan Physical Execution is missing ExecutionTargetDispatcher")?
+        let target = dispatcher
             .validate_for_tool_with_routing(
                 &effective_target_id,
                 tool.name(),
@@ -974,6 +1013,10 @@ impl Orchestrator {
         } else {
             None
         };
+        let dispatcher = self
+            .execution_targets
+            .as_ref()
+            .ok_or("Physical Execution is missing ExecutionTargetDispatcher")?;
         let effective_target_id = if let Some(transfer) = artifact_transfer.as_ref() {
             transfer.destination.target_id.clone()
         } else if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
@@ -1007,14 +1050,14 @@ impl Orchestrator {
             invocation.target_id.clone()
         } else if let Some(bound_target_id) = thread.target_id.clone() {
             bound_target_id
-        } else if routing == crate::tool::ToolExecutionRouting::TargetInspection {
-            session_store
-                .get_session(session_id)
-                .await?
-                .and_then(|session| session.default_target_id)
-                .unwrap_or_else(|| crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string())
         } else {
-            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
+            self.resolve_unbound_session_physical_target(
+                &session_store,
+                dispatcher,
+                session_id,
+                routing,
+            )
+            .await?
         };
         if artifact_transfer.is_none() {
             if let Err(error) = crate::execution_target::reject_unmanaged_ssh_invocation(
@@ -1077,10 +1120,6 @@ impl Orchestrator {
                 return Ok(PreparedPhysicalExecution::Terminal(event));
             }
         }
-        let dispatcher = self
-            .execution_targets
-            .as_ref()
-            .ok_or("Physical Execution is missing ExecutionTargetDispatcher")?;
         let validated_targets = if let Some(transfer) = artifact_transfer.as_ref() {
             dispatcher
                 .validate_artifact_transfer(
