@@ -79,7 +79,41 @@ const FOLLOWUP_ENTER_KEY_LABEL: &str = if cfg!(target_os = "macos") {
 };
 const THEME_COLOR_MORPH_TICKS: usize = 8;
 const COGNITIVE_PULSE_TICKS_PER_FRAME: usize = 2;
-const COGNITIVE_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const COGNITIVE_SPINNER_FRAMES: [&str; 20] = [
+    "⡲⢖", "⡲⢖", // 0.00-0.32s 静栖平展
+    "⠱⠎", // 0.32-0.48s 轻快合翼
+    "⠸⠇", "⠸⠇", // 0.48-0.80s 合翼竖停定格
+    "⠱⠎", "⠱⠎", // 0.80-1.12s 慢速舒展
+    "⡳⢞", "⡳⢞", // 1.12-1.44s 全展泛亮峰值与余韵
+    "⡲⢖", "⡲⢖", "⡲⢖", "⡲⢖", // 1.44-2.08s 回落静栖
+    "⠱⠎", "⠱⠎", // 2.08-2.40s 单次轻柔半抬微振
+    "⡳⢞", // 2.40-2.56s 轻盈吐气展开
+    "⡲⢖", "⡲⢖", "⡲⢖", "⡲⢖", // 2.56-3.20s 平静收尾
+];
+/// Per-frame `(target_palette_index, mix_pct)` blended from `motion_palette[0]`
+/// via `interpolate_color`, darkening folded wings and catching light on unfurl.
+const COGNITIVE_SPINNER_SHADES: [(usize, usize); 20] = [
+    (0, 0),
+    (0, 0),
+    (2, 48),
+    (2, 96),
+    (2, 96),
+    (1, 72),
+    (1, 86),
+    (1, 95),
+    (1, 60),
+    (0, 12),
+    (0, 0),
+    (0, 0),
+    (0, 0),
+    (2, 42),
+    (2, 24),
+    (1, 55),
+    (0, 15),
+    (0, 0),
+    (0, 0),
+    (0, 0),
+];
 const REASONING_PREVIEW_LINES: usize = 2;
 const TUI_RECENT_EVENT_ID_CAPACITY: usize = 16_384;
 const TUI_DURABLE_EVENT_PAGE_LIMIT: usize = 1_000;
@@ -5593,9 +5627,12 @@ impl UiState {
     }
 
     fn cognitive_activity_spans(&self, trailing_space: bool) -> Vec<Span<'static>> {
-        let frame = COGNITIVE_SPINNER_FRAMES
-            [(self.spinner / COGNITIVE_PULSE_TICKS_PER_FRAME) % COGNITIVE_SPINNER_FRAMES.len()];
-        let color = self.motion_color();
+        let idx = (self.spinner / COGNITIVE_PULSE_TICKS_PER_FRAME) % COGNITIVE_SPINNER_FRAMES.len();
+        let frame = COGNITIVE_SPINNER_FRAMES[idx];
+        let (target_idx, mix_pct) = COGNITIVE_SPINNER_SHADES[idx];
+        let base = self.theme.motion_palette[0];
+        let target = self.theme.motion_palette[target_idx];
+        let color = interpolate_color(base, target, mix_pct, 100);
         let text = if trailing_space {
             format!("{frame} ")
         } else {
@@ -5605,6 +5642,10 @@ impl UiState {
             text,
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         )]
+    }
+
+    fn shows_inline_live_status(&self) -> bool {
+        self.active_view == UiView::Conversation && (self.follow_tail || self.max_scroll == 0)
     }
 
     fn inline_activity_status_text(&self, has_streaming_text: bool) -> String {
@@ -5787,27 +5828,12 @@ impl UiState {
     }
 
     fn assistant_message_lines(&self, body: &str, width: u16) -> Vec<Line<'static>> {
-        let marker_width = UnicodeWidthStr::width("◆ ");
-        markdown::render(body, self.theme, width.saturating_sub(marker_width as u16))
-            .into_iter()
-            .enumerate()
-            .map(|(index, mut line)| {
-                line.spans.insert(
-                    0,
-                    if index == 0 {
-                        Span::styled("◆ ", Style::default().fg(self.theme.brand))
-                    } else {
-                        Span::raw(" ".repeat(marker_width))
-                    },
-                );
-                line
-            })
-            .collect()
+        markdown::render(body, self.theme, width)
     }
 
     fn reasoning_summary_lines(&self, summary: &str, width: u16, live: bool) -> Vec<Line<'static>> {
         let summary = truncate(summary, 4_000);
-        let marker_width = 2usize;
+        let marker_width = if live { 3usize } else { 2usize };
         let wrapped = wrap_display_lines(
             &summary,
             width.saturating_sub(marker_width as u16).max(1) as usize,
@@ -6319,26 +6345,34 @@ impl UiState {
             ]
         };
         let hints = join_key_hints(&hint_pairs, &self.theme, Color::Reset, false, false);
-        let mut state = if self.busy {
-            self.cognitive_activity_spans(true)
-        } else {
-            vec![Span::styled("◆ ", Style::default().fg(self.theme.success))]
-        };
-        state.extend([
-            Span::styled(
-                self.status.clone(),
-                Style::default().fg(if self.busy {
-                    self.theme.brand
-                } else {
-                    self.theme.text_secondary
-                }),
-            ),
-            Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
-            Span::styled(
+        let mut state = if self.busy && self.shows_inline_live_status() {
+            vec![Span::styled(
                 self.model.clone(),
                 Style::default().fg(self.theme.text_primary),
-            ),
-        ]);
+            )]
+        } else {
+            let mut spans = if self.busy {
+                self.cognitive_activity_spans(true)
+            } else {
+                vec![Span::styled("◆ ", Style::default().fg(self.theme.success))]
+            };
+            spans.extend([
+                Span::styled(
+                    self.status.clone(),
+                    Style::default().fg(if self.busy {
+                        self.theme.brand
+                    } else {
+                        self.theme.text_secondary
+                    }),
+                ),
+                Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                Span::styled(
+                    self.model.clone(),
+                    Style::default().fg(self.theme.text_primary),
+                ),
+            ]);
+            spans
+        };
         if inner.width >= 94 {
             let (frames, version, tokens, hard_limit) = self
                 .context_view
@@ -11767,6 +11801,8 @@ mod tests {
     #[test]
     fn footer_is_the_single_persistent_home_for_runtime_status() {
         let mut state = test_state(Composer::new());
+        assert!(footer_text(&state).contains("ready"));
+
         state.on_runtime_event(stream_runtime_event(
             "attempt-chat",
             "work-chat",
@@ -11774,14 +11810,29 @@ mod tests {
             ModelStreamEvent::Started,
         ));
 
+        assert!(transcript_text(&state).contains(COGNITIVE_SPINNER_FRAMES[0]));
         assert!(transcript_text(&state).contains("Thinking…"));
         let conversation_footer = footer_text(&state);
-        assert!(conversation_footer.contains("thinking"));
+        assert!(!conversation_footer.contains(COGNITIVE_SPINNER_FRAMES[0]));
+        assert!(!conversation_footer.contains("thinking"));
         assert!(conversation_footer.contains("m"));
 
+        state.follow_tail = false;
+        state.max_scroll = 5;
+        let scrolled_footer = footer_text(&state);
+        assert!(scrolled_footer.contains(COGNITIVE_SPINNER_FRAMES[0]));
+        assert!(scrolled_footer.contains("thinking"));
+
+        state.follow_tail = true;
         state.set_active_view(UiView::Tasks);
         let task_footer = footer_text(&state);
+        assert!(task_footer.contains(COGNITIVE_SPINNER_FRAMES[0]));
         assert!(task_footer.contains("thinking"));
+
+        state.set_active_view(UiView::Mind);
+        let mind_footer = footer_text(&state);
+        assert!(mind_footer.contains(COGNITIVE_SPINNER_FRAMES[0]));
+        assert!(mind_footer.contains("thinking"));
     }
 
     #[test]
@@ -12727,12 +12778,15 @@ mod tests {
                     .any(|span| span.content == "plain response")
             })
             .expect("assistant response is rendered");
-        assert_eq!(response_line.spans[0].content, "◆ ");
-        assert_eq!(response_line.spans[0].style.fg, Some(state.theme.brand));
+        assert_eq!(response_line.spans[0].content, "plain response");
         assert_eq!(
-            response_line.spans[1].style.fg,
+            response_line.spans[0].style.fg,
             Some(state.theme.text_primary)
         );
+        assert!(response_line
+            .spans
+            .iter()
+            .all(|span| span.content != "◆ "));
 
         state.composer.insert_str("draft");
         let mut terminal = Terminal::new(TestBackend::new(60, 3)).unwrap();
@@ -12785,12 +12839,15 @@ mod tests {
                     .any(|span| span.content == "live response")
             })
             .expect("streaming assistant response is rendered");
-        assert_eq!(response_line.spans[0].content, "◆ ");
-        assert_eq!(response_line.spans[0].style.fg, Some(streaming.theme.brand));
+        assert_eq!(response_line.spans[0].content, "live response");
         assert_eq!(
-            response_line.spans[1].style.fg,
+            response_line.spans[0].style.fg,
             Some(streaming.theme.text_primary)
         );
+        assert!(response_line
+            .spans
+            .iter()
+            .all(|span| span.content != "◆ "));
     }
 
     #[test]
@@ -12845,7 +12902,7 @@ mod tests {
     fn thinking_uses_a_slow_eased_cognitive_pulse_instead_of_a_rotating_circle() {
         let mut state = test_state(Composer::new());
         state.set_theme(TuiTheme::Cyan);
-        let frames = [0, 2, 4, 6, 8, 10]
+        let frames = [0, 4, 6, 10, 14, 26]
             .into_iter()
             .map(|spinner| {
                 state.spinner = spinner;
@@ -12857,18 +12914,42 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(frames, ["⠋ ", "⠙ ", "⠹ ", "⠸ ", "⠼ ", "⠴ "]);
+        assert_eq!(frames, ["⡲⢖ ", "⠱⠎ ", "⠸⠇ ", "⠱⠎ ", "⡳⢞ ", "⠱⠎ "]);
         assert!(frames
             .iter()
-            .all(|frame| UnicodeWidthStr::width(frame.as_str()) == 2));
-        assert!(frames
-            .iter()
-            .all(|frame| !["◐", "◓", "◑", "◒"].iter().any(|old| frame.contains(old))));
+            .all(|frame| UnicodeWidthStr::width(frame.as_str()) == 3));
+        assert!(frames.iter().all(|frame| {
+            !["◐", "◓", "◑", "◒", "⠋", "⠙", "⠹", "⠸", "⠼", "⠴"].contains(&frame.trim())
+        }));
 
         state.spinner = 0;
         let first = state.cognitive_activity_spans(true);
         assert_eq!(first[0].style.fg, Some(state.theme.motion_palette[0]));
         assert!(first[0].style.add_modifier.contains(Modifier::BOLD));
+
+        state.spinner = 6;
+        let shut = state.cognitive_activity_spans(true);
+        assert_eq!(
+            shut[0].style.fg,
+            Some(interpolate_color(
+                state.theme.motion_palette[0],
+                state.theme.motion_palette[2],
+                96,
+                100
+            ))
+        );
+
+        state.spinner = 14;
+        let wide = state.cognitive_activity_spans(true);
+        assert_eq!(
+            wide[0].style.fg,
+            Some(interpolate_color(
+                state.theme.motion_palette[0],
+                state.theme.motion_palette[1],
+                95,
+                100
+            ))
+        );
     }
 
     fn format_buffer_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
