@@ -3040,10 +3040,7 @@ async fn offline_session_default_target_defers_error_until_physical_tool_without
     );
     assert_eq!(reply.payload["recovery_action"], "connect_execution_target");
     assert_eq!(reply.payload["physical_action_started"], false);
-    assert_eq!(
-        reply.payload["selected_target_id"],
-        "edge-deferred-offline"
-    );
+    assert_eq!(reply.payload["selected_target_id"], "edge-deferred-offline");
     assert_eq!(reply.payload["selected_target_status"], "offline");
 
     let thread = runtime

@@ -450,8 +450,8 @@ impl Orchestrator {
         activation_id: &str,
         error: &(dyn std::error::Error + Send + Sync + 'static),
     ) -> Result<(), DynError> {
-        let execution_target_required = error
-            .downcast_ref::<crate::execution_target::ExecutionTargetRequired>();
+        let execution_target_required =
+            error.downcast_ref::<crate::execution_target::ExecutionTargetRequired>();
         let storage_contention = is_transient_storage_contention(error);
         let failure_kind = if execution_target_required.is_some() {
             "execution_target_required"
