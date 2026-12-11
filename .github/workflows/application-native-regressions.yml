@@ -249,8 +249,9 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/mounted-resource-pass-${{ matrix.pass }}.log"
           output="$RUNNER_TEMP/mounted-resource-output-${{ matrix.pass }}.log"
-          # Preserve the original failing exit status AND expose bounded failure
-          # detail in the job log; artifacts remain the complete evidence.
+          # Preserve the original exit status and complete artifact. Publish
+          # safe test completion lines during execution as well: a lost runner
+          # cannot execute EXIT traps or upload post-job diagnostics.
           trap 'status=$?; if [ "$status" -ne 0 ] && [ -f "$output" ]; then tail -c 65536 "$output"; fi; exit "$status"' EXIT
           test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"
           MORPHZ_TEST_COVERAGE_LOG="$log" \
@@ -259,7 +260,7 @@ jobs:
             tests/create-dialog-mounted.test.ts \
             tests/exchange-reference-preparation-mounted.test.ts \
             tests/object-annotations-mounted.test.ts \
-            > "$output" 2>&1
+            2>&1 | tee "$output" | awk '$1 == "✔" || $1 == "✖" || $1 == "▶" {sub(/^ +/, ""); print substr($0, 1, 400); fflush()}'
           python3 - "$log" "$output" <<'PYTHON'
           import json, sys
           from pathlib import Path

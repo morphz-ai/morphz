@@ -24,6 +24,7 @@ import {
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
 import { pauseRunningBrowserClock } from "./fixtures/browser-clock.js";
+import { waitForFixtureReadySignal } from "./fixtures/fixture-ready-signal.js";
 
 function startupWebGLDriver() {
   const driver = process.env.MORPHZ_TEST_STARTUP_WEBGL;
@@ -1418,7 +1419,7 @@ test(
           return () => window.removeEventListener("fixture-ready", finish);
         }, []);
         return (
-          <div className="app" data-appearance="dark" data-ambient-backdrop="butterfly" style={{ width: "100vw", height: "100vh", position: "relative" }}>
+          <div className="app" data-test-data-ready={String(!loading)} data-appearance="dark" data-ambient-backdrop="butterfly" style={{ width: "100vw", height: "100vh", position: "relative" }}>
             {loading && <StartupSplashPresence defer3D statusText="正在唤醒云端，请稍候…" />}
             <StartupSplashOverlay ready={!loading} minVisibleMs={1500} exitMs={50} />
             {!loading && <CosmicButterflyBackdrop
@@ -1485,24 +1486,29 @@ test(
         path: resolve("test-results", "startup-butterfly", "web-startup-butterfly.png"),
       });
 
-      // Keep the hold on the document clock and observe the actual transition
-      // before releasing data. On a slow renderer the hold may already be
-      // spent; a later DOM query can miss the entire 50ms fade.
+      // Commit data readiness before advancing the paused clock: React may
+      // not have installed the hold timer when event dispatch returns.
       await pauseRunningBrowserClock(page);
+      let acceptFade!: () => void;
+      const fade = new Promise<void>((resolve) => { acceptFade = resolve; });
+      await page.exposeBinding("observeSlowStartupFade", ({ frame }) => {
+        assert.equal(frame, page.mainFrame());
+        acceptFade();
+      });
       await overlay.evaluate((surface) => {
         const observer = new MutationObserver(() => {
           if (surface.getAttribute("data-phase") !== "exiting") return;
-          Reflect.set(window, "__slowStartupFaded", true);
           observer.disconnect();
+          void Reflect.get(window, "observeSlowStartupFade")();
         });
         observer.observe(surface, { attributes: true, attributeFilter: ["data-phase"] });
         window.dispatchEvent(new Event("fixture-ready"));
       });
-      // Jump over the maximum remaining hold without rendering ninety
-      // extra animation frames solely to reach the readiness boundary.
-      await page.clock.fastForward(1_500);
-      await expect.poll(() => page.evaluate(() => Reflect.get(window, "__slowStartupFaded"))).toBe(true);
+      await expect(page.locator(".app")).toHaveAttribute("data-test-data-ready", "true");
+      // Resume after the committed readiness edge. Keep the real exit
+      // behavior, but observe the 50ms phase in the renderer, not by polling.
       await page.clock.resume();
+      await waitForFixtureReadySignal(fade, 5_000, "Slow Web startup fade");
       await expect(overlay).toHaveCount(0);
 
       // The separate blurred ambient backdrop must still paint a real frame.
