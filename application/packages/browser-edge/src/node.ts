@@ -125,8 +125,14 @@ export class BrowserEdgeNode {
   }
 
   async announce() {
+    const capabilities =
+      typeof Worker === "function" &&
+      typeof WebAssembly === "object" &&
+      "FileReaderSync" in globalThis
+        ? ["run_program"]
+        : [];
     await this.json(
-      await this.authorized("/heartbeat", jsonPost({ capabilities: [] })),
+      await this.authorized("/heartbeat", jsonPost({ capabilities })),
     );
   }
 
@@ -165,7 +171,7 @@ export class BrowserEdgeNode {
 
   async finish(
     job: ClaimedBrowserJob,
-    result: { output: string } | { error: string },
+    result: { output: string } | { error: string } | { status: "cancelled" },
   ) {
     await this.json(
       await this.authorized(
@@ -173,8 +179,12 @@ export class BrowserEdgeNode {
         jsonPost({
           expected_revision: job.revision,
           claim_token: job.claim_token,
-          status: "output" in result ? "succeeded" : "failed",
-          ...result,
+          ...("status" in result
+            ? result
+            : {
+                status: "output" in result ? "succeeded" : "failed",
+                ...result,
+              }),
         }),
       ),
     );

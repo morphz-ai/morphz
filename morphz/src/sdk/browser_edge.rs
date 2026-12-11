@@ -1,6 +1,6 @@
 use super::errors::{classify_node_pairing_store_error, decode_hex, hash_secret};
 use super::{CreateNodePairingCodeCommand, MorphzSdk, SdkError, SdkErrorCode, SdkResult};
-use crate::browser_edge::{CAPABILITIES, PREFIX, WORKSPACE};
+use crate::browser_edge::{FILE_CAPABILITIES, PREFIX, PROGRAM_TOOL, WORKSPACE};
 use crate::memory::{
     ExecutionNodeRecord, ExecutionNodeStatus, ExecutionTargetKind, ExecutionTargetRegistration,
     ExecutionTargetStatus, PairExecutionNode, SessionStatus,
@@ -21,8 +21,13 @@ pub(crate) struct BrowserEdgeBinding {
     pub node_id: String,
 }
 
-fn capabilities() -> Vec<String> {
-    CAPABILITIES.iter().map(|name| (*name).to_owned()).collect()
+fn capabilities(program_available: bool) -> Vec<String> {
+    FILE_CAPABILITIES
+        .iter()
+        .copied()
+        .chain(program_available.then_some(PROGRAM_TOOL))
+        .map(str::to_owned)
+        .collect()
 }
 
 impl MorphzSdk {
@@ -119,7 +124,7 @@ impl MorphzSdk {
                         device_public_key: public_key.clone(),
                         protocol_version: 1,
                         platform: Some("browser".into()),
-                        capabilities: capabilities(),
+                        capabilities: capabilities(false),
                         metadata: json!({"node_class": "browser", "session_id": session_id}),
                     })
                     .await;
@@ -152,13 +157,15 @@ impl MorphzSdk {
     pub(super) async fn heartbeat_browser_edge(
         &self,
         node: ExecutionNodeRecord,
+        program_available: bool,
     ) -> SdkResult<ExecutionNodeRecord> {
+        let capabilities = capabilities(program_available);
         let online = self
             .runtime
             .heartbeat_execution_node(
                 &node.id,
                 node.platform.clone(),
-                capabilities(),
+                capabilities.clone(),
                 node.metadata.clone(),
             )
             .await
@@ -174,7 +181,7 @@ impl MorphzSdk {
                 status: ExecutionTargetStatus::Online,
                 platform: node.platform,
                 workspace_root: Some(WORKSPACE.into()),
-                capabilities: capabilities(),
+                capabilities,
                 metadata: node.metadata,
                 policy_digest: "browser-edge-v1".into(),
                 last_seen_at: online.last_seen_at,

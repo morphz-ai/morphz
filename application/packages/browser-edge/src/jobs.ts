@@ -1,9 +1,13 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { z } from "zod";
 import { hex } from "./identity.js";
-import { BrowserEdgeNode, type ClaimedBrowserJob } from "./node.js";
+import {
+  BrowserEdgeHttpError,
+  BrowserEdgeNode,
+  type ClaimedBrowserJob,
+} from "./node.js";
 import { BrowserWorkspace, readBrowserText } from "./workspace.js";
-import { browserCsvStats } from "./csv.js";
+import { executeBrowserProgram } from "./program.js";
 
 const location = z
   .object({
@@ -41,9 +45,6 @@ const textReadArgs = z
     expected_sha256: z.string().optional(),
     approval_scope: z.string().optional(),
   })
-  .strict();
-const csvArgs = z
-  .object({ path: z.string(), sum_column: z.string().max(256).optional() })
   .strict();
 const writeArgs = z
   .object({
@@ -309,14 +310,28 @@ export async function runBrowserJob(
     heartbeat = heartbeat.then(async () => {
       signal.throwIfAborted();
       job = await node.renew(job, effects);
-      if (job.status !== "claimed") throw new Error("执行租约已结束。");
+      if (job.status !== "claimed") lease.abort(new Error("执行租约已结束。"));
+      signal.throwIfAborted();
     });
     void heartbeat.catch((error) => lease.abort(error));
     return heartbeat;
   }
-  const interval = setInterval(() => {
-    void renew();
-  }, 12_000);
+  // Only active work renews a lease. A running program can otherwise reach its
+  // entire compute deadline before the normal lease heartbeat observes cancel.
+  const renewalMs = job.tool_name === "run_program" ? 1_000 : 12_000;
+  let timer: ReturnType<typeof setTimeout>;
+  let finished = false;
+  function scheduleRenewal() {
+    timer = setTimeout(() => {
+      void renew().then(
+        () => {
+          if (!finished) scheduleRenewal();
+        },
+        () => {},
+      );
+    }, renewalMs);
+  }
+  scheduleRenewal();
   let result: { output: string } | { error: string };
   try {
     if (job.tool_name === "read") {
@@ -337,13 +352,14 @@ export async function runBrowserJob(
           ...(await readBrowserText(file, args, signal)),
         }),
       };
-    } else if (job.tool_name === "browser_csv_stats") {
-      const args = csvArgs.parse(JSON.parse(job.arguments));
+    } else if (job.tool_name === "run_program") {
       result = {
         output: JSON.stringify(
-          await browserCsvStats(
-            await workspace.file(args.path),
-            args.sum_column,
+          await executeBrowserProgram(
+            workspace,
+            job.job_id,
+            job.arguments,
+            () => renew(true),
             signal,
           ),
         ),
@@ -434,9 +450,29 @@ export async function runBrowserJob(
           : "浏览器执行失败。",
     };
   } finally {
-    clearInterval(interval);
+    finished = true;
+    clearTimeout(timer!);
   }
-  await heartbeat;
-  signal.throwIfAborted();
-  await node.finish(job, result);
+  const confirmCancellation = async () => {
+    if (closeSignal.aborted || job.status !== "cancel_requested") return false;
+    await node.finish(job, { status: "cancelled" });
+    return true;
+  };
+  try {
+    await heartbeat;
+    signal.throwIfAborted();
+    await node.finish(job, result);
+  } catch (error) {
+    if (await confirmCancellation()) return;
+    if (
+      signal.aborted ||
+      !(error instanceof BrowserEdgeHttpError) ||
+      error.status !== 409
+    )
+      throw error;
+    // Cancel may advance the revision after the last heartbeat or while the
+    // result is being posted. Only the owning claim can acknowledge it.
+    job = await node.renew(job, false);
+    if (!(await confirmCancellation())) throw error;
+  }
 }

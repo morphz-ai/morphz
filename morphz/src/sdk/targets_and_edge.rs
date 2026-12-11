@@ -656,7 +656,11 @@ impl MorphzSdk {
                     "Browser Edge cannot declare additional Targets",
                 ));
             }
-            return self.heartbeat_browser_edge(node).await;
+            let program_available = command
+                .capabilities
+                .iter()
+                .any(|name| name == crate::browser_edge::PROGRAM_TOOL);
+            return self.heartbeat_browser_edge(node, program_available).await;
         }
         if command
             .targets

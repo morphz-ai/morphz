@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID, X509Certificate } from "node:crypto";
+import {
+  createServer as createHttpServer,
+  type RequestListener,
+} from "node:http";
+import { connect } from "node:net";
+import { createServer as createHttpsServer } from "node:https";
 import {
   copyFileSync,
   existsSync,
@@ -23,17 +30,169 @@ import {
 import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
 import { openExecutionPanel } from "./interaction-helpers.js";
 
+const previewDomain = "morphzusercontent.com";
+// Bounded memory, copies declared input 0 to declared output 0, returns 8.
+const fixtureWasm =
+  "AGFzbQEAAAABEwNgBH9+f38Bf2ADf39/AGAAAX8CKwIGbW9ycGh6CnJlYWRfaW5wdXQAAAZtb3JwaHoMd3JpdGVfb3V0cHV0AAEDAgECBQQBAQECBxACBm1lbW9yeQIAA3J1bgACCh0BGwEBf0EAQgBBAEGAAhAAIQBBAEEAIAAQAUEICw==";
+
+async function openPreviewFixture(directory: string, parentOrigin: string) {
+  const key = join(directory, "preview-key.pem");
+  const cert = join(directory, "preview-cert.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=*." + previewDomain,
+      "-addext",
+      "subjectAltName=DNS:*." + previewDomain,
+      "-keyout",
+      key,
+      "-out",
+      cert,
+    ],
+    { stdio: "ignore" },
+  );
+  const certificate = readFileSync(cert);
+  const spki = new X509Certificate(certificate).publicKey.export({
+    format: "der",
+    type: "spki",
+  });
+  const {
+    createPreviewHandler,
+  }: {
+    createPreviewHandler(options: {
+      parentOrigins: string[];
+    }): Promise<RequestListener>;
+  } = await import(
+    new URL("../apps/preview-host/server.mjs", import.meta.url).href
+  );
+  const handler = await createPreviewHandler({ parentOrigins: [parentOrigin] });
+  const network: {
+    path: string | undefined;
+    host: string | undefined;
+    method: string | undefined;
+  }[] = [];
+  const server = createHttpsServer(
+    { key: readFileSync(key), cert: certificate },
+    (request, response) => {
+      network.push({
+        path: request.url,
+        host: request.headers.host,
+        method: request.method,
+      });
+      handler(request, response);
+    },
+  );
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  // Proxy only these fixture hostnames to the loopback server. This keeps
+  // the production HTTPS origin and CSP without binding a privileged port.
+  const proxy = createHttpServer((_, response) =>
+    response.writeHead(404).end(),
+  );
+  const tunnels = new Set<import("node:stream").Duplex>();
+  proxy.on("connect", (request, socket, head) => {
+    if (
+      !/^p-[a-f0-9]{32}\.morphzusercontent\.com:443$/u.test(request.url ?? "")
+    ) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
+    tunnels.add(socket);
+    const upstream = connect(address.port, "127.0.0.1", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on("close", () => {
+      tunnels.delete(socket);
+      upstream.destroy();
+    });
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+  });
+  await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
+  const proxyAddress = proxy.address();
+  assert(proxyAddress && typeof proxyAddress !== "string");
+  return {
+    network,
+    args: [
+      `--proxy-server=http://127.0.0.1:${proxyAddress.port}`,
+      "--ignore-certificate-errors-spki-list=" +
+        createHash("sha256").update(spki).digest("base64"),
+    ],
+    async close() {
+      for (const socket of tunnels) socket.destroy();
+      proxy.closeAllConnections();
+      server.closeAllConnections();
+      await Promise.all(
+        [proxy, server].map(
+          (listener) =>
+            new Promise<void>((done) => listener.close(() => done())),
+        ),
+      );
+    },
+  };
+}
+
 test(
   "Browser Edge stages locally, survives a tab handoff, and transfers only after approval",
   {
     skip: process.env.MORPHZ_BROWSER_EDGE_E2E !== "1",
-    timeout: 90_000,
+    timeout: 125_000,
   },
   async () => {
     const inputText = "统计这份文件的金额列。";
     const transferText = "把同一份文件发到沙盒。";
     const returnText = "把沙盒文件取回浏览器。";
     const filename = "browser-edge-验收.csv";
+    const moduleName = "browser-program.wasm";
+    const previewText = "打开报告的互动预览。";
+    const wasmText = "执行浏览器工作区里的 WebAssembly。";
+    const wasmPreviewText = "打开 WebAssembly 复制出的文件。";
+    const cancelText = "启动用来验收停止功能的计算。";
+    const outsidePreviewPath = "/api/browser-preview-should-not-connect";
+    let reportPath = "";
+    let reportLinked = false;
+    let wasmIssued = false;
+    let cancelIssued = false;
+    let wasmDelivery = false;
+    let wasmOutput = "";
+    let wasmLinked = false;
+    let wasmSource: Extract<ExecutionFile, { kind: "browser" }> | undefined;
+    let forbiddenPreviewRequests = 0;
+    const programSource = `
+      const decoder = new TextDecoder();
+      const content = decoder.decode(files.read("csv", 0, 13), { stream: true }) +
+        decoder.decode(files.read("csv", 13, files.size("csv")));
+      const rows = content.trim().split(/\\r?\\n/).slice(1);
+      const sum = rows.reduce((total, row) => total + Number(row.split(",")[1]), 0);
+      files.write("index.html", '<link rel="stylesheet" href="./style.css"><h1>浏览器统计报告</h1><button>查看金额</button><p id="total"></p><script type="module" src="./report.js"></script>');
+      files.write("style.css", "h1 { color: rgb(21, 94, 117); }");
+      files.write("report.js", \`
+        import { label } from "./data/label.js";
+        const total = document.querySelector("#total");
+        let isIsolated = false;
+        try { void top.document; } catch { isIsolated = true; }
+        total.textContent = isIsolated ? "未读取金额" : "unexpected parent access";
+        document.querySelector("button").addEventListener("click", async () => {
+          const data = await fetch("./data/summary.json").then((r) => r.json());
+          const refused = await fetch("./data/%2fblocked.json").then((r) => r.status === 404);
+          total.textContent = label + data.sum + (refused ? "" : " unexpected file access");
+        });
+      \`);
+      files.write("data/label.js", 'export const label = "总金额 ";');
+      files.write("data/summary.json", JSON.stringify({ sum }));
+      ({ sum, rows: rows.length, network: typeof fetch, host: typeof navigator });
+    `;
     const original =
       "reference,金额\r\nBROWSER_RAW_FIRST_CELL,3\r\nBROWSER_RAW_SECOND_CELL,5\r\n";
     let reference: Extract<ExecutionFile, { kind: "browser" }> | undefined;
@@ -164,16 +323,81 @@ test(
             },
           };
         }
+        if (
+          !reportLinked &&
+          reportPath &&
+          reference &&
+          messages.includes(previewText)
+        ) {
+          reportLinked = true;
+          return {
+            text: `[打开互动报告](morphz://file/${reference.targetId}?path=${encodeURIComponent(reportPath)})`,
+          };
+        }
+        if (
+          !wasmLinked &&
+          wasmOutput &&
+          reference &&
+          messages.includes(wasmPreviewText)
+        ) {
+          wasmLinked = true;
+          return {
+            text: `[打开 WASM 产物](morphz://file/${reference.targetId}?path=${encodeURIComponent(wasmOutput)})`,
+          };
+        }
+        if (
+          !wasmIssued &&
+          wasmSource &&
+          reference &&
+          messages.includes(wasmText)
+        ) {
+          wasmIssued = true;
+          return {
+            name: "run_program",
+            arguments: {
+              target: wasmSource.targetId,
+              language: "wasm",
+              module_path: importedFilePath(wasmSource),
+              inputs: [{ name: "csv", path: importedFilePath(reference) }],
+              outputs: ["copy.csv"],
+            },
+          };
+        }
+        if (!cancelIssued && reference && messages.includes(cancelText)) {
+          cancelIssued = true;
+          return {
+            name: "run_program",
+            arguments: {
+              target: reference.targetId,
+              language: "javascript",
+              source:
+                'files.write("unpublished.txt", "must not commit"); while (true) {}',
+              outputs: ["unpublished.txt"],
+            },
+          };
+        }
         if (!issued && reference && messages.includes(inputText)) {
           issued = true;
           return {
-            name: "browser_csv_stats",
+            name: "run_program",
             arguments: {
               target: reference.targetId,
-              path: importedFilePath(reference),
-              sum_column: "金额",
+              language: "javascript",
+              source: programSource,
+              inputs: [{ name: "csv", path: importedFilePath(reference) }],
+              outputs: [
+                "index.html",
+                "style.css",
+                "report.js",
+                "data/label.js",
+                "data/summary.json",
+              ],
             },
           };
+        }
+        if (wasmIssued && !wasmDelivery && messages.includes(wasmText)) {
+          wasmDelivery = true;
+          return { text: "BROWSER_EDGE_WASM_COMPLETE" };
         }
         return {
           text: transferIssued
@@ -185,7 +409,11 @@ test(
       },
     });
     transferredPath = join(fixture.runtimeRoot, "browser-edge-cloud.csv");
-    const browser = await chromium.launch();
+    const previewHost = await openPreviewFixture(
+      fixture.runtimeRoot,
+      fixture.origin,
+    );
+    const browser = await chromium.launch({ args: previewHost.args });
     try {
       const context = await browser.newContext({
         viewport: { width: 1280, height: 820 },
@@ -205,17 +433,29 @@ test(
       });
       const page = await context.newPage();
       let claims = 0;
+      const previewReads: string[] = [];
       const uploaded: string[] = [];
       page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (
+          url.hostname.endsWith("." + previewDomain) &&
+          url.pathname.startsWith("/content/")
+        )
+          previewReads.push(url.pathname);
+        if (url.pathname === outsidePreviewPath) forbiddenPreviewRequests++;
         if (request.method() !== "POST") return;
         const path = new URL(request.url()).pathname;
         if (path.includes("/attachments")) uploaded.push(path);
         if (path.endsWith("/jobs/claim")) claims++;
         if (path === "/api/platform/messages") {
           const operation = request.postDataJSON()?.operation;
-          reference = executionFilesSchema
-            .safeParse(operation?.executionFiles)
-            .data?.find((file) => file.kind === "browser");
+          for (const file of executionFilesSchema.safeParse(
+            operation?.executionFiles,
+          ).data ?? []) {
+            if (file.kind !== "browser") continue;
+            if (file.name === filename) reference = file;
+            if (file.name === moduleName) wasmSource = file;
+          }
         }
       });
       await page.goto(fixture.origin);
@@ -226,12 +466,23 @@ test(
       const input = page.getByLabel("AI 输入内容");
       await expect(input).toBeVisible({ timeout: 20_000 });
       await input.fill(inputText);
-      const drop = async (name: "dragenter" | "drop") => {
+      const drop = async (
+        name: "dragenter" | "drop",
+        data = {
+          filename,
+          bytes: Array.from(Buffer.from(original)),
+          type: "text/csv",
+        },
+      ) => {
         await input.evaluate(
           (element, values) => {
-            const file = new File([values.original], values.filename, {
-              type: "text/csv",
-            });
+            const file = new File(
+              [new Uint8Array(values.bytes)],
+              values.filename,
+              {
+                type: values.type,
+              },
+            );
             const dataTransfer = new DataTransfer();
             dataTransfer.items.add(file);
             const rect = element.closest(".composer")!.getBoundingClientRect();
@@ -245,7 +496,7 @@ test(
               }),
             );
           },
-          { name, original, filename },
+          { name, ...data },
         );
       };
       await drop("dragenter");
@@ -285,22 +536,189 @@ test(
       const jobs = fixture.sql<{ status: string; output: string }>(
         "SELECT status, output FROM edge_execution_commands WHERE provider_node_id = ? AND tool_name = ?",
         reference!.targetId,
-        "browser_csv_stats",
+        "run_program",
       );
       assert.equal(jobs.length, 1);
       assert.equal(jobs[0]?.status, "succeeded");
-      assert.deepEqual(JSON.parse(jobs[0]!.output), {
-        rows: 2,
-        columns: 2,
-        sum_column: "金额",
+      const report = JSON.parse(jobs[0]!.output) as {
+        summary: string;
+        directory: string;
+        files: { path: string }[];
+      };
+      assert.deepEqual(JSON.parse(report.summary), {
         sum: 8,
-        numeric_values: 2,
+        rows: 2,
+        network: "undefined",
+        host: "undefined",
       });
+      assert.equal(report.files.length, 5);
+      reportPath = report.directory + "/index.html";
       assert.deepEqual(uploaded, []);
       assert.doesNotMatch(
         JSON.stringify(fixture.requests),
         /BROWSER_RAW_(?:FIRST|SECOND)_CELL/u,
       );
+      assert.equal(previewHost.network.length, 0);
+      await input.fill(previewText);
+      await input.press("Enter");
+      await page
+        .getByRole("button", { name: "打开互动报告", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "index.html" });
+      const preview = dialog
+        .frameLocator('iframe[title="index.html"]')
+        .frameLocator('iframe[title="文件预览"]');
+      const heading = preview.getByRole("heading", { name: "浏览器统计报告" });
+      const previewDiagnostics: string[] = [];
+      page.on("requestfailed", (request) => {
+        if (request.url().includes(previewDomain))
+          previewDiagnostics.push(request.failure()?.errorText ?? "failed");
+      });
+      page.on("console", (message) => {
+        if (message.location().url.includes(previewDomain))
+          previewDiagnostics.push(message.text().slice(0, 300));
+      });
+      try {
+        await expect(heading).toBeVisible({ timeout: 12_000 });
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            previewNetwork: previewHost.network,
+            previewDiagnostics,
+          }),
+        );
+        throw error;
+      }
+      await expect(heading).toHaveCSS("color", "rgb(21, 94, 117)");
+      await expect(preview.getByText("未读取金额")).toBeVisible();
+      assert(!previewReads.includes("/content/data/summary.json"));
+      await preview.getByRole("button", { name: "查看金额" }).click();
+      await expect(preview.getByText("总金额 8")).toBeVisible();
+      assert(previewReads.includes("/content/data/summary.json"));
+      // A synthetic blocked request only to this isolated test app.
+      assert.equal(
+        await preview.locator("body").evaluate(async (_, target) => {
+          try {
+            await fetch(target);
+            return false;
+          } catch {
+            return true;
+          }
+        }, fixture.origin + outsidePreviewPath),
+        true,
+      );
+      assert.equal(forbiddenPreviewRequests, 0);
+      assert(previewHost.network.some(({ path }) => path === "/worker.js"));
+      assert(
+        previewHost.network.every(
+          ({ path, method }) =>
+            method === "GET" &&
+            ["/", "/shell.js", "/shell.css", "/worker.js"].includes(path ?? ""),
+        ),
+        JSON.stringify(previewHost.network),
+      );
+      const firstHost = previewHost.network[0]?.host;
+      if (screenshotDir) {
+        await page.screenshot({
+          path: join(screenshotDir, "browser-edge-interactive-preview.png"),
+        });
+        await page.setViewportSize({ width: 430, height: 820 });
+        await expect(preview.getByText("总金额 8")).toBeVisible();
+        await page.screenshot({
+          path: join(
+            screenshotDir,
+            "browser-edge-interactive-preview-narrow.png",
+          ),
+        });
+        await page.setViewportSize({ width: 1280, height: 820 });
+      }
+      await page
+        .getByRole("dialog", { name: "index.html" })
+        .getByRole("button", { name: "关闭", exact: true })
+        .first()
+        .click();
+      await page
+        .getByRole("button", { name: "打开互动报告", exact: true })
+        .click();
+      await expect(heading).toBeVisible({ timeout: 12_000 });
+      assert(previewHost.network.some(({ host }) => host !== firstHost));
+      await page
+        .getByRole("dialog", { name: "index.html" })
+        .getByRole("button", { name: "关闭", exact: true })
+        .first()
+        .click();
+
+      await input.fill(wasmText);
+      await drop("drop", {
+        filename: moduleName,
+        bytes: Array.from(Buffer.from(fixtureWasm, "base64")),
+        type: "application/wasm",
+      });
+      await expect(page.getByText(moduleName, { exact: true })).toBeVisible();
+      await input.press("Enter");
+      const programJobs = (needle: string) =>
+        fixture.sql<{
+          job_id: string;
+          status: string;
+          output: string | null;
+          error: string | null;
+          side_effect_started_at: string | null;
+        }>(
+          "SELECT job_id, status, output, error, side_effect_started_at FROM edge_execution_commands WHERE provider_node_id = ? AND tool_name = 'run_program' AND arguments LIKE ?",
+          reference!.targetId,
+          "%" + needle + "%",
+        );
+      await expect
+        .poll(() => programJobs("copy.csv")[0], { timeout: 15_000 })
+        .toMatchObject({ status: "succeeded" });
+      const wasm = JSON.parse(programJobs("copy.csv")[0]!.output!);
+      assert.equal(wasm.summary, "8");
+      assert.deepEqual(wasm.files, [
+        {
+          path: wasm.directory + "/copy.csv",
+          bytes: Buffer.byteLength(original),
+        },
+      ]);
+      // Let the existing turn finish before starting the next execution.
+      await expect(
+        page.getByText("BROWSER_EDGE_WASM_COMPLETE", { exact: true }),
+      ).toBeVisible();
+      wasmOutput = wasm.directory + "/copy.csv";
+      await input.fill(wasmPreviewText);
+      await input.press("Enter");
+      await page
+        .getByRole("button", { name: "打开 WASM 产物", exact: true })
+        .click();
+      await expect(
+        page.getByRole("dialog", { name: "copy.csv" }).locator("pre"),
+      ).toHaveText(original.trim());
+      await page.keyboard.press("Escape");
+
+      await input.fill(cancelText);
+      await input.press("Enter");
+      await expect
+        .poll(() => programJobs("unpublished.txt")[0]?.status, {
+          timeout: 9_000,
+        })
+        .toEqual("claimed");
+      const running = programJobs("unpublished.txt")[0]!;
+      const execution = fixture.sql<{ revision: number }>(
+        "SELECT revision FROM execution_jobs WHERE id = ?",
+        running.job_id,
+      )[0]!;
+      const cancel = await fixture.cancelJob(
+        running.job_id,
+        execution.revision,
+      );
+      assert(cancel.ok, await cancel.text());
+      await expect
+        .poll(() => programJobs("unpublished.txt")[0], { timeout: 4_000 })
+        .toMatchObject({
+          status: "cancelled",
+          output: null,
+          side_effect_started_at: null,
+        });
+      assert.deepEqual(uploaded, []);
       const idleClaims = claims;
       if (screenshotDir)
         await page.screenshot({
@@ -549,6 +967,7 @@ test(
       assert.notEqual(namedTarget, workspaceTarget);
     } finally {
       await browser.close();
+      await previewHost.close();
       await fixture.close();
     }
   },

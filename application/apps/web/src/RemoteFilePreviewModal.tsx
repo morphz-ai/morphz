@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SessionExecutionTarget } from "../../../packages/core/src/session-permissions.js";
 import type { SessionTargetFileResult } from "../../../packages/core/src/session-target-files.js";
+import { BrowserHtmlPreview } from "./BrowserHtmlPreview.js";
 import { HtmlPreviewFrame } from "./HtmlPreviewDialog.js";
 import {
   inlineFileTextLimit,
@@ -166,6 +167,8 @@ export function RemoteFilePreviewModal({
       mime === "text/html" ||
       mime === "image/svg+xml"
     ) {
+      if ("blob" in file && file.interactiveHtml)
+        return { kind: "browser-html" as const, source: file.interactiveHtml, html: file.html };
       if ("blob" in file && file.html !== undefined) return { kind: "html" as const, html: file.html };
       const text = decodeUtf8Text(bytes);
       return text !== null
@@ -273,7 +276,7 @@ export function RemoteFilePreviewModal({
               <Badge variant="default">{formatBytes(file.sizeBytes)}</Badge>
             ) : null}
           </div>
-          {file ? (
+          {file && previewKind?.kind !== "browser-html" ? (
             <DialogDescription className="truncate font-mono text-[11px]">
               {file.resolvedPath}
             </DialogDescription>
@@ -321,6 +324,16 @@ export function RemoteFilePreviewModal({
           </div>
         ) : file && previewKind ? (
           <>
+            {previewKind.kind === "browser-html" ? (
+              <div className="h-[61vh] overflow-hidden rounded-lg border border-border/50">
+                <BrowserHtmlPreview
+                  key={file.resolvedPath}
+                  source={previewKind.source}
+                  html={previewKind.html}
+                  title={file.name}
+                />
+              </div>
+            ) : null}
             {previewKind.kind === "html" ? (
               <div className="h-[61vh] overflow-hidden rounded-lg border border-border/50">
                 <HtmlPreviewFrame html={previewKind.html} title={file.name} />
@@ -417,7 +430,11 @@ export function RemoteFilePreviewModal({
           </Button>
         ) : null}
         {file && blobUrl ? (
-          <Button variant="primary" size="sm" onClick={handleDownload}>
+          <Button
+            variant={previewKind?.kind === "browser-html" ? "secondary" : "primary"}
+            size="sm"
+            onClick={handleDownload}
+          >
             下载文件
           </Button>
         ) : null}

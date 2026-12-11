@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { browserCsvStats } from "../packages/browser-edge/src/csv.js";
+import { browserProgram } from "../packages/browser-edge/src/program-contract.js";
+import {
+  packProgramResult,
+  programResultFile,
+  programResultHeader,
+} from "../packages/browser-edge/src/program-result.js";
 import {
   readBrowserText,
   workspaceParts,
@@ -75,19 +80,51 @@ test("Browser workspace guards paths and pages UTF-8 by character", async () => 
   );
 });
 
-test("Browser CSV statistics handle Chinese, embedded newlines and escaped quotes", async () => {
-  const csv = new Blob([
-    '客户,金额\r\n"沈""甲",150\r\n"张\n乙",2.5\r\n丙,缺失',
-  ]);
-  assert.deepEqual(await browserCsvStats(csv, "金额"), {
-    rows: 3,
-    columns: 2,
-    sum_column: "金额",
-    sum: 152.5,
-    numeric_values: 2,
+test("Browser programs validate declarations and publish exact output file ranges", async () => {
+  const program = { language: "javascript", source: "1 + 1" };
+  assert.deepEqual(browserProgram.parse(program), {
+    ...program,
+    inputs: [],
+    outputs: [],
   });
-  await assert.rejects(browserCsvStats(new Blob(['a\n"unclosed']), undefined));
-  await assert.rejects(browserCsvStats(new Blob(["a,b\n1"]), undefined));
+  assert.throws(() =>
+    browserProgram.parse({ ...program, module_path: "/workspace/other.wasm" }),
+  );
+  assert.throws(() =>
+    browserProgram.parse({ ...program, outputs: ["data", "data/file.txt"] }),
+  );
+  assert.throws(() =>
+    browserProgram.parse({ ...program, outputs: ["../file.txt"] }),
+  );
+  const encoder = new TextEncoder();
+  const summary = "\0".repeat(16_384);
+  const packed = packProgramResult({
+    summary,
+    files: [
+      { name: "index.html", bytes: encoder.encode("<h1>你好</h1>").buffer },
+      { name: "data/blank.txt", bytes: new ArrayBuffer(0) },
+      { name: "data/notes.txt", bytes: encoder.encode("ghi").buffer },
+    ],
+  });
+  assert.equal((await programResultHeader(packed)).header.summary, summary);
+  const bundle = new File([packed], "run");
+  assert.equal(
+    (await programResultFile(bundle, "index.html")).type,
+    "text/html; charset=utf-8",
+  );
+  assert.equal(
+    await (await programResultFile(bundle, "index.html")).text(),
+    "<h1>你好</h1>",
+  );
+  assert.equal((await programResultFile(bundle, "data/blank.txt")).size, 0);
+  assert.equal(
+    await (await programResultFile(bundle, "data/notes.txt")).text(),
+    "ghi",
+  );
+  await assert.rejects(programResultFile(bundle, "notes.txt"), {
+    name: "NotFoundError",
+  });
+  await assert.rejects(programResultHeader(packed.slice(0, packed.size - 1)));
 });
 
 test("Web worker proxy only admits its closed Browser Edge protocol", () => {

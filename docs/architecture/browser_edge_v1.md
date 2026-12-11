@@ -82,7 +82,7 @@ Morphz 现有的 Edge 体系（参见 `morphz/src/edge_node.rs`、`morphz/src/we
 | :--- | :--- | :--- | :--- | :--- |
 | **文件读/写/改/检索** | `read` / `write` / `edit` / `list_files` / `grep` / `glob` | 无其他节点时默认走 Browser；有主力节点时显式传 `active_browser_target` | Browser Edge Node（`EdgeCommand`） | 受 `target.capabilities` 约束，缺 `exec` 不暴露 Shell |
 | **跨节点文件同步** | 现有 `transfer` | `source` / `destination` 之一填 `active_browser_target` | Runtime 双端 `ArtifactTransfer` 通道 | 打通 Cloud / 本机 ↔ 浏览器目录 |
-| **浏览器专属交互能力**（页内实时预览 HTML、隔离 JS/Pyodide 运行、未来方向 B DOM 操控） | 封装为独立内置 Tool（如 `browser_preview`、`browser_eval`、未来 `browser_dom_*`） | **隐式自动绑定**当前 Turn 的 `active_browser_target`，模型无需填 `target` | **依然走同一个 Browser Edge Node 下发** | 仅当当前 Turn 存在在线且声明了对应能力的 `active_browser_target` 时对模型可见 |
+| **通用浏览器计算** | `run_program` 执行 JS 或 WASM，用户点击产物链接打开互动预览 | 使用该文件所属的浏览器执行节点 | 复用 Runtime 执行节点任务 | 仅节点实际声明程序运行能力时可用，输入与输出均显式声明 |
 
 ### 2.4 架构总览图
 
@@ -192,20 +192,26 @@ flowchart TB
 
 Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须把“**防主域 XSS 窃权**”与“**防越权读盘/无限内存膨胀**”放在首位：
 
-### 5.1 异源隔离红线与独立预览域名设计（一步到位）
-Agent 在 OPFS 或本地目录里写出的 HTML、JavaScript 或活体交互应用极可能包含不可信脚本（或间接提示词注入产物），因此从 Phase 1 起就一步到位采用**独立无认证隔离预览域名**架构：
+### 5.1 独立预览域和程序执行
 
-1. **严禁主域及同父域子域加载**：
-   - 绝对禁止把浏览器节点里的 `.html` / `.js` 文件直接以 `morphz.ai` 同源 `blob:` URL、同源 Service Worker 或带 `allow-same-origin` 的 iframe 挂载，否则恶意脚本可直接窃取 `localStorage`、IndexedDB 中的 Ed25519/登录凭据或冒用主站 API；
-   - 也不采用 `preview.morphz.ai` 之类的同父域子域，避免泛域名 Cookie（`Domain=.morphz.ai`）与 Same-Site 边界风险。
-2. **独立隔离域 + Service Worker 内存桥接完整链路**：
-   - **独立域名宿主（如 `morphzusercontent.com`）**：只部署一个极薄的纯静态壳页面 + 专属 Service Worker（可直接托管于 Cloudflare Pages，零后端服务器成本，永远不设登录态、不存业务 Cookie、不挂业务 API）。
-   - **侧边栏加载与通道握手**：`morphz.ai` 侧边栏打开 `<iframe src="https://morphzusercontent.com/preview/<session_nonce>/index.html" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads">`，并与内部页建立点对点的 `MessageChannel` / `postMessage` 通信（严格校验 `event.origin`）。*(注：在此独立域名上加 `allow-same-origin` 仅赋予 iframe 访问 `morphzusercontent.com` 自己这个零权限空域内 Service Worker 的权限，对 `morphz.ai` 依然受到浏览器底层硬同源策略的 100% 隔离保护。)*
-   - **本机零网络流量吐文件**：iframe 内的页面发出 `<script src="./app.js">`、`import` 或 `fetch("./data.csv")` 时，请求直接被独立域自己的 Service Worker 在本地拦住（**不会真正发往公网**），通过 `MessageChannel` 向 `morphz.ai` 请求对应 `<session_nonce>` 授权目录内的只读文件字节；主页面校验相对路径无越界后直接从 OPFS / 本地目录分块返回给 Service Worker 包装成 HTTP 响应。
-   - **防外泄 CSP 收口**：独立预览域默认下发严格 CSP（如限制 `connect-src 'none'` 或仅允许明确静态库），阻断恶意脚本读完预览数据后偷偷外传给第三方服务器。
-3. **跨浏览器兼容性降级（Safari 等限制跨站第三方 iframe SW 的场景）**：
-   - 部分浏览器（如 Safari）默认限制在第三方跨站 iframe 中注册 Service Worker。检测到此类环境时自动采取双路优雅降级：**单文件 HTML / 图表**走 `<iframe sandbox="allow-scripts" srcdoc="...">`（无同源隔离孤岛）；**多文件完整微应用**则提供「在独立隔离标签页中打开预览」按钮，在新开的一方上下文加载独立预览域并继续通过 `window.opener` / `MessageChannel` 取本地字节。
-4. **计算沙盒隔离（Phase 2）**：浏览器内跑 JS 沙盒或 Pyodide（WASM Python）同样必须在隔离 Web Worker + 无状态源内执行，严格禁用主域凭据与 DOM 访问，并通过内存上限与执行超时强制熔断。
+每次打开互动预览时分配新的 `p-<随机标识>.morphzusercontent.com`。该域与 Morphz 主站使用不同的注册域名。预览宿主只交付固定壳页、脚本、样式和 Service Worker，按实际 Web 来源设置 `frame-ancestors`。部署细节见 [预览宿主](../../application/apps/preview-host/README.md)。
+
+主应用验证 iframe 的来源和握手标识，再建立 `MessageChannel`。同组 HTML、CSS、JS 模块、图片和数据可以使用相对 URL。Service Worker 拦截虚拟文件请求，主应用按相对路径逐项读取当前产物组或入口目录内的文件。浏览器直接消费本地响应，宿主无上传接口。预览使用 iframe 沙盒和内容安全策略限制页面权限与外部请求。浏览器不支持该链路时，保留小型 HTML 的静态预览和原文件下载。
+
+通用计算走原 Runtime 执行节点任务 `run_program`。保持现有 Session 归属和文件授权，使用声明的输入文件与输出路径。浏览器在专用 Worker 中运行 QuickJS 或 WebAssembly，计算与主应用的 DOM、登录凭据和网络 API 隔离。运行器对内存、时间、读写窗口与结果设有上限。一次成功运行将所有输出和回执发布到同一个只读目录。
+
+**JavaScript** 接收 `language: "javascript"` 与 `source`。同步程序可用 `files.size(name)`、`files.read(name, offset, count)` 和 `files.write(name, textOrBytes)`。读取结果是 `Uint8Array`，写入按块追加。最后一个表达式序列化为 JSON 摘要。
+
+**WebAssembly** 接收 `language: "wasm"` 与工作区内的 `module_path`。导出无参数 `run()`。需要文件读写时，导出有显式上限的 `memory`，并从 `morphz` 导入所需函数：
+
+| 函数 | 参数与返回值 |
+|---|---|
+| `input_size` | 输入序号 `i32` → 字节数 `i64` |
+| `read_input` | 输入序号 `i32`、文件偏移 `i64`、写入地址 `i32`、长度 `i32` → 已读取字节数 `i32` |
+| `write_output` | 输出序号 `i32`、读取地址 `i32`、长度 `i32` |
+| `set_result` | UTF-8 摘要的地址和长度，均为 `i32` |
+
+序号从 0 开始，按声明顺序排列。当前预算为 8 个输入、16 个输出、每次读写 1 MiB、总输出 16 MiB、摘要 16 KiB、客体内存 32 MiB 和执行 10 秒。JS 源码上限为 64 KiB，WASM 文件上限为 4 MiB。
 
 ### 5.2 路径校验与有界读取预算（对齐 `AGENTS.md`）
 - **路径规范化防逃逸**：虚拟文件系统层对所有路径强制执行规范化（禁止 `..` 逃逸、规范处理前导斜杠、拒绝符号链接越界或特殊隐藏系统文件）。
@@ -299,7 +305,7 @@ Agent 在 OPFS 或本地目录里写出的 HTML、JavaScript 或活体交互应�
 ### 已确认方向
 - **底层统一 Edge Node + 上层 `active_browser_target`**：避免来回切节点，同时继承跨节点 `transfer` 与审批流。
 - **Browser-as-an-Edge-OS（OPFS 主角 + 按需懒加载算力包）**：覆盖 80%–90% 轻量场景，保留隐私与云端零沙盒成本。
-- **独立无认证隔离预览域名（一步到位）**：直接申请并启用独立隔离域 + Cloudflare Pages 极薄静态壳与 Service Worker 内存桥接（具体域名待注册后填入配置）。
+- **独立无认证隔离预览域名（一步到位）**：直接申请并启用独立隔离域、轻量预览宿主与 Service Worker 读文件通道（正式接入需配置 `*.morphzusercontent.com` 的 DNS 和 TLS）。
 
 ### 待拍板的 2 个实施细节
 1. **OPFS 与挂载本机目录的路径呈现策略**：

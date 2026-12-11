@@ -595,12 +595,12 @@ pub fn edge_node_preflight_approval_requirement(
     tool_name: &str,
     arguments: &str,
 ) -> Result<Option<crate::permission::ApprovalRequirement>, TargetExecutionError> {
-    if crate::browser_edge::is_browser_edge(&target.id)
-        && matches!(
-            tool_name,
-            "read" | "write" | "edit" | "list_files" | "browser_csv_stats"
-        )
-    {
+    let browser_node = crate::browser_edge::is_browser_edge(&target.id);
+    if browser_node && tool_name == crate::browser_edge::PROGRAM_TOOL {
+        crate::browser_edge::validate_program(arguments)?;
+        return Ok(None);
+    }
+    if browser_node && matches!(tool_name, "read" | "write" | "edit" | "list_files") {
         let value: serde_json::Value = serde_json::from_str(arguments)?;
         let path = value["path"].as_str();
         if (tool_name == "list_files" && path.is_none_or(|path| matches!(path, "." | "/workspace")))

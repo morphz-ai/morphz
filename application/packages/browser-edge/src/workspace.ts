@@ -4,6 +4,16 @@ import {
   type BrowserWorkspaceFile,
 } from "../../core/src/execution-files.js";
 import { browserMountedDirectory } from "./identity.js";
+import type { ProgramResult } from "./program-contract.js";
+import {
+  packProgramResult,
+  programDirectory,
+  programKeyPattern,
+  programReceipt,
+  programResultFile,
+  programResultHeader,
+  programStorage,
+} from "./program-result.js";
 
 const workspaceRoot = "/workspace";
 const entryName = /^[^/\\\u0000-\u001f\u007f]+$/u;
@@ -52,6 +62,8 @@ export class BrowserWorkspace {
 
   private async directory(parts: string[], create = false) {
     let directory = this.root;
+    if (parts[0]?.toLowerCase() === programStorage)
+      throw new Error("请使用程序回执中的产物路径。");
     if (parts[0] === "local") {
       const [, mountId, ...children] = parts;
       const mounted = mountId && (await this.mountedDirectory(mountId));
@@ -105,7 +117,42 @@ export class BrowserWorkspace {
       })
       .join("");
     const pattern = new RegExp(`^${wildcard}$`, "u");
-    const directory = await this.directory(workspaceParts(path));
+    const parts = workspaceParts(path);
+    if (
+      parts[0] === programDirectory &&
+      parts[1] &&
+      programKeyPattern.test(parts[1])
+    ) {
+      const [, key, ...subdirectory] = parts;
+      const bundle = await this.programBundle(key!);
+      const { header } = await programResultHeader(bundle);
+      const prefix = subdirectory.length ? subdirectory.join("/") + "/" : "";
+      if (prefix && !header.files.some(({ name }) => name.startsWith(prefix)))
+        throw new DOMException("找不到程序产物目录。", "NotFoundError");
+      const visible = new Map<string, FileSystemHandleKind>();
+      for (const { name } of header.files) {
+        signal.throwIfAborted();
+        if (!name.startsWith(prefix)) continue;
+        const relative = name.slice(prefix.length);
+        const components = relative.split("/");
+        if (!include_hidden && components.some((part) => part.startsWith(".")))
+          continue;
+        if (include_directories)
+          for (let i = 1; i < components.length; i++)
+            visible.set(components.slice(0, i).join("/"), "directory");
+        visible.set(relative, "file");
+      }
+      const matching = Array.from(visible).filter(([name]) =>
+        pattern.test(name),
+      );
+      return {
+        entries: matching
+          .slice(0, max_results)
+          .map(([name, kind]) => ({ path: `${path}/${name}`, kind })),
+        complete: matching.length <= max_results,
+      };
+    }
+    const directory = await this.directory(parts);
     type DirectoryEntries = FileSystemDirectoryHandle & {
       entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
     };
@@ -126,6 +173,7 @@ export class BrowserWorkspace {
           complete = false;
           return;
         }
+        if (name === programStorage) continue;
         if (!include_hidden && name.startsWith(".")) continue;
         if (path === "/workspace" && !prefix && name === "imports") continue;
         const relative = prefix + name;
@@ -163,7 +211,72 @@ export class BrowserWorkspace {
     return ref;
   }
 
+  private async programBundle(key: string) {
+    if (!programKeyPattern.test(key)) throw new Error("程序产物路径无效。");
+    const storage = await this.root.getDirectoryHandle(programStorage);
+    return (await storage.getFileHandle(key)).getFile();
+  }
+
+  async programReceipt(key: string) {
+    try {
+      const bundle = await this.programBundle(key);
+      if (bundle.size === 0) return undefined;
+      const { header } = await programResultHeader(bundle);
+      return programReceipt(key, header);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotFoundError")
+        return undefined;
+      throw error;
+    }
+  }
+
+  /** A run publishes a single immutable file containing its receipt and output
+   * byte ranges. Closing that writer makes the whole output directory visible. */
+  async publishProgram(
+    key: string,
+    result: ProgramResult,
+    beginPublish: () => Promise<void>,
+    signal: AbortSignal,
+  ) {
+    const bundle = packProgramResult(result);
+    return navigator.locks.request(
+      `morphz-edge-program:${this.root.name}/${key}`,
+      { signal },
+      async () => {
+        const committed = await this.programReceipt(key);
+        if (committed) return committed;
+        await beginPublish();
+        signal.throwIfAborted();
+        const storage = await this.root.getDirectoryHandle(programStorage, {
+          create: true,
+        });
+        const file = await storage.getFileHandle(key, { create: true });
+        try {
+          const writer = await file.createWritable();
+          await bundle.stream().pipeTo(writer, { signal });
+        } catch (error) {
+          // The exclusive lock still owns the placeholder. Retain a complete
+          // commit even if the caller loses the reply around writer.close().
+          if ((await file.getFile().catch(() => undefined))?.size === 0)
+            await storage.removeEntry(key).catch(() => {});
+          throw error;
+        }
+        const { header } = await programResultHeader(bundle);
+        return programReceipt(key, header);
+      },
+    );
+  }
+
   async file(path: string): Promise<File> {
+    const parts = workspaceParts(path);
+    if (
+      parts[0] === programDirectory &&
+      parts.length >= 3 &&
+      programKeyPattern.test(parts[1]!)
+    ) {
+      const bundle = await this.programBundle(parts[1]!);
+      return programResultFile(bundle, parts.slice(2).join("/"));
+    }
     const { directory, leaf } = await this.parent(path);
     return (await directory.getFileHandle(leaf)).getFile();
   }
@@ -183,7 +296,12 @@ export class BrowserWorkspace {
       verify?: (previous: File | undefined) => Promise<void>;
     } = {},
   ) {
-    if (workspaceParts(path)[0] === "imports" && !internalImport)
+    const [root, key] = workspaceParts(path);
+    if (root?.toLowerCase() === programStorage)
+      throw new Error("请使用程序回执中的产物路径。");
+    if (root === programDirectory && key && programKeyPattern.test(key))
+      throw new Error("已提交的程序产物是只读文件。");
+    if (root === "imports" && !internalImport)
       throw new Error("已加入对话的原文件是只读快照。请选择新的输出位置。");
     const { directory, leaf } = await this.parent(path, true);
     // Use the same lock across tabs, including overwrite checks and write close.
