@@ -680,8 +680,8 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     {
       themeLabel: "暗色",
       scenery: true,
-      hex: "#050811",
-      rgb: "rgb(5, 8, 17)",
+      hex: "#000000",
+      rgb: "rgb(0, 0, 0)",
     },
   ]) {
     await setAppearance(mode.themeLabel, mode.scenery);

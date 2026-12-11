@@ -41,7 +41,7 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
       ambientBackdropMode: "butterfly",
       effectiveDark: true,
     }),
-    "#050811",
+    "#000000",
   );
   assert.equal(
     resolveBrowserChromeColor({
@@ -70,7 +70,7 @@ test("resolveBrowserChromeColor matches splash, solid, and ambient backdrop them
       effectiveDark: true,
       compactViewport: true,
     }),
-    "#050811",
+    "#000000",
   );
   assert.equal(
     resolveBrowserChromeColor({

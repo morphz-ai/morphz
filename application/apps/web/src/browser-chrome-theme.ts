@@ -21,7 +21,7 @@ export function resolveBrowserChromeColor({
     return effectiveDark ? "#000000" : "#f3f6fa";
   }
   if (ambientBackdropMode === "scenery" || ambientBackdropMode === "butterfly") {
-    return effectiveDark ? "#050811" : "#f3f6fa";
+    return effectiveDark ? "#000000" : "#f3f6fa";
   }
   if (compactViewport) {
     return effectiveDark ? "#1b1b1f" : "#ffffff";
