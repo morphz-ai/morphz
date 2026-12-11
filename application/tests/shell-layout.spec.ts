@@ -676,12 +676,16 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
       scenery: true,
       hex: "#f3f6fa",
       rgb: "rgb(243, 246, 250)",
+      topFadeEnd: "84px)",
+      bottomFadeEnd: "168px)",
     },
     {
       themeLabel: "暗色",
       scenery: true,
       hex: "#000000",
       rgb: "rgb(0, 0, 0)",
+      topFadeEnd: "116px)",
+      bottomFadeEnd: "144px)",
     },
   ]) {
     await setAppearance(mode.themeLabel, mode.scenery);
@@ -731,20 +735,33 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     expect(metrics.layerCount).toBe(3);
     expect(metrics.canvasBgImage).toContain(mode.rgb);
     expect(metrics.canvasBgImage).toContain(`linear-gradient(${mode.rgb} 0px`);
-    expect(metrics.canvasBgImage).toContain("84px)");
+    expect(metrics.canvasBgImage).toContain(mode.topFadeEnd);
     expect(metrics.canvasBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
-    expect(metrics.canvasBgImage).toContain("168px)");
+    expect(metrics.canvasBgImage).toContain(mode.bottomFadeEnd);
   }
 
   for (const solidMode of [
-    { themeLabel: "亮色", hex: "#ffffff", rgb: "rgb(255, 255, 255)" },
-    { themeLabel: "暗色", hex: "#1b1b1f", rgb: "rgb(27, 27, 31)" },
+    {
+      themeLabel: "亮色",
+      hex: "#ffffff",
+      rgb: "rgb(255, 255, 255)",
+      edgeRgb: "rgb(255, 255, 255)",
+    },
+    {
+      themeLabel: "暗色",
+      hex: "#1b1b1f",
+      rgb: "rgb(27, 27, 31)",
+      edgeRgb: "rgb(18, 18, 20)",
+    },
   ]) {
     await setAppearance(solidMode.themeLabel, false);
     const solidMetrics = await page.evaluate(() => {
       const root = document.documentElement;
       const meta = document.querySelector<HTMLMetaElement>(
         'meta[name="theme-color"]',
+      );
+      const canvasStyle = getComputedStyle(
+        document.querySelector(".workspace-canvas")!,
       );
       return {
         themeColor: meta?.content ?? null,
@@ -753,9 +770,8 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
         bodyBg: getComputedStyle(document.body).backgroundColor,
         appBg: getComputedStyle(document.querySelector(".app")!)
           .backgroundColor,
-        canvasBg: getComputedStyle(
-          document.querySelector(".workspace-canvas")!,
-        ).backgroundColor,
+        canvasBg: canvasStyle.backgroundColor,
+        canvasBgImage: canvasStyle.backgroundImage,
       };
     });
 
@@ -765,6 +781,12 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     expect(solidMetrics.bodyBg).toBe(solidMode.rgb);
     expect(solidMetrics.appBg).toBe(solidMode.rgb);
     expect(solidMetrics.canvasBg).toBe(solidMode.rgb);
+    expect(solidMetrics.canvasBgImage).toContain(
+      `linear-gradient(${solidMode.edgeRgb} 0px`,
+    );
+    expect(solidMetrics.canvasBgImage).toContain("56px)");
+    expect(solidMetrics.canvasBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
+    expect(solidMetrics.canvasBgImage).toContain("64px)");
   }
 
   await page.setViewportSize({ width: 1440, height: 860 });
@@ -790,6 +812,11 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
       ),
     )
     .toBe("#ececef");
+
+  const desktopSolidCanvasBgImage = await page.evaluate(
+    () => getComputedStyle(document.querySelector(".workspace-canvas")!).backgroundImage,
+  );
+  expect(desktopSolidCanvasBgImage).toBe("none");
 
   await desktopPanel.getByRole("button", { name: "光影", exact: true }).click();
   await expect(page.locator(".app")).toHaveAttribute(

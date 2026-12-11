@@ -2094,6 +2094,36 @@
       --splash-top-feather: linear-gradient(
         180deg,
         var(--splash-edge-color) 0px,
+        color-mix(in srgb, var(--splash-edge-color) 72%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 4px),
+        color-mix(in srgb, var(--splash-edge-color) 44%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 14px),
+        color-mix(in srgb, var(--splash-edge-color) 20%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 28px),
+        color-mix(in srgb, var(--splash-edge-color) 6%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 44px),
+        transparent calc(env(safe-area-inset-top, 0px) + 56px)
+      );
+      --splash-bottom-feather: linear-gradient(
+        0deg,
+        var(--splash-edge-color) 0px,
+        color-mix(in srgb, var(--splash-edge-color) 72%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 6px),
+        color-mix(in srgb, var(--splash-edge-color) 42%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 18px),
+        color-mix(in srgb, var(--splash-edge-color) 19%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 34px),
+        color-mix(in srgb, var(--splash-edge-color) 5%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 52px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 68px)
+      );
+    }
+
+    .startup-butterfly-stage[data-theme="light"] {
+      --splash-edge-color: var(--studio-splash-light-void);
+      --splash-top-feather: linear-gradient(
+        180deg,
+        var(--splash-edge-color) 0px,
         var(--splash-edge-color) calc(env(safe-area-inset-top, 0px) + 4px),
         color-mix(in srgb, var(--splash-edge-color) 94%, transparent)
           calc(env(safe-area-inset-top, 0px) + 12px),
@@ -2123,10 +2153,6 @@
           calc(env(safe-area-inset-bottom, 0px) + 59px),
         transparent calc(env(safe-area-inset-bottom, 0px) + 68px)
       );
-    }
-
-    .startup-butterfly-stage[data-theme="light"] {
-      --splash-edge-color: var(--studio-splash-light-void);
     }
 
     .startup-butterfly-stage .startup-butterfly-scrim {
@@ -2752,7 +2778,55 @@
   @media (max-width: 560px) {
     .app:not([data-ambient-backdrop]),
     .app.sidebar-hidden:not([data-ambient-backdrop]) {
+      --solid-mobile-edge: light-dark(#ffffff, #121214);
+      --solid-mobile-top-feather: linear-gradient(
+        180deg,
+        var(--solid-mobile-edge) 0px,
+        color-mix(in srgb, var(--solid-mobile-edge) 72%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 6px),
+        color-mix(in srgb, var(--solid-mobile-edge) 38%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 20px),
+        color-mix(in srgb, var(--solid-mobile-edge) 12%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 38px),
+        transparent calc(env(safe-area-inset-top, 0px) + 56px)
+      );
+      --solid-mobile-bottom-feather: linear-gradient(
+        0deg,
+        var(--solid-mobile-edge) 0px,
+        color-mix(in srgb, var(--solid-mobile-edge) 76%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 8px),
+        color-mix(in srgb, var(--solid-mobile-edge) 42%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 24px),
+        color-mix(in srgb, var(--solid-mobile-edge) 14%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 44px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 64px)
+      );
       background: var(--studio-canvas);
+    }
+
+    .app:not([data-ambient-backdrop]) > .workspace {
+      background: var(--studio-canvas);
+    }
+
+    .app:not([data-ambient-backdrop]) .workspace > .topbar,
+    .app:not([data-ambient-backdrop]) .workspace-canvas > .topbar,
+    .app:not([data-ambient-backdrop]) .workspace > .workspace-body,
+    .app:not([data-ambient-backdrop]) .workspace-canvas > .workspace-body {
+      background: transparent;
+    }
+
+    .app:not([data-ambient-backdrop]) .workspace > .workspace-canvas {
+      background-color: var(--studio-canvas);
+      background-image:
+        var(--solid-mobile-top-feather),
+        var(--solid-mobile-bottom-feather);
+    }
+
+    .app:not([data-ambient-backdrop]) .workspace > .workspace-inspector {
+      background-color: var(--studio-canvas);
+      background-image:
+        var(--solid-mobile-top-feather),
+        var(--solid-mobile-bottom-feather);
     }
 
     .app[data-ambient-backdrop] {
@@ -2793,6 +2867,35 @@
         transparent calc(env(safe-area-inset-bottom, 0px) + 168px)
       );
       background: var(--mobile-chrome-edge);
+    }
+
+    .app[data-ambient-backdrop]:not([data-ambient-theme="light"]) {
+      --mobile-chrome-top-feather: linear-gradient(
+        180deg,
+        var(--mobile-chrome-edge) 0px,
+        color-mix(in srgb, var(--mobile-chrome-edge) 74%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 12px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 48%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 32px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 24%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 60px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 8%, transparent)
+          calc(env(safe-area-inset-top, 0px) + 90px),
+        transparent calc(env(safe-area-inset-top, 0px) + 116px)
+      );
+      --mobile-chrome-bottom-feather: linear-gradient(
+        0deg,
+        var(--mobile-chrome-edge) 0px,
+        color-mix(in srgb, var(--mobile-chrome-edge) 74%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 14px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 48%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 38px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 24%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 72px),
+        color-mix(in srgb, var(--mobile-chrome-edge) 8%, transparent)
+          calc(env(safe-area-inset-bottom, 0px) + 110px),
+        transparent calc(env(safe-area-inset-bottom, 0px) + 144px)
+      );
     }
 
     .app[data-ambient-backdrop] > .cosmic-backdrop {

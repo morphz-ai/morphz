@@ -644,7 +644,6 @@ export function App() {
       )}
       {Boolean(client.boot) && !splashReady && (
         <StartupSplashPresence
-          defer3D={!window.morphzDesktop}
           immediate
           enable3D
           statusText="正在打开 Morphz…"
@@ -753,7 +752,6 @@ function WorkspaceConnection({
         <StartupSplashPresence
           isMacDesktop={isMacDesktop}
           enable3D
-          defer3D={!window.morphzDesktop}
           immediate={shouldShowImmediateSplash(cloudState?.mode)}
           statusText={
             autoRetryingColdStart

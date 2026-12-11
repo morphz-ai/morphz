@@ -347,6 +347,10 @@ test.describe("移动端全新浏览与交互体验", () => {
           height: rect?.height ?? 0,
           overlayMinHeight: overlay ? getComputedStyle(overlay).minHeight : null,
           overlayBg: overlay ? getComputedStyle(overlay).backgroundColor : null,
+          stageMode:
+            document
+              .querySelector(".startup-butterfly-stage")
+              ?.getAttribute("data-mode") ?? null,
           scrimBgImage: scrim ? getComputedStyle(scrim).backgroundImage : "",
           manifestHref: manifestLink?.getAttribute("href") ?? null,
           touchIconHref: touchIconLink?.getAttribute("href") ?? null,
@@ -364,6 +368,7 @@ test.describe("移动端全新浏览与交互体验", () => {
       expect(splashState.height).toBeGreaterThanOrEqual(843);
       expect(splashState.overlayMinHeight).toBe("0px");
       expect(splashState.overlayBg).toBe(expectedRgb);
+      expect(splashState.stageMode).toBe("3d");
       expect(splashState.scrimBgImage).toContain(
         `linear-gradient(${expectedRgb} 0px`,
       );
