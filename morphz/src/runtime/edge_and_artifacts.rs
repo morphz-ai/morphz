@@ -364,6 +364,19 @@ impl MorphzRuntime {
         self.inner.store.get_execution_target(target_id).await
     }
 
+    pub(crate) async fn set_browser_target_name(
+        &self,
+        id: &str,
+        principal_id: &str,
+        session_id: &str,
+        name: &str,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .store
+            .set_browser_target_name(id, principal_id, session_id, name)
+            .await
+    }
+
     pub async fn list_execution_targets(
         &self,
         filter: ExecutionTargetFilter,

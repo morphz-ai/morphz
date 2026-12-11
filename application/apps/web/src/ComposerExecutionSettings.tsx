@@ -1,13 +1,16 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
-  AppWindow,
   ChevronDown,
   Cloud,
   FolderKey,
   Monitor,
+  PencilLine,
   Plus,
 } from "lucide-react";
+import type { BrowserBrand } from "../../../packages/browser-edge/src/presentation.js";
+import { BrowserNicknameDialog } from "./BrowserNicknameDialog.js";
+import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
 import type { ReasoningEffort } from "../../../packages/core/src/inference.js";
@@ -31,6 +34,12 @@ export type ComposerExecutionSettingsProps = {
   cloudWorkspace?: boolean;
   runtimeConnected?: boolean;
   browserAvailable?: boolean;
+  currentBrowser?: {
+    brand?: BrowserBrand;
+    name: string;
+    nickname: string;
+    rename(name: string): Promise<void>;
+  };
   currentBrowserTargetId?: string;
   onConfigureModels?(): void;
   onOpenConnection?(): void;
@@ -66,6 +75,7 @@ export function ComposerExecutionSettings({
   cloudWorkspace = false,
   runtimeConnected = true,
   browserAvailable = false,
+  currentBrowser,
   currentBrowserTargetId,
   onConfigureModels,
   onOpenConnection,
@@ -79,6 +89,7 @@ export function ComposerExecutionSettings({
 }: ComposerExecutionSettingsProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
+  const [renameScope, setRenameScope] = useState<string>();
   const [loadedTargetControls, setTargetControls] =
     useState<ComposerTargetControls | null>(null);
   const showingBrowserBeforeSelection =
@@ -86,9 +97,10 @@ export function ComposerExecutionSettings({
     (!loadedTargetControls || loadedTargetControls.targets.length === 0);
   const targetControls = showingBrowserBeforeSelection
     ? {
-        displayLabel: "当前浏览器",
+        displayLabel: currentBrowser?.nickname || "当前浏览器",
         selectedIsCloud: false,
         selectedIsBrowser: true,
+        selectedBrowserBrand: currentBrowser?.brand,
         selectedOnline: Boolean(currentBrowserTargetId),
         disabled: false,
         targets: [],
@@ -161,6 +173,7 @@ export function ComposerExecutionSettings({
           mobileSheet
           triggerClassName="composer-target-trigger"
           menuClassName="composer-approval-menu composer-target-menu"
+          triggerTitle={targetControls.displayLabel}
           triggerDisabled={
             targetControls.disabled &&
             !(targetControls.targets.length === 0 && onAddExecutionNode)
@@ -172,10 +185,13 @@ export function ComposerExecutionSettings({
           triggerIcon={
             <>
               {targetControls.selectedIsBrowser ? (
-                <AppWindow
-                  className="composer-target-icon"
-                  data-online={targetControls.selectedOnline}
-                  aria-hidden="true"
+                <ComposerBrowserIcon
+                  brand={targetControls.selectedBrowserBrand}
+                  online={
+                    showingBrowserBeforeSelection && !currentBrowserTargetId
+                      ? undefined
+                      : targetControls.selectedOnline
+                  }
                 />
               ) : targetControls.selectedIsCloud ? (
                 <Cloud
@@ -201,7 +217,9 @@ export function ComposerExecutionSettings({
           }
           options={[
             ...targetControls.targets.map((target) => ({
+              id: target.id,
               label: target.label,
+              detail: target.browserDetail,
               title:
                 [
                   target.isLocalEdge && target.hostName ? target.hostName : "",
@@ -212,10 +230,9 @@ export function ComposerExecutionSettings({
                   .filter(Boolean)
                   .join(" · ") || undefined,
               icon: target.isBrowser ? (
-                <AppWindow
-                  className="composer-target-icon"
-                  data-online={target.online}
-                  aria-hidden="true"
+                <ComposerBrowserIcon
+                  brand={target.browserBrand}
+                  online={target.online}
                 />
               ) : target.isCloud ? (
                 <Cloud
@@ -245,7 +262,27 @@ export function ComposerExecutionSettings({
                   },
                 ]
               : []),
+            ...(currentBrowser
+              ? [
+                  {
+                    label: currentBrowser.nickname
+                      ? "更改当前浏览器名称…"
+                      : "给当前浏览器命名…",
+                    icon: <PencilLine size={14} aria-hidden="true" />,
+                    action: true,
+                    onSelect: () => setRenameScope(permissionKey),
+                  },
+                ]
+              : []),
           ]}
+        />
+      )}
+      {!continuation && currentBrowser && renameScope === permissionKey && (
+        <BrowserNicknameDialog
+          name={currentBrowser.name}
+          nickname={currentBrowser.nickname}
+          save={currentBrowser.rename}
+          close={() => setRenameScope(undefined)}
         />
       )}
       <ComposerOptions

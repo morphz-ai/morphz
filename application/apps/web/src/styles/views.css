@@ -13651,8 +13651,16 @@ button.needs-input::before,
   color: var(--success-ink);
   opacity: 1;
 }
-.app .composer-options.composer-target-menu {
-  width: 220px;
+.app .composer-target-icon.composer-browser-brand {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+.app .composer-browser-brand:not([data-online]) {
+  opacity: 1;
+}
+.composer-browser-brand[data-online="false"] {
+  filter: grayscale(1);
 }
 .composer-settings-effort {
   flex: 0 0 auto;
@@ -14011,6 +14019,27 @@ button.needs-input::before,
 }
 .app .composer-options.composer-approval-menu {
   width: 180px;
+}
+.app .composer-options.composer-target-menu {
+  width: 236px;
+}
+.composer-target-menu .composer-option-label {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+  text-align: start;
+}
+.composer-target-menu .composer-option-label > :is(span, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-target-menu .composer-option-label small {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.app .composer-target-menu > button + button[data-option-action] {
+  margin-top: 4px;
 }
 .app .composer-approval-menu svg.composer-approval-icon {
   width: 16px;

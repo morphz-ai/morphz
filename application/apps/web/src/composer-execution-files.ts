@@ -1,10 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   BrowserEdgeClient,
   browserWorkspaceScope,
   type BrowserConversation,
 } from "../../../packages/browser-edge/src/client.js";
 import { supportsBrowserEdgeStorage } from "../../../packages/browser-edge/src/identity.js";
+import {
+  browserNicknameKey,
+  detectBrowser,
+  readBrowserNickname,
+} from "../../../packages/browser-edge/src/presentation.js";
 import { openBrowserWorkspace } from "../../../packages/browser-edge/src/workspace.js";
 import {
   browserWorkspaceSelection,
@@ -357,11 +368,54 @@ export function useComposerExecutionFiles(
     boundBrowser?.generation === generation
       ? boundBrowser?.targetId
       : undefined;
+  const nicknameKey =
+    canBindBrowser && conversation
+      ? browserNicknameKey(conversation)
+      : undefined;
+  const subscribeNickname = useCallback(
+    (notify: () => void) => {
+      if (!nicknameKey) return () => {};
+      const changed = (event: StorageEvent) => {
+        if (event.key === nicknameKey || event.key === null) notify();
+      };
+      window.addEventListener("storage", changed);
+      return () => window.removeEventListener("storage", changed);
+    },
+    [nicknameKey],
+  );
+  const nickname = useSyncExternalStore(
+    subscribeNickname,
+    () => (nicknameKey ? readBrowserNickname(nicknameKey) : ""),
+    () => "",
+  );
+  const currentBrowser =
+    nicknameKey && conversation && generation
+      ? {
+          ...detectBrowser(),
+          nickname,
+          async rename(value: string) {
+            const active = service.current;
+            if (active?.generation !== generation)
+              throw new Error("当前登录已变化，请重试。");
+            await active.client.setNickname(
+              conversation,
+              generation,
+              value,
+              Boolean(currentBrowserTargetId),
+            );
+            if (currentBrowserTargetId)
+              window.dispatchEvent(
+                new Event("morphz:execution-targets-changed"),
+              );
+          },
+        }
+      : undefined;
   return {
     fileDrop,
     prepareBrowserFiles,
     prepareBrowserDefault,
     currentBrowserTargetId,
+    currentBrowser,
     canBindBrowser,
   };
 }

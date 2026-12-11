@@ -5601,6 +5601,7 @@ function WorkspaceApp({
                         settings={
                           <ComposerExecutionSettings
                             browserAvailable={executionComposer.canBindBrowser}
+                            currentBrowser={executionComposer.currentBrowser}
                             currentBrowserTargetId={
                               executionComposer.currentBrowserTargetId
                             }

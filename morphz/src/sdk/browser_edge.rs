@@ -15,6 +15,8 @@ pub(crate) struct ProvisionBrowserEdge {
     pub public_key: String,
     pub display_name: Option<String>,
     #[serde(default)]
+    pub update_display_name: bool,
+    #[serde(default)]
     pub prefer_as_default: bool,
 }
 
@@ -161,6 +163,12 @@ impl MorphzSdk {
                 SdkErrorCode::Forbidden,
                 "Browser Edge binding is unavailable",
             ));
+        }
+        if command.update_display_name && command.display_name.is_some() {
+            self.runtime
+                .set_browser_target_name(&node.id, principal_id, session_id, name)
+                .await
+                .map_err(SdkError::internal)?;
         }
         if command.prefer_as_default
             && session.default_target_id.is_none()

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  browserDisplayName,
+  browserTargetPresentation,
+  detectBrowser,
+} from "../packages/browser-edge/src/presentation.js";
 import { browserProgram } from "../packages/browser-edge/src/program-contract.js";
 import {
   packProgramResult,
@@ -13,6 +18,52 @@ import {
 import { browserEdgeProxyPath } from "../apps/service/src/browser-edge.js";
 import { workInputRequest } from "../packages/application/src/session-io.js";
 import type { Workspace } from "../packages/core/src/model.js";
+
+test("Browser names prefer declared brands and do not confuse iPad and Mac", () => {
+  const desktop =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
+  assert.deepEqual(
+    detectBrowser({
+      userAgent: `${desktop} Chrome/150.0.0.0 Safari/537.36`,
+      maxTouchPoints: 0,
+      userAgentData: {
+        brands: [{ brand: "Chromium" }, { brand: "Microsoft Edge" }],
+        platform: "macOS",
+      },
+    }),
+    { brand: "Edge", name: "Edge · Mac" },
+  );
+  assert.deepEqual(
+    detectBrowser({
+      userAgent: `${desktop} Version/18.0 Safari/605.1.15`,
+      maxTouchPoints: 5,
+    }),
+    { brand: "Safari", name: "Safari · iPad" },
+  );
+  assert.deepEqual(
+    detectBrowser({
+      userAgent: "Mozilla/5.0 (iPhone) CriOS/150.0 Mobile/15E148 Safari/604.1",
+      maxTouchPoints: 5,
+    }),
+    { brand: "Chrome", name: "Chrome · iPhone" },
+  );
+  assert.deepEqual(
+    detectBrowser({
+      userAgent: `${desktop} Chrome/150.0.0.0 Safari/537.36`,
+      maxTouchPoints: 0,
+      userAgentData: { brands: [{ brand: "Chromium" }] },
+    }),
+    { brand: undefined, name: "浏览器 · Mac" },
+  );
+  assert.deepEqual(
+    browserTargetPresentation(browserDisplayName("Edge · Mac", "书房 — Mac")),
+    {
+      brand: "Edge",
+      name: "Edge · Mac",
+      nickname: "书房 — Mac",
+    },
+  );
+});
 
 test("Browser Edge preserves text and sends a bounded typed file reference", () => {
   const targetId = "browser-edge-" + "e".repeat(64);
