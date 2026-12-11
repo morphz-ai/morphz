@@ -12496,6 +12496,156 @@ button.needs-input::before,
 .app .composer[data-file-drop="ready"] {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
+.app .composer[data-file-drop="choose"] {
+  position: relative;
+  box-shadow: none;
+}
+.composer-drop-hint {
+  position: absolute;
+  z-index: var(--z-floating);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: var(--studio-ink);
+  background: var(--studio-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--studio-border-strong);
+}
+.composer-drop-hint-content {
+  inset: 4px 4px auto;
+  border-radius: var(--radius-canvas);
+  background: color-mix(
+    in srgb,
+    var(--studio-surface-subtle) 94%,
+    var(--studio-canvas)
+  );
+}
+.composer-drop-hint-local {
+  inset: 0;
+  border-radius: inherit;
+}
+.composer-drop-hint[data-current] {
+  background: color-mix(
+    in oklab,
+    var(--studio-accent) 13%,
+    var(--studio-surface-raised)
+  );
+  box-shadow: inset 0 0 0 2px var(--studio-accent);
+}
+.composer-drop-caption {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 16px;
+}
+.composer-drop-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-card);
+  background: color-mix(
+    in srgb,
+    var(--studio-ink-secondary) 11%,
+    transparent
+  );
+  color: var(--studio-ink-secondary);
+}
+.composer-drop-hint[data-current] .composer-drop-icon {
+  background: color-mix(in srgb, var(--studio-accent) 19%, transparent);
+  color: var(--studio-accent-strong);
+}
+.composer-drop-icon > svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 1.7;
+}
+.composer-drop-copy {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.composer-drop-copy > strong {
+  font-size: clamp(var(--text-xl), 2.1vw, 22px);
+  font-weight: 600;
+  line-height: 1.2;
+}
+.composer-drop-copy > small {
+  color: var(--studio-ink-secondary);
+  font-size: var(--text-md);
+  line-height: 1.45;
+}
+.composer-drop-hint-content:not([data-shallow]) .composer-drop-caption {
+  flex-direction: column;
+  gap: 18px;
+  text-align: center;
+}
+.composer-drop-hint-content:not([data-shallow]) .composer-drop-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-dialog);
+}
+.composer-drop-hint-content:not([data-shallow]) .composer-drop-icon > svg {
+  width: 32px;
+  height: 32px;
+}
+.composer-drop-hint-content:not([data-shallow]) .composer-drop-copy > strong {
+  font-size: clamp(25px, 3vw, 36px);
+}
+.composer-execution-file > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.composer-execution-file {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  max-width: 100%;
+  padding: 3px var(--ui-space-2);
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-md);
+  background: var(--studio-surface-raised);
+}
+.app .composer-execution-file > .remove-attachment {
+  position: relative;
+  inset: auto;
+  flex: none;
+  background: none;
+  border: 0;
+}
+.app .message-attachment > .composer-file-upload {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex: none;
+  border-radius: var(--radius-md);
+  color: var(--studio-ink-secondary);
+}
+.app .message-attachment > .composer-file-upload:hover {
+  background: var(--studio-accent-soft);
+  color: var(--studio-ink);
+}
+.composer-file-upload > svg {
+  width: 15px;
+  height: 15px;
+}
+.composer-execution-file-label {
+  display: grid;
+  min-width: 0;
+}
+.composer-execution-file-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-execution-file-label .muted {
+  font-size: var(--text-xs);
+}
 .app .composer:has(.composer-action-bar) > .composer-writing {
   display: flex;
   flex-direction: column;
@@ -13722,6 +13872,31 @@ button.needs-input::before,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.composer-creation-menu section[aria-label="添加资料"] {
+  container-type: inline-size;
+}
+.composer-file-destination > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.composer-file-destination > small {
+  flex: none;
+  color: var(--studio-ink-secondary);
+  font-size: var(--text-xs);
+}
+@container (max-width: 218px) {
+  .app .composer-creation-menu .composer-file-destination {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    row-gap: 1px;
+  }
+  .composer-file-destination > svg {
+    grid-row: 1 / span 2;
+  }
+  .composer-file-destination > small {
+    grid-column: 2;
+  }
 }
 .app .composer-creation-menu button:enabled:hover {
   background: var(--soft);

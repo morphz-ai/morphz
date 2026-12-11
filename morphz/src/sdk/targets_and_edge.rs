@@ -41,6 +41,7 @@ impl MorphzSdk {
         self.runtime
             .list_execution_targets(ExecutionTargetFilter {
                 visible_to_principal_id: Some(principal_id.to_string()),
+                exclude_browser_edge: true,
                 limit: Some(200),
                 ..Default::default()
             })
@@ -82,6 +83,17 @@ impl MorphzSdk {
         principal_id: &str,
         mut registration: ExecutionTargetRegistration,
     ) -> SdkResult<ExecutionTargetRecord> {
+        if crate::browser_edge::is_browser_edge(&registration.id)
+            || registration
+                .provider_node_id
+                .as_deref()
+                .is_some_and(crate::browser_edge::is_browser_edge)
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Browser Edge registrations are Session-scoped",
+            ));
+        }
         registration.owner_principal_id = Some(principal_id.to_string());
         self.runtime
             .register_execution_target(registration)
@@ -492,6 +504,12 @@ impl MorphzSdk {
             Some(node_id) if !node_id.trim().is_empty() => node_id,
             _ => random_secret("node", 12)?,
         };
+        if crate::browser_edge::is_browser_edge(&node_id) {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Browser Edge requires Session admission",
+            ));
+        }
         let public_key = decode_hex(&command.device_public_key).map_err(|error| {
             SdkError::new(
                 SdkErrorCode::InvalidArgument,
@@ -631,6 +649,29 @@ impl MorphzSdk {
         command: ExecutionNodeHeartbeatCommand,
     ) -> SdkResult<ExecutionNodeRecord> {
         let node = self.authenticate_node(node_id, device_token).await?;
+        if crate::browser_edge::is_browser_edge(node_id) {
+            if !command.targets.is_empty() {
+                return Err(SdkError::new(
+                    SdkErrorCode::Forbidden,
+                    "Browser Edge cannot declare additional Targets",
+                ));
+            }
+            let program_available = command
+                .capabilities
+                .iter()
+                .any(|name| name == crate::browser_edge::PROGRAM_TOOL);
+            return self.heartbeat_browser_edge(node, program_available).await;
+        }
+        if command
+            .targets
+            .iter()
+            .any(|target| crate::browser_edge::is_browser_edge(&target.id))
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Browser Edge Target IDs are reserved",
+            ));
+        }
         if command.targets.len() > self.runtime.config().edge_execution.max_targets_per_node {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidArgument,
@@ -1591,7 +1632,7 @@ impl MorphzSdk {
                 && self.runtime.identity().principal_id == principal_id)
     }
 
-    async fn authenticate_node(
+    pub(super) async fn authenticate_node(
         &self,
         node_id: &str,
         device_token: &str,
@@ -1618,6 +1659,9 @@ impl MorphzSdk {
                 SdkErrorCode::Forbidden,
                 "Execution Node has been revoked",
             ));
+        }
+        if crate::browser_edge::is_browser_edge(node_id) {
+            self.verify_browser_edge_session(&node).await?;
         }
         Ok(node)
     }

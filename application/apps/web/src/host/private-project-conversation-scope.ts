@@ -108,6 +108,9 @@ export function projectConversationDraftPresence({
         !!(
           value.body.trim() ||
           value.attachments?.length ||
+          value.executionFiles?.length ||
+          value.browserFiles?.length ||
+          value.browserWorkspace ||
           value.textQuotes?.length ||
           value.selection ||
           value.intent

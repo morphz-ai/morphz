@@ -571,6 +571,12 @@ impl MorphzRuntime {
         self.inner.store.wait_for_edge_command_change(timeout).await;
     }
 
+    pub(crate) fn subscribe_browser_edge_jobs(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<String>> {
+        self.inner.store.subscribe_browser_edge_jobs()
+    }
+
     pub async fn get_edge_command(
         &self,
         job_id: &str,

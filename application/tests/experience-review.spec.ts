@@ -77,7 +77,7 @@ test("表格筛选空态能恢复；新增记录清除旧筛选并定位新行",
   await openInput(page);
   await openComposerMedia(page);
   await expect(
-    page.getByRole("button", { name: "附加文件", exact: true }),
+    page.getByRole("button", { name: "上传到会话", exact: true }),
   ).toHaveCount(1);
   await page.keyboard.press("Escape");
   await page
@@ -86,7 +86,7 @@ test("表格筛选空态能恢复；新增记录清除旧筛选并定位新行",
   await openInput(page);
   await openComposerMedia(page);
   await expect(
-    page.getByRole("button", { name: "附加文件", exact: true }),
+    page.getByRole("button", { name: "上传到会话", exact: true }),
   ).toHaveCount(1);
 });
 

@@ -1,0 +1,314 @@
+import { useEffect, useRef } from "react";
+import {
+  BrowserEdgeClient,
+  browserWorkspaceScope,
+  type BrowserConversation,
+} from "../../../packages/browser-edge/src/client.js";
+import { supportsBrowserEdgeStorage } from "../../../packages/browser-edge/src/identity.js";
+import { openBrowserWorkspace } from "../../../packages/browser-edge/src/workspace.js";
+import {
+  browserWorkspaceSelection,
+  importedFilePath,
+  type BrowserWorkspaceFile,
+  type BrowserWorkspaceSelection,
+  type ExecutionFile,
+} from "../../../packages/core/src/execution-files.js";
+import { executionFilesSchema } from "../../../packages/core/src/execution-files.js";
+import { messageAttachmentSizeIssue } from "../../../packages/core/src/message-attachment-policy.js";
+import type { InputAttachment } from "../../../packages/core/src/model.js";
+import type { WorkspaceClient } from "./client.js";
+import type { ComposerFileDrop } from "./MessageAttachments.js";
+import type { InputDraft } from "./host/exchange-drafts.js";
+
+const machineKey = (file: Extract<ExecutionFile, { kind: "machine" }>) =>
+  JSON.stringify([file.targetId, file.path]);
+
+export function useComposerExecutionFiles(
+  client: WorkspaceClient,
+  conversation: BrowserConversation | undefined,
+  draft: InputDraft,
+  update: (change: (draft: InputDraft) => InputDraft) => void,
+) {
+  const boot = client.boot;
+  const generation = boot?.csrfToken;
+  const hasDraftScope = Boolean(conversation && generation);
+  const desktop = window.morphzDesktop;
+  const browserAvailable =
+    hasDraftScope && supportsBrowserEdgeStorage() && !desktop?.application;
+  const canBindBrowser =
+    browserAvailable && Boolean(boot?.capabilities.browserEdge);
+  const service = useRef<{
+    generation: string;
+    client: BrowserEdgeClient;
+  } | null>(null);
+  useEffect(() => {
+    if (!generation) return;
+    const client = new BrowserEdgeClient();
+    service.current = { generation, client };
+    return () => {
+      service.current = null;
+      client.close();
+    };
+  }, [generation]);
+  const { centerId, principalId, projectId, conversationId } =
+    conversation ?? {};
+  useEffect(() => {
+    if (
+      !canBindBrowser ||
+      !generation ||
+      !centerId ||
+      !principalId ||
+      !projectId ||
+      !conversationId
+    )
+      return;
+    void service.current?.client
+      .restore({ centerId, principalId, projectId, conversationId }, generation)
+      .catch(() => {});
+  }, [
+    canBindBrowser,
+    generation,
+    centerId,
+    principalId,
+    projectId,
+    conversationId,
+  ]);
+  const nativeFiles = desktop?.composerFiles;
+  const desktopScope =
+    conversation && generation && nativeFiles
+      ? {
+          projectId: conversation.projectId,
+          conversationId: conversation.conversationId,
+        }
+      : undefined;
+  const browserScope =
+    browserAvailable && conversation
+      ? browserWorkspaceScope(conversation)
+      : undefined;
+
+  function replaceBrowserFile(
+    file: BrowserWorkspaceFile,
+    attachment?: InputAttachment,
+  ) {
+    update((current) => {
+      if (!current.browserFiles?.some((entry) => entry.id === file.id))
+        return current;
+      return {
+        ...current,
+        browserFiles: current.browserFiles.filter(
+          (entry) => entry.id !== file.id,
+        ),
+        ...(attachment
+          ? { attachments: [...(current.attachments ?? []), attachment] }
+          : {}),
+      };
+    });
+  }
+
+  function replaceMachineFile(
+    file: ExecutionFile,
+    index: number,
+    source?: string,
+    attachment?: InputAttachment,
+  ) {
+    update((current) => {
+      const key = file.kind === "machine" ? machineKey(file) : undefined;
+      const entries = current.executionFiles ?? [];
+      if (
+        attachment &&
+        (!key ||
+          current.desktopFileSources?.[key] !== source ||
+          !entries.some(
+            (entry) => entry.kind === "machine" && machineKey(entry) === key,
+          ))
+      )
+        return current;
+      const remaining = entries.filter((entry, entryIndex) =>
+        key && entry.kind === "machine"
+          ? machineKey(entry) !== key
+          : entryIndex !== index,
+      );
+      const sources = { ...current.desktopFileSources };
+      if (key) delete sources[key];
+      return {
+        ...current,
+        desktopFileSources: sources,
+        executionFiles: remaining,
+        ...(attachment
+          ? { attachments: [...(current.attachments ?? []), attachment] }
+          : {}),
+      };
+    });
+  }
+
+  const fileDrop: ComposerFileDrop = {
+    localSource: desktop?.application ? "desktop" : "browser",
+    references: [
+      ...(draft.browserWorkspace
+        ? [
+            {
+              key: draft.browserWorkspace.path,
+              name: draft.browserWorkspace.name,
+              label:
+                draft.browserWorkspace.path === "/workspace"
+                  ? "当前浏览器"
+                  : "本机文件夹",
+              remove: () =>
+                update((current) => ({
+                  ...current,
+                  browserWorkspace: undefined,
+                })),
+            },
+          ]
+        : []),
+      ...(draft.browserFiles ?? []).map((file) => ({
+        key: file.id,
+        name: file.name,
+        label: "当前浏览器",
+        remove: () => replaceBrowserFile(file),
+        ...(browserScope && generation
+          ? {
+              upload: async () => {
+                const workspace = await openBrowserWorkspace(browserScope);
+                const stored = await workspace.file(importedFilePath(file));
+                const sizeIssue = messageAttachmentSizeIssue({
+                  name: file.name,
+                  size: stored.size,
+                });
+                if (sizeIssue) throw new Error(sizeIssue);
+                const { assetId, mime } = await client.uploadAttachment(
+                  new File([stored], file.name, { type: file.mime }),
+                  generation,
+                );
+                replaceBrowserFile(file, { assetId, mime, name: file.name });
+              },
+            }
+          : {}),
+      })),
+      ...(draft.executionFiles ?? []).map((file, index) => {
+        const source =
+          file.kind === "machine"
+            ? draft.desktopFileSources?.[machineKey(file)]
+            : undefined;
+        return {
+          key:
+            file.kind === "machine" && source
+              ? source
+              : file.targetId + "/" + index,
+          name: file.name,
+          label: file.kind === "machine" ? "本机路径" : "当前浏览器",
+          remove: () => replaceMachineFile(file, index),
+          ...(nativeFiles && desktopScope && generation && source
+            ? {
+                upload: async () => {
+                  const attachment = await nativeFiles.upload(
+                    desktopScope,
+                    generation,
+                    source,
+                  );
+                  replaceMachineFile(file, index, source, attachment);
+                },
+              }
+            : {}),
+        };
+      }),
+    ],
+  };
+
+  if (browserScope) {
+    const scope = browserScope;
+    if (canBindBrowser) {
+      fileDrop.selectBrowserWorkspace = () =>
+        update((current) => ({
+          ...current,
+          browserWorkspace: { path: "/workspace", name: "浏览器工作区" },
+        }));
+    }
+    const directoryPicker = (
+      window as Window & {
+        showDirectoryPicker?: (options: {
+          mode: "readwrite";
+        }) => Promise<FileSystemDirectoryHandle>;
+      }
+    ).showDirectoryPicker;
+    if (directoryPicker && canBindBrowser)
+      fileDrop.mountBrowserDirectory = async () => {
+        const directory = await directoryPicker.call(window, {
+          mode: "readwrite",
+        });
+        const mountId = crypto.randomUUID();
+        const active = service.current;
+        if (!active || active.generation !== generation)
+          throw new Error("当前登录已变化。请重新选择本机文件夹。");
+        await active.client.mount(scope, mountId, directory);
+        const selected = browserWorkspaceSelection.parse({
+          path: `/workspace/local/${mountId}`,
+          name: directory.name.slice(0, 180),
+        });
+        update((current) => ({ ...current, browserWorkspace: selected }));
+      };
+    fileDrop.addLocal = async (files) => {
+      const workspace = await openBrowserWorkspace(scope);
+      const staged: BrowserWorkspaceFile[] = [];
+      try {
+        for (const file of files) staged.push(await workspace.importFile(file));
+      } finally {
+        if (staged.length)
+          update((current) => ({
+            ...current,
+            browserFiles: [...(current.browserFiles ?? []), ...staged],
+          }));
+      }
+    };
+  }
+  if (nativeFiles && desktopScope && generation) {
+    fileDrop.addLocal = async (files) => {
+      const selected = await nativeFiles.stage(desktopScope, generation, files);
+      const references = executionFilesSchema.parse(
+        selected.map(({ source: _, ...file }) => file),
+      );
+      update((current) => {
+        const entries = [...(current.executionFiles ?? [])];
+        const sources = { ...current.desktopFileSources };
+        for (const [index, file] of references.entries()) {
+          if (file.kind !== "machine") continue;
+          const key = machineKey(file);
+          if (
+            !entries.some(
+              (entry) => entry.kind === "machine" && machineKey(entry) === key,
+            )
+          )
+            entries.push(file);
+          sources[key] = selected[index]!.source;
+        }
+        return {
+          ...current,
+          executionFiles: entries,
+          desktopFileSources: sources,
+        };
+      });
+    };
+  } else if (hasDraftScope && !browserScope) {
+    fileDrop.addLocal = async () => {
+      throw new Error(
+        desktop?.application
+          ? "本机文件连接不可用，请重新打开 Desktop 后重试。"
+          : "当前浏览器无法暂存本地文件。",
+      );
+    };
+  }
+
+  const prepareBrowserFiles =
+    canBindBrowser && conversation && generation
+      ? (
+          files: BrowserWorkspaceFile[],
+          workspace?: BrowserWorkspaceSelection,
+        ): Promise<ExecutionFile[]> => {
+          const active = service.current;
+          if (active?.generation !== generation)
+            throw new Error("当前登录已变化。文件已保留。");
+          return active.client.bind(conversation, files, generation, workspace);
+        }
+      : undefined;
+  return { fileDrop, prepareBrowserFiles };
+}

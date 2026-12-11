@@ -1316,6 +1316,7 @@ impl ContextEngine {
                                 .list_execution_targets(ExecutionTargetFilter {
                                     visible_to_principal_id: active_principal_id.clone(),
                                     owner_principal_is_null: active_principal_id.is_none(),
+                                    exclude_browser_edge: true,
                                     limit: Some(16),
                                     ..Default::default()
                                 })

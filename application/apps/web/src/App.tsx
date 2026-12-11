@@ -211,6 +211,7 @@ import { UnderstandingPanel } from "./UnderstandingPanel.js";
 import { ReadAloudDialog, SpeechDialog } from "./SpeechDialog.js";
 import { CaptureDialog } from "./CaptureDialog.js";
 import { MessageAttachments } from "./MessageAttachments.js";
+import { useComposerExecutionFiles } from "./composer-execution-files.js";
 import type { BrowserView } from "./desktop.js";
 import { Notifications } from "./Notifications.js";
 import { useDesktopAppearance } from "./useDesktopAppearance.js";
@@ -3439,6 +3440,29 @@ function WorkspaceApp({
     openFromLogo: openSubjectFromLogo,
     inspectExecution,
   } = subjectInspector;
+  const executionComposer = useComposerExecutionFiles(
+    client,
+    project &&
+      client.boot &&
+      !draft.continuation &&
+      !draft.annotation &&
+      !draft.taskResult &&
+      !draft.cognitiveObject &&
+      !draft.cognitiveApplication &&
+      !draft.scriptGeneration &&
+      !artifact &&
+      !activeInstance
+      ? {
+          centerId: client.boot.centerId,
+          principalId: client.boot.principalId,
+          projectId: project.id,
+          conversationId,
+          firstInputId: selectedDraft?.inputId,
+        }
+      : undefined,
+    draft,
+    (change) => updateDraft(contextKey, change),
+  );
   const { send, supplement } = createExchangeSubmissionCommands({
     render: {
       project,
@@ -3464,6 +3488,7 @@ function WorkspaceApp({
     },
     client,
     profile,
+    prepareBrowserFiles: executionComposer.prepareBrowserFiles,
     evaluation: sessionEvaluation.enabled
       ? { prepareInput: sessionEvaluation.prepareInput }
       : undefined,
@@ -3536,6 +3561,8 @@ function WorkspaceApp({
   const sendDisabled =
     (!draft.body.trim() &&
       !draft.attachments?.length &&
+      !draft.browserFiles?.length &&
+      !draft.executionFiles?.length &&
       !draft.textQuotes?.length) ||
     sending ||
     !!draftLengthError ||
@@ -5509,6 +5536,7 @@ function WorkspaceApp({
                               previewTarget={attachmentSlot}
                               client={client}
                               attachments={draft.attachments ?? []}
+                              fileDrop={executionComposer.fileDrop}
                               allowAdd={
                                 !!draft.continuation ||
                                 (!draft.annotation && !draft.taskResult)
@@ -5713,6 +5741,35 @@ function WorkspaceApp({
                         }}
                         allowMotion={prefs.motion !== "reduce"}
                       />
+                      {executionComposer.fileDrop.addLocal && (
+                        <MessageAttachments
+                          key={`collapsed-attachments:${contextKey}`}
+                          variant="drop"
+                          inputRef={input}
+                          contentRef={main}
+                          previewTarget={null}
+                          client={client}
+                          attachments={draft.attachments ?? []}
+                          fileDrop={executionComposer.fileDrop}
+                          disabled={
+                            sending ||
+                            !!uploadingDrafts[contextKey] ||
+                            !client.online
+                          }
+                          onFileDrop={showInput}
+                          onBusy={inputTools.attachmentsBusyChanged}
+                          onChange={inputTools.attachmentsChanged}
+                          onError={(message) => {
+                            if (
+                              message &&
+                              origin.isActive() &&
+                              currentContext.current === contextKey
+                            )
+                              showInput();
+                            inputTools.attachmentError(message);
+                          }}
+                        />
+                      )}
                       {draft.textQuotes?.some((quote) =>
                         quote.comment.trim(),
                       ) && sendButton}

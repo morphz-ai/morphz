@@ -876,6 +876,7 @@ export async function profileActualTransportFixture(
     const callOptions = { identityGeneration: boot.csrfToken };
     return {
       origin,
+      runtimeRoot,
       disconnectWorkspaceStreams() {
         const connected = workspaceStreams.size;
         for (const stream of workspaceStreams) stream.destroy();
@@ -906,6 +907,18 @@ export async function profileActualTransportFixture(
           options: { identityGeneration: boot.csrfToken },
         };
       },
+      cancelJob: (jobId: string, revision: number) =>
+        fetch(
+          `${runtimeUrl}/api/execution-jobs/${encodeURIComponent(jobId)}/cancel`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + operator,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ expected_revision: revision }),
+          },
+        ),
       workspaceFile: (
         jobId: string,
         command: { tool_call_id: string; path: string; sha256?: string },

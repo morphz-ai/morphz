@@ -25,6 +25,7 @@ pub(super) async fn capabilities(
         return *error;
     }
     let mut capabilities = state.runtime.session_io_registry().capabilities();
+    capabilities["browser_edge"] = json!(state.runtime.subscribe_browser_edge_jobs().is_some());
     // Report the live registry, not persisted packages that this process has
     // not loaded. Exact refs only: no contracts, credentials or installation.
     capabilities["harnesses"] = json!(state

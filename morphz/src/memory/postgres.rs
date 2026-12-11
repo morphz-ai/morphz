@@ -131,6 +131,7 @@ pub struct PostgresStore {
     pub(in crate::memory::postgres) pool: PgPool,
     pub(in crate::memory::postgres) observability: Arc<Observability>,
     pub(in crate::memory::postgres) edge_command_notify: Arc<Notify>,
+    pub(in crate::memory::postgres) browser_edge_jobs: Arc<tokio::sync::broadcast::Sender<String>>,
     pub(in crate::memory::postgres) thread_signal_notify: Arc<Notify>,
     pub(in crate::memory::postgres) event_change_notify: Arc<tokio::sync::watch::Sender<u64>>,
     pub(in crate::memory::postgres) context_db:
@@ -243,6 +244,7 @@ impl PostgresStore {
                 pool: pool.clone(),
                 observability: Arc::clone(&observability),
                 edge_command_notify: Arc::new(Notify::new()),
+                browser_edge_jobs: Arc::new(tokio::sync::broadcast::channel(128).0),
                 thread_signal_notify: Arc::new(Notify::new()),
                 event_change_notify: Arc::new(tokio::sync::watch::channel(0).0),
                 context_db: crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::from_pool_uninitialized(pool.clone()),
@@ -331,6 +333,12 @@ impl PostgresStore {
                 .run_versioned_migration(
                     "20260816_02_edge_command_notifications",
                     edge::migrate_edge_command_notifications(&store.pool),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
+                    "20261211_01_browser_edge_queue_notifications",
+                    edge::migrate_browser_edge_notifications(&store.pool),
                 )
                 .await?;
             store
@@ -786,6 +794,7 @@ impl PostgresStore {
         let mut listener = PgListener::connect(database_url).await?;
         listener.listen(THREAD_SIGNAL_NOTIFY_CHANNEL).await?;
         listener.listen(EDGE_COMMAND_NOTIFY_CHANNEL).await?;
+        listener.listen("morphz_browser_edge_queue").await?;
         listener.listen(EVENT_NOTIFY_CHANNEL).await?;
         sqlx::query("SELECT set_config('application_name',$1,false)")
             .bind(format!("morphz-store-{schema}"))
@@ -794,6 +803,7 @@ impl PostgresStore {
         let event_change_notify = Arc::downgrade(&self.event_change_notify);
         let thread_signal_notify = Arc::downgrade(&self.thread_signal_notify);
         let edge_command_notify = Arc::downgrade(&self.edge_command_notify);
+        let browser_edge_jobs = Arc::downgrade(&self.browser_edge_jobs);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -802,6 +812,17 @@ impl PostgresStore {
                             // PostgreSQL channels are database-scoped. The
                             // payload keeps independent Morphz schemas from
                             // waking and querying each other's queues.
+                            if notification.channel() == "morphz_browser_edge_queue" {
+                                if let (Ok((source_schema, node)), Some(jobs)) = (
+                                    serde_json::from_str::<(String, String)>(notification.payload()),
+                                    browser_edge_jobs.upgrade(),
+                                ) {
+                                    if source_schema == schema {
+                                        let _ = jobs.send(node);
+                                    }
+                                }
+                                continue;
+                            }
                             if notification.payload() != schema {
                                 continue;
                             }
@@ -832,6 +853,7 @@ impl PostgresStore {
                             if let Some(notify) = event_change_notify.upgrade() { super::event_changes::wake(&notify); }
                             if let Some(notify) = thread_signal_notify.upgrade() { notify.notify_one(); }
                             if let Some(notify) = edge_command_notify.upgrade() { notify.notify_one(); }
+                            if let Some(jobs) = browser_edge_jobs.upgrade() { let _ = jobs.send("*".into()); }
                         }
                         Err(error) => {
                             if let Some(notify) = event_change_notify.upgrade() { super::event_changes::wake(&notify); }

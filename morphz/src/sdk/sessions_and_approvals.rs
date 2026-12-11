@@ -122,6 +122,12 @@ impl MorphzSdk {
     ) -> SdkResult<SessionRecord> {
         self.authorize_session(principal_id, session_id).await?;
         if let Some(Some(target_id)) = update.default_target_id.as_ref() {
+            if crate::browser_edge::is_browser_edge(target_id) {
+                return Err(SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    "Browser Edge is available through workspace references",
+                ));
+            }
             self.inspect_execution_target(principal_id, target_id)
                 .await?;
         }

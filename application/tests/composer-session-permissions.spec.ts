@@ -1329,7 +1329,7 @@ test("390 窄窗和 200% 放大不溢出；键盘可抵达审批和目录，不�
   await page.keyboard.press("Escape");
   const media = await openComposerMedia(page);
   await expect(
-    media.getByRole("button", { name: "附加文件", exact: true }),
+    media.getByRole("button", { name: "上传到会话", exact: true }),
   ).toBeInViewport();
   await expect(
     media.getByRole("button", { name: "截图输入", exact: true }),

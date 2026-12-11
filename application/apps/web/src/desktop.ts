@@ -116,6 +116,24 @@ declare global {
       };
       openExternal?(url: string): Promise<void>;
       openLocalFile?(path: string): Promise<{ action: "opened" | "revealed" }>;
+      composerFiles?: {
+        stage(
+          scope: { projectId: string; conversationId: string },
+          generation: string,
+          files: File[],
+        ): Promise<{
+          kind: "machine";
+          targetId: string;
+          path: string;
+          name: string;
+          source: string;
+        }[]>;
+        upload(
+          scope: { projectId: string; conversationId: string },
+          generation: string,
+          source: string,
+        ): Promise<import("../../../packages/core/src/model.js").InputAttachment>;
+      };
       openRemoteFile?(payload: {
         name: string;
         sha256: string;

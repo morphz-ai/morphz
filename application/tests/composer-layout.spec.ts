@@ -273,12 +273,12 @@ test("输入按钮悬停不移动命中区域；键盘、减少动态和弹窗�
     name: "新建与添加",
     exact: true,
   });
-  const attach = media.getByRole("button", { name: "附加文件", exact: true });
+  const attach = media.getByRole("button", { name: "上传到会话", exact: true });
   const capture = media.getByRole("button", { name: "截图输入", exact: true });
   await expect(attach).toBeVisible();
   await expect(capture).toBeVisible();
-  // New-intent rows precede resources; native keyboard navigation retains every
-  // creation item and reaches the original capture/file sequence explicitly.
+  // Keyboard navigation reaches capture, then both file destinations in the
+  // same order as the menu.
   const create = media.getByRole("button", {
     name: "构思剧本，剧本工作室",
     exact: true,
@@ -294,9 +294,17 @@ test("输入按钮悬停不移动命中区域；键盘、减少动态和弹窗�
   ).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(capture).toBeFocused();
+  const local = media.getByRole("button", {
+    name: "供 AI 读取本地文件",
+    exact: true,
+  });
   await capture.press("ArrowDown");
+  await expect(local).toBeFocused();
+  await local.press("ArrowDown");
   await expect(attach).toBeFocused();
   await attach.press("ArrowUp");
+  await expect(local).toBeFocused();
+  await local.press("ArrowUp");
   await expect(capture).toBeFocused();
   await capture.press("Enter");
   await expect(
@@ -556,7 +564,7 @@ test.describe("触控输入工具", () => {
       } else await expect(controls).toHaveCount(0);
       const media = await openComposerMedia(page);
       const attach = media.getByRole("button", {
-        name: "附加文件",
+        name: "上传到会话",
         exact: true,
       });
       const capture = media.getByRole("button", {

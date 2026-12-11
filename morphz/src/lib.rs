@@ -11,6 +11,7 @@ pub mod api_spec;
 pub mod approval;
 pub mod approval_authority;
 pub mod artifact;
+pub(crate) mod browser_edge;
 pub mod build_info;
 pub mod cli;
 pub mod config;

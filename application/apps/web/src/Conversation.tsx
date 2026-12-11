@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
+import { BrowserInputFile } from "./BrowserInputFile.js";
 import { RuntimeMessageError } from "./RuntimeMessageError.js";
 import { presentRuntimeErrors } from "./runtime-error-presentation.js";
 import { EvaluationMessage } from "./EvaluationMessage.js";
@@ -1174,6 +1175,40 @@ export function Conversation({
                     )}
                     {item ? (
                       <>
+                        {!!item.executionFiles?.length && (
+                          <div className="message-attachments">
+                            {item.executionFiles.map((file, fileIndex) =>
+                              file.kind === "browser" && client.boot ? (
+                                <BrowserInputFile
+                                  key={file.id}
+                                  file={file}
+                                  conversation={{
+                                    centerId: client.boot.centerId,
+                                    principalId: client.boot.principalId,
+                                    projectId: item.projectId,
+                                    conversationId: discussionId(item),
+                                  }}
+                                />
+                              ) : (
+                                <span
+                                  className="message-attachment composer-execution-file"
+                                  key={file.targetId + fileIndex}
+                                >
+                                  <span className="composer-execution-file-label">
+                                    <span title={file.name}>{file.name}</span>
+                                    <span className="muted">
+                                      {file.kind === "machine"
+                                        ? "本机路径"
+                                        : file.kind === "browser-workspace"
+                                          ? "执行工作区"
+                                          : "浏览器文件"}
+                                    </span>
+                                  </span>
+                                </span>
+                              ),
+                            )}
+                          </div>
+                        )}
                         {!!item.attachments?.length && (
                           <div className="message-attachments">
                             {item.attachments.map((a, index) => (
@@ -1312,6 +1347,12 @@ export function Conversation({
                                   conversationId: reply!.conversationId,
                                   threadId: reply?.threadId,
                                   rootTurnId: reply?.rootId ?? undefined,
+                                  browserWorkspace: client.boot
+                                    ? {
+                                        centerId: client.boot.centerId,
+                                        principalId: client.boot.principalId,
+                                      }
+                                    : undefined,
                                 }}
                                 state={state}
                                 catalog={client.contentCatalog}
@@ -1336,6 +1377,12 @@ export function Conversation({
                                 conversationId: reply!.conversationId,
                                 threadId: reply?.threadId,
                                 rootTurnId: reply?.rootId ?? undefined,
+                                browserWorkspace: client.boot
+                                  ? {
+                                      centerId: client.boot.centerId,
+                                      principalId: client.boot.principalId,
+                                    }
+                                  : undefined,
                               }}
                               state={state}
                               catalog={client.contentCatalog}

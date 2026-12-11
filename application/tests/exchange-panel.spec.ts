@@ -117,7 +117,7 @@ test("记录与输入同属交流面板且各有独立边界，空态紧凑，�
   expect(row.y).toBeGreaterThanOrEqual(c.y);
   expect(row.y + row.height).toBeLessThanOrEqual(c.y + c.height);
   const adding = await openComposerMedia(page);
-  for (const name of ["附加文件", "截图输入"])
+  for (const name of ["上传到会话", "截图输入"])
     await expect(
       adding.getByRole("button", { name, exact: true }),
     ).toBeVisible();
@@ -207,7 +207,7 @@ test("工作页面板键盘与外部点击边界正确，窄窗和空记录不�
     await expect(page.locator(".composer-scope-label")).toHaveCount(0);
     await expect(page.locator(".send")).toBeInViewport();
     const adding = await openComposerMedia(page);
-    for (const name of ["附加文件", "截图输入"])
+    for (const name of ["上传到会话", "截图输入"])
       await expect(
         adding.getByRole("button", { name, exact: true }),
       ).toBeInViewport();

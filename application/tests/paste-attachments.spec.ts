@@ -74,7 +74,7 @@ test("粘贴多文件和图片成为当前草稿附件，不插入路径、不�
   // File selection and paste use the same uploader and preview list.
   const choosing = page.waitForEvent("filechooser");
   await openComposerMedia(page);
-  await page.getByRole("button", { name: "附加文件", exact: true }).click();
+  await page.getByRole("button", { name: "上传到会话", exact: true }).click();
   await (
     await choosing
   ).setFiles({

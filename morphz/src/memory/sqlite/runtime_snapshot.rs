@@ -892,6 +892,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                     OR (? IS NOT NULL AND (
                       target.owner_principal_id IS NULL OR target.owner_principal_id = ?
                     )))
+                   AND target.id NOT LIKE 'browser-edge-%'
                  ORDER BY target.updated_at DESC, target.id
                  LIMIT ?
                ),

@@ -67,7 +67,7 @@ test("底栏仅一行；普通范围不弹空菜单，执行设置与媒体菜�
     exact: true,
   });
   await expect(
-    media.getByRole("button", { name: "附加文件", exact: true }),
+    media.getByRole("button", { name: "上传到会话", exact: true }),
   ).toBeVisible();
   await expect(
     media.getByRole("button", { name: "截图输入", exact: true }),

@@ -303,6 +303,10 @@ export async function openEmbeddedApplication(
     return {
       connection,
       localFiles,
+      localFileExecutionNode: (access: {
+        principalId: string;
+        actantId: string;
+      }) => runtime?.localFileExecutionNode(access),
       get manifestPath() {
         return manifest?.path;
       },

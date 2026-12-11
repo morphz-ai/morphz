@@ -82,6 +82,9 @@ impl SqliteStore {
 
 #[async_trait::async_trait]
 impl EdgeExecutionStore for SqliteStore {
+    fn subscribe_browser_edge_jobs(&self) -> Option<tokio::sync::broadcast::Receiver<String>> {
+        Some(self.browser_edge_jobs.subscribe())
+    }
     async fn wait_for_edge_command_change(&self, timeout: std::time::Duration) {
         let _ = tokio::time::timeout(timeout, self.edge_command_notify.notified()).await;
     }
@@ -506,6 +509,11 @@ impl EdgeExecutionStore for SqliteStore {
         }
         if inserted {
             self.edge_command_notify.notify_one();
+            if crate::browser_edge::is_browser_edge(&current.provider_node_id) {
+                let _ = self
+                    .browser_edge_jobs
+                    .send(current.provider_node_id.clone());
+            }
         }
         Ok(current)
     }
@@ -841,18 +849,26 @@ impl EdgeExecutionStore for SqliteStore {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        let requeued = sqlx::query(
-            r#"UPDATE edge_execution_commands SET revision = revision + 1, status = 'queued',
+        let (requeued, browser_job_requeued) = {
+            use futures_util::TryStreamExt;
+            let mut rows = sqlx::query_scalar::<_, String>(
+                r#"UPDATE edge_execution_commands SET revision = revision + 1, status = 'queued',
                claimed_by = NULL, claim_token = NULL, lease_expires_at = NULL,
                heartbeat_at = NULL, updated_at = ?
                WHERE status = 'claimed' AND lease_expires_at <= ?
-                 AND side_effect_started_at IS NULL"#,
-        )
-        .bind(&now)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+                 AND side_effect_started_at IS NULL
+               RETURNING provider_node_id"#,
+            )
+            .bind(&now)
+            .bind(&now)
+            .fetch(&mut *tx);
+            let (mut count, mut browser) = (0, false);
+            while let Some(node) = rows.try_next().await? {
+                count += 1;
+                browser |= crate::browser_edge::is_browser_edge(&node);
+            }
+            (count, browser)
+        };
         let lost = sqlx::query(
             r#"UPDATE edge_execution_commands SET revision = revision + 1, status = 'lost',
                error = 'Edge Worker lease expired after side-effect boundary or cancellation request',
@@ -872,11 +888,15 @@ impl EdgeExecutionStore for SqliteStore {
         if requeued > 0 {
             self.edge_command_notify.notify_waiters();
         }
+        if browser_job_requeued {
+            let _ = self.browser_edge_jobs.send("*".into());
+        }
         Ok(EdgeReconciliationReport {
             nodes_marked_offline: nodes,
             targets_marked_offline: targets,
             commands_requeued: requeued,
             commands_marked_lost: lost,
+            browser_job_requeued,
         })
     }
 
@@ -1025,6 +1045,13 @@ impl EdgeExecutionStore for SqliteStore {
         tx.commit().await?;
         if updated.rows_affected() == 1 {
             self.edge_command_notify.notify_waiters();
+            if current.status == EdgeCommandStatus::Queued
+                && crate::browser_edge::is_browser_edge(&current.provider_node_id)
+            {
+                let _ = self
+                    .browser_edge_jobs
+                    .send(current.provider_node_id.clone());
+            }
             Ok(EdgeCommandMutation::Updated(current))
         } else {
             Ok(EdgeCommandMutation::Conflict { current })

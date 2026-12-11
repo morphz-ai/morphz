@@ -102,6 +102,7 @@ import {
   type SessionTargetFileResult,
 } from "../../core/src/session-target-files.js";
 import { workInputRequest } from "./session-io.js";
+import { executionFilesSchema } from "../../core/src/execution-files.js";
 import { scriptGenerationSchema } from "../../core/src/script-studio.js";
 import { internalModelOutput } from "../../core/src/model-publication.js";
 import {
@@ -516,6 +517,7 @@ const platformInputSourceSchema = z.object({
   // as text the Human typed.
   body: z.string().optional(),
   attachments: z.array(inputAttachmentSchema).optional(),
+  executionFiles: executionFilesSchema.optional(),
   artifactId: z.string().optional(),
   artifactRevision: z.number().int().positive().optional(),
   cognitiveObject: cognitiveAppObjectLocatorSchema.optional(),
@@ -698,6 +700,7 @@ const storedSchema = z.object({
   connected: z.boolean(),
   directedInput: z.boolean().default(false),
   commentDiscussions: z.boolean().default(false),
+  browserEdge: z.boolean().default(false),
   discussionReplyNotices: z
     .array(
       discussionReplyNoticeSchema.extend({
@@ -1324,6 +1327,80 @@ export class RuntimeBridge {
       bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
     };
   }
+  async bindBrowserEdge(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void,
+  ) {
+    const { publicKey, firstInputId, ...scope } = sessionPermissionsReadSchema
+      .extend({
+        publicKey: z.string().regex(/^[0-9a-f]{64}$/u),
+        firstInputId: z.string().min(1).max(200).optional(),
+      })
+      .strict()
+      .parse(raw);
+    const authorize = this.authorizePlatformInput;
+    if (!authorize)
+      throw new DomainError("forbidden", "当前对话不可发送消息。");
+    active();
+    const source = {
+      ...scope,
+      firstInputId,
+      phase: "prepare" as const,
+      targetActantId: "morphz-agent",
+      author: access,
+    };
+    const grant = await authorize(source);
+    const sessionId = this.objectSession(
+      scope.projectId,
+      null,
+      scope.conversationId,
+      grant.sharedDefault,
+    );
+    await this.ensureSession(sessionId);
+    active();
+    if ((await authorize(source)).sharedDefault !== grant.sharedDefault)
+      throw new DomainError("conflict", "当前对话的发送权限已变化。");
+    active();
+    return await this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser-edge`,
+      "POST",
+      { public_key: publicKey },
+      access,
+    );
+  }
+  forwardBrowserEdge(path: string, init: RequestInit) {
+    return this.runtimeFetch(this.config.url + path, {
+      ...init,
+      redirect: "error",
+    });
+  }
+  /** Desktop has a specific in-process node, independent of Session defaults. */
+  async localFileExecutionNode(access: AccessContext) {
+    if (!this.isConnected) return;
+    const target = z
+      .object({
+        id: z.literal("target-default"),
+        kind: z.string(),
+        status: z.string(),
+        capabilities: z.array(z.string()),
+      })
+      .parse(
+        await this.request(
+          "/api/execution-targets/target-default",
+          "GET",
+          undefined,
+          access,
+        ),
+      );
+    if (
+      target.kind === "in_process_local" &&
+      target.status === "online" &&
+      target.capabilities.includes("read")
+    )
+      return target.id;
+  }
+
   private async readSessionPolicy(
     scope: SessionPermissionsRead,
     access: AccessContext,
@@ -3785,6 +3862,7 @@ export class RuntimeBridge {
           connected: false,
           directedInput: false,
           commentDiscussions: false,
+          browserEdge: false,
           discussionReplyNotices: [],
           model: "",
           error: "",
@@ -3900,6 +3978,9 @@ export class RuntimeBridge {
   }
   get supportsCommentDiscussions() {
     return this.state.connected && this.state.commentDiscussions;
+  }
+  get supportsBrowserEdge() {
+    return this.state.connected && this.state.browserEdge;
   }
   get isConnected() {
     return this.state.connected;
@@ -7197,6 +7278,9 @@ export class RuntimeBridge {
           ? { attachments: source.attachments }
           : {}),
         ...(source.localFile ? { localFile: source.localFile } : {}),
+        ...(source.executionFiles
+          ? { executionFiles: source.executionFiles }
+          : {}),
         ...(source.directories?.length
           ? { directories: source.directories }
           : {}),
@@ -7924,6 +8008,9 @@ export class RuntimeBridge {
           ? { attachments: source.attachments }
           : {}),
         ...(source.localFile ? { localFile: source.localFile } : {}),
+        ...(source.executionFiles
+          ? { executionFiles: source.executionFiles }
+          : {}),
         ...(source.directories?.length
           ? { directories: source.directories }
           : {}),
@@ -11823,6 +11910,7 @@ export class RuntimeBridge {
       (!input.body.trim() &&
         !input.textQuotes?.length &&
         !input.attachments?.length &&
+        !input.executionFiles?.length &&
         !input.localFile &&
         !input.directories?.length) ||
       !!input.artifactId !== !!input.artifactRevision ||
@@ -11837,6 +11925,7 @@ export class RuntimeBridge {
           !!input.reading ||
           !!input.scriptGeneration ||
           !!input.localFile ||
+          !!input.executionFiles?.length ||
           !!input.directories?.length ||
           !!input.selection ||
           (input.dispatchMode !== undefined &&
@@ -11903,6 +11992,7 @@ export class RuntimeBridge {
       ...(input.application ? { application: input.application } : {}),
       ...(input.browser ? { browser: input.browser } : {}),
       ...(input.localFile ? { localFile: input.localFile } : {}),
+      ...(input.executionFiles ? { executionFiles: input.executionFiles } : {}),
       ...(input.directories?.length ? { directories: input.directories } : {}),
       ...(newConversation
         ? {
@@ -11981,6 +12071,7 @@ export class RuntimeBridge {
           }
         : {}),
       ...(input.localFile ? { localFile: input.localFile } : {}),
+      ...(input.executionFiles ? { executionFiles: input.executionFiles } : {}),
       ...(input.directories?.length ? { directories: input.directories } : {}),
       ...(input.scriptGeneration
         ? {
@@ -12125,6 +12216,8 @@ export class RuntimeBridge {
           JSON.stringify(platformSource.attachments) ||
         JSON.stringify(previous.platformSource.localFile) !==
           JSON.stringify(platformSource.localFile) ||
+        JSON.stringify(previous.platformSource.executionFiles) !==
+          JSON.stringify(platformSource.executionFiles) ||
         JSON.stringify(previous.platformSource.directories) !==
           JSON.stringify(platformSource.directories) ||
         JSON.stringify(previous.platformSource.scriptGeneration) !==
@@ -13234,6 +13327,7 @@ export class RuntimeBridge {
             directed_input: z.boolean().default(false),
             client_metadata: z.boolean().default(false),
             lanes: z.boolean().default(false),
+            browser_edge: z.boolean().default(false),
             harnesses: z
               .array(
                 z.object({
@@ -13264,6 +13358,14 @@ export class RuntimeBridge {
         clientMetadataCapability =
           io.enabled && io.client_metadata ? "supported" : "unsupported";
         this.state.commentDiscussions = io.enabled && io.lanes;
+        this.state.browserEdge =
+          io.enabled &&
+          io.browser_edge &&
+          io.formats.some(
+            (format) =>
+              format.definition.id === "morphz.application.input" &&
+              format.definition.version === "16",
+          );
         this.loadedHarnesses = io.enabled ? (io.harnesses ?? null) : null;
         this.retainedHarnesses = io.enabled ? io.retained_harnesses : null;
         this.state.directedInput =
@@ -13284,6 +13386,7 @@ export class RuntimeBridge {
           clientMetadataCapability = "unsupported";
         this.state.directedInput = false;
         this.state.commentDiscussions = false;
+        this.state.browserEdge = false;
         this.loadedHarnesses = null;
         this.retainedHarnesses = null;
       }
@@ -13376,6 +13479,9 @@ export class RuntimeBridge {
                 : {}),
               ...(source.browser ? { browser: source.browser } : {}),
               ...(source.localFile ? { localFile: source.localFile } : {}),
+              ...(source.executionFiles
+                ? { executionFiles: source.executionFiles }
+                : {}),
               ...(source.directories?.length
                 ? { directories: source.directories }
                 : {}),

@@ -1,5 +1,91 @@
 use super::*;
 
+pub(super) async fn handle_provision_browser_edge(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    Json(command): Json<crate::sdk::ProvisionBrowserEdge>,
+) -> Response {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    match state
+        .sdk
+        .provision_browser_edge(&principal.principal_id, &session_id, command)
+        .await
+    {
+        Ok(binding) => Json(binding).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
+}
+
+pub(super) async fn handle_browser_edge_wakeups(
+    State(state): State<Arc<AppState>>,
+    Path(node_id): Path<String>,
+    headers: HeaderMap,
+    #[cfg(feature = "remote-store")] permit: Option<
+        axum::Extension<Arc<crate::memory::remote::host_lifecycle::RequestPermit>>,
+    >,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use tokio::sync::broadcast::error::RecvError;
+    let token = match node_device_token(&headers) {
+        Ok(token) => token,
+        Err(response) => return response,
+    };
+    let receiver = match state.sdk.subscribe_browser_edge_jobs(&node_id, token).await {
+        Ok(receiver) => receiver,
+        Err(error) => return sdk_error_response(error),
+    };
+    #[cfg(feature = "remote-store")]
+    if let Some(axum::Extension(permit)) = &permit {
+        let _ = permit.pause_empty_edge_poll();
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(14 * 60);
+    let changes = futures_util::stream::unfold(
+        (node_id, receiver, true),
+        move |(node, mut receiver, first)| {
+            #[cfg(feature = "remote-store")]
+            let permit = permit.clone();
+            async move {
+                if !first {
+                    loop {
+                        let receive =
+                            async { tokio::time::timeout_at(deadline, receiver.recv()).await };
+                        #[cfg(feature = "remote-store")]
+                        let next = if let Some(axum::Extension(permit)) = &permit {
+                            tokio::select! {
+                                value = receive => value,
+                                () = permit.wait_for_parking() => return None,
+                            }
+                        } else {
+                            receive.await
+                        };
+                        #[cfg(not(feature = "remote-store"))]
+                        let next = receive.await;
+                        match next {
+                            Ok(Ok(id)) if id != node && id != "*" => continue,
+                            Ok(Ok(_)) | Ok(Err(RecvError::Lagged(_))) => break,
+                            Ok(Err(RecvError::Closed)) | Err(_) => return None,
+                        }
+                    }
+                }
+                Some((
+                    Ok::<_, std::convert::Infallible>(Event::default().event("ready").data("1")),
+                    (node, receiver, false),
+                ))
+            }
+        },
+    );
+    Sse::new(changes)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
 pub(super) async fn handle_list_execution_targets(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

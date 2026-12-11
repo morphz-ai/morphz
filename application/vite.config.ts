@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/postcss";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  browserPreviewFrameSources,
   htmlPreviewDocument,
   htmlPreviewDocumentHeaders,
   htmlPreviewDocumentPath,
@@ -256,7 +257,7 @@ export default defineConfig({
     proxy: { "/api": { target: "http://127.0.0.1:65420" } },
     headers: {
       "Content-Security-Policy":
-        "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:65419; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:65419; ${browserPreviewFrameSources}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
     },
   },
 });

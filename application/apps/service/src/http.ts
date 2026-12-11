@@ -47,6 +47,7 @@ import {
 } from "../../../packages/core/src/cognitive-app-view-resource.js";
 import { parseCognitiveAppDocumentResourceURL } from "../../../packages/core/src/cognitive-app-document-resource.js";
 import { cognitiveDocumentBootstrapPolicy } from "../../../packages/application/src/cognitive-document-bootstrap.js";
+import { browserEdgeProxyPath, pipeBrowserEdge } from "./browser-edge.js";
 
 async function body(req: IncomingMessage, limit: number) {
   const chunks: Buffer[] = [];
@@ -398,6 +399,41 @@ export function createAppServer(
           throw new DomainError("forbidden", "身份已失效，操作未执行。");
       };
       const business = application.session(access, assertIdentity);
+      if (url.pathname.startsWith("/api/platform/browser-edge/")) {
+        if (
+          !applicationTokenMatches(req.headers, requestToken) ||
+          (req.method !== "GET" &&
+            (!req.headers.origin || !origins.has(req.headers.origin)))
+        ) {
+          throw new DomainError(
+            "forbidden",
+            "请求验证已失效，请重新连接后再试。",
+          );
+        }
+        if (
+          req.method === "POST" &&
+          url.pathname === "/api/platform/browser-edge/bind"
+        ) {
+          json(
+            res,
+            200,
+            await business.bindBrowserEdge(await jsonBody(req, 2048)),
+          );
+          return;
+        }
+        const path = browserEdgeProxyPath(url, req.method);
+        if (!path || !options.runtime) {
+          json(res, 404, { message: "浏览器执行节点不可用。" });
+          return;
+        }
+        await pipeBrowserEdge(
+          req,
+          res,
+          (init) => options.runtime!.forwardBrowserEdge(path, init),
+          assertIdentity,
+        );
+        return;
+      }
       if (req.method === "POST" && url.pathname === "/api/host-tools/call") {
         if (
           req.headers.origin ||

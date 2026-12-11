@@ -342,7 +342,7 @@ test("长草稿和附件保留，窄短窗限制实际高度但不覆盖记忆�
   await input.fill(draft);
   const chooser = page.waitForEvent("filechooser");
   await openComposerMedia(page);
-  await page.getByRole("button", { name: "附加文件", exact: true }).click();
+  await page.getByRole("button", { name: "上传到会话", exact: true }).click();
   await (
     await chooser
   ).setFiles({

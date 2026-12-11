@@ -32,7 +32,13 @@ export function triggerHtmlDownload(code: string, filename?: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function HtmlPreviewFrame({ html, title }: { html: string; title: string }) {
+export function HtmlPreviewFrame({
+  html,
+  title,
+}: {
+  html: string;
+  title: string;
+}) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [channel] = useState(() => crypto.randomUUID());
   useLayoutEffect(() => {

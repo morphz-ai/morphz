@@ -116,6 +116,8 @@ pub struct ExecutionTargetFilter {
     pub provider_node_is_null: bool,
     pub kind: Option<ExecutionTargetKind>,
     pub status: Option<ExecutionTargetStatus>,
+    #[serde(default)]
+    pub exclude_browser_edge: bool,
     pub limit: Option<usize>,
 }
 
@@ -554,6 +556,8 @@ pub struct EdgeReconciliationReport {
     pub targets_marked_offline: u64,
     pub commands_requeued: u64,
     pub commands_marked_lost: u64,
+    #[serde(default)]
+    pub browser_job_requeued: bool,
 }
 
 /// Durable authority for the outbound Edge protocol. Pairing codes and signed
@@ -633,6 +637,11 @@ pub trait EdgeExecutionStore: Send + Sync {
     /// remains a low-frequency recovery fallback for lightweight stores.
     async fn wait_for_edge_command_change(&self, timeout: std::time::Duration) {
         tokio::time::sleep(timeout).await;
+    }
+    /// Hints only. On initial connection or receiver lag, the worker claims
+    /// against the durable queue to close the gap.
+    fn subscribe_browser_edge_jobs(&self) -> Option<tokio::sync::broadcast::Receiver<String>> {
+        None
     }
     async fn get_edge_command(
         &self,

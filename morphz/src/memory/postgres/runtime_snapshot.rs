@@ -690,6 +690,7 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                     OR ($2::TEXT IS NOT NULL AND (
                       target.owner_principal_id IS NULL OR target.owner_principal_id = $2
                     )))
+                   AND target.id NOT LIKE 'browser-edge-%'
                  ORDER BY target.updated_at DESC, target.id
                  LIMIT $3
                ),

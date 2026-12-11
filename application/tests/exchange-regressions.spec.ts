@@ -123,7 +123,7 @@ test("系统附件选择取消后恢复原按钮焦点，保留草稿且不触�
     inputs: await platformInputState(page, source),
     content: await platformContentState(source),
   };
-  const attach = page.getByRole("button", { name: "附加文件", exact: true });
+  const attach = page.getByRole("button", { name: "上传到会话", exact: true });
   const picker = page.waitForEvent("filechooser");
   await openComposerMedia(page);
   await attach.click();
@@ -161,7 +161,7 @@ test("未固定时鼠标和键盘移除附件，输入仍可继续且不影响�
   await input.fill("TEST 移除附件不收起输入，不发送");
   const picker = page.waitForEvent("filechooser");
   await openComposerMedia(page);
-  await page.getByRole("button", { name: "附加文件", exact: true }).click();
+  await page.getByRole("button", { name: "上传到会话", exact: true }).click();
   await (
     await picker
   ).setFiles(

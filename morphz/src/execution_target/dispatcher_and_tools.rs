@@ -209,6 +209,11 @@ impl ExecutionTargetDispatcher {
                     &job.thread_id,
                 )
                 .await?;
+            if !crate::browser_edge::accepts_session(&source, &job.session_id)
+                || !crate::browser_edge::accepts_session(&destination, &job.session_id)
+            {
+                return Err("Browser Edge is bound to another Session".into());
+            }
             if let Some(backend) = self.artifact_transfer_backend_for(&routes) {
                 let receipt = backend.execute_transfer(job, &routes, &transfer).await?;
                 receipt.validate_against(&transfer)?;
@@ -230,6 +235,9 @@ impl ExecutionTargetDispatcher {
             .get_execution_target(&job.target_id)
             .await?
             .ok_or_else(|| format!("Execution Target '{}' does not exist", job.target_id))?;
+        if !crate::browser_edge::accepts_session(&target, &job.session_id) {
+            return Err("Browser Edge is bound to another Session".into());
+        }
         if target.status == ExecutionTargetStatus::Disabled {
             return Err(format!("Execution Target '{}' is disabled", target.id).into());
         }
@@ -956,7 +964,11 @@ pub(super) fn runtime_managed_ssh_target_id(
 
 pub(super) fn target_visible_to_active_principal(target: &ExecutionTargetRecord) -> bool {
     let principal = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
-    target.owner_principal_id.is_none() || target.owner_principal_id == principal
+    (target.owner_principal_id.is_none() || target.owner_principal_id == principal)
+        && (!crate::browser_edge::is_browser_edge(&target.id)
+            || crate::tool::CURRENT_SESSION_ID
+                .try_with(|session| crate::browser_edge::accepts_session(target, session))
+                .unwrap_or(false))
 }
 
 pub struct ListTargetsTool {
@@ -1007,6 +1019,7 @@ impl Tool for ListTargetsTool {
             .targets
             .list_execution_targets(ExecutionTargetFilter {
                 status: args.status,
+                exclude_browser_edge: true,
                 limit: Some(args.limit.unwrap_or(32).min(100)),
                 ..Default::default()
             })
@@ -1909,6 +1922,7 @@ impl Tool for ResolveTargetTool {
             let mut targets = self
                 .targets
                 .list_execution_targets(ExecutionTargetFilter {
+                    exclude_browser_edge: true,
                     limit: Some(256),
                     ..Default::default()
                 })
