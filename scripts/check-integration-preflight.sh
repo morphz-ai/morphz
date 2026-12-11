@@ -17,6 +17,16 @@ perl scripts/check-diagnostic-logs.pl
 # every substantively selected job, even when the shipped code builds.
 python3 -B -m unittest discover -s scripts/tests -p test_ci_impact.py -q
 python3 -B -m unittest discover -s scripts/tests -p test_release_ci.py -q
+
+# Run the same safeguards used by the first Linux Application job before a
+# changed workflow can fail every full check remotely. Keep its native cwd.
+(
+  cd application
+  node --test \
+    ../scripts/tests/application-cognitive-ci-setup.test.mjs \
+    ../scripts/tests/application-electron-ci-setup.test.mjs \
+    ../scripts/tests/application-runtime-ci-coverage.test.mjs
+)
 dashboard_changed=$(git diff --name-only "$base" HEAD -- \
   dashboard/ application/packages/core/ sdk/typescript/ third_party/npm/)
 if [[ -n "$dashboard_changed" ]]; then
