@@ -37,6 +37,10 @@ export async function prepareMountedAppFixture(fixture: string, route: string) {
       }),
     },
     write: false,
+    // Preserve development React/StrictMode, but don't make every fresh
+    // document transfer and parse verbose debug source for the whole App.
+    minifySyntax: true,
+    minifyWhitespace: true,
     outfile: output,
     metafile: true,
     plugins: [mountedAppAssets()],

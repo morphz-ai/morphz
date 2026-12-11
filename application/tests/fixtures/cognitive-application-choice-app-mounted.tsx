@@ -255,9 +255,26 @@ const bridge: Bridge = {
               ? { ...entry, grant: null }
               : entry,
         );
+        const continuation = Boolean(p.versionsAfter || p.connectionsAfter);
+        // Notify the test from the actual transport request. No renderer
+        // paint tick or repeat read is needed to prove the page was requested.
+        if (
+          continuation &&
+          requests.filter((item) => item.method === "cognitive-apps.list")
+            .length >= 2
+        ) {
+          const notify = Reflect.get(
+            window,
+            "notifyCreationMenuCatalogContinuation",
+          );
+          if (typeof notify === "function")
+            void notify(
+              new URL(location.href).searchParams.get("fixtureReady"),
+            );
+        }
         return ok(
           parseCognitiveAppCatalog(
-            p.versionsAfter || p.connectionsAfter
+            continuation
               ? {
                   versions: listedEntries.slice(1),
                   connections: connections.slice(1),
