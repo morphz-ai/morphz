@@ -188,9 +188,7 @@ impl Orchestrator {
             .as_ref()
             .ok_or("Yao Plan Physical Execution is missing ExecutionTargetDispatcher")?;
         let effective_target_id = if routing.uses_runtime_host() {
-            if invocation.explicit_target
-                && (routing == crate::tool::ToolExecutionRouting::PublicWebRead
-                    || invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+            if invocation.explicit_target && !routing.accepts_explicit_target(&invocation.target_id)
             {
                 return Err(format!(
                     "Host tool '{}' executes only on '{}'; the Yao Plan cannot route it to '{}'",
@@ -201,6 +199,8 @@ impl Orchestrator {
                 .into());
             }
             crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
+        } else if routing == crate::tool::ToolExecutionRouting::SourceTarget {
+            crate::tool::resource_read::source_target(&invocation)?
         } else if invocation.explicit_target {
             invocation.target_id.clone()
         } else if let Some(bound_target_id) = thread.target_id.clone() {
@@ -1054,9 +1054,7 @@ impl Orchestrator {
         let effective_target_id = if let Some(transfer) = artifact_transfer.as_ref() {
             transfer.destination.target_id.clone()
         } else if routing.uses_runtime_host() {
-            if invocation.explicit_target
-                && (routing == crate::tool::ToolExecutionRouting::PublicWebRead
-                    || invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+            if invocation.explicit_target && !routing.accepts_explicit_target(&invocation.target_id)
             {
                 let rejection = std::io::Error::other(format!(
                     "Host tool '{}' executes only on '{}' and cannot target '{}'",
@@ -1081,6 +1079,24 @@ impl Orchestrator {
                 return Ok(PreparedPhysicalExecution::Rejected(output));
             }
             crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
+        } else if routing == crate::tool::ToolExecutionRouting::SourceTarget {
+            match crate::tool::resource_read::source_target(&invocation) {
+                Ok(target) => target,
+                Err(error) => {
+                    let mut output = physical_execution_preflight_rejected_tool_output(
+                        output_id,
+                        context_id,
+                        session_id,
+                        attempt_id,
+                        call,
+                        route,
+                        action_group_id,
+                        error.as_ref(),
+                    );
+                    self.stamp_objective_activation_route(attempt_id, &mut output.payload);
+                    return Ok(PreparedPhysicalExecution::Rejected(output));
+                }
+            }
         } else if invocation.explicit_target {
             invocation.target_id.clone()
         } else if let Some(bound_target_id) = thread.target_id.clone() {
@@ -2747,40 +2763,46 @@ impl Orchestrator {
                         {
                             let is_uri =
                                 crate::model_input::parse_attachment_uri(&args.path).is_some();
-                            let is_legacy_workspace_path = !is_uri
-                                && crate::model_input::parse_runtime_attachment_workspace_path(
-                                    &args.path, session_id,
-                                )
-                                .is_some();
-                            let intercept_legacy = if is_legacy_workspace_path {
-                                if let Some(dispatcher) = self.execution_targets.as_ref() {
-                                    let session_store = self.context_engine.session_store();
-                                    let thread_target_id = match (&activation_route, &session_store)
-                                    {
-                                        (Some(route), Some(store)) => store
-                                            .get_thread(&route.thread_id)
-                                            .await?
-                                            .and_then(|t| t.target_id),
-                                        _ => None,
-                                    };
-                                    let session_default_target = match &session_store {
-                                        Some(store) => store
-                                            .get_session(session_id)
-                                            .await?
-                                            .and_then(|s| s.default_target_id),
-                                        None => None,
-                                    };
-                                    let effective_target_id = if invocation.explicit_target {
-                                        invocation.target_id.clone()
-                                    } else if let Some(tid) = thread_target_id {
-                                        tid
-                                    } else if let Some(tid) = session_default_target {
-                                        tid
-                                    } else {
-                                        crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
-                                            .to_string()
-                                    };
-                                    match dispatcher
+                            if !is_uri
+                                || self.execution_jobs.is_none()
+                                || activation_route.is_none()
+                                || durable_execution_identity.is_none()
+                            {
+                                let is_legacy_workspace_path = !is_uri
+                                    && !args.request.reference().source.starts_with("workspace:")
+                                    && crate::model_input::parse_runtime_attachment_workspace_path(
+                                        &args.path, session_id,
+                                    )
+                                    .is_some();
+                                let intercept_legacy = if is_legacy_workspace_path {
+                                    if let Some(dispatcher) = self.execution_targets.as_ref() {
+                                        let session_store = self.context_engine.session_store();
+                                        let thread_target_id =
+                                            match (&activation_route, &session_store) {
+                                                (Some(route), Some(store)) => store
+                                                    .get_thread(&route.thread_id)
+                                                    .await?
+                                                    .and_then(|t| t.target_id),
+                                                _ => None,
+                                            };
+                                        let session_default_target = match &session_store {
+                                            Some(store) => store
+                                                .get_session(session_id)
+                                                .await?
+                                                .and_then(|s| s.default_target_id),
+                                            None => None,
+                                        };
+                                        let effective_target_id = if invocation.explicit_target {
+                                            invocation.target_id.clone()
+                                        } else if let Some(tid) = thread_target_id {
+                                            tid
+                                        } else if let Some(tid) = session_default_target {
+                                            tid
+                                        } else {
+                                            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+                                                .to_string()
+                                        };
+                                        match dispatcher
                                         .target_store()
                                         .get_execution_target(&effective_target_id)
                                         .await?
@@ -2792,17 +2814,19 @@ impl Orchestrator {
                                             || !target.capabilities.iter().any(|c| c == "read"),
                                         None => true,
                                     }
+                                    } else {
+                                        false
+                                    }
                                 } else {
                                     false
+                                };
+                                if is_uri || intercept_legacy {
+                                    let max_bytes = tool_ref
+                                        .max_model_input_attachment_bytes()
+                                        .unwrap_or(self.model_input_config.max_artifact_bytes);
+                                    direct_runtime_attachment_read =
+                                        Some((args, is_uri, max_bytes));
                                 }
-                            } else {
-                                false
-                            };
-                            if is_uri || intercept_legacy {
-                                let max_bytes = tool_ref
-                                    .max_model_input_attachment_bytes()
-                                    .unwrap_or(self.model_input_config.max_artifact_bytes);
-                                direct_runtime_attachment_read = Some((args, is_uri, max_bytes));
                             }
                         }
                     }
@@ -3054,20 +3078,24 @@ impl Orchestrator {
                                                             let execution = Box::pin(crate::host_tools::CURRENT_HOST_DELEGATION_STORE.scope(host_delegation_store, async {
                                                                 if let Some((args, is_uri, max_bytes)) = direct_runtime_attachment_read {
                                                                     if is_uri {
-                                                                        let (_meta, loaded) = crate::model_input::load_context_attachment_by_uri(
+                                                                        let metadata = crate::model_input::context_attachment_metadata(
                                                                             attachment_event_store.as_ref(),
-                                                                            &model_input_root,
                                                                             &context_id,
+                                                                            Some(&session_id),
                                                                             &args.path,
                                                                         )
                                                                         .await?;
+                                                                        let loaded=crate::model_input::read_stored_attachment_with_budget(
+                                                                            &model_input_root,&metadata,crate::tool::resource_read::INPUT_BUDGET
+                                                                        ).await?;
                                                                         crate::tool::format_read_bytes_result(
                                                                             &args,
                                                                             &loaded.name,
                                                                             loaded.data,
                                                                             max_bytes,
                                                                             Some(&args.path),
-                                                                        )
+                                                                            Default::default(),
+                                                                        ).await
                                                                     } else {
                                                                         match crate::model_input::try_load_context_attachment_by_workspace_path(
                                                                             attachment_event_store.as_ref(),
@@ -3084,7 +3112,8 @@ impl Orchestrator {
                                                                                 loaded.data,
                                                                                 max_bytes,
                                                                                 None,
-                                                                            ),
+                                                                                Default::default(),
+                                                                            ).await,
                                                                             None => Ok(crate::tool::ToolExecutionResult::text(format!(
                                                                                 "System error: read failed because file path '{}' does not exist; verify the path.",
                                                                                 args.path

@@ -19,6 +19,8 @@ pub struct MorphzRuntimeBuilder {
         Vec<Arc<dyn crate::execution_target::ExecutionTargetBackend>>,
     pub(in crate::runtime) harness_packages: Vec<HarnessPackage>,
     pub(in crate::runtime) extra_tools: Vec<Arc<dyn Tool>>,
+    read_sources: Vec<Arc<dyn crate::tool::resource_read::ReadSource>>,
+    read_decoders: Vec<Arc<dyn crate::tool::resource_read::ReadDecoder>>,
     pub(in crate::runtime) session_io: crate::session_io::Registry,
 }
 
@@ -46,6 +48,8 @@ impl MorphzRuntimeBuilder {
             execution_target_backends: Vec::new(),
             harness_packages: Vec::new(),
             extra_tools: Vec::new(),
+            read_sources: Vec::new(),
+            read_decoders: Vec::new(),
             session_io,
             config,
             client,
@@ -145,6 +149,23 @@ impl MorphzRuntimeBuilder {
     /// built-in product tool catalog.
     pub fn extra_tool(mut self, tool: Arc<dyn Tool>) -> Self {
         self.extra_tools.push(tool);
+        self
+    }
+
+    /// Registers an embedding-host resource source, exposed through native
+    /// read only. Project configuration and model arguments cannot register it.
+    pub fn read_source(mut self, source: Arc<dyn crate::tool::resource_read::ReadSource>) -> Self {
+        self.read_sources.push(source);
+        self
+    }
+
+    /// Registers a decoder for an additional format, independent of resource
+    /// source. It receives bytes opened by the current Read authorization.
+    pub fn read_decoder(
+        mut self,
+        decoder: Arc<dyn crate::tool::resource_read::ReadDecoder>,
+    ) -> Self {
+        self.read_decoders.push(decoder);
         self
     }
 
@@ -574,6 +595,7 @@ impl MorphzRuntimeBuilder {
                 &terminals,
             ))));
         }
+        let read_decoders = crate::tool::resource_read::Decoders::new(self.read_decoders)?;
         register_default_tools(DefaultToolDependencies {
             registry: &registry,
             context_engine: &context_engine,
@@ -588,6 +610,8 @@ impl MorphzRuntimeBuilder {
             target_authorizations: Arc::clone(&store)
                 as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
             permissions: &permissions,
+            read_sources: crate::tool::resource_read::Sources::new(self.read_sources)?,
+            read_decoders: read_decoders.clone(),
             bus: &bus,
             thread_scheduler: &thread_scheduler,
             scheduler_kernel: &scheduler_kernel,
@@ -656,6 +680,9 @@ impl MorphzRuntimeBuilder {
             local_target
                 .capabilities
                 .push(crate::tool::web_read::CAPABILITY.into());
+            local_target
+                .capabilities
+                .push(crate::tool::resource_read::HOST_CAPABILITY.into());
             local_target.capabilities.sort();
         }
         if !self.config.execution_targets.local_enabled {
@@ -681,6 +708,7 @@ impl MorphzRuntimeBuilder {
             let mut runtime_host_tools = registry.runtime_host_tool_names();
             if public_reader {
                 runtime_host_tools.push(crate::tool::web_read::CAPABILITY.into());
+                runtime_host_tools.push(crate::tool::resource_read::HOST_CAPABILITY.into());
                 runtime_host_tools.sort();
             }
             if transfer_enabled || !runtime_host_tools.is_empty() {
@@ -844,7 +872,11 @@ impl MorphzRuntimeBuilder {
                 Arc::clone(&store) as Arc<dyn EventStore>,
                 message_attachment_root.clone(),
                 self.config.model_input.max_artifact_bytes,
-            ),
+            )
+            .with_attachment_session_authority(
+                Arc::clone(&store) as Arc<dyn crate::memory::SessionStore>
+            )
+            .with_read_decoders(read_decoders),
         );
         execution_targets
             .register_backend(Arc::new(crate::execution_target::InProcessLocalBackend));
@@ -1030,6 +1062,8 @@ pub(in crate::runtime) struct DefaultToolDependencies<'a> {
     pub(in crate::runtime) target_store: Arc<dyn ExecutionTargetStore>,
     pub(in crate::runtime) target_authorizations: Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
     pub(in crate::runtime) permissions: &'a Arc<PermissionBroker>,
+    pub(in crate::runtime) read_sources:crate::tool::resource_read::Sources,
+    pub(in crate::runtime) read_decoders: crate::tool::resource_read::Decoders,
     pub(in crate::runtime) bus: &'a Arc<InMemoryEventBus>,
     pub(in crate::runtime) thread_scheduler: &'a Arc<ThreadScheduler>,
     pub(in crate::runtime) scheduler_kernel: &'a Arc<SchedulerKernel>,
@@ -1058,6 +1092,8 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         target_store,
         target_authorizations,
         permissions,
+        read_sources,
+        read_decoders,
         bus,
         thread_scheduler,
         scheduler_kernel,
@@ -1167,10 +1203,14 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         Arc::clone(permissions),
         Arc::clone(bus),
     )));
-    registry.register(Arc::new(ReadFileTool::new_with_permissions_and_limit(
-        Arc::clone(permissions),
-        config.model_input.max_artifact_bytes,
-    )));
+    registry.register(Arc::new(
+        ReadFileTool::new_with_permissions_and_limit(
+            Arc::clone(permissions),
+            config.model_input.max_artifact_bytes,
+        )
+        .with_sources(read_sources)
+        .with_decoders(read_decoders),
+    ));
     registry.register(Arc::new(crate::browser_edge::RunBrowserProgram::new(
         Arc::clone(permissions),
     )));

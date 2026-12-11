@@ -41,6 +41,8 @@ pub struct ExecutionTargetDispatcher {
         RwLock<HashMap<String, Arc<dyn ArtifactTransferExecutionBackend>>>,
     pub(super) message_attachment_store:
         Option<(Arc<dyn crate::memory::EventStore>, PathBuf, usize)>,
+    attachment_sessions: Option<Arc<dyn crate::memory::SessionStore>>,
+    read_decoders: crate::tool::resource_read::Decoders,
 }
 
 impl ExecutionTargetDispatcher {
@@ -54,6 +56,8 @@ impl ExecutionTargetDispatcher {
             backends: RwLock::new(HashMap::new()),
             artifact_transfer_backends: RwLock::new(HashMap::new()),
             message_attachment_store: None,
+            attachment_sessions: None,
+            read_decoders: Default::default(),
         }
     }
 
@@ -69,6 +73,46 @@ impl ExecutionTargetDispatcher {
     ) -> Self {
         self.message_attachment_store = Some((events, artifact_root, max_attachment_bytes.max(1)));
         self
+    }
+
+    pub(crate) fn with_attachment_session_authority(
+        mut self,
+        sessions: Arc<dyn crate::memory::SessionStore>,
+    ) -> Self {
+        self.attachment_sessions = Some(sessions);
+        self
+    }
+
+    pub(crate) fn with_read_decoders(
+        mut self,
+        decoders: crate::tool::resource_read::Decoders,
+    ) -> Self {
+        self.read_decoders = decoders;
+        self
+    }
+
+    async fn authorize_attachment_job(
+        &self,
+        job: &ExecutionJobRecord,
+    ) -> Result<(), TargetExecutionError> {
+        let principal = job
+            .initiating_principal_id
+            .as_deref()
+            .ok_or("READ_FORBIDDEN: no initiating identity for this Runtime attachment")?;
+        let sessions = self
+            .attachment_sessions
+            .as_ref()
+            .ok_or("READ_FORBIDDEN: no Session authority configured for native attachment reads")?;
+        if !sessions
+            .verify_session_principal(&job.session_id, principal)
+            .await?
+        {
+            return Err(
+                "READ_FORBIDDEN: Runtime attachment is not readable by this Session principal"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     fn parse_runtime_attachment_read(
@@ -102,6 +146,9 @@ impl ExecutionTargetDispatcher {
         else {
             return Ok(None);
         };
+        if !is_uri && args.request.reference().source.starts_with("workspace:") {
+            return Ok(None);
+        }
         if !is_uri
             && target.kind == ExecutionTargetKind::InProcessLocal
             && target.status == ExecutionTargetStatus::Online
@@ -116,20 +163,43 @@ impl ExecutionTargetDispatcher {
             .max_model_input_attachment_bytes()
             .unwrap_or(*configured_max);
         if is_uri {
-            let (_meta, loaded) = crate::model_input::load_context_attachment_by_uri(
+            self.authorize_attachment_job(job).await?;
+            let metadata = crate::model_input::context_attachment_metadata(
                 events.as_ref(),
-                artifact_root,
                 &job.context_id,
+                Some(&job.session_id),
                 &args.path,
             )
             .await?;
-            return Ok(Some(crate::tool::format_read_bytes_result(
+            if args.request.view == crate::tool::resource_read::ReadView::Metadata
+                && metadata
+                    .get("size_bytes")
+                    .and_then(serde_json::Value::as_u64)
+                    .is_some_and(|size| size > crate::tool::resource_read::INPUT_BUDGET as u64)
+            {
+                self.authorize_attachment_job(job).await?;
+                return Ok(Some(crate::tool::resource_read::attachment_metadata(
+                    &args.request,
+                    &metadata,
+                )?));
+            }
+            let loaded = crate::model_input::read_stored_attachment_with_budget(
+                artifact_root,
+                &metadata,
+                crate::tool::resource_read::INPUT_BUDGET,
+            )
+            .await?;
+            let output = crate::tool::format_read_bytes_result(
                 &args,
                 &loaded.name,
                 loaded.data,
                 max_bytes,
                 Some(&args.path),
-            )?));
+                self.read_decoders.clone(),
+            )
+            .await?;
+            self.authorize_attachment_job(job).await?;
+            return Ok(Some(output));
         }
         if let Some((_meta, loaded)) =
             crate::model_input::try_load_context_attachment_by_workspace_path(
@@ -141,13 +211,17 @@ impl ExecutionTargetDispatcher {
             )
             .await?
         {
-            return Ok(Some(crate::tool::format_read_bytes_result(
-                &args,
-                &loaded.name,
-                loaded.data,
-                max_bytes,
-                None,
-            )?));
+            return Ok(Some(
+                crate::tool::format_read_bytes_result(
+                    &args,
+                    &loaded.name,
+                    loaded.data,
+                    max_bytes,
+                    None,
+                    self.read_decoders.clone(),
+                )
+                .await?,
+            ));
         }
         Ok(Some(ToolExecutionResult::text(format!(
             "System error: read failed because file path '{}' does not exist; verify the path.",
@@ -241,15 +315,26 @@ impl ExecutionTargetDispatcher {
         if target.status == ExecutionTargetStatus::Disabled {
             return Err(format!("Execution Target '{}' is disabled", target.id).into());
         }
-        if routing == ToolExecutionRouting::PublicWebRead
-            && (target.id != DEFAULT_EXECUTION_TARGET_ID
-                || target.kind != ExecutionTargetKind::InProcessLocal
-                || route.backend_kind != ExecutionTargetKind::InProcessLocal)
+        if matches!(
+            routing,
+            ToolExecutionRouting::PublicWebRead | ToolExecutionRouting::ResourceHost
+        ) && (target.id != DEFAULT_EXECUTION_TARGET_ID
+            || target.kind != ExecutionTargetKind::InProcessLocal
+            || route.backend_kind != ExecutionTargetKind::InProcessLocal)
         {
-            return Err("Public URL reads can only execute on the Runtime host".into());
+            return Err("Runtime-owned reads can only execute on the Runtime host".into());
+        }
+        if routing == ToolExecutionRouting::SourceTarget
+            && crate::tool::resource_read::workspace_target(arguments)?.as_deref()
+                != Some(target.id.as_str())
+        {
+            return Err(
+                "READ_FORBIDDEN: the execution Job did not freeze the resource's node".into(),
+            );
         }
         let capability = match routing {
             ToolExecutionRouting::PublicWebRead => crate::tool::web_read::CAPABILITY,
+            ToolExecutionRouting::ResourceHost => crate::tool::resource_read::HOST_CAPABILITY,
             _ => tool.name(),
         };
         if target.id == DEFAULT_EXECUTION_TARGET_ID
@@ -371,6 +456,18 @@ impl ExecutionTargetDispatcher {
         {
             return Err("The Runtime URL capability requires a valid public URL read".into());
         }
+        if routing == ToolExecutionRouting::ResourceHost && tool_name != "read" {
+            return Err("The Runtime resource capability only runs native read".into());
+        }
+        if routing == ToolExecutionRouting::SourceTarget
+            && (tool_name != "read"
+                || crate::tool::resource_read::workspace_target(arguments)?.as_deref()
+                    != Some(target_id))
+        {
+            return Err(
+                "READ_FORBIDDEN: the authorized route does not match the resource node".into(),
+            );
+        }
         let target = self
             .targets
             .get_execution_target(target_id)
@@ -400,14 +497,17 @@ impl ExecutionTargetDispatcher {
             )
             .into());
         }
-        if routing == ToolExecutionRouting::PublicWebRead
-            && (target.id != DEFAULT_EXECUTION_TARGET_ID
-                || target.kind != ExecutionTargetKind::InProcessLocal)
+        if matches!(
+            routing,
+            ToolExecutionRouting::PublicWebRead | ToolExecutionRouting::ResourceHost
+        ) && (target.id != DEFAULT_EXECUTION_TARGET_ID
+            || target.kind != ExecutionTargetKind::InProcessLocal)
         {
-            return Err("Public URL reads can only execute on the Runtime host".into());
+            return Err("Runtime-owned reads can only execute on the Runtime host".into());
         }
         let capability = match routing {
             ToolExecutionRouting::PublicWebRead => crate::tool::web_read::CAPABILITY,
+            ToolExecutionRouting::ResourceHost => crate::tool::resource_read::HOST_CAPABILITY,
             _ => tool_name,
         };
         if !target.capabilities.iter().any(|name| name == capability) {

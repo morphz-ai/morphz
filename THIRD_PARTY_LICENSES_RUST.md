@@ -9,542 +9,544 @@ This bundle covers non-development Cargo dependencies reachable from the Morphz 
 
 | Package | Declared license | Included texts |
 |---|---|---|
-| `Inflector 0.11.4` | `BSD-2-Clause` | L320 |
-| `adler2 2.0.1` | `0BSD OR MIT OR Apache-2.0` | L036, L067, L239 |
-| `aes 0.8.4` | `MIT OR Apache-2.0` | L072, L335 |
+| `Inflector 0.11.4` | `BSD-2-Clause` | L322 |
+| `adler2 2.0.1` | `0BSD OR MIT OR Apache-2.0` | L036, L067, L240 |
+| `aes 0.8.4` | `MIT OR Apache-2.0` | L072, L337 |
 | `aho-corasick 1.1.4` | `Unlicense OR MIT` | L024, L143 |
-| `allocative 0.3.6` | `Apache-2.0` | L306 |
-| `allocative_derive 0.3.6` | `Apache-2.0` | L306 |
-| `allocator-api2 0.2.21` | `MIT OR Apache-2.0` | L067, L197 |
-| `android_system_properties 0.1.5` | `MIT/Apache-2.0` | L257, L322 |
+| `allocative 0.3.6` | `Apache-2.0` | L308 |
+| `allocative_derive 0.3.6` | `Apache-2.0` | L308 |
+| `allocator-api2 0.2.21` | `MIT OR Apache-2.0` | L067, L198 |
+| `android_system_properties 0.1.5` | `MIT/Apache-2.0` | L258, L324 |
 | `annotate-snippets 0.9.2` | `Apache-2.0/MIT` | L056, L083 |
 | `anstream 1.0.0` | `MIT OR Apache-2.0` | L100, L157 |
 | `anstyle 1.0.14` | `MIT OR Apache-2.0` | L100, L157 |
 | `anstyle-parse 1.0.0` | `MIT OR Apache-2.0` | L100, L157 |
 | `anstyle-query 1.1.5` | `MIT OR Apache-2.0` | L100, L157 |
 | `anstyle-wincon 3.0.11` | `MIT OR Apache-2.0` | L100, L157 |
-| `anyhow 1.0.104` | `MIT OR Apache-2.0` | L067, L197 |
-| `apple-native-keyring-store 1.0.1` | `MIT OR Apache-2.0` | L138, L266 |
+| `anyhow 1.0.104` | `MIT OR Apache-2.0` | L067, L198 |
+| `apple-native-keyring-store 1.0.1` | `MIT OR Apache-2.0` | L138, L267 |
 | `approx 0.5.1` | `Apache-2.0` | L056 |
 | `arrayref 0.3.9` | `BSD-2-Clause` | L018 |
-| `arrayvec 0.7.8` | `MIT OR Apache-2.0` | L213, L219 |
-| `async-broadcast 0.7.2` | `MIT OR Apache-2.0` | L107, L247 |
-| `async-channel 2.5.0` | `Apache-2.0 OR MIT` | L067, L219 |
-| `async-compression 0.4.42` | `MIT OR Apache-2.0` | L051, L219 |
-| `async-executor 1.14.0` | `Apache-2.0 OR MIT` | L067, L219 |
-| `async-io 2.6.0` | `Apache-2.0 OR MIT` | L067, L219 |
-| `async-lock 3.4.2` | `Apache-2.0 OR MIT` | L067, L219 |
-| `async-process 2.5.0` | `Apache-2.0 OR MIT` | L067, L219 |
-| `async-recursion 1.1.1` | `MIT OR Apache-2.0` | L067, L219 |
-| `async-signal 0.2.14` | `Apache-2.0 OR MIT` | L067, L219 |
-| `async-task 4.7.1` | `Apache-2.0 OR MIT` | L067, L219 |
-| `async-trait 0.1.89` | `MIT OR Apache-2.0` | L067, L197 |
+| `arrayvec 0.7.8` | `MIT OR Apache-2.0` | L214, L220 |
+| `async-broadcast 0.7.2` | `MIT OR Apache-2.0` | L107, L248 |
+| `async-channel 2.5.0` | `Apache-2.0 OR MIT` | L067, L220 |
+| `async-compression 0.4.42` | `MIT OR Apache-2.0` | L051, L220 |
+| `async-executor 1.14.0` | `Apache-2.0 OR MIT` | L067, L220 |
+| `async-io 2.6.0` | `Apache-2.0 OR MIT` | L067, L220 |
+| `async-lock 3.4.2` | `Apache-2.0 OR MIT` | L067, L220 |
+| `async-process 2.5.0` | `Apache-2.0 OR MIT` | L067, L220 |
+| `async-recursion 1.1.1` | `MIT OR Apache-2.0` | L067, L220 |
+| `async-signal 0.2.14` | `Apache-2.0 OR MIT` | L067, L220 |
+| `async-task 4.7.1` | `Apache-2.0 OR MIT` | L067, L220 |
+| `async-trait 0.1.89` | `MIT OR Apache-2.0` | L067, L198 |
 | `atoi 2.0.0` | `MIT` | L041 |
-| `atomic 0.5.3` | `Apache-2.0/MIT` | L205, L219 |
-| `atomic-polyfill 1.0.3` | `MIT OR Apache-2.0` | L219, L336 |
-| `atomic-waker 1.1.2` | `Apache-2.0 OR MIT` | L042, L067, L219 |
-| `autocfg 1.5.1` | `Apache-2.0 OR MIT` | L219, L225 |
-| `axum 0.7.9` | `MIT` | L223 |
-| `axum-core 0.4.5` | `MIT` | L303 |
-| `base64 0.22.1` | `MIT OR Apache-2.0` | L151, L219 |
-| `base64ct 1.8.3` | `Apache-2.0 OR MIT` | L177, L335 |
-| `beef 0.5.2` | `MIT OR Apache-2.0` | L081, L248 |
-| `bit-set 0.11.1` | `Apache-2.0 OR MIT` | L116, L184 |
-| `bit-set 0.8.0` | `Apache-2.0 OR MIT` | L116, L184 |
-| `bit-vec 0.10.2` | `Apache-2.0 OR MIT` | L116, L184 |
-| `bit-vec 0.8.0` | `Apache-2.0 OR MIT` | L116, L184 |
-| `bitflags 1.3.2` | `MIT/Apache-2.0` | L023, L219 |
-| `bitflags 2.13.0` | `MIT OR Apache-2.0` | L023, L219 |
-| `blake3 1.8.2` | `CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception` | L156, L169, L359 |
-| `block-buffer 0.10.4` | `MIT OR Apache-2.0` | L134, L335 |
-| `block-padding 0.3.3` | `MIT OR Apache-2.0` | L134, L335 |
-| `blocking 1.6.2` | `Apache-2.0 OR MIT` | L067, L219 |
+| `atomic 0.5.3` | `Apache-2.0/MIT` | L206, L220 |
+| `atomic-polyfill 1.0.3` | `MIT OR Apache-2.0` | L220, L338 |
+| `atomic-waker 1.1.2` | `Apache-2.0 OR MIT` | L042, L067, L220 |
+| `autocfg 1.5.1` | `Apache-2.0 OR MIT` | L220, L226 |
+| `axum 0.7.9` | `MIT` | L224 |
+| `axum-core 0.4.5` | `MIT` | L305 |
+| `base64 0.22.1` | `MIT OR Apache-2.0` | L151, L220 |
+| `base64ct 1.8.3` | `Apache-2.0 OR MIT` | L178, L337 |
+| `beef 0.5.2` | `MIT OR Apache-2.0` | L081, L249 |
+| `bit-set 0.11.1` | `Apache-2.0 OR MIT` | L116, L185 |
+| `bit-set 0.8.0` | `Apache-2.0 OR MIT` | L116, L185 |
+| `bit-vec 0.10.2` | `Apache-2.0 OR MIT` | L116, L185 |
+| `bit-vec 0.8.0` | `Apache-2.0 OR MIT` | L116, L185 |
+| `bitflags 1.3.2` | `MIT/Apache-2.0` | L023, L220 |
+| `bitflags 2.13.0` | `MIT OR Apache-2.0` | L023, L220 |
+| `blake3 1.8.2` | `CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception` | L156, L170, L361 |
+| `block-buffer 0.10.4` | `MIT OR Apache-2.0` | L134, L337 |
+| `block-padding 0.3.3` | `MIT OR Apache-2.0` | L134, L337 |
+| `blocking 1.6.2` | `Apache-2.0 OR MIT` | L067, L220 |
 | `borsh 1.8.1` | `MIT OR Apache-2.0` | L067, L140 |
-| `bs58 0.5.1` | `MIT/Apache-2.0` | L147, L219 |
-| `bstr 1.13.1` | `MIT OR Apache-2.0` | L198, L219, L367 |
-| `bumpalo 3.20.3` | `MIT OR Apache-2.0` | L123, L219 |
-| `by_address 1.2.1` | `MIT OR Apache-2.0` | L099, L219 |
-| `bytemuck 1.25.0` | `Zlib OR Apache-2.0 OR MIT` | L014, L216, L325 |
-| `bytemuck_derive 1.10.2` | `Zlib OR Apache-2.0 OR MIT` | L014, L216, L325 |
+| `bs58 0.5.1` | `MIT/Apache-2.0` | L147, L220 |
+| `bstr 1.13.1` | `MIT OR Apache-2.0` | L199, L220, L369 |
+| `bumpalo 3.20.3` | `MIT OR Apache-2.0` | L123, L220 |
+| `by_address 1.2.1` | `MIT OR Apache-2.0` | L099, L220 |
+| `bytemuck 1.25.0` | `Zlib OR Apache-2.0 OR MIT` | L014, L217, L327 |
+| `bytemuck_derive 1.10.2` | `Zlib OR Apache-2.0 OR MIT` | L014, L217, L327 |
 | `byteorder 1.5.0` | `Unlicense OR MIT` | L024, L143 |
 | `byteorder-lite 0.1.0` | `Unlicense OR MIT` | L024 |
 | `bytes 1.12.0` | `MIT` | L119 |
-| `castaway 0.2.4` | `MIT` | L215 |
-| `cbc 0.1.2` | `MIT OR Apache-2.0` | L335, L353 |
-| `cc 1.2.65` | `MIT OR Apache-2.0` | L195, L219 |
-| `cfg-if 1.0.4` | `MIT OR Apache-2.0` | L195, L219 |
-| `cfg_aliases 0.1.1` | `MIT` | L106, L271 |
-| `cfg_aliases 0.2.1` | `MIT` | L106, L271 |
-| `chacha20 0.10.2` | `MIT OR Apache-2.0` | L016, L335 |
-| `chardetng 0.1.17` | `Apache-2.0 OR MIT` | L056, L092, L183 |
-| `chrono 0.4.45` | `MIT OR Apache-2.0` | L305 |
-| `cipher 0.4.4` | `MIT OR Apache-2.0` | L214, L335 |
+| `castaway 0.2.4` | `MIT` | L216 |
+| `cbc 0.1.2` | `MIT OR Apache-2.0` | L337, L355 |
+| `cc 1.2.65` | `MIT OR Apache-2.0` | L196, L220 |
+| `cfg-if 1.0.4` | `MIT OR Apache-2.0` | L196, L220 |
+| `cfg_aliases 0.1.1` | `MIT` | L106, L273 |
+| `cfg_aliases 0.2.1` | `MIT` | L106, L273 |
+| `chacha20 0.10.2` | `MIT OR Apache-2.0` | L016, L337 |
+| `chardetng 0.1.17` | `Apache-2.0 OR MIT` | L056, L092, L184 |
+| `chrono 0.4.45` | `MIT OR Apache-2.0` | L307 |
+| `cipher 0.4.4` | `MIT OR Apache-2.0` | L215, L337 |
 | `clap 4.6.2` | `MIT OR Apache-2.0` | L100, L157 |
 | `clap_builder 4.6.2` | `MIT OR Apache-2.0` | L100, L157 |
 | `clap_complete 4.6.7` | `MIT OR Apache-2.0` | L100, L157 |
 | `clap_derive 4.6.1` | `MIT OR Apache-2.0` | L100, L157 |
 | `clap_lex 1.1.0` | `MIT OR Apache-2.0` | L100, L157 |
-| `clipboard-win 5.4.1` | `BSL-1.0` | L206 |
-| `cmp_any 0.8.1` | `MIT OR Apache-2.0` | L056, L309 |
-| `cobs 0.3.0` | `MIT OR Apache-2.0` | L157, L267 |
-| `codex-async-utils 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-execpolicy 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-extension-items 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-protocol 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-utils-cache 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-utils-image 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-utils-path-uri 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-utils-redacted-string 0.0.0` | `Apache-2.0` | L291, L328 |
-| `codex-utils-string 0.0.0` | `Apache-2.0` | L291, L328 |
-| `color_quant 1.1.0` | `MIT` | L240 |
+| `clipboard-win 5.4.1` | `BSL-1.0` | L207 |
+| `cmp_any 0.8.1` | `MIT OR Apache-2.0` | L056, L311 |
+| `cobs 0.3.0` | `MIT OR Apache-2.0` | L157, L268 |
+| `codex-async-utils 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-execpolicy 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-extension-items 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-protocol 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-utils-cache 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-utils-image 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-utils-path-uri 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-utils-redacted-string 0.0.0` | `Apache-2.0` | L293, L330 |
+| `codex-utils-string 0.0.0` | `Apache-2.0` | L293, L330 |
+| `color_quant 1.1.0` | `MIT` | L241 |
 | `colorchoice 1.0.5` | `MIT OR Apache-2.0` | L100, L157 |
 | `compact_str 0.9.1` | `MIT` | L145 |
-| `compression-codecs 0.4.38` | `MIT OR Apache-2.0` | L051, L219 |
-| `compression-core 0.4.32` | `MIT OR Apache-2.0` | L051, L219 |
-| `concurrent-queue 2.5.0` | `Apache-2.0 OR MIT` | L067, L219 |
-| `const-oid 0.9.6` | `Apache-2.0 OR MIT` | L004, L335 |
-| `const_format 0.2.36` | `Zlib` | L280 |
-| `const_format_proc_macros 0.2.34` | `Zlib` | L280 |
-| `constant_time_eq 0.3.1` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | L156, L197, L346 |
-| `convert_case 0.10.0` | `MIT` | L255 |
-| `convert_case 0.6.0` | `MIT` | L212 |
-| `cookie 0.18.3` | `MIT OR Apache-2.0` | L105, L292 |
+| `compression-codecs 0.4.38` | `MIT OR Apache-2.0` | L051, L220 |
+| `compression-core 0.4.32` | `MIT OR Apache-2.0` | L051, L220 |
+| `concurrent-queue 2.5.0` | `Apache-2.0 OR MIT` | L067, L220 |
+| `const-oid 0.9.6` | `Apache-2.0 OR MIT` | L004, L337 |
+| `const_format 0.2.36` | `Zlib` | L282 |
+| `const_format_proc_macros 0.2.34` | `Zlib` | L282 |
+| `constant_time_eq 0.3.1` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | L156, L198, L348 |
+| `convert_case 0.10.0` | `MIT` | L256 |
+| `convert_case 0.6.0` | `MIT` | L213 |
+| `cookie 0.18.3` | `MIT OR Apache-2.0` | L105, L294 |
 | `cookie_store 0.22.1` | `MIT OR Apache-2.0` | L041, L157 |
-| `core-foundation 0.10.1` | `MIT OR Apache-2.0` | L087, L219 |
-| `core-foundation 0.9.4` | `MIT OR Apache-2.0` | L087, L219 |
-| `core-foundation-sys 0.8.7` | `MIT OR Apache-2.0` | L087, L219 |
-| `core_maths 0.1.1` | `MIT` | L234 |
-| `cpufeatures 0.2.17` | `MIT OR Apache-2.0` | L142, L335 |
-| `cpufeatures 0.3.1` | `MIT OR Apache-2.0` | L335, L339 |
-| `crc 3.4.0` | `MIT OR Apache-2.0` | L274, L321 |
-| `crc-catalog 2.5.0` | `MIT OR Apache-2.0` | L306 |
-| `crc32fast 1.5.0` | `MIT OR Apache-2.0` | L157, L220 |
-| `critical-section 1.2.0` | `MIT OR Apache-2.0` | L077, L219 |
-| `crossbeam-channel 0.5.16` | `MIT OR Apache-2.0` | L127, L219, L310 |
-| `crossbeam-deque 0.8.6` | `MIT OR Apache-2.0` | L127, L219 |
-| `crossbeam-epoch 0.9.20` | `MIT OR Apache-2.0` | L127, L219 |
-| `crossbeam-queue 0.3.12` | `MIT OR Apache-2.0` | L127, L219 |
-| `crossbeam-utils 0.8.21` | `MIT OR Apache-2.0` | L127, L219 |
-| `crossterm 0.29.0` | `MIT` | L161 |
-| `crossterm_winapi 0.9.1` | `MIT` | L161 |
-| `crypto-common 0.1.7` | `MIT OR Apache-2.0` | L149, L335 |
+| `core-foundation 0.10.1` | `MIT OR Apache-2.0` | L087, L220 |
+| `core-foundation 0.9.4` | `MIT OR Apache-2.0` | L087, L220 |
+| `core-foundation-sys 0.8.7` | `MIT OR Apache-2.0` | L087, L220 |
+| `core_maths 0.1.1` | `MIT` | L235 |
+| `cpufeatures 0.2.17` | `MIT OR Apache-2.0` | L142, L337 |
+| `cpufeatures 0.3.1` | `MIT OR Apache-2.0` | L337, L341 |
+| `crc 3.4.0` | `MIT OR Apache-2.0` | L276, L323 |
+| `crc-catalog 2.5.0` | `MIT OR Apache-2.0` | L308 |
+| `crc32fast 1.5.0` | `MIT OR Apache-2.0` | L157, L221 |
+| `critical-section 1.2.0` | `MIT OR Apache-2.0` | L077, L220 |
+| `crossbeam-channel 0.5.16` | `MIT OR Apache-2.0` | L127, L220, L312 |
+| `crossbeam-deque 0.8.6` | `MIT OR Apache-2.0` | L127, L220 |
+| `crossbeam-epoch 0.9.20` | `MIT OR Apache-2.0` | L127, L220 |
+| `crossbeam-queue 0.3.12` | `MIT OR Apache-2.0` | L127, L220 |
+| `crossbeam-utils 0.8.21` | `MIT OR Apache-2.0` | L127, L220 |
+| `crossterm 0.29.0` | `MIT` | L162 |
+| `crossterm_winapi 0.9.1` | `MIT` | L162 |
+| `crypto-common 0.1.7` | `MIT OR Apache-2.0` | L149, L337 |
 | `cssparser 0.38.0` | `MPL-2.0` | L113 |
 | `cssparser-macros 0.7.1` | `MPL-2.0` | L113 |
-| `ctor 1.0.13` | `Apache-2.0 OR MIT` | L157, L272 |
-| `darling 0.23.0` | `MIT` | L301 |
-| `darling_core 0.23.0` | `MIT` | L301 |
-| `darling_macro 0.23.0` | `MIT` | L301 |
+| `csv 1.4.0` | `Unlicense/MIT` | L024, L143 |
+| `csv-core 0.1.13` | `Unlicense/MIT` | L024, L143 |
+| `ctor 1.0.13` | `Apache-2.0 OR MIT` | L157, L274 |
+| `darling 0.23.0` | `MIT` | L303 |
+| `darling_core 0.23.0` | `MIT` | L303 |
+| `darling_macro 0.23.0` | `MIT` | L303 |
 | `dashmap 5.5.3` | `MIT` | L088 |
 | `dashmap 6.2.1` | `MIT` | L088 |
-| `data-encoding 2.11.0` | `MIT` | L231 |
-| `debugserver-types 0.5.0` | `MIT` | L327 |
-| `defmt 1.1.1` | `MIT OR Apache-2.0` | L054, L184 |
-| `defmt-macros 1.1.1` | `MIT OR Apache-2.0` | L054, L184 |
-| `defmt-parser 1.0.0` | `MIT OR Apache-2.0` | L306 |
-| `der 0.7.10` | `Apache-2.0 OR MIT` | L153, L335 |
-| `deranged 0.5.8` | `MIT OR Apache-2.0` | L033, L263 |
-| `derivative 2.2.0` | `MIT/Apache-2.0` | L219, L226 |
+| `data-encoding 2.11.0` | `MIT` | L232 |
+| `debugserver-types 0.5.0` | `MIT` | L329 |
+| `defmt 1.1.1` | `MIT OR Apache-2.0` | L054, L185 |
+| `defmt-macros 1.1.1` | `MIT OR Apache-2.0` | L054, L185 |
+| `defmt-parser 1.0.0` | `MIT OR Apache-2.0` | L308 |
+| `der 0.7.10` | `Apache-2.0 OR MIT` | L153, L337 |
+| `deranged 0.5.8` | `MIT OR Apache-2.0` | L033, L264 |
+| `derivative 2.2.0` | `MIT/Apache-2.0` | L220, L227 |
 | `derive_more 1.0.0` | `MIT` | L108 |
 | `derive_more 2.1.1` | `MIT` | L108 |
 | `derive_more-impl 1.0.0` | `MIT` | L108 |
 | `derive_more-impl 2.1.1` | `MIT` | L108 |
-| `digest 0.10.7` | `MIT OR Apache-2.0` | L229, L335 |
-| `display_container 0.9.0` | `MIT OR Apache-2.0` | L306 |
-| `displaydoc 0.2.6` | `MIT OR Apache-2.0` | L067, L219 |
-| `document-features 0.2.12` | `MIT OR Apache-2.0` | L096, L282 |
-| `dom_query 0.30.0` | `MIT` | L209 |
-| `dom_smoothie 0.20.0` | `MIT` | L167 |
+| `digest 0.10.7` | `MIT OR Apache-2.0` | L230, L337 |
+| `display_container 0.9.0` | `MIT OR Apache-2.0` | L308 |
+| `displaydoc 0.2.6` | `MIT OR Apache-2.0` | L067, L220 |
+| `document-features 0.2.12` | `MIT OR Apache-2.0` | L096, L284 |
+| `dom_query 0.30.0` | `MIT` | L210 |
+| `dom_smoothie 0.20.0` | `MIT` | L168 |
 | `dotenvy 0.15.7` | `MIT` | L079 |
-| `downcast-rs 1.2.1` | `MIT/Apache-2.0` | L070, L184 |
-| `dtoa 1.0.11` | `MIT OR Apache-2.0` | L067, L197 |
+| `downcast-rs 1.2.1` | `MIT/Apache-2.0` | L070, L185 |
+| `dtoa 1.0.11` | `MIT OR Apache-2.0` | L067, L198 |
 | `dtoa-short 0.3.5` | `MPL-2.0` | L113 |
 | `dunce 1.0.5` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | L156 |
-| `dupe 0.9.1` | `MIT OR Apache-2.0` | L056, L309 |
-| `dupe_derive 0.9.1` | `MIT OR Apache-2.0` | L056, L309 |
-| `dyn-clone 1.0.20` | `MIT OR Apache-2.0` | L067, L197 |
-| `either 1.16.0` | `MIT OR Apache-2.0` | L219, L360 |
-| `embedded-io 0.4.0` | `MIT OR Apache-2.0` | L111, L219 |
-| `embedded-io 0.6.1` | `MIT OR Apache-2.0` | L219, L302 |
-| `encoding_rs 0.8.35` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | L028, L056, L183, L260 |
+| `dupe 0.9.1` | `MIT OR Apache-2.0` | L056, L311 |
+| `dupe_derive 0.9.1` | `MIT OR Apache-2.0` | L056, L311 |
+| `dyn-clone 1.0.20` | `MIT OR Apache-2.0` | L067, L198 |
+| `either 1.16.0` | `MIT OR Apache-2.0` | L220, L362 |
+| `embedded-io 0.4.0` | `MIT OR Apache-2.0` | L111, L220 |
+| `embedded-io 0.6.1` | `MIT OR Apache-2.0` | L220, L304 |
+| `encoding_rs 0.8.35` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | L028, L056, L184, L261 |
 | `endi 1.1.1` | `MIT` | L067 |
-| `endian-type 0.1.2` | `MIT` | L277 |
-| `enumflags2 0.7.12` | `MIT OR Apache-2.0` | L141, L323 |
-| `enumflags2_derive 0.7.12` | `MIT OR Apache-2.0` | L020, L330 |
+| `endian-type 0.1.2` | `MIT` | L279 |
+| `enumflags2 0.7.12` | `MIT OR Apache-2.0` | L141, L325 |
+| `enumflags2_derive 0.7.12` | `MIT OR Apache-2.0` | L020, L332 |
 | `env_filter 2.0.0` | `MIT OR Apache-2.0` | L100, L157 |
 | `env_logger 0.11.11` | `MIT OR Apache-2.0` | L100, L157 |
-| `equivalent 1.0.2` | `Apache-2.0 OR MIT` | L098, L219 |
-| `erased-serde 0.3.31` | `MIT OR Apache-2.0` | L067, L197 |
-| `erased-serde 0.4.10` | `MIT OR Apache-2.0` | L067, L197 |
-| `errno 0.3.14` | `MIT OR Apache-2.0` | L187, L219 |
-| `error-code 3.4.0` | `BSL-1.0` | L206 |
-| `etcetera 0.8.0` | `MIT OR Apache-2.0` | L067, L197 |
-| `event-listener 5.4.2` | `Apache-2.0 OR MIT` | L067, L219 |
-| `event-listener-strategy 0.5.4` | `Apache-2.0 OR MIT` | L067, L219 |
-| `fancy-regex 0.16.2` | `MIT` | L366 |
+| `equivalent 1.0.2` | `Apache-2.0 OR MIT` | L098, L220 |
+| `erased-serde 0.3.31` | `MIT OR Apache-2.0` | L067, L198 |
+| `erased-serde 0.4.10` | `MIT OR Apache-2.0` | L067, L198 |
+| `errno 0.3.14` | `MIT OR Apache-2.0` | L188, L220 |
+| `error-code 3.4.0` | `BSL-1.0` | L207 |
+| `etcetera 0.8.0` | `MIT OR Apache-2.0` | L067, L198 |
+| `event-listener 5.4.2` | `Apache-2.0 OR MIT` | L067, L220 |
+| `event-listener-strategy 0.5.4` | `Apache-2.0 OR MIT` | L067, L220 |
+| `fancy-regex 0.16.2` | `MIT` | L368 |
 | `fast-srgb8 1.0.0` | `MIT OR Apache-2.0 OR CC0-1.0` | L012, L057, L156 |
-| `fastrand 2.4.1` | `Apache-2.0 OR MIT` | L067, L219 |
-| `fd-lock 4.0.4` | `MIT OR Apache-2.0` | L089, L194 |
-| `fdeflate 0.3.7` | `MIT OR Apache-2.0` | L115, L172 |
+| `fastrand 2.4.1` | `Apache-2.0 OR MIT` | L067, L220 |
+| `fd-lock 4.0.4` | `MIT OR Apache-2.0` | L089, L195 |
+| `fdeflate 0.3.7` | `MIT OR Apache-2.0` | L115, L173 |
 | `filedescriptor 0.8.3` | `MIT` | L015 |
-| `filetime 0.2.29` | `MIT/Apache-2.0` | L195, L219 |
-| `find-msvc-tools 0.1.9` | `MIT OR Apache-2.0` | L195, L219 |
-| `fixed_decimal 0.7.2` | `Unicode-3.0` | L304 |
+| `filetime 0.2.29` | `MIT/Apache-2.0` | L196, L220 |
+| `find-msvc-tools 0.1.9` | `MIT OR Apache-2.0` | L196, L220 |
+| `fixed_decimal 0.7.2` | `Unicode-3.0` | L306 |
 | `flagset 0.4.7` | `Apache-2.0` | L056 |
-| `flate2 1.1.9` | `MIT OR Apache-2.0` | L035, L219 |
+| `flate2 1.1.9` | `MIT OR Apache-2.0` | L035, L220 |
 | `fluent-uri 0.1.4` | `MIT` | L038 |
 | `flume 0.11.1` | `Apache-2.0/MIT` | L056, L067 |
-| `fnv 1.0.7` | `Apache-2.0 / MIT` | L219, L286 |
-| `foldhash 0.1.5` | `Zlib` | L259 |
-| `foldhash 0.2.0` | `Zlib` | L259 |
-| `foreign-types 0.3.2` | `MIT/Apache-2.0` | L157, L295 |
-| `foreign-types-shared 0.1.1` | `MIT/Apache-2.0` | L157, L295 |
-| `form_urlencoded 1.2.3` | `MIT OR Apache-2.0` | L073, L219 |
-| `fsevent-sys 4.1.0` | `MIT` | L222 |
-| `futures-channel 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
-| `futures-core 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
-| `futures-executor 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
+| `fnv 1.0.7` | `Apache-2.0 / MIT` | L220, L288 |
+| `foldhash 0.1.5` | `Zlib` | L260 |
+| `foldhash 0.2.0` | `Zlib` | L260 |
+| `foreign-types 0.3.2` | `MIT/Apache-2.0` | L157, L297 |
+| `foreign-types-shared 0.1.1` | `MIT/Apache-2.0` | L157, L297 |
+| `form_urlencoded 1.2.3` | `MIT OR Apache-2.0` | L073, L220 |
+| `fsevent-sys 4.1.0` | `MIT` | L223 |
+| `futures-channel 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
+| `futures-core 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
+| `futures-executor 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
 | `futures-intrusive 0.5.0` | `MIT OR Apache-2.0` | L048, L121 |
-| `futures-io 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
-| `futures-lite 2.6.1` | `Apache-2.0 OR MIT` | L042, L067, L219 |
-| `futures-macro 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
-| `futures-sink 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
-| `futures-task 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
-| `futures-util 0.3.32` | `MIT OR Apache-2.0` | L055, L262 |
-| `fxhash 0.2.1` | `Apache-2.0/MIT` | L306 |
-| `generic-array 0.14.7` | `MIT` | L252 |
-| `getrandom 0.2.17` | `MIT OR Apache-2.0` | L104, L332 |
-| `getrandom 0.3.4` | `MIT OR Apache-2.0` | L164, L332 |
-| `getrandom 0.4.3` | `MIT OR Apache-2.0` | L218, L332 |
-| `gif 0.14.2` | `MIT OR Apache-2.0` | L034, L219 |
+| `futures-io 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
+| `futures-lite 2.6.1` | `Apache-2.0 OR MIT` | L042, L067, L220 |
+| `futures-macro 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
+| `futures-sink 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
+| `futures-task 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
+| `futures-util 0.3.32` | `MIT OR Apache-2.0` | L055, L263 |
+| `fxhash 0.2.1` | `Apache-2.0/MIT` | L308 |
+| `generic-array 0.14.7` | `MIT` | L253 |
+| `getrandom 0.2.17` | `MIT OR Apache-2.0` | L104, L334 |
+| `getrandom 0.3.4` | `MIT OR Apache-2.0` | L165, L334 |
+| `getrandom 0.4.3` | `MIT OR Apache-2.0` | L219, L334 |
+| `gif 0.14.2` | `MIT OR Apache-2.0` | L034, L220 |
 | `gix-path 0.11.3` | `MIT OR Apache-2.0` | L045, L115 |
 | `gix-trace 0.1.21` | `MIT OR Apache-2.0` | L045, L115 |
 | `gix-url 0.35.3` | `MIT OR Apache-2.0` | L045, L115 |
 | `gix-validate 0.11.4` | `MIT OR Apache-2.0` | L045, L115 |
 | `gjson 0.8.1` | `MIT` | L125 |
-| `glob 0.3.3` | `MIT OR Apache-2.0` | L023, L219 |
+| `glob 0.3.3` | `MIT OR Apache-2.0` | L023, L220 |
 | `globset 0.4.19` | `Unlicense OR MIT` | L024, L143 |
-| `h2 0.4.19` | `MIT` | L355 |
-| `hash32 0.2.1` | `MIT OR Apache-2.0` | L093, L219 |
-| `hashbrown 0.12.3` | `MIT OR Apache-2.0` | L219, L254 |
-| `hashbrown 0.14.5` | `MIT OR Apache-2.0` | L219, L254 |
-| `hashbrown 0.15.5` | `MIT OR Apache-2.0` | L219, L254 |
-| `hashbrown 0.16.1` | `MIT OR Apache-2.0` | L219, L254 |
-| `hashbrown 0.17.1` | `MIT OR Apache-2.0` | L219, L254 |
-| `hashlink 0.10.0` | `MIT OR Apache-2.0` | L184, L337 |
-| `heapless 0.7.17` | `MIT OR Apache-2.0` | L203, L219 |
-| `heck 0.5.0` | `MIT OR Apache-2.0` | L002, L219 |
-| `hermit-abi 0.5.2` | `MIT OR Apache-2.0` | L067, L219 |
-| `hex 0.4.3` | `MIT OR Apache-2.0` | L157, L232 |
-| `hkdf 0.12.4` | `MIT OR Apache-2.0` | L061, L335 |
-| `hmac 0.12.1` | `MIT OR Apache-2.0` | L229, L335 |
+| `h2 0.4.19` | `MIT` | L357 |
+| `hash32 0.2.1` | `MIT OR Apache-2.0` | L093, L220 |
+| `hashbrown 0.12.3` | `MIT OR Apache-2.0` | L220, L255 |
+| `hashbrown 0.14.5` | `MIT OR Apache-2.0` | L220, L255 |
+| `hashbrown 0.15.5` | `MIT OR Apache-2.0` | L220, L255 |
+| `hashbrown 0.16.1` | `MIT OR Apache-2.0` | L220, L255 |
+| `hashbrown 0.17.1` | `MIT OR Apache-2.0` | L220, L255 |
+| `hashlink 0.10.0` | `MIT OR Apache-2.0` | L185, L339 |
+| `heapless 0.7.17` | `MIT OR Apache-2.0` | L204, L220 |
+| `heck 0.5.0` | `MIT OR Apache-2.0` | L002, L220 |
+| `hermit-abi 0.5.2` | `MIT OR Apache-2.0` | L067, L220 |
+| `hex 0.4.3` | `MIT OR Apache-2.0` | L157, L233 |
+| `hkdf 0.12.4` | `MIT OR Apache-2.0` | L061, L337 |
+| `hmac 0.12.1` | `MIT OR Apache-2.0` | L230, L337 |
 | `home 0.5.12` | `MIT OR Apache-2.0` | L036, L067 |
 | `html-escape 0.2.15` | `MIT` | L025 |
-| `html5ever 0.40.1` | `MIT OR Apache-2.0` | L075, L219 |
-| `http 1.4.2` | `MIT OR Apache-2.0` | L201, L354 |
-| `http-body 1.0.1` | `MIT` | L253 |
+| `html5ever 0.40.1` | `MIT OR Apache-2.0` | L075, L220 |
+| `http 1.4.2` | `MIT OR Apache-2.0` | L202, L356 |
+| `http-body 1.0.1` | `MIT` | L254 |
 | `http-body-util 0.1.3` | `MIT` | L114 |
-| `httparse 1.10.1` | `MIT OR Apache-2.0` | L196, L219 |
-| `httpdate 1.0.3` | `MIT OR Apache-2.0` | L176, L208 |
+| `httparse 1.10.1` | `MIT OR Apache-2.0` | L197, L220 |
+| `httpdate 1.0.3` | `MIT OR Apache-2.0` | L177, L209 |
 | `hyper 1.10.1` | `MIT` | L006 |
-| `hyper-rustls 0.27.9` | `Apache-2.0 OR ISC OR MIT` | L219, L243, L256 |
-| `hyper-tls 0.6.0` | `MIT/Apache-2.0` | L219, L348 |
-| `hyper-util 0.1.20` | `MIT` | L334 |
-| `iana-time-zone 0.1.65` | `MIT OR Apache-2.0` | L074, L175 |
-| `iana-time-zone-haiku 0.1.2` | `MIT OR Apache-2.0` | L074, L175 |
-| `icu_collections 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_decimal 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_decimal_data 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_locale 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_locale_core 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_locale_data 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_normalizer 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_normalizer_data 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_plurals 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_plurals_data 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_properties 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_properties_data 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_provider 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_segmenter 2.2.0` | `Unicode-3.0` | L304 |
-| `icu_segmenter_data 2.2.0` | `Unicode-3.0` | L304 |
+| `hyper-rustls 0.27.9` | `Apache-2.0 OR ISC OR MIT` | L220, L244, L257 |
+| `hyper-tls 0.6.0` | `MIT/Apache-2.0` | L220, L350 |
+| `hyper-util 0.1.20` | `MIT` | L336 |
+| `iana-time-zone 0.1.65` | `MIT OR Apache-2.0` | L074, L176 |
+| `iana-time-zone-haiku 0.1.2` | `MIT OR Apache-2.0` | L074, L176 |
+| `icu_collections 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_decimal 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_decimal_data 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_locale 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_locale_core 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_locale_data 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_normalizer 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_normalizer_data 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_plurals 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_plurals_data 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_properties 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_properties_data 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_provider 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_segmenter 2.2.0` | `Unicode-3.0` | L306 |
+| `icu_segmenter_data 2.2.0` | `Unicode-3.0` | L306 |
 | `ident_case 1.0.1` | `MIT/Apache-2.0` | L027 |
-| `idna 1.1.0` | `MIT OR Apache-2.0` | L178, L219 |
-| `idna_adapter 1.2.2` | `Apache-2.0 OR MIT` | L013, L219 |
-| `image 0.25.10` | `MIT OR Apache-2.0` | L115, L172 |
-| `image-webp 0.2.4` | `MIT OR Apache-2.0` | L115, L172 |
-| `indenter 0.3.4` | `MIT OR Apache-2.0` | L067, L197 |
-| `indexmap 1.9.3` | `Apache-2.0 OR MIT` | L118, L219 |
-| `indexmap 2.14.0` | `Apache-2.0 OR MIT` | L118, L219 |
-| `indoc 2.0.7` | `MIT OR Apache-2.0` | L067, L197 |
-| `inotify 0.11.5` | `ISC` | L356 |
-| `inotify-sys 0.1.8` | `ISC` | L356 |
-| `inout 0.1.4` | `MIT OR Apache-2.0` | L162, L335 |
-| `instability 0.3.12` | `MIT` | L211 |
-| `inventory 0.3.24` | `MIT OR Apache-2.0` | L067, L197 |
-| `ipnet 2.12.0` | `MIT OR Apache-2.0` | L230, L296 |
+| `idna 1.1.0` | `MIT OR Apache-2.0` | L179, L220 |
+| `idna_adapter 1.2.2` | `Apache-2.0 OR MIT` | L013, L220 |
+| `image 0.25.10` | `MIT OR Apache-2.0` | L115, L173 |
+| `image-webp 0.2.4` | `MIT OR Apache-2.0` | L115, L173 |
+| `indenter 0.3.4` | `MIT OR Apache-2.0` | L067, L198 |
+| `indexmap 1.9.3` | `Apache-2.0 OR MIT` | L118, L220 |
+| `indexmap 2.14.0` | `Apache-2.0 OR MIT` | L118, L220 |
+| `indoc 2.0.7` | `MIT OR Apache-2.0` | L067, L198 |
+| `inotify 0.11.5` | `ISC` | L358 |
+| `inotify-sys 0.1.8` | `ISC` | L358 |
+| `inout 0.1.4` | `MIT OR Apache-2.0` | L163, L337 |
+| `instability 0.3.12` | `MIT` | L212 |
+| `inventory 0.3.24` | `MIT OR Apache-2.0` | L067, L198 |
+| `ipnet 2.12.0` | `MIT OR Apache-2.0` | L231, L298 |
 | `is_terminal_polyfill 1.70.2` | `MIT OR Apache-2.0` | L100, L157 |
-| `itertools 0.14.0` | `MIT OR Apache-2.0` | L219, L360 |
-| `itoa 1.0.18` | `MIT OR Apache-2.0` | L067, L197 |
+| `itertools 0.14.0` | `MIT OR Apache-2.0` | L220, L362 |
+| `itoa 1.0.18` | `MIT OR Apache-2.0` | L067, L198 |
 | `jiff 0.2.35` | `Unlicense OR MIT` | L024, L143 |
 | `jiff-core 0.1.0` | `Unlicense OR MIT` | L024, L143 |
 | `jiff-static 0.2.35` | `Unlicense OR MIT` | L024, L143 |
 | `jiff-tzdb 0.1.8` | `Unlicense OR MIT` | L024, L143 |
 | `jiff-tzdb-platform 0.1.3` | `Unlicense OR MIT` | L024, L143 |
-| `js-sys 0.3.102` | `MIT OR Apache-2.0` | L195, L219 |
-| `kasuari 0.4.12` | `MIT OR Apache-2.0` | L130, L326 |
-| `keyring 4.1.4` | `MIT OR Apache-2.0` | L138, L266 |
-| `keyring-core 1.0.0` | `MIT OR Apache-2.0` | L138, L266 |
+| `js-sys 0.3.102` | `MIT OR Apache-2.0` | L196, L220 |
+| `kasuari 0.4.12` | `MIT OR Apache-2.0` | L130, L328 |
+| `keyring 4.1.4` | `MIT OR Apache-2.0` | L138, L267 |
+| `keyring-core 1.0.0` | `MIT OR Apache-2.0` | L138, L267 |
 | `konst 0.2.20` | `Zlib` | L124 |
 | `konst_macro_rules 0.2.19` | `Zlib` | L124 |
 | `kqueue 1.2.1` | `MIT` | L043 |
 | `kqueue-sys 1.1.2` | `MIT` | L043 |
-| `landlock 0.4.7` | `MIT OR Apache-2.0` | L031, L086, L168 |
-| `lazy_static 1.5.0` | `MIT OR Apache-2.0` | L219, L233 |
-| `libc 0.2.186` | `MIT OR Apache-2.0` | L197, L297 |
+| `landlock 0.4.7` | `MIT OR Apache-2.0` | L031, L086, L169 |
+| `lazy_static 1.5.0` | `MIT OR Apache-2.0` | L220, L234 |
+| `libc 0.2.186` | `MIT OR Apache-2.0` | L198, L299 |
 | `libm 0.2.16` | `MIT` | L133 |
-| `libredox 0.1.17` | `MIT` | L182 |
+| `libredox 0.1.17` | `MIT` | L183 |
 | `libsqlite3-sys 0.39.1` | `MIT` | L136 |
-| `line-clipping 0.3.7` | `MIT OR Apache-2.0` | L001, L333 |
-| `link-section 0.19.3` | `Apache-2.0 OR MIT` | L157, L272 |
-| `linktime-proc-macro 0.2.3` | `Apache-2.0 OR MIT` | L157, L272 |
-| `linux-raw-sys 0.12.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L173, L219 |
-| `litemap 0.8.2` | `Unicode-3.0` | L304 |
-| `litrs 1.0.0` | `MIT OR Apache-2.0` | L197, L316 |
-| `lock_api 0.4.14` | `MIT OR Apache-2.0` | L205, L219 |
-| `lock_free_hashtable 0.1.4` | `MIT OR Apache-2.0` | L306 |
-| `log 0.4.33` | `MIT OR Apache-2.0` | L023, L219 |
-| `logos 0.15.1` | `MIT OR Apache-2.0` | L103, L170 |
-| `logos-codegen 0.15.1` | `MIT OR Apache-2.0` | L103, L170 |
-| `logos-derive 0.15.1` | `MIT OR Apache-2.0` | L103, L170 |
+| `line-clipping 0.3.7` | `MIT OR Apache-2.0` | L001, L335 |
+| `link-section 0.19.3` | `Apache-2.0 OR MIT` | L157, L274 |
+| `linktime-proc-macro 0.2.3` | `Apache-2.0 OR MIT` | L157, L274 |
+| `linux-raw-sys 0.12.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L174, L220 |
+| `litemap 0.8.2` | `Unicode-3.0` | L306 |
+| `litrs 1.0.0` | `MIT OR Apache-2.0` | L198, L318 |
+| `lock_api 0.4.14` | `MIT OR Apache-2.0` | L206, L220 |
+| `lock_free_hashtable 0.1.4` | `MIT OR Apache-2.0` | L308 |
+| `log 0.4.33` | `MIT OR Apache-2.0` | L023, L220 |
+| `logos 0.15.1` | `MIT OR Apache-2.0` | L103, L171 |
+| `logos-codegen 0.15.1` | `MIT OR Apache-2.0` | L103, L171 |
+| `logos-derive 0.15.1` | `MIT OR Apache-2.0` | L103, L171 |
 | `lru 0.18.3` | `MIT` | L008 |
-| `lru-slab 0.1.2` | `MIT OR Apache-2.0 OR Zlib` | L056, L298, L307 |
-| `lsp-types 0.97.0` | `MIT` | L352 |
-| `maplit 1.0.2` | `MIT/Apache-2.0` | L219, L360 |
-| `markup5ever 0.40.0` | `MIT OR Apache-2.0` | L075, L219 |
+| `lru-slab 0.1.2` | `MIT OR Apache-2.0 OR Zlib` | L056, L300, L309 |
+| `lsp-types 0.97.0` | `MIT` | L354 |
+| `maplit 1.0.2` | `MIT/Apache-2.0` | L220, L362 |
+| `markup5ever 0.40.0` | `MIT OR Apache-2.0` | L075, L220 |
 | `matchers 0.2.0` | `MIT` | L062 |
-| `matchit 0.7.3` | `MIT AND BSD-3-Clause` | L066, L190 |
-| `md-5 0.10.6` | `MIT OR Apache-2.0` | L091, L335 |
+| `matchit 0.7.3` | `MIT AND BSD-3-Clause` | L066, L191 |
+| `md-5 0.10.6` | `MIT OR Apache-2.0` | L091, L337 |
 | `memchr 2.8.4` | `Unlicense OR MIT` | L024, L143 |
 | `memoffset 0.9.1` | `MIT` | L068 |
-| `mime 0.3.17` | `MIT OR Apache-2.0` | L219, L241 |
-| `mime_guess 2.0.5` | `MIT` | L329 |
-| `miniz_oxide 0.8.9` | `MIT OR Zlib OR Apache-2.0` | L115, L165, L250, L341 |
-| `mio 1.2.1` | `MIT` | L290 |
-| `moxcms 0.8.1` | `BSD-3-Clause OR Apache-2.0` | L060, L192 |
-| `multimap 0.10.1` | `MIT OR Apache-2.0` | L154, L219 |
-| `native-tls 0.2.18` | `MIT OR Apache-2.0` | L157, L313 |
+| `mime 0.3.17` | `MIT OR Apache-2.0` | L220, L242 |
+| `mime_guess 2.0.5` | `MIT` | L331 |
+| `miniz_oxide 0.8.9` | `MIT OR Zlib OR Apache-2.0` | L115, L166, L251, L343 |
+| `mio 1.2.1` | `MIT` | L292 |
+| `moxcms 0.8.1` | `BSD-3-Clause OR Apache-2.0` | L060, L193 |
+| `multimap 0.10.1` | `MIT OR Apache-2.0` | L154, L220 |
+| `native-tls 0.2.18` | `MIT OR Apache-2.0` | L157, L315 |
 | `new_debug_unreachable 1.0.6` | `MIT` | L094 |
 | `nibble_vec 0.1.0` | `MIT` | L003 |
-| `nix 0.28.0` | `MIT` | L270 |
-| `nix 0.31.3` | `MIT` | L270 |
-| `nom 8.0.0` | `MIT` | L338 |
+| `nix 0.28.0` | `MIT` | L272 |
+| `nix 0.31.3` | `MIT` | L272 |
+| `nom 8.0.0` | `MIT` | L340 |
 | `notify 8.2.0` | `CC0-1.0` | L085 |
-| `notify-types 2.2.0` | `MIT OR Apache-2.0` | L112, L159 |
-| `nu-ansi-term 0.50.3` | `MIT` | L258 |
-| `num 0.4.3` | `MIT OR Apache-2.0` | L023, L219 |
-| `num-bigint 0.4.8` | `MIT OR Apache-2.0` | L023, L219 |
-| `num-bigint-dig 0.8.6` | `MIT/Apache-2.0` | L023, L219 |
-| `num-complex 0.4.6` | `MIT OR Apache-2.0` | L023, L219 |
+| `notify-types 2.2.0` | `MIT OR Apache-2.0` | L112, L160 |
+| `nu-ansi-term 0.50.3` | `MIT` | L259 |
+| `num 0.4.3` | `MIT OR Apache-2.0` | L023, L220 |
+| `num-bigint 0.4.8` | `MIT OR Apache-2.0` | L023, L220 |
+| `num-bigint-dig 0.8.6` | `MIT/Apache-2.0` | L023, L220 |
+| `num-complex 0.4.6` | `MIT OR Apache-2.0` | L023, L220 |
 | `num-conv 0.2.2` | `MIT OR Apache-2.0` | L115, L117 |
-| `num-integer 0.1.46` | `MIT OR Apache-2.0` | L023, L219 |
-| `num-iter 0.1.45` | `MIT OR Apache-2.0` | L023, L219 |
-| `num-rational 0.4.2` | `MIT OR Apache-2.0` | L023, L219 |
-| `num-traits 0.2.19` | `MIT OR Apache-2.0` | L023, L219 |
-| `num_threads 0.1.7` | `MIT OR Apache-2.0` | L273, L283 |
-| `once_cell 1.21.4` | `MIT OR Apache-2.0` | L067, L219 |
+| `num-integer 0.1.46` | `MIT OR Apache-2.0` | L023, L220 |
+| `num-iter 0.1.45` | `MIT OR Apache-2.0` | L023, L220 |
+| `num-rational 0.4.2` | `MIT OR Apache-2.0` | L023, L220 |
+| `num-traits 0.2.19` | `MIT OR Apache-2.0` | L023, L220 |
+| `num_threads 0.1.7` | `MIT OR Apache-2.0` | L275, L285 |
+| `once_cell 1.21.4` | `MIT OR Apache-2.0` | L067, L220 |
 | `once_cell_polyfill 1.70.2` | `MIT OR Apache-2.0` | L100, L157 |
-| `openssl 0.10.81` | `Apache-2.0` | L157, L340 |
-| `openssl-macros 0.1.1` | `MIT/Apache-2.0` | L157, L357 |
-| `openssl-probe 0.2.1` | `MIT OR Apache-2.0` | L195, L219 |
-| `openssl-sys 0.9.117` | `MIT` | L195 |
-| `ordered-stream 0.2.0` | `MIT OR Apache-2.0` | L067, L219 |
-| `pagable 0.4.2` | `Apache-2.0` | L306 |
-| `pagable_derive 0.4.2` | `Apache-2.0` | L306 |
-| `palette 0.7.6` | `MIT OR Apache-2.0` | L186, L219 |
-| `palette_derive 0.7.6` | `MIT OR Apache-2.0` | L186, L219 |
-| `parking 2.2.1` | `Apache-2.0 OR MIT` | L067, L219, L285 |
-| `parking_lot 0.12.5` | `MIT OR Apache-2.0` | L205, L219 |
-| `parking_lot_core 0.9.12` | `MIT OR Apache-2.0` | L205, L219 |
-| `paste 1.0.15` | `MIT OR Apache-2.0` | L067, L197 |
-| `pem-rfc7468 0.7.0` | `Apache-2.0 OR MIT` | L005, L335 |
-| `percent-encoding 2.3.2` | `MIT OR Apache-2.0` | L178, L219 |
-| `phf 0.14.0` | `MIT` | L342 |
-| `phf_codegen 0.14.0` | `MIT` | L342 |
-| `phf_generator 0.14.0` | `MIT` | L342 |
-| `phf_macros 0.14.0` | `MIT` | L342 |
-| `phf_shared 0.14.0` | `MIT` | L342 |
+| `openssl 0.10.81` | `Apache-2.0` | L157, L342 |
+| `openssl-macros 0.1.1` | `MIT/Apache-2.0` | L157, L359 |
+| `openssl-probe 0.2.1` | `MIT OR Apache-2.0` | L196, L220 |
+| `openssl-sys 0.9.117` | `MIT` | L196 |
+| `ordered-stream 0.2.0` | `MIT OR Apache-2.0` | L067, L220 |
+| `pagable 0.4.2` | `Apache-2.0` | L308 |
+| `pagable_derive 0.4.2` | `Apache-2.0` | L308 |
+| `palette 0.7.6` | `MIT OR Apache-2.0` | L187, L220 |
+| `palette_derive 0.7.6` | `MIT OR Apache-2.0` | L187, L220 |
+| `parking 2.2.1` | `Apache-2.0 OR MIT` | L067, L220, L287 |
+| `parking_lot 0.12.5` | `MIT OR Apache-2.0` | L206, L220 |
+| `parking_lot_core 0.9.12` | `MIT OR Apache-2.0` | L206, L220 |
+| `paste 1.0.15` | `MIT OR Apache-2.0` | L067, L198 |
+| `pem-rfc7468 0.7.0` | `Apache-2.0 OR MIT` | L005, L337 |
+| `percent-encoding 2.3.2` | `MIT OR Apache-2.0` | L179, L220 |
+| `phf 0.14.0` | `MIT` | L344 |
+| `phf_codegen 0.14.0` | `MIT` | L344 |
+| `phf_generator 0.14.0` | `MIT` | L344 |
+| `phf_macros 0.14.0` | `MIT` | L344 |
+| `phf_shared 0.14.0` | `MIT` | L344 |
 | `pin-project-lite 0.2.17` | `Apache-2.0 OR MIT` | L067, L115 |
-| `piper 0.2.5` | `MIT OR Apache-2.0` | L067, L219 |
-| `pkcs1 0.7.5` | `Apache-2.0 OR MIT` | L011, L335 |
-| `pkcs8 0.10.2` | `Apache-2.0 OR MIT` | L153, L335 |
-| `pkg-config 0.3.33` | `MIT OR Apache-2.0` | L195, L219 |
-| `plain 0.2.3` | `MIT/Apache-2.0` | L010, L219 |
-| `png 0.18.1` | `MIT OR Apache-2.0` | L191, L219 |
-| `polling 3.11.0` | `Apache-2.0 OR MIT` | L067, L219 |
+| `piper 0.2.5` | `MIT OR Apache-2.0` | L067, L220 |
+| `pkcs1 0.7.5` | `Apache-2.0 OR MIT` | L011, L337 |
+| `pkcs8 0.10.2` | `Apache-2.0 OR MIT` | L153, L337 |
+| `pkg-config 0.3.33` | `MIT OR Apache-2.0` | L196, L220 |
+| `plain 0.2.3` | `MIT/Apache-2.0` | L010, L220 |
+| `png 0.18.1` | `MIT OR Apache-2.0` | L192, L220 |
+| `polling 3.11.0` | `Apache-2.0 OR MIT` | L067, L220 |
 | `portable-atomic 1.13.1` | `Apache-2.0 OR MIT` | L067, L115 |
 | `portable-atomic-util 0.2.7` | `Apache-2.0 OR MIT` | L067, L115 |
 | `portable-pty 0.9.0` | `MIT` | L015 |
-| `postcard 1.1.3` | `MIT OR Apache-2.0` | L064, L219 |
-| `potential_utf 0.1.5` | `Unicode-3.0` | L304 |
-| `powerfmt 0.2.0` | `MIT OR Apache-2.0` | L110, L158 |
-| `ppv-lite86 0.2.21` | `MIT OR Apache-2.0` | L261, L349 |
+| `postcard 1.1.3` | `MIT OR Apache-2.0` | L064, L220 |
+| `potential_utf 0.1.5` | `Unicode-3.0` | L306 |
+| `powerfmt 0.2.0` | `MIT OR Apache-2.0` | L110, L159 |
+| `ppv-lite86 0.2.21` | `MIT OR Apache-2.0` | L262, L351 |
 | `precomputed-hash 0.1.1` | `MIT` | L150 |
 | `proc-macro-crate 3.5.0` | `MIT OR Apache-2.0` | L036, L067 |
-| `proc-macro2 1.0.106` | `MIT OR Apache-2.0` | L067, L197 |
-| `psl-types 2.0.11` | `MIT/Apache-2.0` | L069, L219 |
-| `publicsuffix 2.3.0` | `MIT/Apache-2.0` | L219, L288 |
-| `pulldown-cmark 0.13.6` | `MIT` | L275 |
-| `pxfm 0.1.30` | `BSD-3-Clause OR Apache-2.0` | L060, L192 |
-| `quick-error 2.0.1` | `MIT/Apache-2.0` | L157, L308 |
+| `proc-macro2 1.0.106` | `MIT OR Apache-2.0` | L067, L198 |
+| `psl-types 2.0.11` | `MIT/Apache-2.0` | L069, L220 |
+| `publicsuffix 2.3.0` | `MIT/Apache-2.0` | L220, L290 |
+| `pulldown-cmark 0.13.6` | `MIT` | L277 |
+| `pxfm 0.1.30` | `BSD-3-Clause OR Apache-2.0` | L060, L193 |
+| `quick-error 2.0.1` | `MIT/Apache-2.0` | L157, L310 |
 | `quick-xml 0.41.0` | `MIT` | L021 |
 | `quickcheck 1.1.0` | `Unlicense OR MIT` | L024, L143 |
 | `quinn 0.11.11` | `MIT OR Apache-2.0` | L007, L056 |
 | `quinn-proto 0.11.19` | `MIT OR Apache-2.0` | L007, L056 |
 | `quinn-udp 0.5.16` | `MIT OR Apache-2.0` | L007, L056 |
-| `quote 1.0.46` | `MIT OR Apache-2.0` | L067, L197 |
-| `r-efi 5.3.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | L306 |
-| `r-efi 6.0.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | L306 |
+| `quote 1.0.46` | `MIT OR Apache-2.0` | L067, L198 |
+| `r-efi 5.3.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | L308 |
+| `r-efi 6.0.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | L308 |
 | `radix_trie 0.2.1` | `MIT` | L003 |
-| `rama-error 0.3.0-alpha.4` | `MIT OR Apache-2.0` | L306 |
-| `rama-macros 0.3.0-alpha.4` | `MIT OR Apache-2.0` | L306 |
-| `rama-utils 0.3.0-alpha.4` | `MIT OR Apache-2.0` | L306 |
-| `rand 0.10.2` | `MIT OR Apache-2.0` | L047, L299, L364 |
-| `rand 0.8.6` | `MIT OR Apache-2.0` | L047, L299, L364 |
-| `rand_chacha 0.3.1` | `MIT OR Apache-2.0` | L047, L299, L332 |
-| `rand_core 0.10.1` | `MIT OR Apache-2.0` | L026, L160, L294 |
-| `rand_core 0.6.4` | `MIT OR Apache-2.0` | L026, L047, L299 |
-| `rand_pcg 0.10.2` | `MIT OR Apache-2.0` | L026, L047, L284 |
+| `rama-error 0.3.0-alpha.4` | `MIT OR Apache-2.0` | L308 |
+| `rama-macros 0.3.0-alpha.4` | `MIT OR Apache-2.0` | L308 |
+| `rama-utils 0.3.0-alpha.4` | `MIT OR Apache-2.0` | L308 |
+| `rand 0.10.2` | `MIT OR Apache-2.0` | L047, L301, L366 |
+| `rand 0.8.6` | `MIT OR Apache-2.0` | L047, L301, L366 |
+| `rand_chacha 0.3.1` | `MIT OR Apache-2.0` | L047, L301, L334 |
+| `rand_core 0.10.1` | `MIT OR Apache-2.0` | L026, L161, L296 |
+| `rand_core 0.6.4` | `MIT OR Apache-2.0` | L026, L047, L301 |
+| `rand_pcg 0.10.2` | `MIT OR Apache-2.0` | L026, L047, L286 |
 | `ratatui 0.30.2` | `MIT` | L126 |
 | `ratatui-core 0.1.2` | `MIT` | L126 |
 | `ratatui-crossterm 0.1.2` | `MIT` | L126 |
-| `ratatui-macros 0.7.2` | `MIT` | L350 |
+| `ratatui-macros 0.7.2` | `MIT` | L352 |
 | `ratatui-widgets 0.3.2` | `MIT` | L126 |
-| `rayon 1.12.0` | `MIT OR Apache-2.0` | L219, L233 |
-| `rayon-core 1.13.0` | `MIT OR Apache-2.0` | L219, L233 |
-| `redox_syscall 0.5.18` | `MIT` | L362 |
-| `redox_syscall 0.8.1` | `MIT` | L362 |
-| `ref-cast 1.0.27` | `MIT OR Apache-2.0` | L067, L197 |
-| `ref-cast-impl 1.0.27` | `MIT OR Apache-2.0` | L067, L197 |
-| `regex 1.12.4` | `MIT OR Apache-2.0` | L023, L219 |
-| `regex-automata 0.4.14` | `MIT OR Apache-2.0` | L023, L219 |
-| `regex-lite 0.1.9` | `MIT OR Apache-2.0` | L023, L219 |
-| `regex-syntax 0.8.11` | `MIT OR Apache-2.0` | L023, L219 |
+| `rayon 1.12.0` | `MIT OR Apache-2.0` | L220, L234 |
+| `rayon-core 1.13.0` | `MIT OR Apache-2.0` | L220, L234 |
+| `redox_syscall 0.5.18` | `MIT` | L364 |
+| `redox_syscall 0.8.1` | `MIT` | L364 |
+| `ref-cast 1.0.27` | `MIT OR Apache-2.0` | L067, L198 |
+| `ref-cast-impl 1.0.27` | `MIT OR Apache-2.0` | L067, L198 |
+| `regex 1.12.4` | `MIT OR Apache-2.0` | L023, L220 |
+| `regex-automata 0.4.14` | `MIT OR Apache-2.0` | L023, L220 |
+| `regex-lite 0.1.9` | `MIT OR Apache-2.0` | L023, L220 |
+| `regex-syntax 0.8.11` | `MIT OR Apache-2.0` | L023, L220 |
 | `reqwest 0.12.28` | `MIT OR Apache-2.0` | L122, L129 |
-| `ring 0.17.14` | `Apache-2.0 AND ISC` | L009, L102, L344 |
-| `rsa 0.9.10` | `MIT OR Apache-2.0` | L067, L219 |
-| `rustc-hash 2.1.3` | `Apache-2.0 OR MIT` | L067, L197 |
-| `rustc_version 0.4.1` | `MIT OR Apache-2.0` | L205, L219 |
-| `rustix 1.1.4` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L219, L361 |
-| `rustls 0.23.46` | `Apache-2.0 OR ISC OR MIT` | L219, L243, L256 |
-| `rustls-native-certs 0.8.4` | `Apache-2.0 OR ISC OR MIT` | L059, L219, L243, L256 |
-| `rustls-pki-types 1.14.1` | `MIT OR Apache-2.0` | L095, L287 |
+| `ring 0.17.14` | `Apache-2.0 AND ISC` | L009, L102, L346 |
+| `rsa 0.9.10` | `MIT OR Apache-2.0` | L067, L220 |
+| `rustc-hash 2.1.3` | `Apache-2.0 OR MIT` | L067, L198 |
+| `rustc_version 0.4.1` | `MIT OR Apache-2.0` | L206, L220 |
+| `rustix 1.1.4` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L220, L363 |
+| `rustls 0.23.46` | `Apache-2.0 OR ISC OR MIT` | L220, L244, L257 |
+| `rustls-native-certs 0.8.4` | `Apache-2.0 OR ISC OR MIT` | L059, L220, L244, L257 |
+| `rustls-pki-types 1.14.1` | `MIT OR Apache-2.0` | L095, L289 |
 | `rustls-webpki 0.103.16` | `ISC` | L084 |
-| `rustversion 1.0.22` | `MIT OR Apache-2.0` | L067, L197 |
-| `rustyline 14.0.0` | `MIT` | L244 |
-| `ryu 1.0.23` | `Apache-2.0 OR BSL-1.0` | L197, L206 |
-| `same-file 1.0.6` | `Unlicense/MIT` | L143, L163 |
+| `rustversion 1.0.22` | `MIT OR Apache-2.0` | L067, L198 |
+| `rustyline 14.0.0` | `MIT` | L245 |
+| `ryu 1.0.23` | `Apache-2.0 OR BSL-1.0` | L198, L207 |
+| `same-file 1.0.6` | `Unlicense/MIT` | L143, L164 |
 | `schannel 0.1.29` | `MIT` | L040 |
-| `schemafy 0.5.2` | `MIT` | L352 |
-| `schemafy_core 0.5.2` | `MIT` | L327 |
-| `schemafy_lib 0.5.2` | `MIT` | L327 |
+| `schemafy 0.5.2` | `MIT` | L354 |
+| `schemafy_core 0.5.2` | `MIT` | L329 |
+| `schemafy_lib 0.5.2` | `MIT` | L329 |
 | `schemars 0.8.22` | `MIT` | L039 |
 | `schemars 0.9.0` | `MIT` | L039 |
 | `schemars 1.2.2` | `MIT` | L039 |
 | `schemars_derive 0.8.22` | `MIT` | L039 |
-| `scopeguard 1.2.0` | `MIT OR Apache-2.0` | L030, L219 |
-| `seccompiler 0.5.0` | `Apache-2.0 OR BSD-3-Clause` | L056, L228 |
-| `secret-service 5.1.0` | `MIT OR Apache-2.0` | L219, L312 |
-| `security-framework 3.7.0` | `MIT OR Apache-2.0` | L078, L219 |
-| `security-framework-sys 2.17.0` | `MIT OR Apache-2.0` | L078, L219 |
+| `scopeguard 1.2.0` | `MIT OR Apache-2.0` | L030, L220 |
+| `seccompiler 0.5.0` | `Apache-2.0 OR BSD-3-Clause` | L056, L229 |
+| `secret-service 5.1.0` | `MIT OR Apache-2.0` | L220, L314 |
+| `security-framework 3.7.0` | `MIT OR Apache-2.0` | L078, L220 |
+| `security-framework-sys 2.17.0` | `MIT OR Apache-2.0` | L078, L220 |
 | `selectors 0.41.0` | `MPL-2.0` | L113 |
-| `semver 1.0.28` | `MIT OR Apache-2.0` | L067, L197 |
-| `sequence_trie 0.3.6` | `MIT/Apache-2.0` | L155, L166 |
-| `serde 1.0.228` | `MIT OR Apache-2.0` | L067, L197 |
-| `serde_core 1.0.228` | `MIT OR Apache-2.0` | L067, L197 |
-| `serde_derive 1.0.228` | `MIT OR Apache-2.0` | L067, L197 |
-| `serde_derive_internals 0.29.1` | `MIT OR Apache-2.0` | L067, L197 |
-| `serde_json 1.0.157` | `MIT OR Apache-2.0` | L067, L197 |
-| `serde_path_to_error 0.1.20` | `MIT OR Apache-2.0` | L067, L197 |
-| `serde_repr 0.1.20` | `MIT OR Apache-2.0` | L067, L197 |
+| `semver 1.0.28` | `MIT OR Apache-2.0` | L067, L198 |
+| `sequence_trie 0.3.6` | `MIT/Apache-2.0` | L155, L167 |
+| `serde 1.0.228` | `MIT OR Apache-2.0` | L067, L198 |
+| `serde_core 1.0.228` | `MIT OR Apache-2.0` | L067, L198 |
+| `serde_derive 1.0.228` | `MIT OR Apache-2.0` | L067, L198 |
+| `serde_derive_internals 0.29.1` | `MIT OR Apache-2.0` | L067, L198 |
+| `serde_json 1.0.157` | `MIT OR Apache-2.0` | L067, L198 |
+| `serde_path_to_error 0.1.20` | `MIT OR Apache-2.0` | L067, L198 |
+| `serde_repr 0.1.20` | `MIT OR Apache-2.0` | L067, L198 |
 | `serde_spanned 0.6.9` | `MIT OR Apache-2.0` | L100, L157 |
-| `serde_urlencoded 0.7.1` | `MIT/Apache-2.0` | L197, L265 |
-| `serde_with 3.22.0` | `MIT OR Apache-2.0` | L219, L360 |
-| `serde_with_macros 3.22.0` | `MIT OR Apache-2.0` | L219, L360 |
-| `serial2 0.2.37` | `BSD-2-Clause OR Apache-2.0` | L204, L217 |
-| `servo_arc 0.5.0` | `MIT OR Apache-2.0` | L067, L219 |
-| `sha1 0.10.6` | `MIT OR Apache-2.0` | L091, L335 |
-| `sha2 0.10.9` | `MIT OR Apache-2.0` | L091, L335 |
+| `serde_urlencoded 0.7.1` | `MIT/Apache-2.0` | L198, L266 |
+| `serde_with 3.22.0` | `MIT OR Apache-2.0` | L220, L362 |
+| `serde_with_macros 3.22.0` | `MIT OR Apache-2.0` | L220, L362 |
+| `serial2 0.2.37` | `BSD-2-Clause OR Apache-2.0` | L205, L218 |
+| `servo_arc 0.5.0` | `MIT OR Apache-2.0` | L067, L220 |
+| `sha1 0.10.6` | `MIT OR Apache-2.0` | L091, L337 |
+| `sha2 0.10.9` | `MIT OR Apache-2.0` | L091, L337 |
 | `sharded-slab 0.1.7` | `MIT` | L046 |
-| `shared_library 0.1.9` | `Apache-2.0/MIT` | L037, L184 |
-| `shell-words 1.1.1` | `MIT/Apache-2.0` | L017, L289 |
-| `shlex 1.3.0` | `MIT OR Apache-2.0` | L246, L300 |
-| `shlex 2.0.1` | `MIT OR Apache-2.0` | L246, L300 |
-| `signal-hook 0.3.18` | `Apache-2.0/MIT` | L219, L249 |
-| `signal-hook-mio 0.2.5` | `MIT OR Apache-2.0` | L219, L249 |
-| `signal-hook-registry 1.4.8` | `MIT OR Apache-2.0` | L219, L249 |
-| `signature 2.2.0` | `Apache-2.0 OR MIT` | L181, L335 |
+| `shared_library 0.1.9` | `Apache-2.0/MIT` | L037, L185 |
+| `shell-words 1.1.1` | `MIT/Apache-2.0` | L017, L291 |
+| `shlex 1.3.0` | `MIT OR Apache-2.0` | L247, L302 |
+| `shlex 2.0.1` | `MIT OR Apache-2.0` | L247, L302 |
+| `signal-hook 0.3.18` | `Apache-2.0/MIT` | L220, L250 |
+| `signal-hook-mio 0.2.5` | `MIT OR Apache-2.0` | L220, L250 |
+| `signal-hook-registry 1.4.8` | `MIT OR Apache-2.0` | L220, L250 |
+| `signature 2.2.0` | `Apache-2.0 OR MIT` | L182, L337 |
 | `simd-adler32 0.3.9` | `MIT` | L139 |
 | `siphasher 1.0.5` | `MIT OR Apache-2.0` | L045, L049, L056 |
 | `slab 0.4.12` | `MIT` | L022 |
-| `smallvec 1.15.2` | `MIT OR Apache-2.0` | L185, L219 |
-| `smol_str 0.3.6` | `MIT OR Apache-2.0` | L067, L219 |
-| `socket2 0.6.4` | `MIT OR Apache-2.0` | L195, L219 |
-| `sorted_vector_map 0.2.1` | `MIT OR Apache-2.0` | L306 |
+| `smallvec 1.15.2` | `MIT OR Apache-2.0` | L186, L220 |
+| `smol_str 0.3.6` | `MIT OR Apache-2.0` | L067, L220 |
+| `socket2 0.6.4` | `MIT OR Apache-2.0` | L196, L220 |
+| `sorted_vector_map 0.2.1` | `MIT OR Apache-2.0` | L308 |
 | `spin 0.9.8` | `MIT` | L152 |
-| `spki 0.7.3` | `Apache-2.0 OR MIT` | L011, L335 |
-| `sqlx 0.8.6` | `MIT OR Apache-2.0` | L227, L264 |
-| `sqlx-macros 0.8.6` | `MIT OR Apache-2.0` | L227, L264 |
-| `sqlx-macros-core 0.8.6` | `MIT OR Apache-2.0` | L227, L264 |
-| `sqlx-mysql 0.8.6` | `MIT OR Apache-2.0` | L227, L264 |
-| `sqlx-postgres 0.8.6` | `MIT OR Apache-2.0` | L227, L264 |
-| `stable_deref_trait 1.2.1` | `MIT OR Apache-2.0` | L132, L219 |
-| `starlark 0.14.2` | `Apache-2.0` | L306 |
-| `starlark_derive 0.14.2` | `Apache-2.0` | L306 |
-| `starlark_map 0.14.2` | `Apache-2.0` | L306 |
-| `starlark_syntax 0.14.2` | `Apache-2.0` | L306 |
-| `static_assertions 1.1.0` | `MIT OR Apache-2.0` | L056, L221 |
-| `static_interner 0.1.3` | `MIT OR Apache-2.0` | L306 |
-| `streaming-iterator 0.1.9` | `MIT OR Apache-2.0` | L157, L235 |
-| `string_cache 0.11.0` | `MIT OR Apache-2.0` | L087, L219 |
-| `string_cache_codegen 0.11.2` | `MIT OR Apache-2.0` | L087, L219 |
-| `stringprep 0.1.5` | `MIT/Apache-2.0` | L157, L293 |
-| `strong_hash 0.1.0` | `MIT OR Apache-2.0` | L306 |
-| `strong_hash_derive 0.1.0` | `MIT OR Apache-2.0` | L306 |
-| `strsim 0.10.0` | `MIT` | L210 |
-| `strsim 0.11.1` | `MIT` | L210 |
+| `spki 0.7.3` | `Apache-2.0 OR MIT` | L011, L337 |
+| `sqlx 0.8.6` | `MIT OR Apache-2.0` | L228, L265 |
+| `sqlx-macros 0.8.6` | `MIT OR Apache-2.0` | L228, L265 |
+| `sqlx-macros-core 0.8.6` | `MIT OR Apache-2.0` | L228, L265 |
+| `sqlx-mysql 0.8.6` | `MIT OR Apache-2.0` | L228, L265 |
+| `sqlx-postgres 0.8.6` | `MIT OR Apache-2.0` | L228, L265 |
+| `stable_deref_trait 1.2.1` | `MIT OR Apache-2.0` | L132, L220 |
+| `starlark 0.14.2` | `Apache-2.0` | L308 |
+| `starlark_derive 0.14.2` | `Apache-2.0` | L308 |
+| `starlark_map 0.14.2` | `Apache-2.0` | L308 |
+| `starlark_syntax 0.14.2` | `Apache-2.0` | L308 |
+| `static_assertions 1.1.0` | `MIT OR Apache-2.0` | L056, L222 |
+| `static_interner 0.1.3` | `MIT OR Apache-2.0` | L308 |
+| `streaming-iterator 0.1.9` | `MIT OR Apache-2.0` | L157, L236 |
+| `string_cache 0.11.0` | `MIT OR Apache-2.0` | L087, L220 |
+| `string_cache_codegen 0.11.2` | `MIT OR Apache-2.0` | L087, L220 |
+| `stringprep 0.1.5` | `MIT/Apache-2.0` | L157, L295 |
+| `strong_hash 0.1.0` | `MIT OR Apache-2.0` | L308 |
+| `strong_hash_derive 0.1.0` | `MIT OR Apache-2.0` | L308 |
+| `strsim 0.10.0` | `MIT` | L211 |
+| `strsim 0.11.1` | `MIT` | L211 |
 | `strum 0.27.2` | `MIT` | L053 |
 | `strum 0.28.0` | `MIT` | L053 |
 | `strum_macros 0.28.0` | `MIT` | L053 |
 | `subtle 2.6.1` | `BSD-3-Clause` | L050 |
-| `symlink 0.1.0` | `MIT/Apache-2.0` | L120, L219, L242 |
-| `syn 1.0.109` | `MIT OR Apache-2.0` | L067, L219 |
-| `syn 2.0.118` | `MIT OR Apache-2.0` | L067, L197 |
-| `syn 3.0.4` | `MIT OR Apache-2.0` | L067, L197 |
+| `symlink 0.1.0` | `MIT/Apache-2.0` | L120, L220, L243 |
+| `syn 1.0.109` | `MIT OR Apache-2.0` | L067, L220 |
+| `syn 2.0.118` | `MIT OR Apache-2.0` | L067, L198 |
+| `syn 3.0.4` | `MIT OR Apache-2.0` | L067, L198 |
 | `sync_wrapper 1.0.2` | `Apache-2.0` | L115 |
 | `synstructure 0.13.2` | `MIT` | L082 |
 | `sys-locale 0.3.2` | `MIT OR Apache-2.0` | L056, L058 |
-| `system-configuration 0.7.0` | `MIT OR Apache-2.0` | L219, L347 |
-| `system-configuration-sys 0.6.0` | `MIT OR Apache-2.0` | L219, L347 |
+| `system-configuration 0.7.0` | `MIT OR Apache-2.0` | L220, L349 |
+| `system-configuration-sys 0.6.0` | `MIT OR Apache-2.0` | L220, L349 |
 | `take_mut 0.2.2` | `MIT` | L029 |
-| `tar 0.4.46` | `MIT OR Apache-2.0` | L219, L331 |
-| `tempfile 3.27.0` | `MIT OR Apache-2.0` | L179, L219 |
-| `tendril 0.5.1` | `MIT OR Apache-2.0` | L219, L324 |
+| `tar 0.4.46` | `MIT OR Apache-2.0` | L220, L333 |
+| `tempfile 3.27.0` | `MIT OR Apache-2.0` | L180, L220 |
+| `tendril 0.5.1` | `MIT OR Apache-2.0` | L220, L326 |
 | `termcolor 1.4.1` | `Unlicense OR MIT` | L024, L143 |
 | `textwrap 0.11.0` | `MIT` | L097 |
-| `thiserror 1.0.69` | `MIT OR Apache-2.0` | L067, L197 |
-| `thiserror 2.0.18` | `MIT OR Apache-2.0` | L067, L197 |
-| `thiserror-impl 1.0.69` | `MIT OR Apache-2.0` | L067, L197 |
-| `thiserror-impl 2.0.18` | `MIT OR Apache-2.0` | L067, L197 |
-| `thread_local 1.1.9` | `MIT OR Apache-2.0` | L205, L219 |
-| `time 0.3.51` | `MIT OR Apache-2.0` | L115, L188 |
-| `time-core 0.1.9` | `MIT OR Apache-2.0` | L115, L188 |
-| `time-macros 0.2.30` | `MIT OR Apache-2.0` | L115, L188 |
-| `tinystr 0.8.3` | `Unicode-3.0` | L304 |
-| `tinyvec 1.11.0` | `Zlib OR Apache-2.0 OR MIT` | L056, L216, L272 |
-| `tinyvec_macros 0.1.1` | `MIT OR Apache-2.0 OR Zlib` | L052, L315, L363 |
+| `thiserror 1.0.69` | `MIT OR Apache-2.0` | L067, L198 |
+| `thiserror 2.0.18` | `MIT OR Apache-2.0` | L067, L198 |
+| `thiserror-impl 1.0.69` | `MIT OR Apache-2.0` | L067, L198 |
+| `thiserror-impl 2.0.18` | `MIT OR Apache-2.0` | L067, L198 |
+| `thread_local 1.1.9` | `MIT OR Apache-2.0` | L206, L220 |
+| `time 0.3.51` | `MIT OR Apache-2.0` | L115, L189 |
+| `time-core 0.1.9` | `MIT OR Apache-2.0` | L115, L189 |
+| `time-macros 0.2.30` | `MIT OR Apache-2.0` | L115, L189 |
+| `tinystr 0.8.3` | `Unicode-3.0` | L306 |
+| `tinyvec 1.11.0` | `Zlib OR Apache-2.0 OR MIT` | L056, L217, L274 |
+| `tinyvec_macros 0.1.1` | `MIT OR Apache-2.0 OR Zlib` | L052, L317, L365 |
 | `tokio 1.52.3` | `MIT` | L090 |
-| `tokio-macros 2.7.0` | `MIT` | L278 |
-| `tokio-native-tls 0.3.1` | `MIT` | L281 |
-| `tokio-rustls 0.26.4` | `MIT OR Apache-2.0` | L032, L251 |
+| `tokio-macros 2.7.0` | `MIT` | L280 |
+| `tokio-native-tls 0.3.1` | `MIT` | L283 |
+| `tokio-rustls 0.26.4` | `MIT OR Apache-2.0` | L032, L252 |
 | `tokio-stream 0.1.18` | `MIT` | L090 |
 | `tokio-tungstenite 0.24.0` | `MIT` | L128 |
 | `tokio-util 0.7.18` | `MIT` | L090 |
@@ -555,144 +557,147 @@ This bundle covers non-development Cargo dependencies reachable from the Morphz 
 | `toml_edit 0.25.13+spec-1.1.0` | `MIT OR Apache-2.0` | L100, L157 |
 | `toml_parser 1.1.2+spec-1.1.0` | `MIT OR Apache-2.0` | L100, L157 |
 | `toml_write 0.1.2` | `MIT OR Apache-2.0` | L100, L157 |
-| `tower 0.5.3` | `MIT` | L317 |
-| `tower-http 0.5.2` | `MIT` | L345 |
-| `tower-http 0.6.11` | `MIT` | L345 |
-| `tower-layer 0.3.3` | `MIT` | L317 |
-| `tower-service 0.3.3` | `MIT` | L317 |
-| `tracing 0.1.44` | `MIT` | L281 |
-| `tracing-appender 0.2.5` | `MIT` | L281 |
-| `tracing-attributes 0.1.31` | `MIT` | L281 |
-| `tracing-core 0.1.36` | `MIT` | L281 |
-| `tracing-log 0.2.0` | `MIT` | L281 |
-| `tracing-serde 0.2.0` | `MIT` | L281 |
-| `tracing-subscriber 0.3.23` | `MIT` | L281 |
-| `tree-sitter 0.25.10` | `MIT` | L327 |
-| `tree-sitter-bash 0.25.1` | `MIT` | L189 |
-| `tree-sitter-language 0.1.7` | `MIT` | L351 |
-| `triomphe 0.1.16` | `MIT OR Apache-2.0` | L146, L202 |
+| `tower 0.5.3` | `MIT` | L319 |
+| `tower-http 0.5.2` | `MIT` | L347 |
+| `tower-http 0.6.11` | `MIT` | L347 |
+| `tower-layer 0.3.3` | `MIT` | L319 |
+| `tower-service 0.3.3` | `MIT` | L319 |
+| `tracing 0.1.44` | `MIT` | L283 |
+| `tracing-appender 0.2.5` | `MIT` | L283 |
+| `tracing-attributes 0.1.31` | `MIT` | L283 |
+| `tracing-core 0.1.36` | `MIT` | L283 |
+| `tracing-log 0.2.0` | `MIT` | L283 |
+| `tracing-serde 0.2.0` | `MIT` | L283 |
+| `tracing-subscriber 0.3.23` | `MIT` | L283 |
+| `tree-sitter 0.25.10` | `MIT` | L329 |
+| `tree-sitter-bash 0.25.1` | `MIT` | L190 |
+| `tree-sitter-language 0.1.7` | `MIT` | L353 |
+| `triomphe 0.1.16` | `MIT OR Apache-2.0` | L146, L203 |
 | `try-lock 0.2.5` | `MIT` | L080 |
-| `ts-rs 11.1.0` | `MIT` | L327 |
-| `ts-rs-macros 11.1.0` | `MIT` | L327 |
-| `tungstenite 0.24.0` | `MIT OR Apache-2.0` | L219, L245 |
-| `typed-path 0.12.3` | `MIT OR Apache-2.0` | L067, L197 |
-| `typeid 1.0.3` | `MIT OR Apache-2.0` | L067, L197 |
-| `typenum 1.20.1` | `MIT OR Apache-2.0` | L144, L200, L318 |
-| `uds_windows 1.2.1` | `MIT` | L207 |
-| `unicase 2.9.0` | `MIT OR Apache-2.0` | L006, L219 |
-| `unicode-bidi 0.3.18` | `MIT OR Apache-2.0` | L002, L180, L219 |
-| `unicode-ident 1.0.24` | `(MIT OR Apache-2.0) AND Unicode-3.0` | L067, L076, L197 |
-| `unicode-normalization 0.1.25` | `MIT OR Apache-2.0` | L002, L044, L219 |
-| `unicode-properties 0.1.4` | `MIT/Apache-2.0` | L002, L044, L219 |
-| `unicode-segmentation 1.13.3` | `MIT OR Apache-2.0` | L002, L044, L219 |
-| `unicode-truncate 2.0.1` | `MIT OR Apache-2.0` | L044, L148, L219 |
-| `unicode-width 0.1.14` | `MIT OR Apache-2.0` | L002, L044, L219 |
-| `unicode-width 0.2.2` | `MIT OR Apache-2.0` | L002, L044, L219 |
-| `unicode-xid 0.2.6` | `MIT OR Apache-2.0` | L002, L044, L219 |
-| `untrusted 0.9.0` | `ISC` | L238 |
-| `url 2.5.9` | `MIT OR Apache-2.0` | L178, L219 |
+| `ts-rs 11.1.0` | `MIT` | L329 |
+| `ts-rs-macros 11.1.0` | `MIT` | L329 |
+| `tungstenite 0.24.0` | `MIT OR Apache-2.0` | L220, L246 |
+| `typed-path 0.12.3` | `MIT OR Apache-2.0` | L067, L198 |
+| `typeid 1.0.3` | `MIT OR Apache-2.0` | L067, L198 |
+| `typenum 1.20.1` | `MIT OR Apache-2.0` | L144, L201, L320 |
+| `uds_windows 1.2.1` | `MIT` | L208 |
+| `unicase 2.9.0` | `MIT OR Apache-2.0` | L006, L220 |
+| `unicode-bidi 0.3.18` | `MIT OR Apache-2.0` | L002, L181, L220 |
+| `unicode-ident 1.0.24` | `(MIT OR Apache-2.0) AND Unicode-3.0` | L067, L076, L198 |
+| `unicode-normalization 0.1.25` | `MIT OR Apache-2.0` | L002, L044, L220 |
+| `unicode-properties 0.1.4` | `MIT/Apache-2.0` | L002, L044, L220 |
+| `unicode-segmentation 1.13.3` | `MIT OR Apache-2.0` | L002, L044, L220 |
+| `unicode-truncate 2.0.1` | `MIT OR Apache-2.0` | L044, L148, L220 |
+| `unicode-width 0.1.14` | `MIT OR Apache-2.0` | L002, L044, L220 |
+| `unicode-width 0.2.2` | `MIT OR Apache-2.0` | L002, L044, L220 |
+| `unicode-xid 0.2.6` | `MIT OR Apache-2.0` | L002, L044, L220 |
+| `untrusted 0.9.0` | `ISC` | L239 |
+| `url 2.5.9` | `MIT OR Apache-2.0` | L179, L220 |
 | `urlencoding 2.1.3` | `MIT` | L131 |
-| `utf-8 0.7.6` | `MIT OR Apache-2.0` | L067, L197 |
-| `utf8_iter 1.0.4` | `Apache-2.0 OR MIT` | L056, L171, L183 |
-| `utf8parse 0.2.2` | `Apache-2.0 OR MIT` | L197, L319 |
-| `uuid 1.23.5` | `Apache-2.0 OR MIT` | L019, L219 |
-| `valuable 0.1.1` | `MIT` | L327 |
-| `vcpkg 0.2.15` | `MIT/Apache-2.0` | L137, L219 |
-| `version_check 0.9.5` | `MIT/Apache-2.0` | L219, L343 |
-| `vt100 0.16.2` | `MIT` | L276 |
-| `vte 0.15.0` | `Apache-2.0 OR MIT` | L197, L319 |
+| `utf-8 0.7.6` | `MIT OR Apache-2.0` | L067, L198 |
+| `utf8_iter 1.0.4` | `Apache-2.0 OR MIT` | L056, L172, L184 |
+| `utf8parse 0.2.2` | `Apache-2.0 OR MIT` | L198, L321 |
+| `uuid 1.23.5` | `Apache-2.0 OR MIT` | L019, L220 |
+| `valuable 0.1.1` | `MIT` | L329 |
+| `vcpkg 0.2.15` | `MIT/Apache-2.0` | L137, L220 |
+| `version_check 0.9.5` | `MIT/Apache-2.0` | L220, L345 |
+| `vt100 0.16.2` | `MIT` | L278 |
+| `vte 0.15.0` | `Apache-2.0 OR MIT` | L198, L321 |
 | `walkdir 2.5.0` | `Unlicense/MIT` | L024, L143 |
-| `want 0.3.1` | `MIT` | L358 |
-| `wasi 0.11.1+wasi-snapshot-preview1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L219 |
-| `wasip2 1.0.4+wasi-0.2.12` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L219 |
-| `wasite 0.1.0` | `Apache-2.0 OR BSL-1.0 OR MIT` | L306 |
-| `wasm-bindgen 0.2.125` | `MIT OR Apache-2.0` | L195, L219 |
-| `wasm-bindgen-futures 0.4.75` | `MIT OR Apache-2.0` | L195, L219 |
-| `wasm-bindgen-macro 0.2.125` | `MIT OR Apache-2.0` | L195, L219 |
-| `wasm-bindgen-macro-support 0.2.125` | `MIT OR Apache-2.0` | L195, L219 |
-| `wasm-bindgen-shared 0.2.125` | `MIT OR Apache-2.0` | L195, L219 |
-| `wasm-streams 0.4.2` | `MIT OR Apache-2.0` | L067, L197 |
-| `web-sys 0.3.102` | `MIT OR Apache-2.0` | L195, L219 |
-| `web-time 1.1.0` | `MIT OR Apache-2.0` | L071, L268 |
-| `web_atoms 0.3.0` | `MIT OR Apache-2.0` | L075, L219 |
-| `webpki-roots 1.0.10` | `CDLA-Permissive-2.0` | L311 |
-| `weezl 0.1.12` | `MIT OR Apache-2.0` | L135, L219 |
-| `whoami 1.6.1` | `Apache-2.0 OR BSL-1.0 OR MIT` | L027, L197, L206 |
+| `want 0.3.1` | `MIT` | L360 |
+| `wasi 0.11.1+wasi-snapshot-preview1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L220 |
+| `wasip2 1.0.4+wasi-0.2.12` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L220 |
+| `wasite 0.1.0` | `Apache-2.0 OR BSL-1.0 OR MIT` | L308 |
+| `wasm-bindgen 0.2.125` | `MIT OR Apache-2.0` | L196, L220 |
+| `wasm-bindgen-futures 0.4.75` | `MIT OR Apache-2.0` | L196, L220 |
+| `wasm-bindgen-macro 0.2.125` | `MIT OR Apache-2.0` | L196, L220 |
+| `wasm-bindgen-macro-support 0.2.125` | `MIT OR Apache-2.0` | L196, L220 |
+| `wasm-bindgen-shared 0.2.125` | `MIT OR Apache-2.0` | L196, L220 |
+| `wasm-streams 0.4.2` | `MIT OR Apache-2.0` | L067, L198 |
+| `web-sys 0.3.102` | `MIT OR Apache-2.0` | L196, L220 |
+| `web-time 1.1.0` | `MIT OR Apache-2.0` | L071, L269 |
+| `web_atoms 0.3.0` | `MIT OR Apache-2.0` | L075, L220 |
+| `webpki-roots 1.0.10` | `CDLA-Permissive-2.0` | L313 |
+| `weezl 0.1.12` | `MIT OR Apache-2.0` | L135, L220 |
+| `whoami 1.6.1` | `Apache-2.0 OR BSL-1.0 OR MIT` | L027, L198, L207 |
 | `wildcard 0.3.0` | `Apache-2.0` | L056 |
-| `wildmatch 2.6.1` | `MIT` | L279 |
+| `wildmatch 2.6.1` | `MIT` | L281 |
 | `winapi 0.3.9` | `MIT/Apache-2.0` | L063, L157 |
-| `winapi-i686-pc-windows-gnu 0.4.0` | `MIT/Apache-2.0` | L306 |
-| `winapi-util 0.1.11` | `Unlicense OR MIT` | L143, L163 |
-| `winapi-x86_64-pc-windows-gnu 0.4.0` | `MIT/Apache-2.0` | L306 |
-| `windows 0.58.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-core 0.58.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-core 0.62.2` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-implement 0.58.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-implement 0.60.2` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-interface 0.58.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-interface 0.59.3` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-link 0.2.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-native-keyring-store 1.1.0` | `MIT OR Apache-2.0` | L138, L266 |
-| `windows-registry 0.6.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-result 0.2.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-result 0.4.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-strings 0.1.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-strings 0.5.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-sys 0.48.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-sys 0.52.0` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-sys 0.60.2` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-sys 0.61.2` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-targets 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-targets 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows-targets 0.53.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_aarch64_gnullvm 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_aarch64_gnullvm 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_aarch64_gnullvm 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_aarch64_msvc 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_aarch64_msvc 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_aarch64_msvc 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_gnu 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_gnu 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_gnu 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_gnullvm 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_gnullvm 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_msvc 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_msvc 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_i686_msvc 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_gnu 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_gnu 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_gnu 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_gnullvm 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_gnullvm 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_gnullvm 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_msvc 0.48.5` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_msvc 0.52.6` | `MIT OR Apache-2.0` | L174, L365 |
-| `windows_x86_64_msvc 0.53.1` | `MIT OR Apache-2.0` | L174, L365 |
-| `winnow 0.7.15` | `MIT` | L199 |
-| `winnow 1.0.4` | `MIT` | L199 |
-| `winreg 0.10.1` | `MIT` | L314 |
-| `wit-bindgen 0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L219 |
-| `writeable 0.6.3` | `Unicode-3.0` | L304 |
-| `xattr 1.6.1` | `MIT OR Apache-2.0` | L179, L219 |
-| `yoke 0.8.3` | `Unicode-3.0` | L304 |
-| `yoke-derive 0.8.2` | `Unicode-3.0` | L304 |
-| `zbus 5.17.0` | `MIT` | L237 |
-| `zbus-secret-service-keyring-store 1.0.0` | `MIT OR Apache-2.0` | L138, L266 |
-| `zbus_macros 5.17.0` | `MIT` | L237 |
-| `zbus_names 4.3.3` | `MIT` | L237 |
-| `zerocopy 0.8.52` | `BSD-2-Clause OR Apache-2.0 OR MIT` | L101, L224, L236 |
-| `zerocopy-derive 0.8.52` | `BSD-2-Clause OR Apache-2.0 OR MIT` | L101, L224, L236 |
-| `zerofrom 0.1.8` | `Unicode-3.0` | L304 |
-| `zerofrom-derive 0.1.7` | `Unicode-3.0` | L304 |
-| `zeroize 1.9.0` | `Apache-2.0 OR MIT` | L056, L193 |
-| `zerotrie 0.2.4` | `Unicode-3.0` | L304 |
-| `zerovec 0.11.6` | `Unicode-3.0` | L304 |
-| `zerovec-derive 0.11.3` | `Unicode-3.0` | L304 |
+| `winapi-i686-pc-windows-gnu 0.4.0` | `MIT/Apache-2.0` | L308 |
+| `winapi-util 0.1.11` | `Unlicense OR MIT` | L143, L164 |
+| `winapi-x86_64-pc-windows-gnu 0.4.0` | `MIT/Apache-2.0` | L308 |
+| `windows 0.58.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-core 0.58.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-core 0.62.2` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-implement 0.58.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-implement 0.60.2` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-interface 0.58.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-interface 0.59.3` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-link 0.2.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-native-keyring-store 1.1.0` | `MIT OR Apache-2.0` | L138, L267 |
+| `windows-registry 0.6.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-result 0.2.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-result 0.4.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-strings 0.1.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-strings 0.5.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-sys 0.48.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-sys 0.52.0` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-sys 0.60.2` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-sys 0.61.2` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-targets 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-targets 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows-targets 0.53.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_aarch64_gnullvm 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_aarch64_gnullvm 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_aarch64_gnullvm 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_aarch64_msvc 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_aarch64_msvc 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_aarch64_msvc 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_gnu 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_gnu 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_gnu 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_gnullvm 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_gnullvm 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_msvc 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_msvc 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_i686_msvc 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_gnu 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_gnu 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_gnu 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_gnullvm 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_gnullvm 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_gnullvm 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_msvc 0.48.5` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_msvc 0.52.6` | `MIT OR Apache-2.0` | L175, L367 |
+| `windows_x86_64_msvc 0.53.1` | `MIT OR Apache-2.0` | L175, L367 |
+| `winnow 0.7.15` | `MIT` | L200 |
+| `winnow 1.0.4` | `MIT` | L200 |
+| `winreg 0.10.1` | `MIT` | L316 |
+| `wit-bindgen 0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | L065, L067, L220 |
+| `writeable 0.6.3` | `Unicode-3.0` | L306 |
+| `xattr 1.6.1` | `MIT OR Apache-2.0` | L180, L220 |
+| `yoke 0.8.3` | `Unicode-3.0` | L306 |
+| `yoke-derive 0.8.2` | `Unicode-3.0` | L306 |
+| `zbus 5.17.0` | `MIT` | L238 |
+| `zbus-secret-service-keyring-store 1.0.0` | `MIT OR Apache-2.0` | L138, L267 |
+| `zbus_macros 5.17.0` | `MIT` | L238 |
+| `zbus_names 4.3.3` | `MIT` | L238 |
+| `zerocopy 0.8.52` | `BSD-2-Clause OR Apache-2.0 OR MIT` | L101, L225, L237 |
+| `zerocopy-derive 0.8.52` | `BSD-2-Clause OR Apache-2.0 OR MIT` | L101, L225, L237 |
+| `zerofrom 0.1.8` | `Unicode-3.0` | L306 |
+| `zerofrom-derive 0.1.7` | `Unicode-3.0` | L306 |
+| `zeroize 1.9.0` | `Apache-2.0 OR MIT` | L056, L194 |
+| `zerotrie 0.2.4` | `Unicode-3.0` | L306 |
+| `zerovec 0.11.6` | `Unicode-3.0` | L306 |
+| `zerovec-derive 0.11.3` | `Unicode-3.0` | L306 |
+| `zip 9.0.5` | `MIT` | L152 |
+| `zlib-rs 0.6.9` | `Zlib` | L158 |
 | `zmij 1.0.21` | `MIT` | L067 |
-| `zune-core 0.5.3` | `MIT OR Apache-2.0 OR Zlib` | L056, L109, L269 |
-| `zune-jpeg 0.5.15` | `MIT OR Apache-2.0 OR Zlib` | L056, L109, L269 |
-| `zvariant 5.13.0` | `MIT` | L237 |
-| `zvariant_derive 5.13.0` | `MIT` | L237 |
+| `zopfli 0.8.3` | `Apache-2.0` | L271 |
+| `zune-core 0.5.3` | `MIT OR Apache-2.0 OR Zlib` | L056, L109, L270 |
+| `zune-jpeg 0.5.15` | `MIT OR Apache-2.0 OR Zlib` | L056, L109, L270 |
+| `zvariant 5.13.0` | `MIT` | L238 |
+| `zvariant_derive 5.13.0` | `MIT` | L238 |
 | `zvariant_utils 3.5.0` | `MIT` | L067 |
 
 ## License texts
@@ -1599,7 +1604,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### L024
 
-Applies to: `aho-corasick 1.1.4`, `byteorder 1.5.0`, `byteorder-lite 0.1.0`, `globset 0.4.19`, `jiff 0.2.35`, `jiff-core 0.1.0`, `jiff-static 0.2.35`, `jiff-tzdb 0.1.8`, `jiff-tzdb-platform 0.1.3`, `memchr 2.8.4`, `quickcheck 1.1.0`, `termcolor 1.4.1`, `walkdir 2.5.0`
+Applies to: `aho-corasick 1.1.4`, `byteorder 1.5.0`, `byteorder-lite 0.1.0`, `csv 1.4.0`, `csv-core 0.1.13`, `globset 0.4.19`, `jiff 0.2.35`, `jiff-core 0.1.0`, `jiff-static 0.2.35`, `jiff-tzdb 0.1.8`, `jiff-tzdb-platform 0.1.3`, `memchr 2.8.4`, `quickcheck 1.1.0`, `termcolor 1.4.1`, `walkdir 2.5.0`
 
 ~~~~text
 The MIT License (MIT)
@@ -8740,7 +8745,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### L143
 
-Applies to: `aho-corasick 1.1.4`, `byteorder 1.5.0`, `globset 0.4.19`, `jiff 0.2.35`, `jiff-core 0.1.0`, `jiff-static 0.2.35`, `jiff-tzdb 0.1.8`, `jiff-tzdb-platform 0.1.3`, `memchr 2.8.4`, `quickcheck 1.1.0`, `same-file 1.0.6`, `termcolor 1.4.1`, `walkdir 2.5.0`, `winapi-util 0.1.11`
+Applies to: `aho-corasick 1.1.4`, `byteorder 1.5.0`, `csv 1.4.0`, `csv-core 0.1.13`, `globset 0.4.19`, `jiff 0.2.35`, `jiff-core 0.1.0`, `jiff-static 0.2.35`, `jiff-tzdb 0.1.8`, `jiff-tzdb-platform 0.1.3`, `memchr 2.8.4`, `quickcheck 1.1.0`, `same-file 1.0.6`, `termcolor 1.4.1`, `walkdir 2.5.0`, `winapi-util 0.1.11`
 
 ~~~~text
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -9167,7 +9172,7 @@ THE SOFTWARE.
 
 ### L152
 
-Applies to: `spin 0.9.8`
+Applies to: `spin 0.9.8`, `zip 9.0.5`
 
 ~~~~text
 The MIT License (MIT)
@@ -9615,6 +9620,32 @@ Apache License
 
 ### L158
 
+Applies to: `zlib-rs 0.6.9`
+
+~~~~text
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+~~~~
+
+### L159
+
 Applies to: `powerfmt 0.2.0`
 
 ~~~~text
@@ -9639,7 +9670,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L159
+### L160
 
 Applies to: `notify-types 2.2.0`
 
@@ -9847,7 +9878,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L160
+### L161
 
 Applies to: `rand_core 0.10.1`
 
@@ -9879,7 +9910,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L161
+### L162
 
 Applies to: `crossterm 0.29.0`, `crossterm_winapi 0.9.1`
 
@@ -9907,7 +9938,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L162
+### L163
 
 Applies to: `inout 0.1.4`
 
@@ -9940,7 +9971,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L163
+### L164
 
 Applies to: `same-file 1.0.6`, `winapi-util 0.1.11`
 
@@ -9968,7 +9999,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L164
+### L165
 
 Applies to: `getrandom 0.3.4`
 
@@ -10001,7 +10032,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L165
+### L166
 
 Applies to: `miniz_oxide 0.8.9`
 
@@ -10033,7 +10064,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L166
+### L167
 
 Applies to: `sequence_trie 0.3.6`
 
@@ -10061,7 +10092,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L167
+### L168
 
 Applies to: `dom_smoothie 0.20.0`
 
@@ -10089,7 +10120,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L168
+### L169
 
 Applies to: `landlock 0.4.7`
 
@@ -10123,7 +10154,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L169
+### L170
 
 Applies to: `blake3 1.8.2`
 
@@ -10348,7 +10379,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 ~~~~
 
-### L170
+### L171
 
 Applies to: `logos 0.15.1`, `logos-codegen 0.15.1`, `logos-derive 0.15.1`
 
@@ -10556,7 +10587,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L171
+### L172
 
 Applies to: `utf8_iter 1.0.4`
 
@@ -10605,7 +10636,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ~~~~
 
-### L172
+### L173
 
 Applies to: `fdeflate 0.3.7`, `image 0.25.10`, `image-webp 0.2.4`
 
@@ -10637,7 +10668,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L173
+### L174
 
 Applies to: `linux-raw-sys 0.12.1`
 
@@ -10673,7 +10704,7 @@ is licensed under:
 at your option.
 ~~~~
 
-### L174
+### L175
 
 Applies to: `windows 0.58.0`, `windows-core 0.58.0`, `windows-core 0.62.2`, `windows-implement 0.58.0`, `windows-implement 0.60.2`, `windows-interface 0.58.0`, `windows-interface 0.59.3`, `windows-link 0.2.1`, `windows-registry 0.6.1`, `windows-result 0.2.0`, `windows-result 0.4.1`, `windows-strings 0.1.0`, `windows-strings 0.5.1`, `windows-sys 0.48.0`, `windows-sys 0.52.0`, `windows-sys 0.60.2`, `windows-sys 0.61.2`, `windows-targets 0.48.5`, `windows-targets 0.52.6`, `windows-targets 0.53.5`, `windows_aarch64_gnullvm 0.48.5`, `windows_aarch64_gnullvm 0.52.6`, `windows_aarch64_gnullvm 0.53.1`, `windows_aarch64_msvc 0.48.5`, `windows_aarch64_msvc 0.52.6`, `windows_aarch64_msvc 0.53.1`, `windows_i686_gnu 0.48.5`, `windows_i686_gnu 0.52.6`, `windows_i686_gnu 0.53.1`, `windows_i686_gnullvm 0.52.6`, `windows_i686_gnullvm 0.53.1`, `windows_i686_msvc 0.48.5`, `windows_i686_msvc 0.52.6`, `windows_i686_msvc 0.53.1`, `windows_x86_64_gnu 0.48.5`, `windows_x86_64_gnu 0.52.6`, `windows_x86_64_gnu 0.53.1`, `windows_x86_64_gnullvm 0.48.5`, `windows_x86_64_gnullvm 0.52.6`, `windows_x86_64_gnullvm 0.53.1`, `windows_x86_64_msvc 0.48.5`, `windows_x86_64_msvc 0.52.6`, `windows_x86_64_msvc 0.53.1`
 
@@ -10881,7 +10912,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L175
+### L176
 
 Applies to: `iana-time-zone 0.1.65`, `iana-time-zone-haiku 0.1.2`
 
@@ -11089,7 +11120,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L176
+### L177
 
 Applies to: `httpdate 1.0.3`
 
@@ -11297,7 +11328,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L177
+### L178
 
 Applies to: `base64ct 1.8.3`
 
@@ -11330,7 +11361,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L178
+### L179
 
 Applies to: `idna 1.1.0`, `percent-encoding 2.3.2`, `url 2.5.9`
 
@@ -11362,7 +11393,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L179
+### L180
 
 Applies to: `tempfile 3.27.0`, `xattr 1.6.1`
 
@@ -11394,7 +11425,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L180
+### L181
 
 Applies to: `unicode-bidi 0.3.18`
 
@@ -11409,7 +11440,7 @@ carrying such notice may not be copied, modified, or distributed except
 according to those terms.
 ~~~~
 
-### L181
+### L182
 
 Applies to: `signature 2.2.0`
 
@@ -11441,7 +11472,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L182
+### L183
 
 Applies to: `libredox 0.1.17`
 
@@ -11469,7 +11500,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L183
+### L184
 
 Applies to: `chardetng 0.1.17`, `encoding_rs 0.8.35`, `utf8_iter 1.0.4`
 
@@ -11501,7 +11532,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L184
+### L185
 
 Applies to: `bit-set 0.11.1`, `bit-set 0.8.0`, `bit-vec 0.10.2`, `bit-vec 0.8.0`, `defmt 1.1.1`, `defmt-macros 1.1.1`, `downcast-rs 1.2.1`, `hashlink 0.10.0`, `shared_library 0.1.9`
 
@@ -11709,7 +11740,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L185
+### L186
 
 Applies to: `smallvec 1.15.2`
 
@@ -11741,7 +11772,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L186
+### L187
 
 Applies to: `palette 0.7.6`, `palette_derive 0.7.6`
 
@@ -11769,7 +11800,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L187
+### L188
 
 Applies to: `errno 0.3.14`
 
@@ -11801,7 +11832,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L188
+### L189
 
 Applies to: `time 0.3.51`, `time-core 0.1.9`, `time-macros 0.2.30`
 
@@ -11827,7 +11858,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L189
+### L190
 
 Applies to: `tree-sitter-bash 0.25.1`
 
@@ -11855,7 +11886,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L190
+### L191
 
 Applies to: `matchit 0.7.3`
 
@@ -11883,7 +11914,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L191
+### L192
 
 Applies to: `png 0.18.1`
 
@@ -11915,7 +11946,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L192
+### L193
 
 Applies to: `moxcms 0.8.1`, `pxfm 0.1.30`
 
@@ -12123,7 +12154,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L193
+### L194
 
 Applies to: `zeroize 1.9.0`
 
@@ -12155,7 +12186,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L194
+### L195
 
 Applies to: `fd-lock 4.0.4`
 
@@ -12183,7 +12214,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L195
+### L196
 
 Applies to: `cc 1.2.65`, `cfg-if 1.0.4`, `filetime 0.2.29`, `find-msvc-tools 0.1.9`, `js-sys 0.3.102`, `openssl-probe 0.2.1`, `openssl-sys 0.9.117`, `pkg-config 0.3.33`, `socket2 0.6.4`, `wasm-bindgen 0.2.125`, `wasm-bindgen-futures 0.4.75`, `wasm-bindgen-macro 0.2.125`, `wasm-bindgen-macro-support 0.2.125`, `wasm-bindgen-shared 0.2.125`, `web-sys 0.3.102`
 
@@ -12215,7 +12246,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L196
+### L197
 
 Applies to: `httparse 1.10.1`
 
@@ -12241,7 +12272,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L197
+### L198
 
 Applies to: `allocator-api2 0.2.21`, `anyhow 1.0.104`, `async-trait 0.1.89`, `constant_time_eq 0.3.1`, `dtoa 1.0.11`, `dyn-clone 1.0.20`, `erased-serde 0.3.31`, `erased-serde 0.4.10`, `etcetera 0.8.0`, `indenter 0.3.4`, `indoc 2.0.7`, `inventory 0.3.24`, `itoa 1.0.18`, `libc 0.2.186`, `litrs 1.0.0`, `paste 1.0.15`, `proc-macro2 1.0.106`, `quote 1.0.46`, `ref-cast 1.0.27`, `ref-cast-impl 1.0.27`, `rustc-hash 2.1.3`, `rustversion 1.0.22`, `ryu 1.0.23`, `semver 1.0.28`, `serde 1.0.228`, `serde_core 1.0.228`, `serde_derive 1.0.228`, `serde_derive_internals 0.29.1`, `serde_json 1.0.157`, `serde_path_to_error 0.1.20`, `serde_repr 0.1.20`, `serde_urlencoded 0.7.1`, `syn 2.0.118`, `syn 3.0.4`, `thiserror 1.0.69`, `thiserror 2.0.18`, `thiserror-impl 1.0.69`, `thiserror-impl 2.0.18`, `typed-path 0.12.3`, `typeid 1.0.3`, `unicode-ident 1.0.24`, `utf-8 0.7.6`, `utf8parse 0.2.2`, `vte 0.15.0`, `wasm-streams 0.4.2`, `whoami 1.6.1`
 
@@ -12424,7 +12455,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 ~~~~
 
-### L198
+### L199
 
 Applies to: `bstr 1.13.1`
 
@@ -12439,7 +12470,7 @@ This project is licensed under either of
 at your option.
 ~~~~
 
-### L199
+### L200
 
 Applies to: `winnow 0.7.15`, `winnow 1.0.4`
 
@@ -12464,7 +12495,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L200
+### L201
 
 Applies to: `typenum 1.20.1`
 
@@ -12492,7 +12523,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L201
+### L202
 
 Applies to: `http 1.4.2`
 
@@ -12700,7 +12731,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L202
+### L203
 
 Applies to: `triomphe 0.1.16`
 
@@ -12908,7 +12939,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L203
+### L204
 
 Applies to: `heapless 0.7.17`
 
@@ -12940,7 +12971,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L204
+### L205
 
 Applies to: `serial2 0.2.37`
 
@@ -12971,7 +13002,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### L205
+### L206
 
 Applies to: `atomic 0.5.3`, `lock_api 0.4.14`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `rustc_version 0.4.1`, `thread_local 1.1.9`
 
@@ -13003,7 +13034,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L206
+### L207
 
 Applies to: `clipboard-win 5.4.1`, `error-code 3.4.0`, `ryu 1.0.23`, `whoami 1.6.1`
 
@@ -13033,7 +13064,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L207
+### L208
 
 Applies to: `uds_windows 1.2.1`
 
@@ -13061,7 +13092,7 @@ MIT License
     SOFTWARE
 ~~~~
 
-### L208
+### L209
 
 Applies to: `httpdate 1.0.3`
 
@@ -13087,7 +13118,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L209
+### L210
 
 Applies to: `dom_query 0.30.0`
 
@@ -13121,7 +13152,7 @@ derived from the "nipper" project (https://github.com/importcjj/nipper),
 developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
 ~~~~
 
-### L210
+### L211
 
 Applies to: `strsim 0.10.0`, `strsim 0.11.1`
 
@@ -13151,7 +13182,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L211
+### L212
 
 Applies to: `instability 0.3.12`
 
@@ -13180,7 +13211,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L212
+### L213
 
 Applies to: `convert_case 0.6.0`
 
@@ -13208,7 +13239,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L213
+### L214
 
 Applies to: `arrayvec 0.7.8`
 
@@ -13240,7 +13271,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L214
+### L215
 
 Applies to: `cipher 0.4.4`
 
@@ -13272,7 +13303,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L215
+### L216
 
 Applies to: `castaway 0.2.4`
 
@@ -13300,7 +13331,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L216
+### L217
 
 Applies to: `bytemuck 1.25.0`, `bytemuck_derive 1.10.2`, `tinyvec 1.11.0`
 
@@ -13318,7 +13349,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ~~~~
 
-### L217
+### L218
 
 Applies to: `serial2 0.2.37`
 
@@ -13338,7 +13369,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L218
+### L219
 
 Applies to: `getrandom 0.4.3`
 
@@ -13371,7 +13402,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L219
+### L220
 
 Applies to: `arrayvec 0.7.8`, `async-channel 2.5.0`, `async-compression 0.4.42`, `async-executor 1.14.0`, `async-io 2.6.0`, `async-lock 3.4.2`, `async-process 2.5.0`, `async-recursion 1.1.1`, `async-signal 0.2.14`, `async-task 4.7.1`, `atomic 0.5.3`, `atomic-polyfill 1.0.3`, `atomic-waker 1.1.2`, `autocfg 1.5.1`, `base64 0.22.1`, `bitflags 1.3.2`, `bitflags 2.13.0`, `blocking 1.6.2`, `bs58 0.5.1`, `bstr 1.13.1`, `bumpalo 3.20.3`, `by_address 1.2.1`, `cc 1.2.65`, `cfg-if 1.0.4`, `compression-codecs 0.4.38`, `compression-core 0.4.32`, `concurrent-queue 2.5.0`, `core-foundation 0.10.1`, `core-foundation 0.9.4`, `core-foundation-sys 0.8.7`, `critical-section 1.2.0`, `crossbeam-channel 0.5.16`, `crossbeam-deque 0.8.6`, `crossbeam-epoch 0.9.20`, `crossbeam-queue 0.3.12`, `crossbeam-utils 0.8.21`, `derivative 2.2.0`, `displaydoc 0.2.6`, `either 1.16.0`, `embedded-io 0.4.0`, `embedded-io 0.6.1`, `equivalent 1.0.2`, `errno 0.3.14`, `event-listener 5.4.2`, `event-listener-strategy 0.5.4`, `fastrand 2.4.1`, `filetime 0.2.29`, `find-msvc-tools 0.1.9`, `flate2 1.1.9`, `fnv 1.0.7`, `form_urlencoded 1.2.3`, `futures-lite 2.6.1`, `gif 0.14.2`, `glob 0.3.3`, `hash32 0.2.1`, `hashbrown 0.12.3`, `hashbrown 0.14.5`, `hashbrown 0.15.5`, `hashbrown 0.16.1`, `hashbrown 0.17.1`, `heapless 0.7.17`, `heck 0.5.0`, `hermit-abi 0.5.2`, `html5ever 0.40.1`, `httparse 1.10.1`, `hyper-rustls 0.27.9`, `hyper-tls 0.6.0`, `idna 1.1.0`, `idna_adapter 1.2.2`, `indexmap 1.9.3`, `indexmap 2.14.0`, `itertools 0.14.0`, `js-sys 0.3.102`, `lazy_static 1.5.0`, `linux-raw-sys 0.12.1`, `lock_api 0.4.14`, `log 0.4.33`, `maplit 1.0.2`, `markup5ever 0.40.0`, `mime 0.3.17`, `multimap 0.10.1`, `num 0.4.3`, `num-bigint 0.4.8`, `num-bigint-dig 0.8.6`, `num-complex 0.4.6`, `num-integer 0.1.46`, `num-iter 0.1.45`, `num-rational 0.4.2`, `num-traits 0.2.19`, `once_cell 1.21.4`, `openssl-probe 0.2.1`, `ordered-stream 0.2.0`, `palette 0.7.6`, `palette_derive 0.7.6`, `parking 2.2.1`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `percent-encoding 2.3.2`, `piper 0.2.5`, `pkg-config 0.3.33`, `plain 0.2.3`, `png 0.18.1`, `polling 3.11.0`, `postcard 1.1.3`, `psl-types 2.0.11`, `publicsuffix 2.3.0`, `rayon 1.12.0`, `rayon-core 1.13.0`, `regex 1.12.4`, `regex-automata 0.4.14`, `regex-lite 0.1.9`, `regex-syntax 0.8.11`, `rsa 0.9.10`, `rustc_version 0.4.1`, `rustix 1.1.4`, `rustls 0.23.46`, `rustls-native-certs 0.8.4`, `scopeguard 1.2.0`, `secret-service 5.1.0`, `security-framework 3.7.0`, `security-framework-sys 2.17.0`, `serde_with 3.22.0`, `serde_with_macros 3.22.0`, `servo_arc 0.5.0`, `signal-hook 0.3.18`, `signal-hook-mio 0.2.5`, `signal-hook-registry 1.4.8`, `smallvec 1.15.2`, `smol_str 0.3.6`, `socket2 0.6.4`, `stable_deref_trait 1.2.1`, `string_cache 0.11.0`, `string_cache_codegen 0.11.2`, `symlink 0.1.0`, `syn 1.0.109`, `system-configuration 0.7.0`, `system-configuration-sys 0.6.0`, `tar 0.4.46`, `tempfile 3.27.0`, `tendril 0.5.1`, `thread_local 1.1.9`, `tungstenite 0.24.0`, `unicase 2.9.0`, `unicode-bidi 0.3.18`, `unicode-normalization 0.1.25`, `unicode-properties 0.1.4`, `unicode-segmentation 1.13.3`, `unicode-truncate 2.0.1`, `unicode-width 0.1.14`, `unicode-width 0.2.2`, `unicode-xid 0.2.6`, `url 2.5.9`, `uuid 1.23.5`, `vcpkg 0.2.15`, `version_check 0.9.5`, `wasi 0.11.1+wasi-snapshot-preview1`, `wasip2 1.0.4+wasi-0.2.12`, `wasm-bindgen 0.2.125`, `wasm-bindgen-futures 0.4.75`, `wasm-bindgen-macro 0.2.125`, `wasm-bindgen-macro-support 0.2.125`, `wasm-bindgen-shared 0.2.125`, `web-sys 0.3.102`, `web_atoms 0.3.0`, `weezl 0.1.12`, `wit-bindgen 0.57.1`, `xattr 1.6.1`
 
@@ -13579,7 +13610,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L220
+### L221
 
 Applies to: `crc32fast 1.5.0`
 
@@ -13607,7 +13638,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L221
+### L222
 
 Applies to: `static_assertions 1.1.0`
 
@@ -13635,7 +13666,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L222
+### L223
 
 Applies to: `fsevent-sys 4.1.0`
 
@@ -13663,7 +13694,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L223
+### L224
 
 Applies to: `axum 0.7.9`
 
@@ -13695,7 +13726,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L224
+### L225
 
 Applies to: `zerocopy 0.8.52`, `zerocopy-derive 0.8.52`
 
@@ -13903,7 +13934,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L225
+### L226
 
 Applies to: `autocfg 1.5.1`
 
@@ -13935,7 +13966,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L226
+### L227
 
 Applies to: `derivative 2.2.0`
 
@@ -13961,7 +13992,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L227
+### L228
 
 Applies to: `sqlx 0.8.6`, `sqlx-macros 0.8.6`, `sqlx-macros-core 0.8.6`, `sqlx-mysql 0.8.6`, `sqlx-postgres 0.8.6`
 
@@ -14169,7 +14200,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L228
+### L229
 
 Applies to: `seccompiler 0.5.0`
 
@@ -14202,7 +14233,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### L229
+### L230
 
 Applies to: `digest 0.10.7`, `hmac 0.12.1`
 
@@ -14234,7 +14265,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L230
+### L231
 
 Applies to: `ipnet 2.12.0`
 
@@ -14442,7 +14473,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L231
+### L232
 
 Applies to: `data-encoding 2.11.0`
 
@@ -14471,7 +14502,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L232
+### L233
 
 Applies to: `hex 0.4.3`
 
@@ -14498,7 +14529,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L233
+### L234
 
 Applies to: `lazy_static 1.5.0`, `rayon 1.12.0`, `rayon-core 1.13.0`
 
@@ -14530,7 +14561,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L234
+### L235
 
 Applies to: `core_maths 0.1.1`
 
@@ -14558,7 +14589,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L235
+### L236
 
 Applies to: `streaming-iterator 0.1.9`
 
@@ -14584,7 +14615,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L236
+### L237
 
 Applies to: `zerocopy 0.8.52`, `zerocopy-derive 0.8.52`
 
@@ -14616,7 +14647,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L237
+### L238
 
 Applies to: `zbus 5.17.0`, `zbus_macros 5.17.0`, `zbus_names 4.3.3`, `zvariant 5.13.0`, `zvariant_derive 5.13.0`
 
@@ -14648,7 +14679,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L238
+### L239
 
 Applies to: `untrusted 0.9.0`
 
@@ -14668,7 +14699,7 @@ Applies to: `untrusted 0.9.0`
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### L239
+### L240
 
 Applies to: `adler2 2.0.1`
 
@@ -14687,7 +14718,7 @@ AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### L240
+### L241
 
 Applies to: `color_quant 1.1.0`
 
@@ -14715,7 +14746,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L241
+### L242
 
 Applies to: `mime 0.3.17`
 
@@ -14741,7 +14772,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L242
+### L243
 
 Applies to: `symlink 0.1.0`
 
@@ -14751,7 +14782,7 @@ This project is dual-licensed under the terms of the MIT and Apache (version 2.0
 Copyright (c) 2014 Chris Morgan and the Teepee project developers
 ~~~~
 
-### L243
+### L244
 
 Applies to: `hyper-rustls 0.27.9`, `rustls 0.23.46`, `rustls-native-certs 0.8.4`
 
@@ -14783,7 +14814,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L244
+### L245
 
 Applies to: `rustyline 14.0.0`
 
@@ -14811,7 +14842,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L245
+### L246
 
 Applies to: `tungstenite 0.24.0`
 
@@ -14838,7 +14869,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L246
+### L247
 
 Applies to: `shlex 1.3.0`, `shlex 2.0.1`
 
@@ -14858,7 +14889,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L247
+### L248
 
 Applies to: `async-broadcast 0.7.2`
 
@@ -15055,7 +15086,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L248
+### L249
 
 Applies to: `beef 0.5.2`
 
@@ -15083,7 +15114,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L249
+### L250
 
 Applies to: `signal-hook 0.3.18`, `signal-hook-mio 0.2.5`, `signal-hook-registry 1.4.8`
 
@@ -15115,7 +15146,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L250
+### L251
 
 Applies to: `miniz_oxide 0.8.9`
 
@@ -15146,7 +15177,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L251
+### L252
 
 Applies to: `tokio-rustls 0.26.4`
 
@@ -15354,7 +15385,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L252
+### L253
 
 Applies to: `generic-array 0.14.7`
 
@@ -15382,7 +15413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L253
+### L254
 
 Applies to: `http-body 1.0.1`
 
@@ -15414,7 +15445,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L254
+### L255
 
 Applies to: `hashbrown 0.12.3`, `hashbrown 0.14.5`, `hashbrown 0.15.5`, `hashbrown 0.16.1`, `hashbrown 0.17.1`
 
@@ -15446,7 +15477,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L255
+### L256
 
 Applies to: `convert_case 0.10.0`
 
@@ -15474,7 +15505,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L256
+### L257
 
 Applies to: `hyper-rustls 0.27.9`, `rustls 0.23.46`, `rustls-native-certs 0.8.4`
 
@@ -15496,7 +15527,7 @@ ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ~~~~
 
-### L257
+### L258
 
 Applies to: `android_system_properties 0.1.5`
 
@@ -15523,7 +15554,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L258
+### L259
 
 Applies to: `nu-ansi-term 0.50.3`
 
@@ -15552,7 +15583,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L259
+### L260
 
 Applies to: `foldhash 0.1.5`, `foldhash 0.2.0`
 
@@ -15578,7 +15609,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ~~~~
 
-### L260
+### L261
 
 Applies to: `encoding_rs 0.8.35`
 
@@ -15611,7 +15642,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### L261
+### L262
 
 Applies to: `ppv-lite86 0.2.21`
 
@@ -15643,7 +15674,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L262
+### L263
 
 Applies to: `futures-channel 0.3.32`, `futures-core 0.3.32`, `futures-executor 0.3.32`, `futures-io 0.3.32`, `futures-macro 0.3.32`, `futures-sink 0.3.32`, `futures-task 0.3.32`, `futures-util 0.3.32`
 
@@ -15676,7 +15707,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L263
+### L264
 
 Applies to: `deranged 0.5.8`
 
@@ -15884,7 +15915,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L264
+### L265
 
 Applies to: `sqlx 0.8.6`, `sqlx-macros 0.8.6`, `sqlx-macros-core 0.8.6`, `sqlx-mysql 0.8.6`, `sqlx-postgres 0.8.6`
 
@@ -15916,7 +15947,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L265
+### L266
 
 Applies to: `serde_urlencoded 0.7.1`
 
@@ -15948,7 +15979,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L266
+### L267
 
 Applies to: `apple-native-keyring-store 1.0.1`, `keyring 4.1.4`, `keyring-core 1.0.0`, `windows-native-keyring-store 1.1.0`, `zbus-secret-service-keyring-store 1.0.0`
 
@@ -15980,7 +16011,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L267
+### L268
 
 Applies to: `cobs 0.3.0`
 
@@ -16006,7 +16037,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L268
+### L269
 
 Applies to: `web-time 1.1.0`
 
@@ -16214,7 +16245,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L269
+### L270
 
 Applies to: `zune-core 0.5.3`, `zune-jpeg 0.5.15`
 
@@ -16240,7 +16271,215 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ~~~~
 
-### L270
+### L271
+
+Applies to: `zopfli 0.8.3`
+
+~~~~text
+Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright 2011 Google Inc.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+~~~~
+
+### L272
 
 Applies to: `nix 0.28.0`, `nix 0.31.3`
 
@@ -16268,7 +16507,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L271
+### L273
 
 Applies to: `cfg_aliases 0.1.1`, `cfg_aliases 0.2.1`
 
@@ -16301,7 +16540,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 ---
 ~~~~
 
-### L272
+### L274
 
 Applies to: `ctor 1.0.13`, `link-section 0.19.3`, `linktime-proc-macro 0.2.3`, `tinyvec 1.11.0`
 
@@ -16313,7 +16552,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L273
+### L275
 
 Applies to: `num_threads 0.1.7`
 
@@ -16521,7 +16760,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L274
+### L276
 
 Applies to: `crc 3.4.0`
 
@@ -16549,7 +16788,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L275
+### L277
 
 Applies to: `pulldown-cmark 0.13.6`
 
@@ -16577,7 +16816,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L276
+### L278
 
 Applies to: `vt100 0.16.2`
 
@@ -16605,7 +16844,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L277
+### L279
 
 Applies to: `endian-type 0.1.2`
 
@@ -16633,7 +16872,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L278
+### L280
 
 Applies to: `tokio-macros 2.7.0`
 
@@ -16662,7 +16901,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L279
+### L281
 
 Applies to: `wildmatch 2.6.1`
 
@@ -16690,7 +16929,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L280
+### L282
 
 Applies to: `const_format 0.2.36`, `const_format_proc_macros 0.2.34`
 
@@ -16714,7 +16953,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ~~~~
 
-### L281
+### L283
 
 Applies to: `tokio-native-tls 0.3.1`, `tracing 0.1.44`, `tracing-appender 0.2.5`, `tracing-attributes 0.1.31`, `tracing-core 0.1.36`, `tracing-log 0.2.0`, `tracing-serde 0.2.0`, `tracing-subscriber 0.3.23`
 
@@ -16746,7 +16985,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L282
+### L284
 
 Applies to: `document-features 0.2.12`
 
@@ -16826,7 +17065,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L283
+### L285
 
 Applies to: `num_threads 0.1.7`
 
@@ -16852,7 +17091,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L284
+### L286
 
 Applies to: `rand_pcg 0.10.2`
 
@@ -16885,7 +17124,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L285
+### L287
 
 Applies to: `parking 2.2.1`
 
@@ -16901,7 +17140,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 ~~~~
 
-### L286
+### L288
 
 Applies to: `fnv 1.0.7`
 
@@ -16933,7 +17172,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L287
+### L289
 
 Applies to: `rustls-pki-types 1.14.1`
 
@@ -16965,7 +17204,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L288
+### L290
 
 Applies to: `publicsuffix 2.3.0`
 
@@ -16993,7 +17232,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L289
+### L291
 
 Applies to: `shell-words 1.1.1`
 
@@ -17201,7 +17440,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L290
+### L292
 
 Applies to: `mio 1.2.1`
 
@@ -17227,7 +17466,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L291
+### L293
 
 Applies to: `codex-async-utils 0.0.0`, `codex-execpolicy 0.0.0`, `codex-extension-items 0.0.0`, `codex-protocol 0.0.0`, `codex-utils-cache 0.0.0`, `codex-utils-image 0.0.0`, `codex-utils-path-uri 0.0.0`, `codex-utils-redacted-string 0.0.0`, `codex-utils-string 0.0.0`
 
@@ -17435,7 +17674,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L292
+### L294
 
 Applies to: `cookie 0.18.3`
 
@@ -17644,7 +17883,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L293
+### L295
 
 Applies to: `stringprep 0.1.5`
 
@@ -17670,7 +17909,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L294
+### L296
 
 Applies to: `rand_core 0.10.1`
 
@@ -17686,7 +17925,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ~~~~
 
-### L295
+### L297
 
 Applies to: `foreign-types 0.3.2`, `foreign-types-shared 0.1.1`
 
@@ -17712,7 +17951,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L296
+### L298
 
 Applies to: `ipnet 2.12.0`
 
@@ -17726,7 +17965,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L297
+### L299
 
 Applies to: `libc 0.2.186`
 
@@ -17758,7 +17997,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L298
+### L300
 
 Applies to: `lru-slab 0.1.2`
 
@@ -17772,7 +18011,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L299
+### L301
 
 Applies to: `rand 0.10.2`, `rand 0.8.6`, `rand_chacha 0.3.1`, `rand_core 0.6.4`
 
@@ -17805,7 +18044,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L300
+### L302
 
 Applies to: `shlex 1.3.0`, `shlex 2.0.1`
 
@@ -17833,7 +18072,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L301
+### L303
 
 Applies to: `darling 0.23.0`, `darling_core 0.23.0`, `darling_macro 0.23.0`
 
@@ -17861,7 +18100,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L302
+### L304
 
 Applies to: `embedded-io 0.6.1`
 
@@ -17893,7 +18132,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L303
+### L305
 
 Applies to: `axum-core 0.4.5`
 
@@ -17907,7 +18146,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L304
+### L306
 
 Applies to: `fixed_decimal 0.7.2`, `icu_collections 2.2.0`, `icu_decimal 2.2.0`, `icu_decimal_data 2.2.0`, `icu_locale 2.2.0`, `icu_locale_core 2.2.0`, `icu_locale_data 2.2.0`, `icu_normalizer 2.2.0`, `icu_normalizer_data 2.2.0`, `icu_plurals 2.2.0`, `icu_plurals_data 2.2.0`, `icu_properties 2.2.0`, `icu_properties_data 2.2.0`, `icu_provider 2.2.0`, `icu_segmenter 2.2.0`, `icu_segmenter_data 2.2.0`, `litemap 0.8.2`, `potential_utf 0.1.5`, `tinystr 0.8.3`, `writeable 0.6.3`, `yoke 0.8.3`, `yoke-derive 0.8.2`, `zerofrom 0.1.8`, `zerofrom-derive 0.1.7`, `zerotrie 0.2.4`, `zerovec 0.11.6`, `zerovec-derive 0.11.3`
 
@@ -17960,7 +18199,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ~~~~
 
-### L305
+### L307
 
 Applies to: `chrono 0.4.45`
 
@@ -18206,7 +18445,7 @@ limitations under the License.
 ~~~~
 ~~~~
 
-### L306
+### L308
 
 Applies to: `allocative 0.3.6`, `allocative_derive 0.3.6`, `crc-catalog 2.5.0`, `defmt-parser 1.0.0`, `display_container 0.9.0`, `fxhash 0.2.1`, `lock_free_hashtable 0.1.4`, `pagable 0.4.2`, `pagable_derive 0.4.2`, `r-efi 5.3.0`, `r-efi 6.0.0`, `rama-error 0.3.0-alpha.4`, `rama-macros 0.3.0-alpha.4`, `rama-utils 0.3.0-alpha.4`, `sorted_vector_map 0.2.1`, `starlark 0.14.2`, `starlark_derive 0.14.2`, `starlark_map 0.14.2`, `starlark_syntax 0.14.2`, `static_interner 0.1.3`, `strong_hash 0.1.0`, `strong_hash_derive 0.1.0`, `wasite 0.1.0`, `winapi-i686-pc-windows-gnu 0.4.0`, `winapi-x86_64-pc-windows-gnu 0.4.0`
 
@@ -18414,7 +18653,7 @@ APPENDIX: How to apply the Apache License to your work.
    limitations under the License.
 ~~~~
 
-### L307
+### L309
 
 Applies to: `lru-slab 0.1.2`
 
@@ -18440,7 +18679,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ~~~~
 
-### L308
+### L310
 
 Applies to: `quick-error 2.0.1`
 
@@ -18466,7 +18705,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L309
+### L311
 
 Applies to: `cmp_any 0.8.1`, `dupe 0.9.1`, `dupe_derive 0.9.1`
 
@@ -18494,7 +18733,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L310
+### L312
 
 Applies to: `crossbeam-channel 0.5.16`
 
@@ -19094,7 +19333,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L311
+### L313
 
 Applies to: `webpki-roots 1.0.10`
 
@@ -19162,7 +19401,7 @@ of Data, including for example machine learning models and models'
 insights.
 ~~~~
 
-### L312
+### L314
 
 Applies to: `secret-service 5.1.0`
 
@@ -19194,7 +19433,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L313
+### L315
 
 Applies to: `native-tls 0.2.18`
 
@@ -19220,7 +19459,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L314
+### L316
 
 Applies to: `winreg 0.10.1`
 
@@ -19246,7 +19485,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L315
+### L317
 
 Applies to: `tinyvec_macros 0.1.1`
 
@@ -19274,7 +19513,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L316
+### L318
 
 Applies to: `litrs 1.0.0`
 
@@ -19306,7 +19545,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L317
+### L319
 
 Applies to: `tower 0.5.3`, `tower-layer 0.3.3`, `tower-service 0.3.3`
 
@@ -19338,7 +19577,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L318
+### L320
 
 Applies to: `typenum 1.20.1`
 
@@ -19346,7 +19585,7 @@ Applies to: `typenum 1.20.1`
 MIT OR Apache-2.0
 ~~~~
 
-### L319
+### L321
 
 Applies to: `utf8parse 0.2.2`, `vte 0.15.0`
 
@@ -19378,7 +19617,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L320
+### L322
 
 Applies to: `Inflector 0.11.4`
 
@@ -19410,7 +19649,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### L321
+### L323
 
 Applies to: `crc 3.4.0`
 
@@ -19618,7 +19857,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L322
+### L324
 
 Applies to: `android_system_properties 0.1.5`
 
@@ -19638,7 +19877,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L323
+### L325
 
 Applies to: `enumflags2 0.7.12`
 
@@ -19670,7 +19909,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L324
+### L326
 
 Applies to: `tendril 0.5.1`
 
@@ -19702,7 +19941,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L325
+### L327
 
 Applies to: `bytemuck 1.25.0`, `bytemuck_derive 1.10.2`
 
@@ -19718,7 +19957,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L326
+### L328
 
 Applies to: `kasuari 0.4.12`
 
@@ -19926,7 +20165,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L327
+### L329
 
 Applies to: `debugserver-types 0.5.0`, `schemafy_core 0.5.2`, `schemafy_lib 0.5.2`, `tree-sitter 0.25.10`, `ts-rs 11.1.0`, `ts-rs-macros 11.1.0`, `valuable 0.1.1`
 
@@ -19954,7 +20193,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L328
+### L330
 
 Applies to: `codex-async-utils 0.0.0`, `codex-execpolicy 0.0.0`, `codex-extension-items 0.0.0`, `codex-protocol 0.0.0`, `codex-utils-cache 0.0.0`, `codex-utils-image 0.0.0`, `codex-utils-path-uri 0.0.0`, `codex-utils-redacted-string 0.0.0`, `codex-utils-string 0.0.0`
 
@@ -19967,7 +20206,7 @@ Copyright (c) 2016-2022 Florian Dehau
 Copyright (c) 2023-2025 The Ratatui Developers
 ~~~~
 
-### L329
+### L331
 
 Applies to: `mime_guess 2.0.5`
 
@@ -19995,7 +20234,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L330
+### L332
 
 Applies to: `enumflags2_derive 0.7.12`
 
@@ -20070,7 +20309,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L331
+### L333
 
 Applies to: `tar 0.4.46`
 
@@ -20102,7 +20341,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L332
+### L334
 
 Applies to: `getrandom 0.2.17`, `getrandom 0.3.4`, `getrandom 0.4.3`, `rand_chacha 0.3.1`
 
@@ -20310,7 +20549,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L333
+### L335
 
 Applies to: `line-clipping 0.3.7`
 
@@ -20338,7 +20577,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L334
+### L336
 
 Applies to: `hyper-util 0.1.20`
 
@@ -20364,7 +20603,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L335
+### L337
 
 Applies to: `aes 0.8.4`, `base64ct 1.8.3`, `block-buffer 0.10.4`, `block-padding 0.3.3`, `cbc 0.1.2`, `chacha20 0.10.2`, `cipher 0.4.4`, `const-oid 0.9.6`, `cpufeatures 0.2.17`, `cpufeatures 0.3.1`, `crypto-common 0.1.7`, `der 0.7.10`, `digest 0.10.7`, `hkdf 0.12.4`, `hmac 0.12.1`, `inout 0.1.4`, `md-5 0.10.6`, `pem-rfc7468 0.7.0`, `pkcs1 0.7.5`, `pkcs8 0.10.2`, `sha1 0.10.6`, `sha2 0.10.9`, `signature 2.2.0`, `spki 0.7.3`
 
@@ -20572,7 +20811,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L336
+### L338
 
 Applies to: `atomic-polyfill 1.0.3`
 
@@ -20604,7 +20843,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L337
+### L339
 
 Applies to: `hashlink 0.10.0`
 
@@ -20637,7 +20876,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L338
+### L340
 
 Applies to: `nom 8.0.0`
 
@@ -20664,7 +20903,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L339
+### L341
 
 Applies to: `cpufeatures 0.3.1`
 
@@ -20696,7 +20935,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L340
+### L342
 
 Applies to: `openssl 0.10.81`
 
@@ -20718,7 +20957,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L341
+### L343
 
 Applies to: `miniz_oxide 0.8.9`
 
@@ -20739,7 +20978,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ~~~~
 
-### L342
+### L344
 
 Applies to: `phf 0.14.0`, `phf_codegen 0.14.0`, `phf_generator 0.14.0`, `phf_macros 0.14.0`, `phf_shared 0.14.0`
 
@@ -20766,7 +21005,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L343
+### L345
 
 Applies to: `version_check 0.9.5`
 
@@ -20792,7 +21031,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L344
+### L346
 
 Applies to: `ring 0.17.14`
 
@@ -20808,7 +21047,7 @@ See src/polyfill/once_cell/LICENSE-APACHE and src/polyfill/once_cell/LICENSE-MIT
 for the license to code that was sourced from the once_cell project.
 ~~~~
 
-### L345
+### L347
 
 Applies to: `tower-http 0.5.2`, `tower-http 0.6.11`
 
@@ -20840,7 +21079,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L346
+### L348
 
 Applies to: `constant_time_eq 0.3.1`
 
@@ -20861,7 +21100,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L347
+### L349
 
 Applies to: `system-configuration 0.7.0`, `system-configuration-sys 0.6.0`
 
@@ -20893,7 +21132,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L348
+### L350
 
 Applies to: `hyper-tls 0.6.0`
 
@@ -20919,7 +21158,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L349
+### L351
 
 Applies to: `ppv-lite86 0.2.21`
 
@@ -21127,7 +21366,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L350
+### L352
 
 Applies to: `ratatui-macros 0.7.2`
 
@@ -21154,7 +21393,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L351
+### L353
 
 Applies to: `tree-sitter-language 0.1.7`
 
@@ -21182,7 +21421,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L352
+### L354
 
 Applies to: `lsp-types 0.97.0`, `schemafy 0.5.2`
 
@@ -21210,7 +21449,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L353
+### L355
 
 Applies to: `cbc 0.1.2`
 
@@ -21243,7 +21482,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L354
+### L356
 
 Applies to: `http 1.4.2`
 
@@ -21275,7 +21514,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L355
+### L357
 
 Applies to: `h2 0.4.19`
 
@@ -21307,7 +21546,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L356
+### L358
 
 Applies to: `inotify 0.11.5`, `inotify-sys 0.1.8`
 
@@ -21327,7 +21566,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ~~~~
 
-### L357
+### L359
 
 Applies to: `openssl-macros 0.1.1`
 
@@ -21353,7 +21592,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L358
+### L360
 
 Applies to: `want 0.3.1`
 
@@ -21379,7 +21618,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L359
+### L361
 
 Applies to: `blake3 1.8.2`
 
@@ -21587,7 +21826,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L360
+### L362
 
 Applies to: `either 1.16.0`, `itertools 0.14.0`, `maplit 1.0.2`, `serde_with 3.22.0`, `serde_with_macros 3.22.0`
 
@@ -21619,7 +21858,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L361
+### L363
 
 Applies to: `rustix 1.1.4`
 
@@ -21655,7 +21894,7 @@ is licensed under:
 at your option.
 ~~~~
 
-### L362
+### L364
 
 Applies to: `redox_syscall 0.5.18`, `redox_syscall 0.8.1`
 
@@ -21684,7 +21923,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L363
+### L365
 
 Applies to: `tinyvec_macros 0.1.1`
 
@@ -21892,7 +22131,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L364
+### L366
 
 Applies to: `rand 0.10.2`, `rand 0.8.6`
 
@@ -22075,7 +22314,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 ~~~~
 
-### L365
+### L367
 
 Applies to: `windows 0.58.0`, `windows-core 0.58.0`, `windows-core 0.62.2`, `windows-implement 0.58.0`, `windows-implement 0.60.2`, `windows-interface 0.58.0`, `windows-interface 0.59.3`, `windows-link 0.2.1`, `windows-registry 0.6.1`, `windows-result 0.2.0`, `windows-result 0.4.1`, `windows-strings 0.1.0`, `windows-strings 0.5.1`, `windows-sys 0.48.0`, `windows-sys 0.52.0`, `windows-sys 0.60.2`, `windows-sys 0.61.2`, `windows-targets 0.48.5`, `windows-targets 0.52.6`, `windows-targets 0.53.5`, `windows_aarch64_gnullvm 0.48.5`, `windows_aarch64_gnullvm 0.52.6`, `windows_aarch64_gnullvm 0.53.1`, `windows_aarch64_msvc 0.48.5`, `windows_aarch64_msvc 0.52.6`, `windows_aarch64_msvc 0.53.1`, `windows_i686_gnu 0.48.5`, `windows_i686_gnu 0.52.6`, `windows_i686_gnu 0.53.1`, `windows_i686_gnullvm 0.52.6`, `windows_i686_gnullvm 0.53.1`, `windows_i686_msvc 0.48.5`, `windows_i686_msvc 0.52.6`, `windows_i686_msvc 0.53.1`, `windows_x86_64_gnu 0.48.5`, `windows_x86_64_gnu 0.52.6`, `windows_x86_64_gnu 0.53.1`, `windows_x86_64_gnullvm 0.48.5`, `windows_x86_64_gnullvm 0.52.6`, `windows_x86_64_gnullvm 0.53.1`, `windows_x86_64_msvc 0.48.5`, `windows_x86_64_msvc 0.52.6`, `windows_x86_64_msvc 0.53.1`
 
@@ -22103,7 +22342,7 @@ MIT License
     SOFTWARE
 ~~~~
 
-### L366
+### L368
 
 Applies to: `fancy-regex 0.16.2`
 
@@ -22131,7 +22370,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L367
+### L369
 
 Applies to: `bstr 1.13.1`
 

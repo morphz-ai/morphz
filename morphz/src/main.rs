@@ -396,10 +396,7 @@ async fn main() -> Result<(), AppError> {
         }
         tools
     } else {
-        morphz::host_tools::HostExtensions {
-            tools: Vec::new(),
-            formats: Vec::new(),
-        }
+        morphz::host_tools::HostExtensions::default()
     };
     let mut app_config = resolved.config;
     app_config.session_io.formats.extend(host_tools.formats);
@@ -453,6 +450,9 @@ async fn main() -> Result<(), AppError> {
         .principal_first_seen_cues(trusted_gateway_serve);
     for tool in host_tools.tools {
         runtime_builder = runtime_builder.extra_tool(tool);
+    }
+    for source in host_tools.read_sources {
+        runtime_builder = runtime_builder.read_source(source);
     }
     let bootstrap_runtime = async {
         let runtime = runtime_builder.build().await?;

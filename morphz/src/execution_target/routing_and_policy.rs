@@ -641,10 +641,21 @@ pub fn remote_target_approval_requirement(
         .map(serde_json::from_value::<ApprovalScope>)
         .transpose()?
         .unwrap_or_default();
+    let referenced_path = if tool_name == "read" {
+        object.get("ref").and_then(|reference| {
+            let source = reference.get("source")?.as_str()?;
+            (source == "file" || source.starts_with("workspace:"))
+                .then(|| reference.get("id")?.as_str())
+                .flatten()
+        })
+    } else {
+        None
+    };
     let path = object
         .get("path")
         .or_else(|| object.get("cwd"))
         .and_then(serde_json::Value::as_str)
+        .or(referenced_path)
         .filter(|value| !value.trim().is_empty())
         .map(std::path::PathBuf::from);
     let mut requested = CapabilityDelta::default();

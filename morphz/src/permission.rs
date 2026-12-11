@@ -466,14 +466,22 @@ impl PermissionProfile {
         access: FilesystemAccess,
     ) -> Result<PathDecision, PermissionError> {
         let resolved = self.resolve_candidate(input)?;
+        Ok(self.inspect_resolved_path(resolved, access))
+    }
+
+    fn inspect_resolved_path(
+        &self,
+        resolved: ResolvedPath,
+        access: FilesystemAccess,
+    ) -> PathDecision {
         if resolved.protected {
-            return Ok(PathDecision::Denied(format!(
+            return PathDecision::Denied(format!(
                 "path '{}' matches a non-overridable protected_paths rule",
                 resolved.candidate.display()
-            )));
+            ));
         }
         if self.full_access() && !self.workspace_boundary {
-            return Ok(PathDecision::Allowed(resolved.candidate));
+            return PathDecision::Allowed(resolved.candidate);
         }
         let roots = match access {
             FilesystemAccess::Read => &self.read_roots,
@@ -483,12 +491,12 @@ impl PermissionProfile {
             .iter()
             .any(|root| resolved.resolved_anchor.starts_with(root))
         {
-            Ok(PathDecision::Allowed(resolved.candidate))
+            PathDecision::Allowed(resolved.candidate)
         } else {
-            Ok(PathDecision::NeedsApproval {
+            PathDecision::NeedsApproval {
                 candidate: resolved.candidate,
                 resolved_anchor: resolved.resolved_anchor,
-            })
+            }
         }
     }
 
@@ -902,9 +910,30 @@ impl PermissionBroker {
         tool: &str,
         operation: &str,
     ) -> Result<(PathBuf, Option<ApprovalRequirement>), PermissionError> {
+        let (candidate, _, requirement) =
+            self.approval_for_resolved(input, access, tool, operation)?;
+        Ok((candidate, requirement))
+    }
+
+    pub(crate) fn approval_requirement_for_opened_read(
+        &self,
+        input: &str,
+    ) -> Result<(PathBuf, PathBuf, Option<ApprovalRequirement>), PermissionError> {
+        self.approval_for_resolved(input, FilesystemAccess::Read, "read", "read")
+    }
+
+    fn approval_for_resolved(
+        &self,
+        input: &str,
+        access: FilesystemAccess,
+        tool: &str,
+        operation: &str,
+    ) -> Result<(PathBuf, PathBuf, Option<ApprovalRequirement>), PermissionError> {
         let profile = self.profile();
-        match profile.inspect_path(input, access)? {
-            PathDecision::Allowed(path) => Ok((path, None)),
+        let resolved = profile.resolve_candidate(input)?;
+        let canonical = resolved.resolved_anchor.clone();
+        match profile.inspect_resolved_path(resolved, access) {
+            PathDecision::Allowed(path) => Ok((path, canonical, None)),
             PathDecision::Denied(reason) => Err(reason.into()),
             PathDecision::NeedsApproval {
                 candidate,
@@ -928,6 +957,7 @@ impl PermissionBroker {
                 };
                 Ok((
                     candidate.clone(),
+                    canonical,
                     Some(ApprovalRequirement {
                         action: ApprovalAction::ToolOperation {
                             tool: tool.to_string(),

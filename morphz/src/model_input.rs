@@ -101,11 +101,23 @@ pub async fn load_context_attachment_by_uri(
     context_id: &str,
     raw_uri: &str,
 ) -> Result<(Value, StoredAttachment), ModelInputError> {
+    let item = context_attachment_metadata(events, context_id, None, raw_uri).await?;
+    let loaded = read_stored_attachment(artifact_root, &item).await?;
+    Ok((item, loaded))
+}
+
+pub(crate) async fn context_attachment_metadata(
+    events: &dyn crate::memory::EventStore,
+    context_id: &str,
+    session_id: Option<&str>,
+    raw_uri: &str,
+) -> Result<Value, ModelInputError> {
     let (event_id, attachment_id) = parse_attachment_uri(raw_uri)
         .ok_or_else(|| format!("invalid runtime attachment URI '{raw_uri}'"))?;
     let event = events
         .query(crate::memory::QueryFilter {
             context_id: Some(context_id.to_string()),
+            session_id: session_id.map(str::to_owned),
             event_id: Some(event_id.to_string()),
             latest_k: Some(1),
             ..Default::default()
@@ -129,8 +141,7 @@ pub async fn load_context_attachment_by_uri(
         .ok_or_else(|| {
             format!("attachment '{attachment_id}' does not exist on event '{event_id}'")
         })?;
-    let loaded = read_stored_attachment(artifact_root, &item).await?;
-    Ok((item, loaded))
+    Ok(item)
 }
 
 pub async fn try_load_context_attachment_by_workspace_path(
@@ -1912,6 +1923,23 @@ pub async fn read_stored_attachment(
     read_stored_attachment_from_root(&root, metadata).await
 }
 
+pub(crate) async fn read_stored_attachment_with_budget(
+    configured_root: &Path,
+    metadata: &Value,
+    limit: usize,
+) -> Result<StoredAttachment, ModelInputError> {
+    let size = metadata
+        .get("size_bytes")
+        .and_then(Value::as_u64)
+        .ok_or("missing attachment byte size")?;
+    if size > limit as u64 {
+        return Err(
+            "READ_INPUT_LIMIT: attachment exceeds the native format reader's byte budget".into(),
+        );
+    }
+    read_stored_attachment(configured_root, metadata).await
+}
+
 async fn read_stored_attachment_from_root(
     root: &Path,
     metadata: &Value,
@@ -1940,12 +1968,21 @@ async fn read_stored_attachment_from_root(
         )
         .into());
     }
-    let data = tokio::fs::read(&path).await?;
     let expected_size = metadata
         .get("size_bytes")
         .and_then(Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
         .ok_or("model input attachment is missing a valid size_bytes")?;
+    use tokio::io::AsyncReadExt as _;
+    let file = tokio::fs::File::open(&path).await?;
+    let fs = file.metadata().await?;
+    if !fs.is_file() || fs.len() != expected_size as u64 {
+        return Err(format!("model input attachment '{}' failed size validation", name).into());
+    }
+    let mut data = Vec::new();
+    file.take((expected_size as u64).saturating_add(1))
+        .read_to_end(&mut data)
+        .await?;
     if data.len() != expected_size {
         return Err(format!("model input attachment '{}' failed size validation", name).into());
     }

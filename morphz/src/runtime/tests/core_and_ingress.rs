@@ -2561,7 +2561,13 @@ async fn cloud_config_removes_local_execution_fallback_with_machine_readable_bou
         .unwrap()
         .unwrap();
     assert_eq!(local.status, crate::memory::ExecutionTargetStatus::Online);
-    assert_eq!(local.capabilities, [crate::tool::web_read::CAPABILITY]);
+    assert_eq!(
+        local.capabilities,
+        [
+            crate::tool::resource_read::HOST_CAPABILITY,
+            crate::tool::web_read::CAPABILITY
+        ]
+    );
     assert_eq!(local.metadata["availability"], "runtime_host_only");
 
     let error = runtime
@@ -2777,7 +2783,11 @@ async fn cloud_config_transfer_and_public_read_keep_workspace_tools_disabled() {
     assert_eq!(local.status, crate::memory::ExecutionTargetStatus::Online);
     assert_eq!(
         local.capabilities,
-        [crate::tool::web_read::CAPABILITY, "transfer"]
+        [
+            crate::tool::resource_read::HOST_CAPABILITY,
+            crate::tool::web_read::CAPABILITY,
+            "transfer"
+        ]
     );
     assert_eq!(
         local.metadata["availability"],
@@ -2850,6 +2860,149 @@ async fn cloud_config_transfer_and_public_read_keep_workspace_tools_disabled() {
     assert!(error
         .downcast_ref::<crate::execution_target::ExecutionTargetRequired>()
         .is_some());
+}
+
+#[tokio::test]
+async fn native_attachment_read_uses_one_runtime_job_and_delivers_real_pixels_to_model_input() {
+    struct FixtureClient(tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<String>>>);
+    #[async_trait::async_trait]
+    impl Client for FixtureClient {
+        async fn create_completion(
+            &self,
+            messages: Vec<Message>,
+            _tools: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            let first = self.0.lock().await.take();
+            if let Some(first) = first {
+                let uri = first.await?;
+                return Ok(Response{content:String::new(),tool_calls:vec![ToolCallRepr{id:"native-attachment-crop".into(),r#type:"function".into(),func_name:"read".into(),
+                    arguments:json!({"ref":{"source":"attachment","id":uri},"view":"image","select":{"crop":[1,1,2,2]}}).to_string()
+                }]});
+            }
+            let attachment = messages
+                .iter()
+                .filter_map(crate::llm::model_attachments)
+                .flatten()
+                .find(|value| value.name == "image-preview.png")
+                .expect("derived pixels did not reach the next inference");
+            use base64::Engine as _;
+            let loaded =
+                base64::engine::general_purpose::STANDARD.decode(attachment.data_base64)?;
+            let pixels = image::load_from_memory(&loaded)?.to_rgb8();
+            assert_eq!(pixels.dimensions(), (2, 2));
+            assert_eq!(pixels.get_pixel(1, 1).0, [18, 97, 202]);
+            Ok(Response {
+                content: "verified original attachment pixels".into(),
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+    let artifacts = tempfile::tempdir().unwrap();
+    let database = TempSqliteDb::new().unwrap();
+    let mut config = AppConfig::default();
+    config.execution_targets.local_enabled = false;
+    config.orchestrator.session_posture.enabled = false;
+    config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
+    let (reference, bound) = tokio::sync::oneshot::channel();
+    let runtime = MorphzRuntime::builder(
+        config,
+        Arc::new(FixtureClient(tokio::sync::Mutex::new(Some(bound)))),
+    )
+    .database_path(database.path().to_string_lossy())
+    .tool_policy(RuntimeToolPolicy {
+        context_only: false,
+        coding_eval: true,
+    })
+    .build()
+    .await
+    .unwrap();
+    runtime.start().await.unwrap();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "native-attachment-scope".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            title: "Native attachment fixture".into(),
+            parent_session_id: None,
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([18, 97, 202])))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    let sent = session
+        .send_as_principal_with_options(
+            "Read the enclosed original",
+            "User-Test",
+            runtime.identity().principal_id.clone(),
+            None,
+            SessionMessageOptions {
+                attachments: vec![MessageAttachmentInput {
+                    name: "original.png".into(),
+                    media_type: "image/png".into(),
+                    data: bytes.into_inner(),
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let event = runtime
+        .query_events(QueryFilter {
+            context_id: Some(runtime.identity().context_id.clone()),
+            event_id: Some(sent.event_id.clone()),
+            latest_k: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let refs = crate::model_input::public_attachment_references(
+        event.payload["attachments"].as_array().unwrap(),
+        &event.id,
+    );
+    let uri = refs[0]["uri"].as_str().unwrap().to_owned();
+    assert!(crate::model_input::context_attachment_metadata(
+        runtime.inner.store.as_ref(),
+        &runtime.identity().context_id,
+        Some("different-session"),
+        &uri
+    )
+    .await
+    .is_err());
+    reference.send(uri).unwrap();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(20), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        response.payload["text"],
+        "verified original attachment pixels"
+    );
+    let thread = runtime
+        .inner
+        .store
+        .get_thread_by_root(&sent.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs = runtime
+        .list_execution_jobs(crate::memory::ExecutionJobFilter {
+            thread_id: Some(thread.id),
+            tool_name: Some("read".into()),
+            include_terminal: true,
+            limit: Some(4),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].target_id, "target-default");
+    assert_eq!(jobs[0].status, crate::memory::ExecutionJobStatus::Succeeded);
 }
 
 #[tokio::test]
@@ -3812,6 +3965,7 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
         local.capabilities,
         vec![
             "host_morphz".to_string(),
+            crate::tool::resource_read::HOST_CAPABILITY.to_string(),
             crate::tool::web_read::CAPABILITY.to_string(),
             "transfer".to_string(),
         ]

@@ -31,10 +31,9 @@ list_files/search → read → edit/write → file_change → exec(test) → con
 
 Agent 后续修改既有文件时必须把该 SHA-256 传给 `edit.expected_sha256` 或 `write.expected_sha256`。如果文件在读取后发生变化，Runtime 拒绝写入，要求 Agent 重新读取，而不是覆盖并发修改。
 
-长文件应优先使用：
-
-- `query/context_lines/max_matches` 查找窄证据；
-- `start_line/end_line` 精确分页。
+小文件（最多 512 KiB）保留 SHA-256、字符偏移、行范围和字面查询。正文较大的文件
+返回版本绑定的字节位置，请直接传回结果中的 `next`；不会为一页正文计算整份文件摘要。
+文件版本和 `expected_sha256` 各有用途：前者用来续读，后者用于写入前校验。
 
 ### 公共网页
 
@@ -53,9 +52,11 @@ Agent 后续修改既有文件时必须把该 SHA-256 传给 `edit.expected_sha2
 
 网页默认只使用公开目的地的标准 HTTP(S) 端口，不携带登录凭据或浏览器 Cookie，
 也不使用系统代理。服从 Runtime 网络权限；需要时按一次读取审批。不运行网页
-脚本、不自动回退到浏览器。登录页、站点拒绝、空壳页面、非文本资源（例如 PDF）
-以及下载超过预算会返回明确错误。需要读登录页面时沿用内置浏览器，不把登录态
-交给 `read`。Platform 要为自己的资源提供 `read` 扩展，可另行注册。
+脚本、不自动回退到浏览器。登录页、站点拒绝、空壳页面或超预算会返回明确错误。
+直接指向图片、PDF、表格、Office、压缩包或常见媒体的链接可使用相应视图；
+公网格式解码接受最多 32 MiB 的完整响应。显式 `bytes` 视图使用强 ETag 和
+HTTP Range，只读取所需字节，站点忽略 Range 或版本改变时失败，不改为下载全文件。
+详细契约、节点能力和 Host 注册见[原生 Read](architecture/native_resource_read.md)。
 
 ## 3. Edit
 

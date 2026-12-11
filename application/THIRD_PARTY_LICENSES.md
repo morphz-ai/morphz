@@ -9,76 +9,76 @@ This bundle covers locked production npm dependencies and the Electron package u
 
 | Package | Declared license | Included texts |
 |---|---|---|
-| `@alloc/quick-lru 5.3.0` | `MIT` | L110 |
+| `@alloc/quick-lru 5.3.0` | `MIT` | L111 |
 | `@aws-sdk/checksums 3.1001.1` | `Apache-2.0` | L024 |
-| `@aws-sdk/client-s3 3.1141.0` | `Apache-2.0` | L122 |
-| `@aws-sdk/core 3.978.1` | `Apache-2.0` | L142 |
-| `@aws-sdk/credential-provider-env 3.972.72` | `Apache-2.0` | L122 |
-| `@aws-sdk/credential-provider-http 3.972.74` | `Apache-2.0` | L114 |
-| `@aws-sdk/credential-provider-ini 3.973.17` | `Apache-2.0` | L122 |
-| `@aws-sdk/credential-provider-login 3.972.79` | `Apache-2.0` | L114 |
-| `@aws-sdk/credential-provider-node 3.972.84` | `Apache-2.0` | L122 |
+| `@aws-sdk/client-s3 3.1141.0` | `Apache-2.0` | L123 |
+| `@aws-sdk/core 3.978.1` | `Apache-2.0` | L143 |
+| `@aws-sdk/credential-provider-env 3.972.72` | `Apache-2.0` | L123 |
+| `@aws-sdk/credential-provider-http 3.972.74` | `Apache-2.0` | L115 |
+| `@aws-sdk/credential-provider-ini 3.973.17` | `Apache-2.0` | L123 |
+| `@aws-sdk/credential-provider-login 3.972.79` | `Apache-2.0` | L115 |
+| `@aws-sdk/credential-provider-node 3.972.84` | `Apache-2.0` | L123 |
 | `@aws-sdk/credential-provider-process 3.972.72` | `Apache-2.0` | L024 |
 | `@aws-sdk/credential-provider-sso 3.973.16` | `Apache-2.0` | L024 |
 | `@aws-sdk/credential-provider-web-identity 3.972.78` | `Apache-2.0` | L024 |
 | `@aws-sdk/middleware-sdk-s3 3.972.77` | `Apache-2.0` | L024 |
-| `@aws-sdk/nested-clients 3.997.46` | `Apache-2.0` | L114 |
+| `@aws-sdk/nested-clients 3.997.46` | `Apache-2.0` | L115 |
 | `@aws-sdk/signature-v4-multi-region 3.996.47` | `Apache-2.0` | L024 |
-| `@aws-sdk/token-providers 3.1138.0` | `Apache-2.0` | L122 |
-| `@aws-sdk/types 3.974.6` | `Apache-2.0` | L122 |
-| `@aws-sdk/xml-builder 3.972.41` | `Apache-2.0` | L122 |
+| `@aws-sdk/token-providers 3.1138.0` | `Apache-2.0` | L123 |
+| `@aws-sdk/types 3.974.6` | `Apache-2.0` | L123 |
+| `@aws-sdk/xml-builder 3.972.41` | `Apache-2.0` | L123 |
 | `@aws/lambda-invoke-store 0.3.0` | `Apache-2.0` | L069 |
-| `@emnapi/runtime 1.11.3` | `MIT` | L145 |
+| `@emnapi/runtime 1.11.3` | `MIT` | L146 |
 | `@floating-ui/core 1.8.0` | `MIT` | L056 |
 | `@floating-ui/utils 0.2.12` | `MIT` | L056 |
-| `@img/colour 1.1.0` | `MIT` | L125 |
-| `@img/sharp-darwin-arm64 0.35.5` | `Apache-2.0` | L080, L088 |
-| `@img/sharp-darwin-x64 0.35.5` | `Apache-2.0` | L088, L118 |
-| `@img/sharp-freebsd-wasm32 0.35.5` | `Apache-2.0` | L068, L088 |
-| `@img/sharp-libvips-darwin-arm64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-darwin-x64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linux-arm 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linux-arm64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linux-ppc64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linux-riscv64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linux-s390x 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linux-x64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linuxmusl-arm64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-libvips-linuxmusl-x64 1.3.4` | `LGPL-3.0-or-later` | L028, L098, L116 |
-| `@img/sharp-linux-arm 0.35.5` | `Apache-2.0` | L052, L088 |
-| `@img/sharp-linux-arm64 0.35.5` | `Apache-2.0` | L088, L146 |
-| `@img/sharp-linux-ppc64 0.35.5` | `Apache-2.0` | L088, L136 |
-| `@img/sharp-linux-riscv64 0.35.5` | `Apache-2.0` | L060, L088 |
-| `@img/sharp-linux-s390x 0.35.5` | `Apache-2.0` | L036, L088 |
-| `@img/sharp-linux-x64 0.35.5` | `Apache-2.0` | L037, L088 |
-| `@img/sharp-linuxmusl-arm64 0.35.5` | `Apache-2.0` | L088, L107 |
-| `@img/sharp-linuxmusl-x64 0.35.5` | `Apache-2.0` | L088, L153 |
-| `@img/sharp-wasm32 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later AND MIT` | L014, L028, L042, L088, L095, L116 |
-| `@img/sharp-webcontainers-wasm32 0.35.5` | `Apache-2.0` | L087, L088 |
-| `@img/sharp-win32-arm64 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later` | L028, L088, L111, L116 |
-| `@img/sharp-win32-ia32 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later` | L028, L049, L088, L116 |
-| `@img/sharp-win32-x64 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later` | L028, L073, L088, L116 |
+| `@img/colour 1.1.0` | `MIT` | L126 |
+| `@img/sharp-darwin-arm64 0.35.5` | `Apache-2.0` | L081, L089 |
+| `@img/sharp-darwin-x64 0.35.5` | `Apache-2.0` | L089, L119 |
+| `@img/sharp-freebsd-wasm32 0.35.5` | `Apache-2.0` | L068, L089 |
+| `@img/sharp-libvips-darwin-arm64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-darwin-x64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linux-arm 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linux-arm64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linux-ppc64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linux-riscv64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linux-s390x 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linux-x64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linuxmusl-arm64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-libvips-linuxmusl-x64 1.3.4` | `LGPL-3.0-or-later` | L028, L099, L117 |
+| `@img/sharp-linux-arm 0.35.5` | `Apache-2.0` | L052, L089 |
+| `@img/sharp-linux-arm64 0.35.5` | `Apache-2.0` | L089, L147 |
+| `@img/sharp-linux-ppc64 0.35.5` | `Apache-2.0` | L089, L137 |
+| `@img/sharp-linux-riscv64 0.35.5` | `Apache-2.0` | L060, L089 |
+| `@img/sharp-linux-s390x 0.35.5` | `Apache-2.0` | L036, L089 |
+| `@img/sharp-linux-x64 0.35.5` | `Apache-2.0` | L037, L089 |
+| `@img/sharp-linuxmusl-arm64 0.35.5` | `Apache-2.0` | L089, L108 |
+| `@img/sharp-linuxmusl-x64 0.35.5` | `Apache-2.0` | L089, L154 |
+| `@img/sharp-wasm32 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later AND MIT` | L014, L028, L042, L089, L096, L117 |
+| `@img/sharp-webcontainers-wasm32 0.35.5` | `Apache-2.0` | L088, L089 |
+| `@img/sharp-win32-arm64 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later` | L028, L089, L112, L117 |
+| `@img/sharp-win32-ia32 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later` | L028, L049, L089, L117 |
+| `@img/sharp-win32-x64 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later` | L028, L074, L089, L117 |
 | `@jitl/quickjs-ffi-types 0.32.0` | `MIT` | L045 |
-| `@jitl/quickjs-wasmfile-release-sync 0.32.0` | `MIT` | L083 |
-| `@jridgewell/gen-mapping 0.3.13` | `MIT` | L079 |
-| `@jridgewell/remapping 2.3.5` | `MIT` | L079 |
-| `@jridgewell/resolve-uri 3.1.3` | `MIT` | L100 |
-| `@jridgewell/sourcemap-codec 1.6.0` | `MIT` | L079 |
-| `@jridgewell/trace-mapping 0.3.31` | `MIT` | L079 |
-| `@napi-rs/canvas 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-android-arm64 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-darwin-arm64 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-darwin-x64 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-linux-arm-gnueabihf 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-linux-arm64-gnu 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-linux-arm64-musl 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-linux-riscv64-gnu 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-linux-x64-gnu 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-linux-x64-musl 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-win32-arm64-msvc 1.0.8` | `MIT` | L127 |
-| `@napi-rs/canvas-win32-x64-msvc 1.0.8` | `MIT` | L127 |
+| `@jitl/quickjs-wasmfile-release-sync 0.32.0` | `MIT` | L084 |
+| `@jridgewell/gen-mapping 0.3.13` | `MIT` | L080 |
+| `@jridgewell/remapping 2.3.5` | `MIT` | L080 |
+| `@jridgewell/resolve-uri 3.1.3` | `MIT` | L101 |
+| `@jridgewell/sourcemap-codec 1.6.0` | `MIT` | L080 |
+| `@jridgewell/trace-mapping 0.3.31` | `MIT` | L080 |
+| `@napi-rs/canvas 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-android-arm64 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-darwin-arm64 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-darwin-x64 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-linux-arm-gnueabihf 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-linux-arm64-gnu 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-linux-arm64-musl 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-linux-riscv64-gnu 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-linux-x64-gnu 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-linux-x64-musl 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-win32-arm64-msvc 1.0.8` | `MIT` | L128 |
+| `@napi-rs/canvas-win32-x64-msvc 1.0.8` | `MIT` | L128 |
 | `@noble/hashes 2.5.0` | `MIT` | L040 |
-| `@paddleocr/paddleocr-js 0.4.2` | `Apache-2.0` | L119 |
+| `@paddleocr/paddleocr-js 0.4.2` | `Apache-2.0` | L120 |
 | `@protobufjs/aspromise 1.1.2` | `BSD-3-Clause` | L043 |
 | `@protobufjs/base64 1.1.2` | `BSD-3-Clause` | L043 |
 | `@protobufjs/codegen 2.0.5` | `BSD-3-Clause` | L043 |
@@ -89,101 +89,103 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `@protobufjs/pool 1.1.0` | `BSD-3-Clause` | L043 |
 | `@protobufjs/utf8 1.1.2` | `BSD-3-Clause` | L043 |
 | `@smithy/core 3.35.0` | `Apache-2.0` | L024 |
-| `@smithy/credential-provider-imds 4.5.2` | `Apache-2.0` | L122 |
-| `@smithy/fetch-http-handler 5.8.0` | `Apache-2.0` | L122 |
-| `@smithy/node-http-handler 4.12.1` | `Apache-2.0` | L122 |
-| `@smithy/signature-v4 5.7.4` | `Apache-2.0` | L122 |
+| `@smithy/credential-provider-imds 4.5.2` | `Apache-2.0` | L123 |
+| `@smithy/fetch-http-handler 5.8.0` | `Apache-2.0` | L123 |
+| `@smithy/node-http-handler 4.12.1` | `Apache-2.0` | L123 |
+| `@smithy/signature-v4 5.7.4` | `Apache-2.0` | L123 |
 | `@smithy/types 4.19.0` | `Apache-2.0` | L024 |
-| `@tailwindcss/node 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-android-arm64 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-darwin-arm64 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-darwin-x64 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-freebsd-x64 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-linux-arm-gnueabihf 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-linux-arm64-gnu 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-linux-arm64-musl 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-linux-x64-gnu 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-linux-x64-musl 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-wasm32-wasi 4.2.1` | `MIT` | L005, L066, L145 |
-| `@tailwindcss/oxide-win32-arm64-msvc 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/oxide-win32-x64-msvc 4.2.1` | `MIT` | L154 |
-| `@tailwindcss/postcss 4.2.1` | `MIT` | L154 |
+| `@tailwindcss/node 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-android-arm64 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-darwin-arm64 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-darwin-x64 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-freebsd-x64 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-linux-arm-gnueabihf 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-linux-arm64-gnu 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-linux-arm64-musl 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-linux-x64-gnu 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-linux-x64-musl 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-wasm32-wasi 4.2.1` | `MIT` | L005, L066, L146 |
+| `@tailwindcss/oxide-win32-arm64-msvc 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/oxide-win32-x64-msvc 4.2.1` | `MIT` | L155 |
+| `@tailwindcss/postcss 4.2.1` | `MIT` | L155 |
 | `@techstark/opencv-js 4.10.0-release.1` | `Apache-2.0` | L018 |
-| `@types/debug 4.1.13` | `MIT` | L157 |
-| `@types/estree 1.0.9` | `MIT` | L157 |
-| `@types/estree-jsx 1.0.5` | `MIT` | L157 |
-| `@types/hast 3.0.5` | `MIT` | L157 |
-| `@types/mdast 4.0.4` | `MIT` | L157 |
-| `@types/ms 2.1.0` | `MIT` | L157 |
-| `@types/node 24.13.3` | `MIT` | L157 |
-| `@types/react 19.2.18` | `MIT` | L157 |
-| `@types/unist 2.0.11` | `MIT` | L157 |
-| `@types/unist 3.0.3` | `MIT` | L157 |
+| `@types/debug 4.1.13` | `MIT` | L158 |
+| `@types/dom-mediacapture-transform 0.1.12` | `MIT` | L158 |
+| `@types/dom-webcodecs 0.1.13` | `MIT` | L158 |
+| `@types/estree 1.0.9` | `MIT` | L158 |
+| `@types/estree-jsx 1.0.5` | `MIT` | L158 |
+| `@types/hast 3.0.5` | `MIT` | L158 |
+| `@types/mdast 4.0.4` | `MIT` | L158 |
+| `@types/ms 2.1.0` | `MIT` | L158 |
+| `@types/node 24.13.3` | `MIT` | L158 |
+| `@types/react 19.2.18` | `MIT` | L158 |
+| `@types/unist 2.0.11` | `MIT` | L158 |
+| `@types/unist 3.0.3` | `MIT` | L158 |
 | `@ungap/structured-clone 1.4.0` | `ISC` | L017 |
 | `@xmldom/xmldom 0.8.15` | `MIT` | L051 |
 | `@xmldom/xmldom 0.9.12` | `MIT` | L051 |
 | `@xterm/xterm 6.0.0` | `MIT` | L027 |
-| `Catppuccin palette snapshot-2026-10-16` | `MIT` | L121 |
-| `argparse 2.0.1` | `Python-2.0` | L074 |
-| `bail 2.0.2` | `MIT` | L106 |
-| `base64-js 1.5.1` | `MIT` | L113 |
-| `bluebird 3.4.7` | `MIT` | L128 |
+| `Catppuccin palette snapshot-2026-10-16` | `MIT` | L122 |
+| `argparse 2.0.1` | `Python-2.0` | L075 |
+| `bail 2.0.2` | `MIT` | L107 |
+| `base64-js 1.5.1` | `MIT` | L114 |
+| `bluebird 3.4.7` | `MIT` | L129 |
 | `bowser 2.14.1` | `MIT` | L001 |
-| `ccount 2.0.1` | `MIT` | L106 |
-| `character-entities 2.0.2` | `MIT` | L106 |
-| `character-entities-html4 2.1.0` | `MIT` | L106 |
-| `character-entities-legacy 3.0.0` | `MIT` | L106 |
-| `character-reference-invalid 2.0.1` | `MIT` | L106 |
-| `class-variance-authority 0.7.1` | `Apache-2.0` | L104 |
-| `clipper-lib 6.4.2` | `BSL` | L023, L075 |
+| `ccount 2.0.1` | `MIT` | L107 |
+| `character-entities 2.0.2` | `MIT` | L107 |
+| `character-entities-html4 2.1.0` | `MIT` | L107 |
+| `character-entities-legacy 3.0.0` | `MIT` | L107 |
+| `character-reference-invalid 2.0.1` | `MIT` | L107 |
+| `class-variance-authority 0.7.1` | `Apache-2.0` | L105 |
+| `clipper-lib 6.4.2` | `BSL` | L023, L076 |
 | `clsx 2.1.1` | `MIT` | L031 |
-| `comma-separated-tokens 2.0.3` | `MIT` | L123 |
-| `core-util-is 1.0.3` | `MIT` | L076 |
+| `comma-separated-tokens 2.0.3` | `MIT` | L124 |
+| `core-util-is 1.0.3` | `MIT` | L077 |
 | `csstype 3.2.3` | `MIT` | L054 |
 | `dayjs 1.11.23` | `MIT` | L009 |
-| `debug 4.4.3` | `MIT` | L124 |
-| `decode-named-character-reference 1.3.0` | `MIT` | L141 |
-| `dequal 2.0.3` | `MIT` | L117 |
+| `debug 4.4.3` | `MIT` | L125 |
+| `decode-named-character-reference 1.3.0` | `MIT` | L142 |
+| `dequal 2.0.3` | `MIT` | L118 |
 | `detect-libc 2.1.2` | `Apache-2.0` | L057 |
 | `devlop 1.1.0` | `MIT` | L012 |
-| `dingbat-to-unicode 1.0.2` | `BSD-2-Clause` | L148 |
-| `dom-serializer 3.1.1` | `MIT` | L085 |
+| `dingbat-to-unicode 1.0.2` | `BSD-2-Clause` | L149 |
+| `dom-serializer 3.1.1` | `MIT` | L086 |
 | `domelementtype 3.0.0` | `BSD-2-Clause` | L004 |
 | `domhandler 6.0.1` | `BSD-2-Clause` | L004 |
 | `domutils 4.0.2` | `BSD-2-Clause` | L004 |
-| `duck 0.1.12` | `BSD` | L082 |
+| `duck 0.1.12` | `BSD` | L083 |
 | `electron 44.9.3` | `MIT` | L029 |
 | `enhanced-resolve 5.27.2` | `MIT` | L019 |
 | `entities 8.1.0` | `BSD-2-Clause` | L004 |
 | `escape-string-regexp 4.0.0` | `MIT` | L008 |
 | `escape-string-regexp 5.0.0` | `MIT` | L008 |
 | `estree-util-is-identifier-name 3.0.0` | `MIT` | L006 |
-| `extend 3.0.2` | `MIT` | L096 |
+| `extend 3.0.2` | `MIT` | L097 |
 | `flatbuffers 25.9.23` | `Apache-2.0` | L018 |
 | `get-east-asian-width 1.6.0` | `MIT` | L008 |
 | `graceful-fs 4.2.11` | `ISC` | L063 |
 | `guid-typescript 1.0.9` | `ISC` | L070 |
-| `hast-util-to-html 9.0.5` | `MIT` | L141 |
-| `hast-util-to-jsx-runtime 2.3.6` | `MIT` | L141 |
-| `hast-util-whitespace 3.0.0` | `MIT` | L123 |
+| `hast-util-to-html 9.0.5` | `MIT` | L142 |
+| `hast-util-to-jsx-runtime 2.3.6` | `MIT` | L142 |
+| `hast-util-whitespace 3.0.0` | `MIT` | L124 |
 | `html-url-attributes 3.0.1` | `MIT` | L022 |
-| `html-void-elements 3.0.0` | `MIT` | L123 |
-| `htmlparser2 12.0.0` | `MIT` | L072 |
-| `immediate 3.0.6` | `MIT` | L147 |
+| `html-void-elements 3.0.0` | `MIT` | L124 |
+| `htmlparser2 12.0.0` | `MIT` | L073 |
+| `immediate 3.0.6` | `MIT` | L148 |
 | `inherits 2.0.4` | `ISC` | L030 |
-| `inline-style-parser 0.2.7` | `MIT` | L086 |
-| `is-alphabetical 2.0.1` | `MIT` | L123 |
-| `is-alphanumerical 2.0.1` | `MIT` | L123 |
-| `is-decimal 2.0.1` | `MIT` | L123 |
-| `is-hexadecimal 2.0.1` | `MIT` | L123 |
+| `inline-style-parser 0.2.7` | `MIT` | L087 |
+| `is-alphabetical 2.0.1` | `MIT` | L124 |
+| `is-alphanumerical 2.0.1` | `MIT` | L124 |
+| `is-decimal 2.0.1` | `MIT` | L124 |
+| `is-hexadecimal 2.0.1` | `MIT` | L124 |
 | `is-plain-obj 4.1.0` | `MIT` | L008 |
 | `is-plain-object 5.1.0` | `MIT` | L007 |
-| `isarray 1.0.0` | `MIT` | L130 |
-| `jiti 2.7.0` | `MIT` | L150 |
-| `js-yaml 4.3.2` | `MIT` | L102 |
+| `isarray 1.0.0` | `MIT` | L131 |
+| `jiti 2.7.0` | `MIT` | L151 |
+| `js-yaml 4.3.2` | `MIT` | L103 |
 | `jszip 3.10.2` | `(MIT OR GPL-3.0-or-later)` | L050 |
-| `launder 1.7.2` | `MIT` | L109 |
+| `launder 1.7.2` | `MIT` | L110 |
 | `lie 3.3.0` | `MIT` | L002 |
 | `lightningcss 1.31.1` | `MPL-2.0` | L047 |
 | `lightningcss-android-arm64 1.31.1` | `MPL-2.0` | L047 |
@@ -200,136 +202,137 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `linkify-it 6.1.0` | `MIT` | L053 |
 | `long 5.3.2` | `Apache-2.0` | L018 |
 | `longest-streak 3.1.0` | `MIT` | L038 |
-| `lop 0.4.2` | `BSD-2-Clause` | L082 |
-| `lucide-react 1.42.0` | `ISC` | L143 |
-| `magic-string 0.30.21` | `MIT` | L112 |
-| `mammoth 1.12.3` | `BSD-2-Clause` | L082 |
-| `markdown-table 3.0.4` | `MIT` | L141 |
-| `mdast-util-find-and-replace 3.0.2` | `MIT` | L141 |
-| `mdast-util-from-markdown 2.0.3` | `MIT` | L141 |
-| `mdast-util-gfm 3.1.0` | `MIT` | L141 |
+| `lop 0.4.2` | `BSD-2-Clause` | L083 |
+| `lucide-react 1.42.0` | `ISC` | L144 |
+| `magic-string 0.30.21` | `MIT` | L113 |
+| `mammoth 1.12.3` | `BSD-2-Clause` | L083 |
+| `markdown-table 3.0.4` | `MIT` | L142 |
+| `mdast-util-find-and-replace 3.0.2` | `MIT` | L142 |
+| `mdast-util-from-markdown 2.0.3` | `MIT` | L142 |
+| `mdast-util-gfm 3.1.0` | `MIT` | L142 |
 | `mdast-util-gfm-autolink-literal 2.0.1` | `MIT` | L006 |
-| `mdast-util-gfm-footnote 2.1.0` | `MIT` | L141 |
+| `mdast-util-gfm-footnote 2.1.0` | `MIT` | L142 |
 | `mdast-util-gfm-strikethrough 2.0.0` | `MIT` | L006 |
 | `mdast-util-gfm-table 2.0.0` | `MIT` | L006 |
 | `mdast-util-gfm-task-list-item 2.0.0` | `MIT` | L006 |
 | `mdast-util-mdx-expression 2.0.1` | `MIT` | L006 |
 | `mdast-util-mdx-jsx 3.2.0` | `MIT` | L006 |
 | `mdast-util-mdxjs-esm 2.0.1` | `MIT` | L006 |
-| `mdast-util-phrasing 4.1.0` | `MIT` | L131 |
-| `mdast-util-to-hast 13.2.1` | `MIT` | L123 |
-| `mdast-util-to-markdown 2.1.2` | `MIT` | L141 |
-| `mdast-util-to-markdown-cjk-friendly 1.0.0` | `MIT` | L092 |
-| `mdast-util-to-string 4.0.0` | `MIT` | L106 |
-| `micromark 4.0.2` | `MIT` | L141 |
-| `micromark-core-commonmark 2.0.3` | `MIT` | L141 |
-| `micromark-extension-cjk-friendly 2.0.1` | `MIT` | L105 |
+| `mdast-util-phrasing 4.1.0` | `MIT` | L132 |
+| `mdast-util-to-hast 13.2.1` | `MIT` | L124 |
+| `mdast-util-to-markdown 2.1.2` | `MIT` | L142 |
+| `mdast-util-to-markdown-cjk-friendly 1.0.0` | `MIT` | L093 |
+| `mdast-util-to-string 4.0.0` | `MIT` | L107 |
+| `mediabunny 1.66.7` | `MPL-2.0` | L071 |
+| `micromark 4.0.2` | `MIT` | L142 |
+| `micromark-core-commonmark 2.0.3` | `MIT` | L142 |
+| `micromark-extension-cjk-friendly 2.0.1` | `MIT` | L106 |
 | `micromark-extension-cjk-friendly-util 3.0.1` | `MIT` | L035 |
 | `micromark-extension-gfm 3.0.0` | `MIT` | L006 |
 | `micromark-extension-gfm-autolink-literal 2.1.0` | `MIT` | L006 |
 | `micromark-extension-gfm-footnote 2.1.0` | `MIT` | L044 |
 | `micromark-extension-gfm-strikethrough 2.1.0` | `MIT` | L006 |
-| `micromark-extension-gfm-table 2.1.1` | `MIT` | L141 |
+| `micromark-extension-gfm-table 2.1.1` | `MIT` | L142 |
 | `micromark-extension-gfm-tagfilter 2.0.0` | `MIT` | L006 |
 | `micromark-extension-gfm-task-list-item 2.1.0` | `MIT` | L006 |
-| `micromark-factory-destination 2.0.1` | `MIT` | L141 |
-| `micromark-factory-label 2.0.1` | `MIT` | L141 |
-| `micromark-factory-space 2.0.1` | `MIT` | L141 |
-| `micromark-factory-title 2.0.1` | `MIT` | L141 |
-| `micromark-factory-whitespace 2.0.1` | `MIT` | L141 |
-| `micromark-util-character 2.1.1` | `MIT` | L141 |
-| `micromark-util-chunked 2.0.1` | `MIT` | L141 |
-| `micromark-util-classify-character 2.0.1` | `MIT` | L141 |
-| `micromark-util-combine-extensions 2.0.1` | `MIT` | L141 |
-| `micromark-util-decode-numeric-character-reference 2.0.2` | `MIT` | L141 |
-| `micromark-util-decode-string 2.0.1` | `MIT` | L141 |
-| `micromark-util-encode 2.0.1` | `MIT` | L141 |
-| `micromark-util-html-tag-name 2.0.1` | `MIT` | L141 |
-| `micromark-util-normalize-identifier 2.0.1` | `MIT` | L141 |
-| `micromark-util-resolve-all 2.0.1` | `MIT` | L141 |
-| `micromark-util-sanitize-uri 2.0.1` | `MIT` | L141 |
-| `micromark-util-subtokenize 2.1.0` | `MIT` | L141 |
-| `micromark-util-symbol 2.0.1` | `MIT` | L141 |
-| `micromark-util-types 2.0.2` | `MIT` | L141 |
-| `ms 2.1.3` | `MIT` | L137 |
+| `micromark-factory-destination 2.0.1` | `MIT` | L142 |
+| `micromark-factory-label 2.0.1` | `MIT` | L142 |
+| `micromark-factory-space 2.0.1` | `MIT` | L142 |
+| `micromark-factory-title 2.0.1` | `MIT` | L142 |
+| `micromark-factory-whitespace 2.0.1` | `MIT` | L142 |
+| `micromark-util-character 2.1.1` | `MIT` | L142 |
+| `micromark-util-chunked 2.0.1` | `MIT` | L142 |
+| `micromark-util-classify-character 2.0.1` | `MIT` | L142 |
+| `micromark-util-combine-extensions 2.0.1` | `MIT` | L142 |
+| `micromark-util-decode-numeric-character-reference 2.0.2` | `MIT` | L142 |
+| `micromark-util-decode-string 2.0.1` | `MIT` | L142 |
+| `micromark-util-encode 2.0.1` | `MIT` | L142 |
+| `micromark-util-html-tag-name 2.0.1` | `MIT` | L142 |
+| `micromark-util-normalize-identifier 2.0.1` | `MIT` | L142 |
+| `micromark-util-resolve-all 2.0.1` | `MIT` | L142 |
+| `micromark-util-sanitize-uri 2.0.1` | `MIT` | L142 |
+| `micromark-util-subtokenize 2.1.0` | `MIT` | L142 |
+| `micromark-util-symbol 2.0.1` | `MIT` | L142 |
+| `micromark-util-types 2.0.2` | `MIT` | L142 |
+| `ms 2.1.3` | `MIT` | L138 |
 | `nanoid 3.3.18` | `MIT` | L026 |
-| `onnxruntime-common 1.30.0` | `MIT` | L139 |
-| `onnxruntime-web 1.30.0` | `MIT` | L101, L139 |
-| `option 0.2.4` | `BSD-2-Clause` | L082 |
-| `pako 1.0.11` | `(MIT AND Zlib)` | L084 |
-| `parse-entities 4.0.2` | `MIT` | L108 |
-| `parse-srcset 1.0.2` | `MIT` | L077 |
+| `onnxruntime-common 1.30.0` | `MIT` | L140 |
+| `onnxruntime-web 1.30.0` | `MIT` | L102, L140 |
+| `option 0.2.4` | `BSD-2-Clause` | L083 |
+| `pako 1.0.11` | `(MIT AND Zlib)` | L085 |
+| `parse-entities 4.0.2` | `MIT` | L109 |
+| `parse-srcset 1.0.2` | `MIT` | L078 |
 | `parse5 8.0.1` | `MIT` | L021 |
 | `path-is-absolute 1.0.1` | `MIT` | L020 |
-| `pdfjs-dist 6.3.289` | `Apache-2.0` | L010, L011, L032, L034, L039, L046, L062, L081, L089, L120, L134 |
-| `pend 1.2.0` | `MIT` | L078 |
-| `pg 8.23.0` | `MIT` | L093 |
-| `pg-cloudflare 1.4.0` | `MIT` | L093 |
+| `pdfjs-dist 6.3.289` | `Apache-2.0` | L010, L011, L032, L034, L039, L046, L062, L082, L090, L121, L135 |
+| `pend 1.2.0` | `MIT` | L079 |
+| `pg 8.23.0` | `MIT` | L094 |
+| `pg-cloudflare 1.4.0` | `MIT` | L094 |
 | `pg-connection-string 2.14.0` | `MIT` | L016 |
 | `pg-int8 1.0.1` | `ISC` | L013 |
 | `pg-pool 3.14.0` | `MIT` | L058 |
-| `pg-protocol 1.16.0` | `MIT` | L093 |
-| `pg-types 2.2.0` | `MIT` | L130 |
-| `pgpass 1.0.5` | `MIT` | L130 |
-| `picocolors 1.1.1` | `ISC` | L152 |
+| `pg-protocol 1.16.0` | `MIT` | L094 |
+| `pg-types 2.2.0` | `MIT` | L131 |
+| `pgpass 1.0.5` | `MIT` | L131 |
+| `picocolors 1.1.1` | `ISC` | L153 |
 | `platform 1.3.6` | `MIT` | L061 |
-| `postcss 8.5.28` | `MIT` | L091 |
+| `postcss 8.5.28` | `MIT` | L092 |
 | `postgres-array 2.0.0` | `MIT` | L064 |
 | `postgres-bytea 1.0.1` | `MIT` | L064 |
 | `postgres-date 1.0.7` | `MIT` | L064 |
 | `postgres-interval 1.2.0` | `MIT` | L064 |
-| `process-nextick-args 2.0.1` | `MIT` | L144 |
-| `property-information 7.2.0` | `MIT` | L108 |
+| `process-nextick-args 2.0.1` | `MIT` | L145 |
+| `property-information 7.2.0` | `MIT` | L109 |
 | `protobufjs 7.6.6` | `BSD-3-Clause` | L065 |
 | `quickjs-emscripten-core 0.32.0` | `MIT` | L045 |
-| `react 19.2.8` | `MIT` | L115 |
-| `react-dom 19.2.8` | `MIT` | L115 |
-| `react-markdown 10.1.0` | `MIT` | L099 |
+| `react 19.2.8` | `MIT` | L116 |
+| `react-dom 19.2.8` | `MIT` | L116 |
+| `react-markdown 10.1.0` | `MIT` | L100 |
 | `readable-stream 2.3.8` | `MIT` | L041 |
-| `remark-cjk-friendly 2.3.1` | `MIT` | L092 |
-| `remark-gfm 4.0.1` | `MIT` | L141 |
-| `remark-parse 11.0.0` | `MIT` | L151 |
-| `remark-rehype 11.1.2` | `MIT` | L141 |
-| `remark-stringify 11.0.0` | `MIT` | L151 |
-| `safe-buffer 5.1.2` | `MIT` | L129 |
-| `sanitize-html 2.18.1` | `MIT` | L071 |
-| `scheduler 0.27.0` | `MIT` | L115 |
+| `remark-cjk-friendly 2.3.1` | `MIT` | L093 |
+| `remark-gfm 4.0.1` | `MIT` | L142 |
+| `remark-parse 11.0.0` | `MIT` | L152 |
+| `remark-rehype 11.1.2` | `MIT` | L142 |
+| `remark-stringify 11.0.0` | `MIT` | L152 |
+| `safe-buffer 5.1.2` | `MIT` | L130 |
+| `sanitize-html 2.18.1` | `MIT` | L072 |
+| `scheduler 0.27.0` | `MIT` | L116 |
 | `semver 7.8.5` | `ISC` | L003 |
-| `setimmediate 1.0.5` | `MIT` | L140 |
-| `sharp 0.35.5` | `Apache-2.0` | L088 |
+| `setimmediate 1.0.5` | `MIT` | L141 |
+| `sharp 0.35.5` | `Apache-2.0` | L089 |
 | `source-map-js 1.2.2` | `BSD-3-Clause` | L059 |
-| `space-separated-tokens 2.0.2` | `MIT` | L123 |
-| `split2 4.2.0` | `ISC` | L094 |
+| `space-separated-tokens 2.0.2` | `MIT` | L124 |
+| `split2 4.2.0` | `ISC` | L095 |
 | `string_decoder 1.1.1` | `MIT` | L041 |
 | `stringify-entities 4.0.4` | `MIT` | L038 |
-| `style-to-js 1.1.21` | `MIT` | L103 |
+| `style-to-js 1.1.21` | `MIT` | L104 |
 | `style-to-object 1.0.14` | `MIT` | L015 |
-| `tailwind-merge 3.7.3` | `MIT` | L097 |
-| `tailwindcss 4.2.1` | `MIT` | L154 |
+| `tailwind-merge 3.7.3` | `MIT` | L098 |
+| `tailwindcss 4.2.1` | `MIT` | L155 |
 | `tapable 2.3.6` | `MIT` | L025 |
-| `three 0.187.0` | `MIT` | L138 |
+| `three 0.187.0` | `MIT` | L139 |
 | `trim-lines 3.0.1` | `MIT` | L038 |
-| `trough 2.2.0` | `MIT` | L132 |
+| `trough 2.2.0` | `MIT` | L133 |
 | `tslib 2.8.1` | `0BSD` | L005, L066 |
-| `uc.micro 3.0.0` | `MIT` | L135 |
+| `uc.micro 3.0.0` | `MIT` | L136 |
 | `underscore 1.13.8` | `MIT` | L033 |
-| `undici-types 7.18.2` | `MIT` | L155 |
-| `unified 11.0.5` | `MIT` | L133 |
-| `unist-util-is 6.0.1` | `MIT` | L090 |
-| `unist-util-position 5.0.0` | `MIT` | L106 |
-| `unist-util-stringify-position 4.0.0` | `MIT` | L123 |
-| `unist-util-visit 5.1.0` | `MIT` | L106 |
-| `unist-util-visit-parents 6.0.2` | `MIT` | L123 |
-| `util-deprecate 1.0.2` | `MIT` | L156 |
-| `vfile 6.0.3` | `MIT` | L133 |
-| `vfile-location 5.0.3` | `MIT` | L123 |
-| `vfile-message 4.0.3` | `MIT` | L141 |
+| `undici-types 7.18.2` | `MIT` | L156 |
+| `unified 11.0.5` | `MIT` | L134 |
+| `unist-util-is 6.0.1` | `MIT` | L091 |
+| `unist-util-position 5.0.0` | `MIT` | L107 |
+| `unist-util-stringify-position 4.0.0` | `MIT` | L124 |
+| `unist-util-visit 5.1.0` | `MIT` | L107 |
+| `unist-util-visit-parents 6.0.2` | `MIT` | L124 |
+| `util-deprecate 1.0.2` | `MIT` | L157 |
+| `vfile 6.0.3` | `MIT` | L134 |
+| `vfile-location 5.0.3` | `MIT` | L124 |
+| `vfile-message 4.0.3` | `MIT` | L142 |
 | `ws 8.23.1` | `MIT` | L067 |
 | `xmlbuilder 10.1.1` | `MIT` | L055 |
 | `xtend 4.0.2` | `MIT` | L048 |
-| `yauzl 3.4.0` | `MIT` | L126 |
-| `zod 4.6.6` | `MIT` | L149 |
-| `zwitch 2.0.4` | `MIT` | L123 |
+| `yauzl 3.4.0` | `MIT` | L127 |
+| `zod 4.6.6` | `MIT` | L150 |
+| `zwitch 2.0.4` | `MIT` | L124 |
 
 ## License texts
 
@@ -5582,6 +5585,386 @@ PERFORMANCE OF THIS SOFTWARE.
 
 ### L071
 
+Applies to: `mediabunny 1.66.7`
+
+~~~~text
+Mozilla Public License Version 2.0
+==================================
+
+1. Definitions
+--------------
+
+1.1. "Contributor"
+    means each individual or legal entity that creates, contributes to
+    the creation of, or owns Covered Software.
+
+1.2. "Contributor Version"
+    means the combination of the Contributions of others (if any) used
+    by a Contributor and that particular Contributor's Contribution.
+
+1.3. "Contribution"
+    means Covered Software of a particular Contributor.
+
+1.4. "Covered Software"
+    means Source Code Form to which the initial Contributor has attached
+    the notice in Exhibit A, the Executable Form of such Source Code
+    Form, and Modifications of such Source Code Form, in each case
+    including portions thereof.
+
+1.5. "Incompatible With Secondary Licenses"
+    means
+
+    (a) that the initial Contributor has attached the notice described
+        in Exhibit B to the Covered Software; or
+
+    (b) that the Covered Software was made available under the terms of
+        version 1.1 or earlier of the License, but not also under the
+        terms of a Secondary License.
+
+1.6. "Executable Form"
+    means any form of the work other than Source Code Form.
+
+1.7. "Larger Work"
+    means a work that combines Covered Software with other material, in
+    a separate file or files, that is not Covered Software.
+
+1.8. "License"
+    means this document.
+
+1.9. "Licensable"
+    means having the right to grant, to the maximum extent possible,
+    whether at the time of the initial grant or subsequently, any and
+    all of the rights conveyed by this License.
+
+1.10. "Modifications"
+    means any of the following:
+
+    (a) any file in Source Code Form that results from an addition to,
+        deletion from, or modification of the contents of Covered
+        Software; or
+
+    (b) any new file in Source Code Form that contains any Covered
+        Software.
+
+1.11. "Patent Claims" of a Contributor
+    means any patent claim(s), including without limitation, method,
+    process, and apparatus claims, in any patent Licensable by such
+    Contributor that would be infringed, but for the grant of the
+    License, by the making, using, selling, offering for sale, having
+    made, import, or transfer of either its Contributions or its
+    Contributor Version.
+
+1.12. "Secondary License"
+    means either the GNU General Public License, Version 2.0, the GNU
+    Lesser General Public License, Version 2.1, the GNU Affero General
+    Public License, Version 3.0, or any later versions of those
+    licenses.
+
+1.13. "Source Code Form"
+    means the form of the work preferred for making modifications.
+
+1.14. "You" (or "Your")
+    means an individual or a legal entity exercising rights under this
+    License. For legal entities, "You" includes any entity that
+    controls, is controlled by, or is under common control with You. For
+    purposes of this definition, "control" means (a) the power, direct
+    or indirect, to cause the direction or management of such entity,
+    whether by contract or otherwise, or (b) ownership of more than
+    fifty percent (50%) of the outstanding shares or beneficial
+    ownership of such entity.
+
+2. License Grants and Conditions
+--------------------------------
+
+2.1. Grants
+
+Each Contributor hereby grants You a world-wide, royalty-free,
+non-exclusive license:
+
+(a) under intellectual property rights (other than patent or trademark)
+    Licensable by such Contributor to use, reproduce, make available,
+    modify, display, perform, distribute, and otherwise exploit its
+    Contributions, either on an unmodified basis, with Modifications, or
+    as part of a Larger Work; and
+
+(b) under Patent Claims of such Contributor to make, use, sell, offer
+    for sale, have made, import, and otherwise transfer either its
+    Contributions or its Contributor Version.
+
+2.2. Effective Date
+
+The licenses granted in Section 2.1 with respect to any Contribution
+become effective for each Contribution on the date the Contributor first
+distributes such Contribution.
+
+2.3. Limitations on Grant Scope
+
+The licenses granted in this Section 2 are the only rights granted under
+this License. No additional rights or licenses will be implied from the
+distribution or licensing of Covered Software under this License.
+Notwithstanding Section 2.1(b) above, no patent license is granted by a
+Contributor:
+
+(a) for any code that a Contributor has removed from Covered Software;
+    or
+
+(b) for infringements caused by: (i) Your and any other third party's
+    modifications of Covered Software, or (ii) the combination of its
+    Contributions with other software (except as part of its Contributor
+    Version); or
+
+(c) under Patent Claims infringed by Covered Software in the absence of
+    its Contributions.
+
+This License does not grant any rights in the trademarks, service marks,
+or logos of any Contributor (except as may be necessary to comply with
+the notice requirements in Section 3.4).
+
+2.4. Subsequent Licenses
+
+No Contributor makes additional grants as a result of Your choice to
+distribute the Covered Software under a subsequent version of this
+License (see Section 10.2) or under the terms of a Secondary License (if
+permitted under the terms of Section 3.3).
+
+2.5. Representation
+
+Each Contributor represents that the Contributor believes its
+Contributions are its original creation(s) or it has sufficient rights
+to grant the rights to its Contributions conveyed by this License.
+
+2.6. Fair Use
+
+This License is not intended to limit any rights You have under
+applicable copyright doctrines of fair use, fair dealing, or other
+equivalents.
+
+2.7. Conditions
+
+Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
+in Section 2.1.
+
+3. Responsibilities
+-------------------
+
+3.1. Distribution of Source Form
+
+All distribution of Covered Software in Source Code Form, including any
+Modifications that You create or to which You contribute, must be under
+the terms of this License. You must inform recipients that the Source
+Code Form of the Covered Software is governed by the terms of this
+License, and how they can obtain a copy of this License. You may not
+attempt to alter or restrict the recipients' rights in the Source Code
+Form.
+
+3.2. Distribution of Executable Form
+
+If You distribute Covered Software in Executable Form then:
+
+(a) such Covered Software must also be made available in Source Code
+    Form, as described in Section 3.1, and You must inform recipients of
+    the Executable Form how they can obtain a copy of such Source Code
+    Form by reasonable means in a timely manner, at a charge no more
+    than the cost of distribution to the recipient; and
+
+(b) You may distribute such Executable Form under the terms of this
+    License, or sublicense it under different terms, provided that the
+    license for the Executable Form does not attempt to limit or alter
+    the recipients' rights in the Source Code Form under this License.
+
+3.3. Distribution of a Larger Work
+
+You may create and distribute a Larger Work under terms of Your choice,
+provided that You also comply with the requirements of this License for
+the Covered Software. If the Larger Work is a combination of Covered
+Software with a work governed by one or more Secondary Licenses, and the
+Covered Software is not Incompatible With Secondary Licenses, this
+License permits You to additionally distribute such Covered Software
+under the terms of such Secondary License(s), so that the recipient of
+the Larger Work may, at their option, further distribute the Covered
+Software under the terms of either this License or such Secondary
+License(s).
+
+3.4. Notices
+
+You may not remove or alter the substance of any license notices
+(including copyright notices, patent notices, disclaimers of warranty,
+or limitations of liability) contained within the Source Code Form of
+the Covered Software, except that You may alter any license notices to
+the extent required to remedy known factual inaccuracies.
+
+3.5. Application of Additional Terms
+
+You may choose to offer, and to charge a fee for, warranty, support,
+indemnity or liability obligations to one or more recipients of Covered
+Software. However, You may do so only on Your own behalf, and not on
+behalf of any Contributor. You must make it absolutely clear that any
+such warranty, support, indemnity, or liability obligation is offered by
+You alone, and You hereby agree to indemnify every Contributor for any
+liability incurred by such Contributor as a result of warranty, support,
+indemnity or liability terms You offer. You may include additional
+disclaimers of warranty and limitations of liability specific to any
+jurisdiction.
+
+4. Inability to Comply Due to Statute or Regulation
+---------------------------------------------------
+
+If it is impossible for You to comply with any of the terms of this
+License with respect to some or all of the Covered Software due to
+statute, judicial order, or regulation then You must: (a) comply with
+the terms of this License to the maximum extent possible; and (b)
+describe the limitations and the code they affect. Such description must
+be placed in a text file included with all distributions of the Covered
+Software under this License. Except to the extent prohibited by statute
+or regulation, such description must be sufficiently detailed for a
+recipient of ordinary skill to be able to understand it.
+
+5. Termination
+--------------
+
+5.1. The rights granted under this License will terminate automatically
+if You fail to comply with any of its terms. However, if You become
+compliant, then the rights granted under this License from a particular
+Contributor are reinstated (a) provisionally, unless and until such
+Contributor explicitly and finally terminates Your grants, and (b) on an
+ongoing basis, if such Contributor fails to notify You of the
+non-compliance by some reasonable means prior to 60 days after You have
+come back into compliance. Moreover, Your grants from a particular
+Contributor are reinstated on an ongoing basis if such Contributor
+notifies You of the non-compliance by some reasonable means, this is the
+first time You have received notice of non-compliance with this License
+from such Contributor, and You become compliant prior to 30 days after
+Your receipt of the notice.
+
+5.2. If You initiate litigation against any entity by asserting a patent
+infringement claim (excluding declaratory judgment actions,
+counter-claims, and cross-claims) alleging that a Contributor Version
+directly or indirectly infringes any patent, then the rights granted to
+You by any and all Contributors for the Covered Software under Section
+2.1 of this License shall terminate.
+
+5.3. In the event of termination under Sections 5.1 or 5.2 above, all
+end user license agreements (excluding distributors and resellers) which
+have been validly granted by You or Your distributors under this License
+prior to termination shall survive termination.
+
+************************************************************************
+*                                                                      *
+*  6. Disclaimer of Warranty                                           *
+*  -------------------------                                           *
+*                                                                      *
+*  Covered Software is provided under this License on an "as is"       *
+*  basis, without warranty of any kind, either expressed, implied, or  *
+*  statutory, including, without limitation, warranties that the       *
+*  Covered Software is free of defects, merchantable, fit for a        *
+*  particular purpose or non-infringing. The entire risk as to the     *
+*  quality and performance of the Covered Software is with You.        *
+*  Should any Covered Software prove defective in any respect, You     *
+*  (not any Contributor) assume the cost of any necessary servicing,   *
+*  repair, or correction. This disclaimer of warranty constitutes an   *
+*  essential part of this License. No use of any Covered Software is   *
+*  authorized under this License except under this disclaimer.         *
+*                                                                      *
+************************************************************************
+
+************************************************************************
+*                                                                      *
+*  7. Limitation of Liability                                          *
+*  --------------------------                                          *
+*                                                                      *
+*  Under no circumstances and under no legal theory, whether tort      *
+*  (including negligence), contract, or otherwise, shall any           *
+*  Contributor, or anyone who distributes Covered Software as          *
+*  permitted above, be liable to You for any direct, indirect,         *
+*  special, incidental, or consequential damages of any character      *
+*  including, without limitation, damages for lost profits, loss of    *
+*  goodwill, work stoppage, computer failure or malfunction, or any    *
+*  and all other commercial damages or losses, even if such party      *
+*  shall have been informed of the possibility of such damages. This   *
+*  limitation of liability shall not apply to liability for death or   *
+*  personal injury resulting from such party's negligence to the       *
+*  extent applicable law prohibits such limitation. Some               *
+*  jurisdictions do not allow the exclusion or limitation of           *
+*  incidental or consequential damages, so this exclusion and          *
+*  limitation may not apply to You.                                    *
+*                                                                      *
+************************************************************************
+
+8. Litigation
+-------------
+
+Any litigation relating to this License may be brought only in the
+courts of a jurisdiction where the defendant maintains its principal
+place of business and such litigation shall be governed by laws of that
+jurisdiction, without reference to its conflict-of-law provisions.
+Nothing in this Section shall prevent a party's ability to bring
+cross-claims or counter-claims.
+
+9. Miscellaneous
+----------------
+
+This License represents the complete agreement concerning the subject
+matter hereof. If any provision of this License is held to be
+unenforceable, such provision shall be reformed only to the extent
+necessary to make it enforceable. Any law or regulation which provides
+that the language of a contract shall be construed against the drafter
+shall not be used to construe this License against a Contributor.
+
+10. Versions of the License
+---------------------------
+
+10.1. New Versions
+
+Mozilla Foundation is the license steward. Except as provided in Section
+10.3, no one other than the license steward has the right to modify or
+publish new versions of this License. Each version will be given a
+distinguishing version number.
+
+10.2. Effect of New Versions
+
+You may distribute the Covered Software under the terms of the version
+of the License under which You originally received the Covered Software,
+or under the terms of any subsequent version published by the license
+steward.
+
+10.3. Modified Versions
+
+If you create software not governed by this License, and you want to
+create a new license for such software, you may create and use a
+modified version of this License if you rename the license and remove
+any references to the name of the license steward (except to note that
+such modified license differs from this License).
+
+10.4. Distributing Source Code Form that is Incompatible With Secondary
+Licenses
+
+If You choose to distribute Source Code Form that is Incompatible With
+Secondary Licenses under the terms of this version of the License, the
+notice described in Exhibit B of this License must be attached.
+
+Exhibit A - Source Code Form License Notice
+-------------------------------------------
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+If it is not possible or desirable to put the notice in a particular
+file, then You may include the notice in a location (such as a LICENSE
+file in a relevant directory) where a recipient would be likely to look
+for such a notice.
+
+You may add additional accurate notices of copyright ownership.
+
+Exhibit B - "Incompatible With Secondary Licenses" Notice
+---------------------------------------------------------
+
+  This Source Code Form is "Incompatible With Secondary Licenses", as
+  defined by the Mozilla Public License, v. 2.0.
+~~~~
+
+### L072
+
 Applies to: `sanitize-html 2.18.1`
 
 ~~~~text
@@ -5594,7 +5977,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L072
+### L073
 
 Applies to: `htmlparser2 12.0.0`
 
@@ -5619,7 +6002,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 ~~~~
 
-### L073
+### L074
 
 Applies to: `@img/sharp-win32-x64 0.35.5`
 
@@ -5685,7 +6068,7 @@ Please report any errors or omissions via
 https://github.com/lovell/sharp-libvips/issues/new
 ~~~~
 
-### L074
+### L075
 
 Applies to: `argparse 2.0.1`
 
@@ -5946,7 +6329,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### L075
+### L076
 
 Applies to: `clipper-lib 6.4.2`
 
@@ -5976,7 +6359,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L076
+### L077
 
 Applies to: `core-util-is 1.0.3`
 
@@ -6002,7 +6385,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 ~~~~
 
-### L077
+### L078
 
 Applies to: `parse-srcset 1.0.2`
 
@@ -6030,7 +6413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L078
+### L079
 
 Applies to: `pend 1.2.0`
 
@@ -6060,7 +6443,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L079
+### L080
 
 Applies to: `@jridgewell/gen-mapping 0.3.13`, `@jridgewell/remapping 2.3.5`, `@jridgewell/sourcemap-codec 1.6.0`, `@jridgewell/trace-mapping 0.3.31`
 
@@ -6086,7 +6469,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L080
+### L081
 
 Applies to: `@img/sharp-darwin-arm64 0.35.5`
 
@@ -6111,7 +6494,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L081
+### L082
 
 Applies to: `pdfjs-dist 6.3.289`
 
@@ -6154,7 +6537,7 @@ Applies to: `pdfjs-dist 6.3.289`
 %%Copyright: -----------------------------------------------------------
 ~~~~
 
-### L082
+### L083
 
 Applies to: `duck 0.1.12`, `lop 0.4.2`, `mammoth 1.12.3`, `option 0.2.4`
 
@@ -6183,7 +6566,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### L083
+### L084
 
 Applies to: `@jitl/quickjs-wasmfile-release-sync 0.32.0`
 
@@ -6237,7 +6620,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L084
+### L085
 
 Applies to: `pako 1.0.11`
 
@@ -6265,7 +6648,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L085
+### L086
 
 Applies to: `dom-serializer 3.1.1`
 
@@ -6279,7 +6662,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L086
+### L087
 
 Applies to: `inline-style-parser 0.2.7`
 
@@ -6295,7 +6678,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L087
+### L088
 
 Applies to: `@img/sharp-webcontainers-wasm32 0.35.5`
 
@@ -6320,7 +6703,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L088
+### L089
 
 Applies to: `@img/sharp-darwin-arm64 0.35.5`, `@img/sharp-darwin-x64 0.35.5`, `@img/sharp-freebsd-wasm32 0.35.5`, `@img/sharp-linux-arm 0.35.5`, `@img/sharp-linux-arm64 0.35.5`, `@img/sharp-linux-ppc64 0.35.5`, `@img/sharp-linux-riscv64 0.35.5`, `@img/sharp-linux-s390x 0.35.5`, `@img/sharp-linux-x64 0.35.5`, `@img/sharp-linuxmusl-arm64 0.35.5`, `@img/sharp-linuxmusl-x64 0.35.5`, `@img/sharp-wasm32 0.35.5`, `@img/sharp-webcontainers-wasm32 0.35.5`, `@img/sharp-win32-arm64 0.35.5`, `@img/sharp-win32-ia32 0.35.5`, `@img/sharp-win32-x64 0.35.5`, `sharp 0.35.5`
 
@@ -6518,7 +6901,7 @@ third-party archives.
    limitations under the License.
 ~~~~
 
-### L089
+### L090
 
 Applies to: `pdfjs-dist 6.3.289`
 
@@ -6721,7 +7104,7 @@ Applies to: `pdfjs-dist 6.3.289`
    limitations under the License.
 ~~~~
 
-### L090
+### L091
 
 Applies to: `unist-util-is 6.0.1`
 
@@ -6750,7 +7133,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L091
+### L092
 
 Applies to: `postcss 8.5.28`
 
@@ -6777,7 +7160,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L092
+### L093
 
 Applies to: `mdast-util-to-markdown-cjk-friendly 1.0.0`, `remark-cjk-friendly 2.3.1`
 
@@ -6812,7 +7195,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L093
+### L094
 
 Applies to: `pg 8.23.0`, `pg-cloudflare 1.4.0`, `pg-protocol 1.16.0`
 
@@ -6840,7 +7223,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L094
+### L095
 
 Applies to: `split2 4.2.0`
 
@@ -6860,7 +7243,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### L095
+### L096
 
 Applies to: `@img/sharp-wasm32 0.35.5`
 
@@ -6917,7 +7300,7 @@ Please report any errors or omissions via
 https://github.com/lovell/sharp-libvips/issues/new
 ~~~~
 
-### L096
+### L097
 
 Applies to: `extend 3.0.2`
 
@@ -6946,7 +7329,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L097
+### L098
 
 Applies to: `tailwind-merge 3.7.3`
 
@@ -6974,7 +7357,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L098
+### L099
 
 Applies to: `@img/sharp-libvips-darwin-arm64 1.3.4`, `@img/sharp-libvips-darwin-x64 1.3.4`, `@img/sharp-libvips-linux-arm 1.3.4`, `@img/sharp-libvips-linux-arm64 1.3.4`, `@img/sharp-libvips-linux-ppc64 1.3.4`, `@img/sharp-libvips-linux-riscv64 1.3.4`, `@img/sharp-libvips-linux-s390x 1.3.4`, `@img/sharp-libvips-linux-x64 1.3.4`, `@img/sharp-libvips-linuxmusl-arm64 1.3.4`, `@img/sharp-libvips-linuxmusl-x64 1.3.4`
 
@@ -7023,7 +7406,7 @@ Please report any errors or omissions via
 https://github.com/lovell/sharp-libvips/issues/new
 ~~~~
 
-### L099
+### L100
 
 Applies to: `react-markdown 10.1.0`
 
@@ -7051,7 +7434,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L100
+### L101
 
 Applies to: `@jridgewell/resolve-uri 3.1.3`
 
@@ -7077,7 +7460,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L101
+### L102
 
 Applies to: `onnxruntime-web 1.30.0`
 
@@ -13453,7 +13836,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L102
+### L103
 
 Applies to: `js-yaml 4.3.2`
 
@@ -13481,7 +13864,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L103
+### L104
 
 Applies to: `style-to-js 1.1.21`
 
@@ -13510,7 +13893,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L104
+### L105
 
 Applies to: `class-variance-authority 0.7.1`
 
@@ -13707,7 +14090,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L105
+### L106
 
 Applies to: `micromark-extension-cjk-friendly 2.0.1`
 
@@ -13742,7 +14125,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L106
+### L107
 
 Applies to: `bail 2.0.2`, `ccount 2.0.1`, `character-entities 2.0.2`, `character-entities-html4 2.1.0`, `character-entities-legacy 3.0.0`, `character-reference-invalid 2.0.1`, `mdast-util-to-string 4.0.0`, `unist-util-position 5.0.0`, `unist-util-visit 5.1.0`
 
@@ -13771,7 +14154,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L107
+### L108
 
 Applies to: `@img/sharp-linuxmusl-arm64 0.35.5`
 
@@ -13796,7 +14179,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L108
+### L109
 
 Applies to: `parse-entities 4.0.2`, `property-information 7.2.0`
 
@@ -13825,7 +14208,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L109
+### L110
 
 Applies to: `launder 1.7.2`
 
@@ -13839,7 +14222,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L110
+### L111
 
 Applies to: `@alloc/quick-lru 5.3.0`
 
@@ -13855,7 +14238,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L111
+### L112
 
 Applies to: `@img/sharp-win32-arm64 0.35.5`
 
@@ -13921,7 +14304,7 @@ Please report any errors or omissions via
 https://github.com/lovell/sharp-libvips/issues/new
 ~~~~
 
-### L112
+### L113
 
 Applies to: `magic-string 0.30.21`
 
@@ -13935,7 +14318,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L113
+### L114
 
 Applies to: `base64-js 1.5.1`
 
@@ -13963,7 +14346,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L114
+### L115
 
 Applies to: `@aws-sdk/credential-provider-http 3.972.74`, `@aws-sdk/credential-provider-login 3.972.79`, `@aws-sdk/nested-clients 3.997.46`
 
@@ -14171,7 +14554,7 @@ APPENDIX: How to apply the Apache License to your work.
    limitations under the License.
 ~~~~
 
-### L115
+### L116
 
 Applies to: `react 19.2.8`, `react-dom 19.2.8`, `scheduler 0.27.0`
 
@@ -14199,7 +14582,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L116
+### L117
 
 Applies to: `@img/sharp-libvips-darwin-arm64 1.3.4`, `@img/sharp-libvips-darwin-x64 1.3.4`, `@img/sharp-libvips-linux-arm 1.3.4`, `@img/sharp-libvips-linux-arm64 1.3.4`, `@img/sharp-libvips-linux-ppc64 1.3.4`, `@img/sharp-libvips-linux-riscv64 1.3.4`, `@img/sharp-libvips-linux-s390x 1.3.4`, `@img/sharp-libvips-linux-x64 1.3.4`, `@img/sharp-libvips-linuxmusl-arm64 1.3.4`, `@img/sharp-libvips-linuxmusl-x64 1.3.4`, `@img/sharp-wasm32 0.35.5`, `@img/sharp-win32-arm64 0.35.5`, `@img/sharp-win32-ia32 0.35.5`, `@img/sharp-win32-x64 0.35.5`
 
@@ -14371,7 +14754,7 @@ permanent authorization for you to choose that version for the
 Library.
 ~~~~
 
-### L117
+### L118
 
 Applies to: `dequal 2.0.3`
 
@@ -14399,7 +14782,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L118
+### L119
 
 Applies to: `@img/sharp-darwin-x64 0.35.5`
 
@@ -14424,7 +14807,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L119
+### L120
 
 Applies to: `@paddleocr/paddleocr-js 0.4.2`
 
@@ -14632,7 +15015,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L120
+### L121
 
 Applies to: `pdfjs-dist 6.3.289`
 
@@ -15002,7 +15385,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 ~~~~
 
-### L121
+### L122
 
 Applies to: `Catppuccin palette snapshot-2026-10-16`
 
@@ -15030,7 +15413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L122
+### L123
 
 Applies to: `@aws-sdk/client-s3 3.1141.0`, `@aws-sdk/credential-provider-env 3.972.72`, `@aws-sdk/credential-provider-ini 3.973.17`, `@aws-sdk/credential-provider-node 3.972.84`, `@aws-sdk/token-providers 3.1138.0`, `@aws-sdk/types 3.974.6`, `@aws-sdk/xml-builder 3.972.41`, `@smithy/credential-provider-imds 4.5.2`, `@smithy/fetch-http-handler 5.8.0`, `@smithy/node-http-handler 4.12.1`, `@smithy/signature-v4 5.7.4`
 
@@ -15238,7 +15621,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L123
+### L124
 
 Applies to: `comma-separated-tokens 2.0.3`, `hast-util-whitespace 3.0.0`, `html-void-elements 3.0.0`, `is-alphabetical 2.0.1`, `is-alphanumerical 2.0.1`, `is-decimal 2.0.1`, `is-hexadecimal 2.0.1`, `mdast-util-to-hast 13.2.1`, `space-separated-tokens 2.0.2`, `unist-util-stringify-position 4.0.0`, `unist-util-visit-parents 6.0.2`, `vfile-location 5.0.3`, `zwitch 2.0.4`
 
@@ -15267,7 +15650,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L124
+### L125
 
 Applies to: `debug 4.4.3`
 
@@ -15293,7 +15676,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L125
+### L126
 
 Applies to: `@img/colour 1.1.0`
 
@@ -15382,7 +15765,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L126
+### L127
 
 Applies to: `yauzl 3.4.0`
 
@@ -15410,7 +15793,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L127
+### L128
 
 Applies to: `@napi-rs/canvas 1.0.8`, `@napi-rs/canvas-android-arm64 1.0.8`, `@napi-rs/canvas-darwin-arm64 1.0.8`, `@napi-rs/canvas-darwin-x64 1.0.8`, `@napi-rs/canvas-linux-arm-gnueabihf 1.0.8`, `@napi-rs/canvas-linux-arm64-gnu 1.0.8`, `@napi-rs/canvas-linux-arm64-musl 1.0.8`, `@napi-rs/canvas-linux-riscv64-gnu 1.0.8`, `@napi-rs/canvas-linux-x64-gnu 1.0.8`, `@napi-rs/canvas-linux-x64-musl 1.0.8`, `@napi-rs/canvas-win32-arm64-msvc 1.0.8`, `@napi-rs/canvas-win32-x64-msvc 1.0.8`
 
@@ -15438,7 +15821,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L128
+### L129
 
 Applies to: `bluebird 3.4.7`
 
@@ -15466,7 +15849,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L129
+### L130
 
 Applies to: `safe-buffer 5.1.2`
 
@@ -15494,7 +15877,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L130
+### L131
 
 Applies to: `isarray 1.0.0`, `pg-types 2.2.0`, `pgpass 1.0.5`
 
@@ -15522,7 +15905,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L131
+### L132
 
 Applies to: `mdast-util-phrasing 4.1.0`
 
@@ -15552,7 +15935,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L132
+### L133
 
 Applies to: `trough 2.2.0`
 
@@ -15580,7 +15963,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L133
+### L134
 
 Applies to: `unified 11.0.5`, `vfile 6.0.3`
 
@@ -15608,7 +15991,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L134
+### L135
 
 Applies to: `pdfjs-dist 6.3.289`
 
@@ -15628,7 +16011,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L135
+### L136
 
 Applies to: `uc.micro 3.0.0`
 
@@ -15655,7 +16038,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L136
+### L137
 
 Applies to: `@img/sharp-linux-ppc64 0.35.5`
 
@@ -15680,7 +16063,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L137
+### L138
 
 Applies to: `ms 2.1.3`
 
@@ -15708,7 +16091,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L138
+### L139
 
 Applies to: `three 0.187.0`
 
@@ -15736,7 +16119,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L139
+### L140
 
 Applies to: `onnxruntime-common 1.30.0`, `onnxruntime-web 1.30.0`
 
@@ -15764,7 +16147,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L140
+### L141
 
 Applies to: `setimmediate 1.0.5`
 
@@ -15791,7 +16174,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L141
+### L142
 
 Applies to: `decode-named-character-reference 1.3.0`, `hast-util-to-html 9.0.5`, `hast-util-to-jsx-runtime 2.3.6`, `markdown-table 3.0.4`, `mdast-util-find-and-replace 3.0.2`, `mdast-util-from-markdown 2.0.3`, `mdast-util-gfm 3.1.0`, `mdast-util-gfm-footnote 2.1.0`, `mdast-util-to-markdown 2.1.2`, `micromark 4.0.2`, `micromark-core-commonmark 2.0.3`, `micromark-extension-gfm-table 2.1.1`, `micromark-factory-destination 2.0.1`, `micromark-factory-label 2.0.1`, `micromark-factory-space 2.0.1`, `micromark-factory-title 2.0.1`, `micromark-factory-whitespace 2.0.1`, `micromark-util-character 2.1.1`, `micromark-util-chunked 2.0.1`, `micromark-util-classify-character 2.0.1`, `micromark-util-combine-extensions 2.0.1`, `micromark-util-decode-numeric-character-reference 2.0.2`, `micromark-util-decode-string 2.0.1`, `micromark-util-encode 2.0.1`, `micromark-util-html-tag-name 2.0.1`, `micromark-util-normalize-identifier 2.0.1`, `micromark-util-resolve-all 2.0.1`, `micromark-util-sanitize-uri 2.0.1`, `micromark-util-subtokenize 2.1.0`, `micromark-util-symbol 2.0.1`, `micromark-util-types 2.0.2`, `remark-gfm 4.0.1`, `remark-rehype 11.1.2`, `vfile-message 4.0.3`
 
@@ -15820,7 +16203,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L142
+### L143
 
 Applies to: `@aws-sdk/core 3.978.1`
 
@@ -16028,7 +16411,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L143
+### L144
 
 Applies to: `lucide-react 1.42.0`
 
@@ -16078,7 +16461,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L144
+### L145
 
 Applies to: `process-nextick-args 2.0.1`
 
@@ -16104,7 +16487,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.**
 ~~~~
 
-### L145
+### L146
 
 Applies to: `@emnapi/runtime 1.11.3`, `@tailwindcss/oxide-wasm32-wasi 4.2.1`
 
@@ -16132,7 +16515,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L146
+### L147
 
 Applies to: `@img/sharp-linux-arm64 0.35.5`
 
@@ -16157,7 +16540,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L147
+### L148
 
 Applies to: `immediate 3.0.6`
 
@@ -16184,7 +16567,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L148
+### L149
 
 Applies to: `dingbat-to-unicode 1.0.2`
 
@@ -16213,7 +16596,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### L149
+### L150
 
 Applies to: `zod 4.6.6`
 
@@ -16241,7 +16624,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L150
+### L151
 
 Applies to: `jiti 2.7.0`
 
@@ -16269,7 +16652,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L151
+### L152
 
 Applies to: `remark-parse 11.0.0`, `remark-stringify 11.0.0`
 
@@ -16297,7 +16680,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L152
+### L153
 
 Applies to: `picocolors 1.1.1`
 
@@ -16319,7 +16702,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### L153
+### L154
 
 Applies to: `@img/sharp-linuxmusl-x64 0.35.5`
 
@@ -16344,7 +16727,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L154
+### L155
 
 Applies to: `@tailwindcss/node 4.2.1`, `@tailwindcss/oxide 4.2.1`, `@tailwindcss/oxide-android-arm64 4.2.1`, `@tailwindcss/oxide-darwin-arm64 4.2.1`, `@tailwindcss/oxide-darwin-x64 4.2.1`, `@tailwindcss/oxide-freebsd-x64 4.2.1`, `@tailwindcss/oxide-linux-arm-gnueabihf 4.2.1`, `@tailwindcss/oxide-linux-arm64-gnu 4.2.1`, `@tailwindcss/oxide-linux-arm64-musl 4.2.1`, `@tailwindcss/oxide-linux-x64-gnu 4.2.1`, `@tailwindcss/oxide-linux-x64-musl 4.2.1`, `@tailwindcss/oxide-win32-arm64-msvc 4.2.1`, `@tailwindcss/oxide-win32-x64-msvc 4.2.1`, `@tailwindcss/postcss 4.2.1`, `tailwindcss 4.2.1`
 
@@ -16372,7 +16755,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L155
+### L156
 
 Applies to: `undici-types 7.18.2`
 
@@ -16400,7 +16783,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L156
+### L157
 
 Applies to: `util-deprecate 1.0.2`
 
@@ -16431,9 +16814,9 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L157
+### L158
 
-Applies to: `@types/debug 4.1.13`, `@types/estree 1.0.9`, `@types/estree-jsx 1.0.5`, `@types/hast 3.0.5`, `@types/mdast 4.0.4`, `@types/ms 2.1.0`, `@types/node 24.13.3`, `@types/react 19.2.18`, `@types/unist 2.0.11`, `@types/unist 3.0.3`
+Applies to: `@types/debug 4.1.13`, `@types/dom-mediacapture-transform 0.1.12`, `@types/dom-webcodecs 0.1.13`, `@types/estree 1.0.9`, `@types/estree-jsx 1.0.5`, `@types/hast 3.0.5`, `@types/mdast 4.0.4`, `@types/ms 2.1.0`, `@types/node 24.13.3`, `@types/react 19.2.18`, `@types/unist 2.0.11`, `@types/unist 3.0.3`
 
 ~~~~text
 MIT License

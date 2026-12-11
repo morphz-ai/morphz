@@ -1715,6 +1715,31 @@ fn managed_ssh_protocol_supports_core_file_tools() {
         .as_u64()
         .is_some_and(|bytes| bytes > 0));
     assert_eq!(payload["matches"][0]["path"], "src/lib.rs");
+
+    let remote = |arguments| {
+        invoke(serde_json::json!({
+            "operation":"read","workspace_root":&workspace,"target_id":"test-node","arguments":arguments
+        }))
+    };
+    let first = remote(
+        serde_json::json!({"ref":{"source":"workspace:test-node","id":"src/lib.rs"},"view":"text","select":{"limit":8}}),
+    );
+    assert_eq!(first["ok"], true, "{first}");
+    let first: serde_json::Value = serde_json::from_str(first["output"].as_str().unwrap()).unwrap();
+    assert_eq!(first["content"]["text"], "pub fn r");
+    let continuation = first["next"].clone();
+    let second = remote(continuation.clone());
+    assert_eq!(second["ok"], true, "{second}");
+    assert!(second["output"].as_str().unwrap().contains("emote_ge"));
+    std::fs::write(temp.path().join("src/lib.rs"), b"replacement text").unwrap();
+    assert!(remote(continuation)["error"]
+        .as_str()
+        .unwrap()
+        .contains("READ_VERSION_CHANGED"));
+    let wrong = remote(
+        serde_json::json!({"ref":{"source":"workspace:wrong-node","id":"src/lib.rs"},"view":"text"}),
+    );
+    assert!(wrong["error"].as_str().unwrap().contains("READ_FORBIDDEN"));
 }
 
 #[test]

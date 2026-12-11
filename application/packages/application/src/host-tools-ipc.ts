@@ -17,6 +17,7 @@ import {
   type AgentTools,
   workToolDefinitions,
   hostIdempotentRequests,
+  nativeObjectsReadSource,
 } from "./agent-tools.js";
 import { workInputFormats } from "./session-io.js";
 import { RuntimeInputSourceError } from "./runtime-input-evidence.js";
@@ -117,18 +118,20 @@ export function prepareLocalHostTools(
     token = tool.token;
   }
   const temporary = path + "." + randomBytes(6).toString("hex");
+  const tools = workToolDefinitions.map((definition) => ({
+    ipc_path: endpoint,
+    token,
+    ...scope,
+    idempotent_requests: hostIdempotentRequests,
+    definition,
+  }));
   writeFileSync(
     temporary,
     JSON.stringify({
       protocol: 1,
       formats: workInputFormats,
-      tools: workToolDefinitions.map((definition) => ({
-        ipc_path: endpoint,
-        token,
-        ...scope,
-        idempotent_requests: hostIdempotentRequests,
-        definition,
-      })),
+      tools,
+      read_sources: [{ ...nativeObjectsReadSource, transport: tools[0] }],
     }),
     { flag: "wx", mode: 0o600 },
   );

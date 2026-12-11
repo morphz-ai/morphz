@@ -77,6 +77,31 @@ impl TestServer {
                             headers = "Content-Type: text/plain\r\n".into();
                             format!("第{}版\n第二行\n第三行\n", version.load(Ordering::SeqCst)).into_bytes()
                         }
+                        "/bounded-range" | "/range-ignored" | "/weak-range" => {
+                            let canonical = req.to_ascii_lowercase();
+                            let bytes = b"abcdef123456";
+                            headers = "Content-Type: text/plain\r\n".into();
+                            if path == "/range-ignored" {
+                                bytes.to_vec()
+                            } else {
+                                let current = version.load(Ordering::SeqCst);
+                                let expected = format!("if-match: \"r{current}\"");
+                                let request_range = canonical.lines().find_map(|line| line.strip_prefix("range: bytes="))
+                                    .and_then(|line|line.split_once('-')).and_then(|(a,b)|Some((a.parse::<usize>().ok()?,b.parse::<usize>().ok()?)));
+                                if canonical.contains("if-match: ")&&!canonical.lines().any(|line|line==expected) {
+                                    status = "412 Precondition Failed";
+                                    Vec::new()
+                                } else if let Some((a,b))=request_range.filter(|&(a,b)|a<=b&&b<bytes.len()) {
+                                    status="206 Partial Content";
+                                    let weakness=if path=="/weak-range"{"W/"}else{""};
+                                    headers.push_str(&format!("ETag: {weakness}\"r{current}\"\r\nContent-Range: bytes {a}-{b}/{}\r\n",bytes.len()));
+                                    bytes[a..=b].to_vec()
+                                } else {
+                                    status="416 Range Not Satisfiable";
+                                    Vec::new()
+                                }
+                            }
+                        }
                         "/gzip" | "/oversized-gzip" => {
                             headers.push_str("Content-Encoding: gzip\r\n");
                             let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
@@ -111,8 +136,16 @@ impl TestServer {
                             Vec::new()
                         }
                         "/looks-like-pdf" => {
-                            headers = "Content-Type: application/pdf\r\n".into();
+                            headers = "Content-Type: application/octet-stream\r\n".into();
                             b"%PDF".to_vec()
+                        }
+                        "/dictionary.mzdct" => {
+                            headers = "Content-Type: application/octet-stream\r\n".into();
+                            b"DICT\x00alpha,beta".to_vec()
+                        }
+                        "/real-pdf" => {
+                            headers = "Content-Type: application/pdf\r\n".into();
+                            crate::tool::resource_read::tests::pdf_fixture()
                         }
                         "/partial" => {
                             status = "206 Partial Content";
@@ -160,6 +193,30 @@ async fn read(tool: &ReadFileTool, input: serde_json::Value) -> serde_json::Valu
     let result = tool.execute_result(&input.to_string()).await.unwrap();
     assert!(result.model_attachments.is_empty());
     serde_json::from_str(&result.text).unwrap()
+}
+
+#[tokio::test]
+async fn public_custom_format_uses_the_same_registered_decoder_and_refuses_it_without_registration()
+{
+    let server = TestServer::spawn().await;
+    let url = serde_json::json!({"url":format!("{ORIGIN}/dictionary.mzdct")});
+    assert!(server
+        .tool()
+        .execute_result(&url.to_string())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("WEB_READ_UNSUPPORTED_TYPE"));
+    let decoder = crate::tool::resource_read::tests::TestDictionaryDecoder;
+    let decoders =
+        crate::tool::resource_read::Decoders::new(vec![std::sync::Arc::new(decoder)]).unwrap();
+    let tool = server.tool().with_decoders(decoders);
+    let first = read(&tool, url).await;
+    assert_eq!(first["content"]["word"], "alpha");
+    let second = read(&tool, first["next"].clone()).await;
+    assert_eq!(second["content"]["word"], "beta");
+    assert_eq!(second["complete"], true);
+    assert_eq!(server.request_count(), 3);
 }
 
 #[tokio::test]
@@ -322,6 +379,76 @@ async fn supported_encodings_deliver_the_same_chinese_body() {
 }
 
 #[tokio::test]
+#[ignore = "requires locally installed, isolated Poppler utilities"]
+async fn direct_pdf_url_reuses_the_page_decoder_and_pins_remote_bytes() {
+    let server = TestServer::spawn().await;
+    let tool = server.tool();
+    let first = read(
+        &tool,
+        serde_json::json!({"url":format!("{ORIGIN}/real-pdf"),"view":"text","select":{"page":1}}),
+    )
+    .await;
+    assert!(first["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("first page"));
+    assert_eq!(server.request_count(), 1);
+    let second = read(&tool, first["next"].clone()).await;
+    assert!(second["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Second page evidence"));
+    assert_eq!(first["ref"], second["ref"]);
+    assert_eq!(server.request_count(), 2);
+    let mut stale = first["next"].clone();
+    stale["ref"]["revision"] = serde_json::json!("sha256:stale");
+    assert!(tool
+        .execute_result(&stale.to_string())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_VERSION_CHANGED"));
+}
+
+#[tokio::test]
+async fn public_byte_windows_require_matching_strong_ranges_and_never_download_a_whole_fallback() {
+    let server = TestServer::spawn().await;
+    let tool = server.tool();
+    let first=read(&tool,serde_json::json!({"url":format!("{ORIGIN}/bounded-range"),"view":"bytes","select":{"byte_offset":3,"limit":2}})).await;
+    assert_eq!(first["content"]["hex"], "6465");
+    assert_eq!(server.request_count(), 2);
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("range: bytes=0-0"));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("if-match: \"r1\""));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("range: bytes=3-4"));
+    server.document_version.store(2, Ordering::SeqCst);
+    assert!(tool
+        .execute_result(&first["next"].to_string())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("READ_VERSION_CHANGED"));
+    assert_eq!(server.request_count(), 3);
+    for location in ["range-ignored", "weak-range"] {
+        let error = tool
+            .execute_result(
+                &serde_json::json!({"url":format!("{ORIGIN}/{location}"),"view":"bytes"})
+                    .to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("WEB_READ_RANGE_UNAVAILABLE"));
+    }
+    assert_eq!(server.request_count(), 5);
+}
+
+#[tokio::test]
 async fn network_restriction_applies_before_the_first_request() {
     let server = TestServer::spawn().await;
     let args = serde_json::json!({"url": format!("{ORIGIN}/article"), "approval_scope":"session"})
@@ -411,7 +538,20 @@ fn arguments_select_the_backend_without_mixing_file_or_web_fields() {
         r#"{"url":"https://example.com","headers":{"Cookie":"secret"}}"#,
         r#"{"url":"https://example.com","start_line":2}"#,
         r#"{"url":"https://example.com","limit":0}"#,
-        r#"{"path":"main.rs","cursor":"not-a-cursor"}"#,
+        r#"{"path":"main.rs","cursor":"not-a-cursor","offset":1}"#,
+    ] {
+        assert!(tool.execution_routing_for_arguments(raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn native_url_references_cannot_supply_transport_credentials() {
+    let tool = ReadFileTool::default();
+    for raw in [
+        r#"{"ref":{"source":"url","id":"https://example.com/a","cookies":"session"}}"#,
+        r#"{"ref":{"source":"url","id":"https://example.com/a"},"select":{"proxy":"https://example.com"}}"#,
+        r#"{"ref":{"source":"url","id":"https://example.com/a"},"path":"."}"#,
+        r#"{"ref":{"source":"attachment","id":"invalid"}}"#,
     ] {
         assert!(tool.execution_routing_for_arguments(raw).is_err(), "{raw}");
     }
@@ -445,4 +585,21 @@ fn markdown_pages_preserve_blocks_and_fragment_only_oversized_ones() {
     let (end, fragment) = page_end(&long, &[], 0, READ_TEXT_MAX_CHARS).unwrap();
     assert_eq!(end, MAX_PAGE_BYTES);
     assert!(fragment);
+}
+
+#[test]
+fn selecting_a_heading_returns_its_subsections_but_not_neighboring_sections() {
+    let body="# Intro\n\nIntro body.\n\n## Wanted\n\nSelected facts.\n\n### Detail\n\nAlso selected.\n\n## Neighbor\n\nNot selected.";
+    let extracted = content::Extracted {
+        body: body.into(),
+        markdown: true,
+        title: Some("Title".into()),
+        author: None,
+        published_at: None,
+        boundaries: vec![],
+    };
+    let section = content::section(extracted, Some("Wanted")).unwrap();
+    assert!(section.body.starts_with("## Wanted"));
+    assert!(section.body.contains("Also selected"));
+    assert!(!section.body.contains("Not selected"));
 }

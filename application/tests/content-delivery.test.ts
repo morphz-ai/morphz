@@ -32,6 +32,58 @@ test("唯一当前 Host 保持交付边界；报告默认文档，表格统计�
   }
 });
 
+test("native Objects read pins a real artifact revision and resolves current Platform authority for every page", async () => {
+  const fixture = await agentDomainFixture();
+  try {
+    const created = await fixture.call<{ contentId: string }>({
+      action: "create-document",
+      title: "Native Read fixture",
+      markdown: "🦀真有两页",
+    });
+    type Fragment = {
+      ref: { source: string; id: string; revision: string };
+      view: string;
+      value: { text: string; end: number };
+      next_cursor: string | null;
+    };
+    const read = {
+      protocol: 1,
+      ref: { source: "host:morphz-objects", id: created.contentId },
+      view: "text",
+      select: { limit: 1 },
+      cursor: null,
+    };
+    const first = await fixture.call<Fragment>({ action: "native-read", read });
+    assert.equal(first.ref.revision, "1");
+    assert.equal(first.value.text, "🦀");
+    assert.equal(first.value.end, 2);
+    const next = { ...read, ref: first.ref, cursor: first.next_cursor };
+    const continued = await fixture.call<Fragment>({
+      action: "native-read",
+      read: next,
+    });
+    assert.equal(continued.value.text, "真");
+    assert.deepEqual(continued.ref, first.ref);
+    await assert.rejects(
+      fixture.call({
+        action: "native-read",
+        read: { ...read, ref: { ...read.ref, revision: "500" } },
+      }),
+      /版本|原件/u,
+    );
+    await assert.rejects(
+      fixture.call(
+        { action: "native-read", read: next },
+        { ...fixture.route, principal_id: "a-different-principal" },
+      ),
+    );
+    fixture.forgetInput(fixture.route);
+    await assert.rejects(fixture.call({ action: "native-read", read: next }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("真实 Agent 与 Human 共用 Objects 文档和表格；视图、人改版本、重开与幂等保护", async () => {
   const fixture = await agentDomainFixture();
   try {

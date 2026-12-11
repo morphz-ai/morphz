@@ -1519,10 +1519,7 @@ pub(in crate::orchestrator::orchestrator) fn resolve_preview_physical_target(
         ));
     }
     if routing.uses_runtime_host() {
-        if invocation.explicit_target
-            && (routing == crate::tool::ToolExecutionRouting::PublicWebRead
-                || invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
-        {
+        if invocation.explicit_target && !routing.accepts_explicit_target(&invocation.target_id) {
             return None;
         }
         return Some((
@@ -1531,7 +1528,9 @@ pub(in crate::orchestrator::orchestrator) fn resolve_preview_physical_target(
             None,
         ));
     }
-    let effective_target_id = if invocation.explicit_target {
+    let effective_target_id = if routing == crate::tool::ToolExecutionRouting::SourceTarget {
+        crate::tool::resource_read::source_target(&invocation).ok()?
+    } else if invocation.explicit_target {
         invocation.target_id
     } else if let Some(bound_target_id) = thread_target_id {
         bound_target_id.to_string()

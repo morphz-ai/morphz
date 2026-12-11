@@ -84,7 +84,10 @@ function pdfAssets() {
 function startupPreloadPlugin(): import("vite").Plugin {
   const inlineSyncHtml = (html: string) =>
     html.includes("</style>")
-      ? html.replace("</style>", `</style>\n    <script>${STARTUP_THEME_SYNC_SCRIPT}</script>`)
+      ? html.replace(
+          "</style>",
+          `</style>\n    <script>${STARTUP_THEME_SYNC_SCRIPT}</script>`,
+        )
       : html;
   return {
     name: "startup-preload-entry",
@@ -227,9 +230,15 @@ function startupPreloadPlugin(): import("vite").Plugin {
 }
 export default defineConfig({
   root: "apps/web",
-  plugins: [developmentHtmlPreview(), react(), pdfAssets(), startupPreloadPlugin()],
+  plugins: [
+    developmentHtmlPreview(),
+    react(),
+    pdfAssets(),
+    startupPreloadPlugin(),
+  ],
   optimizeDeps: {
     include: [
+      "@xmldom/xmldom",
       "three",
       "three/examples/jsm/postprocessing/EffectComposer.js",
       "three/examples/jsm/postprocessing/RenderPass.js",
@@ -265,8 +274,7 @@ export default defineConfig({
     hmr: { host: "127.0.0.1", clientPort: 65419 },
     proxy: { "/api": { target: "http://127.0.0.1:65420" } },
     headers: {
-      "Content-Security-Policy":
-        `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:65419; ${browserPreviewFrameSources}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+      "Content-Security-Policy": `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:65419; ${browserPreviewFrameSources}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
     },
   },
 });

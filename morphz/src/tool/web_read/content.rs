@@ -30,10 +30,19 @@ pub(super) fn extract(
     final_url: &Url,
     gzip: bool,
 ) -> Result<Extracted, WebReadError> {
-    let bytes = if gzip {
+    let bytes = decode_body(bytes, gzip, MAX_BODY_BYTES)?;
+    extract_decoded(bytes, media, final_url)
+}
+
+pub(super) fn decode_body(
+    bytes: Vec<u8>,
+    gzip: bool,
+    budget: usize,
+) -> Result<Vec<u8>, WebReadError> {
+    if gzip {
         let mut decoded = Vec::new();
         MultiGzDecoder::new(bytes.as_slice())
-            .take((MAX_BODY_BYTES + 1) as u64)
+            .take((budget + 1) as u64)
             .read_to_end(&mut decoded)
             .map_err(|_| {
                 WebReadError::new(
@@ -41,13 +50,22 @@ pub(super) fn extract(
                     "The gzip response could not be decoded.",
                 )
             })?;
-        if decoded.len() > MAX_BODY_BYTES {
+        if decoded.len() > budget {
             return Err(http::BODY_LIMIT);
         }
-        decoded
+        Ok(decoded)
+    } else if bytes.len() > budget {
+        Err(http::BODY_LIMIT)
     } else {
-        bytes
-    };
+        Ok(bytes)
+    }
+}
+
+fn extract_decoded(
+    bytes: Vec<u8>,
+    media: &mime::Mime,
+    final_url: &Url,
+) -> Result<Extracted, WebReadError> {
     let is_html = matches!(media.essence_str(), "text/html" | "application/xhtml+xml");
     let declared = media
         .get_param(mime::CHARSET)
@@ -83,6 +101,58 @@ pub(super) fn extract(
         });
     }
     extract_html(&decoded, final_url)
+}
+
+pub(super) fn section(
+    mut extracted: Extracted,
+    heading: Option<&str>,
+) -> Result<Extracted, WebReadError> {
+    let Some(heading) = heading else {
+        return Ok(extracted);
+    };
+    if !extracted.markdown || heading.trim().is_empty() {
+        return Err(WebReadError::new(
+            "WEB_READ_HEADING_UNAVAILABLE",
+            "Headings are available only on extracted public HTML.",
+        ));
+    }
+    let mut found = None;
+    let mut active = None;
+    let mut end = extracted.body.len();
+    for (event, range) in Parser::new(&extracted.body).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                if found.is_some_and(|(_, rank)| level <= rank) && end == extracted.body.len() {
+                    end = range.start;
+                }
+                active = Some((range.start, level, String::new()));
+            }
+            Event::Text(text) | Event::Code(text) if active.is_some() => {
+                active.as_mut().unwrap().2.push_str(&text)
+            }
+            Event::End(pulldown_cmark::TagEnd::Heading(_)) => {
+                if let Some((start, level, title)) = active.take() {
+                    if title.trim() == heading.trim() {
+                        if found.is_some() {
+                            return Err(WebReadError::new(
+                                "WEB_READ_HEADING_AMBIGUOUS",
+                                "The heading matches more than one section.",
+                            ));
+                        }
+                        found = Some((start, level));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let (start, _) = found.ok_or(WebReadError::new(
+        "WEB_READ_HEADING_NOT_FOUND",
+        "No extracted heading exactly matches the requested section.",
+    ))?;
+    extracted.body = extracted.body[start..end].trim().to_owned();
+    extracted.boundaries = markdown_boundaries(&extracted.body);
+    Ok(extracted)
 }
 
 fn html_charset(bytes: &[u8]) -> Option<&'static Encoding> {

@@ -879,10 +879,12 @@ pub(super) async fn run_managed_ssh_output(
 pub(super) const MANAGED_SSH_FILE_TOOL_SCRIPT: &str = r#"
 import fnmatch
 import base64
+import datetime
 import hashlib
 import json
 import os
 import pathlib
+import stat
 import sys
 import tempfile
 
@@ -904,11 +906,110 @@ def path_matches(relative, pattern):
         pattern.startswith("**/") and fnmatch.fnmatch(relative, pattern[3:])
     )
 
+def structured_read(args, original, path, meta, node):
+    def stamp(current):
+        return "ssh-file:" + hashlib.sha256(repr((current.st_dev, current.st_ino,
+            current.st_mtime_ns, current.st_ctime_ns, current.st_size)).encode()).hexdigest()
+    revision = stamp(meta)
+    if args.get("ref", {}).get("revision") not in (None, revision):
+        raise ValueError("READ_VERSION_CHANGED: remote file changed")
+    ref = {"source": "workspace:" + str(node), "id": original, "revision": revision}
+    view = args.get("view", "auto")
+    selectors = args.get("select", {}).copy()
+    if args.get("limit") is not None:
+        selectors["limit"] = args["limit"]
+    def only(*names):
+        if any(name not in names for name in selectors) or "cursor" in args:
+            raise ValueError("READ_INVALID_SELECTION: use the returned continuation")
+    def result(view, content, following=None):
+        if stamp(os.stat(path)) != revision:
+            raise ValueError("READ_VERSION_CHANGED: remote file changed during the read")
+        value = json.dumps({"kind":"resource_read","ref":ref,"view":view,"content":content,
+            "observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "next":following,"complete":following is None},ensure_ascii=False)
+        if len(value.encode()) > 48 * 1024:
+            raise ValueError("READ_OUTPUT_LIMIT: select a smaller page")
+        return value
+    def continuation(next_view, select):
+        return {"ref":ref,"view":next_view,"select":select}
+    if stat.S_ISDIR(meta.st_mode):
+        if view == "metadata":
+            only()
+            return result(view, {"kind":"directory","available_views":["entries","metadata"]})
+        if view not in ("auto","entries"):
+            raise ValueError("READ_UNSUPPORTED_VIEW: remote directory supports entries")
+        only("offset","limit")
+        start = selectors.get("offset",0)
+        if start > 8192:
+            raise ValueError("READ_INPUT_LIMIT: bare SSH directory continuation exceeds the inspected-entry budget")
+        limit = min(selectors.get("limit",25),50)
+        items, after, examined = [], None, 0
+        with os.scandir(path) as entries:
+            for i, item in enumerate(entries):
+                if i < start:
+                    continue
+                if len(items) >= limit or examined >= 256:
+                    after = continuation("entries",{"offset":i,"limit":limit})
+                    break
+                examined += 1
+                if item.is_symlink() or not item.is_file(follow_symlinks=False) and not item.is_dir(follow_symlinks=False):
+                    continue
+                items.append({"name":item.name,"kind":"directory" if item.is_dir(follow_symlinks=False) else "file",
+                    "ref":{"source":ref["source"],"id":os.path.join(original,item.name)}})
+        return result("entries",{"entries":items,"order":"source_iterator"},after)
+    if view == "metadata":
+        only()
+        return result(view,{"kind":"file","name":os.path.basename(path),"size_bytes":meta.st_size,
+            "available_views":["text","bytes","metadata"],"backend":"bare_managed_ssh"})
+    if view not in ("auto","text","bytes"):
+        raise ValueError("READ_UNSUPPORTED_VIEW: this bare SSH node supports text and bytes; use a Morphz execution node for format decoders")
+    only("byte_offset","limit")
+    start = selectors.get("byte_offset",0)
+    if start>meta.st_size:
+        raise ValueError("READ_RANGE: byte offset outside the remote file")
+    limit = min(selectors.get("limit",256 if view == "bytes" else 8000),1024 if view == "bytes" else 12000)
+    with open(path,"rb") as handle:
+        if stamp(os.fstat(handle.fileno())) != revision:
+            raise ValueError("READ_VERSION_CHANGED: remote file was replaced before opening")
+        handle.seek(start)
+        raw = handle.read(limit if view=="bytes" else 24004)
+        if stamp(os.fstat(handle.fileno())) != revision:
+            raise ValueError("READ_VERSION_CHANGED: remote file was modified during the read")
+    if view=="bytes":
+        end = start + len(raw)
+        return result(view,{"hex":raw.hex(),"start_byte":start,"end_byte":end},
+            continuation(view,{"byte_offset":end,"limit":limit}) if end<meta.st_size else None)
+    try:
+        body = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        if error.end != len(raw) or start+len(raw)>=meta.st_size or error.reason != "unexpected end of data":
+            if view=="auto":
+                return result("metadata",{"kind":"file","name":os.path.basename(path),"size_bytes":meta.st_size,
+                    "available_views":["bytes","metadata"],"semantic_reader_available":False,"backend":"bare_managed_ssh"})
+            raise
+        body = raw[:error.start].decode("utf-8")
+    value = body[:limit].encode("utf-8")[:24000].decode("utf-8","ignore")
+    end = start+len(value.encode())
+    return result("text",{"text":value,"start_byte":start,"end_byte":end,"size_bytes":meta.st_size},
+        continuation("text",{"byte_offset":end,"limit":limit}) if end<meta.st_size else None)
+
 def read_tool(args, workspace_root):
-    original = args["path"]
+    ref = args.get("ref")
+    node = request.get("target_id")
+    if ref:
+        if "path" in args or ref.get("source") not in ("file", "workspace:" + str(node)):
+            raise ValueError("READ_FORBIDDEN: resource does not belong to this node")
+        original = ref["id"]
+    else:
+        original = args["path"]
     path = resolve_path(original, workspace_root)
     if not os.path.exists(path):
         return "System error: read failed because file path '{}' does not exist; verify the path.".format(original)
+    meta = os.stat(path)
+    if not (stat.S_ISDIR(meta.st_mode) or stat.S_ISREG(meta.st_mode)):
+        raise ValueError("READ_UNSUPPORTED_TYPE: only a regular file or directory is readable")
+    if ref or any(key in args for key in ("view", "select", "cursor")) or stat.S_ISDIR(meta.st_mode):
+        return structured_read(args, original, path, meta, node)
     with open(path, "rb") as handle:
         header = handle.read(12)
     media_type = None
@@ -920,6 +1021,10 @@ def read_tool(args, workspace_root):
         media_type = "image/gif"
     elif len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
         media_type = "image/webp"
+    if not media_type and meta.st_size > 512 * 1024:
+        if any(args.get(k) is not None for k in ("offset","expected_sha256","start_line","end_line","query")):
+            raise ValueError("READ_INPUT_LIMIT: use a versioned byte continuation for a large remote file")
+        return structured_read(args, original, path, meta, node)
     max_attachment_bytes = request.get("max_model_input_attachment_bytes")
     if media_type is not None and max_attachment_bytes is not None:
         size_bytes = os.path.getsize(path)
@@ -929,9 +1034,14 @@ def read_tool(args, workspace_root):
                     original, size_bytes, max_attachment_bytes
                 )
             )
+    cap = min(max_attachment_bytes if max_attachment_bytes is not None else 6 * 1024 * 1024, 6 * 1024 * 1024) if media_type else 512 * 1024
     with open(path, "rb") as handle:
-        data = handle.read()
+        data = handle.read(cap + 1)
+    if len(data) > cap:
+        raise ValueError("READ_INPUT_LIMIT: remote file exceeds the bounded legacy reader")
     digest = hashlib.sha256(data).hexdigest()
+    if args.get("expected_sha256") is not None and args["expected_sha256"] != digest:
+        raise ValueError("read version conflict: file changed")
     if media_type is not None:
         if any(args.get(name) is not None for name in (
             "start_line", "end_line", "query", "context_lines", "max_matches"

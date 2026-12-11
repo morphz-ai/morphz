@@ -500,6 +500,50 @@ const invocationSchema = z
   })
   .strict();
 export type HostInvocation = z.infer<typeof invocationSchema>;
+export const nativeObjectsReadSource = {
+  namespace: "host:morphz-objects",
+  protocol: 1,
+  views: ["text"],
+} as const;
+const nativeObjectsReadEnvelope = z
+  .object({
+    protocol: z.literal(1),
+    tool: z.literal(objectToolName),
+    invocation: invocationSchema,
+    arguments: z
+      .object({
+        action: z.literal("native-read"),
+        read: z
+          .object({
+            protocol: z.literal(1),
+            ref: z
+              .object({
+                source: z.literal(nativeObjectsReadSource.namespace),
+                id,
+                revision: z
+                  .string()
+                  .regex(/^[1-9]\d{0,14}$/u)
+                  .optional(),
+              })
+              .strict(),
+            view: z.enum(["auto", "text"]),
+            select: z
+              .object({
+                offset: z.number().int().min(0).max(2_000_000).optional(),
+                page: z.number().int().min(1).max(100_000).optional(),
+                limit: z.number().int().min(1).max(12_000).optional(),
+              })
+              .strict(),
+            cursor: z
+              .string()
+              .regex(/^text-\d{1,7}$/u)
+              .nullable(),
+          })
+          .strict(),
+      })
+      .strict(),
+  })
+  .strict();
 const envelopeSchema = z
   .object({
     protocol: z.literal(1),
@@ -683,17 +727,19 @@ export function prepareHostTools(
       throw new Error("Host 工具配置与当前应用数据不匹配，未覆盖原配置。");
     token = tool.token;
   }
+  const tools = workToolDefinitions.map((definition) => ({
+    endpoint,
+    token,
+    context_ids: contextIds,
+    ...(teamIdentity ? { context_id_prefixes: contextPrefixes } : {}),
+    idempotent_requests: hostIdempotentRequests,
+    definition,
+  }));
   const value = JSON.stringify({
     protocol: 1,
     formats: workInputFormats,
-    tools: workToolDefinitions.map((definition) => ({
-      endpoint,
-      token,
-      context_ids: contextIds,
-      ...(teamIdentity ? { context_id_prefixes: contextPrefixes } : {}),
-      idempotent_requests: hostIdempotentRequests,
-      definition,
-    })),
+    tools,
+    read_sources: [{ ...nativeObjectsReadSource, transport: tools[0] }],
   });
   const temporary = path + "." + randomBytes(6).toString("hex");
   writeFileSync(temporary, value, { mode: 0o600, flag: "wx" });
@@ -763,6 +809,8 @@ export class AgentTools {
     };
     const argumentsValue = ownData(raw, "arguments", true);
     const action = ownData(argumentsValue, "action", true);
+    if (action === "native-read")
+      return this.callNativeRead(nativeObjectsReadEnvelope.parse(raw));
     const operations =
       action === "operations"
         ? ownData(argumentsValue, "operations", true)
@@ -835,6 +883,48 @@ export class AgentTools {
     return scope instanceof Promise
       ? scope.then((resolved) => this.callScoped(envelope, resolved))
       : this.callScoped(envelope, scope);
+  }
+  private async callNativeRead(
+    envelope: z.infer<typeof nativeObjectsReadEnvelope>,
+  ) {
+    const source = this.options.platformAgent;
+    if (!source)
+      throw new DomainError("forbidden", "当前 Runtime 未注册此对象读取来源。");
+    const { read } = envelope.arguments;
+    const scope = await this.options.resolveScope(envelope.invocation, false);
+    if (!scope.platform || scope.delegatedReaderContextId)
+      throw new DomainError("forbidden", "当前会话不能读取此对象。");
+    if (read.cursor && !read.ref.revision)
+      throw new DomainError("invalid", "分页必须固定对象版本。");
+    const offset = read.cursor
+      ? Number(read.cursor.slice(5))
+      : (read.select.offset ?? 0);
+    const limit = Math.min(read.select.limit ?? 3_000, 4_000);
+    const result = await source.readNativeObjectText(
+      envelope.invocation,
+      scope,
+      {
+        contentId: read.ref.id,
+        revision: read.ref.revision ? Number(read.ref.revision) : undefined,
+        page: read.select.page,
+        offset,
+        limit,
+      },
+    );
+    return {
+      protocol: 1,
+      ref: { ...read.ref, revision: String(result.revision) },
+      view: "text",
+      value: {
+        kind: result.kind,
+        title: result.title,
+        text: result.text,
+        offset,
+        end: offset + result.text.length,
+        page: result.page,
+      },
+      next_cursor: result.more ? "text-" + (offset + result.text.length) : null,
+    };
   }
   private callBookmarks(envelope: z.infer<typeof envelopeSchema>) {
     const domain = this.options.bookmarkDomain;

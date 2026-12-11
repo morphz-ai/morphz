@@ -243,7 +243,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt(
                 "workspace-tools",
                 vec![
                     sexpr_pair("discovery", "use list_files/search then read.query or line pages; avoid wholesale file dumps or repeated grep floods"),
-                    sexpr_pair("attachments", "read accepts Runtime morphz://attachment/... URIs directly for images and UTF-8 text on any target; use transfer(source={target_id:\"target-default\", path:\"morphz://attachment/...\"}, destination=...) when a remote target needs binary attachments"),
+                    sexpr_pair("attachments", "Read a Runtime morphz://attachment/... URI in its Session using native read and the format's view (e.g. PDF page or media frame); use transfer only when an authorized target needs a copy."),
                     sexpr_pair("edits", "use edit for sha256-guarded edits, write for create, exec for tests/builds/formatting; inspect exec artifact_path via read"),
                 ],
             ),

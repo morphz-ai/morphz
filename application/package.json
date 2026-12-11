@@ -25,6 +25,7 @@
     "mammoth": "1.12.3",
     "mdast-util-gfm-autolink-literal": "2.0.1",
     "mdast-util-to-hast": "13.2.1",
+    "mediabunny": "1.66.7",
     "parse5": "8.0.1",
     "pdfjs-dist": "6.3.289",
     "pg": "^8.23.0",

@@ -179,10 +179,7 @@ async fn run() -> Result<(), StoreError> {
         if let Some(path) = std::env::var_os("MORPHZ_HOST_TOOLS_FILE").map(PathBuf::from) {
             morphz::host_tools::load_extensions(&path)?
         } else {
-            morphz::host_tools::HostExtensions {
-                tools: Vec::new(),
-                formats: Vec::new(),
-            }
+            morphz::host_tools::HostExtensions::default()
         };
     app.session_io.formats.extend(host_tools.formats);
     app.apply_runtime_env_overrides()?;
@@ -239,6 +236,9 @@ async fn run() -> Result<(), StoreError> {
         .principal_first_seen_cues(true);
     for tool in host_tools.tools {
         runtime_builder = runtime_builder.extra_tool(tool);
+    }
+    for source in host_tools.read_sources {
+        runtime_builder = runtime_builder.read_source(source);
     }
     let runtime = runtime_builder.build().await?;
     startup_phase("runtime_build");

@@ -11,6 +11,9 @@ use std::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::tool::resource_read::{
+    host_namespace, ReadSource, ReadSourceReply, ReadSourceRequest, ReadView,
+};
 use crate::{
     llm::ToolDefinition,
     memory::{DelegationStatus, ExecutionRetrySafety, SessionStore},
@@ -34,16 +37,29 @@ fn default_transport_timeout_secs() -> u64 {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     protocol: u32,
+    #[serde(default)]
     tools: Vec<Registration>,
+    #[serde(default)]
+    read_sources: Vec<SourceRegistration>,
     #[serde(default)]
     formats: Vec<crate::session_io::Descriptor>,
 }
 
+#[derive(Default)]
 pub struct HostExtensions {
     pub tools: Vec<Arc<dyn Tool>>,
     pub formats: Vec<crate::session_io::Descriptor>,
+    pub read_sources: Vec<Arc<dyn ReadSource>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceRegistration {
+    namespace: String,
+    protocol: u32,
+    views: Vec<ReadView>,
+    transport: Registration,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
@@ -141,6 +157,42 @@ struct HostTool {
     client: reqwest::Client,
     #[cfg(unix)]
     owner: Option<u32>,
+}
+
+struct HostReadSource {
+    namespace: String,
+    views: Vec<ReadView>,
+    transport: HostTool,
+}
+
+#[async_trait::async_trait]
+impl ReadSource for HostReadSource {
+    fn namespace(&self) -> &str {
+        &self.namespace
+    }
+    fn views(&self) -> &[ReadView] {
+        &self.views
+    }
+    async fn read(
+        &self,
+        route: &ToolExecutionJobContext,
+        input: ReadSourceRequest,
+    ) -> Result<ReadSourceReply, Error> {
+        if !self
+            .transport
+            .registration
+            .allows_context(&route.context_id)
+        {
+            return Err("READ_FORBIDDEN: Host resource is not visible in this Context".into());
+        }
+        let bytes = self
+            .transport
+            .request(route, json!({"action":"native-read","read":input}))
+            .await?;
+        serde_json::from_slice(&bytes).map_err(|_| {
+            "READ_UPSTREAM_INVALID: Host did not return a valid native representation".into()
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -304,11 +356,37 @@ fn validate(manifest: &Manifest) -> Result<(), Error> {
     for format in &manifest.formats {
         formats.register(format.clone())?;
     }
-    if manifest.protocol != 1 || manifest.tools.is_empty() || manifest.tools.len() > 16 {
+    if manifest.protocol != 1
+        || manifest.tools.is_empty() && manifest.read_sources.is_empty()
+        || manifest.tools.len() > 16
+        || manifest.read_sources.len() > 16
+    {
         return Err("invalid host tool manifest version or count".into());
     }
     let mut names = HashSet::new();
-    for tool in &manifest.tools {
+    let mut sources = HashSet::new();
+    for source in &manifest.read_sources {
+        if source.protocol != 1
+            || !host_namespace(&source.namespace)
+            || !sources.insert(&source.namespace)
+            || source.views.is_empty()
+            || source.views.len() > 12
+            || source
+                .views
+                .iter()
+                .enumerate()
+                .any(|(i, v)| source.views[..i].contains(v))
+            || source.views.contains(&ReadView::Auto)
+        {
+            return Err("invalid host read namespace, protocol, or views".into());
+        }
+    }
+    for (tool, standalone) in manifest.tools.iter().map(|r| (r, true)).chain(
+        manifest
+            .read_sources
+            .iter()
+            .map(|source| (&source.transport, false)),
+    ) {
         tool.validate_transport()?;
         if tool.idempotent_requests.len() > 16
             || tool.idempotent_requests.iter().any(|rule| {
@@ -335,7 +413,7 @@ fn validate(manifest: &Manifest) -> Result<(), Error> {
             || name.len() <= 5
             || name.len() > 64
             || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            || !names.insert(name)
+            || (standalone && !names.insert(name))
             || tool.definition.description.is_empty()
             || tool.definition.description.len() > 16_000
             || tool
@@ -400,7 +478,11 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
     #[cfg(unix)]
     let owner = {
         use std::os::unix::fs::MetadataExt;
-        for tool in &manifest.tools {
+        for tool in manifest
+            .tools
+            .iter()
+            .chain(manifest.read_sources.iter().map(|source| &source.transport))
+        {
             if let Some(ipc) = &tool.ipc_path {
                 private_ipc_parent(Path::new(ipc), meta.uid())?;
             }
@@ -412,21 +494,32 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()?;
+    let transport = |registration| HostTool {
+        registration,
+        client: client.clone(),
+        #[cfg(unix)]
+        owner: Some(owner),
+    };
+    let read_sources = manifest
+        .read_sources
+        .into_iter()
+        .map(|entry| {
+            Arc::new(HostReadSource {
+                namespace: entry.namespace,
+                views: entry.views,
+                transport: transport(entry.transport),
+            }) as Arc<dyn ReadSource>
+        })
+        .collect();
     let tools = manifest
         .tools
         .into_iter()
-        .map(|registration| {
-            Arc::new(HostTool {
-                registration,
-                client: client.clone(),
-                #[cfg(unix)]
-                owner: Some(owner),
-            }) as Arc<dyn Tool>
-        })
+        .map(|registration| Arc::new(transport(registration)) as Arc<dyn Tool>)
         .collect();
     Ok(HostExtensions {
         tools,
         formats: manifest.formats,
+        read_sources,
     })
 }
 
@@ -465,6 +558,18 @@ impl Tool for HostTool {
         {
             return Err("host tool is not authorized for this Context/Session".into());
         }
+        Ok(serde_json::to_string(&serde_json::from_slice::<Value>(
+            &self.request(&route, arguments).await?,
+        )?)?)
+    }
+}
+
+impl HostTool {
+    async fn request(
+        &self,
+        route: &ToolExecutionJobContext,
+        arguments: Value,
+    ) -> Result<Vec<u8>, Error> {
         let envelope = json!({
             "protocol": 1, "tool": self.name(), "arguments": arguments,
             "invocation": {
@@ -476,9 +581,7 @@ impl Tool for HostTool {
         });
         #[cfg(unix)]
         if let Some(path) = &self.registration.ipc_path {
-            let bytes = self.local_request(path, &envelope).await?;
-            let result: Value = serde_json::from_slice(&bytes)?;
-            return Ok(serde_json::to_string(&result)?);
+            return self.local_request(path, &envelope).await;
         }
         let mut response = self
             .client
@@ -510,9 +613,7 @@ impl Tool for HostTool {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let result: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "host tool returned invalid JSON")?;
-        Ok(serde_json::to_string(&result)?)
+        Ok(bytes)
     }
 }
 
@@ -606,6 +707,7 @@ mod tests {
             protocol: 1,
             tools: vec![registration()],
             formats: vec![],
+            read_sources: vec![],
         };
         for selectors in [
             vec![BTreeMap::new()],
@@ -640,6 +742,7 @@ mod tests {
             protocol: 1,
             tools: vec![tool],
             formats: vec![],
+            read_sources: vec![],
         };
         assert!(validate(&manifest).is_ok());
         for prefix in [
@@ -659,6 +762,7 @@ mod tests {
             protocol: 1,
             tools: vec![registration()],
             formats: vec![],
+            read_sources: vec![],
         };
         assert!(validate(&manifest).is_ok());
         for endpoint in [

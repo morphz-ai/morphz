@@ -251,6 +251,101 @@ export class PlatformAgentTools {
     });
   }
 
+  /** Native read shares the original Objects point read and live invocation
+   * authority. Do not use catalog search, flattened history or a private URL. */
+  readNativeObjectText(
+    route: HostInvocation,
+    scope: ToolScope,
+    request: {
+      contentId: string;
+      revision?: number;
+      page?: number;
+      offset: number;
+      limit: number;
+    },
+  ) {
+    return this.domain.authority.withInvocation(
+      route,
+      async (actor, source) => {
+        if (
+          !scope.platform ||
+          source.projectId !== scope.projectId ||
+          source.kind !== scope.platformSource ||
+          (source.inputId ?? undefined) !== scope.inputId ||
+          source.delegatedReaderContextId
+        )
+          throw new DomainError("forbidden", "当前会话不能读取此对象。");
+        const { content } = this.domain;
+        const entry = await content.platform.content(actor, request.contentId);
+        if (
+          entry.project_id !== source.projectId ||
+          entry.availability !== "available" ||
+          entry.instance_id !== content.instanceIds.objects ||
+          !["document", "pdf", "image"].includes(entry.kind)
+        )
+          throw new DomainError("forbidden", "当前范围内没有可读的此类对象。");
+        const object = await content.objects.readObject({
+          credential: actor.credential,
+          objectId: entry.app_object_id,
+          ...(request.revision !== undefined
+            ? { revision: request.revision }
+            : {}),
+        });
+        if (
+          object.contentId !== request.contentId ||
+          object.projectId !== source.projectId ||
+          object.content.kind !== entry.kind ||
+          (request.revision !== undefined &&
+            request.revision !== object.revision)
+        )
+          throw new DomainError("forbidden", "对象范围或版本已变化。");
+        const original = object.content;
+        let page: number | undefined;
+        let text: string;
+        if (original.kind === "pdf") {
+          page = request.page ?? 1;
+          const pageText = original.pages[page - 1];
+          if (pageText === undefined)
+            throw new DomainError("invalid", "PDF 页码不存在。");
+          text = pageText;
+        } else {
+          if (request.page !== undefined)
+            throw new DomainError("invalid", "此对象没有页码。");
+          if (original.kind === "document") text = original.markdown;
+          else if (original.kind === "image") text = original.alt;
+          else throw new DomainError("invalid", "此对象没有文本视图。");
+        }
+        if (request.offset > text.length)
+          throw new DomainError("invalid", "文本偏移超出范围。");
+        // Do not split a surrogate pair across pages. Report UTF-16 positions
+        // exactly as the Objects source uses them, not Unicode code-point indices.
+        let end = Math.min(request.offset + request.limit, text.length);
+        const last = text.charCodeAt(end - 1);
+        if (last >= 0xd800 && last <= 0xdbff && end < text.length)
+          end = end - 1 === request.offset ? end + 1 : end - 1;
+        const current = await content.platform.content(
+          actor,
+          request.contentId,
+        );
+        if (
+          current.project_id !== source.projectId ||
+          current.availability !== "available" ||
+          current.app_object_id !== entry.app_object_id ||
+          current.kind !== entry.kind
+        )
+          throw new DomainError("forbidden", "对象访问权限已变化。");
+        return {
+          revision: object.revision,
+          kind: original.kind === "image" ? "image_alt" : original.kind,
+          title: object.title,
+          text: text.slice(request.offset, end),
+          more: end < text.length,
+          page,
+        };
+      },
+    );
+  }
+
   call(
     route: HostInvocation,
     scope: ToolScope,
@@ -2642,10 +2737,7 @@ export class PlatformAgentTools {
         entry.instance_id !== content.instanceIds.objects ||
         !["document", "interactive", "image", "pdf"].includes(entry.kind)
       ) {
-        if (
-          entry.app_id === "morphz.reader" &&
-          entry.kind === "publication"
-        )
+        if (entry.app_id === "morphz.reader" && entry.kind === "publication")
           throw new DomainError(
             "invalid",
             "此内容不属于当前内容应用范围：它是阅读器读物（morphz.reader / publication），不能用根级 read 或 content.read 读取；请改用 operations 调用 reader.contents（传入 artifactId）获取章节目录，再用 reader.read（参数 artifactId、revision、sectionId、offset、limit）按章节读取原文。",

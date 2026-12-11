@@ -17,6 +17,17 @@ import {
 
 const workspaceRoot = "/workspace";
 const entryName = /^[^/\\\u0000-\u001f\u007f]+$/u;
+type DirectoryHandleWithEntries = FileSystemDirectoryHandle & {
+  entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
+};
+type DirectoryScan = {
+  path: string;
+  revision: string;
+  limit: number;
+  created: number;
+  handle: FileSystemDirectoryHandle;
+  iterator: AsyncIterableIterator<[string, FileSystemHandle]>;
+};
 
 export function workspaceParts(path: string): string[] {
   if (path === workspaceRoot) return [];
@@ -53,6 +64,7 @@ export async function openBrowserWorkspace(
 }
 
 export class BrowserWorkspace {
+  private readonly directoryScans = new Map<string, DirectoryScan>();
   constructor(
     private readonly root: FileSystemDirectoryHandle,
     private readonly mountedDirectory: (
@@ -86,6 +98,87 @@ export class BrowserWorkspace {
     )
       throw new Error("请选择一个工作区文件。");
     return { directory: await this.directory(parts, create), leaf };
+  }
+
+  async readDirectory(
+    path: string,
+    limit: number,
+    cursor: string | undefined,
+    revision: string | undefined,
+    signal: AbortSignal,
+    metadataOnly = false,
+  ) {
+    const parts = workspaceParts(path);
+    const handle = await this.directory(parts);
+    signal.throwIfAborted();
+    if (metadataOnly)
+      return { revision: undefined, entries: [], cursor: undefined };
+    const now = Date.now();
+    for (const [key, state] of this.directoryScans)
+      if (now - state.created >= 180_000) {
+        this.directoryScans.delete(key);
+        await state.iterator.return?.();
+      }
+    let scan: DirectoryScan;
+    if (cursor) {
+      const accepted = this.directoryScans.get(cursor);
+      if (
+        !accepted ||
+        accepted.path !== path ||
+        accepted.revision !== revision ||
+        accepted.limit !== limit ||
+        !(await handle.isSameEntry(accepted.handle))
+      )
+        throw new Error("READ_STALE_CURSOR: 目录游标失效，请重新读取第一页。");
+      this.directoryScans.delete(cursor);
+      scan = accepted;
+    } else {
+      if (revision)
+        throw new Error("READ_STALE_CURSOR: 目录快照只接受它返回的游标。");
+      scan = {
+        path,
+        revision: "browser-directory:" + crypto.randomUUID(),
+        limit,
+        created: now,
+        handle,
+        iterator: (handle as DirectoryHandleWithEntries).entries(),
+      };
+    }
+    let exhausted = false;
+    const entries: { name: string; kind: FileSystemHandleKind }[] = [];
+    try {
+      for (
+        let inspected = 0;
+        inspected < 256 && entries.length < limit;
+        inspected++
+      ) {
+        signal.throwIfAborted();
+        const item = await scan.iterator.next();
+        if (item.done) {
+          exhausted = true;
+          break;
+        }
+        const [name, child] = item.value;
+        if (!entryName.test(name) || [".", "..", programStorage].includes(name))
+          continue;
+        entries.push({ name, kind: child.kind });
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      await scan.iterator.return?.();
+      throw error;
+    }
+    if (exhausted)
+      return { entries, revision: scan.revision, cursor: undefined };
+    const next = crypto.randomUUID();
+    while (this.directoryScans.size >= 16) {
+      const key = this.directoryScans.keys().next().value!;
+      const state = this.directoryScans.get(key)!;
+      this.directoryScans.delete(key);
+      await state.iterator.return?.();
+    }
+    this.directoryScans.set(next, scan);
+    return { entries, revision: scan.revision, cursor: next };
   }
 
   async list(

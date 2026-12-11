@@ -185,14 +185,18 @@ pub(super) struct Fetched {
     pub gzip: bool,
 }
 
-pub(super) async fn fetch(client: &Client, mut url: Url) -> Result<Fetched, WebReadError> {
+pub(super) async fn fetch(
+    client: &Client,
+    mut url: Url,
+    decoders: &super::resource_read::Decoders,
+) -> Result<Fetched, WebReadError> {
     for hop in 0..=MAX_REDIRECTS {
         validate_url(&url)?;
         let response = client
             .get(url.clone())
             .header(
                 header::ACCEPT,
-                "text/html, application/xhtml+xml, text/plain;q=0.9, text/markdown;q=0.9",
+                "text/html, application/xhtml+xml, text/plain;q=0.9, text/markdown;q=0.9, application/pdf;q=0.8, */*;q=0.5",
             )
             .header(header::ACCEPT_ENCODING, "gzip, identity")
             .send()
@@ -222,12 +226,238 @@ pub(super) async fn fetch(client: &Client, mut url: Url) -> Result<Fetched, WebR
             url.set_fragment(None);
             continue;
         }
-        return read_response(url, response).await;
+        return read_response(url, response, decoders).await;
     }
     unreachable!("the redirect limit always returns");
 }
 
-async fn read_response(url: Url, mut response: reqwest::Response) -> Result<Fetched, WebReadError> {
+pub(super) struct RangeSource {
+    url: Url,
+    client: Client,
+    pub size: u64,
+    pub etag: String,
+    pub media: mime::Mime,
+    requests: usize,
+    transferred: usize,
+}
+
+impl RangeSource {
+    pub(super) async fn initial(
+        client: &Client,
+        mut url: Url,
+        expected: Option<&str>,
+    ) -> Result<Self, WebReadError> {
+        let response = request_range(client, &mut url, 0, 0, expected, None).await?;
+        let (_, _, size) = response.bounds;
+        if size > 2 * 1024 * 1024 * 1024 {
+            return Err(BODY_LIMIT);
+        }
+        Ok(Self {
+            url,
+            client: client.clone(),
+            size,
+            etag: response.etag,
+            media: response.media,
+            requests: 1,
+            transferred: 1,
+        })
+    }
+    pub(super) async fn read(&mut self, start: u64, end: u64) -> Result<Vec<u8>, WebReadError> {
+        if start > end
+            || end >= self.size
+            || self.requests >= 64
+            || end - start + 1 > 1024 * 1024
+            || self.transferred + (end - start + 1) as usize
+                > super::super::resource_read::INPUT_BUDGET
+        {
+            return Err(BODY_LIMIT);
+        }
+        self.requests += 1;
+        let mut url = self.url.clone();
+        let response =
+            request_range(&self.client, &mut url, start, end, None, Some(&self.etag)).await?;
+        if url != self.url
+            || response.bounds.2 != self.size
+            || response.media.essence_str() != self.media.essence_str()
+        {
+            return Err(WebReadError::new(
+                "READ_VERSION_CHANGED",
+                "The range resource's origin, size or media type changed.",
+            ));
+        }
+        self.transferred += response.bytes.len();
+        Ok(response.bytes)
+    }
+    pub(super) fn final_url(&self) -> &Url {
+        &self.url
+    }
+    pub(super) fn revision(&self) -> String {
+        range_revision(&self.url, &self.etag)
+    }
+}
+
+struct RangeResponse {
+    bounds: (u64, u64, u64),
+    etag: String,
+    media: mime::Mime,
+    bytes: Vec<u8>,
+}
+
+async fn request_range(
+    client: &Client,
+    url: &mut Url,
+    start: u64,
+    end: u64,
+    expected_revision: Option<&str>,
+    expected_etag: Option<&str>,
+) -> Result<RangeResponse, WebReadError> {
+    const UNAVAILABLE: WebReadError = WebReadError::new(
+        "WEB_READ_RANGE_UNAVAILABLE",
+        "The server did not provide a strong-validator bounded byte range.",
+    );
+    const CHANGED: WebReadError = WebReadError::new(
+        "READ_VERSION_CHANGED",
+        "The range resource no longer serves the pinned byte version.",
+    );
+    for hop in 0..=MAX_REDIRECTS {
+        validate_url(url)?;
+        let mut request = client
+            .get(url.clone())
+            .header(header::RANGE, format!("bytes={start}-{end}"))
+            .header(header::ACCEPT_ENCODING, "identity");
+        if let Some(etag) = expected_etag {
+            request = request.header(header::IF_MATCH, etag);
+        }
+        let mut response = request.send().await.map_err(transport_error)?;
+        if response.status().is_redirection()
+            && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+        {
+            if expected_etag.is_some() || hop == MAX_REDIRECTS {
+                return Err(UNAVAILABLE);
+            }
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| {
+                    v.len() <= MAX_URL_BYTES
+                        && !v.contains('\\')
+                        && !v.chars().any(char::is_control)
+                })
+                .ok_or(UNAVAILABLE)?;
+            *url = url.join(location).map_err(|_| BAD_URL)?;
+            url.set_fragment(None);
+            continue;
+        }
+        match response.status() {
+            StatusCode::PARTIAL_CONTENT => {}
+            StatusCode::PRECONDITION_FAILED => return Err(CHANGED),
+            StatusCode::UNAUTHORIZED => {
+                return Err(WebReadError::new(
+                    "WEB_READ_LOGIN_REQUIRED",
+                    "The site requires authentication.",
+                ))
+            }
+            StatusCode::FORBIDDEN => {
+                return Err(WebReadError::new(
+                    "WEB_READ_ACCESS_DENIED",
+                    "The site refused an anonymous read.",
+                ))
+            }
+            StatusCode::NOT_FOUND | StatusCode::GONE => {
+                return Err(WebReadError::new(
+                    "WEB_READ_NOT_FOUND",
+                    "The public resource is unavailable.",
+                ))
+            }
+            StatusCode::TOO_MANY_REQUESTS => {
+                return Err(WebReadError::new(
+                    "WEB_READ_RATE_LIMITED",
+                    "The site is rate limiting requests.",
+                ))
+            }
+            _ => return Err(UNAVAILABLE),
+        }
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| {
+                v.len() >= 2
+                    && v.len() <= 256
+                    && v.starts_with('"')
+                    && v.ends_with('"')
+                    && !v[1..v.len() - 1].contains('"')
+            })
+            .ok_or(UNAVAILABLE)?
+            .to_owned();
+        if expected_etag.is_some_and(|expected| expected != etag)
+            || expected_revision.is_some_and(|expected| expected != range_revision(url, &etag))
+        {
+            return Err(CHANGED);
+        }
+        if response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
+        {
+            return Err(UNAVAILABLE);
+        }
+        let bounds = response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| {
+                let (range, size) = v.strip_prefix("bytes ")?.split_once('/')?;
+                let (a, b) = range.split_once('-')?;
+                Some((
+                    a.parse::<u64>().ok()?,
+                    b.parse::<u64>().ok()?,
+                    size.parse::<u64>().ok()?,
+                ))
+            })
+            .filter(|&(a, b, n)| a == start && b == end && n > b)
+            .ok_or(UNAVAILABLE)?;
+        let media = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<mime::Mime>().ok())
+            .filter(|v| supported(v.essence_str()))
+            .ok_or(UNAVAILABLE)?;
+        let length = (end - start + 1) as usize;
+        let mut bytes = Vec::with_capacity(length);
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            if chunk.len() > length - bytes.len() {
+                return Err(UNAVAILABLE);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.len() != length {
+            return Err(UNAVAILABLE);
+        }
+        return Ok(RangeResponse {
+            bounds,
+            etag,
+            media,
+            bytes,
+        });
+    }
+    Err(UNAVAILABLE)
+}
+
+pub(super) fn range_revision(url: &Url, etag: &str) -> String {
+    format!(
+        "http-range:{}",
+        super::super::resource_read::digest(format!("{}\n{etag}", url.as_str()).as_bytes())
+    )
+}
+
+async fn read_response(
+    url: Url,
+    mut response: reqwest::Response,
+    decoders: &super::resource_read::Decoders,
+) -> Result<Fetched, WebReadError> {
     match response.status() {
         StatusCode::OK => {}
         StatusCode::UNAUTHORIZED | StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
@@ -279,15 +509,28 @@ async fn read_response(url: Url, mut response: reqwest::Response) -> Result<Fetc
             "The site returned a verification page.",
         ));
     }
-    let media: mime::Mime = response.headers().get(header::CONTENT_TYPE)
+    let media: mime::Mime = response
+        .headers()
+        .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok())
         .filter(|value: &mime::Mime| {
-            matches!(value.essence_str(), "text/html" | "application/xhtml+xml" | "text/plain" | "text/markdown")
+            supported(value.essence_str())
+                || value.essence_str() == "application/octet-stream"
+                    && url
+                        .path_segments()
+                        .and_then(|mut parts| parts.next_back())
+                        .is_some_and(|name| {
+                            decoders.has(name, super::resource_read::Format::Unknown)
+                        })
         })
-        .ok_or_else(|| WebReadError::new(
-            "WEB_READ_UNSUPPORTED_TYPE", "The public URL reader currently supports HTML and plain text, not this content type.",
-        ))?;
+        .ok_or_else(|| {
+            WebReadError::new(
+                "WEB_READ_UNSUPPORTED_TYPE",
+                "No native reader accepts the declared public content type.",
+            )
+        })?;
+    let budget = body_budget(media.essence_str());
     let encoding = response.headers().get_all(header::CONTENT_ENCODING);
     let mut encodings = encoding.iter();
     let gzip = match (encodings.next(), encodings.next()) {
@@ -303,13 +546,13 @@ async fn read_response(url: Url, mut response: reqwest::Response) -> Result<Fetc
     };
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+        .is_some_and(|length| length > budget as u64)
     {
         return Err(BODY_LIMIT);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-        if chunk.len() > MAX_BODY_BYTES - body.len() {
+        if chunk.len() > budget - body.len() {
             return Err(BODY_LIMIT);
         }
         body.extend_from_slice(&chunk);
@@ -321,6 +564,55 @@ async fn read_response(url: Url, mut response: reqwest::Response) -> Result<Fetc
         observed_at: Utc::now(),
         gzip,
     })
+}
+
+pub(super) fn web_text(value: &str) -> bool {
+    matches!(
+        value,
+        "text/html" | "application/xhtml+xml" | "text/plain" | "text/markdown"
+    )
+}
+
+pub(super) fn body_budget(value: &str) -> usize {
+    if web_text(value) {
+        MAX_BODY_BYTES
+    } else {
+        super::super::resource_read::INPUT_BUDGET
+    }
+}
+
+fn supported(value: &str) -> bool {
+    web_text(value)
+        || matches!(
+            value,
+            "application/pdf"
+                | "application/json"
+                | "image/png"
+                | "image/jpeg"
+                | "image/webp"
+                | "image/gif"
+                | "text/csv"
+                | "text/tab-separated-values"
+                | "text/vtt"
+                | "application/x-subrip"
+                | "application/zip"
+                | "application/x-tar"
+                | "application/gzip"
+                | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                | "video/mp4"
+                | "video/quicktime"
+                | "video/webm"
+                | "video/x-matroska"
+                | "audio/wav"
+                | "audio/x-wav"
+                | "audio/mpeg"
+                | "audio/mp4"
+                | "audio/aac"
+                | "audio/ogg"
+                | "audio/flac"
+        )
 }
 
 fn transport_error(error: reqwest::Error) -> WebReadError {

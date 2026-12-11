@@ -4,12 +4,13 @@ mod content;
 mod http;
 
 use super::filesystem::{READ_TEXT_DEFAULT_CHARS, READ_TEXT_MAX_CHARS};
+use super::resource_read::{self, ReadRequest, ReadView, ResourceRef};
 use crate::permission::ApprovalContext;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::Sha256;
 use std::collections::VecDeque;
 use std::fmt;
@@ -53,67 +54,60 @@ const BAD_CURSOR: WebReadError = WebReadError::new(
     "The continuation is invalid, expired, or no longer available; read the URL afresh.",
 );
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WebReadInput {
-    url: String,
-    cursor: Option<String>,
-    limit: Option<usize>,
-    #[serde(rename = "approval_scope")]
-    _approval_scope: Option<crate::approval::ApprovalScope>,
-}
-
 pub(crate) struct WebReadArgs {
     pub(super) url: Url,
     cursor: Option<String>,
     limit: usize,
+    revision: Option<String>,
+    heading: Option<String>,
+    view: ReadView,
+    request: ReadRequest,
 }
 
 impl WebReadArgs {
     pub(super) fn is_continuation(&self) -> bool {
         self.cursor.is_some()
     }
+    pub(super) fn from_request(
+        request: &ReadRequest,
+    ) -> Result<Option<Self>, resource_read::ReadError> {
+        let reference = request.reference();
+        if reference.source != "url" {
+            return Ok(None);
+        }
+        let heading = request.select.heading.clone();
+        if request
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.len() > MAX_CURSOR_BYTES)
+            || request.cursor.is_some() && !matches!(request.view, ReadView::Auto | ReadView::Text)
+            || heading.is_some() && !matches!(request.view, ReadView::Auto | ReadView::Text)
+        {
+            return Err(BAD_CURSOR.into());
+        }
+        if heading.is_some() || request.cursor.is_some() {
+            request.select.only(&["heading", "limit"])?;
+        }
+        Ok(Some(Self {
+            url: http::parse_url(&reference.id)?,
+            cursor: request.cursor.clone(),
+            limit: request
+                .select
+                .limit(READ_TEXT_DEFAULT_CHARS, READ_TEXT_MAX_CHARS),
+            revision: reference.revision,
+            heading,
+            view: request.view,
+            request: request.clone(),
+        }))
+    }
 }
 
-/// Check the argument shape before resolving a Target. The URL branch is
-/// deliberately closed: filesystem selectors, credentials, headers and
-/// arbitrary backend options do not become request inputs.
-pub(crate) fn web_args(
-    arguments: &str,
-) -> Result<Option<WebReadArgs>, Box<dyn std::error::Error + Send + Sync>> {
-    let value: serde_json::Value = serde_json::from_str(arguments)?;
-    let object = value.as_object().ok_or("read requires a JSON object")?;
-    if !object.contains_key("url") {
-        if object.contains_key("cursor") {
-            return Err("read.cursor requires read.url".into());
-        }
-        if object
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .is_none()
-        {
-            return Err("read requires either path or url".into());
-        }
-        return Ok(None);
-    }
-    let args: WebReadInput = serde_json::from_str(arguments)?;
-    let url = http::parse_url(&args.url)?;
-    let limit = args.limit.unwrap_or(READ_TEXT_DEFAULT_CHARS);
-    if !(1..=READ_TEXT_MAX_CHARS).contains(&limit) {
-        return Err(format!("read.limit must be between 1 and {READ_TEXT_MAX_CHARS}").into());
-    }
-    if args
-        .cursor
-        .as_ref()
-        .is_some_and(|cursor| cursor.is_empty() || cursor.len() > MAX_CURSOR_BYTES)
-    {
-        return Err(BAD_CURSOR.into());
-    }
-    Ok(Some(WebReadArgs {
-        url,
-        cursor: args.cursor,
-        limit,
-    }))
+pub(crate) fn validate_resource_url(raw: &str) -> Result<(), resource_read::ReadError> {
+    Ok(http::parse_url(raw).map(|_| ())?)
+}
+
+pub(crate) fn web_args(arguments: &str) -> Result<Option<WebReadArgs>, resource_read::ReadError> {
+    WebReadArgs::from_request(&ReadRequest::parse(arguments)?)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -147,6 +141,9 @@ struct Snapshot {
     observed_at: DateTime<Utc>,
     content: content::Extracted,
     limit: usize,
+    revision: String,
+    heading: Option<String>,
+    view: ReadView,
 }
 
 impl Snapshot {
@@ -159,6 +156,8 @@ impl Snapshot {
             + self.scope.session.capacity()
             + self.scope.policy.capacity()
             + self.scope.principal.as_ref().map_or(0, String::capacity)
+            + self.heading.as_ref().map_or(0, String::capacity)
+            + self.revision.capacity()
             + self.content.title.as_ref().map_or(0, String::capacity)
             + self.content.author.as_ref().map_or(0, String::capacity)
             + self
@@ -179,6 +178,10 @@ impl Snapshot {
             (None, Some(content))
         };
         let next_cursor = (end < body.len()).then(|| self.cursor(id, end));
+        let reference = ResourceRef::new("url", self.requested_url.as_str()).pinned(&self.revision);
+        let next=next_cursor.as_ref().map(|cursor|serde_json::json!({
+            "ref":reference,"view":self.view,"select":{"limit":self.limit,"heading":self.heading},"cursor":cursor
+        }));
         Ok(WebPage {
             kind: "web_page",
             requested_url: self.requested_url.as_str().to_owned(),
@@ -194,6 +197,8 @@ impl Snapshot {
             fragment,
             complete: next_cursor.is_none(),
             next_cursor,
+            reference,
+            next,
         })
     }
 
@@ -263,6 +268,9 @@ pub(super) struct WebPage {
     fragment: bool,
     complete: bool,
     next_cursor: Option<String>,
+    #[serde(rename = "ref")]
+    reference: ResourceRef,
+    next: Option<serde_json::Value>,
 }
 
 /// Ephemeral and demand-driven. No refetch on continuation and no background
@@ -331,6 +339,12 @@ impl SnapshotCache {
                     && &snapshot.scope == scope
                     && snapshot.requested_url == args.url
                     && snapshot.limit == args.limit
+                    && snapshot.heading == args.heading
+                    && snapshot.view == args.view
+                    && args
+                        .revision
+                        .as_ref()
+                        .is_none_or(|r| r == &snapshot.revision)
             })
             .ok_or(BAD_CURSOR)?;
         snapshot
@@ -362,19 +376,50 @@ impl Default for WebReader {
 }
 
 impl WebReader {
-    pub(super) async fn read(
+    pub(super) async fn read_result(
+        &self,
+        args: WebReadArgs,
+        context: &ApprovalContext,
+        permissions: &crate::permission::PermissionBroker,
+        max_attachment: usize,
+        decoders: resource_read::Decoders,
+    ) -> Result<Box<super::ToolExecutionResult>, resource_read::ReadError> {
+        let policy_digest = permissions.policy_digest();
+        let output = self
+            .read_scoped(
+                args,
+                context,
+                policy_digest.clone(),
+                max_attachment,
+                decoders,
+            )
+            .await?;
+        if permissions.policy_digest() != policy_digest {
+            return Err(
+                "READ_FORBIDDEN: permissions changed during the public resource read".into(),
+            );
+        }
+        Ok(output)
+    }
+
+    async fn read_scoped(
         &self,
         args: WebReadArgs,
         context: &ApprovalContext,
         policy_digest: String,
-    ) -> Result<WebPage, Box<dyn std::error::Error + Send + Sync>> {
+        max_attachment: usize,
+        decoders: resource_read::Decoders,
+    ) -> Result<Box<super::ToolExecutionResult>, resource_read::ReadError> {
         let scope = Scope::current(context, policy_digest);
         if args.is_continuation() {
-            return Ok(self
+            let page = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .continue_page(&args, &scope)?);
+                .continue_page(&args, &scope)?;
+            return Ok(super::ToolExecutionResult::text(serde_json::to_string(
+                &page,
+            )?));
         }
         let permit = self.in_flight.clone().try_acquire_owned().map_err(|_| {
             WebReadError::new(
@@ -382,25 +427,59 @@ impl WebReader {
                 "Too many public URL reads; try again later.",
             )
         })?;
-        let snapshot = tokio::time::timeout(FETCH_TIMEOUT, async {
+        let decoded = tokio::time::timeout(FETCH_TIMEOUT, async {
             #[cfg(test)]
             let fetched = if let Some(fixture) = &self.fixture {
-                http::fetch(fixture, args.url.clone()).await
+                self.fetch_for_read(fixture,&args,&decoders).await
             } else {
-                http::fetch(self.client()?, args.url.clone()).await
+                self.fetch_for_read(self.client()?,&args,&decoders).await
             }?;
             #[cfg(not(test))]
-            let fetched = http::fetch(self.client()?, args.url.clone()).await?;
+            let fetched = self.fetch_for_read(self.client()?,&args,&decoders).await?;
+            let fetched=match fetched {
+                FetchForRead::Complete(fetched)=>fetched,
+                FetchForRead::Range(result)=>return Ok(WebDecoded::Other(result)),
+            };
             // Keep the permit until the bounded parser actually stops even if
             // the caller abandons the async wait.
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
+                let media=fetched.media.essence_str();
+                let reference=ResourceRef::new("url",args.url.as_str());
+                let bytes=content::decode_body(fetched.body,fetched.gzip,http::body_budget(media))?;
+                let revision=format!("sha256:{}",resource_read::digest(&bytes));
+                let locked=reference.pinned(&revision);
+                if args.revision.as_ref().is_some_and(|v|v!=&revision){
+                    return Err("READ_VERSION_CHANGED: the public URL no longer serves the requested revision".into());
+                }
+                if !http::web_text(media) {
+                    if args.heading.is_some(){return Err("READ_UNSUPPORTED_VIEW: heading selection is only for public HTML".into());}
+                    let mut name=fetched.final_url.path_segments().and_then(|mut p|p.next_back())
+                        .filter(|s|!s.is_empty()).unwrap_or("download").to_owned();
+                    if media=="application/zip" && !name.ends_with(".zip"){name.push_str(".zip");}
+                    let result=resource_read::read_pinned_bytes(&locked,&name,Some(media),&args.request,bytes,max_attachment,&decoders)?;
+                    let mut resource:serde_json::Value=serde_json::from_str(&result.text)?;
+                    resource["final_url"]=serde_json::json!(fetched.final_url.as_str());
+                    resource["observed_at"]=serde_json::json!(fetched.observed_at);
+                    return Ok(WebDecoded::Other(super::ToolExecutionResult::with_attachments(serde_json::to_string(&resource)?,result.model_attachments)));
+                }
+                args.request.select.only(&["heading","limit"])?;
+                if !matches!(args.view,ReadView::Auto|ReadView::Text|ReadView::Metadata) {
+                    return Err("READ_UNSUPPORTED_VIEW: public web text supports text and metadata".into());
+                }
                 let content = content::extract(
-                    fetched.body,
+                    bytes,
                     &fetched.media,
                     &fetched.final_url,
-                    fetched.gzip,
+                    false,
                 )?;
+                let content=content::section(content,args.heading.as_deref())?;
+                if args.view==ReadView::Metadata {
+                    return Ok(WebDecoded::Other(resource_read::result(resource_read::observation(&locked,"metadata",serde_json::json!({
+                        "title":content.title,"author":content.author,"published_at":content.published_at,
+                        "final_url":fetched.final_url.as_str(),"observed_at":fetched.observed_at,"available_views":["text","metadata"],
+                    }),None))?));
+                }
                 let mut key = [0; 32];
                 getrandom::fill(&mut key).map_err(|_| {
                     WebReadError::new(
@@ -408,7 +487,7 @@ impl WebReader {
                         "Could not create a secure continuation.",
                     )
                 })?;
-                Ok::<_, WebReadError>(Snapshot {
+                Ok::<_, resource_read::ReadError>(WebDecoded::Snapshot(Box::new(Snapshot {
                     created: Instant::now(),
                     scope,
                     key,
@@ -417,7 +496,10 @@ impl WebReader {
                     observed_at: fetched.observed_at,
                     content,
                     limit: args.limit,
-                })
+                    revision,
+                    heading:args.heading,
+                    view:args.view,
+                })))
             })
             .await
             .map_err(|_| {
@@ -431,6 +513,10 @@ impl WebReader {
                 "The public URL read exceeded its deadline.",
             )
         })??;
+        let snapshot = match decoded {
+            WebDecoded::Snapshot(snapshot) => *snapshot,
+            WebDecoded::Other(result) => return Ok(result),
+        };
         // Only cache snapshots which will actually have a continuation.
         let id = URL_SAFE_NO_PAD.encode(&snapshot.key[..16]);
         let page = snapshot.page(&id, 0)?;
@@ -440,7 +526,51 @@ impl WebReader {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(id, snapshot)?;
         }
-        Ok(page)
+        Ok(super::ToolExecutionResult::text(serde_json::to_string(
+            &page,
+        )?))
+    }
+
+    async fn fetch_for_read(
+        &self,
+        client: &reqwest::Client,
+        args: &WebReadArgs,
+        decoders: &resource_read::Decoders,
+    ) -> Result<FetchForRead, resource_read::ReadError> {
+        if args.view != ReadView::Bytes
+            && !args
+                .revision
+                .as_ref()
+                .is_some_and(|s| s.starts_with("http-range:"))
+        {
+            return Ok(FetchForRead::Complete(Box::new(
+                http::fetch(client, args.url.clone(), decoders).await?,
+            )));
+        }
+        if args.view != ReadView::Bytes {
+            return Err("READ_UNSUPPORTED_VIEW: a remote range reference is for byte windows; open the URL with a native format reader within its size budget".into());
+        }
+        args.request.select.only(&["byte_offset", "limit"])?;
+        let mut source =
+            http::RangeSource::initial(client, args.url.clone(), args.revision.as_deref()).await?;
+        let reference = ResourceRef::new("url", args.url.as_str()).pinned(source.revision());
+        let start = args.request.select.byte_offset.unwrap_or(0);
+        if start > source.size {
+            return Err("READ_RANGE: byte offset outside the resource".into());
+        }
+        let end = source
+            .size
+            .min(start + args.request.select.limit(256, 1024) as u64);
+        let bytes = if start < end {
+            source.read(start, end - 1).await?
+        } else {
+            Vec::new()
+        };
+        Ok(FetchForRead::Range(resource_read::result(resource_read::observation(
+            &reference,"bytes",serde_json::json!({"start_byte":start,"end_byte":end,"hex":resource_read::hex(&bytes),
+                "size_bytes":source.size,"media_type":source.media.essence_str(),"final_url":source.final_url().as_str()}),
+            (end<source.size).then(||resource_read::continuation(&reference,"bytes",serde_json::json!({"byte_offset":end,"limit":args.request.select.limit(256,1024)})))
+        ))?))
     }
 
     fn client(&self) -> Result<&reqwest::Client, WebReadError> {
@@ -454,6 +584,16 @@ impl WebReader {
     pub(crate) fn set_http_fixture(&mut self, address: std::net::SocketAddr) {
         self.fixture = Some(http::loopback_fixture_client(address));
     }
+}
+
+enum WebDecoded {
+    Snapshot(Box<Snapshot>),
+    Other(Box<super::ToolExecutionResult>),
+}
+
+enum FetchForRead {
+    Complete(Box<http::Fetched>),
+    Range(Box<super::ToolExecutionResult>),
 }
 
 #[cfg(test)]

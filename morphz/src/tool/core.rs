@@ -477,11 +477,22 @@ pub enum ToolExecutionRouting {
     /// A built-in public URL read, not a file read. Available on the Runtime
     /// host even when user-controlled local filesystem execution is disabled.
     PublicWebRead,
+    /// Runtime-owned attachment or trusted registered read-only source.
+    ResourceHost,
+    /// An exact ResourceRef names an authorized node without rebinding the Thread.
+    SourceTarget,
 }
 
 impl ToolExecutionRouting {
     pub(crate) fn uses_runtime_host(self) -> bool {
-        matches!(self, Self::RuntimeHost | Self::PublicWebRead)
+        matches!(
+            self,
+            Self::RuntimeHost | Self::PublicWebRead | Self::ResourceHost
+        )
+    }
+
+    pub(crate) fn accepts_explicit_target(self, target: &str) -> bool {
+        self == Self::RuntimeHost && target == crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
     }
 }
 
@@ -560,6 +571,8 @@ impl Registry {
                         }
                         ToolExecutionRouting::ArtifactTransfer
                         | ToolExecutionRouting::RuntimeHost
+                        | ToolExecutionRouting::ResourceHost
+                        | ToolExecutionRouting::SourceTarget
                         | ToolExecutionRouting::PublicWebRead => None,
                     };
                     if let Some(description) = target_description {

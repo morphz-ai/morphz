@@ -9,6 +9,7 @@ import {
 } from "./node.js";
 import { BrowserWorkspace, readBrowserText } from "./workspace.js";
 import { executeBrowserProgram } from "./program.js";
+import { readBrowserResource, resourceReadArgs } from "./resource-read.js";
 
 const location = z
   .object({
@@ -404,27 +405,71 @@ export async function runBrowserJob(
   let result: { output: string } | { error: string };
   try {
     if (job.tool_name === "read") {
-      const args = textReadArgs.parse(JSON.parse(job.arguments));
-      const file = await workspace.file(args.path);
-      const image = await readBrowserImage(file, args, signal);
-      if (image !== undefined) {
-        result = { output: image };
-      } else {
-        const digest =
-          args.expected_sha256 || file.size <= 65536
-            ? await hashFile(file, signal)
-            : undefined;
-        if (
-          args.expected_sha256 &&
-          (!digest || !matchingDigest(digest, args.expected_sha256))
-        )
-          throw new Error("文件版本已变更。");
+      const raw = JSON.parse(job.arguments) as Record<string, unknown>;
+      const structured = ["ref", "view", "select", "cursor"].some((key) =>
+        Object.hasOwn(raw, key),
+      );
+      if (structured) {
         result = {
-          output: JSON.stringify({
-            ...(digest ? { sha256: digest.slice(7) } : {}),
-            ...(await readBrowserText(file, args, signal)),
-          }),
+          output: await readBrowserResource(
+            workspace,
+            resourceReadArgs.parse(raw),
+            node.binding.target_id,
+            AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+          ),
         };
+      } else {
+        const args = textReadArgs.parse(raw);
+        const file = await workspace.file(args.path).catch((error: unknown) => {
+          if (
+            error instanceof DOMException &&
+            ["TypeMismatchError", "NotFoundError"].includes(error.name)
+          )
+            return null;
+          throw error;
+        });
+        if (
+          !file ||
+          (!["offset", "start_line", "end_line", "expected_sha256"].some(
+            (key) => Object.hasOwn(raw, key),
+          ) &&
+            (file.size > 512 * 1024 ||
+              /\.(pdf|mp4|m4v|mov|webm|mkv|wav|m4a|mp3|aac|flac|ogg|opus|csv|tsv|vtt|srt|zip|docx|pptx|xlsx)$/iu.test(
+                args.path,
+              )))
+        ) {
+          result = {
+            output: await readBrowserResource(
+              workspace,
+              resourceReadArgs.parse(raw),
+              node.binding.target_id,
+              AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+            ),
+          };
+        } else {
+          const image = await readBrowserImage(file, args, signal);
+          if (image !== undefined) {
+            result = { output: image };
+          } else {
+            if (args.expected_sha256 && file.size > 512 * 1024)
+              throw new Error("READ_INPUT_LIMIT: 大文件使用有版本的字节续读。");
+            const digest =
+              args.expected_sha256 || file.size <= 65536
+                ? await hashFile(file, signal)
+                : undefined;
+            if (
+              args.expected_sha256 &&
+              (!digest || !matchingDigest(digest, args.expected_sha256))
+            )
+              throw new Error("文件版本已变更。");
+            result = {
+              output: JSON.stringify({
+                ...(digest ? { sha256: digest.slice(7) } : {}),
+                ...(await readBrowserText(file, args, signal)),
+              }),
+            };
+          }
+        }
       }
     } else if (job.tool_name === "run_program") {
       const authority = z
