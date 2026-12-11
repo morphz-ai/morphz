@@ -695,19 +695,25 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
       const appBg = getComputedStyle(
         document.querySelector(".app")!,
       ).backgroundColor;
-      const backdropBg = getComputedStyle(
+      const backdrop = getComputedStyle(
         document.querySelector(".cosmic-backdrop")!,
-      ).backgroundColor;
+      );
       const canvasBgImage = getComputedStyle(
         document.querySelector(".workspace-canvas")!,
       ).backgroundImage;
+      const composerBoxShadow = getComputedStyle(
+        document.querySelector(".composer")!,
+      ).boxShadow;
       return {
         themeColor: meta?.content ?? null,
         chromeVar: root.style.getPropertyValue("--studio-browser-chrome").trim(),
         htmlBg,
         bodyBg,
         appBg,
-        backdropBg,
+        backdropBg: backdrop.backgroundColor,
+        backdropPosition: backdrop.position,
+        backdropMinHeight: backdrop.minHeight,
+        composerBoxShadow,
         canvasBgImage,
         layerCount: (canvasBgImage.match(/linear-gradient\(/g) ?? []).length,
       };
@@ -719,12 +725,15 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     expect(metrics.bodyBg).toBe(mode.rgb);
     expect(metrics.appBg).toBe(mode.rgb);
     expect(metrics.backdropBg).toBe(mode.rgb);
+    expect(metrics.backdropPosition).toBe("absolute");
+    expect(metrics.backdropMinHeight).toBe("0px");
+    expect(metrics.composerBoxShadow).not.toContain("28px");
     expect(metrics.layerCount).toBe(3);
     expect(metrics.canvasBgImage).toContain(mode.rgb);
     expect(metrics.canvasBgImage).toContain(`linear-gradient(${mode.rgb} 0px`);
     expect(metrics.canvasBgImage).toContain("84px)");
     expect(metrics.canvasBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
-    expect(metrics.canvasBgImage).toContain("76px)");
+    expect(metrics.canvasBgImage).toContain("168px)");
   }
 
   for (const solidMode of [
@@ -787,11 +796,18 @@ test("移动端顶底浏览器壳与画布边缘平滑融色，桌面端保留�
     "data-ambient-backdrop",
     "scenery",
   );
-  const desktopCanvasBgLayers = await page.evaluate(() => {
+  const desktopMetrics = await page.evaluate(() => {
     const img = getComputedStyle(
       document.querySelector(".workspace-canvas")!,
     ).backgroundImage;
-    return (img.match(/linear-gradient\(/g) ?? []).length;
+    const backdropPosition = getComputedStyle(
+      document.querySelector(".cosmic-backdrop")!,
+    ).position;
+    return {
+      layers: (img.match(/linear-gradient\(/g) ?? []).length,
+      backdropPosition,
+    };
   });
-  expect(desktopCanvasBgLayers).toBe(1);
+  expect(desktopMetrics.layers).toBe(1);
+  expect(desktopMetrics.backdropPosition).toBe("fixed");
 });
