@@ -3070,6 +3070,42 @@ async fn offline_session_default_target_defers_error_until_physical_tool_without
         "no ExecutionJob must be created on target-default or edge-deferred-offline: {jobs:?}"
     );
 
+    // A Session participant does not inherit another Principal's access to
+    // the selected execution node, even when the node is offline.
+    let second_principal = "principal-other-target-participant";
+    runtime
+        .bind_session_principal(
+            &session.id,
+            crate::identity::PrincipalAssertion {
+                principal_id: second_principal.to_string(),
+                provider_id: "runtime-test".to_string(),
+                assurance: "test".to_string(),
+                display_name: None,
+            },
+        )
+        .await
+        .unwrap();
+    session
+        .send_as_principal_with_options(
+            "run a command",
+            "User-Test",
+            second_principal.to_string(),
+            Some("client-other-principal-offline-exec".to_string()),
+            SessionMessageOptions::default(),
+        )
+        .await
+        .unwrap();
+    let denied = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .expect("unauthorized physical execution must close the turn")
+        .unwrap();
+    assert_eq!(denied.payload["runtime_failure_kind"], "runtime_internal");
+    assert!(denied.payload.get("selected_target_status").is_none());
+    assert!(!denied.payload["text"]
+        .as_str()
+        .unwrap()
+        .contains("mbp-offline"));
+
     runtime
         .register_execution_target(crate::memory::ExecutionTargetRegistration {
             id: "edge-deferred-online".to_string(),

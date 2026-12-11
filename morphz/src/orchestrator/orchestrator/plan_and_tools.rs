@@ -5,11 +5,12 @@ impl Orchestrator {
         &self,
         session_store: &Arc<dyn crate::memory::SessionStore>,
         dispatcher: &crate::execution_target::ExecutionTargetDispatcher,
-        session_id: &str,
+        thread: &ThreadRecord,
+        principal_id: Option<&str>,
         routing: crate::tool::ToolExecutionRouting,
     ) -> Result<String, DynError> {
         let session_default = session_store
-            .get_session(session_id)
+            .get_session(&thread.session_id)
             .await?
             .and_then(|session| session.default_target_id)
             .map(|id| id.trim().to_string())
@@ -25,6 +26,19 @@ impl Orchestrator {
             || routing == crate::tool::ToolExecutionRouting::TargetInspection
         {
             return Ok(selected_id);
+        }
+        // The ordinary dispatcher authorizes before revealing target state.
+        // Preserve that boundary when emitting an early unavailability receipt.
+        if let Some(target) = target.as_ref() {
+            dispatcher
+                .ensure_target_authorized(
+                    target,
+                    principal_id,
+                    &thread.agent_id,
+                    &thread.context_id,
+                    &thread.id,
+                )
+                .await?;
         }
         let target_name = target.as_ref().map(|t| t.name.clone());
         let status = target
@@ -194,7 +208,8 @@ impl Orchestrator {
             self.resolve_unbound_session_physical_target(
                 &session_store,
                 dispatcher,
-                &plan.session_id,
+                &thread,
+                plan.initiating_principal_id.as_deref(),
                 routing,
             )
             .await?
@@ -1054,7 +1069,8 @@ impl Orchestrator {
             self.resolve_unbound_session_physical_target(
                 &session_store,
                 dispatcher,
-                session_id,
+                &thread,
+                route.initiating_principal_id.as_deref(),
                 routing,
             )
             .await?
