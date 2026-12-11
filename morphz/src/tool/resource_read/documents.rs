@@ -328,37 +328,6 @@ fn preflight_zip(tail: &[u8], base: u64) -> Result<(u64, usize), ReadError> {
     Ok((start, count))
 }
 
-#[cfg(test)]
-mod zip_read_tests {
-    use super::*;
-    use std::io::Write as _;
-
-    #[test]
-    fn large_zip_lists_and_reads_small_members_without_scanning_the_payload() {
-        let mut file = tempfile::tempfile().unwrap();
-        let mut writer = zip::ZipWriter::new(&mut file);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("large.bin", options).unwrap();
-        let megabyte = vec![7; 1024 * 1024];
-        for _ in 0..40 {
-            writer.write_all(&megabyte).unwrap();
-        }
-        writer.start_file("evidence.txt", options).unwrap();
-        writer.write_all(b"pinpoint").unwrap();
-        writer.finish().unwrap();
-        let size = file.metadata().unwrap().len();
-        assert!(size > INPUT_BUDGET as u64);
-        let mut archive = open_zip(&file, size).unwrap();
-        assert_eq!(archive.by_index_data(0).unwrap().size(), 40 * 1024 * 1024);
-        assert_eq!(
-            zip_member(&mut archive, "evidence.txt", 100).unwrap(),
-            b"pinpoint"
-        );
-        assert!(ZIP_IO_BUDGET - archive.into_inner().remaining < 256 * 1024);
-    }
-}
-
 pub(super) fn read_seekable_rows(
     reference: &ResourceRef,
     kind: Format,
@@ -1218,4 +1187,35 @@ pub(super) fn transcript(
         json!({"cues":cues,"provenance":source,"generated":false}),
         continuation,
     ))
+}
+
+#[cfg(test)]
+mod zip_read_tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn large_zip_lists_and_reads_small_members_without_scanning_the_payload() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut writer = zip::ZipWriter::new(&mut file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("large.bin", options).unwrap();
+        let megabyte = vec![7; 1024 * 1024];
+        for _ in 0..40 {
+            writer.write_all(&megabyte).unwrap();
+        }
+        writer.start_file("evidence.txt", options).unwrap();
+        writer.write_all(b"pinpoint").unwrap();
+        writer.finish().unwrap();
+        let size = file.metadata().unwrap().len();
+        assert!(size > INPUT_BUDGET as u64);
+        let mut archive = open_zip(&file, size).unwrap();
+        assert_eq!(archive.by_index_data(0).unwrap().size(), 40 * 1024 * 1024);
+        assert_eq!(
+            zip_member(&mut archive, "evidence.txt", 100).unwrap(),
+            b"pinpoint"
+        );
+        assert!(ZIP_IO_BUDGET - archive.into_inner().remaining < 256 * 1024);
+    }
 }
