@@ -1565,9 +1565,35 @@
     width: 100vw;
     height: 100dvh;
     overflow: hidden;
-    background: var(--studio-shell);
+    background: var(--studio-browser-chrome, var(--studio-shell));
     color: var(--studio-ink);
     z-index: var(--z-floating);
+  }
+
+  html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
+    .startup-workspace-shell {
+    background: var(--studio-browser-chrome, var(--studio-splash-light-void));
+  }
+
+  @media (prefers-color-scheme: dark) {
+    html[data-startup-paint="splash"]:not([data-native-material="sidebar"])
+      .startup-workspace-shell {
+      background: var(--studio-browser-chrome, var(--studio-splash-void));
+    }
+  }
+
+  html[data-startup-paint="splash"][data-splash-theme="light"]:not(
+      [data-native-material="sidebar"]
+    )
+    .startup-workspace-shell {
+    background: var(--studio-splash-light-void);
+  }
+
+  html[data-startup-paint="splash"][data-splash-theme="dark"]:not(
+      [data-native-material="sidebar"]
+    )
+    .startup-workspace-shell {
+    background: var(--studio-splash-void);
   }
 
   html[data-welcome-pending="true"],
@@ -1591,7 +1617,6 @@
     background: var(--studio-splash-void);
     color: var(--studio-cosmos-ink);
     z-index: var(--z-toast);
-    will-change: opacity, transform;
   }
 
   .startup-splash-overlay::before,
@@ -1635,10 +1660,12 @@
   }
 
   .startup-splash-overlay[data-immediate="false"][data-phase="visible"] {
+    will-change: opacity;
     animation: startup-splash-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   .startup-splash-overlay[data-phase="exiting"] {
+    will-change: opacity, transform;
     animation: startup-splash-exit 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
     pointer-events: none;
   }
@@ -2071,6 +2098,14 @@
   }
 
   @media (max-width: 560px) {
+    .startup-workspace-shell {
+      inset: 0;
+      width: 100%;
+      height: auto;
+      min-height: 100%;
+      background: var(--studio-browser-chrome, light-dark(#f3f6fa, #000000));
+    }
+
     .startup-splash-overlay,
     .welcome-butterfly-overlay {
       top: var(--visual-viewport-offset-top, 0px);
@@ -2090,7 +2125,17 @@
 
     .startup-splash-overlay::before,
     .startup-splash-overlay::after {
-      position: absolute;
+      position: fixed;
+    }
+
+    .startup-splash-overlay::before {
+      top: 0;
+      height: max(6px, env(safe-area-inset-top, 0px));
+    }
+
+    .startup-splash-overlay::after {
+      bottom: 0;
+      height: max(6px, env(safe-area-inset-bottom, 0px));
     }
 
     .startup-butterfly-stage {

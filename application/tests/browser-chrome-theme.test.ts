@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import {
   resolveBrowserChromeColor,
@@ -473,4 +476,120 @@ test("STARTUP_THEME_SYNC_CSP_HASH matches script bytes and is allowed by strict 
   assert.equal(actualHash, STARTUP_THEME_SYNC_CSP_HASH);
   assert.ok(appContentSecurityPolicy.includes(`'${STARTUP_THEME_SYNC_CSP_HASH}'`));
   assert.ok(!appContentSecurityPolicy.includes("script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'"));
+});
+
+test("syncBrowserChromeTheme treats browser-normalized rgb body background as synced and updates on theme switch", () => {
+  let chromeVar = "#000000";
+  let bodyBg = "rgb(0, 0, 0)";
+  let rootBg = "rgb(0, 0, 0)";
+  let bodyWrites = 0;
+  let rootBgWrites = 0;
+  let setPropertyCount = 0;
+  const themeMeta = { name: "theme-color", content: "#000000" };
+  const schemeMeta = { name: "color-scheme", content: "dark" };
+  const doc = {
+    documentElement: {
+      dataset: { startupPaint: "splash", splashTheme: "dark" } as Record<string, string>,
+      style: {
+        colorScheme: "dark",
+        get backgroundColor() {
+          return rootBg;
+        },
+        set backgroundColor(value: string) {
+          rootBg = value;
+          rootBgWrites += 1;
+        },
+        getPropertyValue(name: string) {
+          return name === "--studio-browser-chrome" ? chromeVar : "";
+        },
+        setProperty(name: string, value: string) {
+          if (name === "--studio-browser-chrome") {
+            chromeVar = value;
+          }
+          setPropertyCount += 1;
+        },
+      },
+    },
+    body: {
+      style: {
+        get backgroundColor() {
+          return bodyBg;
+        },
+        set backgroundColor(value: string) {
+          bodyBg = value;
+          bodyWrites += 1;
+        },
+      },
+    },
+    head: { appendChild() {} },
+    querySelector(selector: string) {
+      if (selector === 'meta[name="theme-color"]') return themeMeta;
+      if (selector === 'meta[name="color-scheme"]') return schemeMeta;
+      return null;
+    },
+    querySelectorAll(selector: string) {
+      if (selector === 'meta[name="theme-color"]') return [themeMeta];
+      return [];
+    },
+    createElement() {
+      return { name: "", content: "" };
+    },
+  } as unknown as Document;
+
+  syncBrowserChromeTheme("#000000", { keepSplashPaint: true, colorScheme: "dark" }, doc);
+  assert.equal(setPropertyCount, 0);
+  assert.equal(rootBgWrites, 0);
+  assert.equal(bodyWrites, 0);
+
+  syncBrowserChromeTheme("#f3f6fa", { keepSplashPaint: true, colorScheme: "light" }, doc);
+  assert.equal(setPropertyCount, 1);
+  assert.equal(rootBgWrites, 1);
+  assert.equal(bodyWrites, 1);
+  assert.equal(chromeVar, "#f3f6fa");
+  assert.equal(bodyBg, "#f3f6fa");
+});
+
+test("shell.css keeps startup shell chrome synced and preserves fixed iOS Safari splash edge sampling", () => {
+  const testDir = dirname(fileURLToPath(import.meta.url));
+  const shellCss = readFileSync(
+    resolve(testDir, "../apps/web/src/styles/shell.css"),
+    "utf8",
+  );
+
+  const splashShellRule = shellCss.match(
+    /html\[data-startup-paint="splash"\]:not\(\[data-native-material="sidebar"\]\)\s+\.startup-workspace-shell\s*\{([^}]*)\}/u,
+  );
+  assert.ok(splashShellRule, "expected splash startup-workspace-shell rule");
+  assert.ok(!splashShellRule[1]!.includes("var(--studio-shell)"));
+
+  const baseOverlayRule = shellCss.match(
+    /\.startup-splash-overlay\s*\{([^}]*)\}/u,
+  );
+  assert.ok(baseOverlayRule, "expected base .startup-splash-overlay rule");
+  assert.ok(!baseOverlayRule[1]!.includes("will-change"));
+
+  const exitingOverlayRule = shellCss.match(
+    /\.startup-splash-overlay\[data-phase="exiting"\]\s*\{([^}]*)\}/u,
+  );
+  assert.ok(exitingOverlayRule, "expected exiting .startup-splash-overlay rule");
+  assert.match(exitingOverlayRule[1]!, /will-change:\s*opacity,\s*transform;/u);
+
+  const mobileStart = shellCss.indexOf(
+    "@media (max-width: 560px) {\n    .startup-workspace-shell {",
+  );
+  assert.ok(mobileStart >= 0, "expected mobile splash media query block");
+  const mobileBlock = shellCss.slice(mobileStart, mobileStart + 1800);
+  assert.ok(!mobileBlock.includes("var(--studio-shell)"));
+  assert.match(
+    mobileBlock,
+    /\.startup-splash-overlay::before,\s*\.startup-splash-overlay::after\s*\{\s*position:\s*fixed;\s*\}/u,
+  );
+  assert.match(
+    mobileBlock,
+    /\.startup-splash-overlay::before\s*\{[^}]*height:\s*max\(6px,\s*env\(safe-area-inset-top,\s*0px\)\);/u,
+  );
+  assert.match(
+    mobileBlock,
+    /\.startup-splash-overlay::after\s*\{[^}]*height:\s*max\(6px,\s*env\(safe-area-inset-bottom,\s*0px\)\);/u,
+  );
 });

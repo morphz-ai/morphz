@@ -74,13 +74,14 @@ export function syncBrowserChromeTheme(
     }
   }
 
+  const prevColor =
+    root?.style && typeof root.style.getPropertyValue === "function"
+      ? root.style.getPropertyValue("--studio-browser-chrome").trim()
+      : "";
+
   if (root?.style) {
     const style = root.style as CSSStyleDeclaration & { colorScheme?: string };
     const nextScheme = targetScheme ?? "";
-    const prevColor =
-      typeof root.style.getPropertyValue === "function"
-        ? root.style.getPropertyValue("--studio-browser-chrome").trim()
-        : "";
     if (style.colorScheme !== nextScheme) {
       style.colorScheme = nextScheme;
     }
@@ -97,8 +98,8 @@ export function syncBrowserChromeTheme(
 
   if (root?.dataset?.nativeMaterial !== "sidebar" && doc.body?.style) {
     if (
-      !doc.body.style.backgroundColor ||
-      doc.body.style.backgroundColor !== color
+      prevColor !== color ||
+      !doc.body.style.backgroundColor
     ) {
       doc.body.style.backgroundColor = color;
     }
