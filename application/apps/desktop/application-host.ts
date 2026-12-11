@@ -143,6 +143,9 @@ export async function openEmbeddedApplication(
     );
     domains = await openApplicationDomainsHost(directory, store, identity, {
       cognitiveApps: cognitiveAppLaunchConfig(),
+      channels: {
+        resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
+      },
     });
     const browser = new BrowserBroker(
       store,
@@ -152,6 +155,7 @@ export async function openEmbeddedApplication(
       ? domains.bindRuntime(runtime, localFiles)
       : undefined;
     let taskDispatcher = bookmarkAgent?.dispatcher;
+    let channelRouter = bookmarkAgent?.channels;
     const application = new Application(store, {
       runtime,
       identity,
@@ -172,6 +176,7 @@ export async function openEmbeddedApplication(
       cognitiveApps: domains.cognitiveApps,
       notifications: domains.notifications,
       webSearch: domains.webSearch,
+      channels: domains.channels,
       platformTaskRuns: domains.taskRuns(runtime),
     });
     const authentication = authenticationFile(profile, store.identity());
@@ -198,7 +203,7 @@ export async function openEmbeddedApplication(
       ? prepareLocalHostTools(
           directory,
           config.namespace,
-          runtime!.teamIdentity,
+          runtime!.isTeamWorkspace,
         )
       : undefined;
     if (runtime && manifest && bookmarkAgent)
@@ -288,11 +293,14 @@ export async function openEmbeddedApplication(
               application.options.platformTaskRuns =
                 domains!.taskRuns(candidate);
               taskDispatcher = candidateBookmarks.dispatcher;
+              channelRouter = candidateBookmarks.channels;
               candidate.start();
               taskDispatcher.start();
+              void channelRouter.start();
             },
             async discard() {
               await listener.close();
+              await candidateBookmarks.channels.stop();
               await domains!.unbindRuntime(candidateBookmarks.authority);
               await candidate.stop();
             },
@@ -302,6 +310,7 @@ export async function openEmbeddedApplication(
       );
     runtime?.start();
     taskDispatcher?.start();
+    void channelRouter?.start();
     let stopping: Promise<void> | undefined;
     return {
       connection,
@@ -322,6 +331,7 @@ export async function openEmbeddedApplication(
           readerOcr.close();
           application.speechStreams.close();
           await tools?.close();
+          await channelRouter?.stop();
           await taskDispatcher?.stop();
           await runtime?.stop();
           await domains?.close();

@@ -217,7 +217,7 @@ test("reorder, move, toggle, and remove helpers support explicit empty zero-pin 
   );
 });
 
-test("projects expands by default while other apps default collapsed and toggle cleanly", () => {
+test("projects expands by default while dialogue and other apps default collapsed and toggle cleanly", () => {
   assert.equal(isSidebarAppExpanded(undefined, PROJECTS_SIDEBAR_KEY), true);
   assert.equal(isSidebarAppExpanded(undefined, DIALOGUE_SIDEBAR_KEY), false);
   assert.equal(sidebarCapabilityForKey(PROJECTS_SIDEBAR_KEY)?.expandable, true);
@@ -225,11 +225,21 @@ test("projects expands by default while other apps default collapsed and toggle 
     sidebarCapabilityForKey(PROJECTS_SIDEBAR_KEY)?.primaryAction?.label,
     "新建项目",
   );
-  assert.equal(sidebarCapabilityForKey(DIALOGUE_SIDEBAR_KEY), undefined);
+  assert.deepEqual(sidebarCapabilityForKey(DIALOGUE_SIDEBAR_KEY), {
+    expandable: true,
+    maxDepth: 2,
+  });
+  assert.equal(sidebarCapabilityForKey(INBOX_SIDEBAR_KEY), undefined);
+  assert.equal(sidebarCapabilityForKey(CONTENT_SIDEBAR_KEY), undefined);
 
   const collapsedProjects = toggleSidebarAppExpanded(undefined, PROJECTS_SIDEBAR_KEY);
   assert.equal(
     isSidebarAppExpanded(collapsedProjects, PROJECTS_SIDEBAR_KEY),
     false,
+  );
+  const expandedDialogue = toggleSidebarAppExpanded(undefined, DIALOGUE_SIDEBAR_KEY);
+  assert.equal(
+    isSidebarAppExpanded(expandedDialogue, DIALOGUE_SIDEBAR_KEY),
+    true,
   );
 });

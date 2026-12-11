@@ -10,9 +10,7 @@ button:disabled {
   cursor: default;
   opacity: 0.45;
 }
-.app button,
-.startup button,
-.connection-screen button {
+:where(.app button, .startup button, .connection-screen button) {
   border: 0;
   background: transparent;
   color: inherit;
@@ -25,9 +23,11 @@ button:disabled {
   line-height: 1.4;
   font-size: 12px;
 }
-.app button:hover:not(:disabled),
-.startup button:hover,
-.connection-screen button:hover:not(:disabled) {
+:where(
+  .app button:hover:not(:disabled),
+  .startup button:hover,
+  .connection-screen button:hover:not(:disabled)
+) {
   background: var(--soft);
 }
 .app input,
@@ -763,7 +763,7 @@ h3 {
   padding: 36px 30px 14px;
 }
 .conversation-messages {
-  padding-top: 5px;
+  padding-top: 22px;
 }
 .conversation-load-older {
   display: block;
@@ -838,6 +838,7 @@ h3 {
   font-size: 10px;
 }
 .human-message {
+  position: relative;
   background: var(--soft);
   border: 1px solid var(--hairline);
   padding: 15px 18px 13px;
@@ -1806,6 +1807,9 @@ h3 {
 .application-tab > button:last-child {
   width: 28px;
   height: 28px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
   opacity: 0.6;
 }
 .application-tab > button:last-child:hover {
@@ -7426,6 +7430,8 @@ summary:focus-visible {
 .app .task-view-tabs button {
   width: 28px;
   height: 28px;
+  padding: 0;
+  gap: 0;
   display: grid;
   place-items: center;
   border-radius: 6px;
@@ -7869,6 +7875,8 @@ summary:focus-visible {
   flex: 0 0 32px;
   width: 32px;
   height: 32px;
+  padding: 0;
+  gap: 0;
   display: grid;
   place-items: center;
   color: var(--text-secondary);
@@ -11618,6 +11626,8 @@ button.needs-input::before,
 }
 .text-quote-chip .text-quote-remove {
   flex: 0 0 26px;
+  padding: 0;
+  gap: 0;
   justify-content: center;
 }
 .app .text-quote-chip .text-quote-source {
@@ -14947,6 +14957,8 @@ button.needs-input::before,
   grid-column: 2;
   grid-row: 1;
   place-items: center;
+  padding: 0;
+  gap: 0;
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -15905,5 +15917,152 @@ button.needs-input::before,
   .app .message-share-dialog > header {
     flex-wrap: wrap;
   }
+}
+
+.app .channel-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+  background: var(--studio-success-ink);
+}
+
+.app .composer-options.channel-options-menu {
+  width: 240px;
+  min-width: 240px;
+  white-space: normal;
+}
+
+.app .composer-options.channel-options-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.app .composer-options.channel-options-menu > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: none;
+}
+
+.app .channel-menu-toggle-section {
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--studio-hairline);
+}
+
+.app .channel-menu-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--studio-ink);
+  cursor: pointer;
+}
+
+.app .channel-menu-toggle:hover {
+  background: light-dark(rgba(24, 24, 27, 0.06), rgba(255, 255, 255, 0.07));
+}
+
+.app .channel-menu-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.app .composer-status-slot > .channel-composer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 7px;
+  border-radius: var(--radius-control);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--studio-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.app .composer-status-slot > .channel-composer-hint > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app .composer-status-slot > .channel-composer-hint.is-interactive:hover {
+  color: var(--studio-ink);
+  background: var(--studio-hover);
+}
+
+.app .conversation .human-message > .message-channel-origin {
+  position: absolute;
+  top: -24px;
+  right: 2px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--studio-hairline);
+  background-color: var(--studio-surface-popover);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
+  box-shadow: var(--studio-elevation-small), var(--studio-glass-rim);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--studio-ink-secondary);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.app .conversation .human-message:hover > .message-channel-origin,
+.app .conversation .human-message:focus-within > .message-channel-origin {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (hover: none) {
+  .app .conversation .human-message > .message-channel-origin {
+    opacity: 0.78;
+    transform: translateY(0);
+  }
+}
+
+.app .conversation .message-channel-sync {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--studio-muted);
+}
+
+.app .conversation .message-channel-sync.is-failed {
+  color: var(--studio-approval-ink);
+}
+
+.app .conversation .channel-retry-button {
+  height: auto;
+  min-height: 0;
+  padding: 0 2px;
+  font-size: var(--text-xs);
 }
 }

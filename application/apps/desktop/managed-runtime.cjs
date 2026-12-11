@@ -2,7 +2,7 @@ const { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSyn
 const { spawn } = require("node:child_process");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
-const { isAbsolute, join } = require("node:path");
+const { isAbsolute, join, basename, dirname } = require("node:path");
 
 const PREFERRED_PORT_START = 48190;
 const PREFERRED_PORT_END = 48210;
@@ -17,6 +17,40 @@ function isRegularExecutableFile(filePath, platform = process.platform) {
   if (!info || !info.isFile() || info.isSymbolicLink()) return false;
   if (platform === "win32") return true;
   return (info.mode & 0o111) !== 0;
+}
+
+function devRuntimeBinaryCandidates(repoRoot, platform = process.platform) {
+  if (!repoRoot || !isAbsolute(repoRoot)) return [];
+  const binName = runtimeBinaryName(platform);
+  const candidates = [
+    { path: join(repoRoot, "target", "release", binName), priority: 0 },
+    { path: join(repoRoot, "target", "debug", binName), priority: 1 },
+  ];
+  const valid = [];
+  for (const item of candidates) {
+    if (!isRegularExecutableFile(item.path, platform)) continue;
+    const info = lstatSync(item.path, { throwIfNoEntry: false });
+    if (!info) continue;
+    valid.push({ ...item, mtimeMs: info.mtimeMs });
+  }
+  valid.sort((a, b) => b.mtimeMs - a.mtimeMs || a.priority - b.priority);
+  return valid.map((item) => item.path);
+}
+
+function isAllowedManagedLayout(localDirectory, candidateHome, candidateWorkspace) {
+  const ownedRuntimeHome = join(localDirectory, "managed-runtime");
+  const ownedWorkspace = join(localDirectory, "workspace");
+  if (candidateHome === ownedRuntimeHome && candidateWorkspace === ownedWorkspace) {
+    return true;
+  }
+  if (basename(localDirectory) === "center") {
+    const parentDir = dirname(localDirectory);
+    return (
+      candidateHome === join(parentDir, "runtime") &&
+      candidateWorkspace === join(parentDir, "workspace")
+    );
+  }
+  return false;
 }
 
 function resolveRuntimeBinary(options = {}) {
@@ -39,7 +73,12 @@ function resolveRuntimeBinary(options = {}) {
   }
   if (Array.isArray(options.binaryCandidates)) {
     for (const candidate of options.binaryCandidates) {
-      if (candidate && isAbsolute(candidate) && existsImpl(candidate)) {
+      if (
+        candidate &&
+        isAbsolute(candidate) &&
+        existsImpl(candidate) &&
+        (options.existsSync || isRegularExecutableFile(candidate, platform))
+      ) {
         return candidate;
       }
     }
@@ -108,7 +147,25 @@ function managedPort(rawUrl) {
 
 function safeEnv(baseEnv, extra) {
   const clean = {};
-  for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "USERPROFILE"]) {
+  for (const key of [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SystemRoot",
+    "USERPROFILE",
+  ]) {
     if (baseEnv[key] !== undefined) clean[key] = baseEnv[key];
   }
   return { ...clean, ...extra };
@@ -158,7 +215,12 @@ class ManagedRuntimeManager {
       });
       if (!res.ok) return false;
       const body = await res.json();
-      return Boolean(body && body.started === true);
+      return Boolean(
+        body &&
+          body.started === true &&
+          (body.identity_mode === "trusted-gateway" ||
+            body.identity_mode === "trusted_gateway"),
+      );
     } catch {
       return false;
     }
@@ -189,41 +251,93 @@ class ManagedRuntimeManager {
     let url;
     let port;
     let token;
+    let operatorToken;
     let namespace;
     let runtimeHome;
     let workspace;
+    let writeRuntimeConfig = false;
 
     if (existsSync(runtimePath)) {
-      const isManagedMatch = Boolean(
+      const allowedLayout = Boolean(
+        existingMeta &&
+          isAllowedManagedLayout(
+            localDirectory,
+            existingMeta.runtimeHome,
+            existingMeta.workspace,
+          ),
+      );
+      const isManagedV2Match = Boolean(
         existingRuntime &&
           existingMeta &&
+          allowedLayout &&
           existingMeta.managed === true &&
-          existingMeta.version === 1 &&
+          existingMeta.version === 2 &&
           managedPort(existingRuntime.url) !== null &&
+          existingRuntime.identityMode === "trusted_gateway" &&
           typeof existingRuntime.token === "string" &&
+          typeof existingRuntime.operatorToken === "string" &&
+          existingRuntime.token !== existingRuntime.operatorToken &&
           typeof existingRuntime.namespace === "string" &&
           existingMeta.lastUrl === existingRuntime.url &&
           existingMeta.namespace === existingRuntime.namespace &&
           existingMeta.token === existingRuntime.token &&
-          existingMeta.runtimeHome === ownedRuntimeHome &&
-          existingMeta.workspace === ownedWorkspace,
+          existingMeta.operatorToken === existingRuntime.operatorToken,
       );
-      if (!isManagedMatch) {
+      const isManagedV1Upgrade = Boolean(
+        !isManagedV2Match &&
+          existingRuntime &&
+          existingMeta &&
+          allowedLayout &&
+          existingMeta.managed === true &&
+          existingMeta.version === 1 &&
+          managedPort(existingRuntime.url) !== null &&
+          (!existingRuntime.identityMode ||
+            existingRuntime.identityMode === "trusted_gateway") &&
+          typeof existingRuntime.token === "string" &&
+          typeof existingRuntime.namespace === "string" &&
+          existingMeta.lastUrl === existingRuntime.url &&
+          existingMeta.namespace === existingRuntime.namespace &&
+          existingMeta.token === existingRuntime.token,
+      );
+      if (!isManagedV2Match && !isManagedV1Upgrade) {
         return { managed: false };
       }
       url = existingRuntime.url;
       port = managedPort(url);
-      token = existingRuntime.token;
       namespace = existingRuntime.namespace;
-      runtimeHome = ownedRuntimeHome;
-      workspace = ownedWorkspace;
+      runtimeHome = existingMeta.runtimeHome;
+      workspace = existingMeta.workspace;
+      if (isManagedV2Match) {
+        token = existingRuntime.token;
+        operatorToken = existingRuntime.operatorToken;
+      } else {
+        operatorToken =
+          typeof existingRuntime.operatorToken === "string" &&
+          existingRuntime.operatorToken.length > 0
+            ? existingRuntime.operatorToken
+            : existingRuntime.token;
+        token =
+          existingRuntime.identityMode === "trusted_gateway" &&
+          existingRuntime.token !== operatorToken
+            ? existingRuntime.token
+            : randomBytes(32).toString("hex");
+        while (token === operatorToken) {
+          token = randomBytes(32).toString("hex");
+        }
+        writeRuntimeConfig = true;
+      }
     } else {
       port = await pickAvailableLoopbackPort();
       url = `http://127.0.0.1:${port}`;
       token = randomBytes(32).toString("hex");
+      operatorToken = randomBytes(32).toString("hex");
+      while (operatorToken === token) {
+        operatorToken = randomBytes(32).toString("hex");
+      }
       namespace = randomUUID();
       runtimeHome = ownedRuntimeHome;
       workspace = ownedWorkspace;
+      writeRuntimeConfig = true;
     }
 
     for (const dir of [
@@ -243,20 +357,28 @@ class ManagedRuntimeManager {
       });
     }
 
-    if (!existsSync(runtimePath)) {
-      writePrivateJson(runtimePath, { url, token, namespace });
+    if (writeRuntimeConfig) {
+      writePrivateJson(runtimePath, {
+        url,
+        token,
+        operatorToken,
+        namespace,
+        identityMode: "trusted_gateway",
+      });
     }
     writePrivateJson(metaPath, {
-      version: 1,
+      version: 2,
       managed: true,
       namespace,
       token,
+      operatorToken,
+      identityMode: "trusted_gateway",
       runtimeHome,
       workspace,
       lastUrl: url,
     });
 
-    const alreadyRunning = await this._probeStatus(url, token, 350);
+    const alreadyRunning = await this._probeStatus(url, operatorToken, 350);
     return {
       managed: true,
       binaryPath,
@@ -264,6 +386,7 @@ class ManagedRuntimeManager {
       url,
       port,
       token,
+      operatorToken,
       namespace,
       runtimeHome,
       workspace,
@@ -295,7 +418,11 @@ class ManagedRuntimeManager {
       const env = safeEnv(this.env, {
         MORPHZ_HOME: prepared.runtimeHome,
         MORPHZ_STORAGE_SQLITE_PATH: join(prepared.runtimeHome, "runtime.sqlite"),
-        MORPHZ_DASHBOARD_TOKEN: prepared.token,
+        MORPHZ_DASHBOARD_TOKEN: prepared.operatorToken,
+        MORPHZ_API_TOKEN: prepared.token,
+        MORPHZ_SERVER_IDENTITY_MODE: "trusted-gateway",
+        MORPHZ_SERVER_IDENTITY_PROVIDER_ID: "morphz-host",
+        MORPHZ_SERVER_IDENTITY_SERVICE_TOKEN_ENV: "MORPHZ_API_TOKEN",
         ...(existsSync(prepared.hostToolsPath)
           ? { MORPHZ_HOST_TOOLS_FILE: prepared.hostToolsPath }
           : {}),
@@ -335,7 +462,7 @@ class ManagedRuntimeManager {
           if (child.exitCode !== null || child.signalCode !== null) {
             return false;
           }
-          if (await this._probeStatus(prepared.url, prepared.token, 500) &&
+          if (await this._probeStatus(prepared.url, prepared.operatorToken, 500) &&
               !this._stopping && this.child === child) {
             return true;
           }
@@ -413,5 +540,7 @@ class ManagedRuntimeManager {
 module.exports = {
   ManagedRuntimeManager,
   resolveRuntimeBinary,
+  devRuntimeBinaryCandidates,
+  safeEnv,
   defaultToml,
 };

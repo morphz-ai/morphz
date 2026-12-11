@@ -804,3 +804,42 @@ test("纯推导与草稿读取接受冻结输入，保留原owner／会话／对
     drafts[surface.quoteKey]!.textQuotes,
   );
 });
+
+test("dialogue 视图下选中命名通道对话时绑定 dialogueId，切回主对话时恢复 deskId", () => {
+  const channelConvId = "chconv_wechat_1";
+  const channelInput = fixture({
+    prefs: preferences({
+      view: "dialogue",
+      projectOpen: false,
+      selectedConversations: { [dialogueId]: channelConvId },
+    }),
+  });
+  channelInput.state!.conversations.push({
+    id: channelConvId,
+    projectId: dialogueId,
+    title: "微信 · 小雨",
+    revision: 1,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const channelSurface = deriveWorkSurface(channelInput);
+  assert.equal(channelSurface.dialogueCanvas, true);
+  assert.equal(channelSurface.project?.id, dialogueId);
+  assert.equal(channelSurface.conversationProjectId, dialogueId);
+  assert.equal(channelSurface.conversationId, channelConvId);
+  assert.equal(channelSurface.exchangeKey, channelConvId);
+
+  const mainDialogueSurface = deriveWorkSurface({
+    ...channelInput,
+    prefs: preferences({
+      view: "dialogue",
+      projectOpen: false,
+      selectedConversations: { [dialogueId]: dialogueId },
+    }),
+  });
+  assert.equal(mainDialogueSurface.dialogueCanvas, true);
+  assert.equal(mainDialogueSurface.project?.id, deskId);
+  assert.equal(mainDialogueSurface.conversationId, dialogueId);
+});

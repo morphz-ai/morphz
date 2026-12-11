@@ -1123,4 +1123,302 @@
         max(12px, env(safe-area-inset-bottom, 0px));
     }
   }
+
+  .app .channel-onboarding-section {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .app .channel-unavailable-notice {
+    padding: 10px 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface-subtle);
+    color: var(--studio-ink-secondary);
+    font-size: var(--text-sm);
+  }
+
+  .app .channel-onboarding-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  @media (max-width: 560px) {
+    .app .channel-onboarding-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .app .channel-onboarding-card {
+    height: auto;
+    min-height: 0;
+    align-items: flex-start;
+    justify-content: flex-start;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .app .channel-onboarding-card-head {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .app .channel-onboarding-card-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: var(--text-md);
+    color: var(--studio-ink);
+  }
+
+  .app .channel-onboarding-card-tier {
+    min-width: 0;
+    font-size: var(--text-xs);
+    color: var(--studio-muted);
+  }
+
+  .app .channel-onboarding-card-desc {
+    min-width: 0;
+    font-size: var(--text-sm);
+    color: var(--studio-ink-secondary);
+    line-height: 1.45;
+  }
+
+  .app .channel-qr-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 16px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface);
+  }
+
+  .app .channel-qr-stage {
+    padding: 10px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--studio-border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .app .channel-qr-placeholder {
+    margin: 24px 0;
+    font-size: var(--text-sm);
+    color: var(--studio-muted);
+  }
+
+  .app .channel-qr-status {
+    font-size: var(--text-sm);
+    color: var(--studio-ink);
+    text-align: center;
+  }
+
+  .app .channel-qr-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--text-sm);
+    color: var(--studio-accent);
+  }
+
+  .app .channel-qr-protocol-note {
+    padding: 10px 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--studio-hairline);
+    background: var(--studio-surface-subtle);
+    color: var(--studio-ink-secondary);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .app .channel-qr-actions,
+  .app .channel-advanced-fold {
+    display: flex;
+    justify-content: center;
+  }
+
+  .app .channel-verify-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .app .channel-verify-row,
+  .app .channel-secret-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .app .channel-field-hint {
+    font-size: var(--text-xs);
+    color: var(--studio-muted);
+  }
+
+  .app .channel-claim-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface);
+  }
+
+  .app .channel-claim-guide,
+  .app .channel-claim-wait {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--studio-ink-secondary);
+  }
+
+  .app .channel-claim-code-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .app .channel-claim-code {
+    padding: 6px 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-canvas);
+    font-family: var(--font-mono);
+    font-size: var(--text-lg);
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: var(--studio-ink);
+  }
+
+  .app .settings-channels-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .app .settings-channels-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px 14px;
+  }
+
+  .app .settings-channels-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 16px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface);
+    color: var(--studio-muted);
+  }
+
+  .app .settings-channel-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .app .settings-channel-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface);
+  }
+
+  .app .settings-channel-card-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .app .settings-channel-identity {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .app .settings-channel-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .app .settings-channel-rename-input {
+    min-width: 140px;
+    max-width: 240px;
+    height: 26px;
+    padding: 2px 8px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-canvas);
+    color: var(--studio-ink);
+    font-size: var(--text-base);
+    font-weight: 600;
+    outline: none;
+  }
+
+  .app .settings-channel-sub {
+    display: block;
+    margin-top: 2px;
+    font-size: var(--text-xs);
+    color: var(--studio-muted);
+  }
+
+  .app .settings-channel-primary-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .app .settings-channel-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--studio-hairline);
+  }
+
+  .app .settings-channel-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: var(--text-sm);
+    color: var(--studio-ink-secondary);
+    cursor: pointer;
+  }
+
+  .app .settings-channel-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--studio-hairline);
+  }
 }

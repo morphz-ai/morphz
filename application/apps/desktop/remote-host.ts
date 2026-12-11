@@ -23,6 +23,13 @@ import {
 } from "../../packages/core/src/cognitive-app-view-methods.js";
 import { HttpApplicationClient } from "../../packages/core/src/http-application-client.js";
 import {
+  channelLiveEventSchema,
+  type ChannelLiveEvent,
+} from "../../packages/core/src/channels.js";
+import {
+  channelEventsScopeSchema,
+} from "../../packages/core/src/workspace-changes.js";
+import {
   conversationFrameSchema,
   type ConversationStream,
 } from "../../packages/core/src/live-conversation.js";
@@ -823,7 +830,8 @@ export class RemoteApplicationConnection {
         | ConversationStream
         | WorkspaceChange
         | RuntimeStatusFrame
-        | TerminalChange,
+        | TerminalChange
+        | ChannelLiveEvent,
     ) => void,
     close: () => void,
   ) {
@@ -835,6 +843,7 @@ export class RemoteApplicationConnection {
           runtimeStatusScopeSchema,
           terminalChangeScopeSchema,
           discussionReplyNoticeScopeSchema,
+          channelEventsScopeSchema,
           z
             .object({
               kind: z.literal("platform"),
@@ -874,7 +883,9 @@ export class RemoteApplicationConnection {
             ? "/api/platform/runtime/stream"
             : scope.kind === "terminal"
               ? `/api/platform/terminal/stream?scope=${encodeURIComponent(JSON.stringify(scope))}`
-              : `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream`;
+              : scope.kind === "channels"
+                ? `/api/platform/channels/stream${scope.loginId ? `?loginId=${encodeURIComponent(scope.loginId)}` : ""}`
+                : `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream`;
       const response = await this.request(this.origin + streamPath, {
         credentials: "include",
         redirect: "error",
@@ -935,6 +946,10 @@ export class RemoteApplicationConnection {
                 throw new Error("远端运行状态通知顺序无效。");
               workspaceSequence = parsed.sequence;
               emit(parsed);
+              continue;
+            }
+            if (scope.kind === "channels") {
+              emit(channelLiveEventSchema.parse(JSON.parse(data)));
               continue;
             }
             const parsed = conversationFrameSchema.parse(JSON.parse(data));

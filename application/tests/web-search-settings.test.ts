@@ -30,16 +30,14 @@ import {
 } from "../packages/platform/src/store.js";
 import { WebSearchCredentials } from "../packages/platform/src/web-search-credentials.js";
 import { schemaHash } from "../packages/storage/src/sql.js";
+import {
+  platformV14Hash,
+  platformV14Sql,
+} from "./fixtures/platform-schema-history.js";
 
 const fakeKey = "fixture-search-key-only-not-a-real-key";
 const masterKey = "ac".repeat(32);
 const now = "2026-12-12T00:00:00Z";
-const priorSql = platformSchemaSql.replace(
-  /\n-- BEGIN web-search-settings-v14\n[\s\S]*?-- END web-search-settings-v14\n?$/,
-  "",
-);
-const priorHash =
-  "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
 const token = (credential: string) => ({ credential });
 const alice = token("human:tenant-a:alice");
 const bob = token("human:tenant-a:bob");
@@ -99,12 +97,12 @@ const verifier: PlatformAuthorityVerifier = {
 
 for (const backend of ["sqlite", "postgres"] as const) {
   test(
-    `Platform ${backend} upgrades v13 and isolates web search settings, receipts and provider calls`,
+    `Platform ${backend} upgrades channel v14 to v15, preserves accounts, and isolates web search`,
     {
       skip: backend === "postgres" && !process.env.MORPHZ_TEST_POSTGRES_URL,
     },
     async () => {
-      assert.equal(schemaHash(priorSql), priorHash);
+      assert.equal(schemaHash(platformV14Sql), platformV14Hash);
       const directory = mkdtempSync(join(tmpdir(), "morphz-search-settings-"));
       const path = join(directory, "platform.sqlite");
       const connectionString = process.env.MORPHZ_TEST_POSTGRES_URL!;
@@ -114,9 +112,18 @@ for (const backend of ["sqlite", "postgres"] as const) {
       let primary: PlatformStore | undefined;
       let second: PlatformStore | undefined;
       const ddl =
-        priorSql +
+        platformV14Sql +
         "CREATE TABLE platform_schema_version(version BIGINT PRIMARY KEY CHECK(version > 0),schema_sha256 TEXT NOT NULL);" +
-        `INSERT INTO platform_schema_version VALUES(13,'${priorHash}');`;
+        `INSERT INTO platform_schema_version VALUES(14,'${platformV14Hash}');
+          INSERT INTO tenants VALUES('tenant-a','${now}');
+          INSERT INTO navigation_heads(tenant_id,revision,channels_revision) VALUES('tenant-a',9,7);
+          INSERT INTO projects(tenant_id,project_id,kind,owner_principal_id,title,revision,created_at,updated_at)
+            VALUES('tenant-a','channel-project','dialogue','alice','渠道原项目',3,'${now}','${now}');
+          INSERT INTO conversations(tenant_id,conversation_id,project_id,kind,title,revision,created_at,updated_at)
+            VALUES('tenant-a','channel-conversation','channel-project','named','渠道原对话',2,'${now}','${now}');
+          INSERT INTO channel_accounts(tenant_id,account_id,owner_principal_id,channel,external_account_id,display_name,credential_ref,status,conversation_id,revision,created_at,updated_at)
+            VALUES('tenant-a','channel-account','alice','feishu','channel-external','原有飞书','fixture-reference','paused','channel-conversation',6,'${now}','${now}');
+        `;
       try {
         if (pool) {
           await pool.query(`CREATE SCHEMA "${schema}"`);
@@ -137,6 +144,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
             : PlatformStore.sqlite(path, verifier);
         primary = await connect();
         second = await connect();
+        const channel = (await second.listChannelAccounts(alice)).accounts[0];
+        assert.equal(channel?.accountId, "channel-account");
+        assert.equal(channel?.displayName, "原有飞书");
+        assert.equal(channel?.revision, 6);
+        assert.equal(channel?.conversationId, "channel-conversation");
         await primary.provisionTenant("tenant-a", now);
         await primary.provisionTenant("tenant-b", now);
         const initial = await second.readWebSearchSettings(alice);
@@ -292,6 +304,15 @@ for (const backend of ["sqlite", "postgres"] as const) {
             await conn.query(
               `BEGIN; SET LOCAL search_path TO "${schema}", pg_catalog`,
             );
+            const migration = (await conn.query(
+              "SELECT version,schema_sha256 FROM platform_schema_version",
+            )).rows[0];
+            assert.equal(Number(migration.version), 15);
+            assert.equal(migration.schema_sha256, schemaHash(platformSchemaSql));
+            const nav = (await conn.query(
+              "SELECT channels_revision FROM navigation_heads WHERE tenant_id='tenant-a'",
+            )).rows[0];
+            assert.equal(Number(nav.channels_revision), 7);
             const plan = await conn.query("EXPLAIN " + sql);
             assert.match(
               plan.rows.map((row) => row["QUERY PLAN"]).join("\n"),
@@ -316,6 +337,15 @@ for (const backend of ["sqlite", "postgres"] as const) {
         } else {
           const sqlite = new DatabaseSync(path, { readOnly: true });
           try {
+            const migration = sqlite.prepare(
+              "SELECT version,schema_sha256 FROM platform_schema_version",
+            ).get();
+            assert.equal(migration?.version, 15);
+            assert.equal(migration?.schema_sha256, schemaHash(platformSchemaSql));
+            const nav = sqlite.prepare(
+              "SELECT channels_revision FROM navigation_heads WHERE tenant_id='tenant-a'",
+            ).get();
+            assert.equal(nav?.channels_revision, 7);
             assert.match(
               JSON.stringify(sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all()),
               /SEARCH web_search_settings USING INDEX/,

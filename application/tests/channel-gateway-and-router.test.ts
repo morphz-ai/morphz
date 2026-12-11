@@ -1,0 +1,2245 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WebSocketServer, type WebSocket } from "ws";
+import { createAppServer } from "../apps/service/src/http.js";
+import { Application } from "../packages/application/src/application.js";
+import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
+import {
+  ChannelGatewaySupervisor,
+  selectGatewaySocketPath,
+} from "../packages/application/src/channel-gateway-supervisor.js";
+import { RuntimeBridge } from "../packages/application/src/runtime.js";
+import { workInputFormats } from "../packages/application/src/session-io.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import { localAccess } from "../packages/core/src/model.js";
+import {
+  channelAccountViewSchema,
+  channelDeliveryViewSchema,
+  channelLiveEventSchema,
+  type ChannelAccountView,
+  type ChannelLoginSnapshot,
+} from "../packages/core/src/channels.js";
+
+function listenHttp(server: http.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        reject(new Error("expected ephemeral port"));
+        return;
+      }
+      resolve(addr.port);
+    });
+  });
+}
+
+async function readHttpJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+}
+
+class MockMorphlinkGateway {
+  readonly server: http.Server;
+  url = "";
+  readonly token = "mock-gateway-token-0123456789abcdef";
+  readonly startedAccounts: Array<{ channel: string; externalAccountId: string }> = [];
+  readonly stoppedAccounts: Array<{ channel: string; externalAccountId: string }> = [];
+  readonly deletedAccounts: Array<{ channel: string; externalAccountId: string }> = [];
+  readonly outbounds: Array<Record<string, unknown>> = [];
+  runningAccounts = new Set<string>();
+  rejectNextOutboundAs409 = false;
+  autoEmitDeliveryReceipt = true;
+
+  private sseClients = new Set<http.ServerResponse>();
+  private eventSeq = 1;
+  private logins = new Map<string, Record<string, unknown>>();
+  private loginSeq = 1;
+
+  constructor() {
+    this.server = http.createServer(async (req, res) => {
+      const auth = req.headers.authorization;
+      if (auth !== `Bearer ${this.token}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      if (req.headers["transfer-encoding"]) {
+        res.writeHead(411, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "chunked unsupported" }));
+        return;
+      }
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      const path = reqUrl.pathname;
+      const method = req.method ?? "GET";
+
+      if (method === "GET" && path === "/v1/events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.flushHeaders();
+        this.sseClients.add(res);
+        req.on("close", () => this.sseClients.delete(res));
+        return;
+      }
+
+      if (method === "GET" && path === "/v1/channels") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ channels: [] }));
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/logins") {
+        const body = await readHttpJson(req);
+        const loginId = `login-mock-${this.loginSeq++}`;
+        const channel = String(body.channel);
+        const mode = String(body.mode);
+        const creds = (body.credentials ?? {}) as Record<string, unknown>;
+        let snap: Record<string, unknown>;
+        if (channel === "feishu" && mode === "qr") {
+          snap = {
+            login_id: loginId,
+            channel,
+            mode,
+            status: "qr_ready",
+            qr_url: "https://example.test/qr/feishu-1",
+            expires_in_secs: 300,
+          };
+        } else if (channel === "telegram" && mode === "credentials") {
+          snap = {
+            login_id: loginId,
+            channel,
+            mode,
+            status: "confirmed",
+            external_account_id: `tg_${String(creds.bot_token ?? "token").slice(0, 8)}`,
+            display_name: "MockTG",
+            credential_file: "telegram/tg_bot.json",
+          };
+        } else {
+          snap = { login_id: loginId, channel, mode, status: "starting" };
+        }
+        this.logins.set(loginId, snap);
+        res.writeHead(202, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(snap));
+        queueMicrotask(() => {
+          this.pushEvent("login_update", { type: "login_update", ...snap });
+        });
+        return;
+      }
+
+      const loginMatch = /^\/v1\/logins\/([^/]+)$/.exec(path);
+      if (loginMatch) {
+        const snap = this.logins.get(decodeURIComponent(loginMatch[1]!));
+        if (!snap) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not found" }));
+          return;
+        }
+        if (method === "DELETE") {
+          const cancelled = { ...snap, status: "cancelled" };
+          this.logins.set(String(snap.login_id), cancelled);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(cancelled));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(snap));
+        return;
+      }
+
+      const accStartMatch = /^\/v1\/accounts\/([^/]+)\/([^/]+)\/(start|stop)$/.exec(path);
+      if (method === "POST" && accStartMatch) {
+        const channel = decodeURIComponent(accStartMatch[1]!);
+        const extId = decodeURIComponent(accStartMatch[2]!);
+        const op = accStartMatch[3]!;
+        if (op === "start") {
+          this.startedAccounts.push({ channel, externalAccountId: extId });
+          this.runningAccounts.add(`${channel}:${extId}`);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ started: true }));
+          queueMicrotask(() => {
+            this.pushEvent("account_status", {
+              type: "account_status",
+              channel,
+              external_account_id: extId,
+              status: "online",
+            });
+          });
+        } else {
+          this.stoppedAccounts.push({ channel, externalAccountId: extId });
+          this.runningAccounts.delete(`${channel}:${extId}`);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ stopped: true }));
+        }
+        return;
+      }
+
+      const accDelMatch = /^\/v1\/accounts\/([^/]+)\/([^/]+)$/.exec(path);
+      if (method === "DELETE" && accDelMatch) {
+        const channel = decodeURIComponent(accDelMatch[1]!);
+        const extId = decodeURIComponent(accDelMatch[2]!);
+        this.deletedAccounts.push({ channel, externalAccountId: extId });
+        this.runningAccounts.delete(`${channel}:${extId}`);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ deleted: true }));
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/outbound/deliveries") {
+        const body = await readHttpJson(req);
+        this.outbounds.push(body);
+        if (this.rejectNextOutboundAs409) {
+          this.rejectNextOutboundAs409 = false;
+          res.writeHead(409, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "account_not_running" }));
+          return;
+        }
+        res.writeHead(202, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ accepted: true, delivery_id: body.delivery_id }),
+        );
+        if (
+          this.autoEmitDeliveryReceipt &&
+          (body.mode === "final_reply" || body.mode === "error_notice")
+        ) {
+          queueMicrotask(() => {
+            this.pushEvent("delivery_receipt", {
+              type: "delivery_receipt",
+              delivery_id: body.delivery_id,
+              channel: body.channel,
+              external_account_id: body.external_account_id,
+              status: "delivered",
+            });
+          });
+        }
+        return;
+      }
+
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+    });
+  }
+
+  async start() {
+    const port = await listenHttp(this.server);
+    this.url = `http://127.0.0.1:${port}`;
+  }
+
+  async close() {
+    for (const res of this.sseClients) res.end();
+    this.sseClients.clear();
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+
+  pushEvent(eventName: string, payload: Record<string, unknown>) {
+    const id = this.eventSeq++;
+    const frame = `id: ${id}\nevent: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of this.sseClients) {
+      res.write(frame);
+    }
+  }
+
+  confirmLogin(loginId: string, extra: Record<string, unknown>) {
+    const prev = this.logins.get(loginId);
+    assert.ok(prev, `missing login ${loginId}`);
+    const next = {
+      ...prev,
+      status: "confirmed",
+      ...extra,
+    };
+    this.logins.set(loginId, next);
+    this.pushEvent("login_update", { type: "login_update", ...next });
+  }
+}
+
+class MockMorphzRuntime {
+  readonly server: http.Server;
+  readonly wss: WebSocketServer;
+  url = "";
+  readonly namespace = "ns12345678";
+  readonly gatewayToken = "gw-token-abcdef0123456789";
+  readonly operatorToken = "op-token-abcdef0123456789";
+  capabilitiesRequests = 0;
+  eventsAfterSeqRequests = 0;
+  readonly advertisedFormats: Array<{ id: string; version: string }>;
+  readonly receivedMessages: Array<{
+    eventId: string;
+    sessionId: string;
+    principalHeader: string | undefined;
+    principalNameHeader: string | undefined;
+    body: Record<string, unknown>;
+  }> = [];
+  readonly stagedAttachments = new Map<string, { name: string; bytes: Buffer }>();
+  private sessions = new Map<
+    string,
+    {
+      id: string;
+      context_id: string;
+      events: Array<Record<string, unknown>>;
+      seq: number;
+      wsClients: Set<WebSocket>;
+      ioClients: Set<http.ServerResponse>;
+    }
+  >();
+  private stages = new Map<string, { name: string; chunks: Buffer[] }>();
+
+  constructor(options?: { advertiseChannelV17?: boolean }) {
+    this.advertisedFormats = workInputFormats
+      .filter((format) => options?.advertiseChannelV17 || format.version !== "17")
+      .map((format) => ({ id: format.id, version: format.version }));
+    this.server = http.createServer(async (req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      const path = reqUrl.pathname;
+      const method = req.method ?? "GET";
+
+      if (method === "GET" && path === "/api/admin/status") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            model: "test-model",
+            identity_mode: "trusted_gateway",
+          }),
+        );
+        return;
+      }
+      if (method === "GET" && path === "/api/admin/inference") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            model: "test-model",
+            models: ["test-model"],
+          }),
+        );
+        return;
+      }
+      if (method === "GET" && path === "/api/session-io/capabilities") {
+        this.capabilitiesRequests += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            enabled: true,
+            resources: true,
+            client_metadata: true,
+            formats: this.advertisedFormats.map((definition) => ({
+              definition,
+            })),
+          }),
+        );
+        return;
+      }
+      if (method === "GET" && path === "/api/sessions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ sessions: [...this.sessions.values()].map((s) => ({ id: s.id, context_id: s.context_id })) }));
+        return;
+      }
+      if (method === "POST" && path === "/api/sessions") {
+        const body = await readHttpJson(req);
+        const id = String(body.id);
+        const mount = body.mount as { context_id: string };
+        const sess = this.sessions.get(id) ?? {
+          id,
+          context_id: mount.context_id,
+          events: [],
+          seq: 0,
+          wsClients: new Set<WebSocket>(),
+          ioClients: new Set<http.ServerResponse>(),
+        };
+        this.sessions.set(id, sess);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: sess.id, context_id: sess.context_id, permission_mode: null, sandbox_mode: null }));
+        return;
+      }
+
+      const sessMatch = /^\/api\/sessions\/([^/]+)$/.exec(path);
+      if (method === "GET" && sessMatch) {
+        const sess = this.sessions.get(decodeURIComponent(sessMatch[1]!));
+        if (!sess) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: sess.id, context_id: sess.context_id, permission_mode: "request_approval", sandbox_mode: null }));
+        return;
+      }
+
+      const principalMatch = /^\/api\/sessions\/([^/]+)\/principal$/.exec(path);
+      if (principalMatch) {
+        const sess = this.sessions.get(decodeURIComponent(principalMatch[1]!));
+        if (!sess) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        const principal = req.headers["x-morphz-principal"] ?? "mw-default";
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            principal_id: principal,
+            session_id: sess.id,
+            context_id: sess.context_id,
+            capabilities: ["session_turn_control", "session_schedules"],
+          }),
+        );
+        return;
+      }
+
+      const policyMatch = /^\/api\/sessions\/([^/]+)\/policy$/.exec(path);
+      if (method === "PATCH" && policyMatch) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+
+      const ioStreamMatch = /^\/api\/sessions\/([^/]+)\/io\/stream$/.exec(path);
+      if (method === "GET" && ioStreamMatch) {
+        const sess = this.sessions.get(decodeURIComponent(ioStreamMatch[1]!));
+        if (!sess) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.flushHeaders();
+        res.write(`event: stream.opened\ndata: ${JSON.stringify({ type: "stream.opened", session_id: sess.id })}\n\n`);
+        sess.ioClients.add(res);
+        req.on("close", () => sess.ioClients.delete(res));
+        return;
+      }
+
+      const stagesMatch = /^\/api\/sessions\/([^/]+)\/attachment-stages$/.exec(path);
+      if (method === "POST" && stagesMatch) {
+        const body = await readHttpJson(req);
+        const stageId = String(body.stage_id);
+        this.stages.set(stageId, { name: String(body.name ?? "file"), chunks: [] });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            stage_id: stageId,
+            status: "uploading",
+            offset: 0,
+            sha256: null,
+          }),
+        );
+        return;
+      }
+
+      const stageContentMatch =
+        /^\/api\/sessions\/([^/]+)\/attachment-stages\/([^/]+)\/content$/.exec(path);
+      if (method === "PUT" && stageContentMatch) {
+        const stageId = decodeURIComponent(stageContentMatch[2]!);
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        const buf = Buffer.concat(chunks);
+        const rec = this.stages.get(stageId) ?? { name: stageId, chunks: [] };
+        rec.chunks.push(buf);
+        const joined = Buffer.concat(rec.chunks);
+        this.stagedAttachments.set(stageId, { name: rec.name, bytes: joined });
+        const sha256 = createHash("sha256").update(joined).digest("hex");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            stage_id: stageId,
+            status: "ready",
+            offset: joined.length,
+            sha256,
+          }),
+        );
+        return;
+      }
+
+      const ioMsgMatch = /^\/api\/sessions\/([^/]+)\/io\/messages$/.exec(path);
+      if (method === "POST" && ioMsgMatch) {
+        const sessId = decodeURIComponent(ioMsgMatch[1]!);
+        const body = await readHttpJson(req);
+        const sess = this.sessions.get(sessId);
+        assert.ok(sess, `missing session ${sessId}`);
+        const message = body.message as
+          | {
+              format?: { id?: string; version?: string };
+              content?: { value?: Record<string, unknown> };
+            }
+          | undefined;
+        const fmt = message?.format;
+        const val = message?.content?.value;
+        if (fmt?.id === "morphz.application.input") {
+          const advertised = this.advertisedFormats.some(
+            (f) => f.id === fmt.id && f.version === fmt.version,
+          );
+          if (!advertised) {
+            res.writeHead(422, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                error: {
+                  code: "unsupported_format",
+                  message: `unsupported format ${fmt.id}@${fmt.version}`,
+                },
+              }),
+            );
+            return;
+          }
+          if (
+            fmt.version === "1" &&
+            val &&
+            typeof val === "object" &&
+            "channel_origin" in val
+          ) {
+            res.writeHead(422, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                error: {
+                  code: "invalid_payload",
+                  message: "unknown property channel_origin on v1",
+                },
+              }),
+            );
+            return;
+          }
+          if (
+            fmt.version === "17" &&
+            (!val || typeof val.channel_origin !== "object" || !val.channel_origin)
+          ) {
+            res.writeHead(422, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                error: {
+                  code: "invalid_payload",
+                  message: "missing channel_origin on v17",
+                },
+              }),
+            );
+            return;
+          }
+        }
+        const eventId = `evt_${randomUUID().slice(0, 12)}`;
+        this.receivedMessages.push({
+          eventId,
+          sessionId: sessId,
+          principalHeader: req.headers["x-morphz-principal"] as string | undefined,
+          principalNameHeader: req.headers["x-morphz-principal-name"] as string | undefined,
+          body,
+        });
+        const rootEvent = {
+          id: eventId,
+          timestamp: new Date().toISOString(),
+          topic: "chat/user_message",
+          type: "user_message",
+          sequence: ++sess.seq,
+          payload: {
+            session_id: sessId,
+            principal_id: req.headers["x-morphz-principal"] as string | undefined,
+            client_message_id: body.client_message_id,
+            session_io: {
+              request: encodeStoredMetadataRequest(body),
+            },
+          },
+        };
+        this.emitSessionEvent(sess, rootEvent);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ accepted: true, event_id: eventId }));
+        return;
+      }
+
+      const timelineMatch = /^\/api\/sessions\/([^/]+)\/timeline$/.exec(path);
+      if (method === "GET" && timelineMatch) {
+        const sess = this.sessions.get(decodeURIComponent(timelineMatch[1]!));
+        if (!sess) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        const entries = sess.events.flatMap((event) => {
+          const topic = String(event.topic ?? "");
+          const payload = (event.payload ?? {}) as Record<string, unknown>;
+          const timestamp = String(event.timestamp ?? new Date().toISOString());
+          const micros = Date.parse(timestamp) * 1000;
+          if (topic === "chat/user_message") {
+            const clientMessageId = String(payload.client_message_id ?? event.id);
+            return [
+              {
+                entry_id: clientMessageId,
+                visible_at: timestamp,
+                visible_at_micros: micros,
+                root_turn_id: String(event.id),
+                attempt_id: null,
+                display_kind: "input",
+                final_event: true,
+                event,
+                root_event: event,
+                input_event: event,
+              },
+            ];
+          }
+          if (topic === "chat/reply") {
+            const rootTurnId = String(payload.root_turn_id ?? event.id);
+            const inputEvent =
+              sess.events.find((e) => e.id === rootTurnId) ?? null;
+            return [
+              {
+                entry_id: String(event.id),
+                visible_at: timestamp,
+                visible_at_micros: micros,
+                root_turn_id: rootTurnId,
+                attempt_id: null,
+                display_kind: "reply",
+                final_event: true,
+                event,
+                root_event: inputEvent,
+                input_event: inputEvent,
+              },
+            ];
+          }
+          return [];
+        });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            entries: entries.reverse(),
+            next_before: null,
+            text_only: false,
+          }),
+        );
+        return;
+      }
+
+      const eventIdMatch = /^\/api\/sessions\/([^/]+)\/events\/([^/]+)$/.exec(path);
+      if (method === "GET" && eventIdMatch) {
+        const sess = this.sessions.get(decodeURIComponent(eventIdMatch[1]!));
+        const evId = decodeURIComponent(eventIdMatch[2]!);
+        const found = sess?.events.find((e) => e.id === evId);
+        if (!found) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ event: found }));
+        return;
+      }
+
+      const eventsListMatch = /^\/api\/sessions\/([^/]+)\/events$/.exec(path);
+      if (method === "GET" && eventsListMatch) {
+        const sess = this.sessions.get(decodeURIComponent(eventsListMatch[1]!));
+        if (!sess) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        const afterSeq = Number(reqUrl.searchParams.get("after_sequence") ?? "NaN");
+        if (Number.isFinite(afterSeq)) {
+          this.eventsAfterSeqRequests += 1;
+          const events = sess.events.filter((e) => Number(e.sequence) > afterSeq);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ events }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            latest_sequence: sess.seq > 0 ? sess.seq : null,
+            events: sess.events.slice(-1),
+          }),
+        );
+        return;
+      }
+
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found" }));
+    });
+
+    this.wss = new WebSocketServer({ server: this.server, path: "/ws" });
+    this.wss.on("connection", (ws, req) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      const sessId = reqUrl.searchParams.get("session_id");
+      if (sessId) {
+        const sess = this.sessions.get(sessId);
+        sess?.wsClients.add(ws);
+        ws.on("close", () => sess?.wsClients.delete(ws));
+      }
+    });
+  }
+
+  async start() {
+    const port = await listenHttp(this.server);
+    this.url = `http://127.0.0.1:${port}`;
+  }
+
+  async close() {
+    for (const sess of this.sessions.values()) {
+      for (const r of sess.ioClients) r.end();
+      for (const w of sess.wsClients) w.terminate();
+    }
+    this.wss.close();
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+
+  hasIoSubscriber(sessionId: string): boolean {
+    const sess = this.sessions.get(sessionId);
+    return (sess?.ioClients.size ?? 0) > 0 && (sess?.wsClients.size ?? 0) > 0;
+  }
+
+  emitSessionEvent(
+    sess: NonNullable<ReturnType<MockMorphzRuntime["sessions"]["get"]>>,
+    event: Record<string, unknown>,
+  ) {
+    sess.events.push(event);
+    // Match real Morphz Runtime EventBus: persisted SQL store assigns `sequence`,
+    // whereas live `/ws` frames omit `sequence`.
+    const { sequence: _omitSequence, ...wsEvent } = event;
+    const frame = JSON.stringify(wsEvent);
+    for (const ws of sess.wsClients) {
+      if (ws.readyState === ws.OPEN) ws.send(frame);
+    }
+  }
+
+  emitIntermediateEvent(sessionId: string, topic = "runtime/model_attempt_state") {
+    const sess = this.sessions.get(sessionId);
+    assert.ok(sess, `missing session ${sessionId}`);
+    const seq = ++sess.seq;
+    this.emitSessionEvent(sess, {
+      id: `inter_${randomUUID().slice(0, 12)}`,
+      timestamp: new Date().toISOString(),
+      topic,
+      type: "state",
+      sequence: seq,
+      payload: {
+        session_id: sessionId,
+      },
+    });
+  }
+
+  emitStreamDraft(sessionId: string, rootTurnId: string, text: string) {
+    const sess = this.sessions.get(sessionId);
+    assert.ok(sess, `missing session ${sessionId}`);
+    const draft = {
+      type: "output.delta",
+      output_id: `out_${rootTurnId}`,
+      session_id: sessionId,
+      root_turn_id: rootTurnId,
+      thread_id: `thr_${rootTurnId}`,
+      activation_id: `act_${rootTurnId}`,
+      model_attempt_id: `att_${rootTurnId}`,
+      model_output_visibility: "public",
+      timestamp: new Date().toISOString(),
+      delta_seq: 1,
+      text,
+      snapshot: true,
+    };
+    for (const res of sess.ioClients) {
+      res.write(`event: output.delta\ndata: ${JSON.stringify(draft)}\n\n`);
+    }
+  }
+
+  emitFinalReply(sessionId: string, rootTurnId: string, text: string): number {
+    const sess = this.sessions.get(sessionId);
+    assert.ok(sess, `missing session ${sessionId}`);
+    const seq = ++sess.seq;
+    this.emitSessionEvent(sess, {
+      id: `reply_${randomUUID().slice(0, 12)}`,
+      timestamp: new Date().toISOString(),
+      topic: "chat/reply",
+      type: "reply",
+      sequence: seq,
+      payload: {
+        session_id: sessionId,
+        root_turn_id: rootTurnId,
+        activation_id: `act_${rootTurnId}`,
+        text,
+      },
+    });
+    return seq;
+  }
+
+  emitApprovalRequested(sessionId: string, rootTurnId: string): number {
+    const sess = this.sessions.get(sessionId);
+    assert.ok(sess, `missing session ${sessionId}`);
+    const seq = ++sess.seq;
+    this.emitSessionEvent(sess, {
+      id: `appr_${randomUUID().slice(0, 12)}`,
+      timestamp: new Date().toISOString(),
+      topic: "runtime/approval_requested",
+      type: "approval_requested",
+      sequence: seq,
+      payload: {
+        session_id: sessionId,
+        root_turn_id: rootTurnId,
+        approval_id: `ap_${seq}`,
+      },
+    });
+    return seq;
+  }
+}
+
+function toStoredData(value: unknown): unknown {
+  if (value === null || value === undefined) return { type: "null" };
+  if (typeof value === "boolean") return { type: "boolean", value };
+  if (typeof value === "string") return { type: "string", value };
+  if (typeof value === "number") return { type: "number", value: String(value) };
+  if (Array.isArray(value)) {
+    return { type: "array", value: value.map(toStoredData) };
+  }
+  if (typeof value === "object") {
+    return {
+      type: "object",
+      value: Object.fromEntries(
+        Object.entries(value)
+          .filter(([, v]) => v !== undefined)
+          .map(([k, v]) => [k, toStoredData(v)]),
+      ),
+    };
+  }
+  return { type: "null" };
+}
+
+function encodeStoredMetadataRequest(body: Record<string, unknown>) {
+  const message = body.message as Record<string, unknown>;
+  const content = message.content as Record<string, unknown>;
+  return {
+    client_message_id: body.client_message_id,
+    client_metadata: toStoredData(body.client_metadata),
+    message: {
+      format: message.format,
+      content: { encoding: "json", value: toStoredData(content.value) },
+    },
+  };
+}
+
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 5000,
+) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.fail(`waitFor timed out after ${timeoutMs}ms`);
+}
+
+test("ChannelGatewaySupervisor 按需拉起真实 morphlink gateway、处理 macOS SUN_LEN、显式 Content-Length 与退出清理", async () => {
+  const realBin = "/Users/shafreeck/Codes/morphlink/target/debug/morphlink";
+  const parent = mkdtempSync(join(tmpdir(), "morphz-ch-sup-"));
+  // Deliberately exceed macOS 104-byte Unix socket limit to verify short socket path fallback
+  const longDir = join(
+    parent,
+    "very-long-application-support-segment-1234567890",
+    "another-long-nested-segment-abcdefghijklmnopqrstuvwxyz",
+    "morphlink",
+  );
+  mkdirSync(longDir, { recursive: true });
+  const expectedSock = selectGatewaySocketPath(longDir);
+  assert.ok(Buffer.byteLength(expectedSock, "utf8") <= 96);
+
+  const supervisor = new ChannelGatewaySupervisor({
+    dataDir: longDir,
+    ...(existsSync(realBin) ? { binaryPath: realBin } : {}),
+  });
+
+  if (!existsSync(realBin)) {
+    // Also verify a lightweight executable wrapper if binary isn't present in CI
+    assert.equal(supervisor.availability().available, false);
+    rmSync(parent, { recursive: true, force: true });
+    return;
+  }
+
+  try {
+    assert.equal(supervisor.isRunning(), false);
+    const endpoint = await supervisor.ensureRunning();
+    assert.equal(endpoint.transport, "unix");
+    if (endpoint.transport === "unix") {
+      assert.ok(Buffer.byteLength(endpoint.socketPath, "utf8") <= 96);
+      assert.equal(existsSync(endpoint.socketPath), true);
+    }
+    const health = await supervisor.health();
+    assert.equal(health.ok, true);
+    assert.ok(health.supported_channels.includes("wechat"));
+    const channels = await supervisor.listSupportedChannels();
+    assert.ok(channels.length >= 6);
+    const loginSnap = await supervisor.startLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    assert.ok(loginSnap.login_id);
+    await supervisor.cancelLogin(loginSnap.login_id);
+  } finally {
+    await supervisor.stop();
+    if (existsSync(expectedSock)) {
+      assert.fail("gateway unix socket should be removed on shutdown");
+    }
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认领、V1群聊与陌生人拦截、附件边界、零UI后台出站、方案A端内续问与手动重推", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-ch-e2e-"));
+  const webRoot = join(dir, "web");
+  mkdirSync(webRoot, { recursive: true });
+  writeFileSync(join(webRoot, "index.html"), "<!doctype html><html></html>");
+
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime();
+  await runtimeMock.start();
+
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+    },
+  });
+  const agentBinding = domains.bindRuntime(runtime);
+
+  const server = createAppServer(store, {
+    port: 0,
+    webRoot,
+    runtime,
+    bookmarkDomain: domains.browser,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    messageAttachments: domains.messageAttachments,
+    images: domains.images,
+    profiles: domains.profiles,
+    workspaceChanges: domains.workspaceChanges,
+    uiPackages: domains.uiPackages,
+    cognitiveApps: domains.cognitiveApps,
+    notifications: domains.notifications,
+    channels: domains.channels,
+    platformTaskRuns: domains.taskRuns(runtime),
+  });
+  const appPort = await listenHttp(server);
+  const appOrigin = `http://127.0.0.1:${appPort}`;
+
+  const outsideSecretFile = join(dir, "secret-outside.txt");
+  writeFileSync(outsideSecretFile, "top-secret-outside-morphlink-home");
+
+  try {
+    runtime.start();
+    await agentBinding.channels.start();
+
+    // 1. 0 accounts -> NO gateway connections / NO spawned accounts
+    assert.equal(gateway.startedAccounts.length, 0);
+
+    const bootstrapRes = await fetch(`${appOrigin}/api/platform/bootstrap`, {
+      headers: { Host: `127.0.0.1:${appPort}` },
+    });
+    assert.equal(bootstrapRes.status, 200);
+    const { csrfToken } = (await bootstrapRes.json()) as { csrfToken: string };
+
+    // Security check: POST without CSRF token rejected with 403; unknown query rejected with 400
+    const noCsrf = await fetch(`${appOrigin}/api/platform/channels/logins`, {
+      method: "POST",
+      headers: {
+        Origin: appOrigin,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ channel: "feishu", mode: "qr" }),
+    });
+    assert.equal(noCsrf.status, 403);
+
+    const badQuery = await fetch(
+      `${appOrigin}/api/platform/channels/accounts?bogus=1`,
+      { headers: { Host: `127.0.0.1:${appPort}` } },
+    );
+    assert.equal(badQuery.status, 400);
+
+    const client = new HttpApplicationClient(appOrigin);
+
+    const catalog = (await client.call(
+      "channels.catalog",
+      {},
+      { identityGeneration: csrfToken },
+    )) as { available: boolean; channels: Array<{ name: string }> };
+    assert.equal(catalog.available, true);
+    assert.equal(catalog.channels.length, 6);
+
+    const initialList = (await client.call(
+      "channels.list",
+      {},
+      { identityGeneration: csrfToken },
+    )) as { accounts: ChannelAccountView[] };
+    assert.equal(initialList.accounts.length, 0);
+
+    // Subscribe to /api/platform/channels/stream SSE
+    const sseAbort = new AbortController();
+    const receivedSseEvents: Array<ReturnType<typeof channelLiveEventSchema.parse>> =
+      [];
+    const sseRes = await fetch(`${appOrigin}/api/platform/channels/stream`, {
+      signal: sseAbort.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    const sseTask = (async () => {
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let split: number;
+          while ((split = buf.indexOf("\n\n")) !== -1) {
+            const frame = buf.slice(0, split);
+            buf = buf.slice(split + 2);
+            const data = frame
+              .split("\n")
+              .filter((l) => l.startsWith("data:"))
+              .map((l) => l.slice(5).trim())
+              .join("\n");
+            if (data) {
+              receivedSseEvents.push(
+                channelLiveEventSchema.parse(JSON.parse(data)),
+              );
+            }
+          }
+        }
+      } catch {
+        // Closed on abort.
+      }
+    })();
+
+    // 2. Feishu QR login with automatic `owner_peer_id`
+    const feishuLogin = (await client.call(
+      "channels.login.start",
+      { channel: "feishu", mode: "qr" },
+      { identityGeneration: csrfToken },
+    )) as ChannelLoginSnapshot;
+    assert.equal(feishuLogin.status, "qr_ready");
+    gateway.confirmLogin(feishuLogin.loginId, {
+      external_account_id: "cli_feishu_main",
+      display_name: "Feishu Main",
+      owner_peer_id: "ou_owner_feishu",
+      credential_file: "feishu/cli_feishu_main.json",
+    });
+
+    await waitFor(() =>
+      receivedSseEvents.some(
+        (e) =>
+          e.type === "login_update" &&
+          e.snapshot.loginId === feishuLogin.loginId &&
+          e.snapshot.status === "confirmed",
+      ),
+    );
+    const feishuConfirmed = (await client.call(
+      "channels.login.get",
+      { loginId: feishuLogin.loginId },
+      { identityGeneration: csrfToken },
+    )) as ChannelLoginSnapshot;
+    assert.equal(feishuConfirmed.status, "confirmed");
+    assert.equal(feishuConfirmed.ownerPeerId, "ou_owner_feishu");
+    assert.equal(feishuConfirmed.claimCode, null);
+
+    // 3. Telegram Bot Token login -> 6-digit claim flow
+    const tgLogin = (await client.call(
+      "channels.login.start",
+      {
+        channel: "telegram",
+        mode: "credentials",
+        credentials: { bot_token: "123456:ABC-DEF" },
+      },
+      { identityGeneration: csrfToken },
+    )) as ChannelLoginSnapshot;
+    assert.equal(tgLogin.status, "confirmed");
+    assert.ok(tgLogin.accountId);
+    assert.ok(tgLogin.claimCode && /^\d{6}$/.test(tgLogin.claimCode));
+
+    // Stranger / non-code messages while unclaimed must never reach Runtime,
+    // and DM senders receive a rate-limited claim hint.
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "telegram",
+      external_account_id: tgLogin.externalAccountId!,
+      external_message_id: "tg_stranger_before_claim",
+      chat_kind: "dm",
+      peer_id: "999999",
+      text: "hello stranger",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn_stranger",
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "telegram",
+      external_account_id: tgLogin.externalAccountId!,
+      external_message_id: "tg_stranger_before_claim_2",
+      chat_kind: "dm",
+      peer_id: "999999",
+      text: "hello again",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn_stranger_2",
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "telegram",
+      external_account_id: tgLogin.externalAccountId!,
+      external_message_id: "tg_wrong_code",
+      chat_kind: "dm",
+      peer_id: "888888",
+      text: "/bind 000000",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn_wrong",
+    });
+    await waitFor(() => agentBinding.channels.diagnostics.ignoredUnclaimed >= 3);
+    assert.equal(runtimeMock.receivedMessages.length, 0);
+    await waitFor(
+      () =>
+        gateway.outbounds.filter(
+          (o) =>
+            o.mode === "proactive_text" &&
+            o.peer_id === "999999" &&
+            String(o.text).includes("6 位数字验证码"),
+        ).length === 1,
+    );
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) =>
+          o.mode === "proactive_text" &&
+          o.peer_id === "888888" &&
+          String(o.text).includes("验证码不正确"),
+      ),
+    );
+
+    // Owner sends `/bind <code>` -> claimed atomically, acked to IM, NOT sent to Runtime!
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "telegram",
+      external_account_id: tgLogin.externalAccountId!,
+      external_message_id: "tg_bind_msg",
+      chat_kind: "dm",
+      peer_id: "777777",
+      peer_name: "OwnerTG",
+      channel_principal: "chan:telegram:tg_123456:dm:777777",
+      text: `/bind ${tgLogin.claimCode}`,
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn_bind",
+    });
+    await waitFor(() =>
+      receivedSseEvents.some(
+        (e) =>
+          e.type === "owner_claimed" &&
+          e.accountId === tgLogin.accountId &&
+          e.ownerPeerId === "777777",
+      ),
+    );
+    assert.equal(runtimeMock.receivedMessages.length, 0);
+    assert.ok(
+      gateway.outbounds.some(
+        (o) =>
+          o.mode === "proactive_text" &&
+          o.peer_id === "777777" &&
+          String(o.text).includes("已绑定"),
+      ),
+    );
+
+    // 4. V1 isolation: group chat + non-owner DM blocked!
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "telegram",
+      external_account_id: tgLogin.externalAccountId!,
+      external_message_id: "tg_group_1",
+      chat_kind: "group",
+      peer_id: "-100123",
+      text: "group message",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn_grp",
+    });
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "telegram",
+      external_account_id: tgLogin.externalAccountId!,
+      external_message_id: "tg_non_owner_1",
+      chat_kind: "dm",
+      peer_id: "666666",
+      text: "stranger dm after claim",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "turn_no",
+    });
+    await waitFor(
+      () =>
+        agentBinding.channels.diagnostics.ignoredGroupV1 >= 1 &&
+        agentBinding.channels.diagnostics.ignoredNonOwner >= 1,
+    );
+    assert.equal(runtimeMock.receivedMessages.length, 0);
+
+    // 5. Inbound message + valid staging attachment + traversal rejection + dedup
+    const morphlinkDir = join(dir, "morphlink");
+    const attStageDir = join(morphlinkDir, "staging");
+    mkdirSync(attStageDir, { recursive: true });
+    const attFile = join(attStageDir, "hello.txt");
+    writeFileSync(attFile, "hello from IM attachment");
+
+    const tgAccount = channelAccountViewSchema.parse(
+      await client.call(
+        "channels.get",
+        { accountId: tgLogin.accountId },
+        { identityGeneration: csrfToken },
+      ),
+    );
+    const tgRuntimeSessionId = runtime.channelSessionId(
+      tgAccount.projectId,
+      tgAccount.conversationId,
+    );
+
+    const inboundPayload = {
+      type: "inbound_message",
+      channel: "telegram",
+      external_account_id: tgLogin.externalAccountId!,
+      external_message_id: "tg_real_1",
+      chat_kind: "dm",
+      peer_id: "777777",
+      peer_name: "OwnerTG",
+      channel_principal: "chan:telegram:tg_123456:dm:777777",
+      quoted_preview: "之前的话",
+      text: "帮我看看附件",
+      attachments: [
+        {
+          filename: "hello.txt",
+          mime: "text/plain",
+          size_bytes: 24,
+          path: attFile,
+        },
+        {
+          filename: "evil.txt",
+          mime: "text/plain",
+          size_bytes: 10,
+          path: outsideSecretFile,
+        },
+      ],
+      can_stream: false,
+      reply_turn_id: "turn_real_1",
+    };
+    gateway.pushEvent("inbound_message", inboundPayload);
+    await waitFor(() => runtimeMock.receivedMessages.length === 1);
+    assert.equal(agentBinding.channels.diagnostics.rejectedAttachments, 1);
+    assert.equal(runtimeMock.stagedAttachments.size, 1);
+
+    // Trusted Gateway X-Morphz-Principal asserted cleanly
+    assert.equal(
+      runtimeMock.receivedMessages[0]!.principalHeader,
+      runtime.principalId(localAccess.principalId),
+    );
+    // Telegram typing sent!
+    await waitFor(() => gateway.outbounds.some((o) => o.mode === "typing"));
+
+    // Replay same `external_message_id` -> deduplicated!
+    gateway.pushEvent("inbound_message", inboundPayload);
+    await waitFor(() => agentBinding.channels.diagnostics.deduplicatedInbound === 1);
+    assert.equal(runtimeMock.receivedMessages.length, 1);
+
+    // 6. Runtime emits stream draft (suppressed on Telegram!) + final reply -> delivered to IM!
+    const rootEventId = runtimeMock.receivedMessages[0]!.eventId;
+    // Wait: fetch actual rootEvent id from mock runtime
+    const tgSessEvents = runtimeMock.receivedMessages[0]!;
+    assert.ok(tgSessEvents);
+    await waitFor(() => runtimeMock.hasIoSubscriber(tgRuntimeSessionId));
+    runtimeMock.emitStreamDraft(tgRuntimeSessionId, rootEventId, "思考中草稿...");
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(
+      gateway.outbounds.some(
+        (o) => o.mode === "progress_chunk" && o.channel === "telegram",
+      ),
+      false,
+      "Telegram 不应发送中间 progress_chunk",
+    );
+
+    // Approval requested -> non-sensitive IM notice
+    runtimeMock.emitApprovalRequested(tgRuntimeSessionId, rootEventId);
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) =>
+          o.mode === "proactive_text" &&
+          String(o.text).includes("确认一项操作授权"),
+      ),
+    );
+
+    const outCountBeforeReply = gateway.outbounds.length;
+    runtimeMock.emitFinalReply(tgRuntimeSessionId, rootEventId, "这是 Telegram 最终答复。");
+    await waitFor(() =>
+      gateway.outbounds
+        .slice(outCountBeforeReply)
+        .some(
+          (o) =>
+            o.mode === "final_reply" && o.text === "这是 Telegram 最终答复。",
+        ),
+    );
+
+    // Wait for `delivery_receipt` SSE settlement -> `delivered` in DB & SSE
+    await waitFor(() =>
+      receivedSseEvents.some(
+        (e) => e.type === "delivery_receipt" && e.state === "delivered",
+      ),
+    );
+    const tgReqMsg = runtimeMock.receivedMessages[0]!.body.message as {
+      format: { id: string; version: string };
+      content: { value: Record<string, unknown> };
+    };
+    assert.equal(tgReqMsg.format.version, "1");
+    assert.equal("channel_origin" in tgReqMsg.content.value, false);
+    const tgReplyOutbound = gateway.outbounds
+      .slice(outCountBeforeReply)
+      .find(
+        (o) => o.mode === "final_reply" && o.text === "这是 Telegram 最终答复。",
+      );
+    assert.equal(tgReplyOutbound?.reply_to_message_id, "turn_real_1");
+    const tgHistory = (await client.call(
+      "conversations.history",
+      {
+        projectId: tgAccount.projectId,
+        conversationId: tgAccount.conversationId,
+        limit: 20,
+      },
+      { identityGeneration: csrfToken },
+    )) as {
+      inputs: Array<{ id: string; channelOrigin?: Record<string, unknown> }>;
+    };
+    assert.deepEqual(tgHistory.inputs[0]?.channelOrigin, {
+      channel: "telegram",
+      accountId: tgAccount.accountId,
+      peerName: "OwnerTG",
+    });
+
+    // 7. Streaming channel (Feishu) emits ordered `typing` -> `progress_chunk` -> `final_reply`
+    const feishuAcc = channelAccountViewSchema.parse(
+      await client.call(
+        "channels.get",
+        { accountId: feishuConfirmed.accountId },
+        { identityGeneration: csrfToken },
+      ),
+    );
+    const feishuSessId = runtime.channelSessionId(
+      feishuAcc.projectId,
+      feishuAcc.conversationId,
+    );
+    const outIdxBeforeFeishu = gateway.outbounds.length;
+    gateway.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "feishu",
+      external_account_id: "cli_feishu_main",
+      external_message_id: "om_feishu_1",
+      chat_kind: "dm",
+      peer_id: "ou_owner_feishu",
+      channel_principal: "ou_owner_feishu@im.feishu",
+      text: "飞书流式测试",
+      attachments: [],
+      can_stream: true,
+      reply_turn_id: "turn_fs_1",
+    });
+    await waitFor(() =>
+      gateway.outbounds
+        .slice(outIdxBeforeFeishu)
+        .some((o) => o.channel === "feishu" && o.mode === "typing"),
+    );
+    await waitFor(() => runtimeMock.receivedMessages.length === 2);
+    const fsInputId = runtimeMock.receivedMessages[1]!.eventId;
+    await waitFor(() => runtimeMock.hasIoSubscriber(feishuSessId));
+    runtimeMock.emitStreamDraft(
+      feishuSessId,
+      fsInputId,
+      "这是超过四十个字的飞书实时流式文本分段输出用于触发节流窗口立即推送。",
+    );
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.channel === "feishu" && o.mode === "progress_chunk",
+      ),
+    );
+    const fsFinalSeq = runtimeMock.emitFinalReply(
+      feishuSessId,
+      fsInputId,
+      "飞书终态回复已完成。",
+    );
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.channel === "feishu" && o.mode === "final_reply",
+      ),
+    );
+    assert.ok(fsFinalSeq > 0);
+    const feishuOutbounds = gateway.outbounds
+      .slice(outIdxBeforeFeishu)
+      .filter((o) => o.channel === "feishu");
+    assert.deepEqual(
+      feishuOutbounds.map((o) => o.mode),
+      ["typing", "progress_chunk", "final_reply"],
+    );
+    assert.equal(
+      feishuOutbounds[1]!.thread_key,
+      feishuOutbounds[2]!.thread_key,
+    );
+    assert.ok(feishuOutbounds[1]!.thread_key);
+
+    // 8. Manual takeover (`autoReply = false`) suppresses outbound IM reply
+    const pausedReplyAcc = channelAccountViewSchema.parse(
+      await client.call(
+        "channels.update",
+        {
+          commandId: randomUUID(),
+          accountId: tgAccount.accountId,
+          expectedRevision: tgAccount.revision,
+          autoReply: false,
+        },
+        { identityGeneration: csrfToken },
+      ),
+    );
+    assert.equal(pausedReplyAcc.autoReply, false);
+    const countBeforeManual = gateway.outbounds.length;
+    runtimeMock.emitFinalReply(
+      tgRuntimeSessionId,
+      rootEventId,
+      "人工接管期间不应该发到 IM。",
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(gateway.outbounds.length, countBeforeManual);
+
+    // 9. Plan A: UI continuation in channel conversation syncs when `syncUiReplies = true`, silent when `false`
+    const restoredAcc = channelAccountViewSchema.parse(
+      await client.call(
+        "channels.update",
+        {
+          commandId: randomUUID(),
+          accountId: tgAccount.accountId,
+          expectedRevision: pausedReplyAcc.revision,
+          autoReply: true,
+          syncUiReplies: true,
+        },
+        { identityGeneration: csrfToken },
+      ),
+    );
+    await client.call(
+      "platform.message",
+      {
+        commandId: randomUUID(),
+        operation: {
+          type: "record-input",
+          projectId: tgAccount.projectId,
+          conversationId: tgAccount.conversationId,
+          artifactId: null,
+          artifactRevision: null,
+          targetActantId: "morphz-agent",
+          selection: "",
+          body: "从电脑端继续问一句",
+        },
+      },
+      { identityGeneration: csrfToken },
+    );
+    await waitFor(() => runtimeMock.receivedMessages.length === 3);
+    const uiInputId1 = runtimeMock.receivedMessages[2]!.eventId;
+    runtimeMock.emitFinalReply(
+      tgRuntimeSessionId,
+      uiInputId1,
+      "端内提问的同步答复。",
+    );
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) =>
+          o.mode === "final_reply" && o.text === "端内提问的同步答复。",
+      ),
+    );
+
+    const noSyncAcc = channelAccountViewSchema.parse(
+      await client.call(
+        "channels.update",
+        {
+          commandId: randomUUID(),
+          accountId: tgAccount.accountId,
+          expectedRevision: restoredAcc.revision,
+          syncUiReplies: false,
+        },
+        { identityGeneration: csrfToken },
+      ),
+    );
+    assert.equal(noSyncAcc.syncUiReplies, false);
+    await client.call(
+      "platform.message",
+      {
+        commandId: randomUUID(),
+        operation: {
+          type: "record-input",
+          projectId: tgAccount.projectId,
+          conversationId: tgAccount.conversationId,
+          artifactId: null,
+          artifactRevision: null,
+          targetActantId: "morphz-agent",
+          selection: "",
+          body: "仅端内保留的追问",
+        },
+      },
+      { identityGeneration: csrfToken },
+    );
+    await waitFor(() => runtimeMock.receivedMessages.length === 4);
+    const uiInputId2 = runtimeMock.receivedMessages[3]!.eventId;
+    const countBeforeSilentUi = gateway.outbounds.length;
+    runtimeMock.emitFinalReply(
+      tgRuntimeSessionId,
+      uiInputId2,
+      "此条不应同步回 IM。",
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(gateway.outbounds.length, countBeforeSilentUi);
+
+    // 10. Quarantined delivery never auto-retries + manual `channels.deliveries.retry` succeeds!
+    gateway.autoEmitDeliveryReceipt = false;
+    runtimeMock.emitFinalReply(
+      tgRuntimeSessionId,
+      rootEventId,
+      "等待隔离再手动重推的消息。",
+    );
+    await waitFor(() =>
+      gateway.outbounds.some(
+        (o) => o.text === "等待隔离再手动重推的消息。",
+      ),
+    );
+    const quarantinedTarget = gateway.outbounds.find(
+      (o) => o.text === "等待隔离再手动重推的消息。",
+    )!;
+    const deliveryIdQ = String(quarantinedTarget.delivery_id);
+    const outCountBeforeQuarantine = gateway.outbounds.length;
+    gateway.pushEvent("delivery_receipt", {
+      type: "delivery_receipt",
+      delivery_id: deliveryIdQ,
+      channel: "telegram",
+      external_account_id: tgAccount.externalAccountId,
+      status: "quarantined",
+      reason_class: "context_token_expired",
+    });
+    await waitFor(() =>
+      receivedSseEvents.some(
+        (e) =>
+          e.type === "delivery_receipt" &&
+          e.deliveryId === deliveryIdQ &&
+          e.state === "quarantined",
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(
+      gateway.outbounds.length,
+      outCountBeforeQuarantine,
+      "quarantined 状态绝不允许自动重试",
+    );
+
+    gateway.autoEmitDeliveryReceipt = true;
+    const retried = channelDeliveryViewSchema.parse(
+      await client.call(
+        "channels.deliveries.retry",
+        {
+          commandId: randomUUID(),
+          accountId: tgAccount.accountId,
+          deliveryId: deliveryIdQ,
+        },
+        { identityGeneration: csrfToken },
+      ),
+    );
+    assert.ok(["pending", "delivered"].includes(retried.state));
+    await waitFor(() =>
+      receivedSseEvents.some(
+        (e) =>
+          e.type === "delivery_receipt" &&
+          e.deliveryId === deliveryIdQ &&
+          e.state === "delivered",
+      ),
+    );
+
+    const delivPage = (await client.call(
+      "channels.deliveries.list",
+      { accountId: tgAccount.accountId, limit: 20 },
+      { identityGeneration: csrfToken },
+    )) as { deliveries: unknown[]; hasMore: boolean };
+    assert.ok(delivPage.deliveries.length >= 2);
+
+    sseAbort.abort();
+    await sseTask;
+  } finally {
+    await agentBinding.channels.stop();
+    await agentBinding.dispatcher.stop();
+    await runtime.stop();
+    await new Promise<void>((resolve) => {
+      server.closeStreams();
+      server.close(() => resolve());
+    });
+    await domains.close();
+    store.close();
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Host 启动恢复：pending 出站交付在重启后重放且不重复投递已 delivered 序号", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-ch-rec-"));
+  const gateway = new MockMorphlinkGateway();
+  await gateway.start();
+  const runtimeMock = new MockMorphzRuntime();
+  await runtimeMock.start();
+
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtime1 = new RuntimeBridge(
+    store,
+    {
+      url: runtimeMock.url,
+      token: runtimeMock.gatewayToken,
+      operatorToken: runtimeMock.operatorToken,
+      namespace: runtimeMock.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains1 = await openApplicationDomainsHost(dir, store, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway.url,
+        token: gateway.token,
+      },
+    },
+  });
+  const binding1 = domains1.bindRuntime(runtime1);
+
+  try {
+    const app1 = new Application(store, {
+      runtime: runtime1,
+      channels: domains1.channels,
+      platformWork: domains1.work,
+      platformDocuments: domains1.content,
+      platformScripts: domains1.content,
+      platformReader: domains1.reader,
+      workspaceChanges: domains1.workspaceChanges,
+    });
+    const session = app1.session(localAccess);
+
+    // Login Feishu account & record one delivered + one pending outbound
+    const loginSnap = await session.startChannelLogin({
+      channel: "feishu",
+      mode: "qr",
+    });
+    gateway.confirmLogin(loginSnap.loginId, {
+      external_account_id: "cli_rec_1",
+      display_name: "Recovery Feishu",
+      owner_peer_id: "ou_rec_owner",
+      credential_file: "feishu/cli_rec_1.json",
+    });
+    await waitFor(async () => {
+      const list = await session.listChannelAccounts({});
+      return list.accounts.length === 1;
+    });
+    const acc = (await session.listChannelAccounts({})).accounts[0]!;
+    const runtimeSessionId = runtime1.channelSessionId(
+      acc.projectId,
+      acc.conversationId,
+    );
+
+    // Seed runtime session + 2 events (seq 1 already delivered, seq 2 still pending)
+    await (
+      await fetch(`${runtimeMock.url}/api/sessions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${runtimeMock.gatewayToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          id: runtimeSessionId,
+          mount: { type: "new_blank_context", context_id: "ctx-1" },
+        }),
+      })
+    ).json();
+    const seq1 = runtimeMock.emitFinalReply(runtimeSessionId, "root1", "已投递消息1");
+    const seq2 = runtimeMock.emitFinalReply(runtimeSessionId, "root2", "待恢复消息2");
+
+    const deliveredRec = await domains1.content.platform.beginOutboundChannelDelivery(
+      store.identity(),
+      {
+        accountId: acc.accountId,
+        runtimeSessionId,
+        runtimeInputId: null,
+        runtimeEventSeq: seq1,
+        origin: "im",
+        peerId: "ou_rec_owner",
+        deliveryMode: "final_reply",
+        replyToMessageId: null,
+      },
+    );
+    await domains1.content.platform.updateChannelDeliveryStateInternal(
+      store.identity(),
+      deliveredRec.deliveryId,
+      { state: "delivered" },
+    );
+    const pendingRec = await domains1.content.platform.beginOutboundChannelDelivery(
+      store.identity(),
+      {
+        accountId: acc.accountId,
+        runtimeSessionId,
+        runtimeInputId: null,
+        runtimeEventSeq: seq2,
+        origin: "im",
+        peerId: "ou_rec_owner",
+        deliveryMode: "final_reply",
+        replyToMessageId: null,
+      },
+    );
+
+    // Simulate clean restart of Host Platform
+    await binding1.channels.stop();
+    await binding1.dispatcher.stop();
+    await runtime1.stop();
+    await domains1.close();
+    store.close();
+    gateway.outbounds.length = 0;
+
+    const store2 = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+      mode: "transport",
+    });
+    const runtime2 = new RuntimeBridge(
+      store2,
+      {
+        url: runtimeMock.url,
+        token: runtimeMock.gatewayToken,
+        operatorToken: runtimeMock.operatorToken,
+        namespace: runtimeMock.namespace,
+        identityMode: "trusted_gateway",
+      },
+      undefined,
+      false,
+    );
+    const domains2 = await openApplicationDomainsHost(dir, store2, undefined, {
+      channels: {
+        externalEndpoint: {
+          transport: "tcp",
+          url: gateway.url,
+          token: gateway.token,
+        },
+      },
+    });
+    const binding2 = domains2.bindRuntime(runtime2);
+    try {
+      runtime2.start();
+      await binding2.channels.start();
+
+      await waitFor(() =>
+        gateway.outbounds.some(
+          (o) =>
+            o.delivery_id === pendingRec.deliveryId &&
+            o.text === "待恢复消息2",
+        ),
+      );
+      assert.equal(
+        gateway.outbounds.some((o) => o.delivery_id === deliveredRec.deliveryId),
+        false,
+        "已 delivered 的序号绝不能在重启时重复投递",
+      );
+    } finally {
+      await binding2.channels.stop();
+      await binding2.dispatcher.stop();
+      await runtime2.stop();
+      await domains2.close();
+      store2.close();
+    }
+  } finally {
+    await gateway.close();
+    await runtimeMock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("channel_origin v17 能力协商、遗留失败投递自动修复与重启后 reply_turn_id 关联", async () => {
+  // Part A: Runtime advertising v17 receives format.version="17" + channel_origin
+  const dirV17 = mkdtempSync(join(tmpdir(), "morphz-ch-v17-"));
+  const gateway1 = new MockMorphlinkGateway();
+  await gateway1.start();
+  const runtimeMockV17 = new MockMorphzRuntime({ advertiseChannelV17: true });
+  await runtimeMockV17.start();
+
+  const store1 = new WorkspaceStore(join(dirV17, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtimeV17 = new RuntimeBridge(
+    store1,
+    {
+      url: runtimeMockV17.url,
+      token: runtimeMockV17.gatewayToken,
+      operatorToken: runtimeMockV17.operatorToken,
+      namespace: runtimeMockV17.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains1 = await openApplicationDomainsHost(dirV17, store1, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway1.url,
+        token: gateway1.token,
+      },
+    },
+  });
+  const binding1 = domains1.bindRuntime(runtimeV17);
+
+  let closed1 = false;
+  let store1b: WorkspaceStore | null = null;
+  let runtimeV17b: RuntimeBridge | null = null;
+  let domains1b: Awaited<ReturnType<typeof openApplicationDomainsHost>> | null = null;
+  let binding1b: ReturnType<typeof domains1.bindRuntime> | null = null;
+  try {
+    runtimeV17.start();
+    await waitFor(() => runtimeMockV17.capabilitiesRequests >= 1);
+    await binding1.channels.start();
+    const app1 = new Application(store1, {
+      runtime: runtimeV17,
+      channels: domains1.channels,
+      platformWork: domains1.work,
+      platformDocuments: domains1.content,
+      platformScripts: domains1.content,
+      platformReader: domains1.reader,
+      workspaceChanges: domains1.workspaceChanges,
+    });
+    const session1 = app1.session(localAccess);
+    const loginSnap = await session1.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway1.confirmLogin(loginSnap.loginId, {
+      external_account_id: "wx_v17_1",
+      display_name: "WeChat V17",
+      owner_peer_id: "wx_owner_1",
+      credential_file: "wechat/wx_v17_1.json",
+    });
+    await waitFor(async () => (await session1.listChannelAccounts({})).accounts.length === 1);
+    const wxAcc = (await session1.listChannelAccounts({})).accounts[0]!;
+
+    gateway1.pushEvent("inbound_message", {
+      type: "inbound_message",
+      channel: "wechat",
+      external_account_id: "wx_v17_1",
+      external_message_id: "wx_ext_msg_999",
+      chat_kind: "dm",
+      peer_id: "wx_owner_1",
+      peer_name: "微信好友",
+      channel_principal: "wx_owner_1",
+      text: "hello v17",
+      attachments: [],
+      can_stream: false,
+      reply_turn_id: "gw-turn-wechat-v17",
+    });
+    await waitFor(() => runtimeMockV17.receivedMessages.length === 1);
+    const sentMsg = runtimeMockV17.receivedMessages[0]!.body.message as {
+      format: { id: string; version: string };
+      content: { value: Record<string, unknown> };
+    };
+    assert.equal(sentMsg.format.id, "morphz.application.input");
+    assert.equal(sentMsg.format.version, "17");
+    assert.deepEqual(sentMsg.content.value.channel_origin, {
+      channel: "wechat",
+      account_id: wxAcc.accountId,
+      peer_name: "微信好友",
+    });
+
+    // Simulate genuine Host restart: stop first Host & open fresh store/runtime/domains/ChannelRouter
+    await binding1.channels.stop();
+    await binding1.dispatcher.stop();
+    await runtimeV17.stop();
+    await domains1.close();
+    store1.close();
+    closed1 = true;
+
+    store1b = new WorkspaceStore(join(dirV17, "workspace.sqlite"), {
+      mode: "transport",
+    });
+    runtimeV17b = new RuntimeBridge(
+      store1b,
+      {
+        url: runtimeMockV17.url,
+        token: runtimeMockV17.gatewayToken,
+        operatorToken: runtimeMockV17.operatorToken,
+        namespace: runtimeMockV17.namespace,
+        identityMode: "trusted_gateway",
+      },
+      undefined,
+      false,
+    );
+    domains1b = await openApplicationDomainsHost(dirV17, store1b, undefined, {
+      channels: {
+        externalEndpoint: {
+          transport: "tcp",
+          url: gateway1.url,
+          token: gateway1.token,
+        },
+      },
+    });
+    binding1b = domains1b.bindRuntime(runtimeV17b);
+    runtimeV17b.start();
+    await binding1b.channels.start();
+
+    const sessIdV17 = runtimeV17b.channelSessionId(wxAcc.projectId, wxAcc.conversationId);
+    const inputEvId = runtimeMockV17.receivedMessages[0]!.eventId;
+    await waitFor(() => runtimeMockV17.hasIoSubscriber(sessIdV17));
+    runtimeMockV17.emitFinalReply(sessIdV17, inputEvId, "pong v17");
+    await waitFor(() =>
+      gateway1.outbounds.some(
+        (o) => o.mode === "final_reply" && o.text === "pong v17",
+      ),
+    );
+    const wxReply = gateway1.outbounds.find(
+      (o) => o.mode === "final_reply" && o.text === "pong v17",
+    )!;
+    assert.equal(
+      wxReply.reply_to_message_id,
+      "gw-turn-wechat-v17",
+      "重启后出站回复必须使用持久化的 gw-turn-*，而非微信 external_message_id",
+    );
+
+    // Consecutive rounds 2 & 3 on the same session with sequenceless live WS frames
+    for (const round of [2, 3]) {
+      const prevMsgs = runtimeMockV17.receivedMessages.length;
+      gateway1.pushEvent("inbound_message", {
+        type: "inbound_message",
+        channel: "wechat",
+        external_account_id: "wx_v17_1",
+        external_message_id: `wx_ext_msg_${round}`,
+        chat_kind: "dm",
+        peer_id: "wx_owner_1",
+        peer_name: "微信好友",
+        channel_principal: "wx_owner_1",
+        text: `hello ${round}`,
+        attachments: [],
+        can_stream: false,
+        reply_turn_id: `gw-turn-wechat-${round}`,
+      });
+      await waitFor(() => runtimeMockV17.receivedMessages.length === prevMsgs + 1);
+      const roundEvId = runtimeMockV17.receivedMessages[prevMsgs]!.eventId;
+      runtimeMockV17.emitFinalReply(sessIdV17, roundEvId, `pong ${round}`);
+      await waitFor(() =>
+        gateway1.outbounds.some(
+          (o) => o.mode === "final_reply" && o.text === `pong ${round}`,
+        ),
+      );
+      const roundReply = gateway1.outbounds.find(
+        (o) => o.mode === "final_reply" && o.text === `pong ${round}`,
+      )!;
+      assert.equal(roundReply.reply_to_message_id, `gw-turn-wechat-${round}`);
+    }
+
+    const app1b = new Application(store1b, {
+      runtime: runtimeV17b,
+      channels: domains1b.channels,
+      platformWork: domains1b.work,
+      platformDocuments: domains1b.content,
+      platformScripts: domains1b.content,
+      platformReader: domains1b.reader,
+      workspaceChanges: domains1b.workspaceChanges,
+    });
+    const session1b = app1b.session(localAccess);
+    const delivList = await session1b.listChannelDeliveries({
+      accountId: wxAcc.accountId,
+      limit: 20,
+    });
+    const outboundDelivs = delivList.deliveries.filter(
+      (d) => d.direction === "outbound",
+    );
+    assert.equal(outboundDelivs.length, 3);
+    assert.equal(
+      new Set(outboundDelivs.map((d) => d.runtimeEventSeq)).size,
+      3,
+    );
+
+    // Unrelated sequenceless intermediate WS event must trigger zero /events catchup reads
+    const afterSeqCountBefore = runtimeMockV17.eventsAfterSeqRequests;
+    runtimeMockV17.emitIntermediateEvent(sessIdV17, "runtime/model_attempt_state");
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(
+      runtimeMockV17.eventsAfterSeqRequests,
+      afterSeqCountBefore,
+      "无关中间 WS 事件不得触发额外 /events 拉取",
+    );
+  } finally {
+    if (binding1b) {
+      await binding1b.channels.stop();
+      await binding1b.dispatcher.stop();
+    }
+    if (runtimeV17b) await runtimeV17b.stop();
+    if (domains1b) await domains1b.close();
+    store1b?.close();
+    if (!closed1) {
+      await binding1.channels.stop();
+      await binding1.dispatcher.stop();
+      await runtimeV17.stop();
+      await domains1.close();
+      store1.close();
+    }
+    await gateway1.close();
+    await runtimeMockV17.close();
+    rmSync(dirV17, { recursive: true, force: true });
+  }
+
+  // Part B: Retry of legacy broken v1+channel_origin delivery succeeds without v17 AND legacy null reply_to_message_id never falls back to external_message_id
+  const dirLegacy = mkdtempSync(join(tmpdir(), "morphz-ch-legacy-"));
+  const gateway2 = new MockMorphlinkGateway();
+  await gateway2.start();
+  const runtimeMockOld = new MockMorphzRuntime({ advertiseChannelV17: false });
+  await runtimeMockOld.start();
+
+  const store2 = new WorkspaceStore(join(dirLegacy, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtimeOld = new RuntimeBridge(
+    store2,
+    {
+      url: runtimeMockOld.url,
+      token: runtimeMockOld.gatewayToken,
+      operatorToken: runtimeMockOld.operatorToken,
+      namespace: runtimeMockOld.namespace,
+      identityMode: "trusted_gateway",
+    },
+    undefined,
+    false,
+  );
+  const domains2 = await openApplicationDomainsHost(dirLegacy, store2, undefined, {
+    channels: {
+      externalEndpoint: {
+        transport: "tcp",
+        url: gateway2.url,
+        token: gateway2.token,
+      },
+    },
+  });
+  const binding2 = domains2.bindRuntime(runtimeOld);
+
+  try {
+    runtimeOld.start();
+    await waitFor(() => runtimeMockOld.capabilitiesRequests >= 1);
+    await binding2.channels.start();
+    const app2 = new Application(store2, {
+      runtime: runtimeOld,
+      channels: domains2.channels,
+      platformWork: domains2.work,
+      platformDocuments: domains2.content,
+      platformScripts: domains2.content,
+      platformReader: domains2.reader,
+      workspaceChanges: domains2.workspaceChanges,
+    });
+    const session2 = app2.session(localAccess);
+    const loginSnap2 = await session2.startChannelLogin({
+      channel: "wechat",
+      mode: "qr",
+    });
+    gateway2.confirmLogin(loginSnap2.loginId, {
+      external_account_id: "wx_legacy_1",
+      display_name: "WeChat Legacy",
+      owner_peer_id: "wx_legacy_owner",
+      credential_file: "wechat/wx_legacy_1.json",
+    });
+    await waitFor(async () => (await session2.listChannelAccounts({})).accounts.length === 1);
+    const accLegacy = (await session2.listChannelAccounts({})).accounts[0]!;
+    const legacySessionId = runtimeOld.channelSessionId(
+      accLegacy.projectId,
+      accLegacy.conversationId,
+    );
+
+    // Seed a legacy inbound delivery with NULL reply_to_message_id (pre-fix DB row)
+    const inboundRec = await domains2.content.platform.recordInboundChannelDelivery(
+      store2.identity(),
+      {
+        accountId: accLegacy.accountId,
+        conversationId: accLegacy.conversationId,
+        peerId: "wx_legacy_owner",
+        externalMessageId: "7537255461176180744",
+      },
+    );
+    const legacyInputId = `chin_${randomUUID().replace(/-/g, "")}`;
+    await domains2.content.platform.attachInboundDeliveryInputId(
+      store2.identity(),
+      inboundRec.deliveryId,
+      legacySessionId,
+      legacyInputId,
+    );
+
+    // Seed the exact broken v1 + channel_origin delivery in store2
+    const legacyDelivery = {
+      inputId: legacyInputId,
+      sessionId: legacySessionId,
+      rootId: null,
+      runtimePostAttempted: true,
+      state: "failed",
+      error: "Morphz 请求失败（HTTP 422），可重试发送。",
+      retryable: true,
+      cancelRequested: false,
+      causalThreadIds: [],
+      request: {
+        io_version: "1",
+        client_message_id: legacyInputId,
+        message: {
+          format: { id: "morphz.application.input", version: "1" },
+          content: {
+            encoding: "json",
+            value: {
+              text: "ping",
+              input_id: legacyInputId,
+              channel_origin: {
+                channel: "wechat",
+                account_id: accLegacy.accountId,
+              },
+              workspace_id: accLegacy.projectId,
+              author_actant_id: localAccess.actantId,
+            },
+          },
+        },
+        activation: { mode: "evaluate", dispatch_mode: "parallel" },
+        delivery: {
+          accept_formats: [
+            { id: "morphz.chat", version: "1", encoding: "utf8" },
+            { id: "morphz.chat", version: "1", encoding: "json" },
+          ],
+        },
+        client_metadata: {
+          kind: "morphz.platform-input",
+          version: 1,
+          source: {
+            projectId: accLegacy.projectId,
+            conversationId: accLegacy.conversationId,
+            targetActantId: "morphz-agent",
+            author: localAccess,
+            createdAt: new Date().toISOString(),
+            body: "ping",
+            channelOrigin: {
+              channel: "wechat",
+              accountId: accLegacy.accountId,
+            },
+            sharedDefault: false,
+          },
+        },
+      },
+      platformSource: {
+        projectId: accLegacy.projectId,
+        conversationId: accLegacy.conversationId,
+        targetActantId: "morphz-agent",
+        author: localAccess,
+        createdAt: new Date().toISOString(),
+        body: "ping",
+        channelOrigin: {
+          channel: "wechat",
+          accountId: accLegacy.accountId,
+        },
+        sharedDefault: false,
+      },
+      platformHeld: false,
+    };
+    const deliveriesField = (
+      runtimeOld as unknown as {
+        state: { deliveries: Array<Record<string, unknown>>; sessions: Record<string, Record<string, unknown>> };
+        save: (d: Record<string, unknown>) => void;
+      }
+    );
+    deliveriesField.state.sessions[legacySessionId] = {
+      id: legacySessionId,
+      projectId: accLegacy.projectId,
+      conversationId: accLegacy.conversationId,
+      artifactId: null,
+      scope: "workspace",
+      sharedDefault: false,
+      platform: true,
+      cursor: 0,
+      events: [],
+    };
+    deliveriesField.state.deliveries.push(legacyDelivery);
+    deliveriesField.save(legacyDelivery);
+
+    await runtimeOld.as(localAccess, () =>
+      runtimeOld.retryPlatformInput(legacyInputId),
+    );
+    await waitFor(() =>
+      runtimeMockOld.receivedMessages.length === 1 ||
+      legacyDelivery.state === "failed",
+    );
+    assert.equal(legacyDelivery.error, null, `unexpected failure: ${legacyDelivery.error}`);
+    assert.equal(runtimeMockOld.receivedMessages.length, 1);
+    const retriedMsg = runtimeMockOld.receivedMessages[0]!.body.message as {
+      format: { id: string; version: string };
+      content: { value: Record<string, unknown> };
+    };
+    assert.equal(retriedMsg.format.version, "1");
+    assert.equal("channel_origin" in retriedMsg.content.value, false);
+
+    // Ensure history still shows channelOrigin for the retried legacy input
+    const histLegacy = await runtimeOld.platformConversationHistory(
+      {
+        projectId: accLegacy.projectId,
+        conversationId: accLegacy.conversationId,
+      },
+      localAccess,
+    );
+    assert.deepEqual(histLegacy.inputs[0]?.channelOrigin, {
+      channel: "wechat",
+      accountId: accLegacy.accountId,
+    });
+
+    // When replying to that legacy inbound row, reply_to_message_id MUST remain absent (not external_message_id)
+    const legacyEventId = runtimeMockOld.receivedMessages[0]!.eventId;
+    await waitFor(() => runtimeMockOld.hasIoSubscriber(legacySessionId));
+    runtimeMockOld.emitFinalReply(legacySessionId, legacyEventId, "legacy pong");
+    await waitFor(() =>
+      gateway2.outbounds.some(
+        (o) => o.mode === "final_reply" && o.text === "legacy pong",
+      ),
+    );
+    const legacyReply = gateway2.outbounds.find(
+      (o) => o.mode === "final_reply" && o.text === "legacy pong",
+    )!;
+    assert.equal(legacyReply.reply_to_message_id, undefined);
+  } finally {
+    await binding2.channels.stop();
+    await binding2.dispatcher.stop();
+    await runtimeOld.stop();
+    await domains2.close();
+    store2.close();
+    await gateway2.close();
+    await runtimeMockOld.close();
+    rmSync(dirLegacy, { recursive: true, force: true });
+  }
+});

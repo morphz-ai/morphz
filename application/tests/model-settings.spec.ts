@@ -713,6 +713,7 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
     "外观",
     "输入",
     "通知",
+    "消息通道",
     "网页搜索",
     "智能体连接",
   ]);
@@ -726,7 +727,7 @@ test("统一设置切换分类保留账号表单，保存期间禁止离开，�
     .getByLabel("API Key", { exact: true })
     .fill("fixture-category-secret");
   await dialog.getByLabel("模型", { exact: true }).fill("test-model");
-  for (const name of ["外观", "通知", "网页搜索", "智能体连接"]) {
+  for (const name of ["外观", "通知", "消息通道", "网页搜索", "智能体连接"]) {
     await navigation.getByRole("button", { name, exact: true }).click();
     await expect(
       navigation.getByRole("button", { name, exact: true }),

@@ -53,6 +53,8 @@ export class RuntimeProfileClient {
     private readonly request: typeof fetch = (...args) =>
       globalThis.fetch(...args),
     private readonly changed?: () => void,
+    private readonly isTeamWorkspace: () => boolean = () =>
+      this.configuration().identityMode === "trusted_gateway",
   ) {}
   private recordData(
     subject: "human" | "agent",
@@ -151,7 +153,7 @@ export class RuntimeProfileClient {
     active();
     return value;
   }
-  async identity(
+  private async resolveIdentity(
     access: Pick<AccessContext, "principalId">,
     active: () => void = () => {},
     expectedAgentId?: string,
@@ -165,14 +167,15 @@ export class RuntimeProfileClient {
     if (expectedAgentId !== undefined && status.agent_id !== expectedAgentId)
       throw new DomainError("forbidden", "工具调用者不是当前个人智能体。");
     const config = this.configuration();
-    const team = config.identityMode === "trusted_gateway";
-    const principalId = team
+    const usesGateway = config.identityMode === "trusted_gateway";
+    const team = this.isTeamWorkspace();
+    const principalId = usesGateway
       ? "mw-" +
         createHash("sha256")
           .update(config.namespace + ":" + access.principalId)
           .digest("hex")
       : status.principal_id;
-    if (team) {
+    if (usesGateway) {
       const registered = z
         .object({ principal_id: z.literal(principalId) })
         .parse(
@@ -188,7 +191,24 @@ export class RuntimeProfileClient {
       if (registered.principal_id !== principalId)
         throw new DomainError("forbidden", "用户 Runtime 身份未可靠登记。");
     }
-    return { agentId: status.agent_id, principalId, agentEditable: !team };
+    return {
+      agentId: status.agent_id,
+      principalId,
+      agentEditable: !team,
+      legacyPrincipalId:
+        usesGateway && !team && status.principal_id !== principalId
+          ? status.principal_id
+          : undefined,
+    };
+  }
+  async identity(
+    access: Pick<AccessContext, "principalId">,
+    active: () => void = () => {},
+    expectedAgentId?: string,
+  ) {
+    const { legacyPrincipalId: _legacy, ...resolved } =
+      await this.resolveIdentity(access, active, expectedAgentId);
+    return resolved;
   }
   private async readRecord(
     subject: "human" | "agent",
@@ -241,7 +261,11 @@ export class RuntimeProfileClient {
     active: () => void = () => {},
     expectedAgentId?: string,
   ) {
-    const identity = await this.identity(access, active, expectedAgentId);
+    const { legacyPrincipalId, ...identity } = await this.resolveIdentity(
+      access,
+      active,
+      expectedAgentId,
+    );
     // A missing entry is a valid default; a missing Custom API is not support.
     const capability = await this.call(
       `/api/admin/agents/${encodeURIComponent(identity.agentId)}/custom?limit=1`,
@@ -256,10 +280,22 @@ export class RuntimeProfileClient {
       entries: z.array(recordSchema.omit({canonical_sexpr:true,canonical_authoring_state:true,canonical_format_version:true,created_by:true})).max(1),
       has_more:z.boolean(),next_cursor:z.string().nullable(),
     }).parse(capability);
-    const [human, agent] = await Promise.all([
+    let [human, agent] = await Promise.all([
       this.readRecord("human", identity, active),
       this.readRecord("agent", identity, active),
     ]);
+    if (human.revision === 0 && !human.enabled && legacyPrincipalId) {
+      const legacy = await this.readRecord(
+        "human",
+        { agentId: identity.agentId, principalId: legacyPrincipalId },
+        active,
+      );
+      if (legacy.revision > 0) {
+        // Expose migrated personal profile defaults at revision 0 so the
+        // first save writes cleanly into the canonical mw-... scope.
+        human = { revision: 0, enabled: legacy.enabled, data: legacy.data };
+      }
+    }
     return { identity, human, agent };
   }
   /** Merge a sparse self-edit against its immutable authoring revision, not

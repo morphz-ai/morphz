@@ -78,6 +78,7 @@ export const navigationRevisionsSchema = z.object({
   conversations: z.number().int().nonnegative(),
   tasks: z.number().int().nonnegative(),
   access: z.number().int().nonnegative(),
+  channels: z.number().int().nonnegative().optional(),
 });
 export type NavigationRevisions = z.infer<typeof navigationRevisionsSchema>;
 export const runtimeNavigationRequestSchema = z
@@ -254,6 +255,19 @@ export const applicationMethods = [
   "notifications.control",
   "browser.register",
   "browser.exchange",
+  "channels.catalog",
+  "channels.list",
+  "channels.get",
+  "channels.update",
+  "channels.delete",
+  "channels.claim.manual",
+  "channels.claim.regenerate",
+  "channels.login.start",
+  "channels.login.get",
+  "channels.login.verify-code",
+  "channels.login.cancel",
+  "channels.deliveries.list",
+  "channels.deliveries.retry",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {
@@ -283,6 +297,9 @@ export interface ApplicationCaller {
     params?: unknown,
     options?: ApplicationCallOptions,
   ): Promise<unknown>;
+}
+export class ApplicationUnavailable extends Error {
+  readonly status = 503;
 }
 export class ApplicationRequestError extends Error {
   constructor(

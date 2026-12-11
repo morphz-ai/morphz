@@ -56,6 +56,12 @@ import {
   type ReplyReceipt,
 } from "./conversation-read.js";
 import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
+import type { ChannelDeliveryView } from "../../../packages/core/src/channels.js";
+import {
+  CHANNEL_UI_META,
+  ChannelBrandIcon,
+  deliveryErrorExplanation,
+} from "./channels/ChannelBrandIcon.js";
 import {
   Wrench,
   ChevronRight,
@@ -163,9 +169,17 @@ export function Conversation({
   notice,
   dialogueCanvas = false,
   onPickStarterPrompt,
+  channelDeliveries,
+  onRetryChannelDelivery,
+  retryingDeliveryIds,
+  activeChannelName,
 }: {
   dialogueCanvas?: boolean;
   onPickStarterPrompt?: (prompt: string) => void;
+  channelDeliveries?: ReadonlyMap<string, ChannelDeliveryView>;
+  onRetryChannelDelivery?: (deliveryId: string) => void | Promise<void>;
+  retryingDeliveryIds?: ReadonlySet<string>;
+  activeChannelName?: string;
   searchProjectId?: string;
   notice?: ReactNode;
   onOpenQuote?: (quote: TextQuote) => void;
@@ -1209,6 +1223,25 @@ export function Conversation({
                         {inputIntents[item.intent].label}
                       </small>
                     )}
+                    {item?.channelOrigin && (
+                      <small
+                        className="message-channel-origin"
+                        data-channel-origin={item.channelOrigin.channel}
+                      >
+                        <ChannelBrandIcon
+                          channel={item.channelOrigin.channel}
+                          size={11}
+                        />
+                        <span>
+                          {CHANNEL_UI_META[item.channelOrigin.channel].name}
+                          {item.channelOrigin.peerName &&
+                          item.channelOrigin.peerName !==
+                            CHANNEL_UI_META[item.channelOrigin.channel].name
+                            ? ` · ${item.channelOrigin.peerName}`
+                            : ""}
+                        </span>
+                      </small>
+                    )}
                     {item?.selection && (
                       <blockquote>{item.selection}</blockquote>
                     )}
@@ -1610,6 +1643,70 @@ export function Conversation({
                             </span>
                           )}
                         {reply?.truncated && <span>仅保留部分内容</span>}
+                        {(() => {
+                          if (
+                            !reply ||
+                            reply.kind === "evaluation" ||
+                            reply.streaming ||
+                            !channelDeliveries
+                          ) {
+                            return null;
+                          }
+                          const matched =
+                            (reply.sequence !== undefined
+                              ? channelDeliveries.get(`seq:${reply.sequence}`)
+                              : undefined) ??
+                            (reply.inputId
+                              ? channelDeliveries.get(`in:${reply.inputId}`)
+                              : undefined);
+                          if (!matched || matched.state === "delivered") {
+                            return null;
+                          }
+                          const channelLabel = activeChannelName || "通道";
+                          if (
+                            matched.state === "pending" ||
+                            matched.state === "streaming"
+                          ) {
+                            return (
+                              <span
+                                className="message-channel-sync"
+                                data-delivery-id={matched.deliveryId}
+                              >
+                                正在同步到{channelLabel}…
+                              </span>
+                            );
+                          }
+                          const retrying = Boolean(
+                            retryingDeliveryIds?.has(matched.deliveryId),
+                          );
+                          return (
+                            <span
+                              className="message-channel-sync is-failed"
+                              data-delivery-id={matched.deliveryId}
+                            >
+                              <span>
+                                未能同步到{channelLabel} ·{" "}
+                                {deliveryErrorExplanation(matched.errorClass)}
+                              </span>
+                              {onRetryChannelDelivery && (
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  size="xs"
+                                  className="channel-retry-button h-auto min-h-0 px-0.5 py-0 text-[11px] leading-4"
+                                  disabled={retrying}
+                                  onClick={() =>
+                                    void onRetryChannelDelivery(
+                                      matched.deliveryId,
+                                    )
+                                  }
+                                >
+                                  {retrying ? "重试中…" : "重试同步"}
+                                </Button>
+                              )}
+                            </span>
+                          );
+                        })()}
                         {item &&
                           item.author.actantId !== client.boot?.actantId && (
                             <span>

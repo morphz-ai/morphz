@@ -64,6 +64,23 @@ import { AddExecutionNodeDialog } from "./AddExecutionNodeDialog.js";
 import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
 import { ConnectionDetails } from "./ConnectionDetails.js";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
+import { CHANNEL_UI_META } from "./channels/ChannelBrandIcon.js";
+import { ChannelOnboardingDialog } from "./channels/ChannelOnboardingDialog.js";
+import { DialogueChannelList } from "./channels/DialogueChannelList.js";
+import {
+  ChannelComposerHint,
+  channelComposerHintText,
+  ChannelThreadBanner,
+} from "./channels/ChannelThreadBanner.js";
+import { retryChannelDelivery } from "./channels/channel-client.js";
+import {
+  useActiveChannelAccount,
+  useChannelDeliveries,
+} from "./channels/useChannels.js";
+import type {
+  ChannelAccountView,
+  ChannelKind,
+} from "../../../packages/core/src/channels.js";
 import { ProfileMenu } from "./ProfileMenu.js";
 import {
   hostedWebsiteHomeHref,
@@ -145,6 +162,7 @@ import {
   type CoreSurfaceView,
 } from "./core-surface-applications.js";
 import {
+  DIALOGUE_SIDEBAR_KEY,
   PROJECTS_SIDEBAR_KEY,
   catalogWithCoreSurfaceEntries,
   effectiveSidebarKeys,
@@ -1598,10 +1616,57 @@ function WorkspaceApp({
     media.addEventListener("change", changed);
     return () => media.removeEventListener("change", changed);
   }, []);
+  const [channelOnboarding, setChannelOnboarding] = useState<{
+    channel?: ChannelKind;
+    account?: ChannelAccountView | null;
+  } | null>(null);
+  const [channelListVersion, setChannelListVersion] = useState(0);
+  const [retryingDeliveryIds, setRetryingDeliveryIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const channelListRevision =
+    client.domainChangeRevisions.channels + channelListVersion;
   const personalSpace = (kind: "desk" | "inbox" | "dialogue") =>
     state?.projects.find(
       (p) => p.kind === kind && p.ownerPrincipalId === client.boot!.principalId,
     );
+  const dialogueSpace = personalSpace("dialogue");
+  const selectedDialogueChannelId =
+    prefs.view === "dialogue" &&
+    dialogueSpace &&
+    prefs.selectedConversations?.[dialogueSpace.id] &&
+    prefs.selectedConversations[dialogueSpace.id] !== dialogueSpace.id
+      ? prefs.selectedConversations[dialogueSpace.id]!
+      : null;
+  const {
+    account: activeChannelAccount,
+    applyAccount: applyActiveChannelAccount,
+  } = useActiveChannelAccount({
+    conversationId: selectedDialogueChannelId,
+    revision: channelListRevision,
+  });
+  const activeChannelConversation = useMemo(
+    () =>
+      activeChannelAccount
+        ? {
+            id: activeChannelAccount.conversationId,
+            projectId: activeChannelAccount.projectId,
+            title: activeChannelAccount.displayName,
+            revision: 1,
+            createdAt: activeChannelAccount.createdAt,
+            updatedAt: activeChannelAccount.updatedAt,
+            archivedAt: null,
+          }
+        : null,
+    [activeChannelAccount],
+  );
+  const {
+    deliveryMap: channelDeliveryMap,
+    applyDelivery: applyChannelDelivery,
+  } = useChannelDeliveries({
+    accountId: activeChannelAccount?.accountId ?? null,
+    revision: channelListRevision,
+  });
   const workSurface = deriveWorkSurface({
     state,
     prefs,
@@ -1610,6 +1675,7 @@ function WorkspaceApp({
     scriptLibrary: client.boot!.scriptLibrary,
     contentScope,
     conversationDrafts,
+    activeChannelConversation,
     restoredPlace,
     cognitiveSurface,
   });
@@ -3961,6 +4027,49 @@ function WorkspaceApp({
   function openCoreSurface(view: CoreSurfaceView) {
     setMobileNavOpen(false);
     navigate(view);
+    if (view === "dialogue" && dialogueSpace) {
+      if (prefs.selectedConversations?.[dialogueSpace.id] !== dialogueSpace.id) {
+        prefer({
+          selectedConversations: {
+            ...prefs.selectedConversations,
+            [dialogueSpace.id]: dialogueSpace.id,
+          },
+        });
+      }
+    }
+  }
+  function openChannelConversation(account: ChannelAccountView) {
+    setMobileNavOpen(false);
+    applyActiveChannelAccount(account);
+    navigate("dialogue");
+    prefer({
+      selectedConversations: {
+        ...prefs.selectedConversations,
+        [account.projectId]: account.conversationId,
+      },
+    });
+  }
+  async function handleRetryChannelDelivery(deliveryId: string) {
+    if (!activeChannelAccount) return;
+    setRetryingDeliveryIds((prev) => new Set(prev).add(deliveryId));
+    try {
+      const updated = await retryChannelDelivery({
+        commandId: crypto.randomUUID(),
+        accountId: activeChannelAccount.accountId,
+        deliveryId,
+      });
+      applyChannelDelivery(updated);
+    } catch (err) {
+      setNotice(
+        err instanceof Error && err.message ? err.message : "重推消息失败。",
+      );
+    } finally {
+      setRetryingDeliveryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(deliveryId);
+        return next;
+      });
+    }
   }
   function openDeskManagementWithNotice(message?: string) {
     setMobileNavOpen(false);
@@ -4353,6 +4462,11 @@ function WorkspaceApp({
                   })
                 }
                 onPrimaryAction={(key, actionId) => {
+                  if (key === DIALOGUE_SIDEBAR_KEY && actionId === "add-channel") {
+                    setMobileNavOpen(false);
+                    setChannelOnboarding({});
+                    return;
+                  }
                   if (key === PROJECTS_SIDEBAR_KEY && actionId === "create-project") {
                     setMobileNavOpen(false);
                     setCreating("project");
@@ -4363,10 +4477,31 @@ function WorkspaceApp({
                 onRemove={removeSidebarPin}
                 onToggleDock={toggleDockPin}
                 renderChildren={(key) => {
-                  if (
-                    key !== PROJECTS_SIDEBAR_KEY ||
-                    (!prefs.sidebar && !mobileNavOpen)
-                  ) {
+                  if (!prefs.sidebar && !mobileNavOpen) {
+                    return null;
+                  }
+                  if (key === DIALOGUE_SIDEBAR_KEY) {
+                    return (
+                      <DialogueChannelList
+                        revision={channelListRevision}
+                        selectedConversationId={selectedDialogueChannelId}
+                        onSelectChannel={openChannelConversation}
+                        onAddChannel={() => {
+                          setMobileNavOpen(false);
+                          setChannelOnboarding({});
+                        }}
+                        onAccountUpdated={(updated) => {
+                          if (
+                            activeChannelAccount?.accountId ===
+                            updated.accountId
+                          ) {
+                            applyActiveChannelAccount(updated);
+                          }
+                        }}
+                      />
+                    );
+                  }
+                  if (key !== PROJECTS_SIDEBAR_KEY) {
                     return null;
                   }
                   return (
@@ -4612,11 +4747,43 @@ function WorkspaceApp({
               <ProjectMenu project={project} onAction={manageProject} />
             ) : null
           }
+          channelControls={
+            dialogueCanvas && activeChannelAccount && conversationVisible ? (
+              <ChannelThreadBanner
+                account={activeChannelAccount}
+                onUpdated={(updated) => {
+                  applyActiveChannelAccount(updated);
+                  setChannelListVersion((v) => v + 1);
+                }}
+                onRemoved={() => {
+                  applyActiveChannelAccount(null);
+                  setChannelListVersion((v) => v + 1);
+                  if (dialogueSpace) {
+                    prefer({
+                      selectedConversations: {
+                        ...prefs.selectedConversations,
+                        [dialogueSpace.id]: dialogueSpace.id,
+                      },
+                    });
+                  }
+                }}
+                onClaimOrRebind={(account) => setChannelOnboarding({ account })}
+                onOpenSettings={() => setSettingsSection("channels")}
+                onError={(msg) => setNotice(msg)}
+              />
+            ) : null
+          }
           onToggleSidebar={() => prefer({ sidebar: !prefs.sidebar })}
           onSidebarToggleContextMenu={openSidebarModeMenu}
           onToggleMobileMenu={() => setMobileNavOpen((prev) => !prev)}
           onTravel={travel}
-          onNavigateView={() => navigate(prefs.view)}
+          onNavigateView={() => {
+            if (prefs.view === "dialogue" && activeChannelAccount) {
+              openCoreSurface("dialogue");
+            } else {
+              navigate(prefs.view);
+            }
+          }}
           onOpenProject={() => openProject(project.id)}
           onToggleCollaboration={subjectInspector.toggleCollaboration}
           />
@@ -5015,6 +5182,22 @@ function WorkspaceApp({
                   <Conversation
                     searchProjectId={project.id}
                     dialogueCanvas={dialogueCanvas}
+                    channelDeliveries={
+                      dialogueCanvas && activeChannelAccount
+                        ? channelDeliveryMap
+                        : undefined
+                    }
+                    onRetryChannelDelivery={
+                      dialogueCanvas && activeChannelAccount
+                        ? handleRetryChannelDelivery
+                        : undefined
+                    }
+                    retryingDeliveryIds={retryingDeliveryIds}
+                    activeChannelName={
+                      dialogueCanvas && activeChannelAccount
+                        ? CHANNEL_UI_META[activeChannelAccount.channel].name
+                        : undefined
+                    }
                     onPickStarterPrompt={
                       projectStatus(project) === "active" &&
                       !selectedConversation?.archivedAt
@@ -5488,41 +5671,61 @@ function WorkspaceApp({
                         </small>
                       )}
                       <ComposerActionBar
-                        status={
-                          <ComposerStatus
-                            error={draftLengthError ?? inputErrors[contextKey]}
-                          >
-                            {(!client.online ||
-                              (draft.taskResult && !draft.continuation) ||
-                              (!draft.annotation &&
-                                !client.boot!.runtime.connected)) && (
-                              <small className="model-status">
-                                <span className="model-status-label">
-                                  {!client.online
-                                    ? "应用连接中断"
-                                    : draft.taskResult && !draft.continuation
-                                      ? `${actorName(state, client.boot!.actantId)} · 提交事项结果`
-                                      : client.boot!.runtime.configured
-                                        ? client.boot!.runtime.error
-                                          ? "智能体连接异常 · 消息已保留"
-                                          : "正在连接智能体"
-                                        : "尚未连接智能体 · 输入只会保存"}
-                                </span>
-                                {(!client.online || !draft.taskResult) && (
-                                  <Button
-                                    variant="link"
-                                    className="text-button"
-                                    aria-label="连接详情"
-                                    onClick={() => setConnectionOpen(true)}
-                                  >
-                                    <Link2 aria-hidden="true" />
-                                    <span>连接详情</span>
-                                  </Button>
-                                )}
-                              </small>
-                            )}
-                          </ComposerStatus>
-                        }
+                        status={(() => {
+                          const showModelStatus =
+                            !client.online ||
+                            (draft.taskResult && !draft.continuation) ||
+                            (!draft.annotation &&
+                              !client.boot!.runtime.connected);
+                          const channelHintText =
+                            dialogueCanvas && activeChannelAccount
+                              ? channelComposerHintText(activeChannelAccount)
+                              : null;
+                          return (
+                            <ComposerStatus
+                              error={draftLengthError ?? inputErrors[contextKey]}
+                            >
+                              {showModelStatus ? (
+                                <small className="model-status">
+                                  <span className="model-status-label">
+                                    {!client.online
+                                      ? "应用连接中断"
+                                      : draft.taskResult && !draft.continuation
+                                        ? `${actorName(state, client.boot!.actantId)} · 提交事项结果`
+                                        : client.boot!.runtime.configured
+                                          ? client.boot!.runtime.error
+                                            ? "智能体连接异常 · 消息已保留"
+                                            : "正在连接智能体"
+                                          : "尚未连接智能体 · 输入只会保存"}
+                                  </span>
+                                  {(!client.online || !draft.taskResult) && (
+                                    <Button
+                                      variant="link"
+                                      className="text-button"
+                                      aria-label="连接详情"
+                                      onClick={() => setConnectionOpen(true)}
+                                    >
+                                      <Link2 aria-hidden="true" />
+                                      <span>连接详情</span>
+                                    </Button>
+                                  )}
+                                </small>
+                              ) : channelHintText ? (
+                                <ChannelComposerHint
+                                  account={activeChannelAccount!}
+                                  onUpdated={(updated) => {
+                                    applyActiveChannelAccount(updated);
+                                    setChannelListVersion((v) => v + 1);
+                                  }}
+                                  onClaimOrRebind={(account) =>
+                                    setChannelOnboarding({ account })
+                                  }
+                                  onError={(msg) => setNotice(msg)}
+                                />
+                              ) : null}
+                            </ComposerStatus>
+                          );
+                        })()}
                         scope={
                           <ComposerScope
                             showPlainScope={showPlainComposerScope}
@@ -6313,7 +6516,25 @@ function WorkspaceApp({
               : undefined
           }
           onStartTour={() => setTourOpen(true)}
+          onOpenChannelConversation={openChannelConversation}
+          onStartChannelOnboarding={(options) =>
+            setChannelOnboarding(options ?? {})
+          }
           onClose={() => setSettingsSection(null)}
+        />
+      )}
+      {channelOnboarding && (
+        <ChannelOnboardingDialog
+          open
+          initialChannel={channelOnboarding.channel}
+          initialAccount={channelOnboarding.account}
+          onClose={() => setChannelOnboarding(null)}
+          onAccountCreated={() => setChannelListVersion((v) => v + 1)}
+          onCompleted={(account) => {
+            setChannelListVersion((v) => v + 1);
+            openChannelConversation(account);
+            void client.refresh();
+          }}
         />
       )}
       <AddExecutionNodeDialog

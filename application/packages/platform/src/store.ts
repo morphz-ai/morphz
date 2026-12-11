@@ -1,9 +1,23 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import { z } from "zod";
+import {
+  channelAccountStatusSchema,
+  channelDeliveryStateSchema,
+  channelKindSchema,
+  channelOutboundModeSchema,
+  type ChannelAccountStatus,
+  type ChannelAccountView,
+  type ChannelDeliveryDirection,
+  type ChannelDeliveryOrigin,
+  type ChannelDeliveryState,
+  type ChannelDeliveryView,
+  type ChannelKind,
+  type ChannelOutboundMode,
+} from "../../core/src/channels.js";
 import {
   reasoningEffortSchema,
   type ReasoningEffort,
@@ -796,6 +810,35 @@ function requireAppId(value: string) {
 function requireTitle(value: string) {
   if (typeof value !== "string" || !value.trim() || value.length > 180)
     throw new PlatformStorageError("invalid", "标题无效。");
+}
+function requireBoundedText(
+  value: string,
+  label: string,
+  maxLength = 256,
+) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.length > maxLength
+  )
+    throw new PlatformStorageError("invalid", `${label}无效。`);
+}
+function requireIsoTimestamp(value: string, label: string) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) ||
+    value.length > 64 ||
+    Number.isNaN(Date.parse(value))
+  )
+    throw new PlatformStorageError("invalid", `${label}无效。`);
+}
+function sha256Hex(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+function constantTimeSha256Matches(plain: string, expectedHex: string) {
+  const actual = createHash("sha256").update(plain).digest();
+  const expected = Buffer.from(expectedHex, "hex");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 function validTaskAgentSettings(request: {
   modelId?: string | null;
@@ -3046,6 +3089,8 @@ export class PlatformStore {
         "88a8e0c6d44ebca9b1b0789ad108c00cb008d51e3fa4e188ded7f1110fb6c7ab";
       const v13SchemaSha256 =
         "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
+      const v14SchemaSha256 =
+        "69621c9d8c9478f2337f974146cc8e6ccfb86ecc31296d95b579ecf878f9cb02";
       if (versions.length > 1)
         throw new PlatformStorageError(
           "conflict",
@@ -3079,7 +3124,8 @@ export class PlatformStore {
           version !== 11 &&
           version !== 12 &&
           version !== 13 &&
-          version !== 14
+          version !== 14 &&
+          version !== 15
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3113,7 +3159,8 @@ export class PlatformStore {
           (version === 11 && installedHash !== v11SchemaSha256) ||
           (version === 12 && installedHash !== v12SchemaSha256) ||
           (version === 13 && installedHash !== v13SchemaSha256) ||
-          (version === 14 && installedHash !== schemaSha256)
+          (version === 14 && installedHash !== v14SchemaSha256) ||
+          (version === 15 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3309,14 +3356,39 @@ export class PlatformStore {
           );
         }
         if (version < 14) {
-          const begin = platformSchemaSql.indexOf("-- BEGIN web-search-settings-v14");
-          const end = platformSchemaSql.indexOf("-- END web-search-settings-v14", begin);
+          const begin = platformSchemaSql.indexOf(
+            "-- BEGIN dialogue-channels-v14",
+          );
+          const end = platformSchemaSql.indexOf(
+            "-- END dialogue-channels-v14",
+            begin,
+          );
           if (begin < 0 || end < begin)
-            throw new PlatformStorageError("conflict", "网页搜索设置迁移定义不完整。");
+            throw new PlatformStorageError(
+              "conflict",
+              "多通道对话存储迁移定义不完整。",
+            );
+          await q.exec(
+            "ALTER TABLE navigation_heads ADD COLUMN channels_revision BIGINT NOT NULL DEFAULT 0 CHECK (channels_revision >= 0);",
+          );
           await q.exec(platformSchemaSql.slice(begin, end));
           await q.change(
             "UPDATE platform_schema_version SET version=14,schema_sha256=? WHERE version=13 AND schema_sha256=?",
-            [schemaSha256, v13SchemaSha256],
+            [v14SchemaSha256, v13SchemaSha256],
+          );
+        }
+        if (version < 15) {
+          const begin = platformSchemaSql.indexOf("-- BEGIN web-search-settings-v15");
+          const end = platformSchemaSql.indexOf("-- END web-search-settings-v15", begin);
+          if (begin < 0 || end < begin)
+            throw new PlatformStorageError(
+              "conflict",
+              "网页搜索设置迁移定义不完整。",
+            );
+          await q.exec(platformSchemaSql.slice(begin, end));
+          await q.change(
+            "UPDATE platform_schema_version SET version=15,schema_sha256=? WHERE version=14 AND schema_sha256=?",
+            [schemaSha256, v14SchemaSha256],
           );
         }
         try {
@@ -3335,7 +3407,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(14,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(15,?)",
         [schemaSha256],
       );
     });
@@ -7392,6 +7464,13 @@ export class PlatformStore {
       case "start-conversation":
       case "update-conversation":
         return ["conversations"];
+      case "ensure-channel-account":
+      case "update-channel-account":
+      case "delete-channel-account":
+        return ["conversations", "channels"];
+      case "claim-channel-account":
+      case "regenerate-channel-claim":
+        return ["channels"];
       case "create-task":
       case "revise-task":
       case "respond-task":
@@ -7425,6 +7504,7 @@ export class PlatformStore {
       conversations: "conversations_revision",
       tasks: "tasks_revision",
       access: "access_revision",
+      channels: "channels_revision",
     } as const;
     const assignments = [
       "revision=revision+1",
@@ -7762,6 +7842,12 @@ export class PlatformStore {
         request.conversationId === conversation.project_id;
       if (conversation.project_id !== request.projectId && !sharedDefault)
         throw new PlatformStorageError("forbidden", "对话不属于这个项目。");
+      if (
+        conversation.kind === "dialogue" &&
+        conversation.conversation_kind === "named" &&
+        conversation.owner_principal_id !== actor.principalId
+      )
+        throw new PlatformStorageError("forbidden", "无权发送到这个通道对话。");
       if (request.firstInputId) {
         const first = (
           await q.all<{
@@ -7859,14 +7945,36 @@ export class PlatformStore {
       const rows = await q.all<{
         project_id: string;
         kind: string;
-        owner_principal_id: string;
+        conversation_kind: string;
+        owner_principal_id: string | null;
       }>(
-        "SELECT c.project_id,p.kind,p.owner_principal_id FROM conversations c JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.conversation_id=?",
+        "SELECT c.project_id,c.kind AS conversation_kind,p.kind,p.owner_principal_id FROM conversations c JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id WHERE c.tenant_id=? AND c.conversation_id=?",
         [actor.tenantId, request.conversationId],
       );
       const conversation = rows[0];
       if (!conversation)
         throw new PlatformStorageError("not_found", "对话不存在。");
+      if (
+        conversation.kind === "dialogue" &&
+        conversation.conversation_kind === "named"
+      ) {
+        if (
+          actor.kind === "human" &&
+          conversation.owner_principal_id !== actor.principalId
+        )
+          throw new PlatformStorageError("forbidden", "无权读取这个通道对话。");
+        const binding = (
+          await q.all<{ scope: string; state: string }>(
+            "SELECT scope,state FROM channel_peer_bindings WHERE tenant_id=? AND conversation_id=? LIMIT 1",
+            [actor.tenantId, request.conversationId],
+          )
+        )[0];
+        if (binding && binding.scope !== "owner_dm") {
+          if (conversation.project_id !== request.projectId)
+            throw new PlatformStorageError("forbidden", "对话不属于这个项目。");
+          return { personalDefault: false, projectIds: [request.projectId] };
+        }
+      }
       const personalDefault =
         conversation.kind === "dialogue" &&
         conversation.owner_principal_id === actor.principalId &&
@@ -7975,6 +8083,7 @@ export class PlatformStore {
           (SELECT COUNT(*) || ':' || COALESCE(SUM(revision),0) || ':' || COALESCE(SUM(CASE state WHEN 'active' THEN 1 WHEN 'disabled' THEN 2 ELSE 4 END),0) || ':' || COALESCE(MAX(updated_at),'') FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=?) AS cognitive_connections_agg,
           (SELECT COALESCE((SELECT mode || ':' || revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?),'none:0') || '|' || COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(read_order),0) FROM notification_reads WHERE tenant_id=? AND principal_id=?),'0:0')) AS notifications_agg,
           (SELECT COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='human' AND subject_id=?),0) || ':' || COALESCE((SELECT revision FROM profile_avatar_heads WHERE tenant_id=? AND subject_kind='agent' AND subject_id=?),0)) AS avatars_agg,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.updated_at),'') || ':' || COALESCE(SUM(CASE x.status WHEN 'online' THEN 1 WHEN 'connecting' THEN 2 WHEN 'reconnecting' THEN 4 WHEN 'paused' THEN 8 WHEN 'auth_expired' THEN 16 WHEN 'error' THEN 32 ELSE 64 END),0) || ':' || COUNT(x.owner_peer_id) FROM channel_accounts x WHERE x.tenant_id=? AND x.owner_principal_id=? AND x.deleted_at IS NULL) AS channels_agg,
           (SELECT COUNT(*) || ':' || COALESCE(SUM(x.revision),0) || ':' || COALESCE(MAX(x.published_at),'') FROM project_understanding_versions x${scope}) AS understanding_agg`,
         [
           ...args,
@@ -7995,6 +8104,8 @@ export class PlatformStore {
           actor.principalId,
           actor.tenantId,
           avatarAgentId,
+          actor.tenantId,
+          actor.principalId,
           ...args,
         ],
       );
@@ -8021,6 +8132,7 @@ export class PlatformStore {
         agg?.tasks_agg ?? "",
       ]);
       const avatarsVersion = digest(agg?.avatars_agg ?? "");
+      const channelsVersion = digest(agg?.channels_agg ?? "");
       return {
         tenantId: actor.tenantId,
         principalId: actor.principalId,
@@ -8029,11 +8141,13 @@ export class PlatformStore {
           platformCoreVersion,
           notificationsVersion,
           avatarsVersion,
+          channelsVersion,
         }),
         domainVersions: {
           platform: platformCoreVersion,
           notifications: notificationsVersion,
           profile: avatarsVersion,
+          channels: channelsVersion,
         },
         accessVersion: digest({
           actor: [actor.tenantId, actor.principalId, actor.actantId],
@@ -8107,9 +8221,10 @@ export class PlatformStore {
           conversations_revision: number | string;
           tasks_revision: number | string;
           access_revision: number | string;
+          channels_revision: number | string;
           project_ids: string[] | string;
         }>(
-          `SELECT h.revision,h.projects_revision,h.conversations_revision,h.tasks_revision,h.access_revision,
+          `SELECT h.revision,h.projects_revision,h.conversations_revision,h.tasks_revision,h.access_revision,h.channels_revision,
              COALESCE((SELECT json_agg(m.project_id ORDER BY m.project_id)
                FROM project_members m
                JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id
@@ -8136,6 +8251,7 @@ export class PlatformStore {
             ),
             tasks: safeInteger(head.tasks_revision, "事项导航修订"),
             access: safeInteger(head.access_revision, "访问范围修订"),
+            channels: safeInteger(head.channels_revision, "通道导航修订"),
           },
         };
       }
@@ -8150,8 +8266,9 @@ export class PlatformStore {
           conversations_revision: number | string;
           tasks_revision: number | string;
           access_revision: number | string;
+          channels_revision: number | string;
         }>(
-          "SELECT revision,projects_revision,conversations_revision,tasks_revision,access_revision FROM navigation_heads WHERE tenant_id=?",
+          "SELECT revision,projects_revision,conversations_revision,tasks_revision,access_revision,channels_revision FROM navigation_heads WHERE tenant_id=?",
           [actor.tenantId],
         )
       )[0];
@@ -8168,6 +8285,7 @@ export class PlatformStore {
           ),
           tasks: safeInteger(head.tasks_revision, "事项导航修订"),
           access: safeInteger(head.access_revision, "访问范围修订"),
+          channels: safeInteger(head.channels_revision, "通道导航修订"),
         },
       };
     }, "read");
@@ -14733,6 +14851,1952 @@ export class PlatformStore {
         updated_at: now,
       });
     });
+  }
+
+  private formatChannelAccountRow(row: {
+    account_id: string;
+    channel: string;
+    external_account_id: string;
+    display_name: string;
+    owner_peer_id: string | null;
+    claim_code_hash: string | null;
+    claim_expires_at: string | null;
+    status: string;
+    auto_reply: number | string;
+    sync_ui_replies: number | string;
+    allow_external_peers: number | string;
+    allow_groups: number | string;
+    conversation_id: string;
+    project_id: string;
+    revision: number | string;
+    last_error: string | null;
+    created_at: string;
+    updated_at: string;
+  }): ChannelAccountView {
+    return {
+      accountId: row.account_id,
+      channel: row.channel as ChannelKind,
+      externalAccountId: row.external_account_id,
+      displayName: row.display_name,
+      ownerPeerId: row.owner_peer_id,
+      ownerClaimPending: !row.owner_peer_id && Boolean(row.claim_code_hash),
+      claimExpiresAt: row.claim_expires_at,
+      status: row.status as ChannelAccountStatus,
+      autoReply: safeInteger(row.auto_reply, "自动回复开关") === 1,
+      syncUiReplies: safeInteger(row.sync_ui_replies, "端内回传开关") === 1,
+      allowExternalPeers: safeInteger(row.allow_external_peers, "外部私聊开关") === 1,
+      allowGroups: safeInteger(row.allow_groups, "群聊开关") === 1,
+      conversationId: row.conversation_id,
+      projectId: row.project_id,
+      revision: safeInteger(row.revision, "通道修订"),
+      lastError: row.last_error,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private formatChannelDeliveryRow(row: {
+    delivery_id: string;
+    account_id: string;
+    direction: string;
+    external_message_id: string | null;
+    runtime_session_id: string | null;
+    runtime_input_id: string | null;
+    runtime_event_seq: number | string | null;
+    origin: string;
+    state: string;
+    peer_id: string | null;
+    delivery_mode: string | null;
+    reply_to_message_id: string | null;
+    error_class: string | null;
+    attempt_count: number | string;
+    created_at: string;
+    updated_at: string;
+  }): ChannelDeliveryView {
+    return {
+      deliveryId: row.delivery_id,
+      accountId: row.account_id,
+      direction: row.direction as ChannelDeliveryDirection,
+      externalMessageId: row.external_message_id,
+      runtimeSessionId: row.runtime_session_id,
+      runtimeInputId: row.runtime_input_id,
+      runtimeEventSeq: nullableSafeInteger(row.runtime_event_seq, "投递序号"),
+      origin: row.origin as ChannelDeliveryOrigin,
+      state: row.state as ChannelDeliveryState,
+      peerId: row.peer_id,
+      deliveryMode: (row.delivery_mode as ChannelOutboundMode | null) ?? null,
+      replyToMessageId: row.reply_to_message_id,
+      errorClass: row.error_class,
+      attemptCount: safeInteger(row.attempt_count, "投递次数"),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private async upsertPrincipalIdentityTx(
+    q: Query,
+    params: {
+      tenantId: string;
+      platformPrincipalId: string;
+      runtimePrincipalId: string;
+      subjectKind:
+        | "owner"
+        | "member"
+        | "family_member"
+        | "external_peer"
+        | "channel_group";
+      providerKind:
+        | "local"
+        | "team"
+        | ChannelKind;
+      providerAccountId: string;
+      externalSubjectId: string;
+      displayName: string | null;
+      verifiedBy:
+        | "host_bootstrap"
+        | "qr_user_info"
+        | "claim_code"
+        | "manual_owner"
+        | "team_operator";
+      now: string;
+    },
+  ): Promise<string> {
+    if (this.backend.kind === "postgres")
+      await q.all(
+        "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) AS locked",
+        [
+          `${params.tenantId}:ident:${params.providerKind}:${params.providerAccountId}:${params.externalSubjectId}`,
+        ],
+      );
+    const existing = (
+      await q.all<{
+        identity_id: string;
+        platform_principal_id: string;
+        runtime_principal_id: string;
+        display_name: string | null;
+      }>(
+        "SELECT identity_id,platform_principal_id,runtime_principal_id,display_name FROM principal_identities WHERE tenant_id=? AND provider_kind=? AND provider_account_id=? AND external_subject_id=? AND revoked_at IS NULL",
+        [
+          params.tenantId,
+          params.providerKind,
+          params.providerAccountId,
+          params.externalSubjectId,
+        ],
+      )
+    )[0];
+    if (existing) {
+      if (
+        params.providerKind !== "local" &&
+        params.providerKind !== "team" &&
+        existing.platform_principal_id !== params.platformPrincipalId
+      )
+        throw new PlatformStorageError(
+          "conflict",
+          "该外部通道账号已经绑定到其他用户。",
+        );
+      if (existing.runtime_principal_id === params.runtimePrincipalId) {
+        if (
+          params.displayName !== null &&
+          existing.display_name !== params.displayName
+        ) {
+          await q.change(
+            "UPDATE principal_identities SET display_name=?,updated_at=? WHERE tenant_id=? AND identity_id=?",
+            [params.displayName, params.now, params.tenantId, existing.identity_id],
+          );
+        }
+        return existing.identity_id;
+      }
+      await q.change(
+        "UPDATE principal_identities SET revoked_at=?,updated_at=? WHERE tenant_id=? AND identity_id=? AND revoked_at IS NULL",
+        [params.now, params.now, params.tenantId, existing.identity_id],
+      );
+    }
+    const identityId = `ident_${randomUUID().replace(/-/g, "")}`;
+    await q.change(
+      "INSERT INTO principal_identities(tenant_id,identity_id,platform_principal_id,runtime_principal_id,subject_kind,provider_kind,provider_account_id,external_subject_id,display_name,verified_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      [
+        params.tenantId,
+        identityId,
+        params.platformPrincipalId,
+        params.runtimePrincipalId,
+        params.subjectKind,
+        params.providerKind,
+        params.providerAccountId,
+        params.externalSubjectId,
+        params.displayName,
+        params.verifiedBy,
+        params.now,
+        params.now,
+      ],
+    );
+    return identityId;
+  }
+
+  /** Record or update the authenticated Human user's host identity in the ledger. */
+  async ensureOwnerBootstrapIdentity(
+    access: PlatformActor,
+    request: {
+      runtimePrincipalId: string;
+      providerKind: "local" | "team";
+      displayName?: string | null;
+      now?: string;
+    },
+  ): Promise<string> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以登记主体身份。");
+    requireBoundedText(request.runtimePrincipalId, "Runtime 主体标识", 200);
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    return this.transaction((q) =>
+      this.upsertPrincipalIdentityTx(q, {
+        tenantId: actor.tenantId,
+        platformPrincipalId: actor.principalId,
+        runtimePrincipalId: request.runtimePrincipalId,
+        subjectKind: "owner",
+        providerKind: request.providerKind,
+        providerAccountId: "self",
+        externalSubjectId: actor.principalId,
+        displayName: request.displayName?.slice(0, 180) ?? null,
+        verifiedBy:
+          request.providerKind === "team" ? "team_operator" : "host_bootstrap",
+        now,
+      }),
+    );
+  }
+
+  /** Ensure an active channel account and its named conversation inside the owner's dialogue space. */
+  async ensureChannelAccount(
+    access: PlatformActor,
+    request: {
+      channel: ChannelKind;
+      externalAccountId: string;
+      displayName: string;
+      credentialRef: string;
+      runtimePrincipalId: string;
+      ownerPeerId?: string | null;
+      ownerPeerName?: string | null;
+      claimCode?: string | null;
+      claimExpiresAt?: string | null;
+      now?: string;
+    },
+  ): Promise<ChannelAccountView> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以绑定消息通道。");
+    const channel = channelKindSchema.parse(request.channel);
+    requireBoundedText(request.externalAccountId, "外部通道账号标识");
+    requireTitle(request.displayName);
+    requireBoundedText(request.credentialRef, "凭据索引", 512);
+    requireBoundedText(request.runtimePrincipalId, "Runtime 主体标识", 200);
+    if (request.ownerPeerId !== undefined && request.ownerPeerId !== null)
+      requireBoundedText(request.ownerPeerId, "本人对端标识");
+    if (request.claimCode !== undefined && request.claimCode !== null) {
+      if (!/^\d{6}$/.test(request.claimCode))
+        throw new PlatformStorageError("invalid", "绑定码必须为 6 位数字。");
+      if (!request.claimExpiresAt)
+        throw new PlatformStorageError("invalid", "绑定码缺少过期时间。");
+      requireIsoTimestamp(request.claimExpiresAt, "绑定码过期时间");
+    }
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const spaces = await this.ensurePersonalSpaces(access);
+    const claimCodeHash = request.claimCode
+      ? sha256Hex(request.claimCode)
+      : null;
+    const displayName = request.displayName.trim().slice(0, 180);
+
+    return this.transaction(async (q) => {
+      if (this.backend.kind === "postgres")
+        await q.all(
+          "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) AS locked",
+          [
+            `${actor.tenantId}:channel:${actor.principalId}:${channel}:${request.externalAccountId}`,
+          ],
+        );
+      let ownerIdentityId: string | null = null;
+      if (request.ownerPeerId) {
+        ownerIdentityId = await this.upsertPrincipalIdentityTx(q, {
+          tenantId: actor.tenantId,
+          platformPrincipalId: actor.principalId,
+          runtimePrincipalId: request.runtimePrincipalId,
+          subjectKind: "owner",
+          providerKind: channel,
+          providerAccountId: request.externalAccountId,
+          externalSubjectId: request.ownerPeerId,
+          displayName: request.ownerPeerName?.slice(0, 180) ?? displayName,
+          verifiedBy: "qr_user_info",
+          now,
+        });
+      }
+      const existing = (
+        await q.all<{
+          account_id: string;
+          channel: string;
+          external_account_id: string;
+          display_name: string;
+          owner_identity_id: string | null;
+          owner_peer_id: string | null;
+          claim_code_hash: string | null;
+          claim_expires_at: string | null;
+          status: string;
+          auto_reply: number | string;
+          sync_ui_replies: number | string;
+          allow_external_peers: number | string;
+          allow_groups: number | string;
+          conversation_id: string;
+          project_id: string;
+          revision: number | string;
+          last_error: string | null;
+          created_at: string;
+          updated_at: string;
+        }>(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.owner_principal_id=? AND a.channel=? AND a.external_account_id=? AND a.deleted_at IS NULL",
+          [
+            actor.tenantId,
+            actor.principalId,
+            channel,
+            request.externalAccountId,
+          ],
+        )
+      )[0];
+
+      if (existing) {
+        const nextOwnerPeerId = request.ownerPeerId ?? existing.owner_peer_id;
+        const nextOwnerIdentityId =
+          ownerIdentityId ?? existing.owner_identity_id;
+        const nextClaimHash = nextOwnerPeerId
+          ? null
+          : (claimCodeHash ?? existing.claim_code_hash);
+        const nextClaimExpires = nextOwnerPeerId
+          ? null
+          : (request.claimExpiresAt ?? existing.claim_expires_at);
+        const nextRevision = safeInteger(existing.revision, "通道修订") + 1;
+        await q.change(
+          "UPDATE channel_accounts SET display_name=?,credential_ref=?,owner_identity_id=?,owner_peer_id=?,claim_code_hash=?,claim_expires_at=?,status='connecting',last_error=NULL,revision=?,updated_at=? WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL",
+          [
+            displayName,
+            request.credentialRef,
+            nextOwnerIdentityId,
+            nextOwnerPeerId,
+            nextClaimHash,
+            nextClaimExpires,
+            nextRevision,
+            now,
+            actor.tenantId,
+            existing.account_id,
+          ],
+        );
+        await q.change(
+          "UPDATE conversations SET title=?,revision=revision+1,updated_at=?,archived_at=NULL WHERE tenant_id=? AND conversation_id=?",
+          [displayName, now, actor.tenantId, existing.conversation_id],
+        );
+        if (request.ownerPeerId && nextOwnerIdentityId) {
+          const existingBinding = (
+            await q.all<{ binding_id: string }>(
+              "SELECT binding_id FROM channel_peer_bindings WHERE tenant_id=? AND account_id=? AND scope='owner_dm' AND peer_id=?",
+              [actor.tenantId, existing.account_id, request.ownerPeerId],
+            )
+          )[0];
+          if (existingBinding) {
+            await q.change(
+              "UPDATE channel_peer_bindings SET identity_id=?,runtime_principal_id=?,state='active',updated_at=? WHERE tenant_id=? AND binding_id=?",
+              [
+                nextOwnerIdentityId,
+                request.runtimePrincipalId,
+                now,
+                actor.tenantId,
+                existingBinding.binding_id,
+              ],
+            );
+          } else {
+            await q.change(
+              "INSERT INTO channel_peer_bindings(tenant_id,binding_id,account_id,scope,peer_id,peer_name,identity_id,runtime_principal_id,conversation_id,project_id,state,created_at,updated_at) VALUES(?,?,?,'owner_dm',?,?,?,?,?,?,'active',?,?)",
+              [
+                actor.tenantId,
+                `bind_${randomUUID().replace(/-/g, "")}`,
+                existing.account_id,
+                request.ownerPeerId,
+                request.ownerPeerName?.slice(0, 180) ?? displayName,
+                nextOwnerIdentityId,
+                request.runtimePrincipalId,
+                existing.conversation_id,
+                existing.project_id,
+                now,
+                now,
+              ],
+            );
+          }
+        }
+        await this.advanceNavigation(q, actor.tenantId, [
+          "conversations",
+          "channels",
+        ]);
+        return this.formatChannelAccountRow({
+          ...existing,
+          display_name: displayName,
+          owner_peer_id: nextOwnerPeerId,
+          claim_code_hash: nextClaimHash,
+          claim_expires_at: nextClaimExpires,
+          status: "connecting",
+          last_error: null,
+          revision: nextRevision,
+          updated_at: now,
+        });
+      }
+
+      const accountId = `chacc_${randomUUID().replace(/-/g, "")}`;
+      const conversationId = `chconv_${randomUUID().replace(/-/g, "")}`;
+      await q.change(
+        "INSERT INTO conversations(tenant_id,conversation_id,project_id,kind,title,revision,created_at,updated_at) VALUES(?,?,?,'named',?,1,?,?)",
+        [
+          actor.tenantId,
+          conversationId,
+          spaces.dialogueId,
+          displayName,
+          now,
+          now,
+        ],
+      );
+      await q.change(
+        "INSERT INTO channel_accounts(tenant_id,account_id,owner_principal_id,channel,external_account_id,display_name,credential_ref,owner_identity_id,owner_peer_id,claim_code_hash,claim_expires_at,status,auto_reply,sync_ui_replies,allow_external_peers,allow_groups,conversation_id,revision,last_error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'connecting',1,1,0,0,?,1,NULL,?,?)",
+        [
+          actor.tenantId,
+          accountId,
+          actor.principalId,
+          channel,
+          request.externalAccountId,
+          displayName,
+          request.credentialRef,
+          ownerIdentityId,
+          request.ownerPeerId ?? null,
+          request.ownerPeerId ? null : claimCodeHash,
+          request.ownerPeerId ? null : (request.claimExpiresAt ?? null),
+          conversationId,
+          now,
+          now,
+        ],
+      );
+      if (request.ownerPeerId && ownerIdentityId) {
+        await q.change(
+          "INSERT INTO channel_peer_bindings(tenant_id,binding_id,account_id,scope,peer_id,peer_name,identity_id,runtime_principal_id,conversation_id,project_id,state,created_at,updated_at) VALUES(?,?,?,'owner_dm',?,?,?,?,?,?,'active',?,?)",
+          [
+            actor.tenantId,
+            `bind_${randomUUID().replace(/-/g, "")}`,
+            accountId,
+            request.ownerPeerId,
+            request.ownerPeerName?.slice(0, 180) ?? displayName,
+            ownerIdentityId,
+            request.runtimePrincipalId,
+            conversationId,
+            spaces.dialogueId,
+            now,
+            now,
+          ],
+        );
+      }
+      await this.advanceNavigation(q, actor.tenantId, [
+        "conversations",
+        "channels",
+      ]);
+      return this.formatChannelAccountRow({
+        account_id: accountId,
+        channel,
+        external_account_id: request.externalAccountId,
+        display_name: displayName,
+        owner_peer_id: request.ownerPeerId ?? null,
+        claim_code_hash: request.ownerPeerId ? null : claimCodeHash,
+        claim_expires_at: request.ownerPeerId
+          ? null
+          : (request.claimExpiresAt ?? null),
+        status: "connecting",
+        auto_reply: 1,
+        sync_ui_replies: 1,
+        allow_external_peers: 0,
+        allow_groups: 0,
+        conversation_id: conversationId,
+        project_id: spaces.dialogueId,
+        revision: 1,
+        last_error: null,
+        created_at: now,
+        updated_at: now,
+      });
+    });
+  }
+
+  /** Host-only atomic owner claim via 6-digit claim code or verified owner confirmation. */
+  async claimChannelAccountOwner(
+    tenantId: string,
+    request: {
+      accountId: string;
+      peerId: string;
+      peerName?: string | null;
+      runtimePrincipalId: string;
+      verifiedBy: "claim_code" | "manual_owner";
+      claimCode?: string;
+      expectedRevision?: number;
+      now?: string;
+    },
+  ): Promise<
+    | { claimed: true; account: ChannelAccountView }
+    | {
+        claimed: false;
+        reason:
+          | "not_found"
+          | "already_claimed"
+          | "no_claim_pending"
+          | "expired"
+          | "code_mismatch"
+          | "revision_conflict";
+      }
+  > {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    requireBoundedText(request.peerId, "对端标识");
+    requireBoundedText(request.runtimePrincipalId, "Runtime 主体标识", 200);
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+
+    return this.transaction(async (q) => {
+      if (this.backend.kind === "postgres")
+        await q.all(
+          "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) AS locked",
+          [`${tenantId}:claim:${request.accountId}`],
+        );
+      const row = (
+        await q.all<{
+          account_id: string;
+          owner_principal_id: string;
+          channel: string;
+          external_account_id: string;
+          display_name: string;
+          owner_identity_id: string | null;
+          owner_peer_id: string | null;
+          claim_code_hash: string | null;
+          claim_expires_at: string | null;
+          status: string;
+          auto_reply: number | string;
+          sync_ui_replies: number | string;
+          allow_external_peers: number | string;
+          allow_groups: number | string;
+          conversation_id: string;
+          project_id: string;
+          revision: number | string;
+          last_error: string | null;
+          created_at: string;
+          updated_at: string;
+        }>(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          [tenantId, request.accountId],
+        )
+      )[0];
+      if (!row) return { claimed: false, reason: "not_found" };
+      const currentRevision = safeInteger(row.revision, "通道修订");
+      if (
+        request.expectedRevision !== undefined &&
+        currentRevision !== request.expectedRevision
+      )
+        return { claimed: false, reason: "revision_conflict" };
+      if (row.owner_peer_id) {
+        if (row.owner_peer_id === request.peerId) {
+          return {
+            claimed: true,
+            account: this.formatChannelAccountRow(row),
+          };
+        }
+        return { claimed: false, reason: "already_claimed" };
+      }
+      if (request.verifiedBy === "claim_code") {
+        if (!row.claim_code_hash || !row.claim_expires_at)
+          return { claimed: false, reason: "no_claim_pending" };
+        if (now > row.claim_expires_at)
+          return { claimed: false, reason: "expired" };
+        if (
+          !request.claimCode ||
+          !constantTimeSha256Matches(request.claimCode, row.claim_code_hash)
+        )
+          return { claimed: false, reason: "code_mismatch" };
+      }
+      const identityId = await this.upsertPrincipalIdentityTx(q, {
+        tenantId,
+        platformPrincipalId: row.owner_principal_id,
+        runtimePrincipalId: request.runtimePrincipalId,
+        subjectKind: "owner",
+        providerKind: row.channel as ChannelKind,
+        providerAccountId: row.external_account_id,
+        externalSubjectId: request.peerId,
+        displayName: request.peerName?.slice(0, 180) ?? null,
+        verifiedBy: request.verifiedBy,
+        now,
+      });
+      const nextRevision = currentRevision + 1;
+      await q.change(
+        "UPDATE channel_accounts SET owner_identity_id=?,owner_peer_id=?,claim_code_hash=NULL,claim_expires_at=NULL,revision=?,updated_at=? WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL",
+        [identityId, request.peerId, nextRevision, now, tenantId, row.account_id],
+      );
+      const existingBinding = (
+        await q.all<{ binding_id: string }>(
+          "SELECT binding_id FROM channel_peer_bindings WHERE tenant_id=? AND account_id=? AND scope='owner_dm' AND peer_id=?",
+          [tenantId, row.account_id, request.peerId],
+        )
+      )[0];
+      if (existingBinding) {
+        await q.change(
+          "UPDATE channel_peer_bindings SET peer_name=?,identity_id=?,runtime_principal_id=?,state='active',updated_at=? WHERE tenant_id=? AND binding_id=?",
+          [
+            request.peerName?.slice(0, 180) ?? null,
+            identityId,
+            request.runtimePrincipalId,
+            now,
+            tenantId,
+            existingBinding.binding_id,
+          ],
+        );
+      } else {
+        await q.change(
+          "INSERT INTO channel_peer_bindings(tenant_id,binding_id,account_id,scope,peer_id,peer_name,identity_id,runtime_principal_id,conversation_id,project_id,state,created_at,updated_at) VALUES(?,?,?,'owner_dm',?,?,?,?,?,?,'active',?,?)",
+          [
+            tenantId,
+            `bind_${randomUUID().replace(/-/g, "")}`,
+            row.account_id,
+            request.peerId,
+            request.peerName?.slice(0, 180) ?? null,
+            identityId,
+            request.runtimePrincipalId,
+            row.conversation_id,
+            row.project_id,
+            now,
+            now,
+          ],
+        );
+      }
+      await this.advanceNavigation(q, tenantId, ["channels"]);
+      return {
+        claimed: true,
+        account: this.formatChannelAccountRow({
+          ...row,
+          owner_peer_id: request.peerId,
+          claim_code_hash: null,
+          claim_expires_at: null,
+          revision: nextRevision,
+          updated_at: now,
+        }),
+      };
+    });
+  }
+
+  /** Authorized owner manual claim with CAS and durable command idempotency. */
+  async claimChannelAccountManual(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      accountId: string;
+      expectedRevision: number;
+      peerId: string;
+      peerName?: string;
+      runtimePrincipalId: string;
+      now?: string;
+    },
+  ): Promise<ChannelAccountView> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以绑定通道本人身份。");
+    requireId(request.commandId, "操作标识");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    requireBoundedText(request.peerId, "对端标识");
+    requireBoundedText(request.runtimePrincipalId, "Runtime 主体标识", 200);
+    if (
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 1
+    )
+      throw new PlatformStorageError("invalid", "预期修订无效。");
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const hash = fingerprint({
+      actor: actor.principalId,
+      op: "claim-channel-account",
+      accountId: request.accountId,
+      expectedRevision: request.expectedRevision,
+      peerId: request.peerId,
+      peerName: request.peerName ?? null,
+    });
+
+    const outcome = await this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      const row = (
+        await q.all<{
+          account_id: string;
+          owner_principal_id: string;
+          channel: string;
+          external_account_id: string;
+          display_name: string;
+          owner_identity_id: string | null;
+          owner_peer_id: string | null;
+          claim_code_hash: string | null;
+          claim_expires_at: string | null;
+          status: string;
+          auto_reply: number | string;
+          sync_ui_replies: number | string;
+          allow_external_peers: number | string;
+          allow_groups: number | string;
+          conversation_id: string;
+          project_id: string;
+          revision: number | string;
+          last_error: string | null;
+          created_at: string;
+          updated_at: string;
+        }>(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          [actor.tenantId, request.accountId],
+        )
+      )[0];
+      if (!row || row.owner_principal_id !== actor.principalId)
+        throw new PlatformStorageError("forbidden", "无权操作这个消息通道。");
+      if (earlier) return this.formatChannelAccountRow(row);
+      const currentRevision = safeInteger(row.revision, "通道修订");
+      if (currentRevision !== request.expectedRevision)
+        throw new PlatformStorageError(
+          "conflict",
+          "通道状态已变化，请刷新后重试。",
+        );
+      if (row.owner_peer_id && row.owner_peer_id !== request.peerId)
+        throw new PlatformStorageError("conflict", "通道账号已绑定其他对端账号。");
+      const identityId = await this.upsertPrincipalIdentityTx(q, {
+        tenantId: actor.tenantId,
+        platformPrincipalId: actor.principalId,
+        runtimePrincipalId: request.runtimePrincipalId,
+        subjectKind: "owner",
+        providerKind: row.channel as ChannelKind,
+        providerAccountId: row.external_account_id,
+        externalSubjectId: request.peerId,
+        displayName: request.peerName?.slice(0, 180) ?? null,
+        verifiedBy: "manual_owner",
+        now,
+      });
+      const nextRevision = currentRevision + 1;
+      await q.change(
+        "UPDATE channel_accounts SET owner_identity_id=?,owner_peer_id=?,claim_code_hash=NULL,claim_expires_at=NULL,revision=?,updated_at=? WHERE tenant_id=? AND account_id=? AND revision=? AND deleted_at IS NULL",
+        [
+          identityId,
+          request.peerId,
+          nextRevision,
+          now,
+          actor.tenantId,
+          row.account_id,
+          currentRevision,
+        ],
+      );
+      const existingBinding = (
+        await q.all<{ binding_id: string }>(
+          "SELECT binding_id FROM channel_peer_bindings WHERE tenant_id=? AND account_id=? AND scope='owner_dm' AND peer_id=?",
+          [actor.tenantId, row.account_id, request.peerId],
+        )
+      )[0];
+      if (existingBinding) {
+        await q.change(
+          "UPDATE channel_peer_bindings SET peer_name=?,identity_id=?,runtime_principal_id=?,state='active',updated_at=? WHERE tenant_id=? AND binding_id=?",
+          [
+            request.peerName?.slice(0, 180) ?? null,
+            identityId,
+            request.runtimePrincipalId,
+            now,
+            actor.tenantId,
+            existingBinding.binding_id,
+          ],
+        );
+      } else {
+        await q.change(
+          "INSERT INTO channel_peer_bindings(tenant_id,binding_id,account_id,scope,peer_id,peer_name,identity_id,runtime_principal_id,conversation_id,project_id,state,created_at,updated_at) VALUES(?,?,?,'owner_dm',?,?,?,?,?,?,'active',?,?)",
+          [
+            actor.tenantId,
+            `bind_${randomUUID().replace(/-/g, "")}`,
+            row.account_id,
+            request.peerId,
+            request.peerName?.slice(0, 180) ?? null,
+            identityId,
+            request.runtimePrincipalId,
+            row.conversation_id,
+            row.project_id,
+            now,
+            now,
+          ],
+        );
+      }
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "claim-channel-account",
+        row.account_id,
+        now,
+      );
+      return this.formatChannelAccountRow({
+        ...row,
+        owner_peer_id: request.peerId,
+        claim_code_hash: null,
+        claim_expires_at: null,
+        revision: nextRevision,
+        updated_at: now,
+      });
+    });
+    return outcome;
+  }
+
+  /** Rotate a 6-digit claim code while an account awaits owner binding. */
+  async regenerateChannelClaimCode(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      accountId: string;
+      expectedRevision: number;
+      claimCode: string;
+      claimExpiresAt: string;
+      now?: string;
+    },
+  ): Promise<ChannelAccountView> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以刷新认领码。");
+    requireId(request.commandId, "操作标识");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    if (
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 1 ||
+      !/^\d{6}$/.test(request.claimCode)
+    )
+      throw new PlatformStorageError("invalid", "认领码参数无效。");
+    requireIsoTimestamp(request.claimExpiresAt, "过期时间");
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const hash = fingerprint({
+      actor: actor.principalId,
+      op: "regenerate-channel-claim",
+      accountId: request.accountId,
+      expectedRevision: request.expectedRevision,
+    });
+    const claimCodeHash = sha256Hex(request.claimCode);
+
+    return this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      const row = (
+        await q.all<{
+          account_id: string;
+          owner_principal_id: string;
+          channel: string;
+          external_account_id: string;
+          display_name: string;
+          owner_peer_id: string | null;
+          claim_code_hash: string | null;
+          claim_expires_at: string | null;
+          status: string;
+          auto_reply: number | string;
+          sync_ui_replies: number | string;
+          allow_external_peers: number | string;
+          allow_groups: number | string;
+          conversation_id: string;
+          project_id: string;
+          revision: number | string;
+          last_error: string | null;
+          created_at: string;
+          updated_at: string;
+        }>(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          [actor.tenantId, request.accountId],
+        )
+      )[0];
+      if (!row || row.owner_principal_id !== actor.principalId)
+        throw new PlatformStorageError("forbidden", "无权操作这个消息通道。");
+      if (earlier) return this.formatChannelAccountRow(row);
+      if (row.owner_peer_id)
+        throw new PlatformStorageError("conflict", "该通道账号已完成本人认领。");
+      const currentRevision = safeInteger(row.revision, "通道修订");
+      if (currentRevision !== request.expectedRevision)
+        throw new PlatformStorageError(
+          "conflict",
+          "通道状态已变化，请刷新后重试。",
+        );
+      const nextRevision = currentRevision + 1;
+      await q.change(
+        "UPDATE channel_accounts SET claim_code_hash=?,claim_expires_at=?,revision=?,updated_at=? WHERE tenant_id=? AND account_id=? AND revision=? AND deleted_at IS NULL",
+        [
+          claimCodeHash,
+          request.claimExpiresAt,
+          nextRevision,
+          now,
+          actor.tenantId,
+          row.account_id,
+          currentRevision,
+        ],
+      );
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "regenerate-channel-claim",
+        row.account_id,
+        now,
+      );
+      return this.formatChannelAccountRow({
+        ...row,
+        claim_code_hash: claimCodeHash,
+        claim_expires_at: request.claimExpiresAt,
+        revision: nextRevision,
+        updated_at: now,
+      });
+    });
+  }
+
+  /** Bounded keyset-seek list of the authenticated owner's active channel accounts. */
+  async listChannelAccounts(
+    access: PlatformActor,
+    options: {
+      limit?: number;
+      after?: { updatedAt: string; accountId: string };
+    } = {},
+  ): Promise<{
+    accounts: ChannelAccountView[];
+    hasMore: boolean;
+    nextCursor: { updatedAt: string; accountId: string } | null;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以查看消息通道。");
+    const limit = options.limit ?? 20;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new PlatformStorageError("invalid", "通道分页大小无效。");
+    const values: Scalar[] = [actor.tenantId, actor.principalId];
+    let cursor = "";
+    if (options.after) {
+      requireIsoTimestamp(options.after.updatedAt, "游标时间");
+      requireBoundedText(options.after.accountId, "游标账号标识", 128);
+      cursor =
+        " AND (a.updated_at<? OR (a.updated_at=? AND a.account_id<?))";
+      values.push(
+        options.after.updatedAt,
+        options.after.updatedAt,
+        options.after.accountId,
+      );
+    }
+    values.push(limit + 1);
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        account_id: string;
+        channel: string;
+        external_account_id: string;
+        display_name: string;
+        owner_peer_id: string | null;
+        claim_code_hash: string | null;
+        claim_expires_at: string | null;
+        status: string;
+        auto_reply: number | string;
+        sync_ui_replies: number | string;
+        allow_external_peers: number | string;
+        allow_groups: number | string;
+        conversation_id: string;
+        project_id: string;
+        revision: number | string;
+        last_error: string | null;
+        created_at: string;
+        updated_at: string;
+      }>(
+        `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.owner_principal_id=? AND a.deleted_at IS NULL${cursor} ORDER BY a.updated_at DESC, a.account_id DESC LIMIT ?`,
+        values,
+      );
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      const accounts = slice.map((row) => this.formatChannelAccountRow(row));
+      const tail = accounts[accounts.length - 1];
+      return {
+        accounts,
+        hasMore,
+        nextCursor:
+          hasMore && tail
+            ? { updatedAt: tail.updatedAt, accountId: tail.accountId }
+            : null,
+      };
+    }, "read");
+  }
+
+  /** Authorized single-account point lookup by accountId or conversationId. */
+  async getChannelAccount(
+    access: PlatformActor,
+    request: { accountId?: string; conversationId?: string },
+  ): Promise<ChannelAccountView | null> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以查看消息通道。");
+    if (Boolean(request.accountId) === Boolean(request.conversationId))
+      throw new PlatformStorageError("invalid", "请指定唯一的通道查询标识。");
+    return this.transaction(async (q) => {
+      const rows = request.accountId
+        ? await q.all<Record<string, unknown>>(
+            "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+            [actor.tenantId, request.accountId],
+          )
+        : await q.all<Record<string, unknown>>(
+            "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.conversation_id=? AND a.deleted_at IS NULL",
+            [actor.tenantId, request.conversationId!],
+          );
+      const row = rows[0] as
+        | (Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
+            owner_principal_id: string;
+          })
+        | undefined;
+      if (!row) return null;
+      if (row.owner_principal_id !== actor.principalId)
+        throw new PlatformStorageError("forbidden", "无权查看这个消息通道。");
+      return this.formatChannelAccountRow(row);
+    }, "read");
+  }
+
+  /** Update channel settings (displayName, autoReply, syncUiReplies, paused) with CAS. */
+  async updateChannelAccountSettings(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      accountId: string;
+      expectedRevision: number;
+      displayName?: string;
+      autoReply?: boolean;
+      syncUiReplies?: boolean;
+      paused?: boolean;
+      now?: string;
+    },
+  ): Promise<ChannelAccountView> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以修改通道设置。");
+    requireId(request.commandId, "操作标识");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    if (
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 1 ||
+      (request.displayName === undefined &&
+        request.autoReply === undefined &&
+        request.syncUiReplies === undefined &&
+        request.paused === undefined)
+    )
+      throw new PlatformStorageError("invalid", "通道更新参数无效。");
+    if (request.displayName !== undefined) requireTitle(request.displayName);
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const hash = fingerprint({
+      actor: actor.principalId,
+      op: "update-channel-account",
+      accountId: request.accountId,
+      expectedRevision: request.expectedRevision,
+      displayName: request.displayName ?? null,
+      autoReply: request.autoReply ?? null,
+      syncUiReplies: request.syncUiReplies ?? null,
+      paused: request.paused ?? null,
+    });
+
+    return this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      const row = (
+        await q.all<
+          Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
+            owner_principal_id: string;
+          }
+        >(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          [actor.tenantId, request.accountId],
+        )
+      )[0];
+      if (!row || row.owner_principal_id !== actor.principalId)
+        throw new PlatformStorageError("forbidden", "无权修改这个消息通道。");
+      if (earlier) return this.formatChannelAccountRow(row);
+      const currentRevision = safeInteger(row.revision, "通道修订");
+      if (currentRevision !== request.expectedRevision)
+        throw new PlatformStorageError(
+          "conflict",
+          "通道设置已变化，请刷新后重试。",
+        );
+      const nextDisplayName =
+        request.displayName !== undefined
+          ? request.displayName.trim().slice(0, 180)
+          : row.display_name;
+      const nextAutoReply =
+        request.autoReply !== undefined
+          ? request.autoReply
+            ? 1
+            : 0
+          : safeInteger(row.auto_reply, "自动回复开关");
+      const nextSyncUi =
+        request.syncUiReplies !== undefined
+          ? request.syncUiReplies
+            ? 1
+            : 0
+          : safeInteger(row.sync_ui_replies, "端内回传开关");
+      const nextStatus: ChannelAccountStatus =
+        request.paused === undefined
+          ? (row.status as ChannelAccountStatus)
+          : request.paused
+            ? "paused"
+            : "connecting";
+      const nextRevision = currentRevision + 1;
+      await q.change(
+        "UPDATE channel_accounts SET display_name=?,auto_reply=?,sync_ui_replies=?,status=?,revision=?,updated_at=? WHERE tenant_id=? AND account_id=? AND revision=? AND deleted_at IS NULL",
+        [
+          nextDisplayName,
+          nextAutoReply,
+          nextSyncUi,
+          nextStatus,
+          nextRevision,
+          now,
+          actor.tenantId,
+          row.account_id,
+          currentRevision,
+        ],
+      );
+      if (request.displayName !== undefined) {
+        await q.change(
+          "UPDATE conversations SET title=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND conversation_id=?",
+          [nextDisplayName, now, actor.tenantId, row.conversation_id],
+        );
+      }
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "update-channel-account",
+        row.account_id,
+        now,
+      );
+      return this.formatChannelAccountRow({
+        ...row,
+        display_name: nextDisplayName,
+        auto_reply: nextAutoReply,
+        sync_ui_replies: nextSyncUi,
+        status: nextStatus,
+        revision: nextRevision,
+        updated_at: now,
+      });
+    });
+  }
+
+  /** Soft-delete a channel account, archive its conversation, and revoke its channel identities. */
+  async deleteChannelAccount(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      accountId: string;
+      expectedRevision: number;
+      now?: string;
+    },
+  ): Promise<{
+    accountId: string;
+    channel: ChannelKind;
+    externalAccountId: string;
+    deleted: boolean;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以删除消息通道。");
+    requireId(request.commandId, "操作标识");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    if (
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 1
+    )
+      throw new PlatformStorageError("invalid", "预期修订无效。");
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const hash = fingerprint({
+      actor: actor.principalId,
+      op: "delete-channel-account",
+      accountId: request.accountId,
+      expectedRevision: request.expectedRevision,
+    });
+
+    return this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      const row = (
+        await q.all<{
+          account_id: string;
+          owner_principal_id: string;
+          channel: string;
+          external_account_id: string;
+          conversation_id: string;
+          revision: number | string;
+          deleted_at: string | null;
+        }>(
+          "SELECT account_id,owner_principal_id,channel,external_account_id,conversation_id,revision,deleted_at FROM channel_accounts WHERE tenant_id=? AND account_id=?",
+          [actor.tenantId, request.accountId],
+        )
+      )[0];
+      if (!row || row.owner_principal_id !== actor.principalId)
+        throw new PlatformStorageError("forbidden", "无权删除这个消息通道。");
+      if (earlier) {
+        return {
+          accountId: row.account_id,
+          channel: row.channel as ChannelKind,
+          externalAccountId: row.external_account_id,
+          deleted: true,
+        };
+      }
+      if (row.deleted_at !== null)
+        throw new PlatformStorageError("not_found", "消息通道已删除。");
+      const currentRevision = safeInteger(row.revision, "通道修订");
+      if (currentRevision !== request.expectedRevision)
+        throw new PlatformStorageError(
+          "conflict",
+          "通道状态已变化，请刷新后重试。",
+        );
+      await q.change(
+        "UPDATE channel_accounts SET status='stopped',claim_code_hash=NULL,claim_expires_at=NULL,deleted_at=?,revision=?,updated_at=? WHERE tenant_id=? AND account_id=? AND revision=? AND deleted_at IS NULL",
+        [now, currentRevision + 1, now, actor.tenantId, row.account_id, currentRevision],
+      );
+      await q.change(
+        "UPDATE conversations SET archived_at=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND conversation_id=? AND archived_at IS NULL",
+        [now, now, actor.tenantId, row.conversation_id],
+      );
+      await q.change(
+        "UPDATE channel_peer_bindings SET state='blocked',updated_at=? WHERE tenant_id=? AND account_id=?",
+        [now, actor.tenantId, row.account_id],
+      );
+      await q.change(
+        "UPDATE principal_identities SET revoked_at=?,updated_at=? WHERE tenant_id=? AND provider_kind=? AND provider_account_id=? AND revoked_at IS NULL",
+        [now, now, actor.tenantId, row.channel, row.external_account_id],
+      );
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "delete-channel-account",
+        row.account_id,
+        now,
+      );
+      return {
+        accountId: row.account_id,
+        channel: row.channel as ChannelKind,
+        externalAccountId: row.external_account_id,
+        deleted: true,
+      };
+    });
+  }
+
+  /** Bounded keyset-seek list of channel deliveries for one authorized account. */
+  async listChannelDeliveries(
+    access: PlatformActor,
+    request: {
+      accountId: string;
+      runtimeInputId?: string;
+      limit?: number;
+      after?: { createdAt: string; deliveryId: string };
+    },
+  ): Promise<{
+    deliveries: ChannelDeliveryView[];
+    hasMore: boolean;
+    nextCursor: { createdAt: string; deliveryId: string } | null;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以查看投递状态。");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    const limit = request.limit ?? 20;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new PlatformStorageError("invalid", "投递记录分页大小无效。");
+    if (request.runtimeInputId !== undefined)
+      requireId(request.runtimeInputId, "输入标识");
+    return this.transaction(async (q) => {
+      const account = (
+        await q.all<{ owner_principal_id: string }>(
+          "SELECT owner_principal_id FROM channel_accounts WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL",
+          [actor.tenantId, request.accountId],
+        )
+      )[0];
+      if (!account || account.owner_principal_id !== actor.principalId)
+        throw new PlatformStorageError("forbidden", "无权查看这个通道的投递状态。");
+      const values: Scalar[] = [actor.tenantId, request.accountId];
+      let filter = "";
+      if (request.runtimeInputId) {
+        filter += " AND direction='outbound' AND runtime_input_id=?";
+        values.push(request.runtimeInputId);
+      }
+      if (request.after) {
+        requireIsoTimestamp(request.after.createdAt, "游标时间");
+        requireBoundedText(request.after.deliveryId, "游标投递标识", 128);
+        filter += " AND (created_at<? OR (created_at=? AND delivery_id<?))";
+        values.push(
+          request.after.createdAt,
+          request.after.createdAt,
+          request.after.deliveryId,
+        );
+      }
+      values.push(limit + 1);
+      const rows = await q.all<Parameters<PlatformStore["formatChannelDeliveryRow"]>[0]>(
+        `SELECT delivery_id,account_id,direction,external_message_id,runtime_session_id,runtime_input_id,runtime_event_seq,origin,state,peer_id,delivery_mode,reply_to_message_id,error_class,attempt_count,created_at,updated_at FROM channel_deliveries WHERE tenant_id=? AND account_id=?${filter} ORDER BY created_at DESC, delivery_id DESC LIMIT ?`,
+        values,
+      );
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      const deliveries = slice.map((row) =>
+        this.formatChannelDeliveryRow(row),
+      );
+      const tail = deliveries[deliveries.length - 1];
+      return {
+        deliveries,
+        hasMore,
+        nextCursor:
+          hasMore && tail
+            ? { createdAt: tail.createdAt, deliveryId: tail.deliveryId }
+            : null,
+      };
+    }, "read");
+  }
+
+  /** Bounded keyset-seek list of active identity ledger entries for the owner. */
+  async listPrincipalIdentities(
+    access: PlatformActor,
+    options: { limit?: number; afterIdentityId?: string } = {},
+  ): Promise<{
+    identities: Array<{
+      identityId: string;
+      platformPrincipalId: string;
+      runtimePrincipalId: string;
+      subjectKind: string;
+      providerKind: string;
+      providerAccountId: string;
+      externalSubjectId: string;
+      displayName: string | null;
+      verifiedBy: string;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    hasMore: boolean;
+    nextCursor: string | null;
+  }> {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以查看绑定身份。");
+    const limit = options.limit ?? 20;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new PlatformStorageError("invalid", "身份分页大小无效。");
+    const values: Scalar[] = [actor.tenantId, actor.principalId];
+    let cursor = "";
+    if (options.afterIdentityId) {
+      requireBoundedText(options.afterIdentityId, "身份游标标识", 128);
+      cursor = " AND identity_id>?";
+      values.push(options.afterIdentityId);
+    }
+    values.push(limit + 1);
+    return this.transaction(async (q) => {
+      const rows = await q.all<{
+        identity_id: string;
+        platform_principal_id: string;
+        runtime_principal_id: string;
+        subject_kind: string;
+        provider_kind: string;
+        provider_account_id: string;
+        external_subject_id: string;
+        display_name: string | null;
+        verified_by: string;
+        created_at: string;
+        updated_at: string;
+      }>(
+        `SELECT identity_id,platform_principal_id,runtime_principal_id,subject_kind,provider_kind,provider_account_id,external_subject_id,display_name,verified_by,created_at,updated_at FROM principal_identities WHERE tenant_id=? AND platform_principal_id=? AND revoked_at IS NULL${cursor} ORDER BY identity_id LIMIT ?`,
+        values,
+      );
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      return {
+        identities: slice.map((r) => ({
+          identityId: r.identity_id,
+          platformPrincipalId: r.platform_principal_id,
+          runtimePrincipalId: r.runtime_principal_id,
+          subjectKind: r.subject_kind,
+          providerKind: r.provider_kind,
+          providerAccountId: r.provider_account_id,
+          externalSubjectId: r.external_subject_id,
+          displayName: r.display_name,
+          verifiedBy: r.verified_by,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+        hasMore,
+        nextCursor: hasMore ? slice[slice.length - 1]!.identity_id : null,
+      };
+    }, "read");
+  }
+
+  /** Host-only: O(1) indexed check whether morphlink gateway should be started on boot. */
+  async hasActiveChannelAccounts(tenantId: string): Promise<boolean> {
+    requireId(tenantId, "租户标识");
+    return this.transaction(
+      async (q) =>
+        Boolean(
+          (
+            await q.all(
+              "SELECT 1 AS present FROM channel_accounts WHERE tenant_id=? AND deleted_at IS NULL AND status<>'paused' ORDER BY account_id LIMIT 1",
+              [tenantId],
+            )
+          )[0],
+        ),
+      "read",
+    );
+  }
+
+  /** Host-only: bounded keyset page of runnable (non-paused) accounts for startup/recovery. */
+  async listRunnableChannelAccounts(
+    tenantId: string,
+    options: { limit?: number; afterAccountId?: string } = {},
+  ): Promise<{
+    accounts: Array<ChannelAccountView & { ownerPrincipalId: string }>;
+    hasMore: boolean;
+    nextCursor: string | null;
+  }> {
+    requireId(tenantId, "租户标识");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new PlatformStorageError("invalid", "恢复分页大小无效。");
+    const values: Scalar[] = [tenantId];
+    let cursor = "";
+    if (options.afterAccountId) {
+      requireBoundedText(options.afterAccountId, "账号游标", 128);
+      cursor = " AND a.account_id>?";
+      values.push(options.afterAccountId);
+    }
+    values.push(limit + 1);
+    return this.transaction(async (q) => {
+      const rows = await q.all<
+        Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
+          owner_principal_id: string;
+        }
+      >(
+        `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.deleted_at IS NULL AND a.status<>'paused'${cursor} ORDER BY a.account_id LIMIT ?`,
+        values,
+      );
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      return {
+        accounts: slice.map((row) => ({
+          ...this.formatChannelAccountRow(row),
+          ownerPrincipalId: row.owner_principal_id,
+        })),
+        hasMore,
+        nextCursor: hasMore ? slice[slice.length - 1]!.account_id : null,
+      };
+    }, "read");
+  }
+
+  /** Host-only: indexed lookup for an inbound message's target channel account. */
+  async findActiveChannelAccountByExternal(
+    tenantId: string,
+    channel: ChannelKind,
+    externalAccountId: string,
+  ): Promise<
+    | (ChannelAccountView & {
+        ownerPrincipalId: string;
+        claimCodeHash: string | null;
+      })
+    | null
+  > {
+    requireId(tenantId, "租户标识");
+    channelKindSchema.parse(channel);
+    requireBoundedText(externalAccountId, "外部通道账号标识");
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<
+          Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
+            owner_principal_id: string;
+          }
+        >(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.channel=? AND a.external_account_id=? AND a.deleted_at IS NULL LIMIT 1",
+          [tenantId, channel, externalAccountId],
+        )
+      )[0];
+      if (!row) return null;
+      return {
+        ...this.formatChannelAccountRow(row),
+        ownerPrincipalId: row.owner_principal_id,
+        claimCodeHash: row.claim_code_hash,
+      };
+    }, "read");
+  }
+
+  /** Host-only: O(1) indexed primary-key lookup of an active channel account. */
+  async getChannelAccountInternal(
+    tenantId: string,
+    accountId: string,
+  ): Promise<(ChannelAccountView & { ownerPrincipalId: string }) | null> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(accountId, "通道账号标识", 128);
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<
+          Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
+            owner_principal_id: string;
+          }
+        >(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          [tenantId, accountId],
+        )
+      )[0];
+      if (!row) return null;
+      return {
+        ...this.formatChannelAccountRow(row),
+        ownerPrincipalId: row.owner_principal_id,
+      };
+    }, "read");
+  }
+
+  /** Host-only: indexed point lookup by conversationId for routing decisions. */
+  async findActiveChannelAccountByConversationInternal(
+    tenantId: string,
+    conversationId: string,
+  ): Promise<(ChannelAccountView & { ownerPrincipalId: string }) | null> {
+    requireId(tenantId, "租户标识");
+    requireId(conversationId, "对话标识");
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<
+          Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
+            owner_principal_id: string;
+          }
+        >(
+          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.conversation_id=? AND a.deleted_at IS NULL LIMIT 1",
+          [tenantId, conversationId],
+        )
+      )[0];
+      if (!row) return null;
+      return {
+        ...this.formatChannelAccountRow(row),
+        ownerPrincipalId: row.owner_principal_id,
+      };
+    }, "read");
+  }
+
+  /** Host-only: update account runtime connection status when changed. */
+  async updateChannelAccountStatusInternal(
+    tenantId: string,
+    accountId: string,
+    status: Exclude<ChannelAccountStatus, "paused">,
+    lastError: string | null = null,
+    now = new Date().toISOString(),
+  ): Promise<{
+    changed: boolean;
+    ownerPrincipalId: string;
+    channel: ChannelKind;
+    status: ChannelAccountStatus;
+    lastError: string | null;
+  } | null> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(accountId, "通道账号标识", 128);
+    channelAccountStatusSchema.parse(status);
+    requireIsoTimestamp(now, "时间戳");
+    const cleanError =
+      lastError === null ? null : lastError.trim().slice(0, 500) || null;
+    return this.transaction(async (q) => {
+      const current = (
+        await q.all<{
+          owner_principal_id: string;
+          channel: string;
+          status: string;
+          last_error: string | null;
+        }>(
+          "SELECT owner_principal_id,channel,status,last_error FROM channel_accounts WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL",
+          [tenantId, accountId],
+        )
+      )[0];
+      if (!current) return null;
+      if (current.status === "paused") {
+        return {
+          changed: false,
+          ownerPrincipalId: current.owner_principal_id,
+          channel: current.channel as ChannelKind,
+          status: "paused",
+          lastError: current.last_error,
+        };
+      }
+      if (current.status === status && current.last_error === cleanError) {
+        return {
+          changed: false,
+          ownerPrincipalId: current.owner_principal_id,
+          channel: current.channel as ChannelKind,
+          status: current.status as ChannelAccountStatus,
+          lastError: current.last_error,
+        };
+      }
+      await q.change(
+        "UPDATE channel_accounts SET status=?,last_error=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL",
+        [status, cleanError, now, tenantId, accountId],
+      );
+      await this.advanceNavigation(q, tenantId, ["channels"]);
+      return {
+        changed: true,
+        ownerPrincipalId: current.owner_principal_id,
+        channel: current.channel as ChannelKind,
+        status,
+        lastError: cleanError,
+      };
+    });
+  }
+
+  /** Host-only: deduplicate inbound IM messages using channel_deliveries_inbound_dedup. */
+  async recordInboundChannelDelivery(
+    tenantId: string,
+    request: {
+      accountId: string;
+      conversationId: string;
+      peerId: string;
+      externalMessageId: string | null;
+      replyToMessageId?: string | null;
+      now?: string;
+    },
+  ): Promise<{ inserted: boolean; deliveryId: string }> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    requireId(request.conversationId, "对话标识");
+    requireBoundedText(request.peerId, "对端标识");
+    const replyToMessageId = request.replyToMessageId?.trim() || null;
+    if (replyToMessageId) {
+      requireBoundedText(replyToMessageId, "回复关联标识", 200);
+    }
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const deliveryId = `deliv_${randomUUID().replace(/-/g, "")}`;
+
+    return this.transaction(async (q) => {
+      if (request.externalMessageId) {
+        requireBoundedText(request.externalMessageId, "外部消息标识");
+        const inserted = await q.change(
+          "INSERT INTO channel_deliveries(tenant_id,delivery_id,account_id,direction,external_message_id,origin,state,peer_id,reply_to_message_id,created_at,updated_at) VALUES(?,?,?,'inbound',?,'im','delivered',?,?,?,?) ON CONFLICT(tenant_id,account_id,direction,external_message_id) WHERE direction='inbound' AND external_message_id IS NOT NULL DO NOTHING",
+          [
+            tenantId,
+            deliveryId,
+            request.accountId,
+            request.externalMessageId,
+            request.peerId,
+            replyToMessageId,
+            now,
+            now,
+          ],
+        );
+        if (inserted === 0) {
+          const existing = (
+            await q.all<{ delivery_id: string }>(
+              "SELECT delivery_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND external_message_id=?",
+              [tenantId, request.accountId, request.externalMessageId],
+            )
+          )[0];
+          return {
+            inserted: false,
+            deliveryId: existing?.delivery_id ?? deliveryId,
+          };
+        }
+      } else {
+        await q.change(
+          "INSERT INTO channel_deliveries(tenant_id,delivery_id,account_id,direction,external_message_id,origin,state,peer_id,reply_to_message_id,created_at,updated_at) VALUES(?,?,?,'inbound',NULL,'im','delivered',?,?,?,?)",
+          [
+            tenantId,
+            deliveryId,
+            request.accountId,
+            request.peerId,
+            replyToMessageId,
+            now,
+            now,
+          ],
+        );
+      }
+      await q.change(
+        "UPDATE channel_peer_bindings SET last_inbound_at=?,updated_at=? WHERE tenant_id=? AND account_id=? AND scope='owner_dm' AND peer_id=?",
+        [now, now, tenantId, request.accountId, request.peerId],
+      );
+      await q.change(
+        "UPDATE conversations SET updated_at=? WHERE tenant_id=? AND conversation_id=?",
+        [now, tenantId, request.conversationId],
+      );
+      await this.advanceNavigation(q, tenantId, ["conversations", "channels"]);
+      return { inserted: true, deliveryId };
+    });
+  }
+
+  /** Host-only: bind a recorded inbound delivery to its submitted Runtime session and inputId. */
+  async attachInboundDeliveryInputId(
+    tenantId: string,
+    deliveryId: string,
+    runtimeSessionId: string,
+    runtimeInputId: string,
+    now = new Date().toISOString(),
+  ): Promise<void> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(deliveryId, "投递标识", 128);
+    requireId(runtimeSessionId, "会话标识");
+    requireId(runtimeInputId, "输入标识");
+    await this.transaction((q) =>
+      q.change(
+        "UPDATE channel_deliveries SET runtime_session_id=?,runtime_input_id=?,updated_at=? WHERE tenant_id=? AND delivery_id=? AND direction='inbound'",
+        [runtimeSessionId, runtimeInputId, now, tenantId, deliveryId],
+      ),
+    );
+  }
+
+  /** Host-only: find inbound external message ID and gateway reply token associated with a Runtime inputId. */
+  async findInboundDeliveryByInputInternal(
+    tenantId: string,
+    accountId: string,
+    runtimeInputId: string,
+  ): Promise<{
+    externalMessageId: string | null;
+    replyToMessageId: string | null;
+  } | null> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(accountId, "通道账号标识", 128);
+    requireId(runtimeInputId, "输入标识");
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<{
+          external_message_id: string | null;
+          reply_to_message_id: string | null;
+        }>(
+          "SELECT external_message_id, reply_to_message_id FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='inbound' AND runtime_input_id=? LIMIT 1",
+          [tenantId, accountId, runtimeInputId],
+        )
+      )[0];
+      return row
+        ? {
+            externalMessageId: row.external_message_id,
+            replyToMessageId: row.reply_to_message_id,
+          }
+        : null;
+    }, "read");
+  }
+
+  /** Host-only: idempotent outbound delivery reservation keyed by (account, session, sequence). */
+  async beginOutboundChannelDelivery(
+    tenantId: string,
+    request: {
+      accountId: string;
+      runtimeSessionId: string;
+      runtimeInputId: string | null;
+      runtimeEventSeq: number;
+      origin: ChannelDeliveryOrigin;
+      peerId: string;
+      deliveryMode: ChannelOutboundMode;
+      replyToMessageId: string | null;
+      now?: string;
+    },
+  ): Promise<{
+    inserted: boolean;
+    deliveryId: string;
+    state: ChannelDeliveryState;
+  }> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(request.accountId, "通道账号标识", 128);
+    requireId(request.runtimeSessionId, "会话标识");
+    if (request.runtimeInputId !== null)
+      requireId(request.runtimeInputId, "输入标识");
+    if (
+      !Number.isSafeInteger(request.runtimeEventSeq) ||
+      request.runtimeEventSeq < 0
+    )
+      throw new PlatformStorageError("invalid", "出站事件序号无效。");
+    channelOutboundModeSchema.parse(request.deliveryMode);
+    requireBoundedText(request.peerId, "对端标识");
+    const now = request.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const deliveryId = `deliv_${randomUUID().replace(/-/g, "")}`;
+
+    return this.transaction(async (q) => {
+      const inserted = await q.change(
+        "INSERT INTO channel_deliveries(tenant_id,delivery_id,account_id,direction,runtime_session_id,runtime_input_id,runtime_event_seq,origin,state,peer_id,delivery_mode,reply_to_message_id,attempt_count,created_at,updated_at) VALUES(?,?,?,'outbound',?,?,?,?,'pending',?,?,?,0,?,?) ON CONFLICT(tenant_id,account_id,runtime_session_id,runtime_event_seq) WHERE direction='outbound' AND runtime_session_id IS NOT NULL AND runtime_event_seq IS NOT NULL DO NOTHING",
+        [
+          tenantId,
+          deliveryId,
+          request.accountId,
+          request.runtimeSessionId,
+          request.runtimeInputId,
+          request.runtimeEventSeq,
+          request.origin,
+          request.peerId,
+          request.deliveryMode,
+          request.replyToMessageId,
+          now,
+          now,
+        ],
+      );
+      if (inserted === 0) {
+        const existing = (
+          await q.all<{ delivery_id: string; state: string }>(
+            "SELECT delivery_id,state FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='outbound' AND runtime_session_id=? AND runtime_event_seq=?",
+            [
+              tenantId,
+              request.accountId,
+              request.runtimeSessionId,
+              request.runtimeEventSeq,
+            ],
+          )
+        )[0]!;
+        return {
+          inserted: false,
+          deliveryId: existing.delivery_id,
+          state: existing.state as ChannelDeliveryState,
+        };
+      }
+      return { inserted: true, deliveryId, state: "pending" };
+    });
+  }
+
+  /** Host-only: update outbound delivery settlement from gateway receipts or retry scheduling. */
+  async updateChannelDeliveryStateInternal(
+    tenantId: string,
+    deliveryId: string,
+    update: {
+      state: ChannelDeliveryState;
+      errorClass?: string | null;
+      incrementAttempt?: boolean;
+      now?: string;
+    },
+  ): Promise<{
+    accountId: string;
+    runtimeInputId: string | null;
+    runtimeEventSeq: number | null;
+    attemptCount: number;
+    state: ChannelDeliveryState;
+    errorClass: string | null;
+  } | null> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(deliveryId, "投递标识", 128);
+    channelDeliveryStateSchema.parse(update.state);
+    const now = update.now ?? new Date().toISOString();
+    requireIsoTimestamp(now, "时间戳");
+    const cleanError =
+      update.errorClass === undefined
+        ? undefined
+        : update.errorClass === null
+          ? null
+          : update.errorClass.trim().slice(0, 200) || null;
+    return this.transaction(async (q) => {
+      const current = (
+        await q.all<{
+          account_id: string;
+          runtime_input_id: string | null;
+          runtime_event_seq: number | string | null;
+          attempt_count: number | string;
+          error_class: string | null;
+        }>(
+          "SELECT account_id,runtime_input_id,runtime_event_seq,attempt_count,error_class FROM channel_deliveries WHERE tenant_id=? AND delivery_id=?",
+          [tenantId, deliveryId],
+        )
+      )[0];
+      if (!current) return null;
+      const nextAttempts =
+        safeInteger(current.attempt_count, "投递次数") +
+        (update.incrementAttempt ? 1 : 0);
+      const nextError =
+        cleanError === undefined ? current.error_class : cleanError;
+      await q.change(
+        "UPDATE channel_deliveries SET state=?,error_class=?,attempt_count=?,updated_at=? WHERE tenant_id=? AND delivery_id=?",
+        [update.state, nextError, nextAttempts, now, tenantId, deliveryId],
+      );
+      return {
+        accountId: current.account_id,
+        runtimeInputId: current.runtime_input_id,
+        runtimeEventSeq: nullableSafeInteger(
+          current.runtime_event_seq,
+          "投递序号",
+        ),
+        attemptCount: nextAttempts,
+        state: update.state,
+        errorClass: nextError,
+      };
+    });
+  }
+
+  /** Host-only: exact primary-key lookup of a channel delivery for retry/recovery. */
+  async findChannelDeliveryInternal(
+    tenantId: string,
+    deliveryId: string,
+  ): Promise<ChannelDeliveryView | null> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(deliveryId, "投递标识", 128);
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<Parameters<PlatformStore["formatChannelDeliveryRow"]>[0]>(
+          "SELECT delivery_id,account_id,direction,external_message_id,runtime_session_id,runtime_input_id,runtime_event_seq,origin,state,peer_id,delivery_mode,reply_to_message_id,error_class,attempt_count,created_at,updated_at FROM channel_deliveries WHERE tenant_id=? AND delivery_id=?",
+          [tenantId, deliveryId],
+        )
+      )[0];
+      return row ? this.formatChannelDeliveryRow(row) : null;
+    }, "read");
+  }
+
+  /** Host-only: indexed MAX(runtime_event_seq) for gap catch-up on listener attach. */
+  async getLatestOutboundSequenceInternal(
+    tenantId: string,
+    accountId: string,
+    runtimeSessionId: string,
+  ): Promise<number | null> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(accountId, "通道账号标识", 128);
+    requireId(runtimeSessionId, "会话标识");
+    return this.transaction(async (q) => {
+      const row = (
+        await q.all<{ max_seq: number | string | null }>(
+          "SELECT MAX(runtime_event_seq) AS max_seq FROM channel_deliveries WHERE tenant_id=? AND account_id=? AND direction='outbound' AND runtime_session_id=? AND runtime_event_seq IS NOT NULL",
+          [tenantId, accountId, runtimeSessionId],
+        )
+      )[0];
+      return row?.max_seq === undefined || row?.max_seq === null
+        ? null
+        : safeInteger(row.max_seq, "最大出站序号");
+    }, "read");
+  }
+
+  /** Host-only: bounded keyset page of pending/streaming outbound deliveries for startup recovery. */
+  async listPendingChannelDeliveries(
+    tenantId: string,
+    options: {
+      limit?: number;
+      after?: { updatedAt: string; deliveryId: string };
+    } = {},
+  ): Promise<{
+    deliveries: ChannelDeliveryView[];
+    hasMore: boolean;
+    nextCursor: { updatedAt: string; deliveryId: string } | null;
+  }> {
+    requireId(tenantId, "租户标识");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
+      throw new PlatformStorageError("invalid", "未决投递分页大小无效。");
+    const values: Scalar[] = [tenantId];
+    let cursor = "";
+    if (options.after) {
+      requireIsoTimestamp(options.after.updatedAt, "游标时间");
+      requireBoundedText(options.after.deliveryId, "游标投递标识", 128);
+      cursor = " AND (updated_at>? OR (updated_at=? AND delivery_id>?))";
+      values.push(
+        options.after.updatedAt,
+        options.after.updatedAt,
+        options.after.deliveryId,
+      );
+    }
+    values.push(limit + 1);
+    return this.transaction(async (q) => {
+      const rows = await q.all<Parameters<PlatformStore["formatChannelDeliveryRow"]>[0]>(
+        `SELECT delivery_id,account_id,direction,external_message_id,runtime_session_id,runtime_input_id,runtime_event_seq,origin,state,peer_id,delivery_mode,reply_to_message_id,error_class,attempt_count,created_at,updated_at FROM channel_deliveries WHERE tenant_id=? AND state IN ('pending','streaming')${cursor} ORDER BY updated_at ASC, delivery_id ASC LIMIT ?`,
+        values,
+      );
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      const deliveries = slice.map((row) =>
+        this.formatChannelDeliveryRow(row),
+      );
+      const tail = deliveries[deliveries.length - 1];
+      return {
+        deliveries,
+        hasMore,
+        nextCursor:
+          hasMore && tail
+            ? { updatedAt: tail.updatedAt, deliveryId: tail.deliveryId }
+            : null,
+      };
+    }, "read");
   }
 
   async close() {

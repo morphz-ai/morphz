@@ -704,6 +704,25 @@ pub(super) fn is_operator_authorized(state: &AppState, headers: &HeaderMap) -> b
     }
 }
 
+/// Allows an already-authorized trusted-gateway caller to supply the
+/// operator token in `X-Morphz-Operator-Token` for operator-gated per-request
+/// options without overriding `request_principal` to `default_principal()`.
+pub(super) fn is_delegated_operator_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    if is_operator_authorized(state, headers) {
+        return true;
+    }
+    if !is_authorized(state, headers) {
+        return false;
+    }
+    let Some(expected) = state.auth_token.as_deref() else {
+        return false;
+    };
+    headers
+        .get("x-morphz-operator-token")
+        .and_then(|value| value.to_str().ok())
+        == Some(expected)
+}
+
 pub(super) fn token_is_authorized(expected: Option<&str>, headers: &HeaderMap) -> bool {
     let Some(expected) = expected else {
         return true;

@@ -15,6 +15,10 @@ import {
 import { PlatformWorkService } from "../packages/application/src/platform-work-service.js";
 import { platformSchemaSql } from "../packages/platform/src/schema.js";
 import { schemaHash } from "../packages/storage/src/sql.js";
+import {
+  platformV13Sql as priorV13Sql,
+  platformV13Hash,
+} from "./fixtures/platform-schema-history.js";
 
 function countOnly(
   rows: Array<{ projectId: string; count: number; latestActivityAt: string }>,
@@ -33,10 +37,14 @@ test("Platform 生产 schema 与评审 SQL 相同", () => {
 // The v11 DDL is byte-identical to schema.ts at
 // 0f8d8cc7a0e44a5b25ffe4ad3c647dd7aafaa94b after stripping only v12's section.
 // Every earlier fixture continues to use its original structural hash.
-const priorV13Sql = platformSchemaSql.replace(
-  /\n-- BEGIN web-search-settings-v14\n[\s\S]*?-- END web-search-settings-v14\n?$/,
-  "",
-);
+test("Platform 旧 v13 fixture 保留真实前代 DDL 和 hash", () => {
+  assert.notEqual(priorV13Sql, platformSchemaSql);
+  assert.doesNotMatch(priorV13Sql, /channel_accounts/);
+  assert.equal(
+    schemaHash(priorV13Sql),
+    platformV13Hash,
+  );
+});
 const priorV12Sql = priorV13Sql.replace(
   /\n-- BEGIN performance-indexes-v13\n[\s\S]*?-- END performance-indexes-v13\n?$/,
   "",
@@ -127,7 +135,7 @@ test("Platform SQLite 从 v9 增加头像关系，项目原件和空头像跨重
             )
             .get(),
         },
-        { version: 14, schema_sha256: schemaHash(platformSchemaSql) },
+        { version: 15, schema_sha256: schemaHash(platformSchemaSql) },
       );
       assert.deepEqual(
         {
@@ -223,7 +231,7 @@ test(
         )
       ).rows[0];
       assert.deepEqual(version, {
-        version: "14",
+        version: "15",
         schema_sha256: schemaHash(platformSchemaSql),
       });
       const project = (
@@ -326,7 +334,7 @@ test("Platform SQLite 从 v7 增加当前理解视图并保留项目", async () 
             version: number;
           }
         ).version,
-        14,
+        15,
       );
     } finally {
       migrated.close();
@@ -399,7 +407,7 @@ test(
       const result = await admin.query<{ version: string }>(
         `SELECT version FROM "${schema}".platform_schema_version`,
       );
-      assert.equal(Number(result.rows[0]?.version), 14);
+      assert.equal(Number(result.rows[0]?.version), 15);
     } finally {
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
@@ -459,7 +467,7 @@ test("Platform SQLite 从 v6 增加应用窗口关系并保留项目", async () 
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        14,
+        15,
       );
       assert.equal(
         (
@@ -701,7 +709,7 @@ test("Platform SQLite 从 v5 增加团队会话关系，不改已有项目", asy
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        14,
+        15,
       );
       assert.equal(
         (
@@ -980,7 +988,7 @@ test("Platform SQLite 从 v4 原位增加安装包索引，保留既有应用安
             version: number;
           }
         ).version,
-        14,
+        15,
       );
       assert.equal(
         (
@@ -1064,7 +1072,7 @@ test("Platform SQLite 从 v3 增加对象定位索引并保留目录数据", asy
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        14,
+        15,
       );
       assert.equal(
         (
@@ -1141,7 +1149,7 @@ test(
       const version = await admin.query(
         `SELECT version FROM "${schema}".platform_schema_version`,
       );
-      assert.equal(Number(version.rows[0].version), 14);
+      assert.equal(Number(version.rows[0].version), 15);
       const index = await admin.query(
         "SELECT count(*)::integer AS count FROM pg_indexes WHERE schemaname=$1 AND indexname='content_by_app_object'",
         [schema],
@@ -1214,7 +1222,7 @@ test("Platform SQLite 从已存在的 v1 库原位迁移栅栏表且保留项目
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        14,
+        15,
       );
       assert.equal(
         (
@@ -1290,7 +1298,7 @@ test("Platform SQLite 将已有目录迁入事务修订号", async () => {
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        14,
+        15,
       );
     } finally {
       upgraded.close();
@@ -1361,7 +1369,7 @@ async function exerciseNavigationVersion(store: PlatformStore) {
   assert.deepEqual(await version(), {
     projectIds: [],
     catalogVersion: 0,
-    revisions: { projects: 0, conversations: 0, tasks: 0, access: 0 },
+    revisions: { projects: 0, conversations: 0, tasks: 0, access: 0, channels: 0 },
   });
   const personal = await store.ensurePersonalSpaces(alice);
   const afterOnboarding = await version();
@@ -1393,7 +1401,7 @@ async function exerciseNavigationVersion(store: PlatformStore) {
     {
       projectIds: [],
       catalogVersion: 0,
-      revisions: { projects: 0, conversations: 0, tasks: 0, access: 0 },
+      revisions: { projects: 0, conversations: 0, tasks: 0, access: 0, channels: 0 },
     },
   );
 }

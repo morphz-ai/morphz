@@ -15,6 +15,7 @@ import { z, ZodError } from "zod";
 import { DomainError, localAccess } from "../../../packages/core/src/model.js";
 import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
 import type { WorkspaceChange } from "../../../packages/core/src/workspace-changes.js";
+import type { ChannelLiveEvent } from "../../../packages/core/src/channels.js";
 import type { RuntimeStatusFrame } from "../../../packages/core/src/runtime-status-stream.js";
 import { maxPdfBytes } from "../../../packages/core/src/pdf.js";
 import { maxReadingFileBytes } from "../../../packages/core/src/reader.js";
@@ -1818,6 +1819,167 @@ export function createAppServer(
           }
           return;
         }
+        if (url.pathname === "/api/platform/channels/catalog") {
+          platformQuery(url, []);
+          json(res, 200, await business.channelCatalog());
+          return;
+        }
+        if (url.pathname === "/api/platform/channels/accounts") {
+          const query = platformQuery(url, [
+            "conversationId",
+            "limit",
+            "afterUpdatedAt",
+            "afterAccountId",
+          ]);
+          const conversationId = query.value("conversationId");
+          if (conversationId) {
+            if (
+              query.value("limit") !== undefined ||
+              query.value("afterUpdatedAt") !== undefined ||
+              query.value("afterAccountId") !== undefined
+            )
+              throw new DomainError("invalid", "通道查询参数冲突。");
+            json(
+              res,
+              200,
+              await business.getChannelAccount({ conversationId }),
+            );
+            return;
+          }
+          const afterUpdatedAt = query.value("afterUpdatedAt");
+          const afterAccountId = query.value("afterAccountId");
+          if (Boolean(afterUpdatedAt) !== Boolean(afterAccountId))
+            throw new DomainError("invalid", "通道分页游标不完整。");
+          json(
+            res,
+            200,
+            await business.listChannelAccounts({
+              limit: query.number("limit"),
+              ...(afterUpdatedAt && afterAccountId
+                ? { afterUpdatedAt, afterAccountId }
+                : {}),
+            }),
+          );
+          return;
+        }
+        const channelAccountMatch =
+          /^\/api\/platform\/channels\/accounts\/([a-zA-Z0-9._:@-]+)$/.exec(
+            url.pathname,
+          );
+        if (channelAccountMatch) {
+          platformQuery(url, []);
+          const account = await business.getChannelAccount({
+            accountId: decodeURIComponent(channelAccountMatch[1]!),
+          });
+          if (!account) throw new DomainError("not_found", "消息通道不存在。");
+          json(res, 200, account);
+          return;
+        }
+        const channelDeliveriesMatch =
+          /^\/api\/platform\/channels\/accounts\/([a-zA-Z0-9._:@-]+)\/deliveries$/.exec(
+            url.pathname,
+          );
+        if (channelDeliveriesMatch) {
+          const query = platformQuery(url, [
+            "limit",
+            "afterCreatedAt",
+            "afterDeliveryId",
+            "runtimeInputId",
+          ]);
+          const afterCreatedAt = query.value("afterCreatedAt");
+          const afterDeliveryId = query.value("afterDeliveryId");
+          if (Boolean(afterCreatedAt) !== Boolean(afterDeliveryId))
+            throw new DomainError("invalid", "投递记录分页游标不完整。");
+          json(
+            res,
+            200,
+            await business.listChannelDeliveries({
+              accountId: decodeURIComponent(channelDeliveriesMatch[1]!),
+              runtimeInputId: query.value("runtimeInputId"),
+              limit: query.number("limit"),
+              ...(afterCreatedAt && afterDeliveryId
+                ? { afterCreatedAt, afterDeliveryId }
+                : {}),
+            }),
+          );
+          return;
+        }
+        const channelLoginMatch =
+          /^\/api\/platform\/channels\/logins\/([a-zA-Z0-9._:@-]+)$/.exec(
+            url.pathname,
+          );
+        if (channelLoginMatch) {
+          platformQuery(url, []);
+          json(
+            res,
+            200,
+            await business.getChannelLogin({
+              loginId: decodeURIComponent(channelLoginMatch[1]!),
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/api/platform/channels/stream") {
+          const query = platformQuery(url, ["loginId"]);
+          const loginId = query.value("loginId");
+          const controller = new AbortController();
+          let closed = false,
+            dispose: (() => void) | undefined;
+          const close = () => {
+            if (closed) return;
+            closed = true;
+            controller.abort();
+            clearInterval(heartbeat);
+            streams.delete(close);
+            dispose?.();
+            if (!res.destroyed && !res.writableEnded) {
+              if (res.headersSent) res.end();
+              else
+                json(res, 503, {
+                  code: "unavailable",
+                  message: "通道事件流暂不可用，请重新连接。",
+                });
+            }
+          };
+          const heartbeat = setInterval(() => {
+            if (!closed && res.headersSent) res.write(": keepalive\n\n");
+          }, 15_000);
+          res.on("close", close);
+          streams.add(close);
+          const send = (value: ChannelLiveEvent) => {
+            if (closed) return;
+            if (!res.headersSent) {
+              res.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-store, no-transform",
+                "X-Accel-Buffering": "no",
+                Connection: "keep-alive",
+              });
+              res.flushHeaders();
+            }
+            if (res.writableLength > 64 * 1024) {
+              close();
+              return;
+            }
+            res.write(`data: ${JSON.stringify(value)}\n\n`);
+          };
+          try {
+            dispose = await business.observeChannelEvents(
+              { kind: "channels", ...(loginId ? { loginId } : {}) },
+              send,
+              close,
+              controller.signal,
+            );
+            if (closed) dispose();
+          } catch (error) {
+            clearInterval(heartbeat);
+            streams.delete(close);
+            res.off("close", close);
+            if (res.headersSent || res.writableEnded) close();
+            else throw error;
+          }
+          return;
+        }
         if (url.pathname === "/api/platform/workspace/stream") {
           const query = platformQuery(url, ["domains"]);
           const includeDomains = query.value("domains") === "1";
@@ -2319,6 +2481,70 @@ export function createAppServer(
             throw new DomainError("forbidden", "当前连接不能设置本次发送的审批方式。");
           json(res, 202, await business.platformMessage(command));
           return;
+        }
+        if (url.pathname.startsWith("/api/platform/channels/")) {
+          if (
+            req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !==
+            "application/json"
+          ) {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const payload = await jsonBody(req, 64 * 1024);
+          if (url.pathname === "/api/platform/channels/logins") {
+            json(res, 200, await business.startChannelLogin(payload));
+            return;
+          }
+          const verifyMatch =
+            /^\/api\/platform\/channels\/logins\/([a-zA-Z0-9._:@-]+)\/verify-code$/.exec(
+              url.pathname,
+            );
+          if (verifyMatch) {
+            json(
+              res,
+              200,
+              await business.submitChannelVerifyCode({
+                ...(typeof payload === "object" && payload ? payload : {}),
+                loginId: decodeURIComponent(verifyMatch[1]!),
+              }),
+            );
+            return;
+          }
+          const cancelMatch =
+            /^\/api\/platform\/channels\/logins\/([a-zA-Z0-9._:@-]+)\/cancel$/.exec(
+              url.pathname,
+            );
+          if (cancelMatch) {
+            json(
+              res,
+              200,
+              await business.cancelChannelLogin({
+                loginId: decodeURIComponent(cancelMatch[1]!),
+              }),
+            );
+            return;
+          }
+          if (url.pathname === "/api/platform/channels/accounts/update") {
+            json(res, 200, await business.updateChannelAccount(payload));
+            return;
+          }
+          if (url.pathname === "/api/platform/channels/accounts/delete") {
+            json(res, 200, await business.deleteChannelAccount(payload));
+            return;
+          }
+          if (url.pathname === "/api/platform/channels/accounts/claim") {
+            json(res, 200, await business.claimChannelAccountManual(payload));
+            return;
+          }
+          if (url.pathname === "/api/platform/channels/accounts/claim-code") {
+            json(res, 200, await business.regenerateChannelClaimCode(payload));
+            return;
+          }
+          if (url.pathname === "/api/platform/channels/deliveries/retry") {
+            json(res, 200, await business.retryChannelDelivery(payload));
+            return;
+          }
+          throw new DomainError("not_found", "通道操作不存在。");
         }
         if (url.pathname === "/api/platform/conversations/update") {
           if (req.headers["content-type"] !== "application/json") {

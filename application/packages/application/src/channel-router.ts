@@ -1,0 +1,2001 @@
+import { randomInt, randomUUID } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, sep } from "node:path";
+import { ApplicationUnavailable } from "../../core/src/application-api.js";
+import {
+  STATIC_CHANNEL_CATALOG,
+  channelAccountDeleteRequestSchema,
+  channelAccountGetRequestSchema,
+  channelAccountUpdateRequestSchema,
+  channelAccountsListRequestSchema,
+  channelClaimRegenerateRequestSchema,
+  channelDeliveriesListRequestSchema,
+  channelDeliveryRetryRequestSchema,
+  channelKindSchema,
+  channelLoginIdRequestSchema,
+  channelLoginStartRequestSchema,
+  channelManualClaimRequestSchema,
+  channelVerifyCodeRequestSchema,
+  type ChannelAccountView,
+  type ChannelCatalogEntry,
+  type ChannelDeliveryView,
+  type ChannelKind,
+  type ChannelLiveEvent,
+  type ChannelLoginMode,
+  type ChannelLoginSnapshot,
+} from "../../core/src/channels.js";
+import {
+  DomainError,
+  morphzAgentAccess,
+  type AccessContext,
+  type InputAttachment,
+  type Workspace,
+} from "../../core/src/model.js";
+import type { PlatformStore } from "../../platform/src/store.js";
+import {
+  GatewayHttpError,
+  type ChannelGatewaySupervisor,
+  type GatewayLoginStatePayload,
+  type GatewaySseEvent,
+} from "./channel-gateway-supervisor.js";
+import type { HumanPlatformAuthority } from "./human-platform-authority.js";
+import type { MessageAttachmentService } from "./message-attachment-service.js";
+import type { RuntimeBridge } from "./runtime.js";
+
+const MAX_ACTIVE_LOGINS = 64;
+const CLAIM_TTL_MS = 15 * 60 * 1000;
+const MAX_INBOUND_ATTACHMENTS = 8;
+const MAX_INBOUND_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const DEFAULT_RETRY_DELAYS_MS = [2000, 6000, 15000] as const;
+
+const STREAMING_CHANNELS = new Set<ChannelKind>(["feishu", "wecom", "dingtalk"]);
+const TYPING_CHANNELS = new Set<ChannelKind>(["wechat", "telegram", "discord"]);
+
+const CHANNEL_DISPLAY_TITLES: Record<ChannelKind, string> = {
+  wechat: "微信",
+  wecom: "企业微信",
+  feishu: "飞书",
+  dingtalk: "钉钉",
+  telegram: "Telegram",
+  discord: "Discord",
+};
+
+type ActiveLoginEntry = {
+  loginId: string;
+  ownerPrincipalId: string;
+  ownerAccess: AccessContext;
+  channel: ChannelKind;
+  mode: ChannelLoginMode;
+  snapshot: ChannelLoginSnapshot;
+  finalizing?: Promise<void>;
+  accountId?: string;
+  claimCode?: string | null;
+  claimExpiresAt?: string | null;
+  createdAt: number;
+};
+
+type ClaimCacheEntry = {
+  ownerPrincipalId: string;
+  code: string;
+  expiresAtMs: number;
+  expiresAtIso: string;
+};
+
+type StreamThrottleEntry = {
+  lastSentAt: number;
+  lastLen: number;
+  latestText: string;
+  account: ChannelAccountView;
+  rootId: string;
+  replyToMessageId: string | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  inFlight: Promise<void>;
+};
+
+export type ChannelRouterOptions = {
+  platform: PlatformStore;
+  tenantId: string;
+  human: HumanPlatformAuthority;
+  messageAttachments: MessageAttachmentService;
+  runtime: RuntimeBridge;
+  supervisor: ChannelGatewaySupervisor;
+  resolveOwnerAccess: (principalId: string) => AccessContext | null;
+  humanIsCurrent: (access: AccessContext) => boolean | Promise<boolean>;
+  retryDelaysMs?: readonly number[];
+  onError?: (error: unknown, context?: string) => void;
+};
+
+export class ChannelRouter {
+  private stopped = false;
+  private stayRunning = false;
+  private sseDispose: (() => void) | null = null;
+  private sseConnecting: Promise<void> | null = null;
+  private sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSseEventId: string | null = null;
+  private readonly retryDelays: readonly number[];
+
+  private readonly activeLogins = new Map<string, ActiveLoginEntry>();
+  private readonly earlyLoginSnapshots = new Map<string, GatewayLoginStatePayload>();
+  private readonly pendingClaimCodes = new Map<string, ClaimCacheEntry>();
+  private readonly claimHintSentAt = new Map<string, number>();
+  private readonly runtimeListeners = new Map<string, () => void>();
+  private readonly attachingListeners = new Map<string, Promise<void>>();
+  private readonly inputReplyMeta = new Map<
+    string,
+    { replyToMessageId: string | null; replyTurnId: string }
+  >();
+  private readonly approvalNotifiedKeys = new Set<string>();
+  private readonly streamThrottles = new Map<string, StreamThrottleEntry>();
+  private readonly completedStreamRoots = new Set<string>();
+  private readonly deliveryTextCache = new Map<
+    string,
+    { text: string; account: ChannelAccountView; replyToMessageId: string | null }
+  >();
+  private readonly retryTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+  private readonly subscribers = new Set<{
+    ownerPrincipalId: string;
+    loginId?: string;
+    emit: (event: ChannelLiveEvent) => void;
+    close: () => void;
+  }>();
+
+  readonly diagnostics = {
+    ignoredUnclaimed: 0,
+    ignoredNonOwner: 0,
+    ignoredGroupV1: 0,
+    deduplicatedInbound: 0,
+    deduplicatedOutbound: 0,
+    rejectedAttachments: 0,
+    approvalsNotified: 0,
+  };
+
+  constructor(private readonly options: ChannelRouterOptions) {
+    this.retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  }
+
+  shouldStayRunning(): boolean {
+    return (
+      !this.stopped &&
+      (this.stayRunning || this.activeLogins.size > 0)
+    );
+  }
+
+  async start(): Promise<void> {
+    if (this.stopped) return;
+    const hasAccounts = await this.options.platform.hasActiveChannelAccounts(
+      this.options.tenantId,
+    );
+    if (!hasAccounts) {
+      this.stayRunning = false;
+      return;
+    }
+    this.stayRunning = true;
+    await this.ensureGatewayAndEvents();
+    await this.startRunnableAccountsAndListeners();
+    await this.recoverPendingDeliveries();
+  }
+
+  async handleSupervisorReady(): Promise<void> {
+    if (this.stopped || !this.shouldStayRunning()) return;
+    try {
+      await this.ensureGatewayAndEvents();
+      await this.startRunnableAccountsAndListeners();
+    } catch (error) {
+      this.options.onError?.(error, "handleSupervisorReady");
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.stayRunning = false;
+    if (this.sseReconnectTimer) {
+      clearTimeout(this.sseReconnectTimer);
+      this.sseReconnectTimer = null;
+    }
+    if (this.sseDispose) {
+      this.sseDispose();
+      this.sseDispose = null;
+    }
+    for (const dispose of this.runtimeListeners.values()) {
+      dispose();
+    }
+    this.runtimeListeners.clear();
+    this.attachingListeners.clear();
+    for (const entry of this.streamThrottles.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    this.streamThrottles.clear();
+    this.completedStreamRoots.clear();
+    for (const timer of this.retryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.retryTimers.clear();
+    this.pendingClaimCodes.clear();
+    this.claimHintSentAt.clear();
+    for (const sub of [...this.subscribers]) {
+      sub.close();
+    }
+    this.subscribers.clear();
+    await this.options.supervisor.stop();
+  }
+
+  /** Static capability catalog safe to query when 0 accounts exist (no spawn). */
+  async catalog(): Promise<{
+    available: boolean;
+    unavailableReason?: string;
+    channels: ChannelCatalogEntry[];
+  }> {
+    const availability = this.options.supervisor.availability();
+    if (!availability.available) {
+      return {
+        available: false,
+        unavailableReason: availability.reason,
+        channels: [...STATIC_CHANNEL_CATALOG],
+      };
+    }
+    if (this.options.supervisor.isRunning()) {
+      try {
+        const live = await this.options.supervisor.listSupportedChannels();
+        const filtered = live
+          .filter((entry) => channelKindSchema.safeParse(entry.name).success)
+          .map((entry) => ({
+            ...entry,
+            requires_owner_claim: entry.name !== "wechat",
+          }));
+        if (filtered.length > 0) {
+          return {
+            available: true,
+            channels: filtered,
+          };
+        }
+      } catch {
+        // Fall back to static registry when gateway is restarting.
+      }
+    }
+    return {
+      available: true,
+      channels: [...STATIC_CHANNEL_CATALOG],
+    };
+  }
+
+  async listAccounts(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ) {
+    const req = channelAccountsListRequestSchema.parse(raw ?? {});
+    return this.options.human.withSession(access, assertActive, async (actor) => {
+      const page = await this.options.platform.listChannelAccounts(actor, {
+        limit: req.limit,
+        ...(req.afterUpdatedAt && req.afterAccountId
+          ? {
+              after: {
+                updatedAt: req.afterUpdatedAt,
+                accountId: req.afterAccountId,
+              },
+            }
+          : {}),
+      });
+      return {
+        accounts: page.accounts.map((acc) => this.enrichClaimCode(acc)),
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      };
+    });
+  }
+
+  async getAccount(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelAccountView | null> {
+    const req = channelAccountGetRequestSchema.parse(raw);
+    return this.options.human.withSession(access, assertActive, async (actor) => {
+      const account = await this.options.platform.getChannelAccount(actor, req);
+      return account ? this.enrichClaimCode(account) : null;
+    });
+  }
+
+  async updateAccount(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelAccountView> {
+    const req = channelAccountUpdateRequestSchema.parse(raw);
+    const updated = await this.options.human.withSession(
+      access,
+      assertActive,
+      (actor) =>
+        this.options.platform.updateChannelAccountSettings(actor, req),
+    );
+    if (req.paused !== undefined) {
+      if (req.paused) {
+        this.disposeRuntimeListener(updated.accountId);
+        if (this.options.supervisor.isRunning()) {
+          await this.options.supervisor
+            .stopAccount(updated.channel, updated.externalAccountId)
+            .catch(() => {});
+        }
+        const stillHasActive =
+          await this.options.platform.hasActiveChannelAccounts(
+            this.options.tenantId,
+          );
+        if (!stillHasActive) {
+          this.stayRunning = false;
+        }
+      } else {
+        this.stayRunning = true;
+        await this.ensureGatewayAndEvents();
+        await this.options.supervisor
+          .startAccount(updated.channel, updated.externalAccountId)
+          .catch(async (err) => {
+            await this.handleStatusUpdate(
+              updated.channel,
+              updated.externalAccountId,
+              "error",
+              err instanceof Error ? err.message : "启动失败",
+            );
+          });
+        await this.attachRuntimeOutboundListener({
+          ...updated,
+          ownerPrincipalId: access.principalId,
+        });
+      }
+    }
+    return this.enrichClaimCode(updated);
+  }
+
+  async deleteAccount(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ) {
+    const req = channelAccountDeleteRequestSchema.parse(raw);
+    const result = await this.options.human.withSession(
+      access,
+      assertActive,
+      (actor) => this.options.platform.deleteChannelAccount(actor, req),
+    );
+    this.pendingClaimCodes.delete(result.accountId);
+    this.clearClaimHintsForAccount(result.accountId);
+    this.disposeRuntimeListener(result.accountId);
+    if (this.options.supervisor.isRunning()) {
+      await this.options.supervisor
+        .deleteAccount(result.channel, result.externalAccountId)
+        .catch(() => {});
+    }
+    const stillHasActive = await this.options.platform.hasActiveChannelAccounts(
+      this.options.tenantId,
+    );
+    if (!stillHasActive && this.activeLogins.size === 0) {
+      this.stayRunning = false;
+      if (this.sseDispose) {
+        this.sseDispose();
+        this.sseDispose = null;
+      }
+      await this.options.supervisor.stop();
+    }
+    return result;
+  }
+
+  async claimManual(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelAccountView> {
+    const req = channelManualClaimRequestSchema.parse(raw);
+    const runtimePrincipalId = this.options.runtime.usesTrustedGateway
+      ? this.options.runtime.principalId(access.principalId)
+      : access.principalId;
+    const claimed = await this.options.human.withSession(
+      access,
+      assertActive,
+      (actor) =>
+        this.options.platform.claimChannelAccountManual(actor, {
+          ...req,
+          runtimePrincipalId,
+        }),
+    );
+    this.pendingClaimCodes.delete(claimed.accountId);
+    this.broadcastToOwner(access.principalId, {
+      type: "owner_claimed",
+      accountId: claimed.accountId,
+      channel: claimed.channel,
+      ownerPeerId: claimed.ownerPeerId!,
+      conversationId: claimed.conversationId,
+      projectId: claimed.projectId,
+    });
+    return this.enrichClaimCode(claimed);
+  }
+
+  async regenerateClaimCode(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelAccountView> {
+    const req = channelClaimRegenerateRequestSchema.parse(raw);
+    const code = String(randomInt(100000, 1000000));
+    const expiresAtMs = Date.now() + CLAIM_TTL_MS;
+    const expiresAtIso = new Date(expiresAtMs).toISOString();
+    const updated = await this.options.human.withSession(
+      access,
+      assertActive,
+      (actor) =>
+        this.options.platform.regenerateChannelClaimCode(actor, {
+          ...req,
+          claimCode: code,
+          claimExpiresAt: expiresAtIso,
+        }),
+    );
+    this.pendingClaimCodes.set(updated.accountId, {
+      ownerPrincipalId: access.principalId,
+      code,
+      expiresAtMs,
+      expiresAtIso,
+    });
+    return this.enrichClaimCode(updated);
+  }
+
+  async startLogin(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelLoginSnapshot> {
+    const req = channelLoginStartRequestSchema.parse(raw);
+    return this.options.human.withSession(access, assertActive, async () => {
+      this.stayRunning = true;
+      await this.ensureGatewayAndEvents();
+      const rawSnap = await this.options.supervisor.startLogin({
+        channel: req.channel,
+        mode: req.mode,
+        ...(req.credentials ? { credentials: req.credentials } : {}),
+      });
+      const earlyRaw = this.earlyLoginSnapshots.get(rawSnap.login_id);
+      this.earlyLoginSnapshots.delete(rawSnap.login_id);
+      const chosenRaw =
+        earlyRaw && rawSnap.status === "starting" ? earlyRaw : rawSnap;
+      const snapshot = this.mapGatewayLoginSnapshot(chosenRaw);
+      while (this.activeLogins.size >= MAX_ACTIVE_LOGINS) {
+        const oldestKey = this.activeLogins.keys().next().value;
+        if (!oldestKey) break;
+        this.activeLogins.delete(oldestKey);
+      }
+      const entry: ActiveLoginEntry = {
+        loginId: snapshot.loginId,
+        ownerPrincipalId: access.principalId,
+        ownerAccess: { ...access },
+        channel: req.channel,
+        mode: req.mode,
+        snapshot,
+        createdAt: Date.now(),
+      };
+      this.activeLogins.set(snapshot.loginId, entry);
+      if (chosenRaw.status === "confirmed") {
+        await this.finalizeConfirmedLogin(entry, chosenRaw);
+      } else if (earlyRaw) {
+        this.broadcastToOwner(
+          entry.ownerPrincipalId,
+          { type: "login_update", snapshot: entry.snapshot },
+          entry.loginId,
+        );
+      }
+      return entry.snapshot;
+    });
+  }
+
+  async getLogin(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelLoginSnapshot> {
+    const req = channelLoginIdRequestSchema.parse(raw);
+    return this.options.human.withSession(access, assertActive, async () => {
+      const entry = this.requireOwnedLogin(access, req.loginId);
+      if (
+        ["confirmed", "expired", "cancelled", "failed"].includes(
+          entry.snapshot.status,
+        ) &&
+        (!entry.finalizing || entry.accountId)
+      ) {
+        return entry.snapshot;
+      }
+      const rawSnap = await this.options.supervisor.getLogin(req.loginId);
+      entry.snapshot = this.mergeConfirmedFields(
+        this.mapGatewayLoginSnapshot(rawSnap),
+        entry,
+      );
+      if (rawSnap.status === "confirmed") {
+        await this.finalizeConfirmedLogin(entry, rawSnap);
+      }
+      return entry.snapshot;
+    });
+  }
+
+  async submitVerifyCode(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelLoginSnapshot> {
+    const req = channelVerifyCodeRequestSchema.parse(raw);
+    return this.options.human.withSession(access, assertActive, async () => {
+      const entry = this.requireOwnedLogin(access, req.loginId);
+      const rawSnap = await this.options.supervisor.submitVerifyCode(
+        req.loginId,
+        req.code,
+      );
+      entry.snapshot = this.mergeConfirmedFields(
+        this.mapGatewayLoginSnapshot(rawSnap),
+        entry,
+      );
+      if (rawSnap.status === "confirmed") {
+        await this.finalizeConfirmedLogin(entry, rawSnap);
+      }
+      return entry.snapshot;
+    });
+  }
+
+  async cancelLogin(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelLoginSnapshot> {
+    const req = channelLoginIdRequestSchema.parse(raw);
+    return this.options.human.withSession(access, assertActive, async () => {
+      const entry = this.requireOwnedLogin(access, req.loginId);
+      try {
+        const rawSnap = await this.options.supervisor.cancelLogin(req.loginId);
+        entry.snapshot = this.mapGatewayLoginSnapshot(rawSnap);
+      } catch (err) {
+        if (err instanceof GatewayHttpError && err.status === 404) {
+          entry.snapshot = {
+            ...entry.snapshot,
+            status: "cancelled",
+          };
+        } else {
+          throw err;
+        }
+      }
+      this.activeLogins.delete(req.loginId);
+      return entry.snapshot;
+    });
+  }
+
+  async listDeliveries(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<{
+    deliveries: ChannelDeliveryView[];
+    hasMore: boolean;
+    nextCursor: { createdAt: string; deliveryId: string } | null;
+  }> {
+    const req = channelDeliveriesListRequestSchema.parse(raw);
+    return this.options.human.withSession(access, assertActive, (actor) =>
+      this.options.platform.listChannelDeliveries(actor, {
+        accountId: req.accountId,
+        runtimeInputId: req.runtimeInputId,
+        limit: req.limit,
+        ...(req.afterCreatedAt && req.afterDeliveryId
+          ? {
+              after: {
+                createdAt: req.afterCreatedAt,
+                deliveryId: req.afterDeliveryId,
+              },
+            }
+          : {}),
+      }),
+    );
+  }
+
+  async retryDelivery(
+    access: AccessContext,
+    raw: unknown,
+    assertActive: () => void = () => {},
+  ): Promise<ChannelDeliveryView> {
+    const req = channelDeliveryRetryRequestSchema.parse(raw);
+    return this.options.human.withSession(access, assertActive, async (actor) => {
+      const account = await this.options.platform.getChannelAccount(actor, {
+        accountId: req.accountId,
+      });
+      if (!account) throw new DomainError("not_found", "消息通道不存在。");
+      if (!account.ownerPeerId)
+        throw new DomainError("conflict", "通道尚未完成本人认领。");
+      if (account.status === "paused")
+        throw new DomainError("conflict", "通道处于暂停状态，请先恢复连接。");
+
+      const delivery = await this.options.platform.findChannelDeliveryInternal(
+        this.options.tenantId,
+        req.deliveryId,
+      );
+      if (!delivery || delivery.accountId !== account.accountId)
+        throw new DomainError("not_found", "投递记录不存在。");
+      if (delivery.direction !== "outbound")
+        throw new DomainError("invalid", "仅支持重推出站消息。");
+      if (delivery.state === "delivered") return delivery;
+
+      let text: string | null =
+        this.deliveryTextCache.get(delivery.deliveryId)?.text ?? null;
+      if (!text && delivery.runtimeEventSeq !== null) {
+        const fetched = await this.options.runtime.readChannelEventForRetry(
+          account.projectId,
+          account.conversationId,
+          delivery.runtimeEventSeq,
+          access,
+        );
+        text = fetched?.text ?? null;
+      }
+      if (!text)
+        throw new ApplicationUnavailable(
+          "未能从 Runtime 读取原回复内容。",
+        );
+
+      await this.options.platform.updateChannelDeliveryStateInternal(
+        this.options.tenantId,
+        delivery.deliveryId,
+        { state: "pending", errorClass: null },
+      );
+
+      await this.dispatchOutboundToGateway(
+        account,
+        delivery.deliveryId,
+        account.ownerPeerId,
+        delivery.deliveryMode ?? "final_reply",
+        text,
+        delivery.replyToMessageId,
+        null,
+        true,
+      );
+
+      return (await this.options.platform.findChannelDeliveryInternal(
+        this.options.tenantId,
+        delivery.deliveryId,
+      ))!;
+    });
+  }
+
+  observeEvents(
+    access: AccessContext,
+    scope: { loginId?: string },
+    emit: (event: ChannelLiveEvent) => void,
+    onClose: () => void,
+    signal?: AbortSignal,
+  ): () => void {
+    const entry = {
+      ownerPrincipalId: access.principalId,
+      loginId: scope.loginId,
+      emit,
+      close: () => {
+        if (!this.subscribers.has(entry)) return;
+        this.subscribers.delete(entry);
+        signal?.removeEventListener("abort", onAbort);
+        onClose();
+      },
+    };
+    const onAbort = () => entry.close();
+    if (signal?.aborted) {
+      onClose();
+      return () => {};
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    this.subscribers.add(entry);
+    emit({ type: "connected" });
+    return () => entry.close();
+  }
+
+  private enrichClaimCode(account: ChannelAccountView): ChannelAccountView {
+    if (account.ownerPeerId) return { ...account, claimCode: null };
+    const cached = this.pendingClaimCodes.get(account.accountId);
+    if (!cached || Date.now() > cached.expiresAtMs) {
+      if (cached) this.pendingClaimCodes.delete(account.accountId);
+      return { ...account, claimCode: null };
+    }
+    return {
+      ...account,
+      claimCode: cached.code,
+      claimExpiresAt: cached.expiresAtIso,
+    };
+  }
+
+  private requireOwnedLogin(
+    access: AccessContext,
+    loginId: string,
+  ): ActiveLoginEntry {
+    const entry = this.activeLogins.get(loginId);
+    if (!entry) throw new DomainError("not_found", "登录会话不存在或已过期。");
+    if (entry.ownerPrincipalId !== access.principalId)
+      throw new DomainError("forbidden", "无权访问该通道登录会话。");
+    return entry;
+  }
+
+  private mapGatewayLoginSnapshot(
+    raw: GatewayLoginStatePayload,
+  ): ChannelLoginSnapshot {
+    switch (raw.status) {
+      case "qr_ready":
+        return {
+          loginId: raw.login_id,
+          channel: raw.channel,
+          mode: raw.mode,
+          status: raw.status,
+          qrUrl: raw.qr_url,
+          ...(raw.page_url ? { pageUrl: raw.page_url } : {}),
+          expiresInSecs: raw.expires_in_secs,
+        };
+      case "scanned":
+        return {
+          loginId: raw.login_id,
+          channel: raw.channel,
+          mode: raw.mode,
+          status: raw.status,
+          ...(raw.hint ? { hint: raw.hint } : {}),
+        };
+      case "verify_code_required":
+        return {
+          loginId: raw.login_id,
+          channel: raw.channel,
+          mode: raw.mode,
+          status: raw.status,
+          retry: raw.retry,
+        };
+      case "confirmed":
+        return {
+          loginId: raw.login_id,
+          channel: raw.channel,
+          mode: raw.mode,
+          status: raw.status,
+          externalAccountId: raw.external_account_id,
+          ...(raw.display_name ? { displayName: raw.display_name } : {}),
+          ...(raw.owner_peer_id ? { ownerPeerId: raw.owner_peer_id } : {}),
+        };
+      case "failed":
+        return {
+          loginId: raw.login_id,
+          channel: raw.channel,
+          mode: raw.mode,
+          status: raw.status,
+          message: raw.message,
+        };
+      default:
+        return {
+          loginId: raw.login_id,
+          channel: raw.channel,
+          mode: raw.mode,
+          status: raw.status,
+        };
+    }
+  }
+
+  private mergeConfirmedFields(
+    next: ChannelLoginSnapshot,
+    entry: ActiveLoginEntry,
+  ): ChannelLoginSnapshot {
+    if (next.status !== "confirmed" || !entry.accountId) return next;
+    return {
+      ...next,
+      accountId: entry.accountId,
+      conversationId: entry.snapshot.conversationId,
+      projectId: entry.snapshot.projectId,
+      claimCode: entry.claimCode ?? null,
+      claimExpiresAt: entry.claimExpiresAt ?? null,
+    };
+  }
+
+  private broadcastToOwner(
+    ownerPrincipalId: string,
+    event: ChannelLiveEvent,
+    loginId?: string,
+  ) {
+    for (const sub of [...this.subscribers]) {
+      if (sub.ownerPrincipalId !== ownerPrincipalId) continue;
+      if (sub.loginId && loginId && sub.loginId !== loginId) continue;
+      try {
+        sub.emit(event);
+      } catch {
+        sub.close();
+      }
+    }
+  }
+
+  private async ensureGatewayAndEvents(): Promise<void> {
+    if (this.stopped) return;
+    await this.options.supervisor.ensureRunning();
+    if (this.sseDispose || this.stopped) return;
+    if (this.sseConnecting) return this.sseConnecting;
+    this.sseConnecting = this.options.supervisor
+      .subscribeEvents({
+        lastEventId: this.lastSseEventId,
+        onEvent: async (id, event) => {
+          if (id) this.lastSseEventId = id;
+          try {
+            await this.handleGatewayEvent(event);
+          } catch (err) {
+            this.options.onError?.(err, `gatewayEvent:${event.type}`);
+          }
+        },
+        onDisconnect: () => {
+          this.sseDispose = null;
+          if (!this.stopped && this.shouldStayRunning()) {
+            if (!this.sseReconnectTimer) {
+              this.sseReconnectTimer = setTimeout(() => {
+                this.sseReconnectTimer = null;
+                void this.ensureGatewayAndEvents().catch((err) =>
+                  this.options.onError?.(err, "sseReconnect"),
+                );
+              }, 1500);
+              this.sseReconnectTimer.unref?.();
+            }
+          }
+        },
+      })
+      .then((dispose) => {
+        if (this.stopped) {
+          dispose();
+          return;
+        }
+        this.sseDispose = dispose;
+      })
+      .finally(() => {
+        this.sseConnecting = null;
+      });
+    return this.sseConnecting;
+  }
+
+  private async startRunnableAccountsAndListeners(): Promise<void> {
+    let cursor: string | undefined;
+    for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+      if (this.stopped) return;
+      const page = await this.options.platform.listRunnableChannelAccounts(
+        this.options.tenantId,
+        { limit: 50, afterAccountId: cursor },
+      );
+      for (const account of page.accounts) {
+        if (this.stopped) return;
+        try {
+          await this.options.supervisor.startAccount(
+            account.channel,
+            account.externalAccountId,
+          );
+        } catch (error) {
+          await this.handleStatusUpdate(
+            account.channel,
+            account.externalAccountId,
+            "error",
+            error instanceof Error ? error.message : "通道启动失败",
+          );
+        }
+        await this.attachRuntimeOutboundListener(account);
+      }
+      if (!page.hasMore || !page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+  }
+
+  private async recoverPendingDeliveries(): Promise<void> {
+    let after: { updatedAt: string; deliveryId: string } | undefined;
+    for (let pageIndex = 0; pageIndex < 10; pageIndex++) {
+      if (this.stopped) return;
+      const page = await this.options.platform.listPendingChannelDeliveries(
+        this.options.tenantId,
+        { limit: 50, after },
+      );
+      for (const item of page.deliveries) {
+        if (this.stopped) return;
+        if (
+          item.direction !== "outbound" ||
+          item.runtimeEventSeq === null ||
+          !item.peerId
+        ) {
+          continue;
+        }
+        // Lookup owning account safely via internal account lookup.
+        const accounts = await this.findAccountByIdInternal(item.accountId);
+        if (
+          !accounts ||
+          accounts.status === "paused" ||
+          !accounts.ownerPeerId ||
+          !accounts.autoReply
+        ) {
+          continue;
+        }
+        const ownerAccess = this.options.resolveOwnerAccess(
+          accounts.ownerPrincipalId,
+        );
+        if (!ownerAccess || !(await this.options.humanIsCurrent(ownerAccess))) {
+          continue;
+        }
+        try {
+          const eventData = await this.options.runtime.readChannelEventForRetry(
+            accounts.projectId,
+            accounts.conversationId,
+            item.runtimeEventSeq,
+            ownerAccess,
+          );
+          if (!eventData) {
+            await this.options.platform.updateChannelDeliveryStateInternal(
+              this.options.tenantId,
+              item.deliveryId,
+              { state: "failed", errorClass: "runtime_event_missing" },
+            );
+            continue;
+          }
+          await this.dispatchOutboundToGateway(
+            accounts,
+            item.deliveryId,
+            item.peerId,
+            item.deliveryMode ??
+              (eventData.kind === "error" ? "error_notice" : "final_reply"),
+            eventData.text,
+            item.replyToMessageId,
+            null,
+            false,
+          );
+        } catch (err) {
+          this.options.onError?.(err, `recoverPendingDeliveries:${item.deliveryId}`);
+        }
+      }
+      if (!page.hasMore || !page.nextCursor) break;
+      after = page.nextCursor;
+    }
+  }
+
+  private async findAccountByIdInternal(accountId: string) {
+    return this.options.platform.getChannelAccountInternal(
+      this.options.tenantId,
+      accountId,
+    );
+  }
+
+  private async handleGatewayEvent(event: GatewaySseEvent): Promise<void> {
+    if (this.stopped) return;
+    switch (event.type) {
+      case "login_update": {
+        const entry = this.activeLogins.get(event.login_id);
+        if (!entry) {
+          this.earlyLoginSnapshots.set(event.login_id, event);
+          while (this.earlyLoginSnapshots.size > 32) {
+            this.earlyLoginSnapshots.delete(
+              this.earlyLoginSnapshots.keys().next().value!,
+            );
+          }
+          return;
+        }
+        entry.snapshot = this.mergeConfirmedFields(
+          this.mapGatewayLoginSnapshot(event),
+          entry,
+        );
+        if (event.status === "confirmed") {
+          await this.finalizeConfirmedLogin(entry, event);
+        } else {
+          this.broadcastToOwner(
+            entry.ownerPrincipalId,
+            { type: "login_update", snapshot: entry.snapshot },
+            entry.loginId,
+          );
+        }
+        return;
+      }
+      case "account_status": {
+        await this.handleStatusUpdate(
+          event.channel,
+          event.external_account_id,
+          event.status,
+          event.last_error ?? null,
+        );
+        return;
+      }
+      case "inbound_message": {
+        await this.handleInboundMessage(event);
+        return;
+      }
+      case "delivery_receipt": {
+        await this.handleDeliveryReceipt(event);
+        return;
+      }
+    }
+  }
+
+  private async finalizeConfirmedLogin(
+    entry: ActiveLoginEntry,
+    confirmed: Extract<GatewayLoginStatePayload, { status: "confirmed" }>,
+  ): Promise<void> {
+    if (entry.accountId) return;
+    if (entry.finalizing) return entry.finalizing;
+
+    entry.finalizing = (async () => {
+      if (!(await this.options.humanIsCurrent(entry.ownerAccess))) {
+        throw new DomainError("forbidden", "登录用户身份已失效。");
+      }
+      const runtimePrincipalId = this.options.runtime.usesTrustedGateway
+        ? this.options.runtime.principalId(entry.ownerAccess.principalId)
+        : entry.ownerAccess.principalId;
+
+      await this.options.human.withSession(
+        entry.ownerAccess,
+        () => {},
+        async (actor) => {
+          await this.options.platform.ensureOwnerBootstrapIdentity(actor, {
+            runtimePrincipalId,
+            providerKind: this.options.runtime.isTeamWorkspace
+              ? "team"
+              : "local",
+          });
+        },
+      );
+
+      let ownerPeerId: string | null = confirmed.owner_peer_id ?? null;
+      if (!ownerPeerId && confirmed.channel === "wechat") {
+        // Personal iLink WeChat bot is owned by the scanned user ID itself.
+        ownerPeerId = confirmed.external_account_id;
+      }
+      let claimCode: string | null = null;
+      let claimExpiresAt: string | null = null;
+      let expiresAtMs = 0;
+      if (!ownerPeerId) {
+        claimCode = String(randomInt(100000, 1000000));
+        expiresAtMs = Date.now() + CLAIM_TTL_MS;
+        claimExpiresAt = new Date(expiresAtMs).toISOString();
+      }
+
+      const trimmedDisplayName = confirmed.display_name?.trim();
+
+      const account = await this.options.human.withSession(
+        entry.ownerAccess,
+        () => {},
+        async (actor) => {
+          let displayLabel = trimmedDisplayName || "";
+          if (!displayLabel) {
+            const page = await this.options.platform.listChannelAccounts(actor, {
+              limit: 50,
+            });
+            const existing = page.accounts.find(
+              (acc) =>
+                acc.channel === confirmed.channel &&
+                acc.externalAccountId === confirmed.external_account_id,
+            );
+            if (existing?.displayName.trim()) {
+              displayLabel = existing.displayName;
+            } else {
+              const baseTitle = CHANNEL_DISPLAY_TITLES[confirmed.channel];
+              const usedNames = new Set(
+                page.accounts.map((acc) => acc.displayName.trim()),
+              );
+              if (!usedNames.has(baseTitle)) {
+                displayLabel = baseTitle;
+              } else {
+                let index = 2;
+                while (usedNames.has(`${baseTitle} ${index}`)) {
+                  index += 1;
+                }
+                displayLabel = `${baseTitle} ${index}`;
+              }
+            }
+          }
+          return this.options.platform.ensureChannelAccount(actor, {
+            channel: confirmed.channel,
+            externalAccountId: confirmed.external_account_id,
+            displayName: displayLabel,
+            credentialRef: confirmed.credential_file,
+            runtimePrincipalId,
+            ownerPeerId,
+            ownerPeerName: confirmed.display_name ?? null,
+            claimCode,
+            claimExpiresAt,
+          });
+        },
+      );
+
+      if (claimCode && claimExpiresAt) {
+        this.pendingClaimCodes.set(account.accountId, {
+          ownerPrincipalId: entry.ownerPrincipalId,
+          code: claimCode,
+          expiresAtMs,
+          expiresAtIso: claimExpiresAt,
+        });
+      } else {
+        this.pendingClaimCodes.delete(account.accountId);
+      }
+
+      entry.accountId = account.accountId;
+      entry.claimCode = claimCode;
+      entry.claimExpiresAt = claimExpiresAt;
+      entry.snapshot = {
+        ...entry.snapshot,
+        status: "confirmed",
+        accountId: account.accountId,
+        conversationId: account.conversationId,
+        projectId: account.projectId,
+        ...(ownerPeerId ? { ownerPeerId } : {}),
+        claimCode,
+        claimExpiresAt,
+      };
+      this.stayRunning = true;
+
+      try {
+        await this.options.supervisor.startAccount(
+          account.channel,
+          account.externalAccountId,
+        );
+      } catch (err) {
+        await this.handleStatusUpdate(
+          account.channel,
+          account.externalAccountId,
+          "error",
+          err instanceof Error ? err.message : "启动通道失败",
+        );
+      }
+
+      await this.attachRuntimeOutboundListener({
+        ...account,
+        ownerPrincipalId: entry.ownerPrincipalId,
+      });
+
+      this.broadcastToOwner(
+        entry.ownerPrincipalId,
+        { type: "login_update", snapshot: entry.snapshot },
+        entry.loginId,
+      );
+      this.broadcastToOwner(entry.ownerPrincipalId, {
+        type: "account_status",
+        accountId: account.accountId,
+        channel: account.channel,
+        status: account.status,
+        lastError: account.lastError,
+      });
+    })().catch((err) => {
+      this.options.onError?.(err, `finalizeConfirmedLogin:${entry.loginId}`);
+      entry.snapshot = {
+        ...entry.snapshot,
+        status: "failed",
+        message: err instanceof Error ? err.message : "完成通道绑定失败。",
+      };
+      this.broadcastToOwner(
+        entry.ownerPrincipalId,
+        { type: "login_update", snapshot: entry.snapshot },
+        entry.loginId,
+      );
+    });
+
+    return entry.finalizing;
+  }
+
+  private async handleStatusUpdate(
+    channel: ChannelKind,
+    externalAccountId: string,
+    status: Exclude<ChannelAccountView["status"], "paused">,
+    lastError: string | null,
+  ): Promise<void> {
+    const account =
+      await this.options.platform.findActiveChannelAccountByExternal(
+        this.options.tenantId,
+        channel,
+        externalAccountId,
+      );
+    if (!account) return;
+    const result =
+      await this.options.platform.updateChannelAccountStatusInternal(
+        this.options.tenantId,
+        account.accountId,
+        status,
+        lastError,
+      );
+    if (result?.changed) {
+      this.broadcastToOwner(result.ownerPrincipalId, {
+        type: "account_status",
+        accountId: account.accountId,
+        channel: result.channel,
+        status: result.status,
+        lastError: result.lastError,
+      });
+    }
+  }
+
+  private async handleInboundMessage(
+    msg: Extract<GatewaySseEvent, { type: "inbound_message" }>,
+  ): Promise<void> {
+    const account =
+      await this.options.platform.findActiveChannelAccountByExternal(
+        this.options.tenantId,
+        msg.channel,
+        msg.external_account_id,
+      );
+    if (!account || account.status === "paused") return;
+
+    const ownerAccess = this.options.resolveOwnerAccess(
+      account.ownerPrincipalId,
+    );
+    if (!ownerAccess || !(await this.options.humanIsCurrent(ownerAccess))) {
+      return;
+    }
+
+    // Step A: Owner claim handling when waiting for first 6-digit claim DM.
+    if (!account.ownerPeerId) {
+      if (msg.chat_kind !== "dm") {
+        this.diagnostics.ignoredUnclaimed += 1;
+        return;
+      }
+      const match = /^(?:\/bind\s+)?(\d{6})$/i.exec(msg.text.trim());
+      if (!match) {
+        this.diagnostics.ignoredUnclaimed += 1;
+        await this.sendUnclaimedClaimHint(
+          account,
+          msg,
+          "尚未完成本人验证，请直接发送 Morphz 客户端中显示的 6 位数字验证码（支持直接发送 6 位数字或 /bind 验证码）。",
+          15_000,
+        );
+        return;
+      }
+      const runtimePrincipalId = this.options.runtime.usesTrustedGateway
+        ? this.options.runtime.principalId(ownerAccess.principalId)
+        : ownerAccess.principalId;
+      const claimResult =
+        await this.options.platform.claimChannelAccountOwner(
+          this.options.tenantId,
+          {
+            accountId: account.accountId,
+            peerId: msg.peer_id,
+            peerName: msg.peer_name ?? null,
+            runtimePrincipalId,
+            verifiedBy: "claim_code",
+            claimCode: match[1]!,
+          },
+        );
+      if (!claimResult.claimed) {
+        this.diagnostics.ignoredUnclaimed += 1;
+        const hintText =
+          claimResult.reason === "expired" ||
+          claimResult.reason === "no_claim_pending"
+            ? "验证码已失效，请在 Morphz 客户端点击「刷新验证码」后重新发送给我。"
+            : "验证码不正确，请核对 Morphz 客户端中最新的 6 位数字验证码后重试。";
+        await this.sendUnclaimedClaimHint(account, msg, hintText, 3_000);
+        return;
+      }
+      this.pendingClaimCodes.delete(account.accountId);
+      this.clearClaimHintsForAccount(account.accountId);
+      this.broadcastToOwner(account.ownerPrincipalId, {
+        type: "owner_claimed",
+        accountId: account.accountId,
+        channel: account.channel,
+        ownerPeerId: msg.peer_id,
+        conversationId: account.conversationId,
+        projectId: account.projectId,
+      });
+      await this.options.supervisor
+        .deliverOutbound({
+          delivery_id: `claim_ack_${randomUUID().slice(0, 12)}`,
+          channel: account.channel,
+          external_account_id: account.externalAccountId,
+          peer_id: msg.peer_id,
+          chat_kind: "dm",
+          mode: "proactive_text",
+          text: "已绑定 Morphz 个人对话，现在可以直接在这里向我发消息了。",
+          ...(msg.reply_turn_id
+            ? { reply_to_message_id: msg.reply_turn_id }
+            : {}),
+        })
+        .catch(() => {});
+      return;
+    }
+
+    // Step B: V1 strict isolation — reject groups and non-owner peers before DB delivery or Runtime.
+    if (!account.allowGroups && msg.chat_kind !== "dm") {
+      this.diagnostics.ignoredGroupV1 += 1;
+      return;
+    }
+    if (!account.allowExternalPeers && msg.peer_id !== account.ownerPeerId) {
+      this.diagnostics.ignoredNonOwner += 1;
+      return;
+    }
+
+    // Step C: Ensure background Runtime listener is attached before submitting input.
+    await this.attachRuntimeOutboundListener(account);
+
+    // Step D: Inbound idempotency check in Platform ledger.
+    const inbound = await this.options.platform.recordInboundChannelDelivery(
+      this.options.tenantId,
+      {
+        accountId: account.accountId,
+        conversationId: account.conversationId,
+        peerId: msg.peer_id,
+        externalMessageId: msg.external_message_id ?? null,
+        replyToMessageId: msg.reply_turn_id || null,
+      },
+    );
+    if (!inbound.inserted) {
+      this.diagnostics.deduplicatedInbound += 1;
+      return;
+    }
+
+    // Step E: Stage inbound attachments strictly confined under supervisor.dataDir.
+    const attachments: InputAttachment[] = [];
+    if (msg.attachments.length > 0) {
+      let dataRootReal: string;
+      try {
+        dataRootReal = realpathSync(this.options.supervisor.dataDir);
+      } catch {
+        dataRootReal = this.options.supervisor.dataDir;
+      }
+      for (const att of msg.attachments.slice(0, MAX_INBOUND_ATTACHMENTS)) {
+        if (
+          att.size_bytes !== undefined &&
+          att.size_bytes > MAX_INBOUND_ATTACHMENT_BYTES
+        ) {
+          this.diagnostics.rejectedAttachments += 1;
+          continue;
+        }
+        try {
+          const resolvedAttPath = realpathSync(att.path);
+          if (
+            resolvedAttPath !== dataRootReal &&
+            !resolvedAttPath.startsWith(dataRootReal + sep)
+          ) {
+            this.diagnostics.rejectedAttachments += 1;
+            continue;
+          }
+          const bytes = readFileSync(resolvedAttPath);
+          if (
+            bytes.byteLength === 0 ||
+            bytes.byteLength > MAX_INBOUND_ATTACHMENT_BYTES
+          ) {
+            this.diagnostics.rejectedAttachments += 1;
+            continue;
+          }
+          const safeName = (
+            basename(att.filename || resolvedAttPath) || "attachment"
+          ).slice(0, 180);
+          const stored = await this.options.human.withSession(
+            ownerAccess,
+            () => {},
+            (actor) =>
+              this.options.messageAttachments.upload(
+                actor,
+                safeName,
+                bytes,
+                att.mime,
+              ),
+          );
+          attachments.push({
+            assetId: stored.assetId,
+            name: safeName,
+            mime: stored.mime,
+          });
+        } catch {
+          this.diagnostics.rejectedAttachments += 1;
+        }
+      }
+    }
+
+    const parts: string[] = [];
+    if (msg.quoted_preview?.trim()) {
+      parts.push(`> ${msg.quoted_preview.trim().replace(/\n+/g, "\n> ")}`);
+    }
+    if (msg.text.trim()) {
+      parts.push(msg.text.trim());
+    }
+    const body = parts.join("\n\n").slice(0, 30000);
+    if (!body && attachments.length === 0) return;
+
+    // Step F: Best-effort typing/thinking notification before submitting to Runtime
+    // so the placeholder bubble is queued strictly ahead of progress/final replies.
+    if (
+      account.autoReply &&
+      (TYPING_CHANNELS.has(account.channel) ||
+        STREAMING_CHANNELS.has(account.channel))
+    ) {
+      await this.options.supervisor
+        .deliverOutbound({
+          delivery_id: `typing_${randomUUID().slice(0, 12)}`,
+          channel: account.channel,
+          external_account_id: account.externalAccountId,
+          peer_id: msg.peer_id,
+          chat_kind: "dm",
+          mode: "typing",
+          ...(msg.reply_turn_id
+            ? { reply_to_message_id: msg.reply_turn_id }
+            : {}),
+        })
+        .catch(() => {});
+    }
+
+    // Step G: Submit input into the account's dedicated named conversation in Runtime.
+    const inputId = `chin_${randomUUID().replace(/-/g, "")}`;
+    const inputRecord: Workspace["inputs"][number] = {
+      id: inputId,
+      projectId: account.projectId,
+      conversationId: account.conversationId,
+      artifactId: null,
+      artifactRevision: null,
+      selection: "",
+      body,
+      ...(attachments.length ? { attachments } : {}),
+      author: ownerAccess,
+      targetActantId: morphzAgentAccess.actantId,
+      status: "recorded",
+      channelOrigin: {
+        channel: account.channel,
+        accountId: account.accountId,
+        ...(msg.peer_name ? { peerName: msg.peer_name.slice(0, 180) } : {}),
+      },
+      createdAt: new Date().toISOString(),
+    };
+
+    const sessionId = this.options.runtime.channelSessionId(
+      account.projectId,
+      account.conversationId,
+    );
+    this.inputReplyMeta.set(inputId, {
+      replyToMessageId: msg.external_message_id ?? null,
+      replyTurnId: msg.reply_turn_id,
+    });
+    while (this.inputReplyMeta.size > 512) {
+      const oldest = this.inputReplyMeta.keys().next().value;
+      if (!oldest) break;
+      this.inputReplyMeta.delete(oldest);
+    }
+
+    await this.options.platform.attachInboundDeliveryInputId(
+      this.options.tenantId,
+      inbound.deliveryId,
+      sessionId,
+      inputId,
+    );
+
+    await this.options.runtime.as(ownerAccess, () =>
+      this.options.runtime.enqueuePlatformInput(inputRecord),
+    );
+  }
+
+  private async attachRuntimeOutboundListener(
+    account: ChannelAccountView & { ownerPrincipalId: string },
+  ): Promise<void> {
+    if (this.stopped || account.status === "paused") return;
+    if (this.runtimeListeners.has(account.accountId)) return;
+    const inflight = this.attachingListeners.get(account.accountId);
+    if (inflight) return inflight;
+
+    const promise = (async () => {
+      const ownerAccess = this.options.resolveOwnerAccess(
+        account.ownerPrincipalId,
+      );
+      if (!ownerAccess || !(await this.options.humanIsCurrent(ownerAccess))) {
+        return;
+      }
+      const sessionId = this.options.runtime.channelSessionId(
+        account.projectId,
+        account.conversationId,
+      );
+      const latestSeq =
+        await this.options.platform.getLatestOutboundSequenceInternal(
+          this.options.tenantId,
+          account.accountId,
+          sessionId,
+        );
+
+      const dispose = await this.options.runtime.observeChannelSession(
+        {
+          projectId: account.projectId,
+          conversationId: account.conversationId,
+          ...(latestSeq !== null ? { initialCursor: latestSeq } : {}),
+        },
+        ownerAccess,
+        {
+          onStreamDelta: async (delta) => {
+            if (this.stopped) return;
+            if (!STREAMING_CHANNELS.has(account.channel)) return;
+            const liveAccount =
+              await this.options.platform.findActiveChannelAccountByConversationInternal(
+                this.options.tenantId,
+                account.conversationId,
+              );
+            if (
+              !liveAccount ||
+              liveAccount.status === "paused" ||
+              !liveAccount.autoReply ||
+              !liveAccount.ownerPeerId
+            ) {
+              return;
+            }
+            const meta = delta.inputId
+              ? this.inputReplyMeta.get(delta.inputId)
+              : undefined;
+            this.scheduleStreamProgressChunk(
+              liveAccount,
+              delta.rootId,
+              delta.text,
+              meta?.replyTurnId ?? null,
+            );
+          },
+          onFinalOutput: async (output) => {
+            if (this.stopped) return;
+            await this.finishStreamThrottle(account.accountId, output.rootId);
+            const liveAccount =
+              await this.options.platform.findActiveChannelAccountByConversationInternal(
+                this.options.tenantId,
+                account.conversationId,
+              );
+            if (
+              !liveAccount ||
+              liveAccount.status === "paused" ||
+              !liveAccount.ownerPeerId ||
+              !liveAccount.autoReply
+            ) {
+              return;
+            }
+            if (output.origin === "morphz_ui" && !liveAccount.syncUiReplies) {
+              return;
+            }
+            let replyToMessageId: string | null = null;
+            if (output.inputId) {
+              const cached = this.inputReplyMeta.get(output.inputId);
+              if (cached) {
+                replyToMessageId = cached.replyTurnId || null;
+              } else {
+                const inboundRec =
+                  await this.options.platform.findInboundDeliveryByInputInternal(
+                    this.options.tenantId,
+                    liveAccount.accountId,
+                    output.inputId,
+                  );
+                replyToMessageId = inboundRec?.replyToMessageId ?? null;
+              }
+            }
+            const mode =
+              output.kind === "error" ? "error_notice" : "final_reply";
+            const reserved =
+              await this.options.platform.beginOutboundChannelDelivery(
+                this.options.tenantId,
+                {
+                  accountId: liveAccount.accountId,
+                  runtimeSessionId: output.sessionId,
+                  runtimeInputId: output.inputId,
+                  runtimeEventSeq: output.sequence,
+                  origin: output.origin,
+                  peerId: liveAccount.ownerPeerId,
+                  deliveryMode: mode,
+                  replyToMessageId,
+                },
+              );
+            if (!reserved.inserted) {
+              this.diagnostics.deduplicatedOutbound += 1;
+              return;
+            }
+            await this.dispatchOutboundToGateway(
+              liveAccount,
+              reserved.deliveryId,
+              liveAccount.ownerPeerId,
+              mode,
+              output.text,
+              replyToMessageId,
+              STREAMING_CHANNELS.has(liveAccount.channel) ? output.rootId : null,
+              false,
+            );
+          },
+          onApprovalRequired: async (approval) => {
+            if (this.stopped) return;
+            const dedupKey = `${account.accountId}:${approval.eventId}`;
+            if (this.approvalNotifiedKeys.has(dedupKey)) return;
+            const liveAccount =
+              await this.options.platform.findActiveChannelAccountByConversationInternal(
+                this.options.tenantId,
+                account.conversationId,
+              );
+            if (
+              !liveAccount ||
+              liveAccount.status === "paused" ||
+              !liveAccount.ownerPeerId ||
+              !liveAccount.autoReply
+            ) {
+              return;
+            }
+            this.approvalNotifiedKeys.add(dedupKey);
+            while (this.approvalNotifiedKeys.size > 512) {
+              this.approvalNotifiedKeys.delete(
+                this.approvalNotifiedKeys.values().next().value!,
+              );
+            }
+            this.diagnostics.approvalsNotified += 1;
+            const cachedMeta = approval.inputId
+              ? this.inputReplyMeta.get(approval.inputId)
+              : undefined;
+            await this.options.supervisor
+              .deliverOutbound({
+                delivery_id: `appr_${randomUUID().slice(0, 12)}`,
+                channel: liveAccount.channel,
+                external_account_id: liveAccount.externalAccountId,
+                peer_id: liveAccount.ownerPeerId,
+                chat_kind: "dm",
+                mode: "proactive_text",
+                text: "Morphz 需要你在客户端确认一项操作授权后继续。",
+                ...(cachedMeta?.replyTurnId
+                  ? { reply_to_message_id: cachedMeta.replyTurnId }
+                  : {}),
+              })
+              .catch(() => {});
+          },
+        },
+        (error) =>
+          this.options.onError?.(
+            error,
+            `observeChannelSession:${account.accountId}`,
+          ),
+      );
+
+      if (this.stopped) {
+        dispose();
+        return;
+      }
+      this.runtimeListeners.set(account.accountId, dispose);
+    })().finally(() => {
+      this.attachingListeners.delete(account.accountId);
+    });
+
+    this.attachingListeners.set(account.accountId, promise);
+    return promise;
+  }
+
+  private disposeRuntimeListener(accountId: string) {
+    const dispose = this.runtimeListeners.get(accountId);
+    if (dispose) {
+      this.runtimeListeners.delete(accountId);
+      dispose();
+    }
+    const prefix = `${accountId}:`;
+    for (const [key, entry] of this.streamThrottles) {
+      if (key.startsWith(prefix)) {
+        if (entry.timer) clearTimeout(entry.timer);
+        this.streamThrottles.delete(key);
+      }
+    }
+    for (const key of this.completedStreamRoots) {
+      if (key.startsWith(prefix)) {
+        this.completedStreamRoots.delete(key);
+      }
+    }
+  }
+
+  private async finishStreamThrottle(accountId: string, rootId: string) {
+    const key = `${accountId}:${rootId}`;
+    this.completedStreamRoots.add(key);
+    while (this.completedStreamRoots.size > 256) {
+      const oldest = this.completedStreamRoots.values().next().value;
+      if (!oldest) break;
+      this.completedStreamRoots.delete(oldest);
+    }
+    const entry = this.streamThrottles.get(key);
+    if (entry) {
+      if (entry.timer) clearTimeout(entry.timer);
+      this.streamThrottles.delete(key);
+      await entry.inFlight.catch(() => {});
+    }
+  }
+
+  private scheduleStreamProgressChunk(
+    account: ChannelAccountView,
+    rootId: string,
+    text: string,
+    replyToMessageId: string | null,
+  ) {
+    const key = `${account.accountId}:${rootId}`;
+    if (this.completedStreamRoots.has(key)) return;
+    let entry = this.streamThrottles.get(key);
+    const now = Date.now();
+    if (!entry) {
+      while (this.streamThrottles.size >= 200) {
+        const oldestKey = this.streamThrottles.keys().next().value!;
+        const oldest = this.streamThrottles.get(oldestKey);
+        if (oldest?.timer) clearTimeout(oldest.timer);
+        this.streamThrottles.delete(oldestKey);
+      }
+      entry = {
+        lastSentAt: 0,
+        lastLen: 0,
+        latestText: text,
+        account,
+        rootId,
+        replyToMessageId,
+        timer: null,
+        inFlight: Promise.resolve(),
+      };
+      this.streamThrottles.set(key, entry);
+    }
+    entry.latestText = text;
+    entry.account = account;
+    entry.replyToMessageId = replyToMessageId;
+
+    const flush = () => {
+      const cur = this.streamThrottles.get(key);
+      if (!cur || this.stopped || this.completedStreamRoots.has(key)) return;
+      cur.timer = null;
+      if (!cur.account.ownerPeerId || cur.latestText.length === cur.lastLen) {
+        return;
+      }
+      cur.lastSentAt = Date.now();
+      cur.lastLen = cur.latestText.length;
+      const chunkText = cur.latestText;
+      const accountSnapshot = cur.account;
+      const rootIdSnapshot = cur.rootId;
+      const replyToSnapshot = cur.replyToMessageId;
+      cur.inFlight = cur.inFlight
+        .catch(() => {})
+        .then(async () => {
+          if (this.stopped || this.completedStreamRoots.has(key)) return;
+          await this.options.supervisor.deliverOutbound({
+            delivery_id: `prog_${randomUUID().slice(0, 12)}`,
+            channel: accountSnapshot.channel,
+            external_account_id: accountSnapshot.externalAccountId,
+            peer_id: accountSnapshot.ownerPeerId!,
+            chat_kind: "dm",
+            mode: "progress_chunk",
+            text: chunkText,
+            thread_key: rootIdSnapshot,
+            ...(replyToSnapshot
+              ? { reply_to_message_id: replyToSnapshot }
+              : {}),
+          });
+        })
+        .catch(() => {});
+    };
+
+    const elapsed = now - entry.lastSentAt;
+    const deltaChars = text.length - entry.lastLen;
+    if (
+      entry.lastSentAt === 0 ||
+      (elapsed >= 500 && deltaChars >= 40) ||
+      deltaChars >= 160
+    ) {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      flush();
+    } else if (!entry.timer) {
+      entry.timer = setTimeout(flush, Math.max(50, 500 - elapsed));
+      entry.timer.unref?.();
+    }
+  }
+
+  private async dispatchOutboundToGateway(
+    account: ChannelAccountView,
+    deliveryId: string,
+    peerId: string,
+    mode: ChannelDeliveryView["deliveryMode"],
+    text: string,
+    replyToMessageId: string | null,
+    threadKey: string | null,
+    rethrowOnFailure: boolean,
+  ): Promise<void> {
+    this.deliveryTextCache.set(deliveryId, {
+      text,
+      account,
+      replyToMessageId,
+    });
+    while (this.deliveryTextCache.size > 256) {
+      this.deliveryTextCache.delete(
+        this.deliveryTextCache.keys().next().value!,
+      );
+    }
+
+    try {
+      await this.options.supervisor.deliverOutbound({
+        delivery_id: deliveryId,
+        channel: account.channel,
+        external_account_id: account.externalAccountId,
+        peer_id: peerId,
+        chat_kind: "dm",
+        mode: mode ?? "final_reply",
+        text,
+        ...(threadKey ? { thread_key: threadKey } : {}),
+        ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
+      });
+    } catch (error) {
+      const errorClass =
+        error instanceof GatewayHttpError && error.status === 409
+          ? "account_not_running"
+          : "gateway_dispatch_failed";
+      const updated =
+        await this.options.platform.updateChannelDeliveryStateInternal(
+          this.options.tenantId,
+          deliveryId,
+          {
+            state: "failed",
+            errorClass,
+            incrementAttempt: true,
+          },
+        );
+      if (updated) {
+        this.broadcastToOwner(
+          await this.ownerOfAccount(account.accountId),
+          {
+            type: "delivery_receipt",
+            accountId: updated.accountId,
+            deliveryId,
+            runtimeInputId: updated.runtimeInputId,
+            runtimeEventSeq: updated.runtimeEventSeq,
+            state: "failed",
+            errorClass: updated.errorClass,
+          },
+        );
+      }
+      if (rethrowOnFailure) {
+        if (error instanceof GatewayHttpError && error.status === 409) {
+          throw new DomainError("conflict", error.message);
+        }
+        throw new ApplicationUnavailable(
+          error instanceof Error ? error.message : "投递到消息网关失败。",
+        );
+      }
+    }
+  }
+
+  private clearClaimHintsForAccount(accountId: string): void {
+    const prefix = `${accountId}:`;
+    for (const key of this.claimHintSentAt.keys()) {
+      if (key.startsWith(prefix)) {
+        this.claimHintSentAt.delete(key);
+      }
+    }
+  }
+
+  private async sendUnclaimedClaimHint(
+    account: ChannelAccountView,
+    msg: Extract<GatewaySseEvent, { type: "inbound_message" }>,
+    text: string,
+    cooldownMs: number,
+  ): Promise<void> {
+    const key = `${account.accountId}:${msg.peer_id}`;
+    const now = Date.now();
+    const lastSent = this.claimHintSentAt.get(key);
+    if (lastSent !== undefined && now - lastSent < cooldownMs) {
+      return;
+    }
+    if (this.claimHintSentAt.has(key)) {
+      this.claimHintSentAt.delete(key);
+    }
+    this.claimHintSentAt.set(key, now);
+    while (this.claimHintSentAt.size > 256) {
+      const oldest = this.claimHintSentAt.keys().next().value;
+      if (!oldest) break;
+      this.claimHintSentAt.delete(oldest);
+    }
+    await this.options.supervisor
+      .deliverOutbound({
+        delivery_id: `claim_hint_${randomUUID().slice(0, 12)}`,
+        channel: account.channel,
+        external_account_id: account.externalAccountId,
+        peer_id: msg.peer_id,
+        chat_kind: "dm",
+        mode: "proactive_text",
+        text,
+        ...(msg.reply_turn_id
+          ? { reply_to_message_id: msg.reply_turn_id }
+          : {}),
+      })
+      .catch(() => {});
+  }
+
+  private async ownerOfAccount(accountId: string): Promise<string> {
+    const found = await this.findAccountByIdInternal(accountId);
+    return found?.ownerPrincipalId ?? "";
+  }
+
+  private async handleDeliveryReceipt(
+    receipt: Extract<GatewaySseEvent, { type: "delivery_receipt" }>,
+  ): Promise<void> {
+    const state =
+      receipt.status === "delivered"
+        ? "delivered"
+        : receipt.status === "quarantined"
+          ? "quarantined"
+          : "failed";
+    const updated =
+      await this.options.platform.updateChannelDeliveryStateInternal(
+        this.options.tenantId,
+        receipt.delivery_id,
+        {
+          state,
+          errorClass: receipt.reason_class ?? null,
+          incrementAttempt: receipt.status === "retryable_failed",
+        },
+      );
+    if (!updated) return;
+
+    const ownerPrincipalId =
+      this.deliveryTextCache.get(receipt.delivery_id)?.account
+        ? await this.ownerOfAccount(updated.accountId)
+        : await this.ownerOfAccount(updated.accountId);
+
+    if (ownerPrincipalId) {
+      this.broadcastToOwner(ownerPrincipalId, {
+        type: "delivery_receipt",
+        accountId: updated.accountId,
+        deliveryId: receipt.delivery_id,
+        runtimeInputId: updated.runtimeInputId,
+        runtimeEventSeq: updated.runtimeEventSeq,
+        state: updated.state,
+        errorClass: updated.errorClass,
+      });
+    }
+
+    if (receipt.status === "delivered" || receipt.status === "quarantined") {
+      // Delivered or quarantined (permanent error): clear retry timer & never auto-retry.
+      const pendingTimer = this.retryTimers.get(receipt.delivery_id);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        this.retryTimers.delete(receipt.delivery_id);
+      }
+      if (receipt.status === "delivered") {
+        this.deliveryTextCache.delete(receipt.delivery_id);
+      }
+      return;
+    }
+
+    // Retryable failure: bounded backoff up to `retryDelays.length` attempts.
+    if (
+      !this.stopped &&
+      updated.attemptCount <= this.retryDelays.length &&
+      !this.retryTimers.has(receipt.delivery_id)
+    ) {
+      const delayMs =
+        this.retryDelays[
+          Math.min(
+            Math.max(0, updated.attemptCount - 1),
+            this.retryDelays.length - 1,
+          )
+        ] ?? 2000;
+      const timer = setTimeout(async () => {
+        this.retryTimers.delete(receipt.delivery_id);
+        if (this.stopped) return;
+        try {
+          const delivery =
+            await this.options.platform.findChannelDeliveryInternal(
+              this.options.tenantId,
+              receipt.delivery_id,
+            );
+          if (!delivery || delivery.state !== "failed") return;
+          const account = await this.findAccountByIdInternal(delivery.accountId);
+          if (
+            !account ||
+            account.status === "paused" ||
+            !account.ownerPeerId ||
+            !account.autoReply
+          ) {
+            return;
+          }
+          let text =
+            this.deliveryTextCache.get(delivery.deliveryId)?.text ?? null;
+          if (!text && delivery.runtimeEventSeq !== null) {
+            const ownerAccess = this.options.resolveOwnerAccess(
+              account.ownerPrincipalId,
+            );
+            if (ownerAccess) {
+              const evt = await this.options.runtime.readChannelEventForRetry(
+                account.projectId,
+                account.conversationId,
+                delivery.runtimeEventSeq,
+                ownerAccess,
+              );
+              text = evt?.text ?? null;
+            }
+          }
+          if (!text) return;
+          await this.dispatchOutboundToGateway(
+            account,
+            delivery.deliveryId,
+            account.ownerPeerId,
+            delivery.deliveryMode ?? "final_reply",
+            text,
+            delivery.replyToMessageId,
+            null,
+            false,
+          );
+        } catch (err) {
+          this.options.onError?.(err, `retryTimer:${receipt.delivery_id}`);
+        }
+      }, delayMs);
+      timer.unref?.();
+      this.retryTimers.set(receipt.delivery_id, timer);
+    }
+  }
+}

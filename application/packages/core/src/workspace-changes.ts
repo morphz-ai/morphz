@@ -18,6 +18,7 @@ export const workspaceChangeDomainSchema = z.enum([
   "runtime",
   "ocr",
   "composer-preferences",
+  "channels",
 ]);
 
 export type WorkspaceChangeDomain = z.infer<typeof workspaceChangeDomainSchema>;
@@ -43,3 +44,12 @@ export const workspaceChangeWithDomainsSchema = z
 
 export type WorkspaceChange = z.infer<typeof workspaceChangeWithDomainsSchema>;
 export type WorkspaceChangeScope = z.infer<typeof workspaceChangeScopeSchema>;
+
+export const channelEventsScopeSchema = z
+  .object({
+    kind: z.literal("channels"),
+    loginId: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
+export type ChannelEventsScope = z.infer<typeof channelEventsScopeSchema>;
