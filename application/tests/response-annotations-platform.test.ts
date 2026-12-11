@@ -228,7 +228,7 @@ test("new ordinary/follow-up inputs inherit the Runtime setting; explicit choice
     assert.ok("response_annotations" in explicit.activation);
     assert.equal(explicit.activation.response_annotations, mode);
   }
-  assert.equal(ordinary.activation.dispatch_mode, "interrupt");
+  assert.equal(ordinary.activation.dispatch_mode, "parallel");
   assert.equal(ordinary.activation.model_alias, "fixture-model");
   const followUp = workInputRequest({
     ...input,

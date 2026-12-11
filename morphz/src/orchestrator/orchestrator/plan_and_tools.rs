@@ -433,6 +433,36 @@ impl Orchestrator {
         route: PlanExecutionRoute,
         program: crate::sexpr_eval::Program,
     ) -> PlanExecutionResult<serde_json::Value> {
+        // Plan runners may resume in a new task or after restart. Recover the
+        // permission choice from the same accepted root as the Evaluation.
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("Yao Plan requires a persistent ThreadStore")?;
+        let mode = match session_store
+            .get_thread_activation(&route.activation_id)
+            .await?
+        {
+            Some(activation) => crate::permission::request_permission_mode(
+                self.context_engine
+                    .find_event(&route.context_id, &activation.root_turn_id)
+                    .await?,
+            )?,
+            None => None,
+        };
+        crate::permission::CURRENT_REQUEST_PERMISSION_MODE
+            .scope(
+                (route.session_id.clone(), mode),
+                Box::pin(self.execute_durable_plan_in_scope(route, program)),
+            )
+            .await
+    }
+
+    async fn execute_durable_plan_in_scope(
+        &self,
+        route: PlanExecutionRoute,
+        program: crate::sexpr_eval::Program,
+    ) -> PlanExecutionResult<serde_json::Value> {
         let store = self
             .plan_store
             .as_ref()
@@ -3029,7 +3059,12 @@ impl Orchestrator {
                 } else {
                     None
                 };
-            let handle = tokio::spawn(crate::sexpr_eval::CURRENT_HARNESS_ENTRY_SOURCE.scope(task_harness_entry_source, async move {
+            let request_permission = crate::permission::CURRENT_REQUEST_PERMISSION_MODE
+                .try_with(|(scope, mode)| mode.filter(|_| scope == &session_id))
+                .ok()
+                .flatten();
+            let permission_scope = (session_id.clone(), request_permission);
+            let task = crate::sexpr_eval::CURRENT_HARNESS_ENTRY_SOURCE.scope(task_harness_entry_source, async move {
                 crate::sexpr_eval::CURRENT_HARNESS_TYPES
                     .scope(task_harness_types, async move {
                         crate::sexpr_eval::CURRENT_HARNESS_FUNCTIONS
@@ -3513,7 +3548,11 @@ impl Orchestrator {
                     .await
                     })
                     .await
-            }));
+            });
+            let handle = tokio::spawn(
+                crate::permission::CURRENT_REQUEST_PERMISSION_MODE
+                    .scope(permission_scope, Box::pin(task)),
+            );
             tasks.push(SpawnedToolTask { handle, metadata });
         }
 

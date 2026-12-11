@@ -45,6 +45,8 @@ export const liveMessageSchema = z.object({
     .optional(),
   streaming: z.boolean().optional(),
   incomplete: z.boolean().optional(),
+  interrupted: z.boolean().optional(),
+  streamOutputId: z.string().optional(),
   truncated: z.boolean().optional(),
   publicationKey: z.string().optional(),
   /** The physical stream explicitly named by Runtime's semantic outcome. */
@@ -225,6 +227,7 @@ export class LiveConversationProjection {
       message: {
         ...this.base(event),
         id: `stream:${attempt}`,
+        streamOutputId: draft.output_id,
         text,
         publicationKey: attempt,
         streaming: !incomplete,
@@ -353,6 +356,7 @@ export class LiveConversationProjection {
         "chat/reply",
         "chat/no_reply",
         "chat/cancelled",
+        "runtime/dialogue_interrupted",
         "chat/runtime_error",
         "session/io_state",
         "runtime/thread_result",
@@ -391,6 +395,27 @@ export class LiveConversationProjection {
             if (attempt) attempt.closed = true;
           }
         }
+      return;
+    }
+    if (e.topic === "runtime/dialogue_interrupted") {
+      const root = str(p.root_turn_id);
+      if (root) this.cancelledRoots.add(root);
+      if (attemptId && str(p.text)) {
+        this.attempts.delete(attemptId);
+        this.resolved.add(attemptId);
+        this.replaced.add(attemptId);
+        const id = `publication:${attemptId}`;
+        this.messages.delete(`stream:${attemptId}`);
+        this.messages.set(id, {
+          ...this.base(e),
+          id,
+          createdAt: str(p.first_visible_at) || e.timestamp,
+          publicationKey: attemptId,
+          text: str(p.text),
+          incomplete: true,
+          interrupted: true,
+        });
+      }
       return;
     }
     if (e.topic === "runtime/model_public_output") {

@@ -849,8 +849,11 @@ test.describe("触控执行设置", () => {
       f.reset,
       f.slider,
       f.control.locator(".composer-reasoning-heading"),
-    ])
-      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    ]) {
+      const height = (await control.boundingBox())!.height;
+      // Chromium reports fractional translations on the animated sheet.
+      expect(Math.round(height * 100) / 100).toBeGreaterThanOrEqual(44);
+    }
     await expect(f.control.locator(".composer-reasoning-heading")).toHaveCSS(
       "-webkit-tap-highlight-color",
       "rgba(0, 0, 0, 0)",

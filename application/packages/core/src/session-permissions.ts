@@ -99,6 +99,7 @@ export const sessionPermissionsSnapshotSchema = z.object({
     ready: z.boolean(),
     reason: z.string().nullable(),
   }),
+  suggestedTargetId: z.string().optional(),
   targets: z.array(sessionExecutionTargetSchema).default([]),
 });
 export type SessionPermissionsSnapshot = z.infer<

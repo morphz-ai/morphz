@@ -4,6 +4,7 @@ pub mod data;
 pub mod evaluation;
 pub mod fence;
 pub(crate) mod file_lock;
+pub(crate) mod interruption;
 pub(crate) mod lane_activity;
 pub mod native;
 pub(crate) mod output;
@@ -49,7 +50,11 @@ pub fn event_message(event: &crate::event::Event) -> Option<Message> {
 pub fn standard_chat_event(event: &crate::event::Event) -> Option<Message> {
     if event.payload.contains_key("session_io")
         || event.payload.contains_key("io_message")
-        || !(event.event_type == crate::event::TYPE_USER_MESSAGE || event.topic == "chat/reply")
+        || !(event.event_type == crate::event::TYPE_USER_MESSAGE
+            || matches!(
+                event.topic.as_str(),
+                "chat/reply" | "runtime/dialogue_interrupted"
+            ))
     {
         return None;
     }
@@ -309,7 +314,26 @@ impl InputContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct VisibleReply {
+    pub output_id: String,
+    pub bytes: usize,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConditionalInterrupt {
+    pub client_message_id: String,
+    pub visible_reply: Option<VisibleReply>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Activation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupt_if_pending: Option<ConditionalInterrupt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<crate::permission::PermissionMode>,
     /// Optional caller-owned response contract. Omission preserves the old
     /// request bytes and resolves the configured default only at acceptance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -328,6 +352,8 @@ pub struct Activation {
 impl Default for Activation {
     fn default() -> Self {
         Self {
+            interrupt_if_pending: None,
+            permission_mode: None,
             response_annotations: None,
             mode: evaluate(),
             dispatch_mode: None,
@@ -675,12 +701,42 @@ impl Registry {
                 ));
             }
         }
+        if let Some(interrupt) = request.activation.interrupt_if_pending.as_ref() {
+            let valid_id =
+                |id: &str| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control);
+            if request.lane.is_some()
+                || request.activation.input_destination.is_some()
+                || request.activation.dispatch_mode
+                    != Some(crate::memory::MessageDispatchMode::Interrupt)
+                || !valid_id(&interrupt.client_message_id)
+                || interrupt.client_message_id == request.client_message_id
+                || interrupt.visible_reply.as_ref().is_some_and(|reply| {
+                    !valid_id(&reply.output_id)
+                        || reply.bytes == 0
+                        || reply.bytes > stream::MAX_DRAFT_BYTES
+                        || reply.sha256.len() != 64
+                        || !reply.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                return Err(IoError::new(
+                    "invalid_content_syntax",
+                    "Invalid conditional interruption",
+                ));
+            }
+        }
+        if request.activation.permission_mode == Some(crate::permission::PermissionMode::Custom) {
+            return Err(IoError::new(
+                "invalid_content_syntax",
+                "Choose an execution permission preset",
+            ));
+        }
         if request.activation.input_destination.is_some()
             && (request.activation.model_alias.is_some()
                 || request.activation.response_annotations.is_some()
                 || request.activation.reasoning_effort.is_some()
                 || request.activation.target_id.is_some()
-                || request.activation.harness.is_some())
+                || request.activation.harness.is_some()
+                || request.activation.permission_mode.is_some())
         {
             return Err(IoError::new(
                 "unsupported_activation_mode",

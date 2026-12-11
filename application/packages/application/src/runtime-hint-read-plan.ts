@@ -9,6 +9,7 @@ export function runtimeHintReadPlan(topic?: string) {
       "chat/reply",
       "chat/no_reply",
       "chat/cancelled",
+      "runtime/dialogue_interrupted",
       "chat/runtime_error",
       "runtime/thread_cancelled",
       "runtime/thread_completed",

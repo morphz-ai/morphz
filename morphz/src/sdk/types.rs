@@ -175,6 +175,7 @@ pub(crate) fn conversation_event_topics() -> &'static [&'static str] {
         // Physical stream text is durable presentation evidence even when a
         // tool handoff, wait or cancelled Activation produces no chat/reply.
         "runtime/model_public_output",
+        "runtime/dialogue_interrupted",
         // These Events are the durable fallback for the live WebSocket tool
         // lifecycle. Omitting them makes a completed call remain "running"
         // forever whenever the browser misses its live Tool Output.

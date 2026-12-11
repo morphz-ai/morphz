@@ -110,7 +110,7 @@ export class BrowserEdgeClient {
     const targetId = await this.connect(
       conversation,
       csrfToken,
-      Boolean(conversation.firstInputId),
+      false,
       initialSessionEvaluation,
     );
     const references: ExecutionFile[] = files.map((file) => ({

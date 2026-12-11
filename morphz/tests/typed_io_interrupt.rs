@@ -144,8 +144,162 @@ async fn running(
     Ok(id)
 }
 
+async fn conditional_interruption_is_scoped(
+    runtime: &MorphzRuntime,
+    store: &dyn RuntimeStore,
+) -> Result<(), TestError> {
+    use morphz::{
+        memory::MessageDispatchMode,
+        session_io::{ConditionalInterrupt, VisibleReply},
+    };
+    use sha2::{Digest, Sha256};
+
+    let session = session(runtime, "conditional").await?;
+    let parallel = |id| {
+        let mut input = request(id, None);
+        input.activation.dispatch_mode = Some(MessageDispatchMode::Parallel);
+        input
+    };
+    let conditional = |id, preceding, visible_reply| {
+        let mut input = request(id, None);
+        input.activation.interrupt_if_pending = Some(ConditionalInterrupt {
+            client_message_id: String::from(preceding),
+            visible_reply,
+        });
+        input
+    };
+
+    // The newest input belongs to a different window. The sender's exact
+    // earlier input can still be pending before any Activation exists.
+    let first = session
+        .send_io_as_principal(parallel("conditional-a1"), PRINCIPAL)
+        .await?;
+    let peer = session
+        .send_io_as_principal(parallel("conditional-b1"), PRINCIPAL)
+        .await?;
+    let peer_activation = running(store, &session, &peer).await?;
+    let supplemented = session
+        .send_io_as_principal(
+            conditional("conditional-a2", "conditional-a1", None),
+            PRINCIPAL,
+        )
+        .await?;
+    let old = store.get_thread_by_root(&first.id).await?.unwrap();
+    assert_eq!(old.lifecycle, ThreadLifecycle::Cancelled);
+    assert_eq!(
+        store
+            .get_thread_activation(&peer_activation)
+            .await?
+            .unwrap()
+            .status,
+        ThreadActivationStatus::Running
+    );
+    let replacement = store.get_thread_by_root(&supplemented.id).await?.unwrap();
+    assert_eq!(
+        store
+            .next_pending_thread_signal(&replacement.id)
+            .await?
+            .unwrap()
+            .event_id,
+        first.id,
+        "The unstarted predecessor is replayed before the supplementary input"
+    );
+    let activation = running(store, &session, &supplemented).await?;
+
+    // The older ID was already superseded. Its migrated signal must not
+    // redirect an interruption to the replacement.
+    let stale = session
+        .send_io_as_principal(
+            conditional("conditional-stale", "conditional-a1", None),
+            PRINCIPAL,
+        )
+        .await?;
+    assert_eq!(stale.payload["dispatch_mode"], "parallel");
+    assert_eq!(
+        store
+            .get_thread_activation(&activation)
+            .await?
+            .unwrap()
+            .status,
+        ThreadActivationStatus::Running
+    );
+
+    let prefix = "已经显示的半截。";
+    let extra = "客户端尚未收到的正文。";
+    let attempt = "conditional-attempt";
+    runtime
+        .publish(Event::new(
+            "conditional-public-delta".into(),
+            "TEST".into(),
+            "agent_call".into(),
+            "runtime/model_stream".into(),
+            json!({
+                "context_id": CONTEXT,
+                "session_id": session.id(),
+                "root_turn_id": supplemented.id,
+                "thread_id": replacement.id,
+                "thread_generation": replacement.generation,
+                "activation_id": activation,
+                "model_attempt_id": attempt,
+                "model_output_visibility": "public",
+                "stream": {"kind": "text_delta", "text": format!("{prefix}{extra}")},
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ))
+        .await?;
+    let mut wrong = VisibleReply {
+        output_id: format!("io_text_{attempt}"),
+        bytes: prefix.len(),
+        sha256: "0".repeat(64),
+    };
+    let invalid = session
+        .send_io_as_principal(
+            conditional("conditional-invalid", "conditional-a2", Some(wrong.clone())),
+            PRINCIPAL,
+        )
+        .await?;
+    assert_eq!(invalid.payload["dispatch_mode"], "parallel");
+    assert_eq!(
+        store
+            .get_thread_activation(&activation)
+            .await?
+            .unwrap()
+            .status,
+        ThreadActivationStatus::Running
+    );
+
+    wrong.sha256 = format!("{:x}", Sha256::digest(prefix.as_bytes()));
+    let after = session
+        .send_io_as_principal(
+            conditional("conditional-a3", "conditional-a2", Some(wrong)),
+            PRINCIPAL,
+        )
+        .await?;
+    assert_eq!(after.payload["interrupted_assistant_reply"]["text"], prefix);
+    let outputs = store
+        .query(QueryFilter {
+            session_id: Some(session.id().into()),
+            topic: Some("runtime/dialogue_interrupted".into()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].payload["text"], prefix);
+    assert_eq!(outputs[0].payload["root_turn_id"], supplemented.id);
+    assert_eq!(outputs[0].payload["disposition"], "interrupted");
+    assert_eq!(outputs[0].payload["complete"], false);
+    assert_eq!(
+        store.get_thread(&replacement.id).await?.unwrap().lifecycle,
+        ThreadLifecycle::Cancelled
+    );
+    Ok(())
+}
+
 async fn assertions(store: Arc<dyn RuntimeStore>, workspace: &Path) -> Result<(), TestError> {
     let runtime = runtime(store.clone(), workspace).await?;
+    conditional_interruption_is_scoped(&runtime, store.as_ref()).await?;
     for with_reference in [false, true] {
         // A real Session reference forces PostgreSQL's general transactional
         // path, while the other case also validates its optimized admission.

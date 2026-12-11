@@ -1,3 +1,5 @@
+import { conditionalInterruptSchema } from "./composer-preferences.js";
+import { sessionPermissionPresetSchema } from "./session-permissions.js";
 import { executionFilesSchema } from "./execution-files.js";
 import { z } from "zod";
 import { contentRefSchema } from "./content-ref.js";
@@ -439,6 +441,9 @@ export const stateSchema = z
           status: z.literal("recorded"),
           intent: inputIntentSchema.optional(),
           dispatchMode: inputDispatchModeSchema.optional(),
+          executionTargetId: z.string().min(1).max(256).optional(),
+          permissionMode: sessionPermissionPresetSchema.optional(),
+          interruptIfPending: conditionalInterruptSchema.optional(),
           model: z.string().trim().min(1).max(256).optional(),
           reasoningEffort: reasoningEffortSchema.optional(),
           application: inputApplicationSchema.optional(),
@@ -685,6 +690,9 @@ export const operationSchema = z.discriminatedUnion("type", [
       continuation: continuationSchema.optional(),
       scriptGeneration: scriptGenerationSchema.optional(),
       dispatchMode: inputDispatchModeSchema.optional(),
+      executionTargetId: z.string().min(1).max(256).optional(),
+      permissionMode: sessionPermissionPresetSchema.optional(),
+      interruptIfPending: conditionalInterruptSchema.optional(),
       model: z.string().trim().min(1).max(256).optional(),
       reasoningEffort: reasoningEffortSchema.optional(),
       conversationId: id.optional(),

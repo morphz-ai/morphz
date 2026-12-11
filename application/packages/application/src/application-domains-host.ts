@@ -1158,6 +1158,7 @@ export async function openApplicationDomainsHost(
                 bookmarks: finalBookmarks,
                 runtime: "",
                 ocr: "",
+                "composer-preferences": "",
               };
               if (intact) {
                 observerCache.set(access, {

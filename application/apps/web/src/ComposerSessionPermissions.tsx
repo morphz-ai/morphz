@@ -1,6 +1,8 @@
+import type { ComposerPreferences } from "./useComposerPreferences.js";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -155,8 +157,8 @@ type View = {
   error: string;
 };
 
-/** Only the Runtime-backed Session policy is writable. A local draft never
- * gains a Session or deferred permission setting by opening this control. */
+/** Runtime exposes the authorized routes and inherited policy. Choosing
+ * values here changes the composer; sends carry their own overrides. */
 export function ComposerSessionPermissions({
   scope,
   identityGeneration,
@@ -172,6 +174,8 @@ export function ComposerSessionPermissions({
   currentBrowserTargetId,
   browserAvailable = false,
   onAddExecutionNode,
+  preferences,
+  canChooseRequestApproval = false,
 }: {
   scope?: Scope;
   identityGeneration?: string;
@@ -187,6 +191,8 @@ export function ComposerSessionPermissions({
   currentBrowserTargetId?: string;
   browserAvailable?: boolean;
   onAddExecutionNode?(): void;
+  preferences?: ComposerPreferences;
+  canChooseRequestApproval?: boolean;
 }) {
   const identity = applicationIdentity();
   const key = JSON.stringify([
@@ -213,8 +219,6 @@ export function ComposerSessionPermissions({
   const [confirmFull, setConfirmFull] = useState(false);
   const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
   const previousManagedEdgeRef = useRef<string | null>(null);
-  const autoSwitchedLocalRef = useRef<string>("");
-  const autoSwitchedSandboxRef = useRef<string>("");
   const approvalTrigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const confirmation = useRef<HTMLDivElement>(null);
@@ -223,7 +227,38 @@ export function ComposerSessionPermissions({
   const reconcileTargetsRef = useRef(false);
   const mounted = useRef(false);
   const current = view.key === key ? view : null;
-  const snapshot = current?.snapshot;
+  const rawSnapshot = current?.snapshot;
+  const localEdgeTargetId =
+    cloudState?.mode === "cloud" &&
+    (cloudState.edge.state === "managed_online" || cloudState.edge.state === "attached_external")
+    ? cloudState.edge.targetId
+    : null;
+  const preferredTarget = preferences?.values.target;
+  const effectiveTargetId =
+    preferredTarget === "@device" ? localEdgeTargetId ?? (cloudState?.mode === "cloud" ? null : "target-default")
+    : preferredTarget === "@browser" ? currentBrowserTargetId ?? null
+    : preferredTarget ?? localEdgeTargetId ?? rawSnapshot?.workspace.targetId ??
+      rawSnapshot?.suggestedTargetId ?? currentBrowserTargetId ?? null;
+  const snapshot = useMemo(() => {
+    if (!rawSnapshot || !preferences) return rawSnapshot;
+    const target = rawSnapshot.targets.find((entry) => entry.id === effectiveTargetId);
+    const ready = target?.status === "online" || target?.status === "ready";
+    return {
+      ...rawSnapshot,
+      permissionMode: rawSnapshot.canUpdate && canChooseRequestApproval
+        ? preferences.values.approval ?? rawSnapshot.permissionMode
+        : rawSnapshot.permissionMode,
+      workspace: effectiveTargetId !== rawSnapshot.workspace.targetId ? {
+        targetId: effectiveTargetId,
+        targetName: target?.name ?? null,
+        workspaceRoot: target?.workspaceRoot ?? null,
+        ready,
+        reason: !target ? "selected_target_unavailable"
+          : !ready ? "selected_target_offline"
+          : !target.workspaceRoot ? "workspace_root_unavailable" : null,
+      } : rawSnapshot.workspace,
+    };
+  }, [rawSnapshot, effectiveTargetId, preferences?.values.approval, Boolean(preferences), canChooseRequestApproval]);
   useEffect(() => {
     onSnapshotChange?.(current?.error ? null : (snapshot ?? null));
   }, [key, snapshot, current?.error, onSnapshotChange]);
@@ -386,56 +421,6 @@ export function ComposerSessionPermissions({
     return () => controller.abort();
   }, [open, key, disabled, continuation, refresh]);
 
-  const localEdgeTargetId =
-    cloudState?.mode === "cloud" &&
-    (cloudState.edge.state === "managed_online" ||
-      cloudState.edge.state === "attached_external")
-      ? cloudState.edge.targetId
-      : null;
-
-  useEffect(() => {
-    if (
-      !scope ||
-      !identityGeneration ||
-      continuation ||
-      disabled ||
-      mutation.current ||
-      !snapshot?.canUpdate ||
-      !snapshot.fingerprint ||
-      !localEdgeTargetId
-    ) {
-      return;
-    }
-    const scopeKey = `${scope.projectId}:${scope.conversationId}`;
-    if (manualCloudTargetScopes.has(scopeKey)) return;
-    if (snapshot.workspace.targetId === localEdgeTargetId) return;
-    const localTarget = snapshot.targets.find(
-      (target) =>
-        target.id === localEdgeTargetId &&
-        (target.status === "online" || target.status === "ready"),
-    );
-    if (!localTarget) return;
-    const currentTarget = snapshot.targets.find(
-      (target) => target.id === snapshot.workspace.targetId,
-    );
-    const shouldOverrideToLocal =
-      !snapshot.workspace.targetId ||
-      (currentTarget ? isCloudSandboxTarget(currentTarget) : false);
-    if (!shouldOverrideToLocal) return;
-    const dedupeKey = `${key}:${localEdgeTargetId}:${snapshot.fingerprint}`;
-    if (autoSwitchedLocalRef.current === dedupeKey) return;
-    autoSwitchedLocalRef.current = dedupeKey;
-    void updateTarget(localEdgeTargetId);
-  }, [
-    scope,
-    identityGeneration,
-    continuation,
-    disabled,
-    snapshot,
-    localEdgeTargetId,
-    key,
-  ]);
-
   const desktopEdgeBusy = Boolean(
     cloudState?.mode === "cloud" &&
     cloudState.edge.enabled &&
@@ -494,14 +479,7 @@ export function ComposerSessionPermissions({
       suppressedByUser: isCloudSandboxAutoEnableSuppressed(),
       alreadyAttemptedEnable: attemptedSandboxAutoEnable.has(enableKey),
     });
-    if (decision.kind === "none") return;
-    if (decision.kind === "bind_target") {
-      const dedupeKey = `${key}:sandbox:${decision.targetId}:${snapshot.fingerprint}`;
-      if (autoSwitchedSandboxRef.current === dedupeKey) return;
-      autoSwitchedSandboxRef.current = dedupeKey;
-      void updateTarget(decision.targetId);
-      return;
-    }
+    if (decision.kind !== "enable_sandbox") return;
     attemptedSandboxAutoEnable.add(enableKey);
     const isCurrent = () =>
       mounted.current &&
@@ -549,151 +527,34 @@ export function ComposerSessionPermissions({
     key,
   ]);
 
-  async function update(
-    permissionMode: NonNullable<PermissionMode>,
-    confirmation = false,
-  ) {
-    if (
-      currentKey.current !== key ||
-      !scope ||
-      !identityGeneration ||
-      continuation ||
-      disabled ||
-      mutation.current ||
-      !snapshot?.canUpdate ||
-      !snapshot.permissionMode ||
-      !snapshot.fingerprint ||
-      (current?.loading && !snapshot) ||
-      current?.error
-    )
-      return;
-    const originatingKey = key;
-    const confirmationGroup = cancel.current?.closest(
-      ".composer-permission-confirm",
+  function update(permissionMode: NonNullable<PermissionMode>, confirmed = false) {
+    if (!approvalEditable || disabled || continuation || !preferences) return;
+    if (permissionMode === "full_access" && !confirmed) return;
+    preferences.edit("approval", permissionMode);
+    flushSync(() => setConfirmFull(false));
+    approvalTrigger.current?.focus({ preventScroll: true });
+  }
+
+  function updateTarget(targetId: string) {
+    if (!snapshot || disabled || continuation || !preferences) return;
+    preferences.edit("target",
+      targetId === currentBrowserTargetId ? "@browser"
+      : targetId === localEdgeTargetId || targetId === "target-default" ? "@device"
+      : targetId,
     );
-    // A control loses focus when saving disables it. Capture the
-    // originating focus before that render, rather than after the response.
-    const ownedFocus =
-      document.activeElement === approvalTrigger.current ||
-      confirmationGroup?.contains(document.activeElement);
-    const request: SessionPermissionsUpdate = {
-      ...scope,
-      permissionMode,
-      expectedFingerprint: snapshot.fingerprint,
-      ...(confirmation ? { confirmation: true } : {}),
-    };
-    mutation.current = true;
-    setView((old) => ({ ...old, saving: true, error: "" }));
-    try {
-      const next = sessionPermissionsSnapshotSchema.parse(
-        await applicationCall("session-permissions.update", request, {
-          identityGeneration,
-        }),
-      );
-      composerPopoverCache.set(cacheKey, next);
-      if (mounted.current && currentKey.current === originatingKey)
-        setView({
-          key: originatingKey,
-          snapshot: next,
-          loading: false,
-          saving: false,
-          error: "",
-        });
-    } catch (error) {
-      if (mounted.current && currentKey.current === originatingKey)
-        setView((old) => ({
-          ...old,
-          loading: false,
-          saving: false,
-          error: `${error instanceof Error ? error.message : "审批方式未确认。"} 请重新读取，不要重复提交。`,
-        }));
-    } finally {
-      mutation.current = false;
-      if (mounted.current) {
-        if (currentKey.current === originatingKey) {
-          const restore =
-            ownedFocus &&
-            (document.activeElement === document.body ||
-              document.activeElement === approvalTrigger.current ||
-              confirmationGroup?.contains(document.activeElement));
-          // Closing the confirmation removes its focused button. Return to
-          // this still-open control, not body; never steal newer navigation.
-          flushSync(() => setConfirmFull(false));
-          const panel =
-            approvalTrigger.current?.closest<HTMLElement>("[popover]");
-          if (restore && panel?.matches(":popover-open")) {
-            if (approvalTrigger.current && !approvalTrigger.current.disabled)
-              approvalTrigger.current.focus({ preventScroll: true });
-            else panel.focus({ preventScroll: true });
-          }
-        }
-        // A new scope's read was deliberately deferred while this write was
-        // in flight. Reconcile it now; never apply the old scope's response.
-        else setRefresh((value) => value + 1);
-      }
-    }
   }
 
-  async function updateTarget(defaultTargetId: string) {
-    if (
-      currentKey.current !== key ||
-      !scope ||
-      !identityGeneration ||
-      continuation ||
-      disabled ||
-      mutation.current ||
-      !snapshot?.canUpdate ||
-      !snapshot.fingerprint ||
-      (current?.loading && !snapshot) ||
-      current?.error
-    )
-      return;
-    const originatingKey = key;
-    const request: SessionPermissionsUpdate = {
-      ...scope,
-      defaultTargetId,
-      expectedFingerprint: snapshot.fingerprint,
-    };
-    mutation.current = true;
-    setView((old) => ({ ...old, saving: true, error: "" }));
-    try {
-      const next = sessionPermissionsSnapshotSchema.parse(
-        await applicationCall("session-permissions.update", request, {
-          identityGeneration,
-        }),
-      );
-      composerPopoverCache.set(cacheKey, next);
-      if (mounted.current && currentKey.current === originatingKey)
-        setView({
-          key: originatingKey,
-          snapshot: next,
-          loading: false,
-          saving: false,
-          error: "",
-        });
-    } catch (error) {
-      if (mounted.current && currentKey.current === originatingKey)
-        setView((old) => ({
-          ...old,
-          loading: false,
-          saving: false,
-          error: `${error instanceof Error ? error.message : "执行节点未切换成功。"} 请重新读取，不要重复提交。`,
-        }));
-    } finally {
-      mutation.current = false;
-      if (mounted.current && currentKey.current !== originatingKey) {
-        setRefresh((value) => value + 1);
-      }
-    }
-  }
-
+  const approvalEditable = canChooseRequestApproval &&
+    (snapshot?.canUpdate === true || !scope || snapshot?.readOnlyReason === "not_started");
+  const chosenApproval = (approvalEditable ? preferences?.values.approval : null) ?? snapshot?.permissionMode ??
+    (approvalEditable ? "request_approval" : null);
   const unavailable =
-    !scope ||
+
     !identityGeneration ||
     disabled ||
     continuation ||
-    !snapshot?.canUpdate ||
-    !snapshot.permissionMode ||
+    !approvalEditable ||
+    !chosenApproval ||
     (current?.loading && !snapshot) ||
     current?.saving ||
     !!current?.error;
@@ -704,7 +565,7 @@ export function ComposerSessionPermissions({
         ? "正在确认审批方式…"
         : "";
   const staticNote =
-    !scope || snapshot?.readOnlyReason === "not_started"
+    !approvalEditable && (!scope || snapshot?.readOnlyReason === "not_started")
       ? "首次发送后可调整"
       : snapshot?.readOnlyReason === "team_managed"
         ? "此会话由团队管理"
@@ -720,11 +581,7 @@ export function ComposerSessionPermissions({
       : workspace?.ready && workspace.workspaceRoot
         ? "默认目录"
         : "待核对";
-  const scopeNote = !snapshot
-    ? ""
-    : snapshot.scope.kind === "global"
-      ? "当前全局会话持续生效，跨项目；影响后续工具操作（含进行中工作后续步骤）。"
-      : "仅当前会话持续生效；影响后续工具操作（含进行中工作后续步骤）。";
+  const scopeNote = snapshot ? "发送时采用当前选择，已发送的工作沿用原设置。" : "";
 
   function cancelFullAccess() {
     setConfirmFull(false);
@@ -734,14 +591,14 @@ export function ComposerSessionPermissions({
   const approvalRow = (
     <div
       className="composer-setting-row composer-approval-choice"
-      data-approval-mode={snapshot?.permissionMode ?? "unread"}
+      data-approval-mode={chosenApproval ?? "unread"}
     >
-      <ComposerApprovalIcon mode={snapshot?.permissionMode} />
+      <ComposerApprovalIcon mode={chosenApproval} />
       <span className="visually-hidden">审批</span>
       <ComposerOptions
         triggerRef={approvalTrigger}
-        label="当前会话审批方式"
-        menuLabel="会话审批方式选项"
+        label="审批方式"
+        menuLabel="审批方式选项"
         triggerClassName="composer-approval-select"
         menuClassName="composer-approval-menu"
         triggerDisabled={!!unavailable || !open}
@@ -750,7 +607,7 @@ export function ComposerSessionPermissions({
         description={[
           note,
           scopeNote,
-          snapshot?.permissionMode === "auto_review"
+          chosenApproval === "auto_review"
             ? "自动安全评审，可能拒绝或交由你批准"
             : "",
         ]
@@ -759,8 +616,8 @@ export function ComposerSessionPermissions({
         triggerIcon={
           <>
             <span className="composer-approval-value">
-              {snapshot?.permissionMode
-                ? approvalLabel(snapshot.permissionMode)
+              {chosenApproval
+                ? approvalLabel(chosenApproval)
                 : current?.loading
                   ? "读取中…"
                   : "审批方式待核对"}
@@ -772,14 +629,14 @@ export function ComposerSessionPermissions({
           (mode) => ({
             label: labels[mode],
             icon: <ComposerApprovalIcon mode={mode} />,
-            pressed: snapshot?.permissionMode === mode,
+            pressed: chosenApproval === mode,
             disabled: !!unavailable,
             onSelect: () => {
               if (
                 currentKey.current !== key ||
                 !open ||
                 unavailable ||
-                mode === snapshot?.permissionMode
+                mode === chosenApproval
               )
                 return;
               if (mode === "full_access") setConfirmFull(true);
@@ -853,7 +710,7 @@ export function ComposerSessionPermissions({
     !identityGeneration ||
     disabled ||
     continuation ||
-    !snapshot?.canUpdate ||
+    !snapshot ||
     (current?.loading && !snapshot) ||
     current?.saving ||
     !!current?.error;
@@ -918,7 +775,7 @@ export function ComposerSessionPermissions({
         defaultName,
         nickname,
         displayName: t.displayName ?? null,
-        canRename: t.canRename === true && !targetDisabled,
+        canRename: snapshot?.canUpdate === true && t.canRename === true && !targetDisabled,
         detail:
           ownBrowser && nickname
             ? `当前浏览器 · ${defaultName}`
@@ -1105,11 +962,7 @@ export function ComposerSessionPermissions({
           aria-label="确认完全访问"
         >
           <p>
-            工具不再询问批准，执行沙盒切为完全访问。
-            {snapshot?.scope.kind === "global"
-              ? "此全局会话跨项目生效。"
-              : "仅此会话生效。"}{" "}
-            包括进行中工作的后续操作；不改变系统或项目权限。
+            之后以「完全访问」发送的请求在执行工具时无需确认，仍受系统和项目权限约束。
           </p>
           <div className="composer-permission-actions">
             <Button

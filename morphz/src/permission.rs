@@ -23,6 +23,18 @@ tokio::task_local! {
     /// Edge Node command task. Preserves the Edge Node's immutable local
     /// `protected_paths` floor when `enforce_protected_paths` is true.
     pub static CURRENT_EDGE_PERMISSION_OVERRIDE: Option<EdgePermissionOverride>;
+
+    /// An operator-selected preset bound to the accepted root input.
+    pub(crate) static CURRENT_REQUEST_PERMISSION_MODE: (String, Option<PermissionMode>);
+}
+
+pub(crate) fn request_permission_mode(
+    event: Option<crate::event::Event>,
+) -> Result<Option<PermissionMode>, serde_json::Error> {
+    event
+        .and_then(|event| event.payload.get("request_permission_mode").cloned())
+        .map(serde_json::from_value)
+        .transpose()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -722,6 +734,14 @@ impl PermissionBroker {
         if let Ok(Some(edge_override)) = CURRENT_EDGE_PERMISSION_OVERRIDE.try_with(Clone::clone) {
             return self.profile_with_edge_override(&edge_override);
         }
+        if let Ok(Some(mode)) = CURRENT_REQUEST_PERMISSION_MODE.try_with(|(scope, mode)| {
+            let same_session = crate::tool::CURRENT_SESSION_ID
+                .try_with(|session_id| session_id == scope)
+                .unwrap_or(true);
+            mode.filter(|_| same_session)
+        }) {
+            return self.profile_with_overrides(Some(mode), None);
+        }
         let requested = crate::tool::CURRENT_SESSION_ID
             .try_with(|session_id| {
                 (
@@ -757,6 +777,26 @@ impl PermissionBroker {
     }
 
     pub fn profile_for_session(&self, session_id: &str) -> Arc<PermissionProfile> {
+        let mode = CURRENT_REQUEST_PERMISSION_MODE
+            .try_with(|(scope, mode)| mode.filter(|_| scope == session_id))
+            .ok()
+            .flatten();
+        self.profile_for_request(session_id, mode)
+    }
+
+    pub(crate) fn profile_for_request(
+        &self,
+        session_id: &str,
+        mode: Option<PermissionMode>,
+    ) -> Arc<PermissionProfile> {
+        if let Some(mode) = mode {
+            return self.profile_with_overrides(Some(mode), None);
+        }
+        self.session_profile(session_id)
+    }
+
+    /// The standing policy for resources that outlive a single request.
+    pub(crate) fn session_profile(&self, session_id: &str) -> Arc<PermissionProfile> {
         self.profile_with_overrides(
             self.session_permission_mode(session_id),
             self.session_sandbox_mode(session_id),

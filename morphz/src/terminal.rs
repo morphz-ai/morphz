@@ -469,7 +469,7 @@ impl TerminalManager {
         );
         let cwd = self
             .permissions
-            .profile_for_session(session)
+            .session_profile(session)
             .workspace_root
             .to_string_lossy()
             .into_owned();
@@ -979,7 +979,7 @@ impl TerminalManager {
                         .into(),
                 );
             }
-            let profile = self.permissions.profile_for_session(&caller.session_id);
+            let profile = self.permissions.session_profile(&caller.session_id);
             let resolved = profile.resolve_candidate(&cwd)?;
             if resolved.protected || !resolved.candidate.is_dir() {
                 return Err("terminal cwd is not an allowed existing directory".into());
@@ -1100,7 +1100,7 @@ impl TerminalManager {
                 self.authorize(&caller.session_id, &caller.context_id, &principal)
                     .await?;
             }
-            if policy_hash(&self.permissions.profile_for_session(&caller.session_id))
+            if policy_hash(&self.permissions.session_profile(&caller.session_id))
                 != record.policy_hash
             {
                 record.status = TerminalStatus::Closed;
@@ -1305,7 +1305,7 @@ impl TerminalManager {
             .await
             .is_ok();
         let unchanged = record.policy_hash
-            == policy_hash(&self.permissions.profile_for_session(&record.session_id));
+            == policy_hash(&self.permissions.session_profile(&record.session_id));
         if !authorized || !unchanged {
             live.stop();
             record.status = TerminalStatus::Closed;
@@ -1399,8 +1399,7 @@ impl TerminalManager {
         if record.status != TerminalStatus::Open || live.stopped.load(Ordering::SeqCst) {
             return Err("terminal has ended".into());
         }
-        if policy_hash(&self.permissions.profile_for_session(caller.session)) != record.policy_hash
-        {
+        if policy_hash(&self.permissions.session_profile(caller.session)) != record.policy_hash {
             live.stop();
             return Err("terminal permission boundary changed; old shell stopped, open a new terminal under the current policy".into());
         }

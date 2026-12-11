@@ -9,10 +9,11 @@ import { platformMessageFixture } from "./platform-message-fixture.js";
 
 /** Isolated real Host, HTTP adapter, identity, Platform/App stores and queued
  * inputs. Runtime dispatch remains stopped; no model success is fabricated. */
-async function openMessageHost(localFiles = false) {
+async function openMessageHost(localFiles: boolean, extraModels: string[]) {
   const host = await platformMessageFixture([], {
     browser: true,
     model: "isolated-project-conversation-model",
+    extraModels,
     localFiles,
   });
   const reservation = createServer();
@@ -62,10 +63,12 @@ async function openMessageHost(localFiles = false) {
 export const test = base.extend<{
   messageHost: Awaited<ReturnType<typeof openMessageHost>>;
   localFiles: boolean;
+  extraModels: string[];
 }>({
   localFiles: [false, { option: true }],
-  messageHost: async ({ localFiles }, use) => {
-    const host = await openMessageHost(localFiles);
+  extraModels: [[], { option: true }],
+  messageHost: async ({ localFiles, extraModels }, use) => {
+    const host = await openMessageHost(localFiles, extraModels);
     try {
       await use(host);
     } finally {

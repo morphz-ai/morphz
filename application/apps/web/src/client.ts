@@ -166,6 +166,7 @@ const bootSchema = z.object({
     localFiles: z.boolean().default(false),
     agentDirectories: z.boolean().default(false),
     modelSettings: z.boolean().default(false),
+    requestApprovalSettings: z.boolean().optional(),
     taskCompletion: z.boolean().default(false),
     browserBookmarks: z.boolean().default(false),
     cloudWorkspaceProjection: z.literal(true).optional(),
@@ -2150,6 +2151,7 @@ export function useWorkspace() {
         domains &&
         domains.length > 0
       ) {
+        if (domains.length === 1 && domains[0] === "composer-preferences") return;
         const domainSet = new Set(domains);
         setDomainChangeRevisions((prev) => ({
           platform: prev.platform + (domainSet.has("platform") ? 1 : 0),

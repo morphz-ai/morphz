@@ -379,6 +379,16 @@ impl InMemoryEventBus {
         self.session_io_streams = enabled.then(crate::session_io::stream::Streams::default);
         self
     }
+    pub(crate) fn verified_visible_reply(
+        &self,
+        session: &str,
+        visible: &crate::session_io::VisibleReply,
+    ) -> Option<JsonValue> {
+        self.session_io_streams
+            .as_ref()?
+            .verified_visible_reply(session, visible)
+    }
+
     pub fn session_io_snapshots(&self, session: &str) -> Vec<JsonValue> {
         self.session_io_streams
             .as_ref()

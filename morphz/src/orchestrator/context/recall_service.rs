@@ -1064,6 +1064,7 @@ impl ContextEngine {
             "full"
         };
         ContextObservation {
+            interrupted_assistant_reply: event.payload.get("interrupted_assistant_reply").cloned(),
             response_annotation_receipt: None,
             io_resources: if self.typed_chat {
                 crate::session_io::resources::context_resources(event)

@@ -83,7 +83,7 @@ export function useComposerExecutionFiles(
     const subject = { centerId, principalId, projectId, conversationId };
     let active = true;
     void service.current?.client
-      .connect(subject, generation, true)
+      .connect(subject, generation, false)
       .then((targetId) => {
         if (!active) return;
         setBoundBrowser({
@@ -355,10 +355,10 @@ export function useComposerExecutionFiles(
       ? async (initialSessionEvaluation?: SessionEvaluationDefaults) => {
           const active = service.current;
           if (!active || active.generation !== generation) return;
-          await active.client.connect(
+          return active.client.connect(
             conversation,
             generation,
-            true,
+            false,
             initialSessionEvaluation,
           );
         }

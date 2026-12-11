@@ -726,6 +726,11 @@ export function createAppServer(
           });
           return;
         }
+        if (url.pathname === "/api/composer-preferences") {
+          platformQuery(url, []);
+          json(res, 200, business.readComposerPreferences());
+          return;
+        }
         if (url.pathname === "/api/platform/bootstrap") {
           const includeStartup = req.headers["x-morphz-startup"] === "1";
           const q = includeStartup
@@ -737,16 +742,17 @@ export function createAppServer(
             includeStartup && projectId && conversationId
               ? { projectId, conversationId }
               : undefined;
-          json(
-            res,
-            200,
-            includeStartup
-              ? await business.platformBootstrapWithStartup(
-                  requestToken,
-                  scopeHint,
-                )
-              : business.platformBootstrap(requestToken),
-          );
+          const bootstrap = includeStartup
+            ? await business.platformBootstrapWithStartup(requestToken, scopeHint)
+            : business.platformBootstrap(requestToken);
+          json(res, 200, {
+            ...bootstrap,
+            capabilities: {
+              ...bootstrap.capabilities,
+              requestApprovalSettings:
+                allowCloudOwnerSessionSettings && bootstrap.capabilities.requestApprovalSettings,
+            },
+          });
           return;
         }
         if (url.pathname === "/api/profile") {
@@ -2034,6 +2040,21 @@ export function createAppServer(
           });
           return;
         }
+        if (url.pathname === "/api/composer-preferences") {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const request = await jsonBody(req, 2048);
+          if (
+            !allowCloudOwnerSessionSettings &&
+            typeof request === "object" && request && "field" in request &&
+            request.field === "approval"
+          )
+            throw new DomainError("forbidden", "当前连接不能同步审批方式。");
+          json(res, 200, business.updateComposerPreferences(request));
+          return;
+        }
         const commentDiscussionOperation =
           /^\/api\/platform\/discussions\/(list|read|history|message)$/.exec(
             url.pathname,
@@ -2271,11 +2292,15 @@ export function createAppServer(
             json(res, 415, { message: "需要 JSON 请求。" });
             return;
           }
-          json(
-            res,
-            202,
-            await business.platformMessage(await jsonBody(req, 1024 * 1024)),
-          );
+          const command = await jsonBody(req, 1024 * 1024);
+          if (
+            !allowCloudOwnerSessionSettings &&
+            typeof command === "object" && command && "operation" in command &&
+            typeof command.operation === "object" && command.operation &&
+            "permissionMode" in command.operation
+          )
+            throw new DomainError("forbidden", "当前连接不能设置本次发送的审批方式。");
+          json(res, 202, await business.platformMessage(command));
           return;
         }
         if (url.pathname === "/api/platform/conversations/update") {

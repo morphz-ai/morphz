@@ -2721,12 +2721,13 @@ async fn new_message_interrupts_only_pre_execution_dialogue_and_replays_its_inpu
         interrupted,
         MessageClaim::Accepted {
             interrupted: Some(InterruptedDialogueTurn {
+                reply_event_id: None,
                 ref activation_id,
                 ref thread_id,
                 ..
             }),
             ..
-        } if activation_id == &running.id && thread_id == &first_thread.id
+        } if activation_id.as_deref() == Some(running.id.as_str()) && thread_id == &first_thread.id
     ));
     assert_eq!(
         store

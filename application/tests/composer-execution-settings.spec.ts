@@ -244,8 +244,8 @@ test("模型在首行、强度紧邻滑轨，审批与目录同排；390×540 �
     await expect(model).toBeEnabled();
     await expect(rail).toHaveAttribute("type", "range");
     await expect(
-      approval.getByLabel("当前会话审批方式", { exact: true }),
-    ).toBeDisabled();
+      approval.getByLabel("审批方式", { exact: true }),
+    ).toBeEnabled();
     await expect(directory).toHaveAccessibleName(/工作目录/);
     await expect(settings.locator("details")).not.toHaveAttribute("open", "");
     // The mobile sheet keeps its real reveal animation. Measure the fully
@@ -442,6 +442,10 @@ test("鼠标打开执行设置不高亮模型行或画选择器框，键盘主�
   await expect(modelRow).toHaveCSS("box-shadow", "none");
   await expect(reasoning).toHaveCSS("outline-style", "solid");
   await expect(reasoning).toHaveCSS("outline-width", "1px");
+  await page.keyboard.press("Tab");
+  const approval = settings.getByRole("button", { name: "审批方式", exact: true });
+  await expect(approval).toBeFocused();
+  await expect(approval).toHaveCSS("outline-style", "solid");
   await page.keyboard.press("Tab");
   const directory = settings.locator("details > summary");
   await expect(directory).toBeFocused();

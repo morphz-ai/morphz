@@ -1073,7 +1073,9 @@ export function Conversation({
                           publishedErrorInputs.has(item?.id ?? "")
                             ? ""
                             : "执行失败",
-                        cancelled: "已取消",
+                        cancelled: itemMessages.some((message) => message.interrupted)
+                          ? ""
+                          : "已取消",
                         merged: "并入后续处理",
                       }[delivery.state];
               const control = responseControls.get(id);
@@ -1151,6 +1153,7 @@ export function Conversation({
                             : undefined
                     }
                     data-streaming={reply?.streaming || undefined}
+                    data-stream-output-id={reply?.streamOutputId}
                     data-stream-active={
                       (streamConnected &&
                         reply?.streaming &&
@@ -1458,6 +1461,7 @@ export function Conversation({
                           ) || undefined
                         }
                       >
+                        {reply?.interrupted && <span>已打断</span>}
                         <MessageActions
                           createdAt={createdAt}
                           client={client}

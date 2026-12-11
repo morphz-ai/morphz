@@ -199,8 +199,8 @@ test("Desktop目录能力下新命名草稿不查询不存在对话；首发零�
     oldGrant.name,
   );
   await expect(
-    settings.getByLabel("当前会话审批方式", { exact: true }),
-  ).toBeDisabled();
+    settings.getByLabel("审批方式", { exact: true }),
+  ).toBeEnabled();
   await page.keyboard.press("Escape");
   const before = await conversationState(page);
   const group = page.getByRole("group", {
@@ -218,7 +218,7 @@ test("Desktop目录能力下新命名草稿不查询不存在对话；首发零�
   expect(pending).not.toBeNull();
   const draftId = pending!.id;
   settings = await openComposerSettings(page);
-  await expect(settings).toContainText("首次发送后可调整");
+  await expect(settings.getByLabel("审批方式", { exact: true })).toBeEnabled();
   await expect(
     settings.getByLabel("授权 Agent 读写目录", { exact: true }),
   ).toHaveCount(0);

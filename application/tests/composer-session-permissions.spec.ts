@@ -11,7 +11,6 @@ import type {
 } from "../packages/core/src/application-api.js";
 import {
   sessionPermissionsSnapshotSchema,
-  sessionPermissionsUpdateSchema,
   type SessionPermissionsSnapshot,
   type SessionPermissionsUpdate,
 } from "../packages/core/src/session-permissions.js";
@@ -49,19 +48,17 @@ async function fixture(
   previewMode?: Mode,
 ) {
   const calls: ApplicationInvocation[] = [];
-  const policies = new Map<string, Mode>();
-  const revisions = new Map<string, number>();
   const state = {
     calls,
     failRead: false,
-    failUpdate: false,
+    inheritedMode: previewMode ?? ("request_approval" as Mode),
     readOnly: null as SessionPermissionsSnapshot["readOnlyReason"],
     unknownPolicy: false,
     workspaceReason: null as string | null,
     rotatedGeneration: "",
     originalGeneration: "",
     globalConversationId: "",
-    updating: false,
+    heldRead: undefined as ApplicationInvocation | undefined,
     continuation: false,
     hold() {},
     release() {},
@@ -75,13 +72,10 @@ async function fixture(
     release?.();
     gate = undefined;
   };
-  const policyKey = (scope: Scope, identityGeneration?: string) =>
-    `${identityGeneration}:${scope.conversationId}`;
-  const snapshot = (scope: Scope, identityGeneration?: string) => {
+  const snapshot = (scope: Scope) => {
     if (!state.globalConversationId)
       state.globalConversationId = scope.conversationId;
-    const key = policyKey(scope, identityGeneration);
-    const mode = policies.get(key) ?? previewMode ?? "request_approval";
+    const mode = state.inheritedMode;
     return sessionPermissionsSnapshotSchema.parse({
       scope: {
         projectId: scope.projectId,
@@ -108,7 +102,7 @@ async function fixture(
       source: "runtime",
       canUpdate: !state.readOnly && !state.unknownPolicy,
       readOnlyReason: state.readOnly,
-      fingerprint: (revisions.get(key) ?? 1).toString(16).padStart(64, "0"),
+      fingerprint: "1".padStart(64, "0"),
       workspace: {
         targetId: "TEST-node",
         targetName: "TEST-local-default-node",
@@ -141,34 +135,14 @@ async function fixture(
               message: "TEST 审批读取失败",
             },
           };
-        return {
-          ok: true,
-          value: snapshot(request.params as Scope, request.identityGeneration),
-        };
-      }
-      if (request.method === "session-permissions.update") {
-        const update = sessionPermissionsUpdateSchema.parse(request.params);
-        state.updating = true;
-        await gate;
-        state.updating = false;
-        if (state.failUpdate)
-          return {
-            ok: false,
-            error: {
-              code: "conflict",
-              status: 409,
-              message: "TEST 审批策略已变化",
-            },
-          };
-        const key = policyKey(update, request.identityGeneration);
-        const original = snapshot(update, request.identityGeneration);
-        expect(update.expectedFingerprint).toBe(original.fingerprint);
-        if (update.permissionMode) policies.set(key, update.permissionMode);
-        revisions.set(key, (revisions.get(key) ?? 1) + 1);
-        return {
-          ok: true,
-          value: snapshot(update, request.identityGeneration),
-        };
+        const value = snapshot(request.params as Scope);
+        if (gate) {
+          const held = gate;
+          gate = undefined;
+          state.heldRead = request;
+          await held;
+        }
+        return { ok: true, value };
       }
       if (request.method === "models")
         return {
@@ -204,6 +178,7 @@ async function fixture(
             capabilities: {
               ...(boot.capabilities as object),
               directedInput: true,
+              modelSettings: true,
             },
           };
         }
@@ -316,7 +291,7 @@ async function fixture(
   const settings = previewMode
     ? page.locator(".composer-settings-menu")
     : await openComposerSettings(page);
-  const approval = settings.getByLabel("当前会话审批方式", { exact: true });
+  const approval = settings.getByLabel("审批方式", { exact: true });
   if (!previewMode) {
     await expectApprovalMode(approval, "request_approval");
     await expect(settings).not.toContainText("正在读取审批方式");
@@ -412,10 +387,13 @@ for (const zoom of [1, 2]) {
         });
       });
     const before = await geometry();
+    state.inheritedMode = "auto_review";
     state.hold();
     try {
-      await chooseApproval(approval, "auto_review");
-      await expect.poll(() => state.updating).toBe(true);
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("morphz:execution-targets-changed")),
+      );
+      await expect.poll(() => state.heldRead).toBeDefined();
       const pending = await geometry();
       await testInfo.attach("permission-pending-geometry", {
         body: JSON.stringify({ before, pending }),
@@ -426,14 +404,8 @@ for (const zoom of [1, 2]) {
         contentType: "image/png",
       });
       expect(pending).toEqual(before);
-      await expect(
-        settings.locator(".composer-session-permissions"),
-      ).toHaveAttribute("aria-busy", "true");
-      await expect(approval).toBeDisabled();
-      await expect(
-        settings.locator(".composer-setting-row > [role=status]"),
-      ).toHaveClass("visually-hidden");
-      await expect(approval).toHaveAttribute("title", /正在确认审批方式…/);
+      await expectApprovalMode(approval, "request_approval");
+      await expect(settings).toBeVisible();
       const samples = await page.evaluate(async () => {
         const samples: string[] = [];
         for (let frame = 0; frame < 12; frame++) {
@@ -587,14 +559,15 @@ for (const mode of [
   });
 }
 
-test("真实 Host 首次发送前只读安全默认：打开读取不创建 Session、输入或命名会话", async ({
+test("真实 Host 首次发送前可选择审批方式，打开与选择均不创建会话", async ({
   page,
   messageHost,
 }) => {
   const f = await fixture(page, messageHost, true);
   const before = await conversationState(page);
-  await expect(f.approval).toBeDisabled();
-  await expect(f.settings).toContainText("首次发送后可调整");
+  await expect(f.approval).toBeEnabled();
+  await chooseApproval(f.approval, "auto_review");
+  await expectApprovalMode(f.approval, "auto_review");
   await f.settings.locator("summary").click();
   await expect(f.settings).toContainText("首次发送后可查看默认工作目录");
   await expect(f.settings).not.toContainText("not_started");
@@ -620,7 +593,7 @@ test("真实 Host 首次发送前只读安全默认：打开读取不创建 Sess
   expect(f.updates()).toHaveLength(0);
 });
 
-test("未发送的命名草稿不调用 Session API，不预存权限；模型仍只配置下一次输入", async ({
+test("命名草稿可选择审批和模型，但选择不请求或创建会话", async ({
   page,
   messageHost,
 }) => {
@@ -638,10 +611,10 @@ test("未发送的命名草稿不调用 Session API，不预存权限；模型�
   await input.fill("TEST 独立草稿，不发送不建 Session");
   const readCount = f.reads().length;
   const settings = await openComposerSettings(page);
-  await expect(
-    settings.getByLabel("当前会话审批方式", { exact: true }),
-  ).toBeDisabled();
-  await expect(settings).toContainText("首次发送后可调整");
+  const approval = settings.getByLabel("审批方式", { exact: true });
+  await expect(approval).toBeEnabled();
+  await chooseApproval(approval, "auto_review");
+  await expectApprovalMode(approval, "auto_review");
   await chooseReasoning(
     settings.getByLabel("本次输入推理强度", { exact: true }),
     "high",
@@ -670,7 +643,7 @@ test("未发送的命名草稿不调用 Session API，不预存权限；模型�
   expect(messageHost.deliveries()).toHaveLength(1);
 });
 
-test("默认工作目录取执行节点路径且不等于额外授权；全局审批跨项目持续，独立会话隔离", async ({
+test("默认工作目录来自执行节点，审批选择跨本机页面与会话保留", async ({
   page,
   messageHost,
 }) => {
@@ -727,16 +700,13 @@ test("默认工作目录取执行节点路径且不等于额外授权；全局�
   await expectApprovalMode(f.approval, "auto_review");
   await expect(f.settings).not.toContainText("可能拒绝或交由你批准");
   await expect(f.approval).toHaveAccessibleDescription(
-    /当前全局会话持续生效，跨项目.*自动安全评审，可能拒绝或交由你批准/,
+    /发送时采用当前选择.*自动安全评审，可能拒绝或交由你批准/,
   );
-  await expect(f.approval).toHaveAttribute(
-    "title",
-    /当前全局会话持续生效，跨项目/,
-  );
+  await expect(f.approval).toHaveAttribute("title", /发送时采用当前选择/);
   await expect(f.settings).not.toContainText("当前全局会话持续生效，跨项目");
   await expect(
     page.getByRole("button", { name: "执行设置", exact: true }),
-  ).toHaveAccessibleDescription(/审批在当前全局会话持续生效，跨项目/);
+  ).toHaveAccessibleDescription(/审批方式随每次发送提交/);
   await expectApprovalPresentation(page, "auto_review");
   await page.keyboard.press("Escape");
   await scopes.parent(scopes.b).click();
@@ -758,18 +728,18 @@ test("默认工作目录取执行节点路径且不等于额外授权；全局�
     .click();
   await openInput(page);
   await openComposerSettings(page);
-  await expectApprovalMode(f.approval, "request_approval");
+  await expectApprovalMode(f.approval, "auto_review");
   await expect(page.locator(".composer-scope-label")).toContainText(
     scopes.b.title,
   );
-  await expectApprovalPresentation(page, "request_approval");
-  await expect(f.approval).toHaveAccessibleDescription(/仅当前会话持续生效/);
-  await expect(f.approval).toHaveAttribute("title", /仅当前会话持续生效/);
+  await expectApprovalPresentation(page, "auto_review");
+  await expect(f.approval).toHaveAccessibleDescription(/发送时采用当前选择/);
+  await expect(f.approval).toHaveAttribute("title", /发送时采用当前选择/);
   await expect(f.settings).not.toContainText("仅当前会话持续生效");
   await expect(f.settings).not.toContainText("当前全局会话持续生效");
   await expect(
     page.getByRole("button", { name: "执行设置", exact: true }),
-  ).toHaveAccessibleDescription(/审批仅当前会话持续生效/);
+  ).toHaveAccessibleDescription(/审批方式随每次发送提交/);
   expect(f.reads().at(-1)!.params).toEqual({
     projectId: scopes.b.id,
     conversationId: scopes.named.id,
@@ -787,7 +757,7 @@ test("三种已读回审批模式有不同图形与颜色，触发器和审批�
   ];
   await f.approval.click();
   const choices = page.getByRole("menu", {
-    name: "会话审批方式选项",
+    name: "审批方式选项",
     exact: true,
   });
   expect(await choices.getByRole("menuitemradio").allTextContents()).toEqual([
@@ -869,7 +839,7 @@ test("三种已读回审批模式有不同图形与颜色，触发器和审批�
   }
   expect(new Set(presentations.map((value) => value.paths)).size).toBe(3);
   expect(new Set(presentations.map((value) => value.colour)).size).toBe(3);
-  expect(f.updates()).toHaveLength(2);
+  expect(f.updates()).toHaveLength(0);
   expect(messageHost.deliveries()).toHaveLength(0);
 });
 
@@ -879,7 +849,7 @@ test("图标审批菜单独立处理键盘、焦点与关闭，窄屏和双倍�
 }, info) => {
   const f = await fixture(page, messageHost);
   const menu = page.getByRole("menu", {
-    name: "会话审批方式选项",
+    name: "审批方式选项",
     exact: true,
   });
   const request = menu.getByRole("menuitemradio", {
@@ -969,7 +939,7 @@ test("图标审批菜单独立处理键盘、焦点与关闭，窄屏和双倍�
   expect(messageHost.deliveries()).toHaveLength(0);
 });
 
-test("完全访问先显示准确风险，取消及 Escape 均不提交；明确确认才写持久会话策略", async ({
+test("完全访问须明确确认，确认后仅随下一次请求提交", async ({
   page,
   messageHost,
 }, info) => {
@@ -991,9 +961,8 @@ test("完全访问先显示准确风险，取消及 Escape 均不提交；明确
   for (const cancel of ["click", "escape"] as const) {
     await chooseApproval(f.approval, "full_access");
     await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText("执行沙盒切为完全访问");
-    await expect(confirm).toContainText("此全局会话跨项目生效");
-    await expect(confirm).toContainText("不改变系统或项目权限");
+    await expect(confirm).toContainText("执行工具时无需确认");
+    await expect(confirm).toContainText("仍受系统和项目权限约束");
     await expect(
       confirm.getByRole("button", { name: "取消", exact: true }),
     ).toBeFocused();
@@ -1027,95 +996,48 @@ test("完全访问先显示准确风险，取消及 Escape 均不提交；明确
     .click();
   await expectApprovalMode(f.approval, "full_access");
   await expectApprovalPresentation(page, "full_access");
-  expect(f.updates()).toHaveLength(1);
-  expect(f.updates()[0]!.params).toMatchObject({
-    permissionMode: "full_access",
-    confirmation: true,
-    expectedFingerprint: "1".padStart(64, "0"),
-  });
-  expect(f.updates()[0]!.identityGeneration).toBe(f.state.originalGeneration);
+  expect(f.updates()).toHaveLength(0);
   await expect(f.input).toHaveValue("TEST 完全访问确认不得丢失草稿");
   expect(messageHost.deliveries()).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await f.input.press("Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(1);
+  expect(messageHost.deliveries()[0]!.request.activation).toMatchObject({
+    permission_mode: "full_access",
+  });
+  expect(f.updates()).toHaveLength(0);
 });
 
-test("策略冲突和读取失败不会乐观授权或自动重写；主动重读失败仍守门", async ({
+test("授权信息读取失败时停用选择，主动重读恢复权限并保留草稿", async ({
   page,
   messageHost,
 }) => {
   const f = await fixture(page, messageHost);
-  const originalDrawing = await iconDrawing(approvalIcons(page).row);
-  f.state.failUpdate = true;
   await chooseApproval(f.approval, "auto_review");
-  await expect(f.settings.getByRole("alert")).toContainText(
-    "TEST 审批策略已变化",
-  );
-  await expectApprovalMode(f.approval, "request_approval");
-  await expect(f.approval).toBeDisabled();
-  await expect(approvalIcons(page).row).toHaveAttribute(
-    "data-approval-mode",
-    "request_approval",
-  );
-  expect(await iconDrawing(approvalIcons(page).row)).toEqual(originalDrawing);
-  await expect(approvalIcons(page).trigger).toHaveAttribute(
-    "data-approval-mode",
-    "unread",
-  );
-  const trigger = page.getByRole("button", { name: "执行设置", exact: true });
-  await expect(trigger).toHaveAccessibleDescription(/审批方式尚未读取/);
-  await expect(trigger).toHaveAttribute("title", /审批方式尚未读取/);
-  expect(f.updates()).toHaveLength(1);
+  await expectApprovalMode(f.approval, "auto_review");
+  await page.keyboard.press("Escape");
+  await f.input.fill("TEST 权限核对期间保留草稿");
   f.state.failRead = true;
-  await f.settings
-    .getByRole("button", { name: "重新读取", exact: true })
-    .click();
+  await openComposerSettings(page);
   await expect(f.settings.getByRole("alert")).toContainText(
     "TEST 审批读取失败",
   );
   await expect(f.approval).toBeDisabled();
-  await expectApprovalMode(f.approval, "request_approval");
   await expect(approvalIcons(page).trigger).toHaveAttribute(
     "data-approval-mode",
     "unread",
   );
-  expect(f.updates()).toHaveLength(1);
+  await expect(
+    page.getByRole("button", { name: "执行设置", exact: true }),
+  ).toHaveAccessibleDescription(/审批方式尚未读取/);
+  await expect(f.input).toHaveValue("TEST 权限核对期间保留草稿");
   f.state.failRead = false;
   await f.settings
     .getByRole("button", { name: "重新读取", exact: true })
     .click();
   await expect(f.approval).toBeEnabled();
-  await expectApprovalMode(f.approval, "request_approval");
-  await expectApprovalPresentation(page, "request_approval");
-  expect(f.updates()).toHaveLength(1);
-  // A confirmed request is still not a confirmed Runtime policy. A failed
-  // full-access write must not colour either presentation as full access.
-  await chooseApproval(f.approval, "full_access");
-  const confirmation = f.settings.getByRole("group", {
-    name: "确认完全访问",
-    exact: true,
-  });
-  await confirmation
-    .getByRole("button", { name: "确认完全访问", exact: true })
-    .click();
-  await expect(f.settings.getByRole("alert")).toContainText(
-    "TEST 审批策略已变化",
-  );
-  await expect(confirmation).not.toBeVisible();
-  await expectApprovalMode(f.approval, "request_approval");
-  await expect(f.approval).toBeDisabled();
-  await expect(approvalIcons(page).row).toHaveAttribute(
-    "data-approval-mode",
-    "request_approval",
-  );
-  expect(await iconDrawing(approvalIcons(page).row)).toEqual(originalDrawing);
-  await expect(approvalIcons(page).trigger).toHaveAttribute(
-    "data-approval-mode",
-    "unread",
-  );
-  expect(f.updates()).toHaveLength(2);
-  expect(f.updates()[1]!.params).toMatchObject({
-    permissionMode: "full_access",
-    confirmation: true,
-  });
+  await expectApprovalPresentation(page, "auto_review");
+  expect(f.updates()).toHaveLength(0);
   expect(messageHost.deliveries()).toHaveLength(0);
 });
 
@@ -1161,7 +1083,7 @@ test("未知继承策略不冒充询问批准；远端本机限制与目录内�
 });
 
 for (const switchTo of ["project", "named"] as const) {
-  test(`保存期间切换 ${switchTo}：旧回执不串范围，完成后新范围必读取`, async ({
+  test(`读回期间切换 ${switchTo}：旧接收范围的审批和目录不能覆盖当前范围`, async ({
     page,
     messageHost,
   }) => {
@@ -1169,21 +1091,18 @@ for (const switchTo of ["project", "named"] as const) {
     const scopes = await seedScopes(page);
     await scopes.parent(scopes.a).click();
     const input = await openInput(page);
-    await input.fill("TEST 原工作草稿，写回不能抢导航");
+    await input.fill("TEST 原工作草稿");
     await openComposerSettings(page);
     await expect(f.approval).toBeEnabled();
-    const original = f.reads().at(-1)!;
-    const originalIcon = await expectApprovalPresentation(
-      page,
-      "request_approval",
-    );
+    f.state.inheritedMode = "auto_review";
     f.state.hold();
-    await chooseApproval(f.approval, "auto_review");
-    await expect.poll(() => f.state.updating).toBe(true);
-    await expect(f.approval).toBeDisabled();
-    expect(await expectApprovalPresentation(page, "request_approval")).toEqual(
-      originalIcon,
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("morphz:execution-targets-changed")),
     );
+    await expect
+      .poll(() => f.state.heldRead?.params)
+      .toMatchObject({ projectId: scopes.a.id });
+    f.state.inheritedMode = "request_approval";
     if (switchTo === "project") await scopes.parent(scopes.b).click();
     else
       await scopes
@@ -1196,80 +1115,42 @@ for (const switchTo of ["project", "named"] as const) {
     const nextInput = await openInput(page);
     await nextInput.fill("TEST 新范围草稿");
     await openComposerSettings(page);
-    // The old scope's last read and pending mutation are not a preview of the
-    // newly selected scope, even when both projects share a global Session.
-    await expect(approvalIcons(page).trigger).toHaveAttribute(
-      "data-approval-mode",
-      "unread",
-    );
-    await expect(approvalIcons(page).row).toHaveAttribute(
-      "data-approval-mode",
-      "unread",
-    );
-    f.state.release();
     const nextScope = {
       projectId: scopes.b.id,
       conversationId:
         switchTo === "project" ? f.state.globalConversationId : scopes.named.id,
     };
-    await expect
-      .poll(() =>
-        f
-          .reads()
-          .some(
-            (read) => JSON.stringify(read.params) === JSON.stringify(nextScope),
-          ),
-      )
-      .toBe(true);
+    await expect.poll(() => f.reads().at(-1)?.params).toEqual(nextScope);
     await expect(f.approval).toBeEnabled();
-    await expectApprovalMode(
-      f.approval,
-      switchTo === "project" ? "auto_review" : "request_approval",
-    );
-    await expectApprovalPresentation(
-      page,
-      switchTo === "project" ? "auto_review" : "request_approval",
-    );
-    expect(f.updates()[0]!.params).toMatchObject(
-      original.params as Record<string, unknown>,
-    );
-    expect(f.updates()).toHaveLength(1);
+    await expectApprovalPresentation(page, "request_approval");
+    f.state.release();
+    await settleTransitions(page);
+    await expectApprovalPresentation(page, "request_approval");
+    expect(f.updates()).toHaveLength(0);
     await expect(nextInput).toHaveValue("TEST 新范围草稿");
     await expect(page).toHaveTitle(scopes.b.title + " — Morphz");
-    if (switchTo === "named")
-      await expect(
-        scopes.group(scopes.b).getByRole("button", {
-          name: "打开对话：" + scopes.named.title,
-          exact: true,
-        }),
-      ).toHaveAttribute("aria-current", "true");
     expect(messageHost.deliveries()).toHaveLength(1);
   });
 }
 
-test("身份代次变化时迟到写回不覆盖新身份；新读取显式绑定新代次", async ({
+test("身份代次变化后，旧身份的读取结果不能覆盖新身份", async ({
   page,
   messageHost,
 }) => {
   const f = await fixture(page, messageHost);
   const original = f.state.originalGeneration;
+  f.state.inheritedMode = "auto_review";
   f.state.hold();
-  await chooseApproval(f.approval, "auto_review");
-  await expect.poll(() => f.state.updating).toBe(true);
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("morphz:execution-targets-changed")),
+  );
+  await expect.poll(() => f.state.heldRead?.identityGeneration).toBe(original);
+  f.state.inheritedMode = "request_approval";
   f.state.rotatedGeneration = "TEST-rotated-session-generation";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect
-    .poll(
-      () =>
-        f.state.calls.filter((c) => c.method === "platform.bootstrap").length,
-    )
-    .toBeGreaterThan(1);
-  // Workspace identity protection deliberately unmounts the old controller.
-  // Reopen the new identity's own panel before delivering the old response.
   await expect(f.settings).not.toBeVisible();
   await openInput(page);
   await openComposerSettings(page);
-  f.state.release();
   await expect
     .poll(() =>
       f
@@ -1277,11 +1158,11 @@ test("身份代次变化时迟到写回不覆盖新身份；新读取显式绑�
         .some((read) => read.identityGeneration === f.state.rotatedGeneration),
     )
     .toBe(true);
-  await expect(f.approval).toBeEnabled();
-  await expectApprovalMode(f.approval, "request_approval");
   await expectApprovalPresentation(page, "request_approval");
-  expect(f.updates()[0]!.identityGeneration).toBe(original);
-  expect(f.updates()).toHaveLength(1);
+  f.state.release();
+  await settleTransitions(page);
+  await expectApprovalPresentation(page, "request_approval");
+  expect(f.updates()).toHaveLength(0);
   expect(messageHost.deliveries()).toHaveLength(0);
 });
 
@@ -1355,12 +1236,12 @@ test("390 窄窗和 200% 放大不溢出；键盘可抵达审批和目录，不�
   await trigger.focus();
   await page.keyboard.press("Enter");
   await expect(f.settings).toBeFocused();
-  for (const name of ["本次输入模型", "本次输入推理强度", "当前会话审批方式"]) {
+  for (const name of ["本次输入模型", "本次输入推理强度", "审批方式"]) {
     const select = f.settings.getByLabel(name, { exact: true });
     const idleBackground = await select
       .locator("..")
       .evaluate((element) => getComputedStyle(element).backgroundColor);
-    if (name === "当前会话审批方式")
+    if (name === "审批方式")
       expect(idleBackground).toBe(
         await f.settings
           .locator("summary")
@@ -1483,7 +1364,7 @@ for (const mode of [
     // viewing full_access here never grants the original App any permission.
     const f = await fixture(page, messageHost, false, mode);
     const menu = page.getByRole("menu", {
-      name: "会话审批方式选项",
+      name: "审批方式选项",
       exact: true,
     });
     for (const [appearanceLabel, appearance] of [
@@ -1571,7 +1452,7 @@ test("Safari 下点击审批选项或触发器使外层设置面板聚焦时不�
   const f = await fixture(page, messageHost);
   await f.approval.click();
   const choices = page.getByRole("menu", {
-    name: "会话审批方式选项",
+    name: "审批方式选项",
     exact: true,
   });
   await expect(choices).toBeVisible();
@@ -1600,16 +1481,15 @@ test("Safari 下点击审批选项或触发器使外层设置面板聚焦时不�
     (panel as HTMLElement).focus();
   });
   await expect(choices).toBeVisible();
-  await autoReview.dispatchEvent("mouseup", { bubbles: true, cancelable: true });
+  await autoReview.dispatchEvent("mouseup", {
+    bubbles: true,
+    cancelable: true,
+  });
   await autoReview.click();
 
   await expect(choices).not.toBeVisible();
   await expectApprovalMode(f.approval, "auto_review");
-  expect(f.updates().map((call) => call.params)).toEqual([
-    expect.objectContaining({
-      permissionMode: "auto_review",
-    }),
-  ]);
+  expect(f.updates()).toHaveLength(0);
 
   // Clicking the trigger while open in Safari also moves focus to the enclosing
   // settings panel on mousedown; the menu must stay open until click toggles it off.
@@ -1631,7 +1511,10 @@ test("Safari 下点击审批选项或触发器使外层设置面板聚焦时不�
     (panel as HTMLElement).focus();
   });
   await expect(choices).toBeVisible();
-  await f.approval.dispatchEvent("mouseup", { bubbles: true, cancelable: true });
+  await f.approval.dispatchEvent("mouseup", {
+    bubbles: true,
+    cancelable: true,
+  });
   await f.approval.click();
   await expect(choices).not.toBeVisible();
 

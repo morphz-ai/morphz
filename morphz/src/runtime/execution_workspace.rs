@@ -152,24 +152,18 @@ impl MorphzRuntime {
         request: ExecutionWorkspaceRead,
     ) -> Result<ExecutionWorkspaceFile, String> {
         relative_path(&request.path)?;
-        let job = self
+        let (job, profile) = self
             .workspace_read_authority(principal, job_id, &request.tool_call_id)
             .await?;
-        let profile = self.inner.permissions.profile_for_session(&job.session_id);
         let policy = Arc::clone(&profile);
         let path = request.path.clone();
         let (name, bytes) = tokio::task::spawn_blocking(move || read_file(&profile, &path))
             .await
             .map_err(|e| e.to_string())??;
-        self.workspace_read_authority(principal, job_id, &request.tool_call_id)
+        let (_, current_profile) = self
+            .workspace_read_authority(principal, job_id, &request.tool_call_id)
             .await?;
-        if self
-            .inner
-            .permissions
-            .profile_for_session(&job.session_id)
-            .as_ref()
-            != policy.as_ref()
-        {
+        if current_profile.as_ref() != policy.as_ref() {
             return Err("Workspace permission profile changed during read".into());
         }
         use sha2::Digest;
@@ -195,7 +189,7 @@ impl MorphzRuntime {
         principal: &str,
         job_id: &str,
         call: &str,
-    ) -> Result<ExecutionJobRecord, String> {
+    ) -> Result<(ExecutionJobRecord, Arc<PermissionProfile>), String> {
         let job = self
             .inner
             .store
@@ -214,7 +208,25 @@ impl MorphzRuntime {
             .await
             .map_err(|e| e.to_string())?
             .ok_or("Execution Target not found")?;
-        let profile = self.inner.permissions.profile_for_session(&job.session_id);
+        let activation = self
+            .inner
+            .store
+            .get_thread_activation(&job.activation_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("Invoking Job Activation not found")?;
+        let input = self
+            .inner
+            .context_engine
+            .find_event(&job.context_id, &activation.root_turn_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mode =
+            crate::permission::request_permission_mode(input).map_err(|error| error.to_string())?;
+        let profile = self
+            .inner
+            .permissions
+            .profile_for_request(&job.session_id, mode);
         self.inner
             .execution_targets
             .ensure_target_authorized(
@@ -229,7 +241,7 @@ impl MorphzRuntime {
         if !current_local_workspace(&route, &target, &profile) {
             return Err("The invoking Job's workspace route is unavailable or changed; no Host-local fallback is allowed".into());
         }
-        Ok(job)
+        Ok((job, profile))
     }
 }
 

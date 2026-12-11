@@ -915,6 +915,13 @@ export class HttpApplicationClient {
       case "models":
         path = "/api/models";
         break;
+      case "composer-preferences.read":
+        path = "/api/composer-preferences";
+        break;
+      case "composer-preferences.update":
+        path = "/api/composer-preferences";
+        post(params);
+        break;
       case "session-permissions.read":
         path = "/api/session-permissions?" + query(fields(params));
         break;

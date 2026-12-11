@@ -4,7 +4,7 @@ import { z } from "zod";
  * Sequence is local to this subscription, never an authoritative data version.
  */
 export const workspaceChangeScopeSchema = z
-  .object({ kind: z.literal("workspace") })
+  .object({ kind: z.literal("workspace"), includeDomains: z.boolean().optional() })
   .strict();
 
 export const workspaceChangeDomainSchema = z.enum([
@@ -17,6 +17,7 @@ export const workspaceChangeDomainSchema = z.enum([
   "script-studio",
   "runtime",
   "ocr",
+  "composer-preferences",
 ]);
 
 export type WorkspaceChangeDomain = z.infer<typeof workspaceChangeDomainSchema>;

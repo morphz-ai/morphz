@@ -650,13 +650,11 @@ export function workInputRequest(
     },
     activation: {
       mode: "evaluate",
-      // Session IO otherwise defaults to parallel in Runtime, unlike the
-      // Dashboard's ordinary message ingress. A new ordinary input explicitly
-      // interrupts only Runtime's pre-execution dialogue lane; exact directed
-      // supplements retain their original-work route instead.
-      dispatch_mode: isDirectedContinuation(input.continuation)
-        ? "parallel"
-        : (input.dispatchMode ?? "interrupt"),
+      // An ordinary input may only interrupt the sender's named predecessor.
+      // Directed supplements and explicit parallel sends cannot steal a turn.
+      dispatch_mode: !isDirectedContinuation(input.continuation) &&
+        input.dispatchMode === "interrupt" && input.interruptIfPending
+        ? "interrupt" : "parallel",
       ...(isDirectedContinuation(input.continuation)
         ? {
             input_destination: inputDestination(input.continuation!),
@@ -675,6 +673,20 @@ export function workInputRequest(
               ? { harness: input.application.harness }
               : {}),
             ...(model ? { model_alias: model } : {}),
+            ...(input.executionTargetId ? { target_id: input.executionTargetId } : {}),
+            ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
+            ...(input.interruptIfPending ? {
+              interrupt_if_pending: {
+                client_message_id: input.interruptIfPending.clientMessageId,
+                ...(input.interruptIfPending.visibleReply ? {
+                  visible_reply: {
+                    output_id: input.interruptIfPending.visibleReply.outputId,
+                    bytes: input.interruptIfPending.visibleReply.bytes,
+                    sha256: input.interruptIfPending.visibleReply.sha256,
+                  },
+                } : {}),
+              },
+            } : {}),
             ...(input.reasoningEffort
               ? { reasoning_effort: input.reasoningEffort }
               : {}),

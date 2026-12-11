@@ -690,10 +690,8 @@ export function subscribeWorkspaceChanges(
   lifecycle: { onConnected?: () => void; onClosed?: () => void } = {},
 ) {
   return subscribeChangeHints(
-    { kind: "workspace" },
-    workspaceDomainListeners.size > 0
-      ? "/api/platform/workspace/stream?domains=1"
-      : "/api/platform/workspace/stream",
+    { kind: "workspace", includeDomains: true },
+    "/api/platform/workspace/stream?domains=1",
     (raw) => workspaceChangeWithDomainsSchema.parse(raw),
     (value) => {
       for (const listener of workspaceDomainListeners) {

@@ -11,7 +11,7 @@ const labels: Record<Mode, string> = {
 export async function chooseApproval(trigger: Locator, mode: Mode) {
   await trigger.click();
   const menu = trigger.page().getByRole("menu", {
-    name: "会话审批方式选项",
+    name: "审批方式选项",
     exact: true,
   });
   await expect(menu).toBeVisible();

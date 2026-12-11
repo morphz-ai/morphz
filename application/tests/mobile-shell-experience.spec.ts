@@ -86,6 +86,17 @@ test.describe("移动端全新浏览与交互体验", () => {
     }));
     fixtureScope = presentation.scope;
 
+    await page.route("**/api/platform/bootstrap*", async (route) => {
+      const response = await route.fetch();
+      const bootstrap = await response.json();
+      await route.fulfill({
+        response,
+        json: {
+          ...bootstrap,
+          capabilities: { ...bootstrap.capabilities, requestApprovalSettings: true },
+        },
+      });
+    });
     await page.route("**/api/session-permissions*", (route) => {
       const url = new URL(route.request().url());
       return route.fulfill({
@@ -225,10 +236,10 @@ test.describe("移动端全新浏览与交互体验", () => {
     await expect(settingsSheet).toHaveAttribute("data-mobile-sheet", "true");
 
     await settingsSheet
-      .getByLabel("当前会话审批方式", { exact: true })
+      .getByLabel("审批方式", { exact: true })
       .tap();
     const nestedApprovalMenu = page.getByRole("menu", {
-      name: "会话审批方式选项",
+      name: "审批方式选项",
       exact: true,
     });
     await expect(nestedApprovalMenu).toBeVisible();

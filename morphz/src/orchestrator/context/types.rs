@@ -425,6 +425,8 @@ pub(in crate::orchestrator::context) struct SnapshotMindRecovery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextObservation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_assistant_reply: Option<serde_json::Value>,
     /// Derived only for a verified, already visible source in an opted-in Evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_annotation_receipt: Option<crate::response_annotations::AnnotationReceipt>,

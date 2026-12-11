@@ -14,11 +14,7 @@ import type {
   ApplicationInvocation,
   ApplicationReply,
 } from "../packages/core/src/application-api.js";
-import {
-  sessionEvaluationUpdateSchema,
-  type SessionEvaluationDefaults,
-  type SessionEvaluationSnapshot,
-} from "../packages/core/src/session-evaluation.js";
+import type { SessionEvaluationSnapshot } from "../packages/core/src/session-evaluation.js";
 import {
   openInput,
   openComposerSettings,
@@ -26,18 +22,20 @@ import {
   navigateWorkspace,
 } from "./interaction-helpers.js";
 import { chooseReasoning } from "./reasoning-helpers.js";
+import { openSettings } from "./settings-helpers.js";
 
 type Host = Awaited<ReturnType<typeof platformMessageFixture>>;
 const model = "isolated-project-conversation-model";
 const other = "TEST-other-model";
+const cloudModel = "gpt-6.2-sol";
+test.use({ extraModels: [other, cloudModel] });
 
 /** Actual App, IPC invocation shape, local Human ingress and durable outbox.
  * Only policy receipts/catalog/connected presentation are controlled; Runtime
  * dispatch is stopped. The separate actual-Rust suite proves physical requests. */
 async function fixture(page: Page, host: Host, missing = false) {
   const calls: ApplicationInvocation[] = [];
-  const policies = new Map<string, SessionEvaluationDefaults>();
-  const revisions = new Map<string, number>();
+
   let gate: Promise<void> | undefined, release: (() => void) | undefined;
   let capacityGate: Promise<void> | undefined,
     releaseCapacity: (() => void) | undefined;
@@ -45,7 +43,7 @@ async function fixture(page: Page, host: Host, missing = false) {
     capacityRevision = 0;
   const state = {
     missing,
-    failRead: false,
+    runtimeModel: model,
     loseWrite: false,
     failCapacity: false,
     loseCapacityWrite: false,
@@ -82,16 +80,11 @@ async function fixture(page: Page, host: Host, missing = false) {
       runtimeSessionId: state.missing ? null : "TEST-session",
       defaults: state.missing
         ? { model: null, reasoningEffort: null }
-        : (policies.get(scope.conversationId) ?? {
-            model,
-            reasoningEffort: "low",
-          }),
+        : { model: state.runtimeModel, reasoningEffort: "low" },
       source: state.missing ? "not_started" : "runtime",
       canUpdate: !state.missing,
       readOnlyReason: state.missing ? "not_started" : null,
-      fingerprint: state.missing
-        ? null
-        : String(revisions.get(scope.conversationId) ?? 1).repeat(64),
+      fingerprint: state.missing ? null : "1".repeat(64),
     };
   }
   await page.exposeBinding(
@@ -229,53 +222,13 @@ async function fixture(page: Page, host: Host, missing = false) {
           },
         };
       }
-      if (request.method === "session-evaluation.read") {
-        if (state.failRead)
-          return {
-            ok: false,
-            error: {
-              status: 503,
-              code: "unavailable",
-              message: "TEST 无法读取会话模型",
-            },
-          };
+      if (request.method === "session-evaluation.read")
         return {
           ok: true,
           value: snapshot(
             request.params as { projectId: string; conversationId: string },
           ),
         };
-      }
-      if (request.method === "session-evaluation.update") {
-        const update = sessionEvaluationUpdateSchema.parse(request.params);
-        await gate;
-        if (update.expectedFingerprint !== snapshot(update).fingerprint)
-          return {
-            ok: false,
-            error: {
-              status: 409,
-              code: "conflict",
-              message: "TEST 设置已变化",
-            },
-          };
-        policies.set(update.conversationId, structuredClone(update.defaults));
-        revisions.set(
-          update.conversationId,
-          (revisions.get(update.conversationId) ?? 1) + 1,
-        );
-        if (state.loseWrite) {
-          state.loseWrite = false;
-          return {
-            ok: false,
-            error: {
-              status: 503,
-              code: "unavailable",
-              message: "TEST 保存回执丢失",
-            },
-          };
-        }
-        return { ok: true, value: snapshot(update) };
-      }
       if (request.method === "models")
         return {
           ok: true,
@@ -299,6 +252,7 @@ async function fixture(page: Page, host: Host, missing = false) {
           },
         };
       try {
+        if (request.method === "composer-preferences.update") await gate;
         let value = await invokeApplication(
           host.session(),
           request.method,
@@ -332,6 +286,20 @@ async function fixture(page: Page, host: Host, missing = false) {
           value = {
             ...projection,
             runtime: connected(projection.runtime as Record<string, unknown>),
+          };
+        }
+        if (
+          request.method === "composer-preferences.update" &&
+          state.loseWrite
+        ) {
+          state.loseWrite = false;
+          return {
+            ok: false,
+            error: {
+              status: 503,
+              code: "unavailable",
+              message: "TEST 同步回执丢失",
+            },
           };
         }
         return { ok: true, value };
@@ -404,7 +372,7 @@ async function fixture(page: Page, host: Host, missing = false) {
     .click();
   const input = await openInput(page);
   const settings = await openComposerSettings(page);
-  const picker = settings.getByLabel("会话模型", { exact: true });
+  const picker = settings.getByLabel("本次输入模型", { exact: true });
   await expect(picker).toBeEnabled();
   return {
     state,
@@ -413,100 +381,114 @@ async function fixture(page: Page, host: Host, missing = false) {
     picker,
     writes: () =>
       calls.filter((entry) => entry.method === "session-evaluation.update"),
+    syncWrites: () =>
+      calls.filter((entry) => entry.method === "composer-preferences.update"),
     messages: () =>
       calls.filter((entry) => entry.method === "platform.message"),
   };
 }
 
-test("持续模型选择：在途保存可继续调档，立即发送等待最新回执且新任务不固化模型", async ({
+async function enableModelSync(page: Page) {
+  const settings = await openSettings(page, "输入");
+  const toggle = settings.getByRole("switch", {
+    name: "模型与思考档位",
+    exact: true,
+  });
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await settings.getByRole("button", { name: "关闭设置", exact: true }).click();
+}
+
+test("可在同步回执到达前发送，模型和档位按本次选择冻结到请求", async ({
   page,
   messageHost,
 }, info) => {
   const f = await fixture(page, messageHost);
-  await expect(f.picker).toHaveValue(model);
   await page.keyboard.press("Escape");
-  await f.input.fill("TEST 会话持续模型选择；只入队不执行");
+  await enableModelSync(page);
+  await f.input.fill("TEST 待同步的模型选择");
   await openComposerSettings(page);
+  const effort = f.settings.getByLabel("本次输入推理强度", { exact: true });
   f.state.hold();
-  await f.picker.selectOption(other);
-  await expect.poll(() => f.writes().length).toBe(1);
-  const effort = f.settings.getByLabel("会话推理强度", { exact: true });
-  await expect(effort).toBeEnabled();
-  await chooseReasoning(effort, "max");
-  await page.keyboard.press("Escape");
-  await f.input.press("Enter");
-  expect(f.messages()).toHaveLength(0);
-  f.state.release();
-  await expect.poll(() => messageHost.deliveries().length).toBe(1);
-  expect(f.writes()).toHaveLength(2);
-  expect((f.writes().at(-1)!.params as { defaults: unknown }).defaults).toEqual(
-    { model: other, reasoningEffort: "max" },
-  );
-  const operation = (
-    f.messages()[0]!.params as { operation: Record<string, unknown> }
-  ).operation;
-  expect(Object.hasOwn(operation, "model")).toBe(false);
-  expect(Object.hasOwn(operation, "reasoningEffort")).toBe(false);
-  expect(Object.hasOwn(operation, "initialSessionEvaluation")).toBe(false);
-  const delivery = messageHost.deliveries()[0]!;
-  expect(Object.hasOwn(delivery.request, "model_alias")).toBe(false);
-  expect(Object.hasOwn(delivery.request, "reasoning_effort")).toBe(false);
+  try {
+    await f.picker.selectOption(other);
+    await expect(f.picker).toHaveValue(other);
+    await chooseReasoning(effort, "max");
+    await page.keyboard.press("Escape");
+    await f.input.press("Enter");
+    await expect.poll(() => messageHost.deliveries().length).toBe(1);
+    const delivery = messageHost.deliveries()[0]!;
+    expect(delivery.request.activation).toMatchObject({
+      model_alias: other,
+      reasoning_effort: "max",
+    });
+    expect(delivery.initialSessionEvaluation).toBeUndefined();
+    expect(f.writes()).toHaveLength(0);
+  } finally {
+    f.state.release();
+  }
+  await expect
+    .poll(
+      () =>
+        (
+          f.syncWrites().at(-1)!.params as {
+            values: { inference?: { reasoningEffort: string } };
+          }
+        ).values.inference?.reasoningEffort,
+    )
+    .toBe("max");
+  await page.reload();
   await openInput(page);
   await openComposerSettings(page);
   await expect(f.picker).toHaveValue(other);
   await expect(effort).toHaveAttribute("aria-valuetext", "max");
   await settleTransitions(page);
   await page.screenshot({
-    path: info.outputPath("session-evaluation-confirmed-full.png"),
-    fullPage: true,
+    path: info.outputPath("request-model-confirmed.png"),
   });
-  await page.reload();
-  await openInput(page);
-  await openComposerSettings(page);
-  await expect(page.getByLabel("会话模型", { exact: true })).toHaveValue(other);
-  await expect(
-    page.getByLabel("会话推理强度", { exact: true }),
-  ).toHaveAttribute("aria-valuetext", "max");
 });
 
-test("模型保存回执未知：阻止误发并保留正文，重新读取只核验实际值不重放保存", async ({
+test("同步回执丢失后核对实际值，保留正文并且不重放偏好写入", async ({
   page,
   messageHost,
-}, info) => {
+}) => {
   const f = await fixture(page, messageHost);
   await page.keyboard.press("Escape");
+  await enableModelSync(page);
   await f.input.fill("TEST 回执未知后保留的输入正文");
   await openComposerSettings(page);
+  const reads = f.state.calls.filter(
+    (call) => call.method === "composer-preferences.read",
+  ).length;
   f.state.loseWrite = true;
   await f.picker.selectOption(other);
-  await expect(f.settings.getByRole("alert")).toContainText(
-    "TEST 保存回执丢失",
-  );
-  expect(f.writes()).toHaveLength(1);
+  await expect.poll(() => f.state.loseWrite).toBe(false);
   await page.keyboard.press("Escape");
-  await f.input.press("Enter");
-  await expect(f.input).toHaveValue("TEST 回执未知后保留的输入正文");
-  expect(f.messages()).toHaveLength(0);
+  const settings = await openSettings(page, "输入");
+  await expect
+    .poll(
+      () =>
+        f.state.calls.filter(
+          (call) => call.method === "composer-preferences.read",
+        ).length,
+    )
+    .toBeGreaterThan(reads);
+  await expect(settings).not.toContainText("同步偏好暂未确认");
+  await settings.getByRole("button", { name: "关闭设置", exact: true }).click();
   await openComposerSettings(page);
-  await expect(f.picker).toBeDisabled();
-  await settleTransitions(page);
-  await page.screenshot({
-    path: info.outputPath("session-evaluation-unknown-full.png"),
-    fullPage: true,
-  });
-  await f.settings
-    .getByRole("button", { name: "重新读取", exact: true })
-    .click();
-  await expect(f.picker).toBeEnabled();
   await expect(f.picker).toHaveValue(other);
-  expect(f.writes()).toHaveLength(1);
+  await expect(f.input).toHaveValue("TEST 回执未知后保留的输入正文");
+  expect(f.syncWrites()).toHaveLength(2);
+  expect(f.writes()).toHaveLength(0);
   await page.keyboard.press("Escape");
   await f.input.press("Enter");
   await expect.poll(() => messageHost.deliveries().length).toBe(1);
-  expect(f.messages()).toHaveLength(1);
+  expect(messageHost.deliveries()[0]!.request.activation?.model_alias).toBe(
+    other,
+  );
 });
 
-test("未开始的会话：打开与选择不建 Session，首条输入携带初始化收据而非任务覆盖", async ({
+test("未开始的会话在首条请求携带模型，打开和选择不创建会话", async ({
   page,
   messageHost,
 }) => {
@@ -515,33 +497,23 @@ test("未开始的会话：打开与选择不建 Session，首条输入携带初
   expect(f.writes()).toHaveLength(0);
   expect(messageHost.deliveries()).toHaveLength(0);
   await page.keyboard.press("Escape");
-  await f.input.fill("TEST 首条消息原子初始化会话默认");
+  await f.input.fill("TEST 首条输入带上明确选择");
   await f.input.press("Enter");
   await expect.poll(() => messageHost.deliveries().length).toBe(1);
-  const operation = (
-    f.messages()[0]!.params as { operation: Record<string, unknown> }
-  ).operation;
-  expect(operation.initialSessionEvaluation).toEqual({
-    model,
-    reasoningEffort: null,
-  });
-  expect(Object.hasOwn(operation, "model")).toBe(false);
-  expect(Object.hasOwn(operation, "reasoningEffort")).toBe(false);
-  expect(messageHost.deliveries()[0]!.initialSessionEvaluation).toEqual({
-    model,
-    reasoningEffort: null,
-  });
+  const delivery = messageHost.deliveries()[0]!;
+  expect(delivery.request.activation?.model_alias).toBe(model);
+  expect(delivery.initialSessionEvaluation).toBeUndefined();
   expect(f.writes()).toHaveLength(0);
 });
 
-test("同一全局Session跨对话、事项、内容、工作台和项目页面共享模型，独立会话保持隔离", async ({
+test("同端模型选择跨页面和会话保留，切换页面不提交设置或输入", async ({
   page,
   messageHost,
 }) => {
   const f = await fixture(page, messageHost);
   await f.picker.selectOption(other);
   await chooseReasoning(
-    f.settings.getByLabel("会话推理强度", { exact: true }),
+    f.settings.getByLabel("本次输入推理强度", { exact: true }),
     "max",
   );
   // Navigate before the debounce: changing page must not discard the choice.
@@ -551,11 +523,11 @@ test("同一全局Session跨对话、事项、内容、工作台和项目页面�
     await navigateWorkspace(page, name);
     await openInput(page);
     const settings = await openComposerSettings(page);
-    await expect(settings.getByLabel("会话模型", { exact: true })).toHaveValue(
-      other,
-    );
     await expect(
-      settings.getByLabel("会话推理强度", { exact: true }),
+      settings.getByLabel("本次输入模型", { exact: true }),
+    ).toHaveValue(other);
+    await expect(
+      settings.getByLabel("本次输入推理强度", { exact: true }),
     ).toHaveAttribute("aria-valuetext", "max");
     await page.keyboard.press("Escape");
   }
@@ -578,11 +550,11 @@ test("同一全局Session跨对话、事项、内容、工作台和项目页面�
   await group.getByRole("button", { name: project.title, exact: true }).click();
   await openInput(page);
   let settings = await openComposerSettings(page);
-  await expect(settings.getByLabel("会话模型", { exact: true })).toHaveValue(
-    other,
-  );
   await expect(
-    settings.getByLabel("会话推理强度", { exact: true }),
+    settings.getByLabel("本次输入模型", { exact: true }),
+  ).toHaveValue(other);
+  await expect(
+    settings.getByLabel("本次输入推理强度", { exact: true }),
   ).toHaveAttribute("aria-valuetext", "max");
   await page.keyboard.press("Escape");
   const expand = group.getByRole("button", {
@@ -595,25 +567,25 @@ test("同一全局Session跨对话、事项、内容、工作台和项目页面�
     .click();
   await openInput(page);
   settings = await openComposerSettings(page);
-  await expect(settings.getByLabel("会话模型", { exact: true })).toHaveValue(
-    model,
-  );
   await expect(
-    settings.getByLabel("会话推理强度", { exact: true }),
-  ).toHaveAttribute("aria-valuetext", "low");
+    settings.getByLabel("本次输入模型", { exact: true }),
+  ).toHaveValue(other);
+  await expect(
+    settings.getByLabel("本次输入推理强度", { exact: true }),
+  ).toHaveAttribute("aria-valuetext", "max");
   await page.keyboard.press("Escape");
   await nav.getByRole("button", { name: "对话", exact: true }).click();
   await openInput(page);
   settings = await openComposerSettings(page);
-  await expect(settings.getByLabel("会话模型", { exact: true })).toHaveValue(
-    other,
-  );
   await expect(
-    settings.getByLabel("会话推理强度", { exact: true }),
+    settings.getByLabel("本次输入模型", { exact: true }),
+  ).toHaveValue(other);
+  await expect(
+    settings.getByLabel("本次输入推理强度", { exact: true }),
   ).toHaveAttribute("aria-valuetext", "max");
 });
 
-test("上下文容量随会话模型更新，独立慢读不阻塞正文，也不随输入轮询", async ({
+test("上下文容量按需读回，模型选择和编辑正文不引起轮询", async ({
   page,
   messageHost,
 }, info) => {
@@ -629,16 +601,33 @@ test("上下文容量随会话模型更新，独立慢读不阻塞正文，也�
     /256K.*80%.*预留 32K/,
   );
   f.state.holdCapacity();
+  const before = f.state.calls.filter(
+    (call) => call.method === "session-context-budget.read",
+  ).length;
   const settings = await openComposerSettings(page);
-  await settings.getByLabel("会话模型", { exact: true }).selectOption(other);
-  await expect.poll(() => f.writes().length).toBe(1);
+  await settings
+    .getByLabel("本次输入模型", { exact: true })
+    .selectOption(other);
+  expect(f.writes()).toHaveLength(0);
+  expect(
+    f.state.calls.filter(
+      (call) => call.method === "session-context-budget.read",
+    ),
+  ).toHaveLength(before);
   await page.keyboard.press("Escape");
   await f.input.fill("TEST 容量慢读时仍可立即写入，正文保持。");
   await expect(f.input).toHaveValue("TEST 容量慢读时仍可立即写入，正文保持。");
   await capacity.click();
-  await expect(
-    page.getByText("正在读取当前上下文…", { exact: true }),
-  ).toBeVisible();
+  await expect
+    .poll(
+      () =>
+        f.state.calls.filter(
+          (call) => call.method === "session-context-budget.read",
+        ).length,
+    )
+    .toBe(before + 1);
+  await expect(capacity).toHaveAttribute("aria-description", /256K/);
+  f.state.runtimeModel = other;
   f.state.releaseCapacity();
   await expect(capacity).toHaveText("");
   await expect(capacity).toHaveAttribute("aria-description", /128K/);
@@ -749,7 +738,7 @@ test("容量读取失败只影响容量入口，重读不改模型、正文或�
   const f = await fixture(page, messageHost);
   f.state.failCapacity = true;
   await f.picker.selectOption(other);
-  await expect.poll(() => f.writes().length).toBe(1);
+  expect(f.writes()).toHaveLength(0);
   await page.keyboard.press("Escape");
   const capacity = page.getByRole("button", {
     name: "上下文容量",
@@ -759,15 +748,16 @@ test("容量读取失败只影响容量入口，重读不改模型、正文或�
   await f.input.fill("TEST 容量暂不可读时保留正文");
   await capacity.click();
   await expect(
-    page.getByText("容量暂时无法读取。", { exact: true }),
+    page.getByText("TEST 容量读取失败", { exact: true }),
   ).toBeVisible();
   f.state.failCapacity = false;
+  f.state.runtimeModel = other;
   await page.getByRole("button", { name: "重新读取", exact: true }).click();
   await expect(capacity).toHaveText("");
   await expect(capacity).toHaveAttribute("aria-description", /128K/);
   await page.keyboard.press("Escape");
   await expect(f.input).toHaveValue("TEST 容量暂不可读时保留正文");
-  expect(f.writes()).toHaveLength(1);
+  expect(f.writes()).toHaveLength(0);
   expect(f.messages()).toHaveLength(0);
 });
 
@@ -826,9 +816,9 @@ test("用量沿现有事件流更新；容量可调、可恢复自动，回车�
   await expect(value).toBeEnabled();
   await expect(value).toHaveValue("256");
   await value.fill("99999");
-  await expect(
-    page.locator(".composer-capacity-hint"),
-  ).toContainText("请输入有效数值");
+  await expect(page.locator(".composer-capacity-hint")).toContainText(
+    "请输入有效数值",
+  );
   await expect(
     page.getByRole("button", { name: "应用", exact: true }),
   ).toBeDisabled();
@@ -908,9 +898,9 @@ test("容量写入回执未知时停止重放；重新读取确认实际值并�
   });
   await expect(value).toBeEnabled();
   await value.fill("99999");
-  await expect(
-    page.locator(".composer-capacity-hint"),
-  ).toContainText("请输入有效数值");
+  await expect(page.locator(".composer-capacity-hint")).toContainText(
+    "请输入有效数值",
+  );
   await expect(
     page.getByRole("button", { name: "应用", exact: true }),
   ).toBeDisabled();
@@ -937,19 +927,18 @@ test("容量写入回执未知时停止重放；重新读取确认实际值并�
   await expect(f.input).toHaveValue("TEST 容量写入结果未知也保留正文");
 });
 
-test("Cloud Web（无桌面桥）启用会话模型持久化切换，并在移动端保持工具栏不溢出", async ({
+test("Web 的模型随请求提交，审批只读时沿用服务端策略，移动端工具栏不溢出", async ({
   page,
   messageHost,
 }) => {
-  const persistedModel = "gpt-6.2-sol";
+  const persistedModel = cloudModel;
   const defaultModel = "deepseek-flash";
   let sessionDefaults: {
     model: string | null;
     reasoningEffort: "none" | "low" | "medium" | "high" | "max" | null;
   } = { model: persistedModel, reasoningEffort: null };
   let evaluationRev = 1;
-  const fingerprintFor = () =>
-    String(evaluationRev).repeat(64);
+  const fingerprintFor = () => String(evaluationRev).repeat(64);
   const evaluationUpdates: unknown[] = [];
 
   await page.route(/\/api\/platform\/bootstrap(?:\?.*)?$/, async (route) => {
@@ -975,12 +964,22 @@ test("Cloud Web（无桌面桥）启用会话模型持久化切换，并在移�
                     {
                       id: defaultModel,
                       label: defaultModel,
-                      supported_reasoning_efforts: ["none", "low", "high", "max"],
+                      supported_reasoning_efforts: [
+                        "none",
+                        "low",
+                        "high",
+                        "max",
+                      ],
                     },
                     {
                       id: persistedModel,
                       label: persistedModel,
-                      supported_reasoning_efforts: ["none", "low", "high", "max"],
+                      supported_reasoning_efforts: [
+                        "none",
+                        "low",
+                        "high",
+                        "max",
+                      ],
                     },
                   ],
                   reasoning: {
@@ -1162,33 +1161,23 @@ test("Cloud Web（无桌面桥）启用会话模型持久化切换，并在移�
 
     const input = await openInput(page);
     const settingsTrigger = page.locator(".composer-settings-trigger");
-    await expect(settingsTrigger).toContainText(persistedModel);
-
+    await expect(settingsTrigger).toContainText(defaultModel);
     const settings = await openComposerSettings(page);
-    const picker = settings.getByLabel("会话模型", { exact: true });
+    const picker = settings.getByLabel("本次输入模型", { exact: true });
     await expect(picker).toBeEnabled();
-    await expect(picker).toHaveValue(persistedModel);
-
-    await picker.selectOption("");
-    await expect.poll(() => evaluationUpdates.length).toBe(1);
-    expect(
-      (evaluationUpdates[0] as { defaults: typeof sessionDefaults }).defaults,
-    ).toEqual({ model: null, reasoningEffort: null });
-    await expect(settingsTrigger).toContainText(defaultModel);
-
-    await picker.selectOption(defaultModel);
-    await expect.poll(() => evaluationUpdates.length).toBe(2);
-    expect(
-      (evaluationUpdates[1] as { defaults: typeof sessionDefaults }).defaults,
-    ).toEqual({ model: defaultModel, reasoningEffort: null });
-    await expect(settingsTrigger).toContainText(defaultModel);
+    await expect(settings.getByRole("button", { name: "审批方式", exact: true })).toBeDisabled();
+    await picker.selectOption(persistedModel);
+    await expect(settingsTrigger).toContainText(persistedModel);
+    expect(evaluationUpdates).toHaveLength(0);
 
     await page.keyboard.press("Escape");
-    await input.fill("TEST Cloud Web 模型切换生效");
+    await input.fill("TEST Cloud Web 模型随请求提交");
     await input.press("Enter");
     await expect.poll(() => messageHost.deliveries().length).toBe(1);
     const delivery = messageHost.deliveries()[0]!;
-    expect(Object.hasOwn(delivery.request, "model_alias")).toBe(false);
+    expect(delivery.request.activation?.model_alias).toBe(persistedModel);
+    expect(delivery.request.activation).not.toHaveProperty("permission_mode");
+    expect(evaluationUpdates).toHaveLength(0);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await openInput(page);
@@ -1202,9 +1191,8 @@ test("Cloud Web（无桌面桥）启用会话模型持久化切换，并在移�
         scrollWidth: bar.scrollWidth,
         clientWidth: bar.clientWidth,
         capacityVisible: Boolean(
-          bar
-            .querySelector(".composer-capacity-trigger")
-            ?.getClientRects().length,
+          bar.querySelector(".composer-capacity-trigger")?.getClientRects()
+            .length,
         ),
         clipped: buttons.some((btn) => {
           const rect = btn.getBoundingClientRect();

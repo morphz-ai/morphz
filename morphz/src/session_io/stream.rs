@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 const MAX_DRAFTS: usize = 64;
-const MAX_DRAFT_BYTES: usize = 256 * 1024;
+pub(super) const MAX_DRAFT_BYTES: usize = 256 * 1024;
 
 pub struct Streams {
     state: Mutex<State>,
@@ -295,6 +295,7 @@ impl Streams {
             "chat/reply"
                 | "chat/no_reply"
                 | "chat/cancelled"
+                | "runtime/dialogue_interrupted"
                 | "runtime/thread_cancelled"
                 | "session/io_state"
                 | "plan/infer_result"
@@ -412,6 +413,32 @@ impl Streams {
         }
         event.payload.insert("session_io_stream".into(), update);
     }
+    pub(crate) fn verified_visible_reply(
+        &self,
+        session: &str,
+        visible: &super::VisibleReply,
+    ) -> Option<Value> {
+        use sha2::{Digest, Sha256};
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let draft = state.drafts.get(&visible.output_id)?;
+        if draft["session_id"] != session || draft["model_output_visibility"] != "public" {
+            return None;
+        }
+        let text = draft["text"].as_str()?.get(..visible.bytes)?;
+        if text.is_empty()
+            || !format!("{:x}", Sha256::digest(text.as_bytes()))
+                .eq_ignore_ascii_case(&visible.sha256)
+        {
+            return None;
+        }
+        let mut snapshot = draft.clone();
+        snapshot["text"] = json!(text);
+        Some(snapshot)
+    }
+
     pub fn snapshots(&self, session: &str) -> Vec<Value> {
         self.snapshots_for_roots(session, None)
     }

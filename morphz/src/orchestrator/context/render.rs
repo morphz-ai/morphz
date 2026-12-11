@@ -1825,6 +1825,14 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
         }
         fields.push(list("input-destination", target));
     }
+    if let Some(reply) = &observation.interrupted_assistant_reply {
+        if let (Some(id), Some(text)) = (reply["id"].as_str(), reply["text"].as_str()) {
+            fields.push(list(
+                "interrupted-assistant-reply",
+                vec![pair("id", atom(id)), pair("text", atom(text))],
+            ));
+        }
+    }
     if let Some(disposition) = &observation.response_disposition {
         fields.push(pair("response-disposition", atom(disposition)));
     }

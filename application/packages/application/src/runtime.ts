@@ -180,6 +180,7 @@ import {
   browserReferenceSchema,
   inputApplicationSchema,
   inputAttachmentSchema,
+  inputDispatchModeSchema,
   discussionId,
   type AccessContext,
   type RecordedInput,
@@ -476,6 +477,7 @@ const permissionStatusSchema = z.object({
 });
 const sessionTargetsSchema = z.object({
   session_id: z.string(),
+  selected_target_id: z.string().nullable().optional(),
   effective_target_id: z.string().nullable(),
   ready: z.boolean(),
   reason: z.string(),
@@ -758,6 +760,7 @@ const storedSchema = z.object({
       runtimePostAttempted: z.boolean().optional(),
       // Frozen first-creation intent, not a task override or model authority.
       initialSessionEvaluation: sessionEvaluationDefaultsSchema.optional(),
+      requestedDispatchMode: inputDispatchModeSchema.optional(),
       request: z.record(z.string(), z.unknown()),
       resourceUploads: z
         .array(
@@ -929,6 +932,7 @@ const terminal = new Set([
   "chat/outbound_message",
   "chat/no_reply",
   "chat/cancelled",
+  "runtime/dialogue_interrupted",
   "chat/runtime_error",
   "runtime/response_protocol_fused",
 ]);
@@ -1549,27 +1553,8 @@ export class RuntimeBridge {
             await this.request("/api/admin/status", "GET", undefined, access),
           )
         : Promise.resolve(null),
-      (async () => {
-        const boundTargetId = await this.ensureCloudDefaultExecutionTarget(
-          route.id,
-          session,
-          access,
-        );
-        if (
-          boundTargetId !== undefined &&
-          boundTargetId !== session.default_target_id
-        ) {
-          session = { ...session, default_target_id: boundTargetId };
-        }
-        return sessionTargetsSchema.parse(
-          await this.request(
-            `/api/sessions/${route.id}/execution-targets`,
-            "GET",
-            undefined,
-            access,
-          ),
-        );
-      })(),
+      this.request(`/api/sessions/${route.id}/execution-targets`, "GET", undefined, access)
+        .then((value) => sessionTargetsSchema.parse(value)),
     ]);
     if (preset) {
       sandbox = preset.sandboxMode;
@@ -1686,6 +1671,28 @@ export class RuntimeBridge {
       !this.teamIdentity &&
       access.principalId === localAccess.principalId &&
       access.actantId === localAccess.actantId;
+    let suggestedTargetId: string | undefined;
+    if (
+      canUpdate && this.host.allowCloudOwnerModelSettings &&
+      session.default_target_id == null && targets.selected_target_id == null &&
+      targets.effective_target_id == null && !targets.ready
+    ) {
+      const choices = visibleTargets.filter((item) =>
+        item.kind !== "in_process_local" && item.id !== "local" &&
+        !item.id.startsWith("browser-edge-")
+      );
+      const sandboxes = choices.filter((item) =>
+        resolveTargetName(item) === "Cloud Sandbox" ||
+        (item.workspace_root === "/workspace" && item.name.trim() === "Edge Workspace")
+      );
+      const isOnline = (item: (typeof choices)[number]) =>
+        item.status === "online" || item.status === "ready";
+      suggestedTargetId = (
+        choices.find((item) => isOnline(item) && !sandboxes.includes(item)) ??
+        sandboxes.find(isOnline) ?? sandboxes[0] ??
+        (choices.length === 1 ? choices[0] : undefined)
+      )?.id;
+    }
     return sessionPermissionsSnapshotSchema.parse({
       scope: resultScope,
       runtimeSessionId: route.id,
@@ -1697,6 +1704,7 @@ export class RuntimeBridge {
       readOnlyReason: canUpdate ? null : "team_managed",
       fingerprint,
       workspace,
+      ...(suggestedTargetId ? { suggestedTargetId } : {}),
       targets: visibleTargets.map((item) => ({
         id: item.id,
         name: resolveTargetName(item) ?? item.name,
@@ -3542,7 +3550,6 @@ export class RuntimeBridge {
   private deliveriesIndexedArray: StoredDelivery[] | null = null;
   private deliveriesIndexedLength = 0;
   private inputAdmissionListeners = new Map<string, Set<() => void>>();
-  private autoBoundDefaultTargets = new Set<string>();
   // Ephemeral: approvals must be refreshed after restart, never restored as live.
   private attention: ExecutionAttention = { available: false, approvals: [] };
   private attentionReconcileVersion = 0;
@@ -6888,7 +6895,8 @@ export class RuntimeBridge {
       attemptId,
       access,
     );
-    const createdAt = output?.createdAt ?? entry.event.timestamp;
+    const createdAt = entry.event.topic === "runtime/dialogue_interrupted"
+      ? entry.visible_at : output?.createdAt ?? entry.event.timestamp;
     const acceptedCreatedAts = [
       ...new Set(
         [output?.createdAt, entry.visible_at, entry.event.timestamp].filter(
@@ -7366,7 +7374,8 @@ export class RuntimeBridge {
     // visible reply, including after cancellation/restart, not inspector-only
     // progress. Preserve the same stream identity and completeness as the
     // existing live projection so the original exchange can render them.
-    const publicOutput = item.event.topic === "runtime/model_public_output";
+    const interrupted = item.event.topic === "runtime/dialogue_interrupted";
+    const publicOutput = interrupted || item.event.topic === "runtime/model_public_output";
     const threadId = payloadString(item.event, "thread_id");
     const failure = runtimeMessageFailureFromEvent(item.event);
     const inputPreview = messageSourceSummary(source);
@@ -7434,6 +7443,7 @@ export class RuntimeBridge {
       ...(recovery ? { providerRecovery: recovery } : {}),
       ...(publicOutput
         ? {
+            ...(interrupted ? { interrupted: true } : {}),
             incomplete: item.event.payload.complete !== true,
             truncated: item.event.payload.truncated === true,
           }
@@ -7997,7 +8007,7 @@ export class RuntimeBridge {
               };
               if (
                 item.final_event === true &&
-                item.event.topic === "chat/cancelled"
+                ["chat/cancelled", "runtime/dialogue_interrupted"].includes(item.event.topic)
               ) {
                 proof.terminalOutcome = { state: "cancelled" };
               } else if (
@@ -12169,7 +12179,7 @@ export class RuntimeBridge {
       // A caller cannot convert the same command into a different dispatch.
       if (
         input.dispatchMode !== undefined &&
-        input.dispatchMode !== (retained ?? "parallel")
+        input.dispatchMode !== (previous.requestedDispatchMode ?? retained ?? "parallel")
       )
         throw new DomainError("conflict", "操作标识已用于另一条输入。");
       if (retained === undefined) delete activation.dispatch_mode;
@@ -12349,6 +12359,7 @@ export class RuntimeBridge {
       cancelRequested: false,
       causalThreadIds: [],
       request,
+      ...(input.dispatchMode ? { requestedDispatchMode: input.dispatchMode } : {}),
       ...(initialEvaluation
         ? { initialSessionEvaluation: initialEvaluation }
         : {}),
@@ -12667,11 +12678,8 @@ export class RuntimeBridge {
       // in Dashboard. Do not overwrite that authority with a Host default.
       delete binding.permissionInitializationRequired;
     }
-    await this.ensureCloudDefaultExecutionTarget(id, session);
     this.save();
   }
-  /** Auto-bind Cloud Sandbox as the default execution target for unconfigured
-   * sessions in Personal Cloud Workspaces without overwriting user choices. */
   private async readEdgeNodesById(access?: AccessContext) {
     const byId = new Map<string, { name: string | null; status: string | null }>();
     const schema = z.object({
@@ -12721,131 +12729,6 @@ export class RuntimeBridge {
     return byId;
   }
 
-  private async ensureCloudDefaultExecutionTarget(
-    sessionId: string,
-    session: z.infer<typeof permissionSessionSchema>,
-    access?: AccessContext,
-  ): Promise<string | null | undefined> {
-    if (!this.host.allowCloudOwnerModelSettings || this.teamIdentity) {
-      return undefined;
-    }
-    if (
-      session.default_target_id != null ||
-      this.autoBoundDefaultTargets.has(sessionId)
-    ) {
-      return undefined;
-    }
-    try {
-      const targets = z
-        .object({
-          selected_target_id: z.string().nullable().optional(),
-          effective_target_id: z.string().nullable(),
-          ready: z.boolean(),
-          reason: z.string(),
-          targets: z.array(
-            z.object({
-              id: z.string(),
-              name: z.string(),
-              kind: z.string().optional(),
-              provider_node_id: z.string().nullable().optional(),
-              status: z.string().optional(),
-              workspace_root: z.string().nullable().optional(),
-            }),
-          ),
-        })
-        .parse(
-          await this.request(
-            `/api/sessions/${encodeURIComponent(sessionId)}/execution-targets`,
-            "GET",
-            undefined,
-            access,
-          ),
-        );
-      if (
-        targets.selected_target_id != null ||
-        targets.effective_target_id != null ||
-        targets.ready
-      ) {
-        this.autoBoundDefaultTargets.add(sessionId);
-        return targets.selected_target_id ?? targets.effective_target_id ?? null;
-      }
-      const rawUserTargets = targets.targets.filter(
-        (target) =>
-          target.kind !== "in_process_local" &&
-          target.id !== "local" &&
-          !target.id.startsWith("browser-edge-"),
-      );
-      if (rawUserTargets.length === 0) {
-        return undefined;
-      }
-      const needsEdgeLookup = rawUserTargets.some(
-        (target) =>
-          target.kind === "edge_node" || target.provider_node_id != null,
-      );
-      const edgeNodesById = needsEdgeLookup
-        ? await this.readEdgeNodesById(access)
-        : new Map<string, { name: string | null; status: string | null }>();
-      const userTargets = rawUserTargets.filter(
-        (target) =>
-          target.status !== "revoked" &&
-          (target.provider_node_id == null ||
-            edgeNodesById.get(target.provider_node_id)?.status !== "revoked"),
-      );
-      if (userTargets.length === 0) {
-        return undefined;
-      }
-      const isOnline = (item: { status?: string }) =>
-        item.status === "online" || item.status === "ready";
-      const pickPreferred = <T extends { status?: string }>(items: T[]) =>
-        items.find(isOnline) ?? items[0];
-      const namedSandboxTargets = userTargets.filter(
-        (target) => target.name === "Cloud Sandbox",
-      );
-      const sandboxNodeIds = new Set(
-        [...edgeNodesById.entries()]
-          .filter(([, node]) => node.name === "Cloud Sandbox")
-          .map(([id]) => id),
-      );
-      const isSandboxTarget = (target: (typeof userTargets)[number]) => {
-        const trimmedName = target.name.trim();
-        return (
-          trimmedName === "Cloud Sandbox" ||
-          (target.workspace_root === "/workspace" &&
-            (trimmedName === "Edge Workspace" ||
-              /^[0-9a-f]{12,64}$/iu.test(trimmedName))) ||
-          (target.provider_node_id != null &&
-            sandboxNodeIds.has(target.provider_node_id))
-        );
-      };
-      const localEdgeTargets = userTargets.filter(
-        (target) => !isSandboxTarget(target),
-      );
-      const sandboxTargets =
-        namedSandboxTargets.length > 0
-          ? namedSandboxTargets
-          : userTargets.filter(isSandboxTarget);
-      // Local-first default: prefer an online local Edge target when present,
-      // falling back to Cloud Sandbox when no local target is online.
-      let preferred = localEdgeTargets.find(isOnline);
-      if (!preferred) {
-        preferred = pickPreferred(sandboxTargets);
-      }
-      if (!preferred && userTargets.length === 1) {
-        preferred = userTargets[0];
-      }
-      if (!preferred) return undefined;
-      await this.request(
-        `/api/sessions/${encodeURIComponent(sessionId)}/policy`,
-        "PATCH",
-        { default_target_id: preferred.id },
-        access,
-      );
-      this.autoBoundDefaultTargets.add(sessionId);
-      return preferred.id;
-    } catch {
-      return undefined;
-    }
-  }
   start() {
     if (this.started || this.stopped) return;
     this.started = true;
@@ -13957,7 +13840,7 @@ export class RuntimeBridge {
           if (!result) continue;
           delivery.cancelRequested = false;
           delivery.state =
-            result.topic === "chat/cancelled"
+            ["chat/cancelled", "runtime/dialogue_interrupted"].includes(result.topic)
               ? "cancelled"
               : [
                     "chat/runtime_error",

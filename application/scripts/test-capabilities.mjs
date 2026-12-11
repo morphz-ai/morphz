@@ -54,6 +54,12 @@ const optionalTests = [
     "MORPHZ_PROFILE_RUNTIME_E2E",
   ],
   [
+    "composer-request-isolation.test.ts",
+    "Web and Desktop share one Session and isolate composer choices and interruption",
+    "runtime",
+    "MORPHZ_COMPOSER_REQUEST_E2E",
+  ],
+  [
     "host-tool-current-runtime.test.ts",
     "实际 Rust 请求只公布唯一 Host 定义，局部片段经真实 Job 保存且历史原文不变",
     "runtime",

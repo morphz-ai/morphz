@@ -1,3 +1,5 @@
+import type { ConditionalInterrupt } from "../../../../packages/core/src/composer-preferences.js";
+import type { SessionPermissionsUpdate } from "../../../../packages/core/src/session-permissions.js";
 import {
   discussionId,
   type Artifact,
@@ -56,7 +58,7 @@ export type ExchangeSubmissionContext = {
 export type ExchangeSubmissionPorts = {
   prepareBrowserDefault?(
     initialSessionEvaluation?: SessionEvaluationDefaults,
-  ): Promise<void>;
+  ): Promise<void | string>;
   prepareBrowserFiles?(
     files: NonNullable<InputDraft["browserFiles"]>,
     workspace?: InputDraft["browserWorkspace"],
@@ -76,6 +78,12 @@ export type ExchangeSubmissionPorts = {
   evaluation?: {
     prepareInput(): Promise<SessionEvaluationDefaults | undefined>;
   };
+  execution?: {
+    executionTargetId?: string;
+    targetExplicit?: boolean;
+    permissionMode?: NonNullable<SessionPermissionsUpdate["permissionMode"]>;
+  };
+  interruption?: () => Promise<ConditionalInterrupt>;
   isCurrentSurface(): boolean;
   originalInput(id: string): RecordedInput | undefined;
   persistSupplement(
@@ -372,9 +380,10 @@ export async function submitExchangeDraft(
       // Resolve its model policy before that creation.
       await ports.profile.flush();
       const initialSessionEvaluation = await ports.evaluation?.prepareInput();
-      if (firstConversation && !browserInput && ports.prepareBrowserDefault) {
+      let connectedBrowser: void | string = undefined;
+      if (!ports.execution?.executionTargetId && !browserInput && ports.prepareBrowserDefault) {
         try {
-          await ports.prepareBrowserDefault(initialSessionEvaluation);
+          connectedBrowser = await ports.prepareBrowserDefault(initialSessionEvaluation);
         } catch {
           // A Browser connection is only required when the input carries its files.
         }
@@ -389,6 +398,13 @@ export async function submitExchangeDraft(
             )
           : []),
       ];
+      const fileTargets = new Set(executionFiles.map((file) => file.targetId));
+      const selectedTarget = ports.execution?.executionTargetId;
+      if (fileTargets.size > 1 ||
+        (ports.execution?.targetExplicit && selectedTarget && fileTargets.size && !fileTargets.has(selectedTarget)))
+        throw new Error("文件和执行节点不在同一处，请选用文件所在的节点。");
+      const executionTargetId = executionFiles[0]?.targetId || selectedTarget || connectedBrowser;
+      const interruptIfPending = await ports.interruption?.();
       ports.profile.assertCurrentScope();
       if (!ports.isCurrentSurface())
         throw new Error("工作范围已切换，草稿已保留，请回到原处发送。");
@@ -396,6 +412,9 @@ export async function submitExchangeDraft(
         {
           type: "record-input",
           dispatchMode,
+          ...(executionTargetId ? { executionTargetId } : {}),
+          ...(ports.execution?.permissionMode ? { permissionMode: ports.execution.permissionMode } : {}),
+          ...(interruptIfPending ? { interruptIfPending } : {}),
           ...(ports.evaluation
             ? initialSessionEvaluation
               ? { initialSessionEvaluation }

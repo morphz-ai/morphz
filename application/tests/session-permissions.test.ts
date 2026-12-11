@@ -673,6 +673,22 @@ test("真实HTTP Session读取解析严格scope且远端只读，持有效CSRF�
     const bootstrap = await (
       await fetch(`${origin}/api/platform/bootstrap`)
     ).json();
+    assert.equal(bootstrap.capabilities.requestApprovalSettings, false);
+    const preferences = await fetch(`${origin}/api/composer-preferences`, {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        "X-Morphz-Token": bootstrap.csrfToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        field: "approval",
+        enabled: true,
+        expectedRevision: 0,
+        values: { approval: "full_access" },
+      }),
+    });
+    assert.equal(preferences.status, 403);
     const update = await fetch(`${origin}/api/session-permissions/update`, {
       method: "POST",
       headers: {
@@ -830,7 +846,7 @@ test("真实Host outbox首建初始化失败零IO，重启重试必须先持久m
   }
 });
 
-test("个人云端工作空间在 reason 为 target_selection_required 时自动将 Cloud Sandbox 设为默认执行节点", async () => {
+test("云端工作空间缺少执行节点时建议沙盒，读取保持会话策略", async () => {
   const directory = mkdtempSync(join(tmpdir(), "morphz-cloud-target-"));
   const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
     mode: "transport",
@@ -949,21 +965,19 @@ test("个人云端工作空间在 reason 为 target_selection_required 时自动
         projectId: "cloud-project",
         conversationId: dialogueId,
       });
-      assert.equal(patchCalls.length, 1);
-      assert.deepEqual(patchCalls[0]!.body, {
-        default_target_id: "target-node_sb1-workspace",
-      });
-      assert.equal(first.workspace.targetId, "target-node_sb1-workspace");
-      assert.equal(first.workspace.targetName, "Edge Workspace");
-      assert.equal(first.workspace.reason, "selected_target_offline");
+      assert.equal(patchCalls.length, 0);
+      assert.equal(first.suggestedTargetId, "target-node_sb1-workspace");
+      assert.equal(first.workspace.targetId, null);
+      assert.equal(first.workspace.reason, "target_selection_required");
 
-      // Auto-binding runs once per session and never overrides subsequent state.
+      // Reopening never binds the suggested node to the Session.
       const second = await session.readSessionPermissions({
         projectId: "cloud-project",
         conversationId: dialogueId,
       });
-      assert.equal(patchCalls.length, 1);
-      assert.equal(second.workspace.targetId, "target-node_sb1-workspace");
+      assert.equal(patchCalls.length, 0);
+      assert.equal(second.workspace.targetId, null);
+      assert.equal(second.suggestedTargetId, first.suggestedTargetId);
     } finally {
       await domains.unbindRuntime(binding.authority);
     }
@@ -974,7 +988,7 @@ test("个人云端工作空间在 reason 为 target_selection_required 时自动
   }
 });
 
-test("personal cloud workspace prefers an online local Edge node over Cloud Sandbox and allows switching back", async () => {
+test("personal cloud suggests the online local Edge without changing the standing Session target", async () => {
   const directory = mkdtempSync(join(tmpdir(), "morphz-cloud-multi-target-"));
   const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
     mode: "transport",
@@ -1107,13 +1121,10 @@ test("personal cloud workspace prefers an online local Edge node over Cloud Sand
         projectId: "cloud-project",
         conversationId: dialogueId,
       });
-      assert.equal(patchCalls.length, 1);
-      assert.deepEqual(patchCalls[0]!.body, {
-        default_target_id: "target-node_mac-workspace",
-      });
-      assert.equal(first.workspace.targetId, "target-node_mac-workspace");
-      assert.equal(first.workspace.targetName, "MacBook");
-      assert.equal(first.workspace.ready, true);
+      assert.equal(patchCalls.length, 0);
+      assert.equal(first.suggestedTargetId, "target-node_mac-workspace");
+      assert.equal(first.workspace.targetId, null);
+      assert.equal(first.targets.find((target) => target.id === first.suggestedTargetId)?.name, "MacBook");
       assert.equal(first.targets.length, 3);
       assert.equal(
         first.targets.find((t) => t.id === "target-node_sb2-workspace")?.name,
@@ -1131,10 +1142,11 @@ test("personal cloud workspace prefers an online local Edge node over Cloud Sand
         "target-node_sb2-workspace",
       );
       assert.equal(switchedToCloud.workspace.targetName, "Cloud Sandbox");
-      assert.equal(patchCalls.length, 2);
-      assert.deepEqual(patchCalls[1]!.body, {
+      assert.equal(patchCalls.length, 1);
+      assert.deepEqual(patchCalls[0]!.body, {
         default_target_id: "target-node_sb2-workspace",
       });
+      assert.equal(switchedToCloud.suggestedTargetId, undefined);
 
       const switchedBackLocal = await session.updateSessionPermissions({
         projectId: "cloud-project",
@@ -1182,6 +1194,7 @@ test("个人云端代理开启 allowCloudOwnerModelSettings 且持 cloudProxyAut
     const bootstrap = await (
       await fetch(`${origin}/api/platform/bootstrap`, { headers: proxyHeaders })
     ).json();
+    assert.equal(bootstrap.capabilities.requestApprovalSettings, true);
     const query = new URLSearchParams(t.globalScope);
     const readRes = await fetch(`${origin}/api/session-permissions?${query}`, {
       headers: proxyHeaders,
@@ -1259,7 +1272,7 @@ test("readSessionPermissions 与 readSessionEvaluation 并发读取互不阻塞�
   }
 });
 
-test("personal cloud workspace falls back to Cloud Sandbox when local Edge node is offline", async () => {
+test("personal cloud suggests its sandbox when the local Edge goes offline", async () => {
   const directory = mkdtempSync(
     join(tmpdir(), "morphz-cloud-fallback-target-"),
   );
@@ -1386,12 +1399,10 @@ test("personal cloud workspace falls back to Cloud Sandbox when local Edge node 
         projectId: "cloud-project-fallback",
         conversationId: dialogueId,
       });
-      assert.equal(patchCalls.length, 1);
-      assert.deepEqual(patchCalls[0]!.body, {
-        default_target_id: "target-node_sb2-workspace",
-      });
-      assert.equal(first.workspace.targetId, "target-node_sb2-workspace");
-      assert.equal(first.workspace.targetName, "Cloud Sandbox");
+      assert.equal(patchCalls.length, 0);
+      assert.equal(first.suggestedTargetId, "target-node_sb2-workspace");
+      assert.equal(first.workspace.targetId, null);
+      assert.equal(first.targets.find((target) => target.id === first.suggestedTargetId)?.name, "Cloud Sandbox");
     } finally {
       await domains.unbindRuntime(binding.authority);
     }
@@ -1840,10 +1851,10 @@ test("当 /api/edge/nodes 瞬时失败时，/workspace 下十六进制容器 ID 
   }
 });
 
-test("云端会话在休眠沙盒或未选中状态下自动绑定单个云端沙盒（本地在线优先且不覆盖已有选择）", async () => {
+test("休眠沙盒和在线节点的建议遵守现有会话选择，不写入会话", async () => {
   const scenarios = [
     {
-      name: "休眠容器哈希沙盒自动绑定",
+      name: "休眠容器哈希沙盒可作为请求默认",
       reason: "no_ready_targets",
       initialTargetId: null as string | null,
       targets: [
@@ -1856,7 +1867,7 @@ test("云端会话在休眠沙盒或未选中状态下自动绑定单个云端�
           workspace_root: "/workspace",
         },
       ],
-      expectedBound: "target-sb-1",
+      defaultForInput: "target-sb-1",
     },
     {
       name: "同时存在在线本地节点与沙盒时优先绑定在线本地节点",
@@ -1880,7 +1891,7 @@ test("云端会话在休眠沙盒或未选中状态下自动绑定单个云端�
           workspace_root: "/Users/me",
         },
       ],
-      expectedBound: "target-local-1",
+      defaultForInput: "target-local-1",
     },
     {
       name: "已有选中目标时不覆盖",
@@ -1896,7 +1907,7 @@ test("云端会话在休眠沙盒或未选中状态下自动绑定单个云端�
           workspace_root: "/Users/me",
         },
       ],
-      expectedBound: "target-local-1",
+      defaultForInput: "target-local-1",
     },
   ];
 
@@ -1987,15 +1998,12 @@ test("云端会话在休眠沙盒或未选中状态下自动绑定单个云端�
           conversationId: dialogueId,
         });
         assert.equal(
-          snapshot.workspace.targetId,
-          scenario.expectedBound,
+          snapshot.workspace.targetId ?? snapshot.suggestedTargetId,
+          scenario.defaultForInput,
           scenario.name,
         );
-        assert.equal(
-          patchCalls,
-          scenario.initialTargetId == null ? 1 : 0,
-          scenario.name,
-        );
+        assert.equal(snapshot.workspace.targetId, scenario.initialTargetId);
+        assert.equal(patchCalls, 0, scenario.name);
       } finally {
         await domains.unbindRuntime(binding.authority);
       }

@@ -421,11 +421,13 @@ export class LocalApplicationConnection {
         if (disposed) dispose();
         return;
       }
-      if (workspaceChangeScopeSchema.safeParse(scope).success) {
+      const workspace = workspaceChangeScopeSchema.safeParse(scope);
+      if (workspace.success) {
         dispose = await session.observeWorkspaceChanges(
           emit,
           close,
           controller.signal,
+          { includeDomains: workspace.data.includeDomains },
         );
         if (disposed) dispose();
         return;

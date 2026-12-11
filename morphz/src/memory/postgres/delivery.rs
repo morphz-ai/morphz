@@ -357,18 +357,32 @@ async fn interrupt_dialogue_turn_in_tx(
     // Follow the current Thread generation rather than the original user's
     // activation_signals link. Include queued continuations and the durable
     // receipt handoff before a successor Activation has been materialized.
+    let requested = crate::session_io::interruption::handle(event);
+    let predecessor = match requested {
+        Some(id) => sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM session_message_requests WHERE session_id = $1 AND client_message_id = $2 AND lane_id IS NULL",
+        )
+        .bind(session_id)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?,
+        None => sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM session_message_requests WHERE session_id = $1 AND event_id != $2 AND lane_id IS NULL ORDER BY created_at DESC, event_id DESC LIMIT 1",
+        )
+        .bind(session_id)
+        .bind(&event.id)
+        .fetch_optional(&mut **tx)
+        .await?,
+    };
+    let Some(predecessor) = predecessor else {
+        return Ok(None);
+    };
     let thinking = sqlx::query(
-        r#"WITH predecessor AS (
-             SELECT request.event_id
-             FROM session_message_requests request
-             WHERE request.lane_id IS NULL AND request.session_id = $1 AND request.event_id != $2
-             ORDER BY request.created_at DESC, request.event_id DESC
-             LIMIT 1
-           )
+        r#"WITH predecessor AS (SELECT $2::text AS event_id)
            SELECT activation.id AS activation_id,
                   activation.root_turn_id AS root_turn_id,
                   thread.id AS thread_id,
-                  thread.generation AS thread_generation
+                  thread.generation AS thread_generation, thread.initiating_principal_id AS interrupt_principal
            FROM predecessor
            JOIN thread_signals signal ON signal.event_id = predecessor.event_id
            JOIN threads thread
@@ -380,7 +394,7 @@ async fn interrupt_dialogue_turn_in_tx(
            WHERE activation.session_id = $1
              AND (
                activation.status = 'running'
-               OR (activation.status = 'queued' AND activation.parent_activation_id IS NOT NULL)
+               OR (activation.status = 'queued' AND ($3 OR activation.parent_activation_id IS NOT NULL))
                OR (activation.status = 'completed' AND EXISTS (
                  SELECT 1 FROM thread_signals receipt
                  WHERE receipt.thread_id = thread.id
@@ -406,7 +420,8 @@ async fn interrupt_dialogue_turn_in_tx(
            FOR UPDATE OF activation, thread, signal"#,
     )
     .bind(session_id)
-    .bind(&event.id)
+    .bind(&predecessor)
+    .bind(requested.is_some())
     .fetch_optional(&mut **tx)
     .await?;
     let row = if let Some(row) = thinking {
@@ -421,14 +436,8 @@ async fn interrupt_dialogue_turn_in_tx(
         // which recovery wrote its direct Signal before this transaction
         // acquired the dependency/Thread row locks. Execution that has
         // released the dialogue lane remains deliberately out of scope.
-        let Some(row) = sqlx::query(
-            r#"WITH predecessor AS (
-                 SELECT request.event_id
-                 FROM session_message_requests request
-                 WHERE request.lane_id IS NULL AND request.session_id = $1 AND request.event_id != $2
-                 ORDER BY request.created_at DESC, request.event_id DESC
-                 LIMIT 1
-               )
+        let waiting = sqlx::query(
+            r#"WITH predecessor AS (SELECT $2::text AS event_id)
                SELECT COALESCE(
                         (
                           SELECT current.id
@@ -445,7 +454,7 @@ async fn interrupt_dialogue_turn_in_tx(
                       ) AS activation_id,
                       waiting_activation.root_turn_id AS root_turn_id,
                       thread.id AS thread_id,
-                      thread.generation AS thread_generation
+                      thread.generation AS thread_generation, thread.initiating_principal_id AS interrupt_principal
                FROM predecessor
                JOIN thread_signals signal ON signal.event_id = predecessor.event_id
                JOIN threads thread
@@ -481,55 +490,102 @@ async fn interrupt_dialogue_turn_in_tx(
                FOR UPDATE OF dependency, thread, signal, waiting_activation"#,
         )
         .bind(session_id)
-        .bind(&event.id)
+        .bind(&predecessor)
         .fetch_optional(&mut **tx)
-        .await?
-        else {
+        .await?;
+        let waiting = if waiting.is_none() && requested.is_some() {
+            sqlx::query(
+                r#"SELECT CAST(NULL AS TEXT) AS activation_id,
+                          thread.root_turn_id AS root_turn_id, thread.id AS thread_id,
+                          thread.generation AS thread_generation,
+                          thread.initiating_principal_id AS interrupt_principal
+                   FROM threads thread
+                   JOIN thread_signals signal
+                     ON signal.thread_id = thread.id AND signal.thread_generation = thread.generation
+                   WHERE thread.session_id = $1
+                     AND thread.root_turn_id = $2
+                     AND signal.event_id = thread.root_turn_id AND signal.status = 'pending'
+                     AND thread.kind = 'dialogue_turn' AND thread.status = 'open'
+                     AND thread.control_state = 'active'
+                     AND NOT EXISTS (
+                       SELECT 1 FROM thread_activations activation
+                       WHERE activation.root_turn_id = thread.root_turn_id
+                         AND activation.generation = thread.generation
+                     )
+                   FOR UPDATE OF thread, signal"#,
+            )
+            .bind(session_id)
+            .bind(&predecessor)
+            .fetch_optional(&mut **tx)
+            .await?
+        } else {
+            waiting
+        };
+        let Some(row) = waiting else {
             return Ok(None);
         };
         row
     };
 
-    let interrupted = InterruptedDialogueTurn {
+    if requested.is_some()
+        && (row.get::<String, _>("root_turn_id") != predecessor
+            || row
+                .get::<Option<String>, _>("interrupt_principal")
+                .as_deref()
+                != event
+                    .payload
+                    .get("principal_id")
+                    .and_then(JsonValue::as_str))
+    {
+        return Ok(None);
+    }
+    let mut interrupted = InterruptedDialogueTurn {
+        reply_event_id: None,
         activation_id: row.get("activation_id"),
         root_turn_id: row.get("root_turn_id"),
         thread_id: row.get("thread_id"),
     };
     let thread_generation = row.get::<i64, _>("thread_generation");
+    let excerpt = crate::session_io::interruption::excerpt(event, &interrupted, thread_generation);
+    if event.payload.contains_key("interrupt_excerpt_candidate") && excerpt.is_none() {
+        return Ok(None);
+    }
     let replacement_thread_id = stable_thread_id(&event.id);
     let principal_id = event
         .payload
         .get("principal_id")
         .and_then(JsonValue::as_str);
     let now = now_text();
-    sqlx::query(
-        r#"INSERT INTO threads
-           (id, revision, generation, agent_id, context_id, session_id,
-            initiating_principal_id, root_turn_id, kind, status, control_state,
-            executor_kind, lifetime, supervisor_kind, supervisor_id,
-            supervision_generation, completion_contract_json, delivery_status,
-            created_at, updated_at, model_alias, reasoning_effort, response_annotations)
-           VALUES ($1, 1, 1, $2, $3, $4, $5, $6, 'dialogue_turn', 'open',
-                   'active', 'self', 'durable', 'runtime', 'dialogue-router', 1,
-                   '{}'::jsonb, 'none', $7, $7, $8, $9, $10)"#,
-    )
-    .bind(&replacement_thread_id)
-    .bind(agent_id)
-    .bind(context_id)
-    .bind(session_id)
-    .bind(principal_id)
-    .bind(&event.id)
-    .bind(&now)
-    .bind(event.payload.get("model_alias").and_then(JsonValue::as_str))
-    .bind(
-        event
-            .payload
-            .get("reasoning_effort")
-            .and_then(JsonValue::as_str),
-    )
-    .bind(crate::memory::response_annotations_from_payload(&event.payload)?.as_str())
-    .execute(&mut **tx)
-    .await?;
+    if excerpt.is_none() {
+        sqlx::query(
+            r#"INSERT INTO threads
+               (id, revision, generation, agent_id, context_id, session_id,
+                initiating_principal_id, root_turn_id, kind, status, control_state,
+                executor_kind, lifetime, supervisor_kind, supervisor_id,
+                supervision_generation, completion_contract_json, delivery_status,
+                created_at, updated_at, model_alias, reasoning_effort, response_annotations)
+               VALUES ($1, 1, 1, $2, $3, $4, $5, $6, 'dialogue_turn', 'open',
+                       'active', 'self', 'durable', 'runtime', 'dialogue-router', 1,
+                       '{}'::jsonb, 'none', $7, $7, $8, $9, $10)"#,
+        )
+        .bind(&replacement_thread_id)
+        .bind(agent_id)
+        .bind(context_id)
+        .bind(session_id)
+        .bind(principal_id)
+        .bind(&event.id)
+        .bind(&now)
+        .bind(event.payload.get("model_alias").and_then(JsonValue::as_str))
+        .bind(
+            event
+                .payload
+                .get("reasoning_effort")
+                .and_then(JsonValue::as_str),
+        )
+        .bind(crate::memory::response_annotations_from_payload(&event.payload)?.as_str())
+        .execute(&mut **tx)
+        .await?;
+    }
 
     {
         // Retire every still-local continuation and pending dependency
@@ -574,6 +630,13 @@ async fn interrupt_dialogue_turn_in_tx(
         return Err("DialogueTurn terminated while being interrupted".into());
     }
 
+    if let Some(excerpt) = excerpt {
+        let reply_event = crate::session_io::interruption::public_event(event, excerpt);
+        append_event_in_tx(tx, &reply_event).await?;
+        interrupted.reply_event_id = Some(reply_event.id);
+        return Ok(Some(interrupted));
+    }
+
     sqlx::query(
         r#"DELETE FROM activation_signals
            WHERE signal_id IN (
@@ -593,7 +656,7 @@ async fn interrupt_dialogue_turn_in_tx(
                parent_activation_id = NULL
            WHERE thread_id = $2 AND thread_generation = $3
              AND kind = 'chat/user_message'
-             AND status IN ('claimed', 'acknowledged')"#,
+             AND status IN ('pending', 'claimed', 'acknowledged')"#,
     )
     .bind(&replacement_thread_id)
     .bind(&interrupted.thread_id)
@@ -1535,7 +1598,8 @@ async fn claim_ordered_message_fast_path(
         ) {
             (Some(activation_id), Some(root_turn_id), Some(thread_id)) => {
                 Some(InterruptedDialogueTurn {
-                    activation_id,
+                    reply_event_id: None,
+                    activation_id: Some(activation_id),
                     root_turn_id,
                     thread_id,
                 })
@@ -1731,8 +1795,10 @@ impl DeliveryIngressStore for PostgresStore {
                 return Ok(claim);
             }
         }
-        let mut connection = self.acquire_observed("claim_message").await?;
-        if !has_references
+        // Both ordered fast-path entry points use Session-wide predecessor
+        // semantics. An exact client handle must stay in the scoped transaction.
+        let ordered_fast_path = crate::session_io::interruption::handle(event).is_none()
+            && !has_references
             && !event.payload.contains_key("lane")
             && !event.payload.contains_key("input_destination")
             && crate::event::is_input_event(event)
@@ -1740,8 +1806,9 @@ impl DeliveryIngressStore for PostgresStore {
             && matches!(
                 dispatch_mode,
                 MessageDispatchMode::Interrupt | MessageDispatchMode::FollowUp
-            )
-        {
+            );
+        let mut connection = self.acquire_observed("claim_message").await?;
+        if ordered_fast_path {
             if let Some(claim) = claim_ordered_message_fast_path(
                 self,
                 &mut connection,
@@ -1869,17 +1936,7 @@ impl DeliveryIngressStore for PostgresStore {
             });
         }
 
-        if !has_references
-            && !event.payload.contains_key("lane")
-            && session.get::<String, _>("attention_state") != "retired"
-            && !event.payload.contains_key("input_destination")
-            && crate::event::is_input_event(event)
-            && event.topic == "chat/user_message"
-            && matches!(
-                dispatch_mode,
-                MessageDispatchMode::Interrupt | MessageDispatchMode::FollowUp
-            )
-        {
+        if ordered_fast_path && session.get::<String, _>("attention_state") != "retired" {
             if let Some(claim) = claim_ordered_message_fast_path(
                 self,
                 &mut tx,
@@ -2165,6 +2222,11 @@ impl DeliveryIngressStore for PostgresStore {
                 None
             };
         let mut claimed_event = directed;
+        let dispatch_mode = crate::session_io::interruption::admit(
+            &mut claimed_event,
+            interrupted.as_ref(),
+            dispatch_mode,
+        );
         if input_destination.is_none() && dispatch_mode == MessageDispatchMode::FollowUp {
             let predecessor = sqlx::query_scalar::<_, String>(
                 r#"SELECT thread.id

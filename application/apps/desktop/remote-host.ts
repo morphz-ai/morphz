@@ -51,7 +51,7 @@ import {
 } from "../../packages/core/src/resource-policy.js";
 import {
   workspaceChangeScopeSchema,
-  workspaceChangeSchema,
+  workspaceChangeWithDomainsSchema,
   type WorkspaceChange,
 } from "../../packages/core/src/workspace-changes.js";
 import {
@@ -869,7 +869,7 @@ export class RemoteApplicationConnection {
     const run = async () => {
       const streamPath =
         scope.kind === "workspace"
-          ? "/api/platform/workspace/stream"
+          ? `/api/platform/workspace/stream${scope.includeDomains ? "?domains=1" : ""}`
           : scope.kind === "runtime-status"
             ? "/api/platform/runtime/stream"
             : scope.kind === "terminal"
@@ -920,7 +920,7 @@ export class RemoteApplicationConnection {
               continue;
             }
             if (scope.kind === "workspace") {
-              const parsed = workspaceChangeSchema.parse(JSON.parse(data));
+              const parsed = workspaceChangeWithDomainsSchema.parse(JSON.parse(data));
               if (epoch !== this.epoch || controller.signal.aborted) break;
               if (parsed.sequence <= workspaceSequence)
                 throw new Error("远端工作区通知顺序无效。");

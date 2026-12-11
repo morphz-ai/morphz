@@ -103,6 +103,19 @@ pub(crate) fn classify(event: &Event, sequence: i64) -> Option<TimelineMutation>
             event.id.as_str(),
             event.timestamp,
         ),
+        "runtime/dialogue_interrupted" if has_text => {
+            let attempt = attempt_id?;
+            let visible_at = DateTime::parse_from_rfc3339(string(event, "first_visible_at")?)
+                .ok()?
+                .with_timezone(&Utc);
+            (
+                MutationKind::Final,
+                "reply",
+                format!("publication:{attempt}"),
+                root?,
+                visible_at,
+            )
+        }
         "runtime/model_public_output" if has_text => {
             let attempt = attempt_id?;
             let first_visible = string(event, "first_visible_at")?;

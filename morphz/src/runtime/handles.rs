@@ -88,6 +88,8 @@ impl SessionHandle {
         }
         let activation = &accepted.request.activation;
         let options = SessionMessageOptions {
+            interrupt_if_pending: activation.interrupt_if_pending.clone(),
+            permission_mode: activation.permission_mode,
             response_annotations: activation.response_annotations,
             requested_harness: activation.harness.clone(),
             dispatch_mode: Some(
@@ -276,13 +278,17 @@ impl SessionHandle {
             model_alias,
             reasoning_effort,
             target_id,
+            interrupt_if_pending,
+            permission_mode,
         } = options;
         if input_destination.is_some()
             && (model_alias.is_some()
                 || reasoning_effort.is_some()
                 || target_id.is_some()
                 || requested_harness.is_some()
-                || response_annotations.is_some())
+                || response_annotations.is_some()
+                || permission_mode.is_some()
+                || interrupt_if_pending.is_some())
         {
             return Err("Directed input inherits the existing work route; model, reasoning, Target, Harness and response annotation overrides are not allowed".into());
         }
@@ -604,6 +610,22 @@ impl SessionHandle {
             self.runtime.inner.config.model_input.import_limits(),
         )
         .await?;
+        let visible_reply = interrupt_if_pending
+            .as_ref()
+            .and_then(|interrupt| interrupt.visible_reply.as_ref());
+        let verified_excerpt = visible_reply.and_then(|visible| {
+            self.runtime
+                .inner
+                .bus
+                .verified_visible_reply(&self.id, visible)
+        });
+        // If the visible prefix is no longer verifiable, keep the original
+        // turn live and admit the new input independently.
+        let dispatch_mode = if visible_reply.is_some() && verified_excerpt.is_none() {
+            Some(MessageDispatchMode::Parallel)
+        } else {
+            dispatch_mode
+        };
         let dispatch_mode = dispatch_mode.unwrap_or_else(|| {
             if self
                 .runtime
@@ -646,6 +668,18 @@ impl SessionHandle {
             ("dispatch_mode".to_string(), json!(dispatch_mode.as_str())),
             ("coordination_mode".to_string(), json!(coordination_mode)),
         ]);
+        if let Some(interrupt) = interrupt_if_pending {
+            payload.insert(
+                "interrupt_if_pending".into(),
+                json!(interrupt.client_message_id),
+            );
+        }
+        if let Some(excerpt) = verified_excerpt {
+            payload.insert("interrupt_excerpt_candidate".into(), excerpt);
+        }
+        if let Some(mode) = permission_mode {
+            payload.insert("request_permission_mode".into(), json!(mode));
+        }
         if let Some(lane) = lane {
             payload.insert("lane".into(), serde_json::to_value(lane)?);
         }
@@ -958,6 +992,18 @@ impl SessionHandle {
                 // already-durable fact; routing it through publish() would
                 // re-enter the legacy Event -> Signal Outbox bridge.
                 if let Some(interrupted) = interrupted.as_ref() {
+                    if let Some(reply_id) = interrupted.reply_event_id.as_deref() {
+                        if let Err(error) = async {
+                            let reply = self.io_input_event(reply_id).await?;
+                            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                                self.runtime.inner.bus.dispatch_persisted(reply).await?,
+                            )
+                        }
+                        .await
+                        {
+                            tracing::warn!(event_id = reply_id, %error, "Cannot dispatch the durable interrupted reply");
+                        }
+                    }
                     self.runtime
                         .inner
                         .orchestrator

@@ -1,3 +1,8 @@
+import {
+  composerPreferencesPatchSchema,
+  defaultSharedComposerPreferences,
+  sharedComposerPreferencesSchema,
+} from "../../core/src/composer-preferences.js";
 import { z, ZodError } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -708,6 +713,22 @@ function bytes(value: unknown, limit: number): Buffer {
 /** Plain application logic. No listener, URL router, Electron or transport state. */
 export class Application {
   readonly speechStreams: SpeechStreams;
+  private composerPreferenceObservers = new Map<string, Set<() => void>>();
+  observeComposerPreferences(principal: string, observer: () => void) {
+    const existing = this.composerPreferenceObservers.get(principal);
+    const observers = existing ?? new Set<() => void>();
+    if (!existing) this.composerPreferenceObservers.set(principal, observers);
+    observers.add(observer);
+    return () => {
+      observers.delete(observer);
+      if (!observers.size) this.composerPreferenceObservers.delete(principal);
+    };
+  }
+  notifyComposerPreferences(principal: string) {
+    for (const observer of this.composerPreferenceObservers.get(principal) ?? [])
+      queueMicrotask(observer);
+  }
+
   constructor(
     readonly store: WorkspaceStore,
     readonly options: ApplicationOptions = {},
@@ -885,6 +906,12 @@ export class ApplicationSession {
       this.access.actantId === localAccess.actantId
     );
   }
+  private canChooseRequestApproval() {
+    const runtime = this.options.runtime;
+    return !!runtime && !runtime.teamIdentity && !this.options.identity &&
+      this.access.principalId === localAccess.principalId &&
+      this.access.actantId === localAccess.actantId;
+  }
   /** Client identity without serializing the legacy workspace, app objects,
    * inputs or Runtime event history. Domain pages query their own authorities.
    */
@@ -906,6 +933,7 @@ export class ApplicationSession {
         localFiles: !!this.options.localFiles,
         browserBookmarks: !!this.options.bookmarkDomain,
         modelSettings: this.canManageModelSettings(),
+        requestApprovalSettings: this.canChooseRequestApproval(),
         ...(this.options.cloudWorkspaceProjection ? { cloudWorkspaceProjection: true } : {}),
       },
     };
@@ -2559,7 +2587,10 @@ export class ApplicationSession {
         !!op.cognitiveApplication ||
         (op.dispatchMode !== undefined && op.dispatchMode !== "parallel") ||
         !!op.model ||
-        !!op.reasoningEffort)
+        !!op.reasoningEffort ||
+        !!op.executionTargetId ||
+        !!op.permissionMode ||
+        !!op.interruptIfPending)
     )
       throw new DomainError(
         "invalid",
@@ -2573,6 +2604,16 @@ export class ApplicationSession {
         "invalid",
         "新对话需要独立标识，并与第一条消息一起提交。",
       );
+    if (op.permissionMode && !this.canChooseRequestApproval())
+      throw new DomainError("forbidden", "当前身份不能设置本次发送的审批方式。");
+    if (
+      op.executionFiles?.some(
+        (file) => file.targetId !== (op.executionTargetId ?? op.executionFiles?.[0]?.targetId),
+      )
+    )
+      throw new DomainError("invalid", "文件和执行节点不在同一处，请选用文件所在的节点。");
+    if (op.interruptIfPending && op.dispatchMode !== "interrupt")
+      throw new DomainError("invalid", "前序消息只用于本次请求的条件打断。");
     if (op.model || op.reasoningEffort)
       await runtime.as(this.access, () =>
         runtime.validateInference(op.model, op.reasoningEffort),
@@ -2965,6 +3006,9 @@ export class ApplicationSession {
       status: "recorded",
       ...(op.intent ? { intent: op.intent } : {}),
       ...(op.dispatchMode ? { dispatchMode: op.dispatchMode } : {}),
+      ...(op.executionTargetId ? { executionTargetId: op.executionTargetId } : {}),
+      ...(op.permissionMode ? { permissionMode: op.permissionMode } : {}),
+      ...(op.interruptIfPending ? { interruptIfPending: op.interruptIfPending } : {}),
       ...(op.model ? { model: op.model } : {}),
       ...(op.reasoningEffort ? { reasoningEffort: op.reasoningEffort } : {}),
       ...(op.textQuotes?.length ? { textQuotes: op.textQuotes } : {}),
@@ -3392,6 +3436,37 @@ export class ApplicationSession {
     );
     this.active();
     return result;
+  }
+  readComposerPreferences() {
+    this.active();
+    return sharedComposerPreferencesSchema.parse(
+      this.store.serviceState(`composer-preferences:${this.access.principalId}`)
+        ?? defaultSharedComposerPreferences,
+    );
+  }
+  updateComposerPreferences(raw: unknown) {
+    const request = composerPreferencesPatchSchema.parse(raw);
+    if (request.field === "approval" && !this.canChooseRequestApproval())
+      throw new DomainError("forbidden", "当前身份不能同步审批方式。");
+    const current = this.readComposerPreferences();
+    if (current.revision !== request.expectedRevision)
+      throw new DomainError("conflict", "同步偏好已在另一端更新，请重试。");
+    const { field, enabled, values } = request;
+    if (enabled === undefined && !current.sync[field])
+      throw new DomainError("conflict", "这项偏好已关闭同步。");
+    const next = sharedComposerPreferencesSchema.parse({
+      revision: current.revision + 1,
+      sync: enabled === undefined ? current.sync : { ...current.sync, [field]: enabled },
+      values: { ...current.values, ...values },
+    });
+    if (!this.store.replaceComposerPreferences(
+      `composer-preferences:${this.access.principalId}`,
+      current.revision,
+      next,
+    ))
+      throw new DomainError("conflict", "同步偏好已在另一端更新，请重试。");
+    this.application.notifyComposerPreferences(this.access.principalId);
+    return next;
   }
   async readSessionPermissions(raw: unknown) {
     this.active();
@@ -4635,12 +4710,14 @@ export class ApplicationSession {
     const subscriptions: ReturnType<typeof observeSqlChanges>[] = [];
     let disposeRuntime: (() => void) | undefined;
     let disposeOcr: (() => void) | undefined;
+    let disposeComposerPreferences: (() => void) | undefined;
     const close = () => {
       if (closed) return;
       closed = true;
       signal?.removeEventListener("abort", close);
       disposeRuntime?.();
       disposeOcr?.();
+      disposeComposerPreferences?.();
       for (const subscription of subscriptions)
         void subscription.close().catch(() => {});
       onClose();
@@ -4791,6 +4868,20 @@ export class ApplicationSession {
         );
       }
       if (!accessOnly) {
+        if (includeDomains) {
+          disposeComposerPreferences = this.application.observeComposerPreferences(this.access.principalId, () => {
+            if (closed || !ready) return;
+            try {
+              this.active();
+              emit({
+                kind: "workspace", sequence: ++sequence, reason: "changed",
+                accessChanged: false, domains: ["composer-preferences"],
+              });
+            } catch {
+              close();
+            }
+          });
+        }
         disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
           wake(false, "runtime"),
         );
@@ -5293,6 +5384,10 @@ export function invokeApplication(
       return session.modelSettings(undefined, signal);
     case "model-settings.update":
       return session.modelSettings(params, signal, true);
+    case "composer-preferences.read":
+      return session.readComposerPreferences();
+    case "composer-preferences.update":
+      return session.updateComposerPreferences(params);
     case "session-permissions.read":
       return session.readSessionPermissions(params);
     case "session-permissions.update":

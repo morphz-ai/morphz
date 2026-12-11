@@ -60,7 +60,7 @@ const delivery = (host: Host, inputId: string) =>
     (item) => item.inputId === inputId,
   )!;
 
-test("新普通输入明确interrupt/parallel；定向补充仍parallel且无模式扩展", () => {
+test("普通发送只按显式前序 ID 请求打断；定向补充仍走原线程", () => {
   const op = operation();
   const input: RecordedInput = {
     projectId: op.projectId,
@@ -74,7 +74,16 @@ test("新普通输入明确interrupt/parallel；定向补充仍parallel且无模
     status: "recorded",
     createdAt: new Date().toISOString(),
   };
-  assert.equal(workInputRequest(input).activation.dispatch_mode, "interrupt");
+  assert.equal(workInputRequest(input).activation.dispatch_mode, "parallel");
+  const clientMessageId = randomUUID();
+  const ordinary = workInputRequest({
+    ...input,
+    dispatchMode: "interrupt",
+    interruptIfPending: { clientMessageId },
+  });
+  assert.equal(ordinary.activation.dispatch_mode, "interrupt");
+  assert.ok("interrupt_if_pending" in ordinary.activation);
+  assert.deepEqual(ordinary.activation.interrupt_if_pending, { client_message_id: clientMessageId });
   assert.equal(
     workInputRequest({ ...input, dispatchMode: "parallel" }).activation
       .dispatch_mode,
@@ -107,7 +116,7 @@ test("新普通输入明确interrupt/parallel；定向补充仍parallel且无模
   assert.equal(parsed.dispatchMode, undefined);
 });
 
-test("Host新输入缺省interrupt，显式parallel持久；同命令换模式拒绝且不会停线程", async () => {
+test("Host 保留发送意图；没有前序 ID 的请求独立派发", async () => {
   const host = await platformRuntimeHostFixture();
   try {
     for (const mode of [undefined, "interrupt", "parallel"] as const) {
@@ -116,7 +125,7 @@ test("Host新输入缺省interrupt，显式parallel持久；同命令换模式�
       const original = structuredClone(delivery(host, input.commandId));
       assert.equal(
         original.request.activation.dispatch_mode,
-        mode ?? "interrupt",
+        "parallel",
       );
       assert.equal(original.request.client_message_id, input.commandId);
       assert.equal(original.cancelRequested, false);
@@ -127,7 +136,7 @@ test("Host新输入缺省interrupt，显式parallel持久；同命令换模式�
           ...input,
           operation: {
             ...input.operation,
-            dispatchMode: mode === "parallel" ? "interrupt" : "parallel",
+            dispatchMode: mode === "interrupt" ? "parallel" : "interrupt",
           },
         }),
         /操作标识已用于另一条输入/,
@@ -268,7 +277,11 @@ test(
       const first = command("parallel");
       const second = {
         ...first,
-        operation: { ...first.operation, dispatchMode: "interrupt" as const },
+        operation: {
+          ...first.operation,
+          dispatchMode: "interrupt" as const,
+          interruptIfPending: { clientMessageId: randomUUID() },
+        },
       };
       const outcomes = Promise.allSettled([
         host.session().platformMessage(first),
@@ -423,7 +436,7 @@ test("现有HTTP及embedded消息通路持久同一mode；失效identity/schema�
       });
       assert.equal(
         delivery(host, httpInput.commandId).request.activation.dispatch_mode,
-        mode ?? "interrupt",
+        "parallel",
       );
     }
     const before = host.store.runtimeState();

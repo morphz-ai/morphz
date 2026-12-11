@@ -162,6 +162,13 @@ export class WorkspaceStore {
       )
       .run(name, JSON.stringify(value));
   }
+  replaceComposerPreferences(name: string, expectedRevision: number, next: unknown) {
+    const body = JSON.stringify(next);
+    const row = expectedRevision === 0
+      ? this.db.prepare("INSERT OR IGNORE INTO service_state(name,body) VALUES(?,?)").run(name, body)
+      : this.db.prepare("UPDATE service_state SET body=? WHERE name=? AND json_extract(body,'$.revision')=?").run(body, name, expectedRevision);
+    return row.changes === 1;
+  }
   saveRuntimeState(value: unknown, appendOnlyEvents = false) {
     this.runtimeLedger.save(value, appendOnlyEvents);
   }

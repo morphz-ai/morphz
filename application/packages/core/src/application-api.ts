@@ -206,6 +206,8 @@ export const applicationMethods = [
   "models",
   "model-settings.read",
   "model-settings.update",
+  "composer-preferences.read",
+  "composer-preferences.update",
   "session-permissions.read",
   "session-permissions.update",
   "session-execution-target.rename",

@@ -276,7 +276,7 @@ test("typed image upload resumes after lost acknowledgements without rewriting o
     }
     if (path.endsWith("/io/messages")) {
       messages++;
-      assert.equal(body.activation.dispatch_mode, "interrupt");
+      assert.equal(body.activation.dispatch_mode, "parallel");
       assert.deepEqual(uploaded, image);
       assert.equal(body.client_message_id, declared!.client);
       assert.deepEqual(body.message.content.value.attachments, [

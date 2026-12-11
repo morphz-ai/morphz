@@ -421,6 +421,11 @@ impl DeliveryIngressStore for SqliteStore {
                     None
                 };
             let mut claimed_event = directed;
+            let dispatch_mode = crate::session_io::interruption::admit(
+                &mut claimed_event,
+                interrupted.as_ref(),
+                dispatch_mode,
+            );
             if input_destination.is_none() && dispatch_mode == MessageDispatchMode::FollowUp {
                 let predecessor = sqlx::query_scalar::<_, String>(
                     r#"SELECT thread.id

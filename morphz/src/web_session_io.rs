@@ -127,6 +127,12 @@ pub(super) async fn send(
         Ok(value) => value,
         Err(error) => return io_error(error),
     };
+    if request.activation.permission_mode.is_some() && !is_operator_authorized(&state, &headers) {
+        return io_error(IoError::new(
+            "forbidden",
+            "Changing the execution approval preset requires Runtime operator authority",
+        ));
+    }
     match state
         .sdk
         .send_io_message(&principal, &session, request)
@@ -215,7 +221,12 @@ fn event_wire(event: &Event, preferences: &Subscription) -> Option<(String, Stri
         ("input.accepted", Some(input.request.message.clone()))
     } else if let Some(output) = output {
         ("output.committed", Some(output))
-    } else if crate::event::is_input_event(event) || event.topic == "chat/reply" {
+    } else if crate::event::is_input_event(event)
+        || matches!(
+            event.topic.as_str(),
+            "chat/reply" | "runtime/dialogue_interrupted"
+        )
+    {
         let message = session_io::standard_chat_event(event)?;
         (
             if crate::event::is_input_event(event) {
@@ -256,6 +267,9 @@ fn event_wire(event: &Event, preferences: &Subscription) -> Option<(String, Stri
     base.insert("source".into(), Data::from_value(&json!({"kind":if kind == "input.accepted" {"client"} else if kind == "output.committed" {"agent"} else {"runtime"},"actor":event.actor})));
     if message.is_some() {
         base.insert("message_id".into(), Data::String(event.id.clone()));
+    }
+    if event.topic == "runtime/dialogue_interrupted" {
+        base.insert("disposition".into(), Data::String("interrupted".into()));
     }
     for name in [
         "session_id",

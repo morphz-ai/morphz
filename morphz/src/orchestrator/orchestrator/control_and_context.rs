@@ -984,11 +984,13 @@ impl Orchestrator {
         session_id: &str,
         interrupted: &crate::memory::InterruptedDialogueTurn,
     ) {
-        self.activation_cancellations.request(
-            &interrupted.activation_id,
-            "A newer message replaced this DialogueTurn before Execution began",
-        );
-        self.activation_admission.forget(&interrupted.activation_id);
+        if let Some(activation_id) = &interrupted.activation_id {
+            self.activation_cancellations.request(
+                activation_id,
+                "A newer message interrupted this DialogueTurn",
+            );
+            self.activation_admission.forget(activation_id);
+        }
         // A maintenance handoff may retain the lane without a live model
         // future to observe cancellation. Ingress already fenced the entire
         // Thread; release only that exact root, never a replacement owner.

@@ -1213,6 +1213,7 @@ async fn accepted_receipt_owners_retirement_window_and_off_encoding_use_real_sto
 #[test]
 fn default_observation_projection_state_is_an_implicit_overlay() {
     let mut observation = ContextObservation {
+        interrupted_assistant_reply: None,
         response_annotation_receipt: None,
         io_resources: Vec::new(),
         io_page: None,

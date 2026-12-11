@@ -114,7 +114,7 @@ export function fixedSubmissionDeclarations() {
     }),
   ) as Record<"send" | "supplement", string>;
 }
-type SubmissionProfile = "historical" | "cognitive" | "browser-files";
+type SubmissionProfile = "historical" | "cognitive" | "browser-files" | "request-settings";
 // Literal historical ports stay independent of the current source. Only the
 // explicitly selected cognitive profile adds its one trusted surface capture.
 const captureText =
@@ -132,6 +132,10 @@ const browserFilesCaptureText = cognitiveCaptureText.replace(
   "evaluation, feedback",
   "evaluation, prepareBrowserFiles, prepareBrowserDefault, feedback",
 );
+const requestSettingsCaptureText = browserFilesCaptureText.replace(
+  "evaluation, prepareBrowserFiles",
+  "evaluation, replies, lastOrdinaryInput, execution, prepareBrowserFiles",
+);
 export const submissionAppAdapter =
   "const { send, supplement } = createExchangeSubmissionCommands({\nrender: { project, selectedConversation, selectedDraft, draft, sending, uploadingDrafts, contextKey, conversationId, workspace: state, emptyDraft, artifact, activeInstance, browserPage, readingExpected, currentReading, canAuthorizeDirectories, directoryScope, directoryState, rightInspector },\nclient, profile,\nfeedback: { sendPending, currentContext, setSending, setInputErrors, setRevealedInputs, setAnnotationRefresh },\ndictationControls,\ndrafts: { replace: setDraft, update: updateDraft },\nexchange: { setMobileCollaboration, showSentInput, requestSentInputFocus, showInput },\ninspector: { openCollaboration, closeInspector },\nonNotice: setNotice,\nfocusAfterSupplement: () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true })),\n});";
 export const cognitiveSubmissionAppAdapter = submissionAppAdapter
@@ -147,6 +151,41 @@ const browserFilesAppAdapter = cognitiveSubmissionAppAdapter.replace(
   "client, profile,",
   "client, profile, prepareBrowserFiles: executionComposer.prepareBrowserFiles, prepareBrowserDefault: executionComposer.prepareBrowserDefault,",
 );
+const requestSettingsAppAdapter = browserFilesAppAdapter
+  .replace("({\nrender:", "({\nlastOrdinaryInput, render:")
+  .replace("selectedDraft, draft,", "selectedDraft, draft: { ...draft, model: chosenModel, reasoningEffort: chosenReasoning },")
+  .replace("evaluation: sessionEvaluation.enabled ? { prepareInput: sessionEvaluation.prepareInput } : undefined,", `
+    replies,
+    execution: {
+      targetExplicit: composerPreferences.values.target != null,
+      executionTargetId: requestSettings?.workspace.targetId ??
+        (composerPreferences.values.target && !composerPreferences.values.target.startsWith("@")
+          ? composerPreferences.values.target
+          : executionComposer.currentBrowserTargetId),
+      permissionMode:
+        (canChooseRequestApproval &&
+          (requestSettings?.canUpdate || selectedDraft || requestSettings?.readOnlyReason === "not_started"))
+          ? composerPreferences.values.approval ??
+            (requestSettings?.permissionMode === "custom" ? undefined : requestSettings?.permissionMode) ??
+            (selectedDraft ? "request_approval" : undefined)
+          : undefined,
+    },
+  `);
+const requestCapture = `function expectedRequestCapture() {
+  const ordinary = !asAnnotation && !captured.continuation && !captured.taskResult;
+  const preceding =
+    ordinary && dispatchMode === "interrupt" && lastOrdinaryInput?.current?.key === key
+      ? lastOrdinaryInput.current.id
+      : undefined;
+  const interruption = captureComposerInterruption(preceding, replies);
+  const rememberInput = (id: string) => {
+    if (ordinary && lastOrdinaryInput)
+      lastOrdinaryInput.current = dispatchMode === "interrupt" ? { key, id } : undefined;
+  };
+}`;
+const rememberStaged = "rememberInput(inputId);";
+const rememberAcknowledged =
+  'if (!staged && result.kind === "input" && currentContext.current === key) rememberInput(result.receipt.entityId);';
 const browserFilesComposer = `const executionComposer = useComposerExecutionFiles(
   client,
   project && client.boot && !draft.continuation && !draft.annotation &&
@@ -190,9 +229,9 @@ export function verifySubmissionCommands(
   text = submissionOwnerText,
   algorithms = true,
   current = false,
-  profile: SubmissionProfile = "browser-files",
+  profile: SubmissionProfile = "request-settings",
 ) {
-  assert.ok(["historical", "cognitive", "browser-files"].includes(profile));
+  assert.ok(["historical", "cognitive", "browser-files", "request-settings"].includes(profile));
   const cognitive = profile !== "historical";
   const parsed = parseSubmission(text),
     factory = oneFunction(parsed, "createExchangeSubmissionCommands");
@@ -204,7 +243,8 @@ export function verifySubmissionCommands(
   const expected = oneFunction(
     parseSubmission(
       profile === "historical" ? captureText
-        : profile === "cognitive" ? cognitiveCaptureText : browserFilesCaptureText,
+        : profile === "cognitive" ? cognitiveCaptureText
+        : profile === "request-settings" ? requestSettingsCaptureText : browserFilesCaptureText,
     ),
     "createExchangeSubmissionCommands",
   );
@@ -220,6 +260,9 @@ export function verifySubmissionCommands(
     "exact borrowed captures and direct public commands",
   );
   const runtime = [
+    ...(profile === "request-settings"
+      ? [["./composer-interruption.js", "captureComposerInterruption"]]
+      : []),
     ["../composer-drafts.js", "consumeComposerDraft"],
     ["../application-transport.js", "RequestError"],
     ["./submit-exchange-draft.js", "submitExchangeDraft"],
@@ -393,7 +436,7 @@ export function verifySubmissionCommands(
         { start: carries[0]!.getStart(), end: carries[0]!.end + 1 },
         { start: evaluations[0]!.getStart(), end: evaluations[0]!.end + 1 },
       ];
-      if (profile === "browser-files") {
+      if (profile === "browser-files" || profile === "request-settings") {
         for (const name of ["prepareBrowserFiles", "prepareBrowserDefault"]) {
           const matching = candidate.nodes.filter(isShorthandPropertyAssignment)
             .filter((node) => node.name.getText() === name);
@@ -416,6 +459,32 @@ export function verifySubmissionCommands(
           "directed local-file refusal does not stage or change a frozen command");
         edits.push({ start: directed.getStart(), end: directed.end,
           replacement: "if (captured.continuation) asAnnotation = false;" });
+      }
+      if (profile === "request-settings") {
+        const expected = oneFunction(parseSubmission(requestCapture), "expectedRequestCapture").body!.statements;
+        const start = statements.findIndex((node) =>
+          node.getText().startsWith("const ordinary ="),
+        );
+        assert.ok(start > 0 && statements[start - 1]!.getText() === "let staged = false;");
+        const captures = statements.slice(start, start + expected.length);
+        assert.deepEqual(captures.map(submissionSyntax), expected.map(submissionSyntax),
+          "conditional interruption captures only the current composer's accepted predecessor");
+        for (const node of captures)
+          edits.push({ start: node.getStart(), end: node.end });
+        for (const name of ["execution", "interruption"]) {
+          const port = candidate.nodes.filter(isShorthandPropertyAssignment)
+            .find((node) => node.name.getText() === name);
+          assert.ok(port && port.parent === submissions[0]!.arguments[4] && source[port.end] === ",");
+          edits.push({ start: port.getStart(), end: port.end + 1 });
+        }
+        for (const line of [rememberStaged, rememberAcknowledged]) {
+          const syntax = submissionSyntax(parseSubmission(line).source.statements[0]!);
+          const matches = candidate.nodes.filter((node) => node.kind ===
+            (line.startsWith("if") ? SyntaxKind.IfStatement : SyntaxKind.ExpressionStatement) &&
+            JSON.stringify(submissionSyntax(node)) === JSON.stringify(syntax));
+          assert.equal(matches.length, 1, "approved capture of the accepted ordinary input");
+          edits.push({ start: matches[0]!.getStart(), end: matches[0]!.end });
+        }
       }
       for (const edit of edits.sort((a, b) => b.start - a.start))
         source = source.slice(0, edit.start) + (edit.replacement ?? "") +
@@ -489,7 +558,7 @@ function checkedConsumption(
   ownerText: string,
   algorithms: boolean,
   current = false,
-  profile: SubmissionProfile = "browser-files",
+  profile: SubmissionProfile = "request-settings",
 ) {
   verifySubmissionCommands(ownerText, algorithms, current, profile);
   const parsed = parseSubmission(appText);
@@ -530,7 +599,7 @@ function checkedConsumption(
   assert.ok(binding !== undefined);
   const workspace = oneFunction(parsed, "WorkspaceApp");
   let filesConstruction: Node | undefined;
-  if (profile === "browser-files") {
+  if (profile === "browser-files" || profile === "request-settings") {
     const fileImports = parsed.source.statements.filter(isImportDeclaration)
       .filter((node) => node.moduleSpecifier.getText().slice(1, -1) === "./composer-execution-files.js")
       .flatMap((node) => {
@@ -597,7 +666,8 @@ function checkedConsumption(
   const expected = parseSubmission(
     profile === "historical"
       ? submissionAppAdapter
-      : profile === "cognitive" ? cognitiveSubmissionAppAdapter : browserFilesAppAdapter,
+      : profile === "cognitive" ? cognitiveSubmissionAppAdapter
+        : profile === "request-settings" ? requestSettingsAppAdapter : browserFilesAppAdapter,
   ).nodes.filter(isCallExpression)[0]!;
   assert.equal(call.typeArguments?.length ?? 0, 0, "no submission type bridge");
   assert.equal(call.arguments.length, 1);
@@ -673,7 +743,7 @@ function checkedConsumption(
 export function expandSubmissionConsumption(
   appText: string,
   ownerText = submissionOwnerText,
-  profile: SubmissionProfile = "browser-files",
+  profile: SubmissionProfile = "request-settings",
 ) {
   const { parsed, statement, declaration } = checkedConsumption(
     appText,

@@ -75,7 +75,8 @@ import { DesktopCloudMenu } from "./DesktopCloudMenu.js";
 import { CloudLoginDialog } from "./CloudLoginDialog.js";
 import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
-import { useSessionEvaluation } from "./useSessionEvaluation.js";
+import { useComposerPreferences } from "./useComposerPreferences.js";
+import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
 import { CosmicButterflyBackdrop } from "./CosmicButterflyBackdrop.js";
 import {
@@ -1410,6 +1411,7 @@ function WorkspaceApp({
   const manageProject = (project: Project, action: ProjectAction) =>
     setProjectAction({ project, action });
   const sendPending = useRef(false);
+  const lastOrdinaryInput = useRef<{ key: string; id: string } | undefined>(undefined);
   const { quoteReveal, setQuoteReveal } = useExchangeQuoteRevealState();
   const draftCommands = createExchangeDraftCommands({
     inputs: inputDraftState,
@@ -2126,38 +2128,26 @@ function WorkspaceApp({
       });
     },
   });
-  const { surfaceDraft, draft } = readWorkSurfaceDraft(
+  const { draft } = readWorkSurfaceDraft(
     workSurface,
     drafts,
     emptyDraft,
   );
-  const sessionEvaluation = useSessionEvaluation({
-    enabled:
-      !!client.boot?.capabilities.modelSettings &&
-      (!!window.morphzDesktop?.application ||
-        !!client.boot?.capabilities.cloudWorkspaceProjection),
-    online: client.online && !!client.boot?.runtime.connected,
-    identityGeneration: client.boot?.csrfToken ?? "",
-    draftKey: contextKey,
-    scope:
-      project && !selectedDraft
-        ? { projectId: conversationProjectId, conversationId }
-        : undefined,
-    seed: {
-      model: draft.model ?? null,
-      reasoningEffort: draft.reasoningEffort ?? null,
-    },
-    onLocalDraft: ({ model, reasoningEffort }) =>
-      updateDraft(
-        contextKey,
-        (current) => ({
-          ...current,
-          model: model ?? undefined,
-          reasoningEffort: reasoningEffort ?? undefined,
-        }),
-        surfaceDraft,
-      ),
-  });
+  const composerPreferences = useComposerPreferences(client.boot ?? undefined, client.online);
+  const canChooseRequestApproval = client.boot?.capabilities.requestApprovalSettings === true;
+  const selectionScope = JSON.stringify([client.boot?.csrfToken, contextKey]);
+  const [requestExecution, setRequestExecution] = useState<{
+    key: string;
+    snapshot: SessionPermissionsSnapshot | null;
+  }>();
+  const onExecutionSelection = useCallback((snapshot: SessionPermissionsSnapshot | null) => {
+    setRequestExecution({ key: selectionScope, snapshot });
+  }, [selectionScope]);
+  const requestSettings = requestExecution?.key === selectionScope ? requestExecution.snapshot : null;
+  const inference = composerPreferences.values.inference;
+  const modelPreference = inference ? inference.model ?? undefined : draft.model;
+  const chosenModel = modelPreference ?? client.boot?.runtime.model ?? undefined;
+  const chosenReasoning = inference ? inference.reasoningEffort ?? undefined : draft.reasoningEffort;
   const commentDiscussions = useCommentDiscussions({
     projectId: conversationProjectId,
     conversationId,
@@ -2168,12 +2158,8 @@ function WorkspaceApp({
       !!client.boot!.capabilities.commentDiscussions &&
       !selectedDraft &&
       !selectedConversation?.archivedAt,
-    model: sessionEvaluation.enabled
-      ? sessionEvaluation.defaults.model
-      : draft.model,
-    reasoningEffort: sessionEvaluation.enabled
-      ? sessionEvaluation.defaults.reasoningEffort
-      : draft.reasoningEffort,
+    model: chosenModel,
+    reasoningEffort: chosenReasoning,
   });
   const mac = /Mac|iPhone|iPad/.test(navigator.platform),
     shortcut = mac ? "⌘J" : "Ctrl+J";
@@ -3538,11 +3524,12 @@ function WorkspaceApp({
     (change) => updateDraft(contextKey, change),
   );
   const { send, supplement } = createExchangeSubmissionCommands({
+    lastOrdinaryInput,
     render: {
       project,
       selectedConversation,
       selectedDraft,
-      draft,
+      draft: { ...draft, model: chosenModel, reasoningEffort: chosenReasoning },
       sending,
       uploadingDrafts,
       contextKey,
@@ -3564,9 +3551,21 @@ function WorkspaceApp({
     profile,
     prepareBrowserFiles: executionComposer.prepareBrowserFiles,
     prepareBrowserDefault: executionComposer.prepareBrowserDefault,
-    evaluation: sessionEvaluation.enabled
-      ? { prepareInput: sessionEvaluation.prepareInput }
-      : undefined,
+    replies,
+    execution: {
+      targetExplicit: composerPreferences.values.target != null,
+      executionTargetId: requestSettings?.workspace.targetId ??
+        (composerPreferences.values.target && !composerPreferences.values.target.startsWith("@")
+          ? composerPreferences.values.target
+          : executionComposer.currentBrowserTargetId),
+      permissionMode:
+        (canChooseRequestApproval &&
+          (requestSettings?.canUpdate || selectedDraft || requestSettings?.readOnlyReason === "not_started"))
+          ? composerPreferences.values.approval ??
+            (requestSettings?.permissionMode === "custom" ? undefined : requestSettings?.permissionMode) ??
+            (selectedDraft ? "request_approval" : undefined)
+          : undefined,
+    },
     feedback: {
       sendPending,
       currentContext,
@@ -5902,15 +5901,12 @@ function WorkspaceApp({
                         }
                         capacity={
                           !draft.continuation &&
-                          sessionEvaluation.enabled && (
+                          client.boot!.capabilities.modelSettings && (
                             <ComposerContextCapacity
                               liveUsages={stream.contextUsages}
                               identityGeneration={client.boot!.csrfToken}
                               online={
                                 client.online && client.boot!.runtime.connected
-                              }
-                              policyFingerprint={
-                                sessionEvaluation.snapshot?.fingerprint
                               }
                               scope={
                                 selectedDraft
@@ -5941,30 +5937,11 @@ function WorkspaceApp({
                             onOpenConnection={() => setConnectionOpen(true)}
                             onAddExecutionNode={openAddExecutionNode}
                             current={client.boot!.runtime.model}
-                            model={
-                              sessionEvaluation.enabled
-                                ? (sessionEvaluation.defaults.model ??
-                                  undefined)
-                                : draft.model
-                            }
-                            reasoning={
-                              sessionEvaluation.enabled
-                                ? (sessionEvaluation.defaults.reasoningEffort ??
-                                  undefined)
-                                : draft.reasoningEffort
-                            }
-                            evaluation={
-                              sessionEvaluation.enabled
-                                ? {
-                                    ...sessionEvaluation,
-                                    scopeKind:
-                                      sessionEvaluation.snapshot?.source ===
-                                      "runtime"
-                                        ? sessionEvaluation.snapshot.scope.kind
-                                        : "not_started",
-                                  }
-                                : undefined
-                            }
+                            model={modelPreference}
+                            reasoning={chosenReasoning}
+                            preferences={composerPreferences}
+                            canChooseRequestApproval={canChooseRequestApproval}
+                            onExecutionSelection={onExecutionSelection}
                             continuation={!!draft.continuation}
                             sessionScope={
                               selectedDraft
@@ -5992,38 +5969,12 @@ function WorkspaceApp({
                               !!draft.annotation ||
                               !!draft.taskResult
                             }
-                            onModelChange={(model) => {
-                              if (sessionEvaluation.enabled) {
-                                sessionEvaluation.edit({
-                                  model: model || null,
-                                });
-                                return;
-                              }
-                              updateDraft(
-                                contextKey,
-                                (current) => ({
-                                  ...current,
-                                  model: model || undefined,
-                                }),
-                                surfaceDraft,
-                              );
-                            }}
-                            onReasoningChange={(reasoningEffort) => {
-                              if (sessionEvaluation.enabled) {
-                                sessionEvaluation.edit({
-                                  reasoningEffort: reasoningEffort ?? null,
-                                });
-                                return;
-                              }
-                              updateDraft(
-                                contextKey,
-                                (current) => ({
-                                  ...current,
-                                  reasoningEffort,
-                                }),
-                                surfaceDraft,
-                              );
-                            }}
+                            onModelChange={(model) => composerPreferences.edit("inference", {
+                              model: model || null, reasoningEffort: chosenReasoning ?? null,
+                            })}
+                            onReasoningChange={(reasoningEffort) => composerPreferences.edit("inference", {
+                              model: modelPreference ?? null, reasoningEffort: reasoningEffort ?? null,
+                            })}
                             permissionControls={
                               canAuthorizeDirectories ? (
                                 <AgentDirectories
@@ -6352,6 +6303,7 @@ function WorkspaceApp({
           client={client}
           profile={profile}
           initialSection={settingsSection}
+          composerPreferences={composerPreferences}
           prefs={prefs}
           onPreference={prefer}
           onAddExecutionNode={openAddExecutionNode}

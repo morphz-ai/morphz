@@ -1,3 +1,5 @@
+import type { LiveMessage } from "../../../../packages/core/src/live-conversation.js";
+import { captureComposerInterruption } from "./composer-interruption.js";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type {
   Workspace,
@@ -47,6 +49,9 @@ export type ExchangeSubmissionCommandOptions = {
   client: Pick<WorkspaceClient, "boot" | "execute">;
   profile: Pick<ReturnType<typeof useProfile>, "flush" | "assertCurrentScope">;
   evaluation?: ExchangeSubmissionPorts["evaluation"];
+  replies?: LiveMessage[];
+  lastOrdinaryInput?: RefObject<{ key: string; id: string } | undefined>;
+  execution?: ExchangeSubmissionPorts["execution"];
   prepareBrowserFiles?: ExchangeSubmissionPorts["prepareBrowserFiles"];
   prepareBrowserDefault?: ExchangeSubmissionPorts["prepareBrowserDefault"];
   feedback: {
@@ -82,6 +87,9 @@ export function createExchangeSubmissionCommands({
   client,
   profile,
   evaluation,
+  replies,
+  lastOrdinaryInput,
+  execution,
   prepareBrowserFiles,
   prepareBrowserDefault,
   feedback,
@@ -203,7 +211,18 @@ export function createExchangeSubmissionCommands({
     setSending(true);
     setInputErrors((old) => ({ ...old, [key]: "" }));
     let staged = false;
+    const ordinary = !asAnnotation && !captured.continuation && !captured.taskResult;
+    const preceding =
+      ordinary && dispatchMode === "interrupt" && lastOrdinaryInput?.current?.key === key
+        ? lastOrdinaryInput.current.id
+        : undefined;
+    const interruption = captureComposerInterruption(preceding, replies);
+    const rememberInput = (id: string) => {
+      if (ordinary && lastOrdinaryInput)
+        lastOrdinaryInput.current = dispatchMode === "interrupt" ? { key, id } : undefined;
+    };
     const onInputStaged = (inputId: string) => {
+      rememberInput(inputId);
       staged = true;
       updateDraft(key, (current) => consumeComposerDraft(current, emptyDraft));
       setRevealedInputs((old) => ({ ...old, [conversationId]: inputId }));
@@ -249,6 +268,8 @@ export function createExchangeSubmissionCommands({
           assertCurrentScope: profile.assertCurrentScope,
         },
         evaluation,
+        execution,
+        interruption,
         isCurrentSurface: () => currentContext.current === key,
         originalInput: (id) => state!.inputs.find((input) => input.id === id),
         persistSupplement: (command) =>
@@ -259,6 +280,8 @@ export function createExchangeSubmissionCommands({
           })),
         onInputStaged,
         onResolved: (result) => {
+          if (!staged && result.kind === "input" && currentContext.current === key)
+            rememberInput(result.receipt.entityId);
           if (result.kind === "supplement")
             setRevealedInputs((old) => ({
               ...old,

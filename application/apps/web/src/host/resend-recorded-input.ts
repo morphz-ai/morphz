@@ -38,6 +38,9 @@ export function resendRecordedInput(
       : {}),
     ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
     ...(input.model ? { model: input.model } : {}),
+    ...(input.executionTargetId ? { executionTargetId: input.executionTargetId } : {}),
+    ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+    ...(input.interruptIfPending ? { interruptIfPending: input.interruptIfPending } : {}),
     ...(input.reasoningEffort
       ? { reasoningEffort: input.reasoningEffort }
       : {}),

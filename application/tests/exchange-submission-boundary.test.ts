@@ -70,12 +70,15 @@ const ports = {
   prepareBrowserDefault,
   profile: { flush: profile.flush, assertCurrentScope: profile.assertCurrentScope },
   evaluation,
+  execution,
+  interruption,
   isCurrentSurface: () => currentContext.current === key,
   originalInput: (id) => state!.inputs.find((input) => input.id === id),
   persistSupplement: (command) => updateDraft(key, (old) => ({ ...old, pendingSupplement: command, continuationFailure: undefined })),
   onInputStaged,
 };
 const onInputStaged = (inputId: string) => {
+  rememberInput(inputId);
   staged = true;
   updateDraft(key, (current) => consumeComposerDraft(current, emptyDraft));
   setRevealedInputs((old) => ({ ...old, [conversationId]: inputId }));
@@ -83,6 +86,7 @@ const onInputStaged = (inputId: string) => {
   sendPending.current = false; setSending(false);
 };
 const onResolved = (result) => {
+  if (!staged && result.kind === "input" && currentContext.current === key) rememberInput(result.receipt.entityId);
   if (result.kind === "supplement") setRevealedInputs((old) => ({ ...old, [conversationId]: result.receipt.entityId }));
   else if (result.kind === "annotation") setAnnotationRefresh((value) => value + 1);
   if (!staged) updateDraft(key, (current) => consumeComposerDraft(current, emptyDraft));
@@ -139,8 +143,9 @@ function executionFileAdmission() {
 async function executionFilePreparation() {
   if (browserInput && !ports.prepareBrowserFiles)
     throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
-  if (firstConversation && !browserInput && ports.prepareBrowserDefault) {
-    try { await ports.prepareBrowserDefault(initialSessionEvaluation); } catch {}
+  let connectedBrowser: void | string = undefined;
+  if (!ports.execution?.executionTargetId && !browserInput && ports.prepareBrowserDefault) {
+    try { connectedBrowser = await ports.prepareBrowserDefault(initialSessionEvaluation); } catch {}
   }
   const executionFiles = [
     ...(captured.executionFiles ?? []),
@@ -152,7 +157,19 @@ async function executionFilePreparation() {
         )
       : []),
   ];
+  const fileTargets = new Set(executionFiles.map((file) => file.targetId));
+  const selectedTarget = ports.execution?.executionTargetId;
+  if (fileTargets.size > 1 ||
+    (ports.execution?.targetExplicit && selectedTarget && fileTargets.size && !fileTargets.has(selectedTarget)))
+    throw new Error("文件和执行节点不在同一处，请选用文件所在的节点。");
+  const executionTargetId = executionFiles[0]?.targetId || selectedTarget || connectedBrowser;
+  const interruptIfPending = await ports.interruption?.();
 }
+const executionSettings = {
+  ...(executionTargetId ? { executionTargetId } : {}),
+  ...(ports.execution?.permissionMode ? { permissionMode: ports.execution.permissionMode } : {}),
+  ...(interruptIfPending ? { interruptIfPending } : {}),
+};
 const executionFilePayload = { ...(executionFiles.length ? { executionFiles } : {}) };
 `;
 type Parsed = {
@@ -409,6 +426,8 @@ function ownership(
   const types = new Set([
     ...runtime.keys(),
     "../../../../packages/core/src/local-files.js",
+    "../../../../packages/core/src/composer-preferences.js",
+    "../../../../packages/core/src/session-permissions.js",
     "../reading-context-model.js",
     "./exchange-drafts.js",
     "../../../../packages/core/src/session-evaluation.js",
@@ -552,7 +571,7 @@ function ownership(
       "type,continuation,projectId,conversationId,artifactId,artifactRevision,selection,body,textQuotes,targetActantId,attachments",
       "type,taskId,expectedRevision,body",
       "type,artifactId,artifactRevision,quote,page,body",
-      "type,dispatchMode,initialSessionEvaluation,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,browser,intent,targetActantId",
+      "type,dispatchMode,executionTargetId,permissionMode,interruptIfPending,initialSessionEvaluation,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,browser,intent,targetActantId",
     ];
     branches.forEach((branch, index) => {
       const execute = calls(branch, "ports.execute");
@@ -638,7 +657,7 @@ function ownership(
             isObjectLiteralExpression(operation) &&
             isObjectLiteralExpression(expected("evaluationFields")) &&
             same(
-              operation.properties[2],
+              operation.properties[5],
               (
                 expected(
                   "evaluationFields",
@@ -646,6 +665,14 @@ function ownership(
               ).properties[0],
             ),
           "session-default-admission-never-copies-draft-task-bindings",
+        );
+        const executionSettings = expected("executionSettings");
+        check(
+          !!operation && isObjectLiteralExpression(operation) &&
+            isObjectLiteralExpression(executionSettings) &&
+            executionSettings.properties.every((value, index) =>
+              same(operation.properties[index + 2], value)),
+          "only-captured-request-settings-on-ordinary-input",
         );
         const cognitiveFields = expected("cognitiveFields");
         check(
@@ -705,11 +732,11 @@ function ownership(
         if (isBlock(branch)) {
           const filePreparation = functions(oracle, "executionFilePreparation")[0]!.body!.statements;
           check(
-            filePreparation.every((entry, index) => same(branch.statements[[1, 4, 5][index]!], entry)),
+            filePreparation.every((entry, index) => same(branch.statements[[1, 4, 5, 6, 7, 8, 9, 10, 11][index]!], entry)),
             "browser-files-prepared-once-only-for-admitted-root",
           );
           check(
-            [2, 3, 6, 7].every((index, offset) =>
+            [2, 3, 12, 13].every((index, offset) =>
               same(branch.statements[index], original[offset])),
             "profile-await-and-current-surface-denial-not-ignored",
           );
@@ -795,6 +822,9 @@ function ownership(
     "ports.execute",
     "ports.prepareBrowserFiles!",
     "ports.prepareBrowserDefault",
+    "ports.interruption",
+    "executionFiles.map",
+    "fileTargets.has",
     "ports.profile.flush",
     "ports.evaluation?.prepareInput",
     "ports.profile.assertCurrentScope",
@@ -826,7 +856,7 @@ function ownership(
     }
     if (isNewExpression(node))
       check(
-        isIdentifier(node.expression) && node.expression.text === "Error",
+        isIdentifier(node.expression) && ["Error", "Set"].includes(node.expression.text),
         "owner-no-service-store-or-extra-retry-construction",
       );
     check(
@@ -892,7 +922,7 @@ function ownership(
   // Include the three UI callbacks after the shared ports, with no defaults.
   check(
     [...suppliedPorts.keys()].join(",") ===
-      "execute,prepareBrowserFiles,prepareBrowserDefault,profile,evaluation,isCurrentSurface,originalInput,persistSupplement,onInputStaged,onResolved,onRejected,onSettled",
+      "execute,prepareBrowserFiles,prepareBrowserDefault,profile,evaluation,execution,interruption,isCurrentSurface,originalInput,persistSupplement,onInputStaged,onResolved,onRejected,onSettled",
     "complete-named-semantic-ports",
   );
   for (const [name, value] of properties(expected("ports")))

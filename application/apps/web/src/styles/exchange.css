@@ -36,12 +36,13 @@
 
   .app .composer-target-edit {
     display: grid;
-    flex: 0 0 32px;
-    width: 32px;
-    height: 32px;
+    flex: 0 0 40px;
+    height: 28px;
     padding: 0;
     place-items: center;
     color: var(--studio-ink-secondary);
+    font-size: var(--text-xs);
+    white-space: nowrap;
   }
 
   .app .composer-target-row > .composer-target-edit:focus-visible {
@@ -50,6 +51,17 @@
   }
 
   @media (hover: hover) and (pointer: fine) {
+    .app .composer-target-edit {
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--motion-fast, 120ms) ease;
+    }
+
+    .app .composer-target-row:is(:hover, :has(:focus-visible)) > .composer-target-edit {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
     .app .composer-target-row:has(.composer-target-choice:hover:not(:disabled)) {
       background: var(--soft);
     }

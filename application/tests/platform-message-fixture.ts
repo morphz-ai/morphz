@@ -23,7 +23,7 @@ import {
  * Runtime outbox. Dispatch is stopped: this fixture never invents model replies. */
 export async function platformMessageFixture(
   additionalHumans: AccessContext[] = [],
-  options: { browser?: boolean; model?: string; localFiles?: boolean } = {},
+  options: { browser?: boolean; model?: string; extraModels?: string[]; localFiles?: boolean } = {},
 ) {
   const directory = mkdtempSync(
     join(
@@ -67,7 +67,7 @@ export async function platformMessageFixture(
       response.end(
         JSON.stringify({
           model: options.model ?? "",
-          models: options.model ? [options.model] : [],
+          models: [...(options.model ? [options.model] : []), ...(options.extraModels ?? [])],
         }),
       );
     } else if (request.method === "GET" && request.url === "/api/sessions") {

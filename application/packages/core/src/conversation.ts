@@ -243,6 +243,7 @@ export const conversationRuntimeSchema = z.object({
       modelActivity: modelActivitySchema.optional(),
       failure: runtimeMessageFailureSchema.optional(),
       incomplete: z.boolean().optional(),
+      interrupted: z.boolean().optional(),
       truncated: z.boolean().optional(),
       sequence: z.number().int().nonnegative().optional(),
       text: z.string(),

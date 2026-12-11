@@ -4413,7 +4413,7 @@ nodeTest(
     const historicalOwner = historicalNavigationSource("submissionOwner"),
       historicalApp = historicalNavigationSource("app");
     verifySubmissionCommands(historicalOwner, true, false, "historical");
-    verifySubmissionCommands(submissionOwnerText, true, true, "browser-files");
+    verifySubmissionCommands(submissionOwnerText, true, true, "request-settings");
     for (const [source, profile] of [
       [historicalOwner, "cognitive"],
       [submissionOwnerText, "historical"],
@@ -4438,7 +4438,7 @@ nodeTest(
     );
     for (const [source, profile] of [
       [historicalOwner, "historical"],
-      [submissionOwnerText, "browser-files"],
+      [submissionOwnerText, "request-settings"],
     ] as const) {
       assert.throws(
         () =>
@@ -4475,7 +4475,7 @@ nodeTest(
             submissionOwnerText.slice(guard.end),
           true,
           true,
-          "browser-files",
+          "request-settings",
         ),
       /one cognitive own-slot pre-spread guard/,
     );

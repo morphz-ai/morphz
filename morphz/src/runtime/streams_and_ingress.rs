@@ -51,6 +51,8 @@ pub struct MessageReceipt {
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionMessageOptions {
+    pub interrupt_if_pending: Option<crate::session_io::ConditionalInterrupt>,
+    pub permission_mode: Option<crate::permission::PermissionMode>,
     /// One-shot request choice, resolved once and frozen on the resulting Thread.
     pub response_annotations: Option<crate::response_annotations::Protocol>,
     pub input_destination: Option<crate::steering::InputDestination>,

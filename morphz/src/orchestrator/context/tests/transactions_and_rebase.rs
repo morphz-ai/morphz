@@ -357,6 +357,7 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
         id_to_alias: HashMap::from([("user:1".to_string(), "@e7".to_string())]),
     };
     let observations = vec![ContextObservation {
+        interrupted_assistant_reply: None,
         response_annotation_receipt: None,
         io_resources: Vec::new(),
         io_page: None,

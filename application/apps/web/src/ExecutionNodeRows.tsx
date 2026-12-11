@@ -1,4 +1,4 @@
-import { Check, Cloud, Monitor, PencilLine } from "lucide-react";
+import { Check, Cloud, Monitor } from "lucide-react";
 import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
 import type { ComposerTargetOption } from "./ComposerSessionPermissions.js";
 import { Button } from "./components/ui/index.js";
@@ -72,10 +72,10 @@ export function ExecutionNodeRows({
             className="composer-target-edit"
             role="menuitem"
             aria-label={`重命名 ${target.label}`}
-            title="重命名"
+            disabled={disabled}
             onClick={() => edit(target)}
           >
-            <PencilLine size={14} aria-hidden="true" />
+            编辑
           </Button>
         )}
       </div>

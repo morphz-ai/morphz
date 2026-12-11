@@ -1,3 +1,4 @@
+import type { ComposerPreferences } from "./useComposerPreferences.js";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Bell,
@@ -26,6 +27,7 @@ import {
   DialogTitle,
   Select,
   Separator,
+  Switch,
 } from "./components/ui/index.js";
 
 export type SettingsSection =
@@ -47,6 +49,7 @@ export function SettingsDialog({
   onAddExecutionNode,
   onPreviewWelcome,
   onStartTour,
+  composerPreferences,
 }: {
   client: WorkspaceClient;
   initialSection?: SettingsSection;
@@ -57,6 +60,7 @@ export function SettingsDialog({
   onAddExecutionNode?: () => void;
   onPreviewWelcome?: () => void;
   onStartTour?: () => void;
+  composerPreferences?: ComposerPreferences;
 }) {
   const sections = [
     ...(profile
@@ -328,6 +332,32 @@ export function SettingsDialog({
                   <option value="mod-enter">{modifier} + Enter 发送</option>
                 </Select>
               </label>
+              {composerPreferences && (
+                <>
+                  <h3 className="settings-subheading">跨端同步输入偏好</h3>
+                  <p className="settings-description">
+                    选择要在同一账号下同步的输入设置。
+                  </p>
+                  {([
+                    ["inference", "模型与思考档位"],
+                    ["target", "执行节点"],
+                    ["approval", "默认审批方式"],
+                  ] as const).map(([key, label]) => (
+                    <label className="settings-row" key={key}>
+                      <span>{label}</span>
+                      <Switch
+                        checked={composerPreferences.sync[key]}
+                        disabled={composerPreferences.saving || !client.online ||
+                          (key === "approval" && !client.boot?.capabilities.requestApprovalSettings)}
+                        onChange={(event) => void composerPreferences.toggle(key, event.target.checked)}
+                      />
+                    </label>
+                  ))}
+                  {composerPreferences.error && (
+                    <small role="status">{composerPreferences.error}</small>
+                  )}
+                </>
+              )}
               <h3 className="settings-subheading">常用快捷键</h3>
               <dl className="settings-shortcuts">
                 <div>

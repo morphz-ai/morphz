@@ -946,9 +946,10 @@ pub enum ObjectiveMutation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterruptedDialogueTurn {
+    pub reply_event_id: Option<String>,
     pub thread_id: String,
     pub root_turn_id: String,
-    pub activation_id: String,
+    pub activation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

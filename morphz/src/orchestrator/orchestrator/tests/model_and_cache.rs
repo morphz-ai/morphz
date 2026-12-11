@@ -949,7 +949,8 @@ async fn interrupted_maintenance_handoff_releases_only_its_retained_lane() {
     lease.retain_for_continuation();
     drop(lease);
     let interrupted = crate::memory::InterruptedDialogueTurn {
-        activation_id: "completed-maintenance".into(),
+        reply_event_id: None,
+        activation_id: Some("completed-maintenance".into()),
         root_turn_id: "turn-a".into(),
         thread_id: "thread-a".into(),
     };

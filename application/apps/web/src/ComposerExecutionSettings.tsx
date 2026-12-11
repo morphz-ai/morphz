@@ -1,3 +1,4 @@
+import type { ComposerPreferences } from "./useComposerPreferences.js";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
@@ -52,6 +53,9 @@ export type ComposerExecutionSettingsProps = {
   directoryCount?: number;
   directoryReady?: boolean;
   permissionControls?: ReactNode;
+  preferences?: ComposerPreferences;
+  canChooseRequestApproval?: boolean;
+  onExecutionSelection?(snapshot: SessionPermissionsSnapshot | null): void;
   evaluation?: {
     loading: boolean;
     saving: boolean;
@@ -86,6 +90,9 @@ export function ComposerExecutionSettings({
   directoryCount = 0,
   directoryReady = true,
   permissionControls,
+  preferences,
+  canChooseRequestApproval,
+  onExecutionSelection,
   evaluation,
 }: ComposerExecutionSettingsProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -178,14 +185,19 @@ export function ComposerExecutionSettings({
   } | null>(null);
   const onPermissionSnapshot = useCallback(
     (snapshot: SessionPermissionsSnapshot | null) => {
+      onExecutionSelection?.(snapshot);
       setPermissionPreview({ key: permissionKey, snapshot });
     },
-    [permissionKey],
+    [permissionKey, onExecutionSelection],
   );
   const permission =
     permissionPreview?.key === permissionKey
       ? permissionPreview.snapshot
       : null;
+  const nextApproval = permission?.permissionMode ??
+    (canChooseRequestApproval && !sessionScope
+      ? preferences?.values.approval ?? "request_approval"
+      : null);
   const [summary, setSummary] = useState(() =>
     composerSettingsSummary({ model, current, reasoning }),
   );
@@ -208,7 +220,7 @@ export function ComposerExecutionSettings({
         : "";
   const description = continuation
     ? "补充沿用原工作模型与权限；此处不改变正在执行的工作"
-    : `${summary.model}${summary.configured ? ` · ${summary.reasoning}` : ""} · ${approvalLabel(permission?.permissionMode)} · ${permissionLabel}；${modelDescription}${modelState}${permission ? (permission.scope.kind === "global" ? "；审批在当前全局会话持续生效，跨项目" : "；审批仅当前会话持续生效") : ""}`;
+    : `${summary.model}${summary.configured ? ` · ${summary.reasoning}` : ""} · ${approvalLabel(nextApproval)} · ${permissionLabel}；${modelDescription}${modelState}${nextApproval ? "；审批方式随每次发送提交" : ""}`;
   const modelUnconfigured =
     !continuation &&
     !summary.configured &&
@@ -343,11 +355,11 @@ export function ComposerExecutionSettings({
             aria-label={
               continuation
                 ? "沿用原工作权限"
-                : approvalLabel(permission?.permissionMode)
+                : approvalLabel(nextApproval)
             }
           >
             <ComposerApprovalIcon
-              mode={continuation ? null : permission?.permissionMode}
+              mode={continuation ? null : nextApproval}
             />
           </span>
           {!continuation && directoryCount > 0 && (
@@ -440,6 +452,8 @@ export function ComposerExecutionSettings({
             directoryReady={directoryReady}
             directoryControls={permissionControls}
             onSnapshotChange={onPermissionSnapshot}
+            preferences={preferences}
+            canChooseRequestApproval={canChooseRequestApproval}
             onTargetControlsChange={setTargetControls}
             onAddExecutionNode={onAddExecutionNode}
           />
