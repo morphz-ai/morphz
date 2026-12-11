@@ -114,7 +114,7 @@ export function fixedSubmissionDeclarations() {
     }),
   ) as Record<"send" | "supplement", string>;
 }
-type SubmissionProfile = "historical" | "cognitive";
+type SubmissionProfile = "historical" | "cognitive" | "browser-files";
 // Literal historical ports stay independent of the current source. Only the
 // explicitly selected cognitive profile adds its one trusted surface capture.
 const captureText =
@@ -128,6 +128,10 @@ const cognitiveCaptureText = captureText
     "client, profile, feedback",
     "client, profile, evaluation, feedback",
   );
+const browserFilesCaptureText = cognitiveCaptureText.replace(
+  "evaluation, feedback",
+  "evaluation, prepareBrowserFiles, feedback",
+);
 export const submissionAppAdapter =
   "const { send, supplement } = createExchangeSubmissionCommands({\nrender: { project, selectedConversation, selectedDraft, draft, sending, uploadingDrafts, contextKey, conversationId, workspace: state, emptyDraft, artifact, activeInstance, browserPage, readingExpected, currentReading, canAuthorizeDirectories, directoryScope, directoryState, rightInspector },\nclient, profile,\nfeedback: { sendPending, currentContext, setSending, setInputErrors, setRevealedInputs, setAnnotationRefresh },\ndictationControls,\ndrafts: { replace: setDraft, update: updateDraft },\nexchange: { setMobileCollaboration, showSentInput, requestSentInputFocus, showInput },\ninspector: { openCollaboration, closeInspector },\nonNotice: setNotice,\nfocusAfterSupplement: () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true })),\n});";
 export const cognitiveSubmissionAppAdapter = submissionAppAdapter
@@ -139,6 +143,21 @@ export const cognitiveSubmissionAppAdapter = submissionAppAdapter
     "client, profile,",
     "client, profile, evaluation: sessionEvaluation.enabled ? { prepareInput: sessionEvaluation.prepareInput } : undefined,",
   );
+const browserFilesAppAdapter = cognitiveSubmissionAppAdapter.replace(
+  "client, profile,",
+  "client, profile, prepareBrowserFiles: executionComposer.prepareBrowserFiles,",
+);
+const browserFilesComposer = `const executionComposer = useComposerExecutionFiles(
+  client,
+  project && client.boot && !draft.continuation && !draft.annotation &&
+    !draft.taskResult && !draft.cognitiveObject && !draft.cognitiveApplication &&
+    !draft.scriptGeneration && !artifact && !activeInstance
+    ? { centerId: client.boot.centerId, principalId: client.boot.principalId,
+        projectId: project.id, conversationId, firstInputId: selectedDraft?.inputId }
+    : undefined,
+  draft,
+  (change) => updateDraft(contextKey, change),
+);`;
 const cognitiveSlotGuard = `function expectedGuard() {
   try {
     guardCognitiveAppInputCommand({ operation: draft });
@@ -157,14 +176,24 @@ const lengthAdmission = `function expectedLengthAdmission() {
     return;
   }
 }`;
+const directedFileAdmission = `function expectedDirectedFileAdmission() {
+  if (captured.continuation) {
+    asAnnotation = false;
+    if (captured.browserFiles?.length || captured.browserWorkspace || captured.executionFiles?.length) {
+      setInputErrors((old) => ({ ...old, [key]: "定向补充不支持本地执行文件；草稿已保留。" }));
+      return;
+    }
+  }
+}`;
 
 export function verifySubmissionCommands(
   text = submissionOwnerText,
   algorithms = true,
   current = false,
-  profile: SubmissionProfile = "cognitive",
+  profile: SubmissionProfile = "browser-files",
 ) {
-  assert.ok(profile === "historical" || profile === "cognitive");
+  assert.ok(["historical", "cognitive", "browser-files"].includes(profile));
+  const cognitive = profile !== "historical";
   const parsed = parseSubmission(text),
     factory = oneFunction(parsed, "createExchangeSubmissionCommands");
   assert.deepEqual(
@@ -174,7 +203,8 @@ export function verifySubmissionCommands(
   );
   const expected = oneFunction(
     parseSubmission(
-      profile === "historical" ? captureText : cognitiveCaptureText,
+      profile === "historical" ? captureText
+        : profile === "cognitive" ? cognitiveCaptureText : browserFilesCaptureText,
     ),
     "createExchangeSubmissionCommands",
   );
@@ -193,10 +223,10 @@ export function verifySubmissionCommands(
     ["../composer-drafts.js", "consumeComposerDraft"],
     ["../application-transport.js", "RequestError"],
     ["./submit-exchange-draft.js", "submitExchangeDraft"],
-    ...(profile === "cognitive"
+    ...(cognitive
       ? [["./exchange-draft-validation.js", "exchangeDraftLengthError"]]
       : []),
-    ...(profile === "cognitive"
+    ...(cognitive
       ? [
           [
             "../../../../packages/core/src/cognitive-app-object-locator.js",
@@ -283,7 +313,7 @@ export function verifySubmissionCommands(
   );
   for (const name of ["send", "supplement"] as const) {
     let source = oneFunction(parsed, name).getText();
-    if (name === "send" && profile === "cognitive") {
+    if (name === "send" && cognitive) {
       // Validate the complete finite new guard and single source carry first.
       // Only then remove those exact additions to compare the unchanged
       // complete algorithm with the immutable Git9122 witness.
@@ -354,7 +384,7 @@ export function verifySubmissionCommands(
         ",",
         "source carry has original tuple separator",
       );
-      const edits = [
+      const edits: { start: number; end: number; replacement?: string }[] = [
         ...lengthStatements.map((node) => ({
           start: node.getStart(),
           end: node.end,
@@ -363,8 +393,31 @@ export function verifySubmissionCommands(
         { start: carries[0]!.getStart(), end: carries[0]!.end + 1 },
         { start: evaluations[0]!.getStart(), end: evaluations[0]!.end + 1 },
       ];
+      if (profile === "browser-files") {
+        const filePorts = candidate.nodes.filter(isShorthandPropertyAssignment)
+          .filter((node) => node.name.getText() === "prepareBrowserFiles");
+        const port = filePorts[0];
+        assert.ok(filePorts.length === 1 && port &&
+          port.parent === submissions[0]!.arguments[4] && source[port.end] === ",",
+          "one supplied browser file preparation port");
+        edits.push({ start: port.getStart(), end: port.end + 1 });
+        const capturedAdmission = statements[0]!.getText();
+        const literal = capturedAdmission.match(/&&\s*!draft\.browserFiles\?\.length\s*&&\s*!draft\.executionFiles\?\.length/g);
+        assert.equal(literal?.length, 1, "one typed local file-only input admission");
+        const at = statements[0]!.getStart() + capturedAdmission.indexOf(literal![0]!);
+        edits.push({ start: at, end: at + literal![0]!.length });
+        const expectedDirected = oneFunction(parseSubmission(directedFileAdmission),
+          "expectedDirectedFileAdmission").body!.statements[0]!;
+        const directed = statements.find((node) => node.getText().startsWith("if (captured.continuation)"));
+        assert.ok(directed, "original directed admission");
+        assert.deepEqual(submissionSyntax(directed), submissionSyntax(expectedDirected),
+          "directed local-file refusal does not stage or change a frozen command");
+        edits.push({ start: directed.getStart(), end: directed.end,
+          replacement: "if (captured.continuation) asAnnotation = false;" });
+      }
       for (const edit of edits.sort((a, b) => b.start - a.start))
-        source = source.slice(0, edit.start) + source.slice(edit.end);
+        source = source.slice(0, edit.start) + (edit.replacement ?? "") +
+          source.slice(edit.end);
     }
     if (name === "send" && profile === "historical") {
       const candidate = parseSubmission(source),
@@ -398,7 +451,7 @@ export function verifySubmissionCommands(
     // Pin that reviewed current algorithm separately; historical operands still
     // compare to their complete immutable Git9122 algorithm. The mutation matrix
     // and owner/route/draft behavior tests still reject any unreviewed change.
-    if (algorithms && name === "supplement" && profile === "cognitive") {
+    if (algorithms && name === "supplement" && cognitive) {
       // c9917472 closes the temporary overlay on this one local refusal path
       // so the retained draft and its error are reachable. Owners, guards and
       // all other statements still compare to the original reviewed algorithm.
@@ -434,7 +487,7 @@ function checkedConsumption(
   ownerText: string,
   algorithms: boolean,
   current = false,
-  profile: SubmissionProfile = "cognitive",
+  profile: SubmissionProfile = "browser-files",
 ) {
   verifySubmissionCommands(ownerText, algorithms, current, profile);
   const parsed = parseSubmission(appText);
@@ -474,6 +527,37 @@ function checkedConsumption(
   const binding = parsed.symbols.get(named.elements[0]!.name);
   assert.ok(binding !== undefined);
   const workspace = oneFunction(parsed, "WorkspaceApp");
+  let filesConstruction: Node | undefined;
+  if (profile === "browser-files") {
+    const fileImports = parsed.source.statements.filter(isImportDeclaration)
+      .filter((node) => node.moduleSpecifier.getText().slice(1, -1) === "./composer-execution-files.js")
+      .flatMap((node) => {
+        const named = node.importClause?.namedBindings;
+        return named && isNamedImports(named) &&
+          node.importClause?.phaseModifier !== SyntaxKind.TypeKeyword
+          ? named.elements.filter((item) => !item.isTypeOnly &&
+              (item.propertyName ?? item.name).text === "useComposerExecutionFiles")
+          : [];
+      });
+    assert.equal(fileImports.length, 1, "real composer file owner import");
+    const fileBinding = parsed.symbols.get(fileImports[0]!.name);
+    assert.ok(fileBinding !== undefined);
+    const fileCalls = parsed.nodes.filter(isCallExpression).filter((node) =>
+      isIdentifier(node.expression) && parsed.symbols.get(node.expression) === fileBinding);
+    const fileCall = fileCalls[0];
+    assert.ok(fileCalls.length === 1 && fileCall &&
+      isVariableDeclaration(fileCall.parent) && fileCall.parent.initializer === fileCall,
+      "one composer file owner with a direct render binding");
+    filesConstruction = fileCall.parent.parent.parent;
+    assert.ok(isVariableStatement(filesConstruction) &&
+      filesConstruction.parent === workspace.body &&
+      filesConstruction.declarationList.declarations.length === 1 &&
+      filesConstruction.declarationList.flags & NodeFlags.Const,
+      "composer file owner belongs directly to WorkspaceApp");
+    const expectedFiles = parseSubmission(browserFilesComposer).source.statements[0]!;
+    assert.deepEqual(submissionSyntax(filesConstruction), submissionSyntax(expectedFiles),
+      "composer file owner receives only the current admitted conversation and originating draft writer");
+  }
   const calls = parsed.nodes
     .filter(isCallExpression)
     .filter(
@@ -511,7 +595,7 @@ function checkedConsumption(
   const expected = parseSubmission(
     profile === "historical"
       ? submissionAppAdapter
-      : cognitiveSubmissionAppAdapter,
+      : profile === "cognitive" ? cognitiveSubmissionAppAdapter : browserFilesAppAdapter,
   ).nodes.filter(isCallExpression)[0]!;
   assert.equal(call.typeArguments?.length ?? 0, 0, "no submission type bridge");
   assert.equal(call.arguments.length, 1);
@@ -536,8 +620,10 @@ function checkedConsumption(
               node.getText().startsWith("const agentName"),
           )
       : index > 0 &&
-          isVariableStatement(siblings[index - 1]!) &&
-          siblings[index - 1]!.getText().includes("} = subjectInspector;") &&
+          (filesConstruction === undefined ||
+            siblings[index - 1] === filesConstruction) &&
+          isVariableStatement(siblings[index - (filesConstruction ? 2 : 1)]!) &&
+          siblings[index - (filesConstruction ? 2 : 1)]!.getText().includes("} = subjectInspector;") &&
           isVariableStatement(siblings[index + 1]!) &&
           siblings[index + 1]!.getText().startsWith("const agentName"),
     "late constructor after inspector aliases before agentName",
@@ -585,7 +671,7 @@ function checkedConsumption(
 export function expandSubmissionConsumption(
   appText: string,
   ownerText = submissionOwnerText,
-  profile: SubmissionProfile = "cognitive",
+  profile: SubmissionProfile = "browser-files",
 ) {
   const { parsed, statement, declaration } = checkedConsumption(
     appText,

@@ -112,21 +112,6 @@ export async function submitExchangeDraft(
     capabilities,
   } = inputSurfaceContext(context, captured);
   try {
-    const browserInput =
-      captured.browserFiles?.length || captured.browserWorkspace;
-    if (browserInput && !ports.prepareBrowserFiles)
-      throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
-    const executionFiles = [
-      ...(captured.executionFiles ?? []),
-      ...(browserInput
-        ? await ports.prepareBrowserFiles!(
-            captured.browserFiles ?? [],
-            captured.browserWorkspace,
-          )
-        : []),
-    ];
-    if (executionFiles.length && !ports.isCurrentSurface())
-      throw new Error("对话已切换，原草稿已保留。");
     guardCognitiveAppApplicationCommand({ operation: captured });
     const applicationSlot = Object.getOwnPropertyDescriptor(
       captured,
@@ -276,6 +261,19 @@ export async function submitExchangeDraft(
       throw new Error(
         "批注与事项结果暂不支持附件，请移除附件或改为发送消息；草稿已保留。",
       );
+    const browserInput =
+      captured.browserFiles?.length || captured.browserWorkspace;
+    if (
+      (browserInput || captured.executionFiles?.length) &&
+      (captured.continuation ||
+        captured.taskResult ||
+        asAnnotation ||
+        artifact ||
+        activeInstance ||
+        cognitive ||
+        captured.scriptGeneration)
+    )
+      throw new Error("当前输入不支持本地执行文件，请保留草稿并回到普通对话发送。");
     let result: ExchangeSubmissionResult;
     if (captured.continuation) {
       const original = captured.continuationSource
@@ -359,6 +357,20 @@ export async function submitExchangeDraft(
         throw new Error(
           "当前版本不支持新建会话，请更新应用；草稿已保留，现有会话仍可使用。",
         );
+      // Only a new, admitted conversation input may bind local files.
+      // The existing Profile and surface checks below fence the async result
+      // before the immutable input is staged or sent.
+      if (browserInput && !ports.prepareBrowserFiles)
+        throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
+      const executionFiles = [
+        ...(captured.executionFiles ?? []),
+        ...(browserInput
+          ? await ports.prepareBrowserFiles!(
+              captured.browserFiles ?? [],
+              captured.browserWorkspace,
+            )
+          : []),
+      ];
       // Only a new root drains current Profile; supplements retain their binding.
       await ports.profile.flush();
       const initialSessionEvaluation = await ports.evaluation?.prepareInput();

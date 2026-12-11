@@ -181,7 +181,22 @@ export function createExchangeSubmissionCommands({
           : { ...draft };
     if (draft.continuation?.mode === "follow-up") setDraft(key, captured);
     const firstConversation = captured.continuation ? undefined : selectedDraft;
-    if (captured.continuation) asAnnotation = false;
+    if (captured.continuation) {
+      asAnnotation = false;
+      // This is a local refusal, not an uncertain delivery. Leave any
+      // existing directed command and original draft untouched.
+      if (
+        captured.browserFiles?.length ||
+        captured.browserWorkspace ||
+        captured.executionFiles?.length
+      ) {
+        setInputErrors((old) => ({
+          ...old,
+          [key]: "定向补充不支持本地执行文件；草稿已保留。",
+        }));
+        return;
+      }
+    }
     sendPending.current = true;
     setSending(true);
     setInputErrors((old) => ({ ...old, [key]: "" }));

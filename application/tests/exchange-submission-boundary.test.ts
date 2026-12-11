@@ -66,6 +66,7 @@ const context = {
 };
 const ports = {
   execute: client.execute,
+  prepareBrowserFiles,
   profile: { flush: profile.flush, assertCurrentScope: profile.assertCurrentScope },
   evaluation,
   isCurrentSurface: () => currentContext.current === key,
@@ -125,6 +126,29 @@ const cognitiveFields = {
   ...(cognitiveApplication ? { cognitiveApplication } : {}),
   ...(browserPage && !cognitive && activeInstance?.applicationId === "morphz.browser" ? { browser: { pageId: browserPage.pageId, epoch: browserPage.epoch, url: browserPage.url, title: browserPage.title } } : {}),
 };
+function executionFileAdmission() {
+  const browserInput = captured.browserFiles?.length || captured.browserWorkspace;
+  if (
+    (browserInput || captured.executionFiles?.length) &&
+    (captured.continuation || captured.taskResult || asAnnotation || artifact ||
+      activeInstance || cognitive || captured.scriptGeneration)
+  )
+    throw new Error("当前输入不支持本地执行文件，请保留草稿并回到普通对话发送。");
+}
+async function executionFilePreparation() {
+  if (browserInput && !ports.prepareBrowserFiles)
+    throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
+  const executionFiles = [
+    ...(captured.executionFiles ?? []),
+    ...(browserInput
+      ? await ports.prepareBrowserFiles!(
+          captured.browserFiles ?? [],
+          captured.browserWorkspace,
+        )
+      : []),
+  ];
+}
+const executionFilePayload = { ...(executionFiles.length ? { executionFiles } : {}) };
 `;
 type Parsed = {
   source: SourceFile;
@@ -471,7 +495,7 @@ function ownership(
     // branch/receipt/async/command mutation gates remain below unchanged.
     const fullSequence = transaction.tryBlock.statements;
     check(
-      fullSequence.length === 23 &&
+      fullSequence.length === 25 &&
         createHash("sha256")
           .update(
             JSON.stringify(fullSequence.slice(0, 16).map(submissionSyntax)),
@@ -481,8 +505,13 @@ function ownership(
       "exact-cognitive-source-snapshot-admission-before-first-await",
     );
     const sequence = fullSequence.slice(16);
+    const fileAdmission = functions(oracle, "executionFileAdmission")[0]!.body!.statements;
     check(
-      sequence.length === 7 && sequence.slice(0, 4).every(isIfStatement),
+      fileAdmission.every((entry, index) => same(sequence[index + 4], entry)),
+      "execution-files-reject-special-input-before-preparation-or-dispatch",
+    );
+    check(
+      sequence.length === 9 && sequence.slice(0, 4).every(isIfStatement),
       "original-preflight-order-before-four-branches",
     );
     for (let index = 0; index < 4; index++) {
@@ -495,7 +524,7 @@ function ownership(
       );
     }
     const branches: Node[] = [];
-    let current: Node | undefined = sequence[5];
+    let current: Node | undefined = sequence[7];
     for (let index = 0; index < 3; index++) {
       if (!current || !isIfStatement(current)) break;
       check(
@@ -517,7 +546,7 @@ function ownership(
       "type,continuation,projectId,conversationId,artifactId,artifactRevision,selection,body,textQuotes,targetActantId,attachments",
       "type,taskId,expectedRevision,body",
       "type,artifactId,artifactRevision,quote,page,body",
-      "type,dispatchMode,initialSessionEvaluation,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,browser,intent,targetActantId",
+      "type,dispatchMode,initialSessionEvaluation,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,browser,intent,targetActantId",
     ];
     branches.forEach((branch, index) => {
       const execute = calls(branch, "ports.execute");
@@ -667,13 +696,27 @@ function ownership(
           "normal-profile-flush-assert-current-before-operation-construction",
         );
         const original = functions(oracle, "profileOrder")[0]!.body!.statements;
-        if (isBlock(branch))
+        if (isBlock(branch)) {
+          const filePreparation = functions(oracle, "executionFilePreparation")[0]!.body!.statements;
+          check(
+            filePreparation.every((entry, index) => same(branch.statements[index + 1], entry)),
+            "browser-files-prepared-once-only-for-admitted-root",
+          );
           check(
             branch.statements
-              .slice(1, 5)
+              .slice(3, 7)
               .every((statement, offset) => same(statement, original[offset])),
             "profile-await-and-current-surface-denial-not-ignored",
           );
+        }
+        const filePayload = expected("executionFilePayload");
+        if (operation && isObjectLiteralExpression(operation) && isObjectLiteralExpression(filePayload)) {
+          const matches = operation.properties.filter((prop) => operationFields(
+            isSpreadAssignment(prop) ? prop.expression : undefined,
+          ).includes("executionFiles"));
+          check(matches.length === 1 && same(matches[0], filePayload.properties[0]),
+            "root-includes-only-its-prepared-execution-file-references");
+        }
         check(
           execute[0]!.arguments
             .slice(1)
@@ -745,6 +788,7 @@ function ownership(
     "ports.originalInput",
     "ports.persistSupplement",
     "ports.execute",
+    "ports.prepareBrowserFiles!",
     "ports.profile.flush",
     "ports.evaluation?.prepareInput",
     "ports.profile.assertCurrentScope",
@@ -842,7 +886,7 @@ function ownership(
   // Include the three UI callbacks after the shared ports, with no defaults.
   check(
     [...suppliedPorts.keys()].join(",") ===
-      "execute,profile,evaluation,isCurrentSurface,originalInput,persistSupplement,onInputStaged,onResolved,onRejected,onSettled",
+      "execute,prepareBrowserFiles,profile,evaluation,isCurrentSurface,originalInput,persistSupplement,onInputStaged,onResolved,onRejected,onSettled",
     "complete-named-semantic-ports",
   );
   for (const [name, value] of properties(expected("ports")))
@@ -908,6 +952,19 @@ function reject(
 }
 test("submission owner uses the real imported seam and preserves finite protocol boundaries", () => {
   assert.deepEqual(ownership(owner, app, model), []);
+});
+test("submission gate rejects detached browser file preparation and unbound references", () => {
+  for (const [before, after, rule] of [
+    ["(browserInput || captured.executionFiles?.length) &&", "browserInput &&",
+      "execution-files-reject-special-input-before-preparation-or-dispatch"],
+    ["            captured.browserFiles ?? [],", "            [],",
+      "browser-files-prepared-once-only-for-admitted-root"],
+    ["...(executionFiles.length ? { executionFiles } : {}),",
+      "...(executionFiles.length ? { executionFiles: captured.executionFiles } : {}),",
+      "root-includes-only-its-prepared-execution-file-references"],
+  ] as const) {
+    reject(changed(owner, before, after), app, rule);
+  }
 });
 test("submission gate rejects dependency, global state, fake helper and callback boundary bypasses", () => {
   for (const [before, after, rule] of [

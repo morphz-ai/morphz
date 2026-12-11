@@ -73,6 +73,7 @@ function value<T>(action: SetStateAction<T>, previous: T): T {
 function harness(
   lane: "fixed" | "owner",
   setup: Partial<ExchangeSubmissionCommandOptions["render"]> = {},
+  prepareBrowserFiles?: ExchangeSubmissionCommandOptions["prepareBrowserFiles"],
 ) {
   const events: unknown[][] = [],
     flush = deferred<void>(),
@@ -244,6 +245,7 @@ function harness(
     render,
     client,
     profile,
+    prepareBrowserFiles,
     feedback,
     dictationControls,
     drafts,
@@ -323,6 +325,66 @@ test("actual App borrowed constructor retains raw-current ports and fixed Git912
   verifyRawSubmissionConsumption(
     readFileSync(new URL("../apps/web/src/App.tsx", import.meta.url), "utf8"),
   );
+});
+const browserFile = {
+  id: "11111111-1111-4111-8111-111111111116",
+  name: "draft.txt",
+  size: 3,
+  mime: "text/plain",
+};
+const boundFile = {
+  kind: "browser" as const,
+  targetId: "browser-edge-" + "a".repeat(64),
+  ...browserFile,
+};
+test("a local-file-only input binds once before staging and sends only the typed reference", async () => {
+  const binding = deferred<[typeof boundFile]>();
+  const calls: unknown[] = [];
+  const draft = { ...empty, browserFiles: [browserFile] };
+  const h = harness("owner", { draft }, (files, workspace) => {
+    calls.push([files, workspace]);
+    return binding.promise;
+  });
+  const pending = h.commands.send();
+  await h.commands.send(); // No second bind while the first input is preparing.
+  assert.deepEqual(calls, [[[browserFile], undefined]]);
+  assert.equal(h.events.some(([kind]) => kind === "execute" || kind === "flush"), false);
+  binding.resolve([boundFile]);
+  h.flush.resolve();
+  await h.started.promise;
+  const operation = h.events.find(([kind]) => kind === "execute")?.[1];
+  assert.ok(operation && typeof operation === "object" && "executionFiles" in operation);
+  assert.deepEqual(operation.executionFiles, [boundFile]);
+  assert.equal("browserFiles" in operation, false);
+  h.stage("accepted");
+  h.execution.resolve(receipt);
+  await pending;
+  assert.equal(h.stored().browserFiles, undefined);
+});
+test("local file preparation cannot send after selection changes or bind a specialized request", async () => {
+  const binding = deferred<[typeof boundFile]>();
+  let prepares = 0;
+  const draft = { ...empty, browserFiles: [browserFile] };
+  const stale = harness("owner", { draft }, () => { prepares++; return binding.promise; });
+  const sending = stale.commands.send();
+  stale.feedback.currentContext.current = "different-conversation";
+  binding.resolve([boundFile]);
+  stale.flush.resolve();
+  await sending;
+  assert.equal(stale.events.some(([kind]) => kind === "execute"), false);
+  assert.deepEqual(stale.stored(), draft);
+  assert.match(Object.values(stale.state().errors).join(), /工作范围已切换/);
+
+  const directedDraft = { ...draft, continuation: target };
+  const directed = harness("owner", { draft: directedDraft }, () => {
+    prepares++;
+    return Promise.resolve([boundFile]);
+  });
+  await directed.commands.send();
+  assert.equal(prepares, 1);
+  assert.deepEqual(directed.stored(), directedDraft);
+  assert.equal(directed.events.some(([kind]) => kind === "execute"), false);
+  assert.match(Object.values(directed.state().errors).join(), /定向补充不支持本地执行文件/);
 });
 test("construction performs no Boot/ref/DOM/profile/port read or action", () => {
   const h = harness("owner"),

@@ -22,6 +22,7 @@ import {
   isBindingElement,
   isBinaryExpression,
   isCallExpression,
+  isConditionalExpression,
   isFunctionDeclaration,
   isElementAccessExpression,
   isExpressionStatement,
@@ -1774,7 +1775,9 @@ function exchangeInputToolContract(
           isIdentifier(node.tagName) &&
           app.symbols.get(node.tagName) === symbol,
       );
-      if (current && tag === "AgentDirectories") {
+      if (current && tag === "MessageAttachments") {
+        assert.equal(actual.length, 2, "one attachment consumer per composer state");
+      } else if (current && tag === "AgentDirectories") {
         assert.equal(
           actual.length,
           2,
@@ -1831,6 +1834,55 @@ function exchangeInputToolContract(
           (isJsxOpeningElement(node) || isJsxSelfClosingElement(node)) &&
           node.tagName.getText() === name,
       )!;
+    if (current) {
+      const [expanded, collapsed] = tags.get("MessageAttachments")!;
+      const prop = (node: Node, name: string) => {
+        const initializer = attribute(node, name).initializer;
+        return initializer && isJsxExpression(initializer)
+          ? initializer.expression!
+          : initializer!;
+      };
+      assert.equal(prop(expanded!, "variant").getText(), '"menu"');
+      assert.equal(prop(collapsed!, "variant").getText(), '"drop"');
+      const conditional = app.nodes.filter(isConditionalExpression).find((node) =>
+        node.condition.getText() === "inputVisible" &&
+        node.whenTrue.getStart() < expanded!.getStart() &&
+        expanded!.end <= node.whenTrue.end &&
+        node.whenFalse.getStart() < collapsed!.getStart() &&
+        collapsed!.end <= node.whenFalse.end,
+      );
+      assert.ok(conditional, "expanded and drop-only attachments are mutually exclusive");
+      const composer = oneVariable(app, "executionComposer").name;
+      assert.ok(isIdentifier(composer));
+      const fileOwner = app.symbols.get(composer);
+      assert.ok(fileOwner !== undefined);
+      for (const consumer of [expanded!, collapsed!]) {
+        const drop = prop(consumer, "fileDrop");
+        assert.ok(isPropertyAccessExpression(drop) && drop.name.text === "fileDrop" &&
+          isIdentifier(drop.expression) && app.symbols.get(drop.expression) === fileOwner,
+          "both attachment surfaces borrow the same scoped file owner");
+      }
+      const dropGuard = app.nodes.filter(isBinaryExpression).find((node) =>
+        node.operatorToken.kind === SyntaxKind.AmpersandAmpersandToken &&
+        node.left.getText() === "executionComposer.fileDrop.addLocal" &&
+        node.right.getStart() <= collapsed!.getStart() &&
+        node.right.end >= collapsed!.end,
+      );
+      assert.ok(dropGuard && isPropertyAccessExpression(dropGuard.left) &&
+        isPropertyAccessExpression(dropGuard.left.expression) &&
+        isIdentifier(dropGuard.left.expression.expression) &&
+        app.symbols.get(dropGuard.left.expression.expression) === fileOwner,
+        "collapsed drop only mounts with the originating local-file capability");
+      for (const [key, value] of [
+        ["onFileDrop", "showInput"],
+        ["contentRef", "main"],
+        ["previewTarget", "null"],
+        ["disabled", "sending||!!uploadingDrafts[contextKey]||!client.online"],
+      ] as const) {
+        assert.equal(prop(collapsed!, key).getText().replace(/\s+/g, ""), value,
+          "collapsed attachment " + key);
+      }
+    }
     for (const [tag, name, command] of [
       ["MessageAttachments", "onBusy", "attachmentsBusyChanged"],
       ["MessageAttachments", "onChange", "attachmentsChanged"],
@@ -1848,13 +1900,16 @@ function exchangeInputToolContract(
         const actual = attribute(consumer, name);
         assert.ok(actual.initializer && isJsxExpression(actual.initializer));
         const expression = actual.initializer.expression!;
-        assert.equal(
-          expression.getText().replace(/\s+/g, ""),
-          name === "onTranscript"
+        const collapsedError = current && tag === "MessageAttachments" &&
+          consumer === tags.get(tag)![1] && name === "onError";
+        const consumedExpression = collapsedError
+          ? "(message)=>{if(message&&origin.isActive()&&currentContext.current===contextKey)" +
+            "showInput();inputTools.attachmentError(message);}"
+          : name === "onTranscript"
             ? `speech.modal?undefined:inputTools.${command}`
-            : `inputTools.${command}`,
-          `${tag}.${name}: exact originating input command and optional-transcript condition`,
-        );
+            : `inputTools.${command}`;
+        assert.equal(expression.getText().replace(/\s+/g, ""), consumedExpression,
+          `${tag}.${name}: exact originating input command and optional-transcript condition`);
         walk(expression, (node) => {
           if (isIdentifier(node) && node.text === "inputTools") {
             assert.equal(
@@ -1898,7 +1953,7 @@ function exchangeInputToolContract(
     });
     assert.equal(fixedSelectors.length, 1);
     contract.attributes.set(selector, syntax(fixedSelectors[0]!));
-    assert.equal(consumed.size, current ? 14 : 12);
+    assert.equal(consumed.size, current ? 17 : 12);
     assert.equal(
       app.identifiers.filter((node) => app.symbols.get(node) === toolsSymbol)
         .length,
@@ -4358,10 +4413,11 @@ nodeTest(
     const historicalOwner = historicalNavigationSource("submissionOwner"),
       historicalApp = historicalNavigationSource("app");
     verifySubmissionCommands(historicalOwner, true, false, "historical");
-    verifySubmissionCommands(submissionOwnerText, true, true, "cognitive");
+    verifySubmissionCommands(submissionOwnerText, true, true, "browser-files");
     for (const [source, profile] of [
       [historicalOwner, "cognitive"],
       [submissionOwnerText, "historical"],
+      [submissionOwnerText, "cognitive"],
     ] as const)
       assert.throws(
         () => verifySubmissionCommands(source, true, false, profile),
@@ -4369,7 +4425,7 @@ nodeTest(
       );
     assert.throws(
       () => verifyRawSubmissionConsumption(historicalApp, submissionOwnerText),
-      /exact captured submission ports/,
+      /real composer file owner import/,
     );
     assert.throws(
       () =>
@@ -4382,7 +4438,7 @@ nodeTest(
     );
     for (const [source, profile] of [
       [historicalOwner, "historical"],
-      [submissionOwnerText, "cognitive"],
+      [submissionOwnerText, "browser-files"],
     ] as const) {
       assert.throws(
         () =>
@@ -4419,7 +4475,7 @@ nodeTest(
             submissionOwnerText.slice(guard.end),
           true,
           true,
-          "cognitive",
+          "browser-files",
         ),
       /one cognitive own-slot pre-spread guard/,
     );
@@ -4436,6 +4492,22 @@ nodeTest(
     );
   },
 );
+nodeTest("current browser-file slots cannot borrow another composer or address an unscoped drop", () => {
+  for (const [from, to, rule] of [
+    ['variant="drop"', 'variant="menu"', /exchange-input-tool-owner-seams/],
+    ["executionComposer.fileDrop.addLocal &&", "true &&", /originating local-file capability/],
+    ["onFileDrop={showInput}", "onFileDrop={() => {}}", /collapsed attachment onFileDrop/],
+    ["prepareBrowserFiles: executionComposer.prepareBrowserFiles,",
+      "prepareBrowserFiles: () => Promise.resolve([]),",
+      /exact captured submission ports/],
+    ['from "./composer-execution-files.js"', 'from "./other-file-owner.js"',
+      /real composer file owner import/],
+  ] as const) {
+    const app = changed(rawSources.app, from, to);
+    parse({ App: app });
+    assert.throws(() => currentConsumption({ ...rawSources, app }), rule);
+  }
+});
 nodeTest(
   "raw-current permits only the exact cognitive preference field and its real type-only binding",
   () => {
