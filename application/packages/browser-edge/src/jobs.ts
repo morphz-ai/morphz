@@ -427,6 +427,9 @@ export async function runBrowserJob(
         };
       }
     } else if (job.tool_name === "run_program") {
+      const authority = z
+        .object({ network: z.boolean() })
+        .safeParse(job.route.__morphz_edge_authority);
       result = {
         output: JSON.stringify(
           await executeBrowserProgram(
@@ -435,6 +438,7 @@ export async function runBrowserJob(
             job.arguments,
             () => renew(true),
             signal,
+            authority.success && authority.data.network,
           ),
         ),
       };

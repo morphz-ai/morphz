@@ -4915,6 +4915,7 @@ mod tests {
         let authority = EdgeExecutionAuthority {
             permission_mode: PermissionMode::RequestApproval,
             full_access: false,
+            network: false,
             policy_digest: "cloud-digest".to_string(),
             approval_grant: Some(grant),
         };
@@ -4986,6 +4987,7 @@ mod tests {
         let in_workspace_authority = EdgeExecutionAuthority {
             permission_mode: PermissionMode::RequestApproval,
             full_access: false,
+            network: false,
             policy_digest: "cloud-digest".to_string(),
             approval_grant: Some(DurableApprovalGrant {
                 approval_id: "apr-2".to_string(),
@@ -5064,6 +5066,7 @@ mod tests {
         let mut authority = EdgeExecutionAuthority {
             permission_mode: PermissionMode::RequestApproval,
             full_access: false,
+            network: false,
             policy_digest: "cloud".into(),
             approval_grant: Some(DurableApprovalGrant {
                 approval_id: "approval".into(),

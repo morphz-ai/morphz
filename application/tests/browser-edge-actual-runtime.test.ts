@@ -548,7 +548,7 @@ test(
       assert.deepEqual(JSON.parse(report.summary), {
         sum: 8,
         rows: 2,
-        network: "undefined",
+        network: "function",
         host: "undefined",
       });
       assert.equal(report.files.length, 5);

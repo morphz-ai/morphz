@@ -6,6 +6,14 @@ export const browserPreviewFrameSources = `frame-src 'self' https://*.${browserP
 
 export const appContentSecurityPolicy =
   `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' '${STARTUP_THEME_SYNC_CSP_HASH}'; worker-src 'self'; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; ${browserPreviewFrameSources}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
+// Only the trusted program worker performs network I/O for the guest, after
+// the claimed job's Runtime permission and effect receipt have been checked.
+export function appStaticContentSecurityPolicy(pathname: string) {
+  return /^\/assets\/program-runtime\.worker-[A-Za-z0-9_-]+\.js$/u.test(pathname)
+    ? appContentSecurityPolicy.replace("connect-src 'self'", "connect-src * data: blob:")
+    : appContentSecurityPolicy;
+}
+
 export const applicationViewPolicy =
   "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 export const applicationViewPermissions =

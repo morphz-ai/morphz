@@ -284,6 +284,7 @@ export async function profileActualTransportFixture(
     browserOnly?: boolean;
     /** Exercise the real personal Cloud owner HTTP policy with a fixture token. */
     cloudOwner?: boolean;
+    permissionNetwork?: boolean;
     /** Extra synthetic routes for live default-policy boundary tests only. */
     additionalModels?: readonly string[];
     /** Trusted descriptor selection for this test-owned startup manifest only.
@@ -563,9 +564,13 @@ export async function profileActualTransportFixture(
   const targetConfiguration = options.browserOnly
     ? "[execution_targets]\nlocal_enabled=false\n"
     : "";
+  const permissions =
+    options.permissionNetwork === undefined
+      ? ""
+      : "network=" + String(options.permissionNetwork) + "\n";
   writeFileSync(
     configFile,
-    `${targetConfiguration}${evalConfiguration}[llm]\nmodel=${JSON.stringify(model)}\nreasoning_effort="low"\n[accounts.fixture]\nauth_adapter="credential"\ncredential_ref="fixture"\nprovider="fixture"\n[services.fixture]\nadapter="protocol-compatible"\nprotocol=${JSON.stringify(protocol)}\nbase_url="http://127.0.0.1:${providerPort}/v1"\naccounts=["fixture"]\n${modelRoutes}[credentials.fixture]\nsource="env"\nname="PROFILE_ACTUAL_KEY"\n[permissions]\nworkspace_root=${JSON.stringify(runtimeRoot)}\n`,
+    `${targetConfiguration}${evalConfiguration}[llm]\nmodel=${JSON.stringify(model)}\nreasoning_effort="low"\n[accounts.fixture]\nauth_adapter="credential"\ncredential_ref="fixture"\nprovider="fixture"\n[services.fixture]\nadapter="protocol-compatible"\nprotocol=${JSON.stringify(protocol)}\nbase_url="http://127.0.0.1:${providerPort}/v1"\naccounts=["fixture"]\n${modelRoutes}[credentials.fixture]\nsource="env"\nname="PROFILE_ACTUAL_KEY"\n[permissions]\n${permissions}workspace_root=${JSON.stringify(runtimeRoot)}\n`,
     { mode: 0o600 },
   );
   let child: ChildProcess | undefined;
@@ -929,6 +934,36 @@ export async function profileActualTransportFixture(
           options: { identityGeneration: boot.csrfToken },
         };
       },
+      setSessionPermission: (
+        sessionId: string,
+        mode: "auto_review" | "full_access" | "request_approval",
+      ) =>
+        fetch(
+          runtimeUrl +
+            "/api/sessions/" +
+            encodeURIComponent(sessionId) +
+            "/policy",
+          {
+            method: "PATCH",
+            headers: {
+              Authorization: "Bearer " + operator,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ permission_mode: mode }),
+          },
+        ),
+      decideApproval: (approvalId: string, decision: "allow_once" | "deny") =>
+        fetch(
+          runtimeUrl + "/api/admin/approvals/" + encodeURIComponent(approvalId),
+          {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + operator,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ decision }),
+          },
+        ),
       cancelJob: (jobId: string, revision: number) =>
         fetch(
           `${runtimeUrl}/api/execution-jobs/${encodeURIComponent(jobId)}/cancel`,

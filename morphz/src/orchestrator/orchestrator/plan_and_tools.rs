@@ -283,7 +283,9 @@ impl Orchestrator {
                     json!(objective_id),
                 );
         }
-        let requirement = if target.kind == crate::memory::ExecutionTargetKind::InProcessLocal {
+        let requirement = if target.kind == crate::memory::ExecutionTargetKind::InProcessLocal
+            || crate::browser_edge::is_browser_program(&target.id, tool.name())
+        {
             tool.approval_requirement(&invocation.tool_arguments)?
         } else if self.durable_approvals.as_ref().is_some_and(|services| {
             services
@@ -1301,7 +1303,10 @@ impl Orchestrator {
                 .profile_for_session(session_id)
                 .full_access()
         });
-        let requirement_result = if full_access {
+        let requirement_result = if crate::browser_edge::is_browser_program(&target.id, tool.name())
+        {
+            tool.approval_requirement(&invocation.tool_arguments)
+        } else if full_access {
             Ok(None)
         } else if let (Some(transfer), Some(source)) =
             (artifact_transfer.as_ref(), source_target.as_ref())

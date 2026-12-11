@@ -22,6 +22,7 @@ import { maxSpeechSegmentBytes } from "../../../packages/core/src/audio.js";
 import { maxMessageAttachmentBytes } from "../../../packages/core/src/message-attachment-policy.js";
 import {
   appContentSecurityPolicy,
+  appStaticContentSecurityPolicy,
   applicationViewPolicy,
   applicationViewPermissions,
   htmlPreviewDocument,
@@ -2984,6 +2985,7 @@ export function createAppServer(
             "Content-Type":
               resourceMime[fileExt] ?? "application/octet-stream",
             "Cache-Control": cacheControl,
+            "Content-Security-Policy": appStaticContentSecurityPolicy(url.pathname),
           },
           file,
         );

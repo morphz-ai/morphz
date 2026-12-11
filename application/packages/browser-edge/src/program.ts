@@ -18,8 +18,9 @@ async function programKey(jobId: string) {
 }
 
 function calculate(
-  work: ProgramWork,
+  work: Omit<ProgramWork, "networkEffects">,
   signal: AbortSignal,
+  beginNetwork?: () => Promise<void>,
 ): Promise<ProgramResult> {
   signal.throwIfAborted();
   const worker = new Worker(
@@ -33,8 +34,23 @@ function calculate(
     signal,
     AbortSignal.timeout(programBudget.timeMs),
   ]);
+  const network = beginNetwork ? new MessageChannel() : undefined;
+  if (network && beginNetwork) {
+    network.port1.addEventListener(
+      "message",
+      () => {
+        void beginNetwork().then(
+          () => network.port1.postMessage(!lifetime.aborted),
+          () => network.port1.postMessage(false),
+        );
+      },
+      { once: true },
+    );
+    network.port1.start();
+  }
   return new Promise((resolve, reject) => {
     const finish = () => {
+      network?.port1.close();
       worker.terminate();
       lifetime.removeEventListener("abort", cancel);
     };
@@ -64,9 +80,12 @@ function calculate(
       { once: true },
     );
     try {
+      const transfers: Transferable[] =
+        work.program.language === "wasm" ? [work.program.binary] : [];
+      if (network) transfers.push(network.port2);
       worker.postMessage(
-        work,
-        work.program.language === "wasm" ? [work.program.binary] : [],
+        { ...work, networkEffects: network?.port2 } satisfies ProgramWork,
+        transfers,
       );
     } catch (error) {
       finish();
@@ -79,8 +98,9 @@ export async function executeBrowserProgram(
   workspace: BrowserWorkspace,
   jobId: string,
   argumentsJson: string,
-  beginPublish: () => Promise<void>,
+  beginEffects: () => Promise<void>,
   signal: AbortSignal,
+  networkAllowed: boolean,
 ) {
   const args = browserProgram.parse(JSON.parse(argumentsJson));
   const key = await programKey(jobId);
@@ -104,6 +124,7 @@ export async function executeBrowserProgram(
   const result = await calculate(
     { files: { inputs, outputs: args.outputs }, program },
     signal,
+    networkAllowed ? beginEffects : undefined,
   );
-  return workspace.publishProgram(key, result, beginPublish, signal);
+  return workspace.publishProgram(key, result, beginEffects, signal);
 }

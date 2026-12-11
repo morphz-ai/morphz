@@ -1,4 +1,5 @@
 import { programBudget, type ProgramFiles } from "./program-contract.js";
+import type { BrowserProgramNetwork } from "./program-network.js";
 
 const maxMemoryPages = programBudget.memoryBytes / 65_536;
 const maxTableEntries = 16_384;
@@ -91,6 +92,7 @@ export async function runWasm(
   binary: ArrayBuffer,
   files: ProgramFiles,
   io: ProgramIO,
+  network: BrowserProgramNetwork,
 ) {
   checkResourceDeclarations(binary);
   const module = await WebAssembly.compile(binary);
@@ -107,7 +109,7 @@ export async function runWasm(
       pointer + count > bytes.byteLength ||
       count > programBudget.chunkBytes
     )
-      throw new Error("WebAssembly 文件调用超出内存范围。");
+      throw new Error("WebAssembly 宿主调用超出内存范围。");
     return new Uint8Array(bytes, pointer, count);
   }
   const fileFunctions: Record<string, WebAssembly.ImportValue> = {
@@ -132,23 +134,119 @@ export async function runWasm(
       );
     },
   };
-  for (const item of WebAssembly.Module.imports(module)) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const encoder = new TextEncoder();
+  type NetworkRequest = {
+    response?: { id: number; info: Uint8Array };
+    read?: number;
+    pending: boolean;
+  };
+  const requests: NetworkRequest[] = [];
+  const pending: Promise<void>[] = [];
+  function schedule(operation: Promise<void>) {
+    // A bad guest can trap after starting an operation. The outer task
+    // disposes the native fetch in that case.
+    void operation.catch(() => {});
+    pending.push(operation);
+  }
+  function response(id: number) {
+    const request = requests[id];
+    if (!request?.response)
+      throw new Error("WebAssembly HTTP response is not available yet.");
+    return { request, ...request.response };
+  }
+  const networkFunctions = {
+    fetch_open(
+      pointer: number,
+      length: number,
+      bodyPointer: number,
+      bodyLength: number,
+    ) {
+      const { url, init = {} } = JSON.parse(
+        decoder.decode(buffer(pointer, length)),
+      ) as {
+        url: string;
+        init?: RequestInit;
+      };
+      const body = bodyLength
+        ? buffer(bodyPointer, bodyLength).slice().buffer
+        : undefined;
+      const request: NetworkRequest = { pending: false };
+      const id = requests.push(request) - 1;
+      schedule(
+        network.open(url, init, body).then(({ id, ...info }) => {
+          request.response = { id, info: encoder.encode(JSON.stringify(info)) };
+        }),
+      );
+      return id;
+    },
+    fetch_info(id: number, pointer: number, capacity: number) {
+      const { info } = response(id);
+      if (capacity >= info.byteLength)
+        buffer(pointer, info.byteLength).set(info);
+      return info.byteLength;
+    },
+    fetch_read(id: number, pointer: number, capacity: number) {
+      const { request, id: responseId } = response(id);
+      if (request.pending)
+        throw new Error(
+          "WebAssembly already has a read pending for this response.",
+        );
+      buffer(pointer, capacity);
+      request.pending = true;
+      schedule(
+        network.read(responseId, capacity).then((chunk) => {
+          if (chunk)
+            buffer(pointer, chunk.byteLength).set(new Uint8Array(chunk));
+          request.read = chunk?.byteLength ?? 0;
+          request.pending = false;
+        }),
+      );
+    },
+    fetch_bytes_read(id: number) {
+      const { request } = response(id);
+      if (request.pending || request.read === undefined)
+        throw new Error("WebAssembly HTTP read is not available yet.");
+      return request.read;
+    },
+    fetch_cancel(id: number) {
+      const { id: responseId } = response(id);
+      schedule(network.cancel(responseId));
+    },
+  };
+  const imports = WebAssembly.Module.imports(module);
+  for (const item of imports) {
     if (
       item.module !== "morphz" ||
       item.kind !== "function" ||
-      !Object.hasOwn(fileFunctions, item.name)
+      (!Object.hasOwn(fileFunctions, item.name) &&
+        !Object.hasOwn(networkFunctions, item.name))
     )
       throw new Error("WebAssembly 模块请求了不可用的宿主接口。");
   }
   const instance = await WebAssembly.instantiate(module, {
-    morphz: fileFunctions,
+    morphz: { ...fileFunctions, ...networkFunctions },
   });
   const entry = instance.exports.run;
   if (typeof entry !== "function" || entry.length !== 0)
     throw new Error("WebAssembly 模块须导出无参数的 run()。");
   if (instance.exports.memory instanceof WebAssembly.Memory)
     memory = instance.exports.memory;
-  const result: unknown = entry();
+  const resume = instance.exports.resume;
+  if (
+    imports.some(({ name }) => Object.hasOwn(networkFunctions, name)) &&
+    (typeof resume !== "function" || resume.length !== 0)
+  )
+    throw new Error(
+      "WebAssembly programs using HTTP must export resume() with no parameters.",
+    );
+  let result: unknown = entry();
+  while (pending.length > 0) {
+    await Promise.all(pending.splice(0));
+    if (typeof resume !== "function")
+      throw new Error("WebAssembly HTTP resume() is unavailable.");
+    result = resume();
+  }
   if (summary !== undefined) return summary;
   if (typeof result === "bigint") return result.toString();
   return JSON.stringify(result ?? null);

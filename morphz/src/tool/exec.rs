@@ -168,7 +168,7 @@ impl ExecuteCommandTool {
 
 #[derive(Debug, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::tool) enum SandboxPermissionMode {
+pub(crate) enum SandboxPermissionMode {
     #[default]
     UseDefault,
     RequireEscalated,

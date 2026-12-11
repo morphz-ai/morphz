@@ -21,6 +21,8 @@ use std::time::Duration;
 pub struct EdgeExecutionAuthority {
     pub permission_mode: PermissionMode,
     pub full_access: bool,
+    #[serde(default)]
+    pub network: bool,
     pub policy_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_grant: Option<DurableApprovalGrant>,
@@ -68,18 +70,24 @@ impl EdgeApprovalCoordinator {
         session_id: &str,
         approval_grant: Option<DurableApprovalGrant>,
     ) -> EdgeExecutionAuthority {
-        let (permission_mode, full_access, policy_digest) = crate::tool::CURRENT_SESSION_ID
-            .sync_scope(session_id.to_string(), || {
+        let (permission_mode, full_access, base_network, policy_digest) =
+            crate::tool::CURRENT_SESSION_ID.sync_scope(session_id.to_string(), || {
                 let profile = self.services.broker.profile();
                 (
                     profile.effective_mode(),
                     profile.full_access(),
+                    profile.network,
                     self.services.broker.policy_digest(),
                 )
+            });
+        let network = base_network
+            || approval_grant.as_ref().is_some_and(|grant| {
+                grant.policy_digest == policy_digest && grant.requested.network
             });
         EdgeExecutionAuthority {
             permission_mode,
             full_access,
+            network,
             policy_digest,
             approval_grant,
         }

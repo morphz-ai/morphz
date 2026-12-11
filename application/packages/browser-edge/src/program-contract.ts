@@ -19,6 +19,15 @@ export function programOutputName(name: string) {
   return name.length <= 240 && parts.length <= 8 && parts.every(safePart);
 }
 
+const permissions = {
+  sandbox_permissions: z.enum(["use_default", "require_escalated"]).optional(),
+  requested_permissions: z
+    .strictObject({ network: z.boolean().optional() })
+    .optional(),
+  approval_scope: z.enum(["once", "thread", "objective", "session"]).optional(),
+  justification: z.string().optional(),
+};
+
 const files = {
   inputs: z
     .array(
@@ -36,11 +45,13 @@ export const browserProgram = z
   .discriminatedUnion("language", [
     z.strictObject({
       ...files,
+      ...permissions,
       language: z.literal("javascript"),
       source: z.string().min(1).max(programBudget.sourceBytes),
     }),
     z.strictObject({
       ...files,
+      ...permissions,
       language: z.literal("wasm"),
       module_path: z.string().min(1).max(4096),
     }),
@@ -74,6 +85,7 @@ export type ProgramResult = {
 
 export type ProgramWork = {
   files: ProgramFiles;
+  networkEffects?: MessagePort;
   program:
     | { language: "javascript"; source: string }
     | {

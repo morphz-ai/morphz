@@ -39,13 +39,13 @@
 2. **用户零切换**：彻底解决“浏览器节点如果做成普通 Edge Node，用户不得不在下拉框里来回切节点”的痛点，既保留现有主力节点不漂移，又让 Agent 自动感知用户此刻正在使用的浏览器屏幕。
 3. **OPFS 为主角 + 轻量交互桥接**：以全平台通用的 OPFS 私有工作区作为默认主力，配合拖放、剪贴板、导出/打印 PDF 及 Chromium 可选本地目录挂载，覆盖 80%–90% 日常文件与计算场景。
 4. **按需懒加载算力**：通过按需懒加载的 WASM 能力包（DuckDB/SQLite/Pyodide/多媒体）释放端侧本地算力，绝不拖慢首屏加载。
-5. **空闲零空转与严守隔离**：严格对齐休眠友好协议与有界按需读取规范，浏览器端不做高频空轮询；Agent 生成代码与 HTML 预览严格隔离在独立无认证域名，绝不接触 Web App 主域登录态。
+5. **空闲零空转与严守隔离**：严格对齐休眠友好协议与有界按需读取规范，浏览器端不做高频空轮询；Agent 程序在专用 Worker 中运行，HTML 产物在独立域名预览。登录态由 Web App 持有。
 
 ### 1.4 非目标（Non-Goals）
 - **不替代 7×24 后台或无人值守任务**：网页关闭、设备休眠或浏览器冻结后台标签页时，Browser Edge 必然离线；定时调度与长跑后台任务仍交由 Cloud Sandbox 或本机常驻 `morphz-edge`。
 - **不模拟完整 Linux Shell**：v1 不在浏览器内实现 `bash`/`exec` 原生系统命令环境，不试图取代开发型沙盒。
 - **v1 不包含 Chrome 扩展跨站 DOM 控制**：浏览器自动化（方向 B，Browser Use）将在复用本方案通信底座后于后续阶段通过独立扩展宿主接入。
-- **不绕过浏览器安全模型**：Web App 沙盒受限于标准 CORS 与浏览器权限弹窗机制，跨域站点抓取继续依赖云端 `web_fetch` 或未来扩展端能力。
+- **使用浏览器原生网络规则**。跨域响应读取遵循目标站点的 CORS 配置，浏览器自身的权限提示照常生效。
 
 ---
 
@@ -189,9 +189,9 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
 
 主应用验证 iframe 的来源和握手标识，再建立 `MessageChannel`。同组 HTML、CSS、JS 模块、图片和数据可以使用相对 URL。Service Worker 拦截虚拟文件请求，主应用按相对路径逐项读取当前产物组或入口目录内的文件。浏览器直接消费本地响应，宿主无上传接口。预览使用 iframe 沙盒和内容安全策略限制页面权限与外部请求。浏览器不支持该链路时，保留小型 HTML 的静态预览和原文件下载。
 
-通用计算走原 Runtime 执行节点任务 `run_program`。保持现有 Session 归属和文件授权，使用声明的输入文件与输出路径。浏览器在专用 Worker 中运行 QuickJS 或 WebAssembly，计算与主应用的 DOM、登录凭据和网络 API 隔离。运行器对内存、时间、读写窗口与结果设有上限。一次成功运行将所有输出和回执发布到同一个只读目录。
+通用计算沿用 Runtime 执行节点任务 `run_program` 和 Session 的权限配置。浏览器在专用 Worker 中运行 QuickJS 或 WebAssembly，处理声明的输入文件与输出路径。联网使用浏览器的 HTTP 请求能力。网络权限由 Runtime 下发，首次请求发出前在原执行命令上登记副作用边界。一次成功运行将所有输出和回执发布到同一个只读目录。
 
-**JavaScript** 接收 `language: "javascript"` 与 `source`。同步程序可用 `files.size(name)`、`files.read(name, offset, count)` 和 `files.write(name, textOrBytes)`。读取结果是 `Uint8Array`，写入按块追加。最后一个表达式序列化为 JSON 摘要。
+**JavaScript** 接收 `language: "javascript"` 与 `source`。同步程序可用 `files.size(name)`、`files.read(name, offset, count)` 和 `files.write(name, textOrBytes)`。读取结果是 `Uint8Array`，写入按块追加。最后一个表达式可以返回 JSON 值或 Promise。网络请求通过 `fetch(url, init)` 发起，支持浏览器原生请求方法、请求头、文本和二进制请求体。响应可用 `json()`、`text()`、`arrayBuffer()` 或 `body.getReader()` 读取。
 
 **WebAssembly** 接收 `language: "wasm"` 与工作区内的 `module_path`。导出无参数 `run()`。需要文件读写时，导出有显式上限的 `memory`，并从 `morphz` 导入所需函数：
 
@@ -201,6 +201,13 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
 | `read_input` | 输入序号 `i32`、文件偏移 `i64`、写入地址 `i32`、长度 `i32` → 已读取字节数 `i32` |
 | `write_output` | 输出序号 `i32`、读取地址 `i32`、长度 `i32` |
 | `set_result` | UTF-8 摘要的地址和长度，均为 `i32` |
+| `fetch_open` | 请求 JSON 地址和长度、请求体地址和长度 → `i32` 请求编号。JSON 使用 `url` 和可选的 `init` 请求参数 |
+| `fetch_info` | 请求编号、内存地址和容量 → 响应元数据 JSON 的字节数，容量足够时复制 |
+| `fetch_read` | 请求编号、内存地址和容量 → 安排下一块响应数据读入内存 |
+| `fetch_bytes_read` | 请求编号 → 已读入的字节数，零表示读取结束 |
+| `fetch_cancel` | 请求编号 → 取消读取响应体 |
+
+WebAssembly 发起请求或安排读取后，从 `run()` 或 `resume()` 返回，将控制交还浏览器。相关操作完成后，运行器调用无参数的 `resume()`。
 
 序号从 0 开始，按声明顺序排列。当前预算为 8 个输入、16 个输出、每次读写 1 MiB、总输出 16 MiB、摘要 16 KiB、客体内存 32 MiB 和执行 10 秒。JS 源码上限为 64 KiB，WASM 文件上限为 4 MiB。
 
@@ -209,8 +216,9 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
 - **强制有界预算**：单次 `list_files`（默认分批上限，例如 200 条 + 游标）、`read`（按行/字节分段读取，大文件只读取请求窗口）、`grep`（命中条数与扫描字节上限）以及跨节点 `transfer` 均携带明确预算上限，禁止浏览器端把数百 MB 大文件一次性 `arrayBuffer()` 塞进内存。
 
 ### 5.3 网络与 CORS 边界
-- 网页环境下的 Browser Edge 不拥有系统级 Raw Socket，所有出站网络仍受浏览器同源策略（CORS）与混用内容（Mixed Content）限制；
-- 若隔离代码沙盒需要阻断任意外呼（防止数据渗漏），在隔离预览域的 CSP 中默认限制 `connect-src 'none'`（或仅放行明确白名单静态 CDN），外部网页抓取统一由云端 `web_fetch` 承担。
+`run_program` 使用会话的有效网络权限。已有网络权限时直接执行。需要扩大权限时，使用和 `exec` 相同的 `sandbox_permissions=require_escalated`、`requested_permissions.network=true` 和 `justification`，Runtime 依据当前策略自动审核或转给用户审批。请求可以携带任务显式提供的授权头。
+
+跨域响应和混合内容遵循浏览器原生规则。执行节点的 HTTP 接口和 HTML 预览属于独立宿主，预览通过专用域读取项目内资源。
 
 ---
 
