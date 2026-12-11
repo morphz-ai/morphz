@@ -61,6 +61,67 @@ macro_rules! contracts {
             ThreadStore,
         };
         let store = $store;
+        // Reproduce the race without relying on a scheduler interleaving:
+        // all three Jobs were live in the candidate read. Before the route
+        // read one finishes and a different one loses its active owner.
+        let ids = [
+            "page-job-0000".into(),
+            "page-job-0001".into(),
+            "page-job-0002".into(),
+        ];
+        let candidates = store
+            .list_active_execution_jobs_for_contexts(&["page-context".into()], 100)
+            .await
+            .unwrap();
+        assert!(ids
+            .iter()
+            .all(|id| candidates.iter().any(|job| &job.id == id)));
+        sqlx::query("UPDATE execution_jobs SET status='succeeded' WHERE id='page-job-0001'")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE execution_jobs SET thread_id='page-thread-0001' WHERE id='page-job-0000'",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        let diagnostics = store
+            .live_execution_job_route_diagnostics("page-context", &ids)
+            .await
+            .unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(
+            diagnostics[0].id, "page-job-0000",
+            "only the live broken route"
+        );
+        assert!(
+            diagnostics[0].request.is_null(),
+            "directory reads must not open the 1 MiB request"
+        );
+        assert_eq!(
+            store
+                .live_execution_job_routes("page-context", &ids)
+                .await
+                .unwrap(),
+            ["page-job-0002"],
+            "a terminal candidate and a live broken candidate are distinct from a healthy route",
+        );
+        assert!(store
+            .live_execution_job_route_diagnostics("page-other-context", &ids)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .live_execution_job_route_diagnostics("page-context", &vec![String::new(); 202])
+            .await
+            .is_err());
+        sqlx::query(
+            "UPDATE execution_jobs SET thread_id='page-thread-0000' WHERE id='page-job-0000'",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
         // Among 10,000 jobs at the same timestamp, the highest ID is the head.
         let flags = store
             .thread_activity_flags("page-context", &["page-noise-75".into()])
@@ -550,7 +611,11 @@ macro_rules! plans {
             ..file_scope
         };
         let file_source_root = crate::memory::thread_sources::file_source_query!($db, &file_scope);
+        let route_ids = ["page-job-0000", "page-job-0001", "page-job-0002"];
+        let route_diagnostics =
+            crate::memory::job_header::live_job_route_query!($db, "page-context", route_ids, true);
         vec![
+            ("live_job_route_diagnostics", route_diagnostics),
             ("latest_execution_target", execution_target),
             ("file_source_thread", file_source_thread),
             ("file_source_root", file_source_root),

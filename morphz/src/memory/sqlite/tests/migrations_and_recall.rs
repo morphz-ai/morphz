@@ -132,6 +132,14 @@ async fn product_read_pages_sqlite() {
                 "{plan}"
             );
         }
+        if name == "live_job_route_diagnostics" {
+            for table in ["j", "a", "t"] {
+                assert!(
+                    plan.contains(&format!("SEARCH {table} USING INDEX")),
+                    "{plan}"
+                );
+            }
+        }
         assert!(
             !plan.contains("SCAN threads")
                 && !plan.contains("SCAN execution_jobs")

@@ -961,6 +961,7 @@ impl MorphzRuntime {
             .iter()
             .map(|job| job.id.clone())
             .collect::<HashSet<_>>();
+        let mut broken_live_routes = Vec::new();
         let live_job_candidates = if !directory_head_loaded {
             Vec::new()
         } else if query.include_job_details {
@@ -988,28 +989,15 @@ impl MorphzRuntime {
                 .iter()
                 .map(|job| job.id.clone())
                 .collect::<Vec<_>>();
-            let healthy = self
+            // A negative route proof by itself is not a broken route: the
+            // Job may have finished between these reads. Keep live orphans
+            // out of the normal Thread tree and keep their bodies unopened.
+            broken_live_routes = self
                 .inner
                 .store
-                .live_execution_job_routes(context_id, &ids)
-                .await?
-                .into_iter()
-                .collect::<HashSet<_>>();
-            let mut broken = Vec::new();
-            for job in metadata
-                .into_iter()
-                .filter(|job| !healthy.contains(&job.id))
-            {
-                // Only an actual broken route owns this diagnostic record.
-                // Healthy collapsed rows never hydrate their request bodies.
-                if let Some(record) = self.inner.store.get_execution_job(&job.id).await? {
-                    if record.context_id != context_id {
-                        return Err("Job diagnostic scope changed".into());
-                    }
-                    broken.push(record);
-                }
-            }
-            broken
+                .live_execution_job_route_diagnostics(context_id, &ids)
+                .await?;
+            Vec::new()
         };
         let has_more_jobs = omitted_job_details
             || live_job_candidates.len() > limit
@@ -1056,7 +1044,11 @@ impl MorphzRuntime {
                 .cmp(&right.created_at)
                 .then_with(|| left.id.cmp(&right.id))
         });
-        let job_ids = jobs.iter().map(|job| job.id.clone()).collect::<Vec<_>>();
+        let job_ids = jobs
+            .iter()
+            .chain(&broken_live_routes)
+            .map(|job| job.id.clone())
+            .collect::<Vec<_>>();
         let live_job_ids = jobs
             .iter()
             .filter(|job| !job.status.is_terminal())
@@ -1175,7 +1167,10 @@ impl MorphzRuntime {
             .collect::<Vec<_>>();
 
         let mut jobs_by_activation = HashMap::<String, Vec<SchedulerJobSnapshot>>::new();
-        let mut orphan_jobs = Vec::new();
+        let mut orphan_jobs = broken_live_routes
+            .into_iter()
+            .map(|job| crate::scheduler::job_snapshot(job, &mut approval_by_job))
+            .collect::<Vec<_>>();
         for job in jobs {
             let snapshot = crate::scheduler::job_snapshot(job, &mut approval_by_job);
             if activation_ids.contains(&snapshot.job.activation_id) {

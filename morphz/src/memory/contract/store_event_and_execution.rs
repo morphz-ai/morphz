@@ -420,6 +420,17 @@ pub trait ExecutionJobStore: Send + Sync {
     ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
         Err("indexed Job route proofs are not implemented by this store".into())
     }
+    /// Bounded diagnostics for candidate Jobs that are both live and missing
+    /// their causal route in one read. Request bodies and result references
+    /// are not part of the projection; a Job that has already ended is not a
+    /// live diagnostic even if it was present in the preceding candidate page.
+    async fn live_execution_job_route_diagnostics(
+        &self,
+        _context_id: &str,
+        _job_ids: &[String],
+    ) -> Result<Vec<ExecutionJobRecord>, Box<dyn std::error::Error + Send + Sync>> {
+        Err("indexed Job route diagnostics are not implemented by this store".into())
+    }
     /// Lightweight approval-UI metadata for active `pending_human` / `pending_auto`
     /// Jobs without hydrating multi-MiB `request_json` bodies.
     async fn list_pending_approval_job_scopes(

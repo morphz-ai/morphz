@@ -496,15 +496,8 @@ impl ExecutionJobStore for PostgresStore {
         if job_ids.len() > 201 {
             return Err("Job route proof page exceeds 201".into());
         }
-        let mut query=sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT j.id FROM execution_jobs j JOIN thread_activations a ON a.id=j.activation_id JOIN threads t ON t.id=j.thread_id WHERE j.context_id=");
-        query.push_bind(context_id).push(" AND j.id IN (");
-        {
-            let mut ids = query.separated(",");
-            for id in job_ids {
-                ids.push_bind(id);
-            }
-        }
-        query.push(") AND j.status IN ('queued','running','waiting_approval') AND a.status IN ('queued','running') AND t.status='open' AND t.context_id=j.context_id AND t.session_id=j.session_id AND a.context_id=j.context_id AND a.session_id=j.session_id AND a.root_turn_id=t.root_turn_id");
+        let mut query =
+            crate::memory::job_header::live_job_route_query!(Postgres, context_id, job_ids, false);
         Ok(query
             .build()
             .fetch_all(&self.pool)
@@ -512,6 +505,22 @@ impl ExecutionJobStore for PostgresStore {
             .iter()
             .map(|r| r.get("id"))
             .collect())
+    }
+    async fn live_execution_job_route_diagnostics(
+        &self,
+        context_id: &str,
+        job_ids: &[String],
+    ) -> Result<Vec<ExecutionJobRecord>, StoreError> {
+        if job_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if job_ids.len() > 201 {
+            return Err("Job route diagnostics page exceeds 201".into());
+        }
+        let mut query =
+            crate::memory::job_header::live_job_route_query!(Postgres, context_id, job_ids, true);
+        let rows = query.build().fetch_all(&self.pool).await?;
+        rows.iter().map(execution_job_from_row).collect()
     }
     async fn list_pending_approval_job_scopes(
         &self,

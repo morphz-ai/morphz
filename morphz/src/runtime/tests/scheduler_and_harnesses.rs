@@ -1594,6 +1594,30 @@ async fn startup_closes_approved_job_whose_causal_owner_is_terminal() {
         .await
         .unwrap();
 
+    let collapsed = runtime
+        .scheduler_snapshot(
+            runtime.identity().context_id.as_str(),
+            SchedulerQuery {
+                include_job_details: false,
+                include_terminal: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(collapsed.orphan_jobs.len(), 1);
+    assert_eq!(collapsed.orphan_jobs[0].job.id, job.id);
+    assert!(collapsed.orphan_jobs[0].job.request.is_null());
+    assert!(collapsed
+        .threads
+        .iter()
+        .flat_map(|thread| &thread.activations)
+        .all(|activation| activation.jobs.is_empty()));
+    assert!(collapsed.invariant_violations.iter().any(|violation| {
+        violation.code == crate::scheduler::SchedulerInvariantCode::OrphanExecutionJob
+            && violation.entity_id == job.id
+    }));
+
     runtime.start().await.unwrap();
 
     let recovered_job = runtime

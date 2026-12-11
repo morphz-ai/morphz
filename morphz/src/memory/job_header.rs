@@ -190,6 +190,67 @@ macro_rules! header_from_row {
     }};
 }
 pub(crate) use header_from_row;
+
+// Classify only the already bounded set of candidate IDs. In particular, a
+// Job missing from the live proof may have finished since the candidate read;
+// only a Job that is still live in the same statement can be an orphan.
+macro_rules! live_job_route_query {
+    ($db:ty, $context:expr, $ids:expr, $diagnostics:expr) => {{
+        let mut query = sqlx::QueryBuilder::<$db>::new("SELECT ");
+        if $diagnostics {
+            // Preserve the existing wire shape without reading tool arguments,
+            // large result bodies, or worker fencing tokens in a directory.
+            query.push(
+                "j.id, j.revision, j.activation_id, j.thread_id, j.agent_id, \
+                         j.context_id, j.session_id, j.initiating_principal_id, j.target_id, \
+                         j.tool_call_id, j.tool_name, j.status, j.retry_safety, j.claimed_by, \
+                         NULL AS claim_token, j.lease_expires_at, j.heartbeat_at, j.approval_ref, \
+                         j.side_effect_started_at, j.cancel_requested_at, \
+                         SUBSTR(j.cancel_reason, 1, 256) AS cancel_reason, \
+                         SUBSTR(j.progress_ref, 1, 256) AS progress_ref, \
+                         j.checkpoint_generation, j.checkpoint_due_at, j.result_event_id, \
+                         SUBSTR(j.error, 1, 256) AS error, j.exit_code, j.created_at, \
+                         j.started_at, j.updated_at, j.finished_at, ",
+            );
+            query
+                .push_bind(sqlx::types::Json(serde_json::Value::Null))
+                .push(" AS request_json, ");
+            query
+                .push_bind(sqlx::types::Json(Vec::<String>::new()))
+                .push(" AS result_refs_json");
+        } else {
+            query.push("j.id");
+        }
+        query
+            .push(" FROM execution_jobs j WHERE j.context_id = ")
+            .push_bind($context);
+        query.push(" AND j.id IN (");
+        {
+            let mut ids = query.separated(",");
+            for id in $ids {
+                ids.push_bind(id);
+            }
+        }
+        query.push(") AND j.status IN ('queued','waiting_approval','running') AND ");
+        if $diagnostics {
+            query.push("NOT ");
+        }
+        query.push(
+            "EXISTS (SELECT 1 FROM thread_activations a, threads t \
+                    WHERE a.id = j.activation_id AND t.id = j.thread_id \
+                      AND a.status IN ('queued','running') AND t.status = 'open' \
+                      AND t.context_id = j.context_id AND t.session_id = j.session_id \
+                      AND a.context_id = j.context_id AND a.session_id = j.session_id \
+                      AND a.root_turn_id = t.root_turn_id)",
+        );
+        if $diagnostics {
+            query.push(" ORDER BY j.created_at, j.id");
+        }
+        query
+    }};
+}
+pub(crate) use live_job_route_query;
+
 macro_rules! job_query {
     ($db:ty,$filter:expr,$columns:expr,$before:expr) => {
         crate::memory::job_header::job_query!($db, $filter, $columns, $before, false)
