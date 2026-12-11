@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BrowserEdgeClient,
   browserWorkspaceScope,
@@ -16,6 +16,7 @@ import {
 import { executionFilesSchema } from "../../../packages/core/src/execution-files.js";
 import { messageAttachmentSizeIssue } from "../../../packages/core/src/message-attachment-policy.js";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
+import type { SessionEvaluationDefaults } from "../../../packages/core/src/session-evaluation.js";
 import type { WorkspaceClient } from "./client.js";
 import type { ComposerFileDrop } from "./MessageAttachments.js";
 import type { InputDraft } from "./host/exchange-drafts.js";
@@ -41,6 +42,11 @@ export function useComposerExecutionFiles(
     generation: string;
     client: BrowserEdgeClient;
   } | null>(null);
+  const [boundBrowser, setBoundBrowser] = useState<{
+    scope: string;
+    generation: string;
+    targetId: string;
+  } | null>(null);
   useEffect(() => {
     if (!generation) return;
     const client = new BrowserEdgeClient();
@@ -50,7 +56,7 @@ export function useComposerExecutionFiles(
       client.close();
     };
   }, [generation]);
-  const { centerId, principalId, projectId, conversationId } =
+  const { centerId, principalId, projectId, conversationId, firstInputId } =
     conversation ?? {};
   useEffect(() => {
     if (
@@ -59,12 +65,27 @@ export function useComposerExecutionFiles(
       !centerId ||
       !principalId ||
       !projectId ||
-      !conversationId
+      !conversationId ||
+      firstInputId
     )
       return;
+    const subject = { centerId, principalId, projectId, conversationId };
+    let active = true;
     void service.current?.client
-      .restore({ centerId, principalId, projectId, conversationId }, generation)
+      .connect(subject, generation, true)
+      .then((targetId) => {
+        if (!active) return;
+        setBoundBrowser({
+          scope: browserWorkspaceScope(subject),
+          generation,
+          targetId,
+        });
+        window.dispatchEvent(new Event("morphz:execution-targets-changed"));
+      })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [
     canBindBrowser,
     generation,
@@ -72,6 +93,7 @@ export function useComposerExecutionFiles(
     principalId,
     projectId,
     conversationId,
+    firstInputId,
   ]);
   const nativeFiles = desktop?.composerFiles;
   const desktopScope =
@@ -303,12 +325,43 @@ export function useComposerExecutionFiles(
       ? (
           files: BrowserWorkspaceFile[],
           workspace?: BrowserWorkspaceSelection,
+          initialSessionEvaluation?: SessionEvaluationDefaults,
         ): Promise<ExecutionFile[]> => {
           const active = service.current;
           if (active?.generation !== generation)
             throw new Error("当前登录已变化。文件已保留。");
-          return active.client.bind(conversation, files, generation, workspace);
+          return active.client.bind(
+            conversation,
+            files,
+            generation,
+            workspace,
+            initialSessionEvaluation,
+          );
         }
       : undefined;
-  return { fileDrop, prepareBrowserFiles };
+  const prepareBrowserDefault =
+    canBindBrowser && conversation && generation
+      ? async (initialSessionEvaluation?: SessionEvaluationDefaults) => {
+          const active = service.current;
+          if (!active || active.generation !== generation) return;
+          await active.client.connect(
+            conversation,
+            generation,
+            true,
+            initialSessionEvaluation,
+          );
+        }
+      : undefined;
+  const currentBrowserTargetId =
+    boundBrowser?.scope === browserScope &&
+    boundBrowser?.generation === generation
+      ? boundBrowser?.targetId
+      : undefined;
+  return {
+    fileDrop,
+    prepareBrowserFiles,
+    prepareBrowserDefault,
+    currentBrowserTargetId,
+    canBindBrowser,
+  };
 }

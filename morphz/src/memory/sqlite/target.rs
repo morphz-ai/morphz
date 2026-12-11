@@ -195,10 +195,20 @@ impl ExecutionTargetStore for SqliteStore {
         if let Some(status) = filter.status {
             query.push(" AND status = ").push_bind(status.as_str());
         }
-        if filter.exclude_browser_edge {
-            query.push(" AND id NOT LIKE 'browser-edge-%'");
+        if let Some(session_id) = filter.browser_session_id {
+            let cutoff = crate::browser_edge::freshness_cutoff()
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+            query
+                .push(" AND id LIKE 'browser-edge-%' AND status = 'online' AND provider_node_id = id AND kind = 'edge_node'")
+                .push(" AND json_extract(metadata_json, '$.session_id') = ").push_bind(session_id)
+                .push(" AND last_seen_at >= ").push_bind(cutoff)
+                .push(" ORDER BY last_seen_at DESC, id");
+        } else {
+            if filter.exclude_browser_edge {
+                query.push(" AND id NOT LIKE 'browser-edge-%'");
+            }
+            query.push(" ORDER BY updated_at DESC, id");
         }
-        query.push(" ORDER BY updated_at DESC, id");
         if let Some(limit) = filter.limit {
             query
                 .push(" LIMIT ")

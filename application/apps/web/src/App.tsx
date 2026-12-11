@@ -3489,6 +3489,7 @@ function WorkspaceApp({
     client,
     profile,
     prepareBrowserFiles: executionComposer.prepareBrowserFiles,
+    prepareBrowserDefault: executionComposer.prepareBrowserDefault,
     evaluation: sessionEvaluation.enabled
       ? { prepareInput: sessionEvaluation.prepareInput }
       : undefined,
@@ -5599,6 +5600,10 @@ function WorkspaceApp({
                         }
                         settings={
                           <ComposerExecutionSettings
+                            browserAvailable={executionComposer.canBindBrowser}
+                            currentBrowserTargetId={
+                              executionComposer.currentBrowserTargetId
+                            }
                             sessionIdentity={client.boot!.csrfToken}
                             cloudWorkspace={isCloudWorkspaceSurface}
                             runtimeConnected={client.boot!.runtime.connected}

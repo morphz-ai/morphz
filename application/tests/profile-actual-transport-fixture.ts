@@ -280,6 +280,10 @@ export async function profileActualTransportFixture(
     /** Explicit eval tool allowlist for this isolated Runtime's config only.
      * This never changes the production default or bypasses Host authority. */
     evalCallableTools?: readonly string[];
+    /** Disable the in-process node in the isolated Runtime. */
+    browserOnly?: boolean;
+    /** Exercise the real personal Cloud owner HTTP policy with a fixture token. */
+    cloudOwner?: boolean;
     /** Extra synthetic routes for live default-policy boundary tests only. */
     additionalModels?: readonly string[];
     /** Trusted descriptor selection for this test-owned startup manifest only.
@@ -354,6 +358,9 @@ export async function profileActualTransportFixture(
   }
   const databasePath = join(runtimeRoot, "runtime.sqlite");
   const operator = randomBytes(32).toString("hex");
+  const cloudProxyToken = options.cloudOwner
+    ? randomBytes(32).toString("hex")
+    : undefined;
   const namespace = randomUUID();
   const workspaceReadFailures: Array<{ status: number; error: unknown }> = [];
   const requests: CapturedRequest[] = [];
@@ -553,9 +560,12 @@ export async function profileActualTransportFixture(
     )
     .join("");
   const evalConfiguration = `[orchestrator]\nresponse_annotations=${JSON.stringify(options.responseAnnotations ?? "on")}\n${options.evalCallableTools ? `eval_callable_tools=${JSON.stringify(options.evalCallableTools)}\n` : ""}`;
+  const targetConfiguration = options.browserOnly
+    ? "[execution_targets]\nlocal_enabled=false\n"
+    : "";
   writeFileSync(
     configFile,
-    `${evalConfiguration}[llm]\nmodel=${JSON.stringify(model)}\nreasoning_effort="low"\n[accounts.fixture]\nauth_adapter="credential"\ncredential_ref="fixture"\nprovider="fixture"\n[services.fixture]\nadapter="protocol-compatible"\nprotocol=${JSON.stringify(protocol)}\nbase_url="http://127.0.0.1:${providerPort}/v1"\naccounts=["fixture"]\n${modelRoutes}[credentials.fixture]\nsource="env"\nname="PROFILE_ACTUAL_KEY"\n[permissions]\nworkspace_root=${JSON.stringify(runtimeRoot)}\n`,
+    `${targetConfiguration}${evalConfiguration}[llm]\nmodel=${JSON.stringify(model)}\nreasoning_effort="low"\n[accounts.fixture]\nauth_adapter="credential"\ncredential_ref="fixture"\nprovider="fixture"\n[services.fixture]\nadapter="protocol-compatible"\nprotocol=${JSON.stringify(protocol)}\nbase_url="http://127.0.0.1:${providerPort}/v1"\naccounts=["fixture"]\n${modelRoutes}[credentials.fixture]\nsource="env"\nname="PROFILE_ACTUAL_KEY"\n[permissions]\nworkspace_root=${JSON.stringify(runtimeRoot)}\n`,
     { mode: 0o600 },
   );
   let child: ChildProcess | undefined;
@@ -623,6 +633,12 @@ export async function profileActualTransportFixture(
       bookmarkDomain: domains.browser,
       notifications: domains.notifications,
       workspaceChanges: domains.workspaceChanges,
+      ...(cloudProxyToken
+        ? {
+            allowCloudOwnerModelSettings: true,
+            cloudProxyAuth: { token: cloudProxyToken },
+          }
+        : {}),
     };
     // Keep the real Host's kernel-selected socket bound while the canonical
     // Runtime starts. Nothing probes, releases and later reclaims a port.
@@ -869,7 +885,12 @@ export async function profileActualTransportFixture(
     });
     runtime.start();
     if (options.startTaskDispatcher) bindingAuthority.dispatcher.start();
-    const client = new HttpApplicationClient(origin);
+    const client = new HttpApplicationClient(origin, (request, init) => {
+      if (!cloudProxyToken) return fetch(request, init);
+      const headers = new Headers(init?.headers);
+      headers.set("X-Morphz-Cloud-Proxy-Token", cloudProxyToken);
+      return fetch(request, { ...init, headers });
+    });
     const boot = (await client.call("platform.bootstrap")) as {
       csrfToken: string;
     };
@@ -877,6 +898,7 @@ export async function profileActualTransportFixture(
     return {
       origin,
       runtimeRoot,
+      cloudProxyToken,
       disconnectWorkspaceStreams() {
         const connected = workspaceStreams.size;
         for (const stream of workspaceStreams) stream.destroy();

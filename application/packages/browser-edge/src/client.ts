@@ -4,6 +4,7 @@ import {
   type BrowserWorkspaceSelection,
   type ExecutionFile,
 } from "../../core/src/execution-files.js";
+import type { SessionEvaluationDefaults } from "../../core/src/session-evaluation.js";
 import {
   browserIdentity,
   browserMountedDirectory,
@@ -26,6 +27,34 @@ export function browserWorkspaceScope(conversation: BrowserConversation) {
     conversation.projectId,
     conversation.conversationId,
   ]);
+}
+
+function browserName() {
+  const agent = navigator.userAgent;
+  const browser = /Edg(?:A|iOS)?\//u.test(agent)
+    ? "Edge"
+    : /Firefox\/|FxiOS\//u.test(agent)
+      ? "Firefox"
+      : /Chrome\/|CriOS\//u.test(agent)
+        ? "Chrome"
+        : /Safari\//u.test(agent)
+          ? "Safari"
+          : "浏览器";
+  const device = /iPhone/u.test(agent)
+    ? "iPhone"
+    : /iPad/u.test(agent) ||
+        (/Macintosh/u.test(agent) && navigator.maxTouchPoints > 1)
+      ? "iPad"
+      : /Android/u.test(agent)
+        ? "Android"
+        : /Macintosh/u.test(agent)
+          ? "Mac"
+          : /Windows/u.test(agent)
+            ? "Windows"
+            : /Linux/u.test(agent)
+              ? "Linux"
+              : null;
+  return device ? `${browser} · ${device}` : browser;
 }
 
 type WorkerState = "ready" | "offline" | "error";
@@ -67,11 +96,29 @@ export class BrowserEdgeClient {
     this.mountedHandles.set(JSON.stringify([scope, mountId]), directory);
   }
 
-  async restore(conversation: BrowserConversation, csrfToken: string) {
+  async connect(
+    conversation: BrowserConversation,
+    csrfToken: string,
+    preferAsDefault = false,
+    initialSessionEvaluation?: SessionEvaluationDefaults,
+  ) {
     const scope = browserWorkspaceScope(conversation);
-    const binding = await browserSessionBinding(scope);
-    if (binding && !this.lifetime.signal.aborted)
-      this.connection({ scope, binding, csrfToken });
+    let pending = this.enrollments.get(scope);
+    if (!pending) {
+      pending = this.enroll(
+        conversation,
+        scope,
+        csrfToken,
+        false,
+        initialSessionEvaluation,
+      ).finally(() => this.enrollments.delete(scope));
+      this.enrollments.set(scope, pending);
+    }
+    const input = await pending;
+    await this.waitUntilReady(this.connection(input));
+    if (preferAsDefault)
+      await this.enroll(conversation, scope, csrfToken, true);
+    return input.binding.target_id;
   }
 
   async bind(
@@ -79,18 +126,14 @@ export class BrowserEdgeClient {
     files: BrowserWorkspaceFile[],
     csrfToken: string,
     workspace?: BrowserWorkspaceSelection,
+    initialSessionEvaluation?: SessionEvaluationDefaults,
   ): Promise<ExecutionFile[]> {
-    const scope = browserWorkspaceScope(conversation);
-    let pending = this.enrollments.get(scope);
-    if (!pending) {
-      pending = this.enroll(conversation, scope, csrfToken).finally(() =>
-        this.enrollments.delete(scope),
-      );
-      this.enrollments.set(scope, pending);
-    }
-    const input = await pending;
-    await this.waitUntilReady(this.connection(input));
-    const targetId = input.binding.target_id;
+    const targetId = await this.connect(
+      conversation,
+      csrfToken,
+      Boolean(conversation.firstInputId),
+      initialSessionEvaluation,
+    );
     const references: ExecutionFile[] = files.map((file) => ({
       ...file,
       kind: "browser",
@@ -105,6 +148,8 @@ export class BrowserEdgeClient {
     conversation: BrowserConversation,
     scope: string,
     csrfToken: string,
+    preferAsDefault = false,
+    initialSessionEvaluation?: SessionEvaluationDefaults,
   ) {
     const signal = AbortSignal.any([
       AbortSignal.timeout(15_000),
@@ -123,6 +168,9 @@ export class BrowserEdgeClient {
         conversationId: conversation.conversationId,
         firstInputId: conversation.firstInputId,
         publicKey: identity.publicKey,
+        displayName: browserName(),
+        ...(initialSessionEvaluation ? { initialSessionEvaluation } : {}),
+        ...(preferAsDefault ? { preferAsDefault: true } : {}),
       }),
       credentials: "same-origin",
       redirect: "error",

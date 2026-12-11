@@ -54,9 +54,13 @@ export type ExchangeSubmissionContext = {
   };
 };
 export type ExchangeSubmissionPorts = {
+  prepareBrowserDefault?(
+    initialSessionEvaluation?: SessionEvaluationDefaults,
+  ): Promise<void>;
   prepareBrowserFiles?(
     files: NonNullable<InputDraft["browserFiles"]>,
     workspace?: InputDraft["browserWorkspace"],
+    initialSessionEvaluation?: SessionEvaluationDefaults,
   ): Promise<NonNullable<RecordInput["executionFiles"]>>;
   execute(
     operation: Operation,
@@ -273,7 +277,9 @@ export async function submitExchangeDraft(
         cognitive ||
         captured.scriptGeneration)
     )
-      throw new Error("当前输入不支持本地执行文件，请保留草稿并回到普通对话发送。");
+      throw new Error(
+        "当前输入不支持本地执行文件，请保留草稿并回到普通对话发送。",
+      );
     let result: ExchangeSubmissionResult;
     if (captured.continuation) {
       const original = captured.continuationSource
@@ -362,18 +368,27 @@ export async function submitExchangeDraft(
       // before the immutable input is staged or sent.
       if (browserInput && !ports.prepareBrowserFiles)
         throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
+      // The Browser binding can create the Runtime Session for a first send.
+      // Resolve its model policy before that creation.
+      await ports.profile.flush();
+      const initialSessionEvaluation = await ports.evaluation?.prepareInput();
+      if (firstConversation && !browserInput && ports.prepareBrowserDefault) {
+        try {
+          await ports.prepareBrowserDefault(initialSessionEvaluation);
+        } catch {
+          // A Browser connection is only required when the input carries its files.
+        }
+      }
       const executionFiles = [
         ...(captured.executionFiles ?? []),
         ...(browserInput
           ? await ports.prepareBrowserFiles!(
               captured.browserFiles ?? [],
               captured.browserWorkspace,
+              firstConversation ? initialSessionEvaluation : undefined,
             )
           : []),
       ];
-      // Only a new root drains current Profile; supplements retain their binding.
-      await ports.profile.flush();
-      const initialSessionEvaluation = await ports.evaluation?.prepareInput();
       ports.profile.assertCurrentScope();
       if (!ports.isCurrentSurface())
         throw new Error("工作范围已切换，草稿已保留，请回到原处发送。");

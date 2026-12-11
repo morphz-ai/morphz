@@ -3,7 +3,7 @@ use super::{CreateNodePairingCodeCommand, MorphzSdk, SdkError, SdkErrorCode, Sdk
 use crate::browser_edge::{FILE_CAPABILITIES, PREFIX, PROGRAM_TOOL, WORKSPACE};
 use crate::memory::{
     ExecutionNodeRecord, ExecutionNodeStatus, ExecutionTargetKind, ExecutionTargetRegistration,
-    ExecutionTargetStatus, PairExecutionNode, SessionStatus,
+    ExecutionTargetStatus, PairExecutionNode, SessionStatus, SessionUpdate,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProvisionBrowserEdge {
     pub public_key: String,
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub prefer_as_default: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +89,17 @@ impl MorphzSdk {
             ));
         }
         let public_key = command.public_key.to_ascii_lowercase();
+        let name = command
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("Browser");
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "Invalid Browser Edge display name",
+            ));
+        }
         let key = decode_hex(&public_key)
             .ok()
             .filter(|bytes| bytes.len() == 32)
@@ -119,7 +133,7 @@ impl MorphzSdk {
                     .pair_execution_node(PairExecutionNode {
                         code_hash: hash_secret(&code.code),
                         node_id: node_id.clone(),
-                        name: "Browser".into(),
+                        name: name.into(),
                         device_key_fingerprint: format!("sha256:{:x}", Sha256::digest(key)),
                         device_public_key: public_key.clone(),
                         protocol_version: 1,
@@ -147,6 +161,31 @@ impl MorphzSdk {
                 SdkErrorCode::Forbidden,
                 "Browser Edge binding is unavailable",
             ));
+        }
+        if command.prefer_as_default
+            && session.default_target_id.is_none()
+            && !self.runtime.config().execution_targets.local_enabled
+        {
+            let target = self
+                .inspect_execution_target(principal_id, &node.id)
+                .await?;
+            if crate::browser_edge::accepts_session(&target, session_id)
+                && target.status.accepts_jobs()
+                && target
+                    .last_seen_at
+                    .is_some_and(|seen| seen >= crate::browser_edge::freshness_cutoff())
+            {
+                self.update_session(
+                    principal_id,
+                    session_id,
+                    SessionUpdate {
+                        default_target_id: Some(Some(target.id)),
+                        default_target_if_unset: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            }
         }
         Ok(BrowserEdgeBinding {
             target_id: node.id.clone(),

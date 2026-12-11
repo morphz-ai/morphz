@@ -1019,6 +1019,9 @@ impl SqliteStore {
             ON execution_targets(provider_node_id, status, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_execution_targets_kind_provider_status
             ON execution_targets(kind, provider_node_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_browser_targets_by_session
+            ON execution_targets(owner_principal_id, json_extract(metadata_json, '$.session_id'), last_seen_at DESC, id)
+            WHERE id LIKE 'browser-edge-%' AND status = 'online';
 
         CREATE TABLE IF NOT EXISTS execution_target_authorizations (
             id TEXT PRIMARY KEY,

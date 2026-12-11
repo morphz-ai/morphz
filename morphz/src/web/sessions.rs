@@ -401,7 +401,7 @@ pub(super) async fn handle_get_session_execution_targets(
             Ok(session) => session,
             Err(error) => return sdk_error_response(error),
         };
-    let targets = match state
+    let mut targets = match state
         .sdk
         .list_execution_targets(&principal.principal_id)
         .await
@@ -409,9 +409,45 @@ pub(super) async fn handle_get_session_execution_targets(
         Ok(targets) => targets,
         Err(error) => return sdk_error_response(error),
     };
+    let browser_targets = match state
+        .runtime
+        .list_execution_targets(crate::memory::ExecutionTargetFilter {
+            owner_principal_id: Some(principal.principal_id.clone()),
+            browser_session_id: Some(session_id.clone()),
+            limit: Some(32),
+            ..Default::default()
+        })
+        .await
+    {
+        Ok(targets) => targets,
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
+    targets.extend(browser_targets);
+    if let Some(id) = session.default_target_id.as_deref().filter(|id| {
+        crate::browser_edge::is_browser_edge(id) && !targets.iter().any(|target| target.id == *id)
+    }) {
+        if let Ok(mut target) = state
+            .sdk
+            .inspect_execution_target(&principal.principal_id, id)
+            .await
+        {
+            if crate::browser_edge::accepts_session(&target, &session_id) {
+                if target.status.accepts_jobs()
+                    && !target
+                        .last_seen_at
+                        .is_some_and(|seen| seen >= crate::browser_edge::freshness_cutoff())
+                {
+                    target.status = crate::memory::ExecutionTargetStatus::Offline;
+                }
+                targets.push(target);
+            }
+        }
+    }
 
     let local_enabled = state.runtime.config().execution_targets.local_enabled;
-    let selected_target_id = session.default_target_id.as_deref();
+    let selected_target_id = session.default_target_id.as_deref().filter(|id| {
+        !crate::browser_edge::is_browser_edge(id) || targets.iter().any(|target| target.id == *id)
+    });
     let selected_target = selected_target_id
         .and_then(|target_id| targets.iter().find(|target| target.id == target_id));
     let local_target = targets
@@ -460,7 +496,7 @@ pub(super) async fn handle_get_session_execution_targets(
 
     Json(json!({
         "session_id": session.id,
-        "selected_target_id": session.default_target_id,
+        "selected_target_id": selected_target_id,
         "effective_target_id": effective_target_id,
         "selection_source": selection_source,
         "ready": ready,

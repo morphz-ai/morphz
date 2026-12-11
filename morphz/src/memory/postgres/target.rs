@@ -38,6 +38,9 @@ pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
            ON execution_targets(provider_node_id, status, updated_at DESC)"#,
         r#"CREATE INDEX IF NOT EXISTS idx_pg_execution_targets_kind_provider_status
            ON execution_targets(kind, provider_node_id, status, updated_at DESC)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_browser_targets_by_session
+           ON execution_targets(owner_principal_id, (metadata_json->>'session_id'), last_seen_at DESC, id)
+           WHERE id LIKE 'browser-edge-%' AND status = 'online'"#,
         r#"CREATE TABLE IF NOT EXISTS execution_target_authorizations (
             id TEXT PRIMARY KEY,
             revision BIGINT NOT NULL DEFAULT 1 CHECK(revision >= 1),
@@ -307,10 +310,20 @@ impl ExecutionTargetStore for PostgresStore {
         if let Some(status) = filter.status {
             query.push(" AND status = ").push_bind(status.as_str());
         }
-        if filter.exclude_browser_edge {
-            query.push(" AND id NOT LIKE 'browser-edge-%'");
+        if let Some(session_id) = filter.browser_session_id {
+            let cutoff = crate::browser_edge::freshness_cutoff()
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+            query
+                .push(" AND id LIKE 'browser-edge-%' AND status = 'online' AND provider_node_id = id AND kind = 'edge_node'")
+                .push(" AND metadata_json->>'session_id' = ").push_bind(session_id)
+                .push(" AND last_seen_at >= ").push_bind(cutoff)
+                .push(" ORDER BY last_seen_at DESC, id");
+        } else {
+            if filter.exclude_browser_edge {
+                query.push(" AND id NOT LIKE 'browser-edge-%'");
+            }
+            query.push(" ORDER BY updated_at DESC, id");
         }
-        query.push(" ORDER BY updated_at DESC, id");
         if let Some(limit) = filter.limit {
             query.push(" LIMIT ").push_bind(i64::try_from(limit)?);
         }

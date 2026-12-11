@@ -67,6 +67,7 @@ const context = {
 const ports = {
   execute: client.execute,
   prepareBrowserFiles,
+  prepareBrowserDefault,
   profile: { flush: profile.flush, assertCurrentScope: profile.assertCurrentScope },
   evaluation,
   isCurrentSurface: () => currentContext.current === key,
@@ -138,12 +139,16 @@ function executionFileAdmission() {
 async function executionFilePreparation() {
   if (browserInput && !ports.prepareBrowserFiles)
     throw new Error("浏览器工作区当前无法连接，文件和草稿已保留。");
+  if (firstConversation && !browserInput && ports.prepareBrowserDefault) {
+    try { await ports.prepareBrowserDefault(initialSessionEvaluation); } catch {}
+  }
   const executionFiles = [
     ...(captured.executionFiles ?? []),
     ...(browserInput
       ? await ports.prepareBrowserFiles!(
           captured.browserFiles ?? [],
           captured.browserWorkspace,
+          firstConversation ? initialSessionEvaluation : undefined,
         )
       : []),
   ];
@@ -246,6 +251,7 @@ function calls(node: Node | undefined, expression: string) {
   ).filter(isCallExpression);
 }
 function syntax(node: Node): unknown {
+  if (isBlock(node) && node.statements.length === 0) return [node.kind, []];
   const children: unknown[] = [];
   node.forEachChild((child) => {
     children.push(syntax(child));
@@ -699,13 +705,12 @@ function ownership(
         if (isBlock(branch)) {
           const filePreparation = functions(oracle, "executionFilePreparation")[0]!.body!.statements;
           check(
-            filePreparation.every((entry, index) => same(branch.statements[index + 1], entry)),
+            filePreparation.every((entry, index) => same(branch.statements[[1, 4, 5][index]!], entry)),
             "browser-files-prepared-once-only-for-admitted-root",
           );
           check(
-            branch.statements
-              .slice(3, 7)
-              .every((statement, offset) => same(statement, original[offset])),
+            [2, 3, 6, 7].every((index, offset) =>
+              same(branch.statements[index], original[offset])),
             "profile-await-and-current-surface-denial-not-ignored",
           );
         }
@@ -789,6 +794,7 @@ function ownership(
     "ports.persistSupplement",
     "ports.execute",
     "ports.prepareBrowserFiles!",
+    "ports.prepareBrowserDefault",
     "ports.profile.flush",
     "ports.evaluation?.prepareInput",
     "ports.profile.assertCurrentScope",
@@ -886,7 +892,7 @@ function ownership(
   // Include the three UI callbacks after the shared ports, with no defaults.
   check(
     [...suppliedPorts.keys()].join(",") ===
-      "execute,prepareBrowserFiles,profile,evaluation,isCurrentSurface,originalInput,persistSupplement,onInputStaged,onResolved,onRejected,onSettled",
+      "execute,prepareBrowserFiles,prepareBrowserDefault,profile,evaluation,isCurrentSurface,originalInput,persistSupplement,onInputStaged,onResolved,onRejected,onSettled",
     "complete-named-semantic-ports",
   );
   for (const [name, value] of properties(expected("ports")))
@@ -1040,8 +1046,8 @@ test("submission gate rejects branch order, Profile ordering and frozen suppleme
       "four-exclusive-submission-branches-original-priority",
     ],
     [
-      "      await ports.profile.flush();\n      const initialSessionEvaluation = await ports.evaluation?.prepareInput();\n      ports.profile.assertCurrentScope();",
-      "      ports.profile.assertCurrentScope();\n      await ports.profile.flush();\n      const initialSessionEvaluation = await ports.evaluation?.prepareInput();",
+      "      await ports.profile.flush();\n      const initialSessionEvaluation = await ports.evaluation?.prepareInput();",
+      "      const initialSessionEvaluation = await ports.evaluation?.prepareInput();\n      await ports.profile.flush();",
       "normal-profile-flush-assert-current-before-operation-construction",
     ],
     [

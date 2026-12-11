@@ -118,6 +118,9 @@ pub struct ExecutionTargetFilter {
     pub status: Option<ExecutionTargetStatus>,
     #[serde(default)]
     pub exclude_browser_edge: bool,
+    /// Browser device discovery is restricted to an exact owned Session.
+    #[serde(default)]
+    pub browser_session_id: Option<String>,
     pub limit: Option<usize>,
 }
 

@@ -1010,6 +1010,150 @@ test(
 );
 
 test(
+  "Browser is an ordinary selectable execution node with three isolated profiles",
+  { skip: process.env.MORPHZ_BROWSER_EDGE_E2E !== "1", timeout: 90_000 },
+  async () => {
+    const initial = "FIRST_BROWSER_SELECTION_CHECK";
+    const switched = "PEER_BROWSER_SELECTION_CHECK";
+    const issued = new Set<string>();
+    let listedNodes = false;
+    let expectedNodes: string[] = [];
+    const fixture = await profileActualTransportFixture({
+      browserOnly: true,
+      cloudOwner: true,
+      deterministicTool(request) {
+        const wire = JSON.stringify(request.messages);
+        const marker = wire.includes(switched) ? switched : initial;
+        if (!wire.includes(marker)) return;
+        if (marker === switched && !listedNodes) {
+          listedNodes = true;
+          return { name: "list_targets", arguments: { status: "online" } };
+        }
+        if (marker === switched && !issued.has(marker))
+          assert.ok(expectedNodes.every((id) => wire.includes(id)));
+        if (issued.has(marker)) return { text: "BROWSER_SELECTION_OK" };
+        issued.add(marker);
+        return {
+          name: "write",
+          arguments: {
+            path: `/workspace/${marker}.txt`,
+            content: marker,
+            mode: "create",
+          },
+        };
+      },
+    });
+    const browser = await chromium.launch();
+    const contexts = await Promise.all(
+      [
+        "BrowserFixture Chrome",
+        "Mozilla/5.0 (iPhone) Safari/1",
+        "Mozilla/5.0 (Macintosh) Firefox/1",
+      ].map((userAgent) =>
+        browser.newContext({
+          userAgent,
+          viewport: { width: 1280, height: 820 },
+          extraHTTPHeaders: {
+            "X-Morphz-Cloud-Proxy-Token": fixture.cloudProxyToken!,
+          },
+        }),
+      ),
+    );
+    const browserTargets = () =>
+      fixture.sql<{ id: string; name: string }>(
+        "SELECT id, name FROM execution_targets WHERE id LIKE 'browser-edge-%' AND status='online' ORDER BY name",
+      );
+    try {
+      const pages = await Promise.all(
+        contexts.map((context) => context.newPage()),
+      );
+      const openDialogue = async (page: (typeof pages)[number]) => {
+        await page.goto(fixture.origin);
+        const input = page.getByLabel("AI 输入内容");
+        if (!(await input.isVisible()))
+          await page
+            .getByRole("navigation", { name: "主导航" })
+            .getByRole("button", { name: "对话", exact: true })
+            .click();
+        await expect(input).toBeVisible();
+        return input;
+      };
+      const [primary, phone, laptop] = pages;
+      const input = await openDialogue(primary!);
+      const selector = primary!.getByRole("button", {
+        name: "默认执行节点",
+        exact: true,
+      });
+      await expect(selector).toContainText("当前浏览器");
+      await input.fill(initial);
+      await input.press("Enter");
+      await expect(
+        primary!.getByText("BROWSER_SELECTION_OK", { exact: true }).last(),
+      ).toBeVisible({ timeout: 30_000 });
+      const [firstBrowser] = browserTargets();
+      assert.ok(firstBrowser);
+      await expect
+        .poll(() =>
+          fixture
+            .sql<{ target_id: string }>(
+              "SELECT target_id FROM execution_jobs WHERE tool_name='write' AND status='succeeded' ORDER BY created_at",
+            )
+            .map((job) => job.target_id),
+        )
+        .toEqual([firstBrowser.id]);
+
+      await Promise.all([openDialogue(phone!), openDialogue(laptop!)]);
+      await expect.poll(() => browserTargets().length).toBe(3);
+      const sameBrowserTab = await contexts[0]!.newPage();
+      await openDialogue(sameBrowserTab);
+      await expect.poll(() => browserTargets().length).toBe(3);
+      await selector.click();
+      const menu = primary!.getByRole("menu", { name: "执行节点选项" });
+      await expect(
+        menu.getByRole("menuitemradio", { name: "当前浏览器", exact: true }),
+      ).toBeVisible();
+      await expect(
+        menu.getByRole("menuitemradio", { name: /Firefox · Mac/ }),
+      ).toBeVisible();
+      const peer = menu.getByRole("menuitemradio", { name: /Safari · iPhone/ });
+      await expect(peer.locator("svg.lucide-app-window")).toBeVisible();
+      const phoneId = browserTargets().find(
+        (target) => target.name === "Safari · iPhone",
+      )?.id;
+      assert.ok(phoneId);
+      expectedNodes = browserTargets().map((target) => target.id);
+      await peer.click();
+      await expect(selector).toContainText("Safari · iPhone");
+      await input.fill(switched);
+      await input.press("Enter");
+      await expect
+        .poll(
+          () =>
+            fixture
+              .sql<{ target_id: string }>(
+                "SELECT target_id FROM execution_jobs WHERE tool_name='write' AND status='succeeded' ORDER BY created_at",
+              )
+              .map((job) => job.target_id),
+          { timeout: 25_000 },
+        )
+        .toEqual([firstBrowser.id, phoneId]);
+      assert.equal(browserTargets().length, 3);
+
+      const screenshots = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
+      if (screenshots) {
+        await selector.click();
+        await primary!.screenshot({
+          path: join(screenshots, "browser-target-selector.png"),
+        });
+      }
+    } finally {
+      await browser.close();
+      await fixture.close();
+    }
+  },
+);
+
+test(
   "Browser Edge sends local PNG bytes as a model image and displays one copy action for local text",
   { skip: process.env.MORPHZ_BROWSER_EDGE_E2E !== "1", timeout: 70_000 },
   async () => {

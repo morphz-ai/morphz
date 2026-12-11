@@ -48,6 +48,7 @@ export type ExchangeSubmissionCommandOptions = {
   profile: Pick<ReturnType<typeof useProfile>, "flush" | "assertCurrentScope">;
   evaluation?: ExchangeSubmissionPorts["evaluation"];
   prepareBrowserFiles?: ExchangeSubmissionPorts["prepareBrowserFiles"];
+  prepareBrowserDefault?: ExchangeSubmissionPorts["prepareBrowserDefault"];
   feedback: {
     sendPending: RefObject<boolean>;
     currentContext: RefObject<string>;
@@ -82,6 +83,7 @@ export function createExchangeSubmissionCommands({
   profile,
   evaluation,
   prepareBrowserFiles,
+  prepareBrowserDefault,
   feedback,
   dictationControls,
   drafts: draftPorts,
@@ -241,6 +243,7 @@ export function createExchangeSubmissionCommands({
       {
         execute: client.execute,
         prepareBrowserFiles,
+        prepareBrowserDefault,
         profile: {
           flush: profile.flush,
           assertCurrentScope: profile.assertCurrentScope,

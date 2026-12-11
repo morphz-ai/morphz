@@ -37,6 +37,7 @@ export type ComposerTargetOption = {
   label: string;
   hostName?: string | null;
   isCloud: boolean;
+  isBrowser?: boolean;
   isLocalEdge: boolean;
   online: boolean;
   workspaceRoot: string | null;
@@ -46,6 +47,7 @@ export type ComposerTargetOption = {
 export type ComposerTargetControls = {
   displayLabel: string;
   selectedIsCloud: boolean;
+  selectedIsBrowser?: boolean;
   selectedOnline: boolean;
   disabled: boolean;
   targets: ComposerTargetOption[];
@@ -148,6 +150,8 @@ export function ComposerSessionPermissions({
   directoryControls,
   onSnapshotChange,
   onTargetControlsChange,
+  currentBrowserTargetId,
+  browserAvailable = false,
   onAddExecutionNode,
 }: {
   scope?: Scope;
@@ -161,6 +165,8 @@ export function ComposerSessionPermissions({
   directoryControls?: ReactNode;
   onSnapshotChange?(snapshot: SessionPermissionsSnapshot | null): void;
   onTargetControlsChange?(controls: ComposerTargetControls | null): void;
+  currentBrowserTargetId?: string;
+  browserAvailable?: boolean;
   onAddExecutionNode?(): void;
 }) {
   const identity = applicationIdentity();
@@ -420,6 +426,7 @@ export function ComposerSessionPermissions({
   const sandboxEnableKey = useRef<string | null>(null);
   sandboxEnableKey.current =
     cloudWorkspace &&
+    !browserAvailable &&
     !disabled &&
     !continuation &&
     !desktopEdgeBusy &&
@@ -441,6 +448,7 @@ export function ComposerSessionPermissions({
   useEffect(() => {
     if (
       !cloudWorkspace ||
+      browserAvailable ||
       !scope ||
       !identityGeneration ||
       continuation ||
@@ -780,13 +788,30 @@ export function ComposerSessionPermissions({
     workspaceRoot?: string | null;
   }) => {
     const cloud = isCloudSandboxTarget(target);
-    const base = cloud
-      ? "云端沙盒"
-      : target.id === localEdgeTargetId
-        ? "本机"
-        : target.name === "Edge Workspace"
-          ? "Edge 节点"
-          : stripLegacyLocalPrefix(target.name);
+    const browser = target.id.startsWith("browser-edge-");
+    const browserName = target.name === "Browser" ? "浏览器" : target.name;
+    const duplicateBrowser =
+      browser &&
+      selectableTargets.some(
+        (other) =>
+          other.id !== target.id &&
+          other.id !== currentBrowserTargetId &&
+          other.id.startsWith("browser-edge-") &&
+          other.name === target.name,
+      );
+    const base = browser
+      ? target.id === currentBrowserTargetId
+        ? "当前浏览器"
+        : duplicateBrowser
+          ? `${browserName} · ${target.id.slice(-5)}`
+          : browserName
+      : cloud
+        ? "云端沙盒"
+        : target.id === localEdgeTargetId
+          ? "本机"
+          : target.name === "Edge Workspace"
+            ? "Edge 节点"
+            : stripLegacyLocalPrefix(target.name);
     const online = target.status === "online" || target.status === "ready";
     return online ? base : `${base}（离线）`;
   };
@@ -835,6 +860,7 @@ export function ComposerSessionPermissions({
     canAddExecutionNode,
     targetDisabled,
     localEdgeTargetId,
+    currentBrowserTargetId,
     snapshot?.workspace.targetId ?? null,
     snapshot?.workspace.targetName ?? null,
     snapshot?.workspace.workspaceRoot ?? null,
@@ -863,12 +889,18 @@ export function ComposerSessionPermissions({
             ? stripLegacyLocalPrefix(t.name)
             : null,
         isCloud: cloud,
+        isBrowser: t.id.startsWith("browser-edge-"),
         isLocalEdge: t.id === localEdgeTargetId,
         online,
         workspaceRoot: t.workspaceRoot ?? null,
         selected: snapshot?.workspace.targetId === t.id,
       };
     });
+    const ownBrowserIndex = targetOptions.findIndex(
+      (t) => t.id === currentBrowserTargetId,
+    );
+    if (ownBrowserIndex > 0)
+      targetOptions.unshift(...targetOptions.splice(ownBrowserIndex, 1));
     const selectedOption = targetOptions.find((t) => t.selected);
     const emptyCloudEntry = targetOptions.length === 0;
     publish({
@@ -876,6 +908,7 @@ export function ComposerSessionPermissions({
       selectedIsCloud: selectedOption
         ? selectedOption.isCloud
         : currentTargetIsCloud,
+      selectedIsBrowser: selectedOption?.isBrowser ?? false,
       selectedOnline: emptyCloudEntry
         ? false
         : selectedOption

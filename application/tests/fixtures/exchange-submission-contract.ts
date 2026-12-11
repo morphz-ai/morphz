@@ -130,7 +130,7 @@ const cognitiveCaptureText = captureText
   );
 const browserFilesCaptureText = cognitiveCaptureText.replace(
   "evaluation, feedback",
-  "evaluation, prepareBrowserFiles, feedback",
+  "evaluation, prepareBrowserFiles, prepareBrowserDefault, feedback",
 );
 export const submissionAppAdapter =
   "const { send, supplement } = createExchangeSubmissionCommands({\nrender: { project, selectedConversation, selectedDraft, draft, sending, uploadingDrafts, contextKey, conversationId, workspace: state, emptyDraft, artifact, activeInstance, browserPage, readingExpected, currentReading, canAuthorizeDirectories, directoryScope, directoryState, rightInspector },\nclient, profile,\nfeedback: { sendPending, currentContext, setSending, setInputErrors, setRevealedInputs, setAnnotationRefresh },\ndictationControls,\ndrafts: { replace: setDraft, update: updateDraft },\nexchange: { setMobileCollaboration, showSentInput, requestSentInputFocus, showInput },\ninspector: { openCollaboration, closeInspector },\nonNotice: setNotice,\nfocusAfterSupplement: () => requestAnimationFrame(() => input.current?.focus({ preventScroll: true })),\n});";
@@ -145,7 +145,7 @@ export const cognitiveSubmissionAppAdapter = submissionAppAdapter
   );
 const browserFilesAppAdapter = cognitiveSubmissionAppAdapter.replace(
   "client, profile,",
-  "client, profile, prepareBrowserFiles: executionComposer.prepareBrowserFiles,",
+  "client, profile, prepareBrowserFiles: executionComposer.prepareBrowserFiles, prepareBrowserDefault: executionComposer.prepareBrowserDefault,",
 );
 const browserFilesComposer = `const executionComposer = useComposerExecutionFiles(
   client,
@@ -394,13 +394,15 @@ export function verifySubmissionCommands(
         { start: evaluations[0]!.getStart(), end: evaluations[0]!.end + 1 },
       ];
       if (profile === "browser-files") {
-        const filePorts = candidate.nodes.filter(isShorthandPropertyAssignment)
-          .filter((node) => node.name.getText() === "prepareBrowserFiles");
-        const port = filePorts[0];
-        assert.ok(filePorts.length === 1 && port &&
-          port.parent === submissions[0]!.arguments[4] && source[port.end] === ",",
-          "one supplied browser file preparation port");
-        edits.push({ start: port.getStart(), end: port.end + 1 });
+        for (const name of ["prepareBrowserFiles", "prepareBrowserDefault"]) {
+          const matching = candidate.nodes.filter(isShorthandPropertyAssignment)
+            .filter((node) => node.name.getText() === name);
+          const port = matching[0];
+          assert.ok(matching.length === 1 && port &&
+            port.parent === submissions[0]!.arguments[4] && source[port.end] === ",",
+            "one supplied Browser input preparation port " + name);
+          edits.push({ start: port.getStart(), end: port.end + 1 });
+        }
         const capturedAdmission = statements[0]!.getText();
         const literal = capturedAdmission.match(/&&\s*!draft\.browserFiles\?\.length\s*&&\s*!draft\.executionFiles\?\.length/g);
         assert.equal(literal?.length, 1, "one typed local file-only input admission");

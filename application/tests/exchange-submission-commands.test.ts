@@ -346,11 +346,12 @@ test("a local-file-only input binds once before staging and sends only the typed
     return binding.promise;
   });
   const pending = h.commands.send();
-  await h.commands.send(); // No second bind while the first input is preparing.
-  assert.deepEqual(calls, [[[browserFile], undefined]]);
-  assert.equal(h.events.some(([kind]) => kind === "execute" || kind === "flush"), false);
-  binding.resolve([boundFile]);
   h.flush.resolve();
+  await h.commands.send(); // No second bind while the first input is preparing.
+  await Promise.resolve();
+  assert.deepEqual(calls, [[[browserFile], undefined]]);
+  assert.equal(h.events.some(([kind]) => kind === "execute"), false);
+  binding.resolve([boundFile]);
   await h.started.promise;
   const operation = h.events.find(([kind]) => kind === "execute")?.[1];
   assert.ok(operation && typeof operation === "object" && "executionFiles" in operation);
@@ -363,13 +364,19 @@ test("a local-file-only input binds once before staging and sends only the typed
 });
 test("local file preparation cannot send after selection changes or bind a specialized request", async () => {
   const binding = deferred<[typeof boundFile]>();
+  const bindingStarted = deferred<void>();
   let prepares = 0;
   const draft = { ...empty, browserFiles: [browserFile] };
-  const stale = harness("owner", { draft }, () => { prepares++; return binding.promise; });
+  const stale = harness("owner", { draft }, () => {
+    prepares++;
+    bindingStarted.resolve();
+    return binding.promise;
+  });
   const sending = stale.commands.send();
+  stale.flush.resolve();
+  await bindingStarted.promise;
   stale.feedback.currentContext.current = "different-conversation";
   binding.resolve([boundFile]);
-  stale.flush.resolve();
   await sending;
   assert.equal(stale.events.some(([kind]) => kind === "execute"), false);
   assert.deepEqual(stale.stored(), draft);

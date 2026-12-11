@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 pub(crate) const PREFIX: &str = "browser-edge-";
 pub(crate) const WORKSPACE: &str = "/workspace";
+pub(crate) const HEARTBEAT_GRACE_SECS: i64 = 45;
 pub(crate) const FILE_CAPABILITIES: &[&str] = &["read", "list_files", "write", "edit", "transfer"];
 
 pub(crate) fn is_browser_edge(id: &str) -> bool {
@@ -15,6 +16,10 @@ pub(crate) fn accepts_session(target: &ExecutionTargetRecord, session_id: &str) 
         || (target.kind == ExecutionTargetKind::EdgeNode
             && target.provider_node_id.as_deref() == Some(target.id.as_str())
             && target.metadata["session_id"].as_str() == Some(session_id))
+}
+
+pub(crate) fn freshness_cutoff() -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now() - chrono::Duration::seconds(HEARTBEAT_GRACE_SECS)
 }
 
 pub(crate) fn workspace_file(path: &str) -> bool {

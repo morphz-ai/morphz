@@ -174,9 +174,16 @@ fn build_update_session_query<'a>(
                 .push_bind_unseparated(sandbox_mode.map(|mode| mode.as_str()));
         }
         if let Some(default_target_id) = update.default_target_id {
-            separated
-                .push("default_target_id = ")
-                .push_bind_unseparated(default_target_id);
+            if update.default_target_if_unset {
+                separated
+                    .push("default_target_id = COALESCE(default_target_id, ")
+                    .push_bind_unseparated(default_target_id)
+                    .push_unseparated(")");
+            } else {
+                separated
+                    .push("default_target_id = ")
+                    .push_bind_unseparated(default_target_id);
+            }
         }
         if let Some(context_sharing) = update.context_sharing {
             separated

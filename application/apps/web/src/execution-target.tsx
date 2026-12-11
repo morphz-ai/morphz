@@ -1,4 +1,4 @@
-import { Cloud, Monitor, Server } from "lucide-react";
+import { AppWindow, Cloud, Monitor, Server } from "lucide-react";
 import type {
   ExecutionSnapshot,
   ExecutionTargetSummary,
@@ -27,6 +27,8 @@ export function isCloudSandboxTargetSummary(
 
 export function executionTargetLabel(target?: ExecutionTargetSummary | null) {
   if (!target) return "";
+  if (target.id.startsWith("browser-edge-"))
+    return target.name === "Browser" ? "浏览器" : target.name;
   if (
     target.kind === "in_process_local" ||
     (!target.kind && target.id === "local")
@@ -48,6 +50,7 @@ export function executionTargetKindLabel(
   target?: ExecutionTargetSummary | null,
 ) {
   if (!target) return "执行节点";
+  if (target.id.startsWith("browser-edge-")) return "浏览器";
   if (
     target.kind === "in_process_local" ||
     (!target.kind && target.id === "local")
@@ -103,6 +106,8 @@ export function ExecutionTargetIcon({
   target?: ExecutionTargetSummary | null;
   size?: number;
 }) {
+  if (target?.id.startsWith("browser-edge-"))
+    return <AppWindow size={size} aria-hidden="true" />;
   if (isCloudSandboxTargetSummary(target)) {
     return <Cloud size={size} aria-hidden="true" />;
   }

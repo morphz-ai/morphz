@@ -7,10 +7,10 @@
 
 ### 当前实现
 
-- Web App 为每个登录用户、浏览器配置和普通对话建立工作区。消息经 Session IO v16 携带类型化文件或工作区引用，原话原样保存。处理一律显式使用引用上的执行节点 ID。
-- 浏览器支持按需读文件、列目录、创建、精确编辑和 CSV 汇总。使用已有 `transfer` 和审批把选中的字节流交给另一节点。浏览器历史文件和产物链接可在原浏览器打开、预览、下载。
-- 单页 HTML 产物复用已有不透明来源的预览框，显示净化后的静态内容。独立预览域名、多文件交互应用及 WASM 能力包仍属于后续路线图。
-- 浏览器标签页用 Web Locks 交接。已建立的绑定可在原对话恢复，收任务走 SSE 提示和现有租约。维护请求可在云端休眠时退避。
+- Web App 将「当前浏览器」显示为普通执行节点。相同用户在同一 Agent 的同一会话接入的其他在线浏览器也可以选择。不同浏览器配置各有独立工作区，同一浏览器配置的多个标签页共用一个节点。
+- Runtime 通过会话的默认执行节点路由后续工作。已有默认节点会保留。云端会话没有默认执行节点时，已就绪的当前浏览器可成为默认节点。建立连接或切换默认节点不会重定向已经绑定节点的线程。
+- 文件引用始终携带原执行节点和路径。浏览器支持文件读写、目录读取、精确编辑和隔离 JS/WASM。通过已有的 `transfer` 与审批可以按需移交文件。浏览器保存的文件与多文件 HTML 产物可在持有工作区的浏览器里打开、预览和下载。
+- 浏览器使用 Web Locks 交接工作者，通过 SSE 收到任务提示。节点状态按最近的连接心跳判定，选中的离线节点仍显示离线，其他离线浏览器从选择器中移除。
 
 ---
 
@@ -49,9 +49,9 @@
 
 ---
 
-## 2. 核心架构决策：底层统一 Edge Node + 上层隐式会话绑定
+## 2. 核心架构决策
 
-核心结论：**不把“选做 Edge Node 还是内置 Tool”当成二选一，而是将「底层执行架构」与「上层交互/模型调用层」拆开——底层坚定复用 Edge Node，上层让当前会话隐式感知它，浏览器专属交互再封装为自动绑定它的内置 Tool。**
+浏览器、电脑和云端沙盒使用同一个执行节点选择器和执行任务协议。节点决定工具在哪里运行，线程决定工作如何延续或并行。模型推理与 Runtime 编排仍由原 Agent 承担。
 
 ### 2.1 底层为什么必须复用 Edge Node（`ExecutionTarget`）
 Morphz 现有的 Edge 体系（参见 `morphz/src/edge_node.rs`、`morphz/src/web.rs` 与 `morphz/src/execution_target/dispatcher_and_tools.rs`）已经打磨了完整的远端执行原语，Browser Edge 作为一等 `ExecutionTargetKind::EdgeNode` 接入可直接继承：
@@ -60,28 +60,19 @@ Morphz 现有的 Edge 体系（参见 `morphz/src/edge_node.rs`、`morphz/src/we
 3. **文件链接精准溯源**：依托 `morphz/src/runtime/target_file_links.rs` 的 `target_id` 路径溯源与消息回执，点击气泡里的文件路径可直接定位到对应 Browser Target 并做本端快速打开/预览。
 4. **统一权限与持久语义**：授权、审批升级、`ExecutionJob` 与 `EdgeCommand` 状态机全链路复用，浏览器断连由既有租约与状态收口规则处理，避免多套状态机并存。
 
-### 2.2 上层如何解决“节点来回切换”痛点：`active_browser_target`
+### 2.2 默认节点、发现与线程绑定
 
-为避免把 Browser Edge 塞进默认节点选择器造成用户频频切换，引入独立于 `session.default_target_id` 的会话运行时角色——**当前活跃客户端节点（`active_browser_target`）**：
-
-- **两类角色完全解耦**：
-  - `session.default_target_id`（主力计算节点）：保持为用户的本机 `morphz-edge` 或 Cloud Sandbox，承担编译、Shell 与持久后台任务，**Browser Edge 不抢占此字段**。
-  - `active_browser_target`（当前屏幕伴随节点）：随每次前端发消息请求自动注入，代表“此时此刻发消息的这个浏览器标签页”，**不进入“所有设备”下拉切换列表**，关闭即消失，不污染用户的主力设备视图。
-- **发消息自动附带上下文**：
-  - Web App 经平台投递链路调用 Session IO `POST /api/sessions/:session_id/io/messages`。当前页面已连接 Browser Edge 时，类型化请求携带可选的伴随浏览器绑定（暂称 `client_target_id`）和本次使用的文件引用。重复投递沿用原请求绑定。
-  - Runtime 校验该 `target_id` 的 Principal 归属权与在线状态后，仅对**当前 Turn** 冻结 `active_browser_target` 并注入模型上下文；**不篡改持久化的 `session.default_target_id`**。
-- **行为矩阵**：
-  1. **用户没有任何其他可用节点**：当前浏览器自动作为本轮执行兜底目标（无需手动去下拉框点选，新用户打开网页直接可用）。
-  2. **用户已有本机或云端主力节点**：主力计算仍留在 `default_target`，模型同时感知 `active_browser_target`（可就近读写 OPFS / 本地挂载目录 / 页内预览），按任务性质自然路由或用 `transfer` 落盘预览。
-  3. **同一用户跨设备切换屏幕**：MacBook 发消息时注入 MacBook 的 `client_target_id`，手机端发消息时注入手机端的 `client_target_id`，绝不会把任务错派到另一台已经不用的电脑网页上。
-- **UI 极简呈现**：不在节点切换器里制造冗余选项，仅在输入框旁或工作区顶栏展示轻量状态胶囊（`工作区：OPFS 就绪` / `挂载本地目录`）。
+- 会话选择存入 `session.default_target_id`，切换走现有会话策略接口。显式选择优先于自动默认。首次发送前的「当前浏览器」表示此处可接入，Runtime 会话在实际发送路径创建。
+- 浏览器 ID 由 Principal、Runtime Session 与此浏览器工作区的设备公钥派生。选择器读取该 Principal 和 Session 下新鲜的浏览器连接。其他会话、其他用户和不同 Agent 的浏览器不进入此列表。相同名称的浏览器可用 ID 尾段区分。
+- 浏览器加入或续连不会修改已绑定节点的线程。后续普通操作延续原工作。只有显式并行等既有调度行为会产生独立线程。已存在的文件引用仍按其原节点路由。
+- 选择浏览器时，文件读写和程序执行发生在对应浏览器工作区。浏览器节点只提供已声明的文件和计算能力。需要系统路径、Shell 或持续后台运行时，可以选用支持这些能力的电脑或云端沙盒。
 
 ### 2.3 工具与路由边界表
 
 | 能力类别 | 模型可见的工具接口 | `target` 指定方式 | 底层执行通道 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **文件读/写/改/检索** | `read` / `write` / `edit` / `list_files` / `grep` / `glob` | 无其他节点时默认走 Browser；有主力节点时显式传 `active_browser_target` | Browser Edge Node（`EdgeCommand`） | 受 `target.capabilities` 约束，缺 `exec` 不暴露 Shell |
-| **跨节点文件同步** | 现有 `transfer` | `source` / `destination` 之一填 `active_browser_target` | Runtime 双端 `ArtifactTransfer` 通道 | 打通 Cloud / 本机 ↔ 浏览器目录 |
+| **文件读/写/改/检索** | `read` / `write` / `edit` / `list_files` / `grep` / `glob` | 使用会话默认节点或显式文件引用上的节点 | Browser Edge Node（`EdgeCommand`） | 受 `target.capabilities` 约束，缺 `exec` 不暴露 Shell |
+| **跨节点文件同步** | 现有 `transfer` | `source` / `destination` 填写各文件所属节点 | Runtime 双端 `ArtifactTransfer` 通道 | 打通 Cloud / 本机 ↔ 浏览器目录 |
 | **通用浏览器计算** | `run_program` 执行 JS 或 WASM，用户点击产物链接打开互动预览 | 使用该文件所属的浏览器执行节点 | 复用 Runtime 执行节点任务 | 仅节点实际声明程序运行能力时可用，输入与输出均显式声明 |
 
 ### 2.4 架构总览图
@@ -108,7 +99,7 @@ flowchart TB
     end
 
     subgraph Core["Morphz Runtime (Rust)"]
-        Ingress["消息入口 (解析 default_target + active_browser_target)"]
+        Ingress["消息入口 (使用会话默认节点和文件引用)"]
         Dispatcher["ExecutionTargetDispatcher (capabilities 裁剪与路由)"]
         EdgeStore["EdgeCommand & ExecutionJob 持久队列"]
         Ingress --> Dispatcher
@@ -229,9 +220,9 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
 
 | 模块路径 | 改造内容说明 |
 | :--- | :--- |
-| `application/packages/application/src/runtime.ts`<br>`morphz/src/web_session_io.rs`<br>`morphz/src/session_io/mod.rs` | 将伴随浏览器绑定和文件引用接入类型化投递。Runtime 核验当前 Principal、页面与节点绑定，把它作为本次输入的执行上下文，独立于持久化的 `session.default_target_id`。 |
-| `morphz/src/runtime/handles.rs`（及相关 Turn 构建模块） | 在创建 Turn / Thread 上下文时保留 `active_browser_target` 元信息；当 Session 没有绑定其它可用节点且未启用 `local_enabled` 时，允许将其作为本次 Turn 的默认物理目标兜底（而不固化进 `session.default_target_id`）。 |
-| `morphz/src/execution_target/dispatcher_and_tools.rs` | 增强模型侧工具可见性裁剪：根据当前 `default_target` 与 `active_browser_target` 的 `capabilities` 决定暴露哪些工具；实现浏览器专属内置工具（如 `browser_preview`、`browser_eval`）向 `active_browser_target` 对应 `EdgeNodeBackend` 的透明转发。 |
+| `application/packages/application/src/runtime.ts`<br>`morphz/src/web_session_io.rs`<br>`morphz/src/session_io/mod.rs` | 类型化投递保留文件所属节点和路径。会话默认节点通过原有会话策略接口读写。 |
+| `morphz/src/runtime/handles.rs`（及相关 Turn 构建模块） | 按 Runtime 会话默认节点路由新工作，保留存量线程的节点绑定。 |
+| `morphz/src/execution_target/dispatcher_and_tools.rs` | 按实际执行节点的能力与当前会话授权分发工具，复用原执行节点任务、审批与回执。 |
 | `morphz/src/memory/contract/execution_and_edge.rs` & 存储层 | 为浏览器节点约定标准化 `metadata` 字段（`node_class = "browser"`、`storage_mode`、`local_root_name`、`capability_packs`），并补充离线过期临时浏览器节点与 Target 的**有界定期清理（GC）**机制，防止用户长期使用积累大量僵尸浏览器节点记录。 |
 | `morphz/src/web.rs` / 会话事件流广播 | 在有新的 `EdgeCommand` 入队且目标 Node `node_class == "browser"` 时，向对应会话/用户事件流发出轻量 `edge_command_pending` 通知，避免前端做空轮询。 |
 | `morphz/src/execution_target/`（Phase 3 预留） | 在 `ExecutionTargetRegistration` / 心跳协议中预留可选自定义工具 Schema 宣告位，便于未来浏览器或扩展端动态注册 `browser_dom_*` 等专属工具。 |
@@ -250,7 +241,7 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
   - `tools`：面向 Browser Edge 的执行分发器（包含文件工具适配器、`browser_preview` 与算力包工具适配器）。
 - **Web App UI 轻量化接入**：
   - 输入框沿用原文件条与「添加」入口。工作区提供导出文件、挂载目录和恢复访问。
-  - 侧边栏隔离预览器：识别指向当前 `active_browser_target` 的 `target_id` 文件链接或 `browser_preview` 指令，直接通过独立隔离预览域名实时渲染多文件应用与导出。
+  - 侧边栏隔离预览器：按文件链接的 `target_id` 识别浏览器工作区，直接通过独立隔离预览域名实时渲染多文件应用与导出。
 
 #### 对话中的文件交互
 
@@ -274,7 +265,7 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
 - **交付范围**：
   - 实现 `application/packages/browser-edge` 核心：`Ed25519` 无感配对、多 Tab 单主选举、OPFS 默认主工作区（含拖入与一键导出）、Chromium 可选本地目录挂载（`File System Access API`）、基础文件工具集 + 跨节点 `transfer`；
   - 一步到位接入独立无认证隔离预览域名（部署 `preview-host` 静态壳页 + `MessageChannel` 文件桥接与 Safari 降级，先跑通隔离单页及基础多文件预览）；
-  - Runtime 支持 `client_target_id` 每 Turn 注入 `active_browser_target`、按 `capabilities` 裁剪工具、通过既有事件流触发按需 `claim`，并实现离线临时浏览器节点有界清理。
+  - Runtime 支持当前会话的浏览器执行节点选择，按 `capabilities` 裁剪工具，通过既有事件流触发按需 `claim`。
 - **验收门槛**：
   1. 新用户零安装打开网页，直接让 Agent 生成 HTML/文本至 `/workspace` 并在侧边栏独立隔离域 0ms 打开；
   2. Chrome 桌面端授权本地文件夹后，Agent `write`/`edit` 静默原地改写真实硬盘文件，无下载弹窗；
@@ -285,7 +276,7 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
 - **交付范围**：
   - 上线 `capability-packs` 按需懒加载能力矩阵：隔离 JS Worker、DuckDB-WASM / SQLite-WASM、Pyodide（WASM Python）与多媒体 WebCodecs/Canvas/ffmpeg.wasm，配合 Cache Storage 缓存；
   - 完善多文件 Service Worker 虚拟站点预览闭环（支持带 `fetch("./data.csv")` 的活体微应用增量刷新与导出）；
-  - 封装自动绑定当前 `active_browser_target` 的 `browser_preview` 与隔离 `browser_eval` 内置工具。
+  - 使用 `run_program` 执行隔离 JS/WASM，产物通过执行节点文件链接预览。
 - **验收门槛**：
   1. 懒加载能力包首次调用前，Web App 首屏 JS 增量可控且不下载 WASM 引擎；二次调用命中 Cache Storage 秒开；
   2. 多文件 HTML+CSS+JS 应用可直接读取 OPFS 内本地数据并增量刷新渲染，恶意脚本无法触及主站任何凭据或发起未授权外连。
@@ -303,7 +294,7 @@ Browser Edge 直接运行在用户已登录的 Web App 中，安全边界必须�
 ## 8. 已确认决策与开放问题
 
 ### 已确认方向
-- **底层统一 Edge Node + 上层 `active_browser_target`**：避免来回切节点，同时继承跨节点 `transfer` 与审批流。
+- **统一的执行节点选择器**：浏览器与其他节点沿用会话默认、跨节点 `transfer` 和审批流。
 - **Browser-as-an-Edge-OS（OPFS 主角 + 按需懒加载算力包）**：覆盖 80%–90% 轻量场景，保留隐私与云端零沙盒成本。
 - **独立无认证隔离预览域名（一步到位）**：直接申请并启用独立隔离域、轻量预览宿主与 Service Worker 读文件通道（正式接入需配置 `*.morphzusercontent.com` 的 DNS 和 TLS）。
 

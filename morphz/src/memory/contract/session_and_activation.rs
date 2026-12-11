@@ -253,6 +253,8 @@ pub struct SessionUpdate {
     /// inheritance; `Some(Some(id))` selects one exact Execution Target for
     /// future Dialogue Threads without redirecting already-running work.
     pub default_target_id: Option<Option<String>>,
+    /// An automatic default must preserve a selection made concurrently.
+    pub default_target_if_unset: bool,
     /// `None` leaves the sharing policy unchanged. `Some(sharing)` updates
     /// whether this Session's conversation history participates in sibling
     /// Sessions' automatic Context working sets.

@@ -1332,9 +1332,15 @@ export class RuntimeBridge {
     access: AccessContext,
     active: () => void,
   ) {
-    const { publicKey, firstInputId, ...scope } = sessionPermissionsReadSchema
+    const {
+      publicKey, firstInputId, displayName, preferAsDefault,
+      initialSessionEvaluation, ...scope
+    } = sessionPermissionsReadSchema
       .extend({
         publicKey: z.string().regex(/^[0-9a-f]{64}$/u),
+        displayName: z.string().trim().min(1).max(64).optional(),
+        preferAsDefault: z.boolean().optional(),
+        initialSessionEvaluation: sessionEvaluationDefaultsSchema.optional(),
         firstInputId: z.string().min(1).max(200).optional(),
       })
       .strict()
@@ -1357,7 +1363,11 @@ export class RuntimeBridge {
       scope.conversationId,
       grant.sharedDefault,
     );
-    await this.ensureSession(sessionId);
+    if (initialSessionEvaluation && (
+      this.teamIdentity || access.principalId !== localAccess.principalId ||
+      access.actantId !== localAccess.actantId || !firstInputId
+    )) throw new DomainError("forbidden", "首建会话模型只能由本人设置。");
+    await this.ensureSession(sessionId, initialSessionEvaluation);
     active();
     if ((await authorize(source)).sharedDefault !== grant.sharedDefault)
       throw new DomainError("conflict", "当前对话的发送权限已变化。");
@@ -1365,7 +1375,13 @@ export class RuntimeBridge {
     return await this.request(
       `/api/sessions/${encodeURIComponent(sessionId)}/browser-edge`,
       "POST",
-      { public_key: publicKey },
+      {
+        public_key: publicKey,
+        ...(displayName ? { display_name: displayName } : {}),
+        ...(preferAsDefault && !this.teamIdentity
+          ? { prefer_as_default: true }
+          : {}),
+      },
       access,
     );
   }
@@ -1577,7 +1593,9 @@ export class RuntimeBridge {
     if (targets.session_id !== route.id)
       throw new DomainError("forbidden", "执行节点的会话范围不匹配。");
     const hasEdgeTargets = targets.targets.some(
-      (item) => item.kind === "edge_node" || item.provider_node_id != null,
+      (item) =>
+        !item.id.startsWith("browser-edge-") &&
+        (item.kind === "edge_node" || item.provider_node_id != null),
     );
     const edgeNodesById = hasEdgeTargets
       ? await this.readEdgeNodesById(access)
@@ -12708,7 +12726,10 @@ export class RuntimeBridge {
         return targets.selected_target_id ?? targets.effective_target_id ?? null;
       }
       const rawUserTargets = targets.targets.filter(
-        (target) => target.kind !== "in_process_local" && target.id !== "local",
+        (target) =>
+          target.kind !== "in_process_local" &&
+          target.id !== "local" &&
+          !target.id.startsWith("browser-edge-"),
       );
       if (rawUserTargets.length === 0) {
         return undefined;

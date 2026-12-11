@@ -1015,15 +1015,39 @@ impl Tool for ListTargetsTool {
 
     async fn execute(&self, arguments: &str) -> Result<String, TargetExecutionError> {
         let args: ListTargetsArgs = serde_json::from_str(arguments)?;
-        let targets = self
-            .targets
-            .list_execution_targets(ExecutionTargetFilter {
-                status: args.status,
-                exclude_browser_edge: true,
-                limit: Some(args.limit.unwrap_or(32).min(100)),
-                ..Default::default()
-            })
-            .await?
+        let limit = args.limit.unwrap_or(32).min(100);
+        let principal = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
+        let session = crate::tool::CURRENT_SESSION_ID.try_with(Clone::clone).ok();
+        let mut targets = Vec::new();
+        if let (Some(principal_id), Some(session_id)) = (principal.as_ref(), session) {
+            if args
+                .status
+                .is_none_or(|status| status == ExecutionTargetStatus::Online)
+            {
+                targets = self
+                    .targets
+                    .list_execution_targets(ExecutionTargetFilter {
+                        owner_principal_id: Some(principal_id.clone()),
+                        browser_session_id: Some(session_id),
+                        limit: Some(limit),
+                        ..Default::default()
+                    })
+                    .await?;
+            }
+        }
+        targets.extend(
+            self.targets
+                .list_execution_targets(ExecutionTargetFilter {
+                    owner_principal_is_null: principal.is_none(),
+                    visible_to_principal_id: principal,
+                    status: args.status,
+                    exclude_browser_edge: true,
+                    limit: Some(limit.saturating_sub(targets.len())),
+                    ..Default::default()
+                })
+                .await?,
+        );
+        let targets = targets
             .into_iter()
             .filter(target_visible_to_active_principal)
             .map(|target| {
@@ -1045,8 +1069,13 @@ impl Tool for ListTargetsTool {
                 })
             })
             .collect::<Vec<_>>();
+        let default_target_id = crate::tool::CURRENT_EXECUTION_TARGET_ID
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_EXECUTION_TARGET_ID.into());
         Ok(serde_json::json!({
-            "default_target_id": DEFAULT_EXECUTION_TARGET_ID,
+            "default_target_id": default_target_id,
             "targets": targets
         })
         .to_string())

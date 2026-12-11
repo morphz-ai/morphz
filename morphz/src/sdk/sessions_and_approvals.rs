@@ -122,14 +122,15 @@ impl MorphzSdk {
     ) -> SdkResult<SessionRecord> {
         self.authorize_session(principal_id, session_id).await?;
         if let Some(Some(target_id)) = update.default_target_id.as_ref() {
-            if crate::browser_edge::is_browser_edge(target_id) {
+            let target = self
+                .inspect_execution_target(principal_id, target_id)
+                .await?;
+            if !crate::browser_edge::accepts_session(&target, session_id) {
                 return Err(SdkError::new(
-                    SdkErrorCode::InvalidArgument,
-                    "Browser Edge is available through workspace references",
+                    SdkErrorCode::NotFound,
+                    "Execution Target is unavailable in this Session",
                 ));
             }
-            self.inspect_execution_target(principal_id, target_id)
-                .await?;
         }
         self.runtime
             .update_session(session_id, update)
@@ -178,6 +179,7 @@ impl MorphzSdk {
                     permission_mode: None,
                     sandbox_mode: None,
                     default_target_id: None,
+                    default_target_if_unset: false,
                     context_sharing: None,
                 },
             )

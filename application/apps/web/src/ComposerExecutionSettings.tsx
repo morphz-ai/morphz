@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
+  AppWindow,
   ChevronDown,
   Cloud,
   FolderKey,
@@ -29,6 +30,8 @@ export type ComposerExecutionSettingsProps = {
   continuation?: boolean;
   cloudWorkspace?: boolean;
   runtimeConnected?: boolean;
+  browserAvailable?: boolean;
+  currentBrowserTargetId?: string;
   onConfigureModels?(): void;
   onOpenConnection?(): void;
   onAddExecutionNode?(): void;
@@ -62,6 +65,8 @@ export function ComposerExecutionSettings({
   continuation = false,
   cloudWorkspace = false,
   runtimeConnected = true,
+  browserAvailable = false,
+  currentBrowserTargetId,
   onConfigureModels,
   onOpenConnection,
   onAddExecutionNode,
@@ -74,8 +79,22 @@ export function ComposerExecutionSettings({
 }: ComposerExecutionSettingsProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
-  const [targetControls, setTargetControls] =
+  const [loadedTargetControls, setTargetControls] =
     useState<ComposerTargetControls | null>(null);
+  const showingBrowserBeforeSelection =
+    browserAvailable &&
+    (!loadedTargetControls || loadedTargetControls.targets.length === 0);
+  const targetControls = showingBrowserBeforeSelection
+    ? {
+        displayLabel: "当前浏览器",
+        selectedIsCloud: false,
+        selectedIsBrowser: true,
+        selectedOnline: Boolean(currentBrowserTargetId),
+        disabled: false,
+        targets: [],
+        onSelect() {},
+      }
+    : loadedTargetControls;
   const evaluationRef = useRef(evaluation);
   evaluationRef.current = evaluation;
   const onSettingsOpen = useCallback(
@@ -149,10 +168,16 @@ export function ComposerExecutionSettings({
           singleChoice
           align="end"
           onOpenChange={setTargetOpen}
-          description="选择后续消息默认在哪台电脑或云端沙盒执行，点击立即切换。"
+          description="选择后续工作使用的执行节点。进行中的工作继续使用原节点。"
           triggerIcon={
             <>
-              {targetControls.selectedIsCloud ? (
+              {targetControls.selectedIsBrowser ? (
+                <AppWindow
+                  className="composer-target-icon"
+                  data-online={targetControls.selectedOnline}
+                  aria-hidden="true"
+                />
+              ) : targetControls.selectedIsCloud ? (
                 <Cloud
                   className="composer-target-icon"
                   data-online={targetControls.selectedOnline}
@@ -186,7 +211,13 @@ export function ComposerExecutionSettings({
                 ]
                   .filter(Boolean)
                   .join(" · ") || undefined,
-              icon: target.isCloud ? (
+              icon: target.isBrowser ? (
+                <AppWindow
+                  className="composer-target-icon"
+                  data-online={target.online}
+                  aria-hidden="true"
+                />
+              ) : target.isCloud ? (
                 <Cloud
                   className="composer-target-icon"
                   data-online={target.online}
@@ -346,6 +377,8 @@ export function ComposerExecutionSettings({
             disabled={disabled}
             continuation={continuation}
             cloudWorkspace={cloudWorkspace}
+            browserAvailable={browserAvailable}
+            currentBrowserTargetId={currentBrowserTargetId}
             directoryCount={directoryCount}
             directoryReady={directoryReady}
             directoryControls={permissionControls}
