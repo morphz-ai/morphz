@@ -4,6 +4,7 @@ import {
   openInput,
   composerAction,
   openComposerMedia,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 import {
@@ -159,10 +160,7 @@ test("工作页面板键盘与外部点击边界正确，窄窗和空记录不�
   page,
 }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   // Workbench restores its last app. This case exercises the unassociated
   // launcher, not whichever Script/Reader a preceding test left open.
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();

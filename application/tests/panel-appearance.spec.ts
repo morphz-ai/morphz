@@ -40,6 +40,12 @@ test("搜索与通知在四主题亮暗模式下保持清爽中性色、可读�
       const search = page.getByRole("dialog", { name: "搜索资料" });
       const field = page.getByLabel("全文搜索");
       await expect(field).toBeFocused();
+      await expect(field).toHaveCSS("outline-style", "none");
+      const controlsBox = (
+        await search.locator(".workspace-search-controls").boundingBox()
+      )!;
+      const fieldBox = (await field.boundingBox())!;
+      expect(fieldBox.width).toBeGreaterThan(controlsBox.width * 0.78);
       expect(
         (await search.getByLabel("搜索项目范围").boundingBox())!.width,
       ).toBeLessThan(150);

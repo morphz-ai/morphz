@@ -2,15 +2,13 @@ import {
   composerAction,
   openExchangeReading,
   openInput,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 async function launcher(page: Page) {
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const home = page.getByRole("button", {
     name: "返回工作空间",
     exact: true,
@@ -212,10 +210,7 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
     await expect(page.locator(".exchange-panel > .conversation")).toBeHidden();
   };
   await content();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "继续打开：空间原文", exact: true })
@@ -384,10 +379,7 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
     path: "test-results/application-workspace.png",
     animations: "disabled",
   });
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "工作台", exact: true }),
@@ -426,10 +418,7 @@ test("独立应用界面拒绝宿主访问、外连和越权命令", async ({ pa
     buffer: Buffer.from(JSON.stringify(manifest)),
   });
   await page.getByRole("button", { name: "允许并安装" }).click();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: `${manifest.title} ${manifest.version}` })

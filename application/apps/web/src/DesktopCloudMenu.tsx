@@ -1,12 +1,11 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Check,
-  ChevronRight,
   Copy,
   ExternalLink,
+  LogOut,
   Monitor,
   Plus,
-  SlidersHorizontal,
 } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { copyText } from "./clipboard-text.js";
@@ -72,6 +71,8 @@ export function DesktopCloudMenu({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [confirmLogoutId, setConfirmLogoutId] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   const normalizedAccounts = useMemo<DesktopCloudAccountSummary[]>(() => {
     if (Array.isArray(state?.accounts) && state.accounts.length > 0) {
@@ -156,6 +157,31 @@ export function DesktopCloudMenu({
     return ok;
   }
 
+  async function logoutAccount(accountId: string) {
+    if (!cloudBridge) return false;
+    const removingActive = isCloudMode && activeId === accountId;
+    const ok = await runAction(async () => {
+      if (removingActive) {
+        clearStartupScopeHint();
+        writeDesktopCloudModeHint("local");
+      }
+      await cloudBridge.logout(accountId);
+    }, "退出账号失败。");
+    if (ok) {
+      setConfirmLogoutId(null);
+      requestAnimationFrame(() => {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const target =
+          panel.querySelector<HTMLElement>(
+            '[role="radio"][aria-checked="true"]:not(:disabled), button:not(:disabled)',
+          ) ?? panel.closest<HTMLElement>("[data-slot='popover']");
+        target?.focus({ preventScroll: true });
+      });
+    }
+    return ok;
+  }
+
   const triggerLabel = isLoggingIn
     ? "正在登录云端…"
     : inviteRequired
@@ -191,10 +217,11 @@ export function DesktopCloudMenu({
         if (!open) {
           setActionError("");
           setCopiedUrl(false);
+          setConfirmLogoutId(null);
         }
       }}
       content={(close) => (
-        <div className="desktop-cloud-panel">
+        <div ref={panelRef} className="desktop-cloud-panel">
           {state?.loginFlow ? (
             <>
               <div className="desktop-cloud-intro">
@@ -372,48 +399,92 @@ export function DesktopCloudMenu({
                 {normalizedAccounts.map((item) => {
                   const checked = isCloudMode && activeId === item.id;
                   const needsInvite = item.account.inviteRequired;
+                  const confirming = confirmLogoutId === item.id;
                   return (
-                    <Button
+                    <div
                       key={item.id}
-                      unstyled
-                      role="radio"
-                      aria-checked={checked}
-                      className="desktop-cloud-mode-option"
-                      disabled={busy}
-                      onClick={() => {
-                        if (needsInvite) {
-                          close();
-                          onOpenSettings();
-                          return;
-                        }
-                        if (checked) {
-                          close();
-                          return;
-                        }
-                        void switchToAccount(item.id, close);
+                      className="desktop-cloud-mode-row"
+                      data-checked={checked ? "true" : undefined}
+                      data-confirming={confirming ? "true" : undefined}
+                      onMouseLeave={() => {
+                        if (confirming && !busy) setConfirmLogoutId(null);
                       }}
                     >
-                      <CloudWorkspaceIcon
-                        size={16}
-                        className="desktop-cloud-mode-icon shrink-0"
-                      />
-                      <span className="desktop-cloud-mode-copy">
-                        <strong>@{item.account.githubLogin}</strong>
-                        <small>
-                          {needsInvite
-                            ? "待激活 · 前往填写邀请码"
-                            : "云端 · 多端同步"}
-                        </small>
-                      </span>
-                      {checked && (
-                        <Check
-                          size={14}
-                          strokeWidth={2.2}
-                          className="desktop-cloud-mode-check shrink-0"
-                          aria-hidden="true"
+                      <Button
+                        unstyled
+                        role="radio"
+                        aria-checked={checked}
+                        className="desktop-cloud-mode-option"
+                        disabled={busy}
+                        onClick={() => {
+                          setConfirmLogoutId(null);
+                          if (needsInvite) {
+                            close();
+                            onOpenSettings();
+                            return;
+                          }
+                          if (checked) {
+                            close();
+                            return;
+                          }
+                          void switchToAccount(item.id, close);
+                        }}
+                      >
+                        <CloudWorkspaceIcon
+                          size={16}
+                          className="desktop-cloud-mode-icon shrink-0"
                         />
-                      )}
-                    </Button>
+                        <span className="desktop-cloud-mode-copy">
+                          <strong>@{item.account.githubLogin}</strong>
+                          <small>
+                            {needsInvite
+                              ? "待激活 · 前往填写邀请码"
+                              : "云端 · 多端同步"}
+                          </small>
+                        </span>
+                        {checked && !confirming && (
+                          <Check
+                            size={14}
+                            strokeWidth={2.2}
+                            className="desktop-cloud-mode-check shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </Button>
+                      <div className="desktop-cloud-row-trailing">
+                        {confirming ? (
+                          <Button
+                            unstyled
+                            className="desktop-cloud-logout-confirm"
+                            aria-label={`确认退出 @${item.account.githubLogin}`}
+                            disabled={busy}
+                            onClick={() => {
+                              void logoutAccount(item.id);
+                            }}
+                          >
+                            确认退出
+                          </Button>
+                        ) : (
+                          <Button
+                            unstyled
+                            className="desktop-cloud-logout-trigger"
+                            aria-label={`退出 @${item.account.githubLogin}`}
+                            title={`退出 @${item.account.githubLogin}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setActionError("");
+                              setConfirmLogoutId(item.id);
+                            }}
+                          >
+                            <LogOut
+                              size={13}
+                              strokeWidth={1.85}
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
                   );
                 })}
 
@@ -424,6 +495,7 @@ export function DesktopCloudMenu({
                   className="desktop-cloud-mode-option"
                   disabled={busy}
                   onClick={() => {
+                    setConfirmLogoutId(null);
                     if (!isCloudMode) {
                       close();
                       return;
@@ -462,13 +534,14 @@ export function DesktopCloudMenu({
                 unstyled
                 className="desktop-cloud-action"
                 disabled={busy}
-                onClick={() =>
+                onClick={() => {
+                  setConfirmLogoutId(null);
                   void runAction(async () => {
                     clearStartupScopeHint();
                     writeDesktopCloudModeHint("cloud");
                     await cloudBridge.startLogin({ prompt: "select_account" });
-                  }, "未能发起云端登录。")
-                }
+                  }, "未能发起云端登录。");
+                }}
               >
                 <Plus
                   size={14}
@@ -477,29 +550,6 @@ export function DesktopCloudMenu({
                   aria-hidden="true"
                 />
                 <span className="desktop-cloud-action-label">添加账号</span>
-              </Button>
-              <Button
-                unstyled
-                className="desktop-cloud-action"
-                disabled={busy}
-                onClick={() => {
-                  close();
-                  onOpenSettings();
-                }}
-              >
-                <SlidersHorizontal
-                  size={14}
-                  strokeWidth={1.85}
-                  className="desktop-cloud-action-icon"
-                  aria-hidden="true"
-                />
-                <span className="desktop-cloud-action-label">云端设置</span>
-                <ChevronRight
-                  size={13}
-                  strokeWidth={1.85}
-                  className="desktop-cloud-action-chevron"
-                  aria-hidden="true"
-                />
               </Button>
             </>
           )}

@@ -3,7 +3,7 @@ import {
   test,
   mockPlatformConversation,
 } from "./platform-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import { conversationRuntimeSchema } from "../packages/core/src/conversation.js";
 
 const stamp = "2026-10-16T04:00:00Z";
@@ -34,10 +34,7 @@ test("收起入口跟随真实形状的运行、并行、等待、重试、审�
       writes++;
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   await input.fill("TEST 原草稿仍在，不要发送");

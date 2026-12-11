@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { openInput } from "./interaction-helpers.js";
+import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import { mockPlatformConversation } from "./platform-conversation-fixture.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 
@@ -25,8 +25,7 @@ test("底栏仅一行；普通范围不弹空菜单，执行设置与媒体菜�
     }),
   );
   await page.goto("/");
-  const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   // A previously open document is a real association. Exercise the implicit
   // desk here, not whichever document another integration test left active.
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();

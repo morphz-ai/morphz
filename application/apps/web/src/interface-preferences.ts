@@ -17,7 +17,32 @@ export type InterfacePreferences = {
   butterflyScale: number;
   backdropIntensity: number;
   sendShortcut: "enter" | "mod-enter";
+  sidebarApplications?: string[];
+  sidebarExpandedApps?: Record<string, boolean>;
 };
+
+function sanitizeSidebarApplications(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || seen.has(item)) continue;
+    seen.add(item);
+    result.push(item);
+  }
+  return result;
+}
+
+function sanitizeSidebarExpandedApps(
+  value: unknown,
+): Record<string, boolean> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
+  );
+  return Object.fromEntries(entries);
+}
 
 export function interfacePreferences(value: unknown): InterfacePreferences {
   const p =
@@ -44,6 +69,8 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
           ) * 100,
         ) / 100
       : BACKDROP_INTENSITY_DEFAULT;
+  const sidebarApplications = sanitizeSidebarApplications(p.sidebarApplications);
+  const sidebarExpandedApps = sanitizeSidebarExpandedApps(p.sidebarExpandedApps);
   return {
     appearance:
       p.appearance === "light" || p.appearance === "dark"
@@ -69,6 +96,8 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
     butterflyScale,
     backdropIntensity,
     sendShortcut: p.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
+    ...(sidebarApplications !== undefined ? { sidebarApplications } : {}),
+    ...(sidebarExpandedApps !== undefined ? { sidebarExpandedApps } : {}),
   };
 }
 

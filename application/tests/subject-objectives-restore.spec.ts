@@ -6,7 +6,7 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { navigateWorkspace, openInput } from "./interaction-helpers.js";
+import {navigateWorkspace, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import { arrangementTime } from "../apps/web/src/subject-schedules-model.js";
 
@@ -536,10 +536,7 @@ test("活动首页直接显示真实目标，跨工作面及无执行目标不�
   await expect(heading).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Space");
   await expect(heading).toHaveAttribute("aria-expanded", "false");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await expect(related).toBeVisible();
   await expect(empty).toBeVisible();
   await page

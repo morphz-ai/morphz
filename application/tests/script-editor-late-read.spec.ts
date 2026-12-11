@@ -4,6 +4,7 @@ import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
 import { observeScriptSnapshotReads } from "./script-browser-read-proof.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("实际精确正文迟到时，已切换条目的正文、焦点与未保存草稿不被旧响应覆盖", async ({
   page,
@@ -44,10 +45,7 @@ test("实际精确正文迟到时，已切换条目的正文、焦点与未保�
   }
   const snapshots = observeScriptSnapshotReads(page);
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })

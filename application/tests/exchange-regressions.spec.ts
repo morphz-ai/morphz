@@ -17,14 +17,12 @@ import {
   openInput,
   composerAction,
   openComposerMedia,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
 });
 

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("浏览器状态由push更新，空闲零IPC读取，旧guest/乱序和迟到恢复不能覆盖当前页面", async ({
   page,
@@ -113,10 +114,7 @@ test("浏览器状态由push更新，空闲零IPC读取，旧guest/乱序和迟�
     };
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
   const address = page.getByRole("textbox", { name: "网站地址" });

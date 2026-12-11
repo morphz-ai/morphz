@@ -9,7 +9,11 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import {
+  openAppShortcutMenuItem,
+  openInput,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import { applicationIdentities } from "../apps/web/src/application-identity.js";
 
@@ -22,10 +26,7 @@ const draft = "TEST 应用图标验证：原工作面草稿保留，不发送。
 
 async function openWorkbench(page: Page) {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航", exact: true })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
     page.getByRole("list", { name: "应用列表", exact: true }),
@@ -158,13 +159,12 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const panel = await openLauncher(page);
-  const readerEntry = panel.getByRole("listitem").filter({
-    has: page.getByRole("button", { name: "打开阅读", exact: true }),
-  });
-  await readerEntry.hover();
-  await readerEntry
-    .getByRole("button", { name: "固定到 Dock：阅读", exact: true })
-    .click();
+  await expect(panel.locator(".application-dock-pin")).toHaveCount(0);
+  await openAppShortcutMenuItem(
+    page,
+    panel.getByRole("button", { name: "打开阅读", exact: true }),
+    "固定到 Dock",
+  );
   await page.keyboard.press("Escape");
   const baselineArt = new Map<string, Awaited<ReturnType<typeof artwork>>>();
   const baselineMarks = new Map<
@@ -395,31 +395,20 @@ test("原中文名称和Tab／Escape／键盘固定可达；刷新保留图标�
   await page.mouse.move(1, 1);
   await expect(panel).toBeFocused();
   await expect(panel).toHaveCSS("outline-style", "none");
-  for (const pin of await panel.locator(".application-dock-pin").all())
-    await expect(pin).toHaveCSS("opacity", "0");
+  await expect(panel.locator(".application-dock-pin")).toHaveCount(0);
   await page.keyboard.press("Tab");
-  await expect(
-    panel.getByRole("button", { name: "打开浏览器", exact: true }),
-  ).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(
-    panel.getByRole("button", { name: "从 Dock 移除：浏览器", exact: true }),
-  ).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(
-    panel.getByRole("button", { name: "打开阅读", exact: true }),
-  ).toBeFocused();
-  await page.keyboard.press("Tab");
-  const pin = panel.getByRole("button", {
-    name: "固定到 Dock：阅读",
+  const readerLaunch = panel.getByRole("button", {
+    name: "打开阅读",
     exact: true,
   });
-  await expect(pin).toBeFocused();
-  await expect(pin).toHaveCSS("opacity", "1");
-  await pin.press("Enter");
-  await expect(
-    panel.getByRole("button", { name: "从 Dock 移除：阅读", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await readerLaunch.focus();
+  await expect(readerLaunch).toBeFocused();
+  await page.keyboard.press("Shift+F10");
+  const pinMenu = page.locator('[data-app-shortcut-menu="true"]');
+  await expect(pinMenu).toBeVisible();
+  await pinMenu
+    .getByRole("menuitem", { name: "固定到 Dock", exact: true })
+    .press("Enter");
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("button", { name: "全部应用", exact: true }),
@@ -439,15 +428,11 @@ test("原中文名称和Tab／Escape／键盘固定可达；刷新保留图标�
   await expectBox(shortcut, 32);
   await expectBox(shortcut.locator("svg"), 22);
   const restored = await openLauncher(page);
-  const remove = restored.getByRole("button", {
-    name: "从 Dock 移除：阅读",
-    exact: true,
-  });
-  await remove.focus();
-  await page.keyboard.press("Space");
-  await expect(
-    restored.getByRole("button", { name: "固定到 Dock：阅读", exact: true }),
-  ).toHaveAttribute("aria-pressed", "false");
+  await openAppShortcutMenuItem(
+    page,
+    restored.getByRole("button", { name: "打开阅读", exact: true }),
+    "从 Dock 移除",
+  );
   await page.keyboard.press("Escape");
   await expect(shortcut).toHaveCount(0);
   const browserTile = page.getByRole("button", {
@@ -455,6 +440,8 @@ test("原中文名称和Tab／Escape／键盘固定可达；刷新保留图标�
     exact: true,
   });
   await browserTile.focus();
+  await page.keyboard.press("Tab");
+  // Tab visits the tile's quiet "…" management menu trigger before moving to the next app tile.
   await page.keyboard.press("Tab");
   const readerTile = page.getByRole("button", {
     name: `${readerApplication.title} ${readerApplication.version}`,
@@ -517,10 +504,7 @@ for (const { app, identity } of applications.filter(
       path: info.outputPath(`application-${identity}-tab-16px.png`),
       fullPage: true,
     });
-    await page
-      .getByRole("navigation", { name: "主导航", exact: true })
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
+    await openWorkspaceDesk(page);
     // The navigation item retains the active app; return to the exact original
     // launcher surface before reading that surface's independently scoped draft.
     const home = page.getByRole("button", { name: "应用启动台", exact: true });

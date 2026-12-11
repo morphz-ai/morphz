@@ -94,7 +94,10 @@ test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不�
   const selected = page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "对话", exact: true });
-  const other = page.getByRole("button", { name: "工作台", exact: true });
+  const other = page
+    .getByRole("navigation", { name: "主导航" })
+    .locator(".sidebar-app-trigger")
+    .nth(1);
   const initial = await selected.boundingBox();
   for (const mode of ["light", "dark"]) {
     const selections = new Set<string>();
@@ -131,7 +134,7 @@ test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不�
       expect(hoveredPaint.contrast).toBeGreaterThanOrEqual(4.5);
       selections.add(JSON.stringify(selectedPaint.background));
       const metadata = side.locator(
-        ".space-label, .profile-status > span:last-child",
+        ".sidebar-app-count, .profile-status > span:last-child",
       );
       expect(await metadata.count()).toBeGreaterThanOrEqual(2);
       for (const label of await metadata.all()) {

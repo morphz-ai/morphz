@@ -10,6 +10,7 @@ import {
   openInput,
   openExecutionPanel,
   openExchangeReading,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 import { applicationTokenHeader } from "../packages/core/src/application-names.js";
@@ -443,7 +444,7 @@ test("首位对话与工作台共享历史，场景草稿可恢复且没有全�
   const nav = page.getByRole("navigation", { name: "主导航" });
   await expect(nav.getByRole("button").first()).toHaveText("对话");
   await expect(page.getByRole("region", { name: "当前对话" })).toBeVisible();
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await (await openInput(page)).fill("未发送的工作台草稿");
   await nav.getByRole("button", { name: "对话", exact: true }).click();
   await expect(page).toHaveTitle("对话 — Morphz");
@@ -456,7 +457,7 @@ test("首位对话与工作台共享历史，场景草稿可恢复且没有全�
     "全局讨论，独立保存",
   );
   await box.fill("全局待发送草稿");
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await expect(await openInput(page)).toHaveValue("未发送的工作台草稿");
   await openExchangeReading(page);
   // A restored object can scope the workbench history; explicitly inspect the shared history.
@@ -473,7 +474,13 @@ test("首位对话与工作台共享历史，场景草稿可恢复且没有全�
   await page.reload();
   await expect(await openInput(page)).toHaveValue("全局待发送草稿");
   await expect(
-    nav.getByRole("button", { name: /新建.*对话|新对话/ }),
+    nav.getByRole("button", { name: /^新建对话$|^新对话$/ }),
+  ).toHaveCount(0);
+  await expect(
+    nav
+      .locator(".sidebar-app-item")
+      .first()
+      .getByRole("button", { name: /新建.*对话|新对话/ }),
   ).toHaveCount(0);
   await expect(page.getByRole("log")).toContainText("全局讨论，独立保存");
   await page.screenshot({ path: "test-results/global-dialogue.png" });

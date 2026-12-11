@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
 import type { ReadingSection } from "../packages/core/src/reader.js";
 import { openLibrary } from "./application-helpers.js";
-import { openInput } from "./interaction-helpers.js";
+import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 
 // Real Runtime Profile, five SQL stores, Host, SSE and mounted production UI.
 // These tests never submit input or invoke a language model.
@@ -103,10 +103,7 @@ test("Reader真实外部标注通知重读打开面板，不换正文DOM、选�
     fixture.options,
   )) as { contentId: string };
   await page.goto(fixture.origin);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -205,10 +202,7 @@ test("Browser已打开收藏列表消费真实外部提交，不导航或发起�
   page,
 }) => {
   await page.goto(fixture.origin);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })

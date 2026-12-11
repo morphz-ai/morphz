@@ -3,6 +3,34 @@ import type { ApplicationCatalogEntry } from "../../../packages/core/src/applica
 /** Application identity is independent of the host's selected accent palette.
  * An installed author's own image always takes precedence over bundled art. */
 export const applicationIdentities = {
+  dialogue: {
+    id: "morphz.dialogue",
+    view: "objects",
+    field: ["#2ea9df", "#1a6fc4"],
+    foreground: ["#ffffff", "#d2f0ff"],
+    symbol: ["#1b7fd0", "#7cd4fb"],
+  },
+  inbox: {
+    id: "morphz.inbox",
+    view: "objects",
+    field: ["#e55f7c", "#c2355a"],
+    foreground: ["#ffffff", "#ffd9e2"],
+    symbol: ["#cf3f64", "#ff9bb1"],
+  },
+  objects: {
+    id: "morphz.objects",
+    view: "objects",
+    field: ["#4f6df5", "#3549c7"],
+    foreground: ["#ffffff", "#dde4ff"],
+    symbol: ["#3f58dc", "#98abff"],
+  },
+  projects: {
+    id: "morphz.projects",
+    view: "objects",
+    field: ["#28a86b", "#177c4e"],
+    foreground: ["#ffffff", "#cff5e1"],
+    symbol: ["#1b8a57", "#7fe0b0"],
+  },
   terminal: {
     id: "morphz.terminal",
     view: "terminal",

@@ -1,7 +1,12 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { openLibrary } from "./application-helpers.js";
-import { openExchangeReading, openInput } from "./interaction-helpers.js";
+import {
+  openExchangeReading,
+  openInput,
+  openWorkspaceDesk,
+  navigateWorkspace,
+} from "./interaction-helpers.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 
@@ -134,10 +139,7 @@ test("创建入口共用输入框：保留草稿、无需填表、未提交不�
   ).toEqual(initialDeliveries);
   await page.screenshot({ path: "test-results/agent-first-composer.png" });
   await page.getByLabel("收起 AI 输入框").click();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
 });
 
 test("事项意图按空间保存；本机保存失败留草稿，未连接不冒充创建", async ({
@@ -157,7 +159,7 @@ test("事项意图按空间保存；本机保存失败留草稿，未连接不�
   const input = page.getByLabel("AI 输入内容");
   const body = "先记下核对宣传文案这件事，由我处理，不要执行";
   await input.fill(body);
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await openInput(page);
   await expect(input).not.toHaveValue(body);
   await nav.getByRole("button", { name: /^事项/ }).click();
@@ -277,12 +279,7 @@ test("关联跟随当前视图和事项，只作用于新输入，不切换持�
     savedInputs.push(recorded);
   };
   for (const label of ["对话", "事项", "工作台"] as const) {
-    await nav
-      .getByRole("button", {
-        name: label === "事项" ? /^事项/ : label,
-        exact: label !== "事项",
-      })
-      .click();
+    await navigateWorkspace(page, label === "事项" ? /^事项/ : label);
     await openInput(page);
     await expect(
       page.locator(

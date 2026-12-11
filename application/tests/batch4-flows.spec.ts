@@ -15,6 +15,7 @@ import { conversationRuntimeSchema } from "../packages/core/src/conversation.js"
 import { openLibrary } from "./application-helpers.js";
 import { humanTask, seedLibraryArtifact } from "./artifact-fixtures.js";
 import { mockPlatformConversation, test } from "./platform-conversation-fixture.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE) {
   test.use({
@@ -26,10 +27,7 @@ if (process.env.MORPHZ_TEST_BROWSER_EXECUTABLE) {
 
 async function openReaderLibrary(page: Page) {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
@@ -46,10 +44,7 @@ async function openReaderLibrary(page: Page) {
 
 async function openScriptStudio(page: Page) {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();

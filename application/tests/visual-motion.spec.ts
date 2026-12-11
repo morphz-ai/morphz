@@ -3,6 +3,7 @@ import {
   openInput,
   composerAction,
   openExchangeReading,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 import { seedLibraryArtifact } from "./artifact-fixtures.js";
@@ -154,7 +155,7 @@ test("减少动态、减少透明和增强对比度保持所有操作及文本�
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   const input = await openInput(page);
   await input.fill("减少动态效果仍可以正常工作");
   const history = await openExchangeReading(page);

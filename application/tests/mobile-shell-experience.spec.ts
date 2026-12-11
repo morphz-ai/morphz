@@ -154,11 +154,14 @@ test.describe("移动端全新浏览与交互体验", () => {
     });
     await menuTrigger.tap();
     await expect(sidebar).toBeVisible();
-    for (const label of ["对话", "事项", "内容库", "工作台", "项目"]) {
+    for (const label of ["对话", "事项", "内容库", "项目"]) {
       await expect(
         sidebar
           .getByRole("navigation", { name: "主导航" })
-          .getByRole("button", { name: label === "事项" ? /^事项/ : label }),
+          .getByRole("button", {
+            name: label === "事项" ? /^事项/ : label,
+            exact: label !== "事项",
+          }),
       ).toBeVisible();
     }
     await expect(sidebar.locator(".sidebar-bottom")).toBeVisible();
@@ -372,9 +375,13 @@ test.describe("移动端全新浏览与交互体验", () => {
       expect(splashState.scrimBgImage).toContain(
         `linear-gradient(${expectedRgb} 0px`,
       );
-      expect(splashState.scrimBgImage).toContain("56px)");
+      expect(splashState.scrimBgImage).toContain(
+        mode === "dark" ? "116px)" : "84px)",
+      );
       expect(splashState.scrimBgImage).toMatch(/linear-gradient\((?:0deg|to top)/);
-      expect(splashState.scrimBgImage).toContain("68px)");
+      expect(splashState.scrimBgImage).toContain(
+        mode === "dark" ? "144px)" : "168px)",
+      );
       expect(splashState.scrimBgImage).toContain("radial-gradient(");
       expect(splashState.manifestHref).toBe("/assets/pwa/manifest-v1.webmanifest");
       expect(splashState.touchIconHref).toBe("/assets/pwa/apple-touch-icon.png");

@@ -260,7 +260,7 @@ test("分隔条可键盘调整，图标导航仍可辨认并打开项目、搜�
     1,
   );
   const nav = page.getByRole("navigation", { name: "主导航", exact: true });
-  await expect(nav.getByRole("button")).toHaveCount(5);
+  await expect(nav.locator(".sidebar-app-trigger")).toHaveCount(4);
   const logo = sidebar(page).locator(".wordmark .brand-mark");
   await expect(logo).toHaveCount(1);
   await expect(logo).toHaveCSS("width", "32px");
@@ -272,7 +272,7 @@ test("分隔条可键盘调整，图标导航仍可辨认并打开项目、搜�
   expect(
     Math.abs(logoBounds.x + logoBounds.width / 2 - railCenter),
   ).toBeLessThanOrEqual(1);
-  for (const name of ["对话", /^事项(?: \d+)?$/, "内容库", "工作台", "项目"]) {
+  for (const name of ["对话", /^事项(?: \d+)?$/, "内容库", "项目"]) {
     const button = nav.getByRole("button", { name, exact: true });
     await expect(button).toBeInViewport();
     const icon = button.locator("svg");
@@ -396,9 +396,9 @@ test("分隔条可键盘调整，图标导航仍可辨认并打开项目、搜�
   await page.keyboard.press("End");
   await expectWidth(page, 360);
   await expect(page.locator(".app")).not.toHaveClass(/sidebar-compact/);
-  for (const button of await nav.getByRole("button").all()) {
-    await expect(button.locator("svg")).toHaveCSS("width", "17px");
-    await expect(button.locator("svg")).toHaveCSS("height", "17px");
+  for (const button of await nav.locator(".sidebar-app-trigger").all()) {
+    await expect(button.locator("svg")).toHaveCSS("width", "18px");
+    await expect(button.locator("svg")).toHaveCSS("height", "18px");
   }
   await expect(logo).toHaveCSS("width", "23px");
   await expect(logo).toHaveCSS("height", "25px");

@@ -6,6 +6,7 @@ import {
 import type { BookmarkOperation } from "../packages/core/src/bookmarks.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 // The center is shared across specs. Do not leave this fixture's immersive
 // browser selected for unrelated dialog/launcher tests in fresh windows.
@@ -53,7 +54,7 @@ async function browser(page: Page) {
     };
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   if (await page.getByRole("textbox", { name: "网站地址" }).count()) return;
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();

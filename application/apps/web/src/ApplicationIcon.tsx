@@ -75,7 +75,114 @@ function ApplicationEmblem({ identity }: { identity: ApplicationIdentity }) {
         </linearGradient>
       </defs>
       <rect width="64" height="64" rx="16" fill={`url(#${field})`} />
-      {identity === "terminal" ? (
+      {identity === "dialogue" ? (
+        <>
+          <path
+            d="M27 16h16a8 8 0 0 1 8 8v10a8 8 0 0 1-8 8h-3l-6 5v-5h-7a8 8 0 0 1-8-8V24a8 8 0 0 1 8-8Z"
+            fill={palette.foreground[1]}
+          />
+          <path
+            d="M19 22h17a8 8 0 0 1 8 8v10a8 8 0 0 1-8 8H24l-7 5v-5a8 8 0 0 1-6-7.7V30a8 8 0 0 1 8-8Z"
+            fill={palette.foreground[0]}
+          />
+          <circle cx="22.5" cy="35" r="2.2" fill={palette.field[1]} />
+          <circle cx="29.5" cy="35" r="2.2" fill={palette.field[1]} />
+          <circle cx="36.5" cy="35" r="2.2" fill={palette.field[1]} />
+        </>
+      ) : identity === "inbox" ? (
+        <>
+          <rect
+            x="14"
+            y="14"
+            width="36"
+            height="36"
+            rx="8"
+            fill={palette.foreground[1]}
+          />
+          <path
+            d="M14 33h10.5a3.5 3.5 0 0 1 3.1 1.9 5 5 0 0 0 8.8 0 3.5 3.5 0 0 1 3.1-1.9H50v9a8 8 0 0 1-8 8H22a8 8 0 0 1-8-8v-9Z"
+            fill={palette.foreground[0]}
+          />
+          <path
+            d="M23.5 23.2 26.2 20.6l3.6 3.6 8.4-8.4 2.7 2.7-11.1 11.1-6.3-6.4Z"
+            fill={palette.field[1]}
+          />
+        </>
+      ) : identity === "objects" ? (
+        <>
+          <rect
+            x="17"
+            y="13"
+            width="30"
+            height="10"
+            rx="4"
+            fill={palette.foreground[1]}
+          />
+          <rect
+            x="13"
+            y="19"
+            width="38"
+            height="32"
+            rx="7"
+            fill={palette.foreground[0]}
+          />
+          <rect
+            x="20"
+            y="27"
+            width="24"
+            height="3.2"
+            rx="1.6"
+            fill={palette.field[1]}
+          />
+          <rect
+            x="20"
+            y="34.5"
+            width="18"
+            height="3.2"
+            rx="1.6"
+            fill={palette.field[1]}
+          />
+          <rect
+            x="20"
+            y="42"
+            width="12"
+            height="3.2"
+            rx="1.6"
+            fill={palette.field[1]}
+          />
+        </>
+      ) : identity === "projects" ? (
+        <>
+          <path
+            d="M12 20a5 5 0 0 1 5-5h11.5l4.2 4.5H47a5 5 0 0 1 5 5V44a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6V20Z"
+            fill={palette.foreground[1]}
+          />
+          <rect
+            x="12"
+            y="24"
+            width="40"
+            height="26"
+            rx="6"
+            fill={palette.foreground[0]}
+          />
+          <rect
+            x="19"
+            y="31"
+            width="18"
+            height="3.2"
+            rx="1.6"
+            fill={palette.field[1]}
+          />
+          <rect
+            x="19"
+            y="38"
+            width="11"
+            height="3.2"
+            rx="1.6"
+            fill={palette.field[1]}
+          />
+        </>
+      ) : identity === "terminal" ? (
         <>
           <path
             d="m15 21 4-4 15 15-15 15-4-4 11-11Z"

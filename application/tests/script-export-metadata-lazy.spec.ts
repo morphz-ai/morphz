@@ -6,6 +6,7 @@ import { HttpApplicationClient } from "../packages/core/src/http-application-cli
 import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
 import { scriptEditorHeadSchema } from "../packages/core/src/script-editor.js";
 import { observeScriptSnapshotReads } from "./script-browser-read-proof.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("多条导出历史只读不可变版本标题，真正重新下载才精确读正文生成Word", async ({
   page,
@@ -93,10 +94,7 @@ test("多条导出历史只读不可变版本标题，真正重新下载才精�
     }
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })

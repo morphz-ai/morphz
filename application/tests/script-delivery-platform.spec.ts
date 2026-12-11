@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("新存储中的剧本条目可从消息交付直达，返回后保留对话草稿", async ({
   page,
@@ -8,10 +9,7 @@ test("新存储中的剧本条目可从消息交付直达，返回后保留对�
   const title = `TEST 交付剧本 ${randomUUID().slice(0, 8)}`;
   const episodeTitle = `TEST 第一集 ${randomUUID().slice(0, 8)}`;
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })

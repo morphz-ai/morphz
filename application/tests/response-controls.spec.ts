@@ -3,6 +3,7 @@ import {
   openInput,
   openExchangeReading,
   settleTransitions,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import type { ConversationRuntime } from "../packages/core/src/conversation.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
@@ -420,10 +421,7 @@ test("分别停止并发回复，等待确认不冒充取消，失败可重试�
   await expect(
     page.getByRole("alert").filter({ hasText: "请求失败" }),
   ).toHaveText("请求失败");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await openExchangeReading(page);
   await expect(
     page.getByRole("complementary", { name: "执行面板" }),

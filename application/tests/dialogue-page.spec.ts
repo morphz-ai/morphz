@@ -1,6 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { navigateWorkspace, openInput } from "./interaction-helpers.js";
+import {
+  navigateWorkspace,
+  openInput,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import {
@@ -44,8 +48,7 @@ test("对话常驻输入：失焦与 Escape 不隐藏，快捷键聚焦，其他
   await expect(page.getByLabel("更多输入选项")).toHaveCount(0);
   await expect(page.getByLabel("固定输入框", { exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await openInput(page);
   await input.fill("工作台独立草稿");
   await page.getByLabel("收起 AI 输入框", { exact: true }).click();

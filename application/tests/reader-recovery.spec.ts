@@ -3,14 +3,11 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { settleTransitions } from "./interaction-helpers.js";
+import {settleTransitions, openWorkspaceDesk } from "./interaction-helpers.js";
 
 async function openTestBook(page: Page, paragraphs = 80) {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();

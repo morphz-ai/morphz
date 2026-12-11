@@ -1,6 +1,6 @@
 import { expect, type Page, type Locator } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { composerAction, openInput } from "./interaction-helpers.js";
+import {composerAction, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import {
   mockPlatformConversation,
   test,
@@ -717,10 +717,7 @@ test("四条待发引用经普通输入、工作台切换和重载仍完整保�
   }
   await expect(drafts.locator(".text-quote-chip")).toHaveCount(4);
   await page.getByLabel("AI 输入内容").fill("这条消息暂时不发送");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await openInput(page);
   await page.getByLabel("AI 输入内容").fill("工作台也有自己的输入");
   await page
@@ -997,10 +994,7 @@ test("消息、文档、阅读选文跨页面汇总，翻章不改引用，刷�
   await page.keyboard.press("Escape");
   const drafts = page.getByRole("group", { name: "选文与评论" });
   await expect(drafts.locator(".text-quote-chip")).toHaveCount(2);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const workspaceReturn = page.getByRole("button", {
     name: "返回工作空间",
     exact: true,

@@ -2,7 +2,7 @@ import { test, expect, _electron, type Locator } from "@playwright/test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { composerAction, openInput } from "./interaction-helpers.js";
+import {composerAction, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 
 async function paint(button: Locator) {
   return button.evaluate(async (element) => {
@@ -101,10 +101,7 @@ test("交流控制选中态独立于悬停和焦点，四主题明暗下可辨�
   page,
 }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const input = await openInput(page);
   await input.fill("TEST Dock 状态验收草稿，不发送");
   const tools = page.getByRole("group", { name: "交流面板操作", exact: true });
@@ -247,10 +244,7 @@ test("生产 Desktop 的交流选中态在窄窗和真实 200% 缩放下清晰�
     await expect(
       page.getByRole("region", { name: "当前对话", exact: true }),
     ).toBeVisible();
-    await page
-      .getByRole("navigation", { name: "主导航", exact: true })
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
+    await openWorkspaceDesk(page);
     const input = await openInput(page);
     await input.fill("TEST 原生 Dock 验收，不发送");
     await composerAction(page, "固定输入框");

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { openInput } from "./interaction-helpers.js";
+import { openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import {
   PlatformClient,
   type PlatformContent,
@@ -42,7 +42,7 @@ const nav = (page: Page, name: string) =>
     .getByRole("button", { name, exact: true })
     .click();
 const home = async (page: Page) => {
-  await nav(page, "工作台");
+  await openWorkspaceDesk(page);
   const launcher = page.getByRole("button", {
     name: "应用启动台",
     exact: true,

@@ -4,6 +4,7 @@ import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
 import { observeScriptSnapshotReads } from "./script-browser-read-proof.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("项目最近活动包含内容首屏之外的原件", async ({ page }) => {
   const source = await PlatformClient.connect(
@@ -221,10 +222,7 @@ test("剧本目录不批量读摘要，可见卡片按需读，打开与选中�
   await page.goto("/");
   await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
   expect(overviews).toEqual([]);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })

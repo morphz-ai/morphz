@@ -4,7 +4,7 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import {
   browserApplication,
   readerApplication,
@@ -52,10 +52,7 @@ async function drag(
 }
 async function prepare(page: Page) {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航", exact: true })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
     page.getByRole("list", { name: "应用列表", exact: true }),

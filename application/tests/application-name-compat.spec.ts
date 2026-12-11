@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -56,10 +57,7 @@ for (const legacy of [false, true])
         );
       }
       await page.goto(origin);
-      await page
-        .getByRole("navigation", { name: "主导航" })
-        .getByRole("button", { name: "工作台", exact: true })
-        .click();
+      await openWorkspaceDesk(page);
       await page.getByRole("button", { name: "应用启动台", exact: true }).click();
       await page.getByLabel("应用包文件").setInputFiles({
         name: "compat.json",
@@ -83,7 +81,7 @@ for (const legacy of [false, true])
         await test.step(
           `刷新并单击创建 ${index + 1}/8`,
           async () => {
-            await page.getByRole("button", { name: "工作台", exact: true }).click();
+            await openWorkspaceDesk(page);
             await page
               .getByRole("tab", { name: manifest.title, exact: true })
               .click();
@@ -110,7 +108,7 @@ for (const legacy of [false, true])
           { timeout: 7_000 },
         );
       }
-      await page.getByRole("button", { name: "工作台", exact: true }).click();
+      await openWorkspaceDesk(page);
       await page
         .getByRole("tab", { name: manifest.title, exact: true })
         .click();

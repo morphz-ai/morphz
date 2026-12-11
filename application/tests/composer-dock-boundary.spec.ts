@@ -3,18 +3,17 @@ import { readerApplication } from "../packages/core/src/applications.js";
 import {
   openInput,
   composerAction,
+  openAppShortcutMenuItem,
   openComposerMedia,
   openComposerSettings,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
 test("应用 Dock 与单底栏分工清楚；内部菜单保留草稿，外部点击正常收起", async ({
   page,
 }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   await input.fill("TEST Dock 和输入边界，不发送");
@@ -103,10 +102,7 @@ test("当前目录不可见的应用固定偏好，在增删可见快捷入口�
   page,
 }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await openInput(page);
   const unavailable = "app-in-another-work-scene@1";
@@ -125,15 +121,12 @@ test("当前目录不可见的应用固定偏好，在增删可见快捷入口�
   await openInput(page);
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
   const launcher = page.getByRole("group", { name: "选择应用", exact: true });
-  await launcher
-    .getByRole("listitem")
-    .filter({
-      has: page.getByRole("button", { name: "打开阅读", exact: true }),
-    })
-    .hover();
-  await launcher
-    .getByRole("button", { name: "固定到 Dock：阅读", exact: true })
-    .click();
+  const readerTile = launcher.getByRole("button", {
+    name: "打开阅读",
+    exact: true,
+  });
+  await expect(launcher.locator(".application-dock-pin")).toHaveCount(0);
+  await openAppShortcutMenuItem(page, readerTile, "固定到 Dock");
   const pins = () =>
     page.evaluate(() => {
       const key = Object.keys(localStorage).find((key) =>
@@ -147,9 +140,7 @@ test("当前目录不可见的应用固定偏好，在增删可见快捷入口�
       unavailable,
       `${readerApplication.id}@${readerApplication.version}`,
     ]);
-  await launcher
-    .getByRole("button", { name: "从 Dock 移除：阅读", exact: true })
-    .click();
+  await openAppShortcutMenuItem(page, readerTile, "从 Dock 移除");
   await expect.poll(pins).toEqual([unavailable]);
   await page.keyboard.press("Escape");
   await expect(page.locator(".application-dock-shortcut")).toHaveCount(1);

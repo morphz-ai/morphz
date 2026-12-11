@@ -1,5 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Pin, PinOff } from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
+import { ChevronDown, PanelLeft, PanelLeftClose, Pin, PinOff } from "lucide-react";
 import type { ApplicationCatalogEntry } from "../../../packages/core/src/applications.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
@@ -16,8 +23,27 @@ import {
   type ApplicationPresentationEntry,
   type CognitiveApplicationEntry,
 } from "./application-presentation.js";
-import { useApplicationDockInteraction } from "./use-application-dock.js";
+import {
+  useApplicationDockInteraction,
+  type SidebarDropIndicator,
+} from "./use-application-dock.js";
 import { Button } from "./components/ui/index.js";
+import {
+  AppDragGhost,
+  type AppDragGhostIntent,
+  type AppDragGhostState,
+} from "./AppDragGhost.js";
+import {
+  AppShortcutMenu,
+  useLongPressMenu,
+  type AppShortcutMenuAnchor,
+  type AppShortcutMenuItem,
+} from "./AppShortcutMenu.js";
+import { isSidebarPinnableEntry } from "./sidebar-navigation-model.js";
+import {
+  coreSurfaceForApplication,
+  type CoreSurfaceView,
+} from "./core-surface-applications.js";
 
 export function ApplicationDock({
   applications,
@@ -29,6 +55,12 @@ export function ApplicationDock({
   onLaunch,
   cognitiveChoice,
   onManage,
+  sidebarPinned,
+  onPinSidebar,
+  onDropSidebar,
+  sidebarDropTargetRef,
+  onSidebarDragState,
+  onOpenCoreSurface,
 }: {
   applications: readonly (
     ApplicationCatalogEntry | ApplicationPresentationEntry
@@ -47,6 +79,12 @@ export function ApplicationDock({
     onOpen?(entry: CognitiveApplicationEntry, scopeKey: string): void;
   };
   onManage(): void;
+  sidebarPinned?: readonly string[];
+  onPinSidebar?: (key: string) => void;
+  onDropSidebar?: (key: string, index: number | null) => void;
+  sidebarDropTargetRef?: RefObject<HTMLElement | null>;
+  onSidebarDragState?: (state: SidebarDropIndicator | null) => void;
+  onOpenCoreSurface?: (view: CoreSurfaceView) => void;
 }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -62,6 +100,8 @@ export function ApplicationDock({
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const [mobileExpanded, setMobileExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [shortcutMenu, setShortcutMenu] =
+    useState<AppShortcutMenuAnchor | null>(null);
   const mobileExpandedRef = useRef(false);
   const menuOpenRef = useRef(false);
   mobileExpandedRef.current = mobileExpanded;
@@ -178,6 +218,7 @@ export function ApplicationDock({
   // A project-local catalog can hide pins belonging to another work scene.
   // Editing one visible shortcut must not remove those saved preferences.
   const keys = pinned ?? fixed.map(presentationKey);
+  const entriesByKey = new Map(entries.map((entry) => [entry.key, entry]));
   const interaction = useApplicationDockInteraction({
     keys,
     available: entries.map(presentationKey),
@@ -185,10 +226,130 @@ export function ApplicationDock({
     compact,
     shortcuts,
     onPinned,
+    sidebarDropTargetRef,
+    canPinToSidebar: (key) => {
+      const entry = entriesByKey.get(key);
+      return entry ? isSidebarPinnableEntry(entry) : false;
+    },
+    onSidebarDrop: onDropSidebar,
+    onSidebarDragState,
   });
+  function openAppContextMenu(
+    app: ApplicationPresentationEntry,
+    x: number,
+    y: number,
+    returnFocusTo: HTMLElement | null,
+  ) {
+    const key = presentationKey(app);
+    const title = presentationTitle(app);
+    const items: AppShortcutMenuItem[] = [];
+    if (onPinSidebar && isSidebarPinnableEntry(app)) {
+      const inSidebar = Boolean(sidebarPinned?.includes(key));
+      items.push({
+        id: "toggle-sidebar",
+        label: inSidebar ? "从左侧栏移除" : "固定到左侧栏",
+        icon: inSidebar ? <PanelLeftClose /> : <PanelLeft />,
+        onSelect: () => onPinSidebar(key),
+      });
+    }
+    const inDock = keys.includes(key);
+    items.push({
+      id: "toggle-dock",
+      label: inDock ? "从 Dock 移除" : "固定到 Dock",
+      icon: inDock ? <PinOff /> : <Pin />,
+      onSelect: () => {
+        if (inDock && returnFocusTo?.dataset.dockSource === "dock") {
+          launcher.current?.focus({ preventScroll: true });
+        }
+        onPinned(inDock ? keys.filter((id) => id !== key) : [...keys, key]);
+      },
+    });
+    setShortcutMenu({
+      x,
+      y,
+      returnFocusTo,
+      label: `${title}快捷操作`,
+      items,
+    });
+  }
+  const longPress = useLongPressMenu<ApplicationPresentationEntry>(
+    (app, point) => openAppContextMenu(app, point.x, point.y, point.target),
+  );
+  function triggerContextKey(
+    event: KeyboardEvent<HTMLButtonElement>,
+    app: ApplicationPresentationEntry,
+  ) {
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = event.currentTarget.getBoundingClientRect();
+      openAppContextMenu(
+        app,
+        rect.left + rect.width / 2,
+        rect.bottom + 4,
+        event.currentTarget,
+      );
+      return true;
+    }
+    return false;
+  }
   const insertionKeys = fixed
     .map(presentationKey)
     .filter((key) => key !== interaction.preview?.key);
+  const dockSourceOriginalIndex =
+    interaction.preview?.source === "dock"
+      ? fixed.findIndex(
+          (app) => presentationKey(app) === interaction.preview?.key,
+        )
+      : -1;
+  const isUnchangedDockSlot =
+    interaction.preview?.source === "dock" &&
+    dockSourceOriginalIndex >= 0 &&
+    interaction.preview.index === dockSourceOriginalIndex;
+  const draggedEntry = interaction.preview
+    ? entriesByKey.get(interaction.preview.key)
+    : undefined;
+  const dockDragGhost: AppDragGhostState | null =
+    interaction.preview && draggedEntry
+      ? (() => {
+          const current = interaction.preview;
+          const intent: AppDragGhostIntent = current.removing
+            ? "remove"
+            : current.sidebarOver
+              ? "pin-sidebar"
+              : current.index !== null
+                ? current.source === "dock"
+                  ? "reorder-dock"
+                  : "pin-dock"
+                : "travel";
+          const isPinSidebar = intent === "pin-sidebar";
+          const isRemove = intent === "remove";
+          return {
+            x: current.x,
+            y: current.y,
+            offsetX: isPinSidebar ? -14 : 16,
+            offsetY: isPinSidebar ? 18 : isRemove ? 42 : 20,
+            variant: isPinSidebar ? "dock-pill" : "dock-icon",
+            icon:
+              draggedEntry.kind === "builtin" ? (
+                <AppIcon app={draggedEntry.application} />
+              ) : (
+                <ApplicationImage
+                  app={
+                    draggedEntry.kind === "cognitive"
+                      ? draggedEntry.metadata
+                      : draggedEntry.application
+                  }
+                />
+              ),
+            label: presentationTitle(draggedEntry),
+            intent,
+            hint: isRemove ? "移除快捷入口（保留应用）" : undefined,
+            hintPlacement: isRemove ? "above" : "below",
+            hintClassName: isRemove ? "application-dock-drag-hint" : undefined,
+          };
+        })()
+      : null;
   async function launch(app: ApplicationPresentationEntry, scopeKey?: string) {
     if (app.kind === "cognitive") {
       if (!cognitiveChoice?.disabled && scopeKey !== undefined) {
@@ -244,8 +405,16 @@ export function ApplicationDock({
         <div
           className="application-dock-pins"
           ref={pins}
+          data-dock-drop-over={
+            (interaction.preview &&
+              interaction.preview.index !== null &&
+              !isUnchangedDockSlot) ||
+            undefined
+          }
           data-drop-end={
-            interaction.preview?.index === insertionKeys.length || undefined
+            (!isUnchangedDockSlot &&
+              interaction.preview?.index === insertionKeys.length) ||
+            undefined
           }
         >
           {fixed.map((app) => (
@@ -282,13 +451,39 @@ export function ApplicationDock({
                 interaction.preview?.key === presentationKey(app) || undefined
               }
               data-drop-before={
-                interaction.preview?.index ===
-                  insertionKeys.indexOf(presentationKey(app)) || undefined
+                (!isUnchangedDockSlot &&
+                  interaction.preview?.index ===
+                    insertionKeys.indexOf(presentationKey(app))) ||
+                undefined
               }
-              onKeyDown={(event) =>
-                interaction.keyboard(event, presentationKey(app))
-              }
-              onClick={() => void launch(app, cognitiveChoice?.scopeKey)}
+              onKeyDown={(event) => {
+                if (!triggerContextKey(event, app)) {
+                  interaction.keyboard(event, presentationKey(app));
+                }
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                openAppContextMenu(
+                  app,
+                  event.clientX,
+                  event.clientY,
+                  event.currentTarget,
+                );
+              }}
+              onClick={() => {
+                const coreView =
+                  app.kind !== "cognitive"
+                    ? coreSurfaceForApplication(app.application)
+                    : undefined;
+                if (coreView && onOpenCoreSurface) {
+                  onOpenCoreSurface(coreView);
+                  if (mobileDrawer) collapseMobile(true);
+                  return;
+                }
+                void launch(app, cognitiveChoice?.scopeKey);
+              }}
+              {...longPress(app)}
             >
               {app.kind === "builtin" ? (
                 <AppIcon app={app.application} />
@@ -333,8 +528,7 @@ export function ApplicationDock({
                 aria-label="已授权应用"
               >
                 {entries.map((app) => {
-                  const key = presentationKey(app),
-                    selected = keys.includes(key);
+                  const key = presentationKey(app);
                   return (
                     <div
                       key={key}
@@ -366,13 +560,37 @@ export function ApplicationDock({
                         data-drag-source={
                           interaction.preview?.key === key || undefined
                         }
-                        aria-description="拖到 Dock 固定；也可使用旁边的图钉"
-                        onKeyDown={(event) => interaction.keyboard(event, key)}
+                        aria-description="拖到 Dock 或左侧栏固定；右键或长按打开快捷菜单"
+                        onKeyDown={(event) => {
+                          if (!triggerContextKey(event, app)) {
+                            interaction.keyboard(event, key);
+                          }
+                        }}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          openAppContextMenu(
+                            app,
+                            event.clientX,
+                            event.clientY,
+                            event.currentTarget,
+                          );
+                        }}
                         onClick={() => {
                           const scope = menuScope.current;
                           close();
+                          const coreView =
+                            app.kind !== "cognitive"
+                              ? coreSurfaceForApplication(app.application)
+                              : undefined;
+                          if (coreView && onOpenCoreSurface) {
+                            onOpenCoreSurface(coreView);
+                            if (mobileDrawer) collapseMobile(true);
+                            return;
+                          }
                           void launch(app, scope);
                         }}
+                        {...longPress(app)}
                       >
                         <span className="application-dock-app-icon">
                           {app.kind === "builtin" ? (
@@ -396,22 +614,6 @@ export function ApplicationDock({
                             ? ` ${presentationVersion(app)}`
                             : ""}
                         </span>
-                      </Button>
-                      <Button
-                        unstyled
-                        className="icon-button application-dock-pin"
-                        aria-label={`${selected ? "从 Dock 移除" : "固定到 Dock"}：${presentationTitle(app)}`}
-                        title={selected ? "从 Dock 移除" : "固定到 Dock"}
-                        aria-pressed={selected}
-                        onClick={() =>
-                          onPinned(
-                            selected
-                              ? keys.filter((id) => id !== key)
-                              : [...keys, key],
-                          )
-                        }
-                      >
-                        {selected ? <PinOff /> : <Pin />}
                       </Button>
                     </div>
                   );
@@ -449,18 +651,14 @@ export function ApplicationDock({
           {error}
         </p>
       )}
-      {interaction.preview && (
-        <span className="application-dock-drag-hint" aria-hidden="true">
-          {interaction.preview.removing
-            ? "移除快捷入口（保留应用）"
-            : interaction.preview.index !== null
-              ? "松开固定到此处"
-              : "拖到 Dock 固定"}
-        </span>
-      )}
       <span className="application-dock-announcement" role="status">
         {interaction.announcement}
       </span>
+      <AppDragGhost ghost={dockDragGhost} />
+      <AppShortcutMenu
+        menu={shortcutMenu}
+        onClose={() => setShortcutMenu(null)}
+      />
     </div>
   );
 }

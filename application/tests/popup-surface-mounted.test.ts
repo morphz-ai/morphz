@@ -316,11 +316,21 @@ test(
         }
         return read();
       }
+      async function rightClick(selector: string) {
+        for (const page of pages) {
+          await page.locator(selector).click({ button: "right" });
+          await page.evaluate(() =>
+            Reflect.get(window, "popupFixture").settle(),
+          );
+        }
+        return read();
+      }
       return {
         pages,
         read,
         run,
         click,
+        rightClick,
         key,
         hover,
         async close() {
@@ -499,8 +509,10 @@ test(
         assert.equal(menu.material.radius, radii.launcher);
         assert.equal(menu.open, true);
         assert.equal(opened.snapshot.active.label, "选择应用");
-        await p.hover('[aria-label="打开阅读"]');
-        const pin = await p.click('[aria-label="固定到 Dock：阅读"]');
+        await p.rightClick('[aria-label="打开阅读"]');
+        const pin = await p.click(
+          '[data-app-shortcut-menu="true"] [role="menuitem"]:has-text("固定到 Dock")',
+        );
         assert.equal(
           panel(pin, "选择应用").open,
           true,

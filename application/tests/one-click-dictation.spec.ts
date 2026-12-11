@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openInput } from "./interaction-helpers.js";
+import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 
 async function syntheticMicrophone(page: Page) {
   await page.addInitScript(() => {
@@ -155,10 +155,7 @@ test("首次许可明确服务，之后单击即听写；同一按钮停止、�
   await mic.click();
   await expect(voice).toHaveAttribute("data-recording", "true");
   await expect(consent).toHaveCount(0);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await stopped(page);
   await page
     .getByRole("navigation", { name: "主导航" })

@@ -218,7 +218,10 @@ export function ComposerOptions({
     let pointerInside = false;
     const isInside = (target: EventTarget | null) =>
       target instanceof Node &&
-      (element.contains(target) || Boolean(trigger.current?.contains(target)));
+      (element.contains(target) ||
+        Boolean(trigger.current?.contains(target)) ||
+        (target instanceof Element &&
+          Boolean(target.closest('[data-app-shortcut-menu="true"]'))));
     const isAncestorOfSelf = (target: EventTarget | null) =>
       target instanceof Node &&
       (target.contains(element) ||

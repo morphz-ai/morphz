@@ -11,7 +11,6 @@ const entries = [
   { kind: "dialogue", name: "对话", toolbar: "对话工具栏" },
   { kind: "inbox", name: /^事项 \d+$/, toolbar: "事项工具栏" },
   { kind: "content", name: "内容库", toolbar: "内容库工具栏" },
-  { kind: "desk", name: "工作台", toolbar: "工作台工具栏" },
   { kind: "projects", name: "项目", toolbar: "项目工具栏" },
 ] as const;
 
@@ -35,13 +34,11 @@ async function expectInheritedColor(icon: Locator, token: "accent" | "muted") {
     .toEqual({ matchesTheme: true, inheritsStroke: true });
 }
 
-test("五个原导航使用独立图形，工作台三卡和项目文件夹在亮暗及展开图标栏保持操作语义", async ({
+test("四个默认侧栏应用使用克制单色模板图标，并在亮暗及只显图标窄栏保持操作语义", async ({
   page,
 }) => {
   await page.goto("/");
-  const source = await conversationClient(page);
-  const { deskId } = await source.ensurePersonalSpaces();
-  const deskTitle = (await source.project(deskId)).title;
+  await conversationClient(page);
   const nav = page.getByRole("navigation", { name: "主导航", exact: true });
   await nav.getByRole("button", { name: "对话", exact: true }).click();
   const input = await openInput(page);
@@ -74,9 +71,10 @@ test("五个原导航使用独立图形，工作台三卡和项目文件夹在�
         await expect(page.locator(".app")).toHaveClass(/sidebar-compact/);
       else
         await expect(page.locator(".app")).not.toHaveClass(/sidebar-compact/);
-      await expect(nav.getByRole("button")).toHaveCount(5);
+      const triggers = nav.locator(".sidebar-app-trigger");
+      await expect(triggers).toHaveCount(4);
       const glyphs = nav.locator("svg.navigation-icon");
-      await expect(glyphs).toHaveCount(5);
+      await expect(glyphs).toHaveCount(4);
       expect(
         await glyphs.evaluateAll((icons) =>
           icons.map((icon) => icon.getAttribute("data-navigation-icon")),
@@ -85,29 +83,10 @@ test("五个原导航使用独立图形，工作台三卡和项目文件夹在�
       const signatures = await glyphs.evaluateAll((icons) =>
         icons.map((icon) => icon.innerHTML),
       );
-      expect(new Set(signatures).size).toBe(5);
+      expect(new Set(signatures).size).toBe(4);
       await expect(nav.getByRole("img")).toHaveCount(0);
 
-      // B is one tall left card plus two independent right cards, not a grid.
-      const desk = nav.locator('svg[data-navigation-icon="desk"]');
-      await expect(desk.locator("rect")).toHaveCount(3);
-      await expect(desk.locator("path, circle")).toHaveCount(0);
-      expect(
-        await desk
-          .locator("rect")
-          .evaluateAll((cards) =>
-            cards.map((card) =>
-              ["x", "y", "width", "height"].map((key) =>
-                Number(card.getAttribute(key)),
-              ),
-            ),
-          ),
-      ).toEqual([
-        [3, 3, 7, 18],
-        [14, 3, 7, 7],
-        [14, 14, 7, 7],
-      ]);
-      // A retains a single folder body and tab; no stacked-project motif.
+      // 项目 retains a single folder body and tab; no stacked-project motif.
       const projects = nav.locator('svg[data-navigation-icon="projects"]');
       await expect(projects.locator("path")).toHaveCount(1);
       await expect(projects.locator("rect, circle")).toHaveCount(0);
@@ -126,12 +105,12 @@ test("五个原导航使用独立图形，工作台三卡和项目文件夹在�
         await expect(icon).toHaveAttribute("fill", "none");
         await expect(icon).toHaveAttribute("stroke", "currentColor");
         await expect(icon).toHaveCSS("stroke-width", "2px");
-        const size = compact ? 24 : 17;
+        const size = compact ? 24 : 18;
         await expect(icon).toHaveCSS("width", `${size}px`);
         await expect(icon).toHaveCSS("height", `${size}px`);
         const bounds = (await icon.boundingBox())!;
-        expect(bounds.width).toBe(size);
-        expect(bounds.height).toBe(size);
+        expect(Math.round(bounds.width)).toBe(size);
+        expect(Math.round(bounds.height)).toBe(size);
         if (compact)
           expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(
             44,
@@ -139,16 +118,18 @@ test("五个原导航使用独立图形，工作台三卡和项目文件夹在�
 
         await button.click();
         await expect(button).toHaveAttribute("aria-current", "page");
-        await expect(nav.locator('button[aria-current="page"]')).toHaveCount(1);
+        await expect(
+          nav.locator('.sidebar-app-trigger[aria-current="page"]'),
+        ).toHaveCount(1);
         await expect(page.locator(".topbar")).toHaveAttribute(
           "aria-label",
-          kind === "desk" ? `${deskTitle}工具栏` : toolbar,
+          toolbar,
         );
         await expectInheritedColor(icon, "accent");
         const unselected = nav.locator(
-          'button:not([aria-current="page"]) svg.navigation-icon',
+          '.sidebar-app-trigger:not([aria-current="page"]) svg.navigation-icon',
         );
-        await expect(unselected).toHaveCount(4);
+        await expect(unselected).toHaveCount(3);
         for (const other of await unselected.all())
           await expectInheritedColor(other, "muted");
       }
@@ -160,7 +141,9 @@ test("五个原导航使用独立图形，工作台三卡和项目文件夹在�
         .getByRole("button", { name: "用户菜单", exact: true });
       await expect(profile).toBeInViewport();
       await expect(profile.locator(".navigation-icon")).toHaveCount(0);
-      await expect(nav.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
+      await expect(
+        nav.getByRole("button", { name: "更多", exact: true }),
+      ).toHaveCount(0);
     }
   }
   await nav.getByRole("button", { name: "对话", exact: true }).click();

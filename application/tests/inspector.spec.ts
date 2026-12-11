@@ -5,6 +5,7 @@ import {
   openInput,
   openExecutionPanel,
   openExchangeReading,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 import { libraryDestination } from "./artifact-fixtures.js";
@@ -191,10 +192,7 @@ test("原生拖动区不覆盖右栏开关，菜单和背景不继承窗口拖�
   await page.goto("/");
   // Object creation needs the actual application host, not the pure dialogue
   // canvas. openLibrary also returns any restored immersive app without closing it.
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const object = await seedInspectorObject(page, fixture, "TEST 右栏菜单原件");
   const finish = await preserveReadOnlyState(page, fixture.client);
   await page.locator(".app").evaluate((element) => {
@@ -234,11 +232,17 @@ test("原生拖动区不覆盖右栏开关，菜单和背景不继承窗口拖�
   await page.getByRole("button", { name: "切换右栏内容", exact: true }).click();
   await expect(menu).toBeVisible();
   // Outside clicks must perform the requested action as well as dismiss the menu.
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "内容库", exact: true })
+    .click();
   await expect(
-    page.getByRole("button", { name: "工作台", exact: true }),
+    page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: "内容库", exact: true }),
   ).toHaveAttribute("aria-current", "page");
   await expect(page.locator(".composer-options:popover-open")).toHaveCount(0);
+  await openWorkspaceDesk(page);
   const returnToWorkspace = page.getByRole("button", {
     name: "返回工作空间",
     exact: true,
@@ -398,7 +402,7 @@ test("右栏按工作现场记住内容，关闭与导航不串用选择", async
     page.getByRole("button", { name: "返回活动列表", exact: true }),
   ).toBeVisible();
   await right.click();
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   const returnToWorkspace = page.getByRole("button", {
     name: "返回工作空间",
     exact: true,
@@ -426,7 +430,7 @@ test("右栏按工作现场记住内容，关闭与导航不串用选择", async
   ).toBeVisible();
   await expect(await openInput(page)).toHaveValue(dialogueDraft);
   await right.click();
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await right.click();
   await expect(title).toHaveText(threads[1]!.title);
   await expect(title).toHaveAttribute("title", threads[1]!.title);
@@ -443,7 +447,7 @@ test("对象批注和主体活动、设定共用全高列、调宽、焦点和�
   const fixture = await enableExecution(page);
   const { client } = fixture;
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   const object = await seedInspectorObject(
     page,
     fixture,
@@ -601,7 +605,7 @@ test("网页与窄窗检查器、悬浮 Dock 叠放，不改变网页尺寸或�
     });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   const returnToWorkspace = page.getByRole("button", {
     name: "返回工作空间",
     exact: true,
@@ -685,7 +689,7 @@ test("760px 窄窗打开长文件名文档时，右栏标题保持单行且文�
   const { client } = fixture;
   await page.setViewportSize({ width: 760, height: 820 });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await seedInspectorObject(
     page,
     fixture,

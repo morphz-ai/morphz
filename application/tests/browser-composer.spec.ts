@@ -4,7 +4,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { openInput, openExchangeReading } from "./interaction-helpers.js";
+import {
+  openInput,
+  openExchangeReading,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 import { showScriptLibrary } from "./script-studio-ui-helpers.js";
 import {
   sidebarLayout,
@@ -15,10 +19,7 @@ test("认知应用的交流面板悬浮，不改变画布尺寸；固定和收�
   page,
 }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
@@ -182,10 +183,7 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
           );
         });
     }, partition);
-    await page
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
+    await openWorkspaceDesk(page);
     await page.getByRole("button", { name: "应用启动台", exact: true }).click();
     await page
       .getByRole("button", { name: "浏览器 1.0.0", exact: true })

@@ -9,6 +9,7 @@ import {
   openExchangeReading,
   openComposerMedia,
   openComposerSettings,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
 async function preserveReadOnlyState(page: Page) {
@@ -324,10 +325,7 @@ test("应用悬浮 Dock 在入口悬停或键盘聚焦时显示，不增加占�
   page,
 }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   // A prior case can legitimately leave an immersive app open in this Host.
   // Return through the real entry instead of assuming/resetting an empty desk.
   const returnToWorkspace = page.getByRole("button", {
@@ -414,10 +412,7 @@ test("应用悬浮 Dock 在入口悬停或键盘聚焦时显示，不增加占�
 
 test("查看、收起和展开记录时，常用按钮位置保持稳定", async ({ page }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const input = await openInput(page);
   const finish = await preserveReadOnlyState(page);
   await input.fill("TEST 记录操作保持底栏，不发送");

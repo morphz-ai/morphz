@@ -19,6 +19,7 @@ import {
   openExecutionPanel,
   composerAction,
   settleTransitions,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
 // Real isolated Host/identity and mounted renderer; Runtime status/receipts are
@@ -168,10 +169,7 @@ test("查看右栏活动不是固定：未固定交流点击画布收起，执�
   page,
 }, info) => {
   const f = await prepare(page);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   const draft = "TEST 右栏活动不等于固定，收起不丢草稿，不停止工作。";

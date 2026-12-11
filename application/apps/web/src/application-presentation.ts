@@ -7,6 +7,7 @@ import {
   writingApplication,
   type ApplicationCatalogEntry,
 } from "../../../packages/core/src/applications.js";
+import { coreSurfaceApplications } from "./core-surface-applications.js";
 import type {
   CognitiveAppCatalogDto,
   CognitiveAppConnectionDto,
@@ -52,6 +53,7 @@ function isBundledApplication(
   app: Pick<ApplicationCatalogEntry, "id" | "version">,
 ) {
   return (
+    coreSurfaceApplications.includes(app as typeof browserApplication) ||
     app === browserApplication ||
     app === terminalApplication ||
     app === readerApplication ||

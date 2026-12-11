@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { join } from "node:path";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=";
@@ -289,10 +290,7 @@ test("上传中重复拖入不会新增上传；切换场景后迟到附件仍�
   await expect(page.locator(".composer")).not.toHaveAttribute("data-file-drop");
   await dragFiles(page, [{ name: "TEST-retry.txt" }]);
   await expect(page.getByRole("alert")).toContainText("请稍后再添加文件");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   release();
   await expect(page.getByLabel("消息附件", { exact: true })).toHaveCount(0);
   await page
@@ -382,8 +380,7 @@ test("＋可以选本地或附件，同一个草稿里的本地文件上传失�
 });
 
 test("输入框收起时，拖到内容区仍可上传到草稿", async ({ page }) => {
-  const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = page.getByLabel("AI 输入内容");
   if (await input.isVisible()) await page.getByLabel("收起 AI 输入框").click();

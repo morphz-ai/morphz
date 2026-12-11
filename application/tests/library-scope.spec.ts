@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import type { LocalSavedInput } from "../apps/web/src/local-saved-inputs.js";
-import { openInput } from "./interaction-helpers.js";
+import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 
 const connect = () =>
   PlatformClient.connect(new HttpApplicationClient("http://127.0.0.1:65421"));
@@ -339,7 +339,7 @@ test("内容是固定目录，不再作为应用卡片；全局输入和工作�
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
   const deskDraft = "工作台未发草稿-" + randomUUID();
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await (await openInput(page)).fill(deskDraft);
   await expect(
@@ -382,7 +382,7 @@ test("内容是固定目录，不再作为应用卡片；全局输入和工作�
       });
     }
   }
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await expect(await openInput(page)).toHaveValue(deskDraft);
   await nav.getByRole("button", { name: "内容库", exact: true }).click();
   await expect(await openInput(page)).toHaveValue("内容目录草稿");

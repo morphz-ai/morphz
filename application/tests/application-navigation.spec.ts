@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { openInput } from "./interaction-helpers.js";
+import { openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { httpFixtureClient } from "./http-fixture-client.js";
 
@@ -109,25 +109,19 @@ test("工作台不显示冗余内容库入口，再次点击工作台回到首�
   await source.createProject(projectTitle, randomUUID(), projectId);
 
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
 
   // Workbench strip must not contain a duplicate "查看内容库" teleport button.
   await expect(
     page.getByRole("button", { name: "查看内容库", exact: true }),
   ).toHaveCount(0);
 
-  // Launch Writing in Desk, then click Desk in main navigation again -> returns to Desk home.
+  // Launch Writing in Desk, then return via openWorkspaceDesk -> returns to Desk home.
   await page.getByRole("button", { name: "写作 1.0.0", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "应用启动台", exact: true }),
   ).toHaveAttribute("aria-pressed", "false");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await expect(
     page.getByRole("button", { name: "应用启动台", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");

@@ -1,6 +1,6 @@
 import { openLibrary } from "./application-helpers.js";
 import { test, expect } from "@playwright/test";
-import { openComposerMedia, openInput } from "./interaction-helpers.js";
+import {openComposerMedia, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import { seedLibraryArtifact } from "./artifact-fixtures.js";
 
 for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
@@ -448,7 +448,7 @@ test("浏览器截图先等待原生网页恢复，选完恢复模态遮挡且�
     });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.locator(".application-launcher").screenshot();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();

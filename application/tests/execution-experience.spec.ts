@@ -3,6 +3,7 @@ import {
   openInput,
   openExecutionPanel,
   openWorkspaceNavigation,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
@@ -783,10 +784,7 @@ test("pending approvals remain visible across work surfaces; inline decisions us
     card.getByRole("button", { name: "仅允许这一次" }),
   ).toBeDisabled();
   await expect(composer).toHaveValue("保持我的输入草稿");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await expect(control).toHaveAttribute("data-state", "approval");
   await control.click();
   await expect(panel.getByLabel("待审批操作")).toBeVisible();

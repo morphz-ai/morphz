@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 const mainNavigation = (page: Page) =>
   page.getByRole("navigation", { name: "主导航", exact: true });
@@ -24,7 +24,72 @@ export async function openWorkspaceNavigation(page: Page) {
   return navigation;
 }
 
+export async function openWorkspaceDesk(page: Page) {
+  const exitImmersive = page.getByRole("button", {
+    name: "返回工作空间",
+    exact: true,
+  });
+  if (await exitImmersive.isVisible()) await exitImmersive.click();
+
+  const titleLocator = page.locator(".topbar .toolbar-title");
+  const toolbarTitle =
+    (await titleLocator.count()) > 0
+      ? (await titleLocator.first().textContent())?.trim() ?? null
+      : null;
+  const returnDialogue = page.getByRole("button", {
+    name: "返回对话",
+    exact: true,
+  });
+  if (toolbarTitle !== "对话" && toolbarTitle !== "工作台") {
+    if (await returnDialogue.isVisible()) {
+      await returnDialogue.click();
+    } else {
+      await navigateWorkspace(page, "对话");
+    }
+  }
+  await openInput(page);
+
+  const expandDock = page.getByRole("button", {
+    name: "展开应用 Dock",
+    exact: true,
+  });
+  const allApps = page.getByRole("button", { name: "全部应用", exact: true });
+  if (!(await allApps.isVisible()) && (await expandDock.isVisible())) {
+    await expandDock.click();
+  }
+  await expect(allApps).toBeVisible();
+  await allApps.click();
+  const manage = page.getByRole("button", {
+    name: "在工作台管理应用",
+    exact: true,
+  });
+  await expect(manage).toBeVisible();
+  await manage.click();
+  const closeManager = page.getByRole("button", {
+    name: "关闭应用管理",
+    exact: true,
+  });
+  await expect(closeManager).toBeVisible();
+  await closeManager.click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+}
+
+export async function openAppShortcutMenuItem(
+  page: Page,
+  target: Locator,
+  itemName: string,
+) {
+  await target.click({ button: "right" });
+  const menu = page.locator('[data-app-shortcut-menu="true"]');
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: itemName, exact: true }).click();
+}
+
 export async function navigateWorkspace(page: Page, name: string | RegExp) {
+  if (name === "工作台" || (name instanceof RegExp && name.test("工作台"))) {
+    await openWorkspaceDesk(page);
+    return;
+  }
   const navigation = await openWorkspaceNavigation(page);
   await navigation
     .getByRole("button", { name, exact: typeof name === "string" })

@@ -11,6 +11,10 @@ import {
   writingApplication,
 } from "../packages/core/src/applications.js";
 import {
+  coreSurfaceApplications,
+  dialogueCoreApplication,
+} from "../apps/web/src/core-surface-applications.js";
+import {
   AppIcon,
   ApplicationLauncherIcon,
 } from "../apps/web/src/ApplicationIcon.js";
@@ -20,6 +24,7 @@ import {
 } from "../apps/web/src/application-identity.js";
 
 const builtins = [
+  ...coreSurfaceApplications,
   browserApplication,
   readerApplication,
   scriptStudioApplication,
@@ -36,15 +41,16 @@ function artworkWithoutInstanceIds(markup: string) {
 }
 
 test("bundled applications have separate identities independent of host accents", () => {
+  assert.equal(applicationIdentity(dialogueCoreApplication), "dialogue");
   assert.equal(applicationIdentity(browserApplication), "browser");
   assert.equal(applicationIdentity(readerApplication), "reader");
   assert.equal(applicationIdentity(scriptStudioApplication), "studio");
   assert.equal(applicationIdentity(writingApplication), "writing");
-  assert.equal(applicationIdentity(objectsApplication), undefined);
+  assert.equal(applicationIdentity(objectsApplication), "objects");
   assert.equal(
     new Set(Object.values(applicationIdentities).map((x) => x.field.join()))
       .size,
-    5,
+    9,
   );
 });
 
@@ -174,6 +180,10 @@ test("simultaneous repeated emblems have unique paint servers and valid referenc
 
 test("bundled images use fresh independent fields and simple opaque foregrounds", () => {
   const fields = {
+    dialogue: ["#2ea9df", "#1a6fc4"],
+    inbox: ["#e55f7c", "#c2355a"],
+    objects: ["#4f6df5", "#3549c7"],
+    projects: ["#28a86b", "#177c4e"],
     terminal: ["#4b596b", "#273342"],
     browser: ["#268bff", "#1655dd"],
     reader: ["#ffab45", "#f9792d"],
@@ -249,10 +259,6 @@ test("repeated launchers own their paint IDs without colliding with app images",
         createElement(ApplicationLauncherIcon, { key: `launcher-${index}` }),
       ),
       ...builtins.map((app) => createElement(AppIcon, { key: app.id, app })),
-      createElement(AppIcon, {
-        key: objectsApplication.id,
-        app: objectsApplication,
-      }),
     ),
   );
   const ids = [...markup.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
@@ -274,5 +280,5 @@ test("repeated launchers own their paint IDs without colliding with app images",
       assert.doesNotMatch(svg[0], /data-launcher-module/);
     }
   }
-  assert.match(markup, /lucide-layers/);
+  assert.match(markup, /data-application-identity="objects"/);
 });

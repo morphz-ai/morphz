@@ -1,4 +1,4 @@
-import { composerAction, openInput } from "./interaction-helpers.js";
+import {composerAction, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import { expect } from "@playwright/test";
 import { openLibrary } from "./application-helpers.js";
 import { libraryDestination } from "./artifact-fixtures.js";
@@ -169,10 +169,7 @@ test("文档在主画布创作；退出、切换工作空间和刷新保留各�
   await expect(
     page.getByRole("region", { name: "新建文档编辑区" }),
   ).toHaveCount(0);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.reload();
   await openLibrary(page);
   await page.getByLabel("其他内容创作", { exact: true }).click();

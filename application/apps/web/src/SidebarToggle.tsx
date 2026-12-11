@@ -1,3 +1,4 @@
+import type { KeyboardEventHandler, MouseEventHandler } from "react";
 import { IconButton } from "./ui/IconButton.js";
 
 /** The same visibility control for the two sides of the Host window. */
@@ -8,6 +9,8 @@ export function SidebarToggle({
   className = "",
   title,
   onClick,
+  onContextMenu,
+  onKeyDown,
 }: {
   side: "left" | "right";
   expanded: boolean;
@@ -15,6 +18,8 @@ export function SidebarToggle({
   className?: string;
   title?: string;
   onClick: () => void;
+  onContextMenu?: MouseEventHandler<HTMLButtonElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
 }) {
   const label =
     side === "left"
@@ -34,6 +39,8 @@ export function SidebarToggle({
       aria-expanded={expanded}
       aria-controls={controls}
       onClick={onClick}
+      onContextMenu={onContextMenu}
+      onKeyDown={onKeyDown}
     />
   );
 }

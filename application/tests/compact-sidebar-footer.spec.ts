@@ -378,6 +378,7 @@ test("个人菜单在真实 200% CSS 缩放保留展开上方与图标栏右侧�
       compact ? /sidebar-compact/ : /^(?!.*sidebar-compact)/,
     );
     await expect(account).toBeInViewport();
+    await expect.poll(() => centerHit(account)).toBe(true);
     const bounds = (await account.boundingBox())!;
     await page.mouse.click(
       bounds.x + bounds.width / 2,

@@ -49,7 +49,7 @@ test("折叠按钮位于侧栏右缘，搜索始终按内容区居中", async ({
   // The same operation also exists in closed user menus. Use the existing
   // visible sidebar entry rather than matching their hidden menu rows.
   await page
-    .locator(".sidebar-navigation")
+    .locator(".sidebar-header")
     .getByRole("button", { name: "搜索资料", exact: true })
     .click();
   await assertCentered();

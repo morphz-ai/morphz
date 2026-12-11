@@ -5,6 +5,7 @@ import {
   openInput,
   composerAction,
   navigateWorkspace,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
 test("工作台与项目拥有独立空间；应用恢复、对话归属和各窗口尺寸保持", async ({
@@ -52,7 +53,7 @@ test("工作台与项目拥有独立空间；应用恢复、对话归属和各�
       label + " 的对象消息",
     );
   }
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await openLibrary(page);
   await expect(page.getByLabel("内容范围", { exact: true })).toHaveValue("all");
   await expect(

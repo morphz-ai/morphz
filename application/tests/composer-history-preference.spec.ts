@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { composerAction, openInput } from "./interaction-helpers.js";
+import {composerAction, openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 import { platformInputState } from "./platform-input-state-fixture.js";
 
 const workDraft = "TEST 仅输入偏好：聚焦不展开，不发送。\n保留第二行。";
@@ -45,7 +45,7 @@ test("主动收起记录后，鼠标与键盘聚焦、隐藏重开、刷新及�
   });
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   const source = await PlatformClient.connect(
@@ -120,7 +120,7 @@ test("主动收起记录后，鼠标与键盘聚焦、隐藏重开、刷新及�
   const withTasks = (await preferences(page)).interactions;
   expect(Object.values(withTasks)).toContain("input");
   expect(Object.values(withTasks)).toContain("recent");
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await expect(input).toHaveValue(workDraft);
   await input.click();
   await expectInputOnly(page);
@@ -189,10 +189,7 @@ test("消息按钮记住选择：选中跟随输入固定和显隐，取消后�
       writes.push(request.url());
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const input = await openInput(page);
   const draft = "TEST 消息选择与当前显隐分离，保留草稿，不发送。";

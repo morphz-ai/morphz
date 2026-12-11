@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { openInput, composerAction } from "./interaction-helpers.js";
+import {openInput, composerAction, openWorkspaceDesk } from "./interaction-helpers.js";
 import { randomUUID } from "node:crypto";
 
 test.beforeEach(async ({ page }) => {
@@ -56,7 +56,7 @@ test("主动打开记录，离开自动收起；固定按空间保存且不影�
   await page.goto("/");
   const input = page.getByLabel("AI 输入内容");
   const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await openInput(page);
   await input.fill("暂不发送的工作台草稿");
@@ -89,7 +89,7 @@ test("主动打开记录，离开自动收起；固定按空间保存且不影�
     "false",
   );
   await input.fill("事项中的独立草稿");
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await expect(input).toHaveValue("暂不发送的工作台草稿");
   await page.getByLabel("取消固定输入框").click();
   await expect(input).toBeFocused();
@@ -123,10 +123,7 @@ test("点击关闭内嵌听写不误收起输入，随后点击画布仍正常�
     route.fulfill({ json: { configured: false, provider: null } }),
   );
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const input = await openInput(page);
   await input.fill("关闭听写后继续写，不发送");
   const trigger = page.getByRole("button", { name: "语音输入", exact: true });
@@ -173,10 +170,7 @@ test("按钮和弹窗不误收起；键盘离开会收起，工作区动作一�
   // real artifact open in the shared Host; do not mistake that restored
   // association for an extra row in the ordinary canvas composer. Dedicated
   // dialogue intentionally has a different history/collapse contract.
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const home = page.getByRole("button", {
     name: "返回工作空间",
     exact: true,
@@ -450,10 +444,7 @@ test("输入框和历史左右留白属于外部区域；固定时不收起", as
   await page.goto("/");
   // Dialogue deliberately keeps its input visible. Workbench has dismissible
   // input and history surfaces that own the outside-click contract below.
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const input = await openInput(page);
   await input.fill("点击两侧留白也保留草稿");
   for (const side of ["left", "right"] as const) {

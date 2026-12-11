@@ -16,10 +16,18 @@ import {
 } from "./application-dock-interaction.js";
 
 type Source = "dock" | "launcher";
+export type SidebarDropIndicator = Readonly<{
+  active: boolean;
+  key: string;
+  over: boolean;
+  index: number | null;
+}>;
 type Preview = {
   key: string;
+  source: Source;
   index: number | null;
   removing: boolean;
+  sidebarOver: boolean;
   x: number;
   y: number;
 };
@@ -44,6 +52,10 @@ export function useApplicationDockInteraction({
   compact,
   shortcuts,
   onPinned,
+  sidebarDropTargetRef,
+  canPinToSidebar,
+  onSidebarDrop,
+  onSidebarDragState,
 }: {
   keys: string[];
   available: string[];
@@ -51,9 +63,33 @@ export function useApplicationDockInteraction({
   compact: boolean;
   shortcuts: RefObject<HTMLDivElement | null>;
   onPinned(keys: string[]): void;
+  sidebarDropTargetRef?: RefObject<HTMLElement | null>;
+  canPinToSidebar?: (key: string) => boolean;
+  onSidebarDrop?: (key: string, index: number | null) => void;
+  onSidebarDragState?: (state: SidebarDropIndicator | null) => void;
 }) {
-  const latest = useRef({ keys, available, busy, compact, onPinned });
-  latest.current = { keys, available, busy, compact, onPinned };
+  const latest = useRef({
+    keys,
+    available,
+    busy,
+    compact,
+    onPinned,
+    sidebarDropTargetRef,
+    canPinToSidebar,
+    onSidebarDrop,
+    onSidebarDragState,
+  });
+  latest.current = {
+    keys,
+    available,
+    busy,
+    compact,
+    onPinned,
+    sidebarDropTargetRef,
+    canPinToSidebar,
+    onSidebarDrop,
+    onSidebarDragState,
+  };
   const gesture = useRef<Gesture | null>(null);
   const suppressClick = useRef(false);
   const reorderFocus = useRef<{ keys: string[]; element: HTMLElement } | null>(
@@ -81,7 +117,10 @@ export function useApplicationDockInteraction({
     if (previous?.element.hasPointerCapture(previous.pointerId))
       previous.element.releasePointerCapture(previous.pointerId);
     if (previous?.moved) suppressClick.current = true;
-    if (update) setPreview(null);
+    if (update) {
+      setPreview(null);
+      latest.current.onSidebarDragState?.(null);
+    }
     clearMagnification();
   }
   function currentGesture() {
@@ -150,11 +189,67 @@ export function useApplicationDockInteraction({
     };
   }, []);
 
-  function target(x: number, y: number, current: Gesture): Preview {
+  function sidebarTarget(
+    x: number,
+    y: number,
+    current: Gesture,
+  ): SidebarDropIndicator | null {
+    const state = latest.current;
+    if (!state.onSidebarDrop || state.canPinToSidebar?.(current.key) === false)
+      return null;
+    const viewport = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+    const targetNode = state.sidebarDropTargetRef?.current;
+    const rect = targetNode?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const over =
+        viewport &&
+        x >= rect.left - 12 &&
+        x <= rect.right + 16 &&
+        y >= rect.top - 16 &&
+        y <= rect.bottom + 16;
+      if (!over) {
+        return {
+          active: true,
+          key: current.key,
+          over: false,
+          index: null,
+        };
+      }
+      const buttons = [
+        ...targetNode!.querySelectorAll<HTMLElement>("[data-sidebar-key]"),
+      ].filter((button) => button.dataset.sidebarKey !== current.key);
+      let index = buttons.findIndex((button) => {
+        const buttonRect = button.getBoundingClientRect();
+        return y < (buttonRect.top + buttonRect.bottom) / 2;
+      });
+      if (index < 0) index = buttons.length;
+      return {
+        active: true,
+        key: current.key,
+        over: true,
+        index,
+      };
+    }
+    return {
+      active: true,
+      key: current.key,
+      over: viewport && x <= 96,
+      index: null,
+    };
+  }
+
+  function target(
+    x: number,
+    y: number,
+    current: Gesture,
+    sidebarState: SidebarDropIndicator | null,
+  ): Preview {
     const group = shortcuts.current!;
     const box = group.getBoundingClientRect();
     const viewport = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+    const sidebarOver = Boolean(sidebarState?.over);
     const within =
+      !sidebarOver &&
       viewport &&
       x >= box.left - 12 &&
       x <= box.right + 12 &&
@@ -176,8 +271,11 @@ export function useApplicationDockInteraction({
     }
     return {
       key: current.key,
+      source: current.source,
       index,
-      removing: current.source === "dock" && !within && viewport,
+      removing:
+        current.source === "dock" && !within && !sidebarOver && viewport,
+      sidebarOver,
       x,
       y,
     };
@@ -193,6 +291,7 @@ export function useApplicationDockInteraction({
     suppressClick.current = false;
     if (
       event.button !== 0 ||
+      event.ctrlKey ||
       event.pointerType !== "mouse" ||
       !matchMedia("(hover: hover) and (pointer: fine)").matches ||
       busy ||
@@ -228,7 +327,9 @@ export function useApplicationDockInteraction({
       current.moved = true;
       event.preventDefault();
       clearMagnification();
-      setPreview(target(event.clientX, event.clientY, current));
+      const nextSidebar = sidebarTarget(event.clientX, event.clientY, current);
+      latest.current.onSidebarDragState?.(nextSidebar);
+      setPreview(target(event.clientX, event.clientY, current, nextSidebar));
       return;
     }
     if (
@@ -270,9 +371,18 @@ export function useApplicationDockInteraction({
     }
     event.preventDefault();
     event.stopPropagation();
-    const destination = target(event.clientX, event.clientY, current);
+    const nextSidebar = sidebarTarget(event.clientX, event.clientY, current);
+    const destination = target(
+      event.clientX,
+      event.clientY,
+      current,
+      nextSidebar,
+    );
     cancel();
-    if (destination.index !== null)
+    if (nextSidebar?.over && latest.current.onSidebarDrop) {
+      latest.current.onSidebarDrop(current.key, nextSidebar.index);
+      setAnnouncement("已固定到左侧栏");
+    } else if (destination.index !== null)
       commit(
         placeDockApplication(
           latest.current.keys,

@@ -19,7 +19,6 @@ import {
   ArrowUp,
   Home,
   MessageSquareText,
-  Plus,
   X,
   Link2,
   MessageSquarePlus,
@@ -30,6 +29,9 @@ import {
   SlidersHorizontal,
   ListChecks,
   LoaderCircle,
+  PanelLeft,
+  PanelLeftClose,
+  PanelLeftDashed,
 } from "lucide-react";
 import {
   spaceKind,
@@ -115,12 +117,46 @@ import { subjectLogoState } from "./subject-sidebar-model.js";
 import { SubjectLogo } from "./SubjectLogo.js";
 import { ApplicationDock } from "./ApplicationDock.js";
 import { WorkspaceTopbar } from "./shell/WorkspaceTopbar.js";
+import { PinnedSidebarNav } from "./PinnedSidebarNav.js";
+import {
+  AppShortcutMenu,
+  type AppShortcutMenuAnchor,
+} from "./AppShortcutMenu.js";
 import { Button, Input, Textarea } from "./components/ui/index.js";
 import {
+  cognitiveAvailabilityReason,
   cognitiveApplicationTargets,
+  presentationKey,
   projectApplicationPresentation,
+  type ApplicationPresentationEntry,
   type CognitiveApplicationEntry,
 } from "./application-presentation.js";
+import {
+  pinnedPresentationApplications,
+} from "./application-dock-model.js";
+import {
+  placeDockApplication,
+  removeDockApplication,
+} from "./application-dock-interaction.js";
+import {
+  coreKeyForView,
+  coreSurfaceForKey,
+  type CoreSurfaceView,
+} from "./core-surface-applications.js";
+import {
+  PROJECTS_SIDEBAR_KEY,
+  catalogWithCoreSurfaceEntries,
+  effectiveSidebarKeys,
+  filterSidebarCatalog,
+  isCognitivePinOpenable,
+  moveSidebarApplication,
+  placeSidebarApplication,
+  removeSidebarApplication,
+  sidebarPresentationApplications,
+  toggleSidebarAppExpanded,
+  toggleSidebarApplication,
+} from "./sidebar-navigation-model.js";
+import type { SidebarDropIndicator } from "./use-application-dock.js";
 import { CognitiveApplicationPicker } from "./features/applications/CognitiveApplicationChoices.js";
 import { chooseCognitiveApplication } from "./host/cognitive-application-choice.js";
 import {
@@ -168,7 +204,6 @@ import {
   writeDesktopCloudModeHint,
 } from "./StartupButterflyStage.js";
 import { isColdStartErrorCode } from "./startup-preload.js";
-import { NavigationIcon } from "./NavigationIcon.js";
 import { ObjectCollection } from "./ObjectCollection.js";
 import { ProjectDirectory } from "./WorkspaceViews.js";
 import { TaskList } from "./TaskList.js";
@@ -1250,6 +1285,45 @@ function WorkspaceApp({
   const [showDesktopCloudEntry, setShowDesktopCloudEntry] =
     useShowDesktopCloudEntry();
   const [previewWelcomeOpen, setPreviewWelcomeOpen] = useState(false);
+  const sidebarNavRef = useRef<HTMLElement | null>(null);
+  const [sidebarDragState, setSidebarDragState] =
+    useState<SidebarDropIndicator | null>(null);
+  const [sidebarModeMenu, setSidebarModeMenu] =
+    useState<AppShortcutMenuAnchor | null>(null);
+  const openSidebarModeMenu = useCallback(
+    (point: { x: number; y: number; target: HTMLElement }) => {
+      setSidebarModeMenu({
+        x: point.x,
+        y: point.y,
+        returnFocusTo: point.target,
+        label: "侧栏显示模式",
+        items: [
+          {
+            id: "expanded",
+            label: "展开侧栏",
+            icon: <PanelLeft size={15} strokeWidth={1.85} />,
+            checked: prefs.sidebar && !leftSidebar.compact,
+            onSelect: () => prefer({ sidebar: true, sidebarCompact: false }),
+          },
+          {
+            id: "compact",
+            label: "仅显示图标",
+            icon: <PanelLeftDashed size={15} strokeWidth={1.85} />,
+            checked: prefs.sidebar && leftSidebar.compact,
+            onSelect: () => prefer({ sidebar: true, sidebarCompact: true }),
+          },
+          {
+            id: "hidden",
+            label: "隐藏侧栏",
+            icon: <PanelLeftClose size={15} strokeWidth={1.85} />,
+            checked: !prefs.sidebar,
+            onSelect: () => prefer({ sidebar: false }),
+          },
+        ],
+      });
+    },
+    [leftSidebar.compact, prefer, prefs.sidebar],
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -3839,6 +3913,254 @@ function WorkspaceApp({
             )
         : undefined,
   };
+  const hasDesktopBrowser =
+    !client.boot?.capabilities.cloudWorkspaceProjection ||
+    (typeof window !== "undefined" && Boolean(window.morphzDesktop?.browser));
+  const sidebarCatalogEntries = useMemo(
+    () => catalogWithCoreSurfaceEntries(applicationDirectory.entries),
+    [applicationDirectory.entries],
+  );
+  const dockCatalogEntries = useMemo(
+    () => catalogWithCoreSurfaceEntries(applicationDirectory.quickEntries),
+    [applicationDirectory.quickEntries],
+  );
+  const visibleSidebarCatalog = useMemo(
+    () =>
+      filterSidebarCatalog(sidebarCatalogEntries, {
+        hasDesktopBrowser,
+      }),
+    [sidebarCatalogEntries, hasDesktopBrowser],
+  );
+  const visibleSidebarCatalogKeys = useMemo(
+    () => visibleSidebarCatalog.map(presentationKey),
+    [visibleSidebarCatalog],
+  );
+  const visibleSidebarApps = useMemo(
+    () =>
+      sidebarPresentationApplications(
+        applicationDirectory.entries,
+        prefs.sidebarApplications,
+        { hasDesktopBrowser },
+      ),
+    [applicationDirectory.entries, prefs.sidebarApplications, hasDesktopBrowser],
+  );
+  const sidebarVisible = visibleSidebarApps.length > 0;
+  useEffect(() => {
+    if (!sidebarVisible && mobileNavOpen) setMobileNavOpen(false);
+  }, [sidebarVisible, mobileNavOpen]);
+
+  const savedSidebarKeys = effectiveSidebarKeys(prefs.sidebarApplications);
+  const effectiveDockKeys = useMemo(
+    () =>
+      prefs.dockApplications ??
+      pinnedPresentationApplications(dockCatalogEntries, undefined, {
+        includeBrowser: hasDesktopBrowser,
+      }).map(presentationKey),
+    [prefs.dockApplications, dockCatalogEntries, hasDesktopBrowser],
+  );
+
+  function openCoreSurface(view: CoreSurfaceView) {
+    setMobileNavOpen(false);
+    navigate(view);
+  }
+  function openDeskManagementWithNotice(message?: string) {
+    setMobileNavOpen(false);
+    const desk = personalSpace("desk");
+    navigate("desk");
+    if (desk) {
+      prefer({
+        applications: {
+          ...prefs.applications,
+          [desk.id]: null,
+        },
+        scriptLocation: null,
+      });
+    }
+    setManageApplicationsTrigger((n) => n + 1);
+    if (message) setNotice(message);
+  }
+  function openSidebarEntry(entry: ApplicationPresentationEntry) {
+    setMobileNavOpen(false);
+    const coreView = coreSurfaceForKey(entry.key);
+    if (coreView) {
+      openCoreSurface(coreView);
+      return;
+    }
+    if (entry.kind === "cognitive") {
+      if (isCognitivePinOpenable(entry) && cognitiveChoiceScopeKey !== undefined) {
+        requestCognitiveGui(entry, cognitiveChoiceScopeKey);
+      } else {
+        openDeskManagementWithNotice(
+          cognitiveAvailabilityReason(entry) ||
+            "请先在工作台启用或连接该应用。",
+        );
+      }
+      return;
+    }
+    void launchDockApplication(entry.application).catch((error) =>
+      setNotice(error instanceof Error ? error.message : "应用暂时无法打开。"),
+    );
+  }
+  function toggleSidebarPin(key: string) {
+    const next = toggleSidebarApplication(
+      prefs.sidebarApplications,
+      visibleSidebarCatalogKeys,
+      key,
+    );
+    const adding = !savedSidebarKeys.includes(key) && next.includes(key);
+    prefer({
+      sidebarApplications: next,
+      ...(adding && !prefs.sidebar ? { sidebar: true } : {}),
+    });
+  }
+  function dropSidebarPin(key: string, index: number | null) {
+    const insertIndex = index ?? visibleSidebarApps.length;
+    const next = placeSidebarApplication(
+      prefs.sidebarApplications,
+      visibleSidebarCatalogKeys,
+      key,
+      insertIndex,
+    );
+    prefer({
+      sidebarApplications: next,
+      ...(!prefs.sidebar ? { sidebar: true } : {}),
+    });
+  }
+  function reorderSidebarPin(key: string, targetIndex: number) {
+    const next = placeSidebarApplication(
+      prefs.sidebarApplications,
+      visibleSidebarCatalogKeys,
+      key,
+      targetIndex,
+    );
+    prefer({ sidebarApplications: next });
+  }
+  function moveSidebarPin(key: string, delta: -1 | 1) {
+    const next = moveSidebarApplication(
+      prefs.sidebarApplications,
+      visibleSidebarCatalogKeys,
+      key,
+      delta,
+    );
+    prefer({ sidebarApplications: next });
+  }
+  function removeSidebarPin(key: string) {
+    const next = removeSidebarApplication(prefs.sidebarApplications, key);
+    prefer({ sidebarApplications: next });
+  }
+  function toggleDockPin(entry: ApplicationPresentationEntry) {
+    const key = presentationKey(entry);
+    const availableDockKeys = dockCatalogEntries.map(presentationKey);
+    const next = effectiveDockKeys.includes(key)
+      ? removeDockApplication(effectiveDockKeys, key)
+      : placeDockApplication(
+          effectiveDockKeys,
+          availableDockKeys,
+          key,
+          availableDockKeys.length,
+        );
+    prefer({ dockApplications: next });
+  }
+  const activeSidebarKey = useMemo(() => {
+    if (cognitiveView.value) {
+      return `cognitive:${cognitiveView.value.authority.appId}@${cognitiveView.value.authority.version}#${cognitiveView.value.authority.definitionHash}`;
+    }
+    if (applicationWorkspaceOpen && activeInstance) {
+      const instanceKey = `${activeInstance.applicationId}@${activeInstance.applicationVersion}`;
+      if (visibleSidebarApps.some((entry) => entry.key === instanceKey)) {
+        return instanceKey;
+      }
+    }
+    if (prefs.view !== "desk") return coreKeyForView(prefs.view);
+    return undefined;
+  }, [
+    cognitiveView.value,
+    applicationWorkspaceOpen,
+    activeInstance,
+    visibleSidebarApps,
+    prefs.view,
+  ]);
+
+  const subjectLogoNode = (
+    <SubjectLogo
+      presence={presence}
+      name={agentName}
+      avatarSrc={profile.media.agent?.original}
+      avatarPosterSrc={profile.media.agent?.poster}
+      avatarAnimated={(profile.snapshot?.agent.avatar.media?.frames ?? 1) > 1}
+      allowMotion={prefs.motion !== "reduce"}
+      onOpen={(view) => {
+        if (mobileNavOpen)
+          document
+            .querySelector<HTMLButtonElement>(
+              '.topbar .mobile-nav-trigger[aria-controls="workspace-sidebar"]',
+            )
+            ?.focus({ preventScroll: true });
+        setMobileNavOpen(false);
+        openSubjectFromLogo(view);
+      }}
+    />
+  );
+  const globalUtilityTools = (
+    <>
+      {websiteHomeHref && (
+        <a
+          href={websiteHomeHref}
+          className="icon-button sidebar-home-link"
+          aria-label="返回官网"
+          title="返回官网"
+        >
+          <Home aria-hidden="true" />
+        </a>
+      )}
+      {!websiteHomeHref && showDesktopCloudEntry && (
+        <DesktopCloudMenu
+          state={cloudState}
+          onOpenSettings={() => {
+            setMobileNavOpen(false);
+            setSettingsSection("cloud");
+          }}
+          onHide={() => setShowDesktopCloudEntry(false)}
+        />
+      )}
+      <AppearanceMenu
+        prefs={prefs}
+        onPreference={prefer}
+        onSettings={() => {
+          setMobileNavOpen(false);
+          setSettingsSection("appearance");
+        }}
+      />
+      <Notifications
+        client={client}
+        onOpen={(id) => {
+          setMobileNavOpen(false);
+          void openUser(id);
+        }}
+        onSettings={() => {
+          setMobileNavOpen(false);
+          setSettingsSection("notifications");
+        }}
+        open={notificationsOpen}
+        onOpenChange={setNotificationsOpen}
+        onUnreadChange={setUnreadNotifications}
+      />
+    </>
+  );
+  const searchTriggerButton = (
+    <Button
+      unstyled
+      className="icon-button sidebar-search"
+      onClick={() => {
+        setMobileNavOpen(false);
+        setSearchOpen(true);
+      }}
+      aria-label="搜索资料"
+      title={`搜索资料 (${mac ? "⌘K" : "Ctrl+K"})`}
+    >
+      <Search />
+    </Button>
+  );
   const applicationCompose = createApplicationComposePreparation({
     render: {
       state,
@@ -3958,8 +4280,11 @@ function WorkspaceApp({
         "app " +
         (!collaborationVisible ? "without-collaboration" : "") +
         (compact && mobileCollaboration ? " mobile-collaboration" : "") +
-        (!prefs.sidebar ? " sidebar-hidden" : "") +
-        (prefs.sidebar && leftSidebar.compact ? " sidebar-compact" : "") +
+        (!sidebarVisible || !prefs.sidebar ? " sidebar-hidden" : "") +
+        (!sidebarVisible ? " sidebar-empty" : "") +
+        (sidebarVisible && prefs.sidebar && leftSidebar.compact
+          ? " sidebar-compact"
+          : "") +
         (immersiveApplication ? " application-immersive" : "") +
         (applicationWorkspaceOpen &&
         activeInstance?.applicationId === browserApplication.id
@@ -3977,264 +4302,203 @@ function WorkspaceApp({
         /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
       }
     >
-      {mobileNavOpen && (
+      {sidebarVisible && mobileNavOpen && (
         <div
           className="mobile-sidebar-backdrop"
           aria-hidden="true"
           onClick={() => setMobileNavOpen(false)}
         />
       )}
-      <aside
-        className="sidebar"
-        id="workspace-sidebar"
-        aria-label="工作空间导航"
-      >
-        <div className="sidebar-header">
-          <SubjectLogo
-            presence={presence}
-            name={agentName}
-            avatarSrc={profile.media.agent?.original}
-            avatarPosterSrc={profile.media.agent?.poster}
-            avatarAnimated={
-              (profile.snapshot?.agent.avatar.media?.frames ?? 1) > 1
-            }
-            allowMotion={prefs.motion !== "reduce"}
-            onOpen={(view) => {
-              if (mobileNavOpen)
-                document
-                  .querySelector<HTMLButtonElement>(
-                    '.topbar .mobile-nav-trigger[aria-controls="workspace-sidebar"]',
-                  )
-                  ?.focus({ preventScroll: true });
-              setMobileNavOpen(false);
-              openSubjectFromLogo(view);
-            }}
-          />
-          <div className="sidebar-tools">
-            {websiteHomeHref && (
-              <a
-                href={websiteHomeHref}
-                className="icon-button sidebar-home-link"
-                aria-label="返回官网"
-                title="返回官网"
-              >
-                <Home aria-hidden="true" />
-              </a>
-            )}
-            {!websiteHomeHref && showDesktopCloudEntry && (
-              <DesktopCloudMenu
-                state={cloudState}
-                onOpenSettings={() => {
-                  setMobileNavOpen(false);
-                  setSettingsSection("cloud");
-                }}
-                onHide={() => setShowDesktopCloudEntry(false)}
-              />
-            )}
-            <AppearanceMenu
-              prefs={prefs}
-              onPreference={prefer}
-              onSettings={() => {
-                setMobileNavOpen(false);
-                setSettingsSection("appearance");
-              }}
-            />
-            <Notifications
-              client={client}
-              onOpen={(id) => {
-                setMobileNavOpen(false);
-                void openUser(id);
-              }}
-              onSettings={() => {
-                setMobileNavOpen(false);
-                setSettingsSection("notifications");
-              }}
-              open={notificationsOpen}
-              onOpenChange={setNotificationsOpen}
-              onUnreadChange={setUnreadNotifications}
-            />
-            <ProfileMenu {...profileMenu} compact />
-            <Button
-              variant="ghost"
-              size="icon"
-              className="mobile-sidebar-close"
-              aria-label="关闭导航菜单"
-              onClick={() => setMobileNavOpen(false)}
-            >
-              <X aria-hidden="true" />
-            </Button>
-          </div>
-        </div>
-        <div className="sidebar-navigation">
-          <div className="space-label">
-            <span>{state.name}</span>
-            <Button
-              unstyled
-              className="sidebar-search"
-              onClick={() => {
-                setMobileNavOpen(false);
-                setSearchOpen(true);
-              }}
-              aria-label="搜索资料"
-              title={`搜索资料 (${mac ? "⌘K" : "Ctrl+K"})`}
-            >
-              <Search />
-            </Button>
-          </div>
-          <nav aria-label="主导航">
-            {(
-              ["dialogue", "inbox", "content", "desk", "projects"] as View[]
-            ).map((view) => {
-              return (
+      {sidebarVisible && (
+        <>
+          <aside
+            className="sidebar"
+            id="workspace-sidebar"
+            aria-label="工作空间导航"
+          >
+            <div className="sidebar-header">
+              {subjectLogoNode}
+              <div className="sidebar-tools">
+                {searchTriggerButton}
+                {globalUtilityTools}
+                <ProfileMenu {...profileMenu} compact />
                 <Button
-                  unstyled
-                  key={view}
-                  aria-current={prefs.view === view ? "page" : undefined}
-                  aria-label={
-                    labels[view] + (view === "inbox" ? ` ${inboxCount}` : "")
+                  variant="ghost"
+                  size="icon"
+                  className="mobile-sidebar-close"
+                  aria-label="关闭导航菜单"
+                  onClick={() => setMobileNavOpen(false)}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+            <div className="sidebar-navigation">
+              <PinnedSidebarNav
+                entries={visibleSidebarApps}
+                compact={leftSidebar.compact && !mobileNavOpen}
+                mobile={leftSidebar.mobile}
+                activeKey={activeSidebarKey}
+                inboxCount={inboxCount}
+                dockPinnedKeys={effectiveDockKeys}
+                expandedApps={prefs.sidebarExpandedApps}
+                externalDrop={sidebarDragState}
+                navRef={sidebarNavRef}
+                onOpenEntry={openSidebarEntry}
+                onToggleExpanded={(key) =>
+                  prefer({
+                    sidebarExpandedApps: toggleSidebarAppExpanded(
+                      prefs.sidebarExpandedApps,
+                      key,
+                    ),
+                  })
+                }
+                onPrimaryAction={(key, actionId) => {
+                  if (key === PROJECTS_SIDEBAR_KEY && actionId === "create-project") {
+                    setMobileNavOpen(false);
+                    setCreating("project");
                   }
-                  title={labels[view]}
-                  onClick={() => {
-                    setMobileNavOpen(false);
-                    if (view === "desk" && prefs.view === "desk") {
-                      const desk = personalSpace("desk");
-                      navigate("desk");
-                      if (desk && prefs.applications?.[desk.id] !== null) {
-                        prefer({
-                          applications: {
-                            ...prefs.applications,
-                            [desk.id]: null,
-                          },
-                          scriptLocation: null,
-                        });
-                      }
-                      return;
-                    }
-                    navigate(view);
-                  }}
-                >
-                  <NavigationIcon kind={view} />
-                  <span className="sidebar-nav-label">{labels[view]}</span>
-                  {view === "inbox" && <small>{inboxCount}</small>}
-                </Button>
-              );
-            })}
-          </nav>
-          <div className="sidebar-section">
-            <div className="section-label">
-              <span>项目</span>
-              <Button
-                unstyled
-                aria-label="新建项目"
-                onClick={() => {
-                  setMobileNavOpen(false);
-                  setCreating("project");
                 }}
-              >
-                <Plus />
-              </Button>
+                onReorder={reorderSidebarPin}
+                onMove={moveSidebarPin}
+                onRemove={removeSidebarPin}
+                onToggleDock={toggleDockPin}
+                renderChildren={(key) => {
+                  if (
+                    key !== PROJECTS_SIDEBAR_KEY ||
+                    (!prefs.sidebar && !mobileNavOpen)
+                  ) {
+                    return null;
+                  }
+                  return (
+                    <div className="sidebar-project-list">
+                      {state.projects
+                        .filter(
+                          (p) =>
+                            spaceKind(p) === "project" &&
+                            projectStatus(p) === "active",
+                        )
+                        .sort(
+                          (a, b) =>
+                            projectActivityAt(b).localeCompare(
+                              projectActivityAt(a),
+                            ) || a.title.localeCompare(b.title, "zh-CN"),
+                        )
+                        .map((p) => (
+                          <ProjectConversations
+                            key={p.id}
+                            client={client}
+                            projectId={p.id}
+                            title={p.title}
+                            active={
+                              prefs.view === "projects" &&
+                              prefs.projectOpen &&
+                              navigationProject?.id === p.id
+                            }
+                            selectedId={conversationId}
+                            startedIds={startedConversations}
+                            drafts={[
+                              ...state.conversations.filter(
+                                (c) =>
+                                  c.projectId === p.id &&
+                                  c.id !== p.id &&
+                                  !startedConversations.has(c.id) &&
+                                  hasConversationDraft(c.id),
+                              ),
+                              ...Object.values(conversationDrafts).filter(
+                                (c) =>
+                                  c.projectId === p.id &&
+                                  !startedConversations.has(c.id) &&
+                                  hasConversationDraft(c.id),
+                              ),
+                            ]}
+                            defaultConversationId={
+                              sharedDefault ? defaultConversation! : p.id
+                            }
+                            onOpen={() => {
+                              setMobileNavOpen(false);
+                              openProject(p.id);
+                            }}
+                            onSelect={(id) => {
+                              setMobileNavOpen(false);
+                              selectConversation(p.id, id);
+                            }}
+                            onCreate={(title) => {
+                              setMobileNavOpen(false);
+                              return createProjectConversation(p.id, title);
+                            }}
+                            onManage={manageProject}
+                            onDiscardDraft={discardConversationDraft}
+                            discardedDrafts={Object.values(discardedDrafts)
+                              .filter((d) => d.conversation.projectId === p.id)
+                              .map((d) => d.conversation)}
+                            onRestoreDraft={restoreConversationDraft}
+                          />
+                        ))}
+                      {state.projects.some(
+                        (p) => p.deletedAt || p.archivedAt,
+                      ) && (
+                        <Button
+                          unstyled
+                          className="project-archive-directory"
+                          onClick={() => {
+                            setMobileNavOpen(false);
+                            writeLocal("project-directory", {
+                              query: "",
+                              sort: "recent",
+                              status: state.projects.some(
+                                (p) => p.archivedAt && !p.deletedAt,
+                              )
+                                ? "archived"
+                                : "deleted",
+                            });
+                            setProjectDirectoryVersion((v) => v + 1);
+                            navigate("projects");
+                          }}
+                        >
+                          已归档 / 已删除
+                        </Button>
+                      )}
+                    </div>
+                  );
+                }}
+              />
             </div>
-            <div className="sidebar-project-list">
-              {state.projects
-                .filter(
-                  (p) =>
-                    spaceKind(p) === "project" && projectStatus(p) === "active",
-                )
-                .sort(
-                  (a, b) =>
-                    projectActivityAt(b).localeCompare(projectActivityAt(a)) ||
-                    a.title.localeCompare(b.title, "zh-CN"),
-                )
-                .map((p) => (
-                  <ProjectConversations
-                    key={p.id}
-                    client={client}
-                    projectId={p.id}
-                    title={p.title}
-                    active={
-                      prefs.view === "projects" &&
-                      prefs.projectOpen &&
-                      navigationProject?.id === p.id
-                    }
-                    selectedId={conversationId}
-                    startedIds={startedConversations}
-                    drafts={[
-                      ...state.conversations.filter(
-                        (c) =>
-                          c.projectId === p.id &&
-                          c.id !== p.id &&
-                          !startedConversations.has(c.id) &&
-                          hasConversationDraft(c.id),
-                      ),
-                      ...Object.values(conversationDrafts).filter(
-                        (c) =>
-                          c.projectId === p.id &&
-                          !startedConversations.has(c.id) &&
-                          hasConversationDraft(c.id),
-                      ),
-                    ]}
-                    defaultConversationId={
-                      sharedDefault ? defaultConversation! : p.id
-                    }
-                    onOpen={() => {
-                      setMobileNavOpen(false);
-                      openProject(p.id);
-                    }}
-                    onSelect={(id) => {
-                      setMobileNavOpen(false);
-                      selectConversation(p.id, id);
-                    }}
-                    onCreate={(title) => {
-                      setMobileNavOpen(false);
-                      return createProjectConversation(p.id, title);
-                    }}
-                    onManage={manageProject}
-                    onDiscardDraft={discardConversationDraft}
-                    discardedDrafts={Object.values(discardedDrafts)
-                      .filter((d) => d.conversation.projectId === p.id)
-                      .map((d) => d.conversation)}
-                    onRestoreDraft={restoreConversationDraft}
-                  />
-                ))}
-              {state.projects.some((p) => p.deletedAt || p.archivedAt) && (
-                <Button
-                  unstyled
-                  className="project-archive-directory"
-                  onClick={() => {
-                    setMobileNavOpen(false);
-                    writeLocal("project-directory", {
-                      query: "",
-                      sort: "recent",
-                      status: state.projects.some(
-                        (p) => p.archivedAt && !p.deletedAt,
-                      )
-                        ? "archived"
-                        : "deleted",
-                    });
-                    setProjectDirectoryVersion((v) => v + 1);
-                    navigate("projects");
-                  }}
-                >
-                  已归档 / 已删除
-                </Button>
-              )}
+            <div className="sidebar-bottom">
+              <ProfileMenu
+                {...profileMenu}
+                placement={leftSidebar.compact ? "right" : "vertical"}
+              />
             </div>
-          </div>
-        </div>
-        <div className="sidebar-bottom">
-          <ProfileMenu
-            {...profileMenu}
-            placement={leftSidebar.compact ? "right" : "vertical"}
-          />
-        </div>
-      </aside>
-      {prefs.sidebar && !leftSidebar.mobile && !immersiveApplication && (
-        <SidebarResizeHandle
-          preference={leftSidebarPreference}
-          scope={navigationProject?.id ?? prefs.view}
-          onCommit={prefer}
-        />
+          </aside>
+          {prefs.sidebar && !leftSidebar.mobile && !immersiveApplication && (
+            <SidebarResizeHandle
+              preference={leftSidebarPreference}
+              scope={navigationProject?.id ?? prefs.view}
+              onCommit={prefer}
+            />
+          )}
+        </>
       )}
+      {(!sidebarVisible || !prefs.sidebar) &&
+        !leftSidebar.mobile &&
+        sidebarDragState?.active && (
+          <div
+            className="sidebar-ghost-dropzone"
+            data-over={sidebarDragState.over ? "true" : undefined}
+            aria-hidden="true"
+          >
+            <PanelLeft
+              className="sidebar-ghost-dropzone-icon"
+              aria-hidden="true"
+            />
+            <span>
+              {sidebarDragState.over
+                ? "松开固定到左侧栏"
+                : "拖至此处固定到左侧栏"}
+            </span>
+          </div>
+        )}
       <div
         className="workspace"
         ref={inspectorWorkspace}
@@ -4246,20 +4510,73 @@ function WorkspaceApp({
           } as CSSProperties
         }
       >
-        {applicationWorkspaceOpen &&
+        {sidebarVisible &&
+          applicationWorkspaceOpen &&
           activeInstance?.applicationId === browserApplication.id && (
             <SidebarToggle
               className="browser-sidebar-toggle"
               side="left"
               expanded={prefs.sidebar}
               controls="workspace-sidebar"
+              title={`${prefs.sidebar ? "隐藏侧边栏" : "显示侧边栏"}（右键切换显示模式）`}
               onClick={() => {
                 prefer({ sidebar: !prefs.sidebar });
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                openSidebarModeMenu({
+                  x: event.clientX,
+                  y: event.clientY,
+                  target: event.currentTarget,
+                });
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "ContextMenu" ||
+                  (event.key === "F10" && event.shiftKey)
+                ) {
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  openSidebarModeMenu({
+                    x: rect.left,
+                    y: rect.bottom + 4,
+                    target: event.currentTarget,
+                  });
+                }
               }}
             />
           )}
         <div className="workspace-canvas">
           <WorkspaceTopbar
+            showSidebarToggle={sidebarVisible}
+            leadingChrome={
+              !sidebarVisible ? (
+                <>
+                  {subjectLogoNode}
+                  {(!dialogueCanvas ||
+                    applicationWorkspaceOpen ||
+                    !!artifact ||
+                    !!cognitiveView.requested) && (
+                    <Button
+                      unstyled
+                      className="topbar-return-dialogue"
+                      aria-label="返回对话"
+                      onClick={() => openCoreSurface("dialogue")}
+                    >
+                      对话
+                    </Button>
+                  )}
+                </>
+              ) : undefined
+            }
+            trailingChrome={
+              !sidebarVisible ? (
+                <>
+                  <div className="sidebar-tools">{globalUtilityTools}</div>
+                  <ProfileMenu {...profileMenu} compact placement="vertical" />
+                </>
+              ) : undefined
+            }
           view={{
             applicationWorkspaceOpen,
             view: prefs.view,
@@ -4297,6 +4614,7 @@ function WorkspaceApp({
             ) : null
           }
           onToggleSidebar={() => prefer({ sidebar: !prefs.sidebar })}
+          onSidebarToggleContextMenu={openSidebarModeMenu}
           onToggleMobileMenu={() => setMobileNavOpen((prev) => !prev)}
           onTravel={travel}
           onNavigateView={() => navigate(prefs.view)}
@@ -4417,6 +4735,11 @@ function WorkspaceApp({
                     requestCognitiveApplicationChoice
                   }
                   onOpenCognitiveApplication={requestCognitiveGui}
+                  onOpenCoreSurface={openCoreSurface}
+                  sidebarPinnedKeys={savedSidebarKeys}
+                  dockPinnedKeys={effectiveDockKeys}
+                  onToggleSidebarPin={toggleSidebarPin}
+                  onToggleDockPin={toggleDockPin}
                 >
                   {cognitiveView.requested ? (
                     <CognitiveDocumentView
@@ -4830,12 +5153,8 @@ function WorkspaceApp({
                       >
                         <ApplicationDock
                           compactWithExchange={!dialogueCanvas && inputVisible}
-                          hasDesktopBrowser={
-                            !client.boot?.capabilities.cloudWorkspaceProjection ||
-                            (typeof window !== "undefined" &&
-                              Boolean(window.morphzDesktop?.browser))
-                          }
-                          applications={applicationDirectory.quickEntries}
+                          hasDesktopBrowser={hasDesktopBrowser}
+                          applications={dockCatalogEntries}
                           cognitiveChoice={{
                             scopeKey: cognitiveChoiceScopeKey,
                             selectedKey: cognitiveInputEntry?.key,
@@ -4843,6 +5162,11 @@ function WorkspaceApp({
                             onOpen: requestCognitiveGui,
                           }}
                           pinned={prefs.dockApplications}
+                          sidebarPinned={savedSidebarKeys}
+                          onPinSidebar={toggleSidebarPin}
+                          onDropSidebar={dropSidebarPin}
+                          sidebarDropTargetRef={sidebarNavRef}
+                          onSidebarDragState={setSidebarDragState}
                           activeKey={
                             cognitiveView.value
                               ? `cognitive:${cognitiveView.value.authority.appId}@${cognitiveView.value.authority.version}#${cognitiveView.value.authority.definitionHash}`
@@ -4865,6 +5189,7 @@ function WorkspaceApp({
                               });
                             setManageApplicationsTrigger((n) => n + 1);
                           }}
+                          onOpenCoreSurface={openCoreSurface}
                           onLaunch={launchDockApplication}
                         />
                       </div>
@@ -6132,6 +6457,10 @@ function WorkspaceApp({
           onClose={() => setCloudLoginOpen(false)}
         />
       )}
+      <AppShortcutMenu
+        menu={sidebarModeMenu}
+        onClose={() => setSidebarModeMenu(null)}
+      />
     </div>,
   );
 }

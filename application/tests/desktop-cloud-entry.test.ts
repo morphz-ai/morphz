@@ -540,9 +540,12 @@ test(
       await menu.getByRole("radio", { name: /@shafreeck/ }).click();
       await expect(trigger).toHaveAttribute("aria-label", "当前：@shafreeck");
 
-      // Settings button delegates to onOpenSettings.
+      // Popover no longer renders a redundant "云端设置" link.
       await trigger.click();
-      await menu.getByRole("button", { name: "云端设置" }).click();
+      await expect(menu.getByRole("button", { name: "云端设置" })).toHaveCount(
+        0,
+      );
+      await menu.getByRole("radio", { name: /@shafreeck/ }).click();
       recordedCalls = await page.evaluate(
         () =>
           (
@@ -558,7 +561,6 @@ test(
           ["switchMode", "cloud", "u-418483"],
         ],
       );
-      assert.ok(recordedCalls.some(([name]) => name === "openSettings"));
 
       // 4b. Single account "添加账号" triggers login flow with prompt=select_account, copy link & cancel.
       await trigger.click();
@@ -698,6 +700,130 @@ test(
           ([name, arg]) => name === "logout" && arg === "u-418483",
         ),
       );
+
+      // 4d. Multi-account popover hover-revealed logout with inline cancel + confirm.
+      await page.evaluate(() => {
+        (
+          window as unknown as {
+            __desktopCloudTest: { setState(s: unknown): void };
+          }
+        ).__desktopCloudTest.setState({
+          mode: "cloud",
+          lockedToArgs: false,
+          hasSession: true,
+          activeAccountId: "u-900",
+          cloudApiOrigin: "https://morphz.cloud",
+          workspaceOrigin: "https://morphz.ai",
+          account: {
+            githubLogin: "work",
+            githubId: 900,
+            inviteRequired: false,
+            workspaceAgentId: "u-900",
+          },
+          accounts: [
+            {
+              id: "u-418483",
+              account: {
+                githubLogin: "shafreeck",
+                githubId: 418483,
+                inviteRequired: false,
+                workspaceAgentId: "u-418483",
+              },
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              edge: {
+                enabled: true,
+                workspaceDir: "/Users/test/.morphz/personal",
+                lockWorkspace: false,
+                credentialPath: "/tmp/cred-personal.json",
+              },
+            },
+            {
+              id: "u-900",
+              account: {
+                githubLogin: "work",
+                githubId: 900,
+                inviteRequired: false,
+                workspaceAgentId: "u-900",
+              },
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              edge: {
+                enabled: true,
+                workspaceDir: "/Users/test/.morphz/work",
+                lockWorkspace: true,
+                credentialPath: "/tmp/cred-work.json",
+              },
+            },
+          ],
+          expiresAt: "2027-01-01T00:00:00.000Z",
+          loginFlow: null,
+          error: null,
+          edge: {
+            state: "managed_online",
+            enabled: true,
+            workspaceDir: "/Users/test/.morphz/work",
+            lockWorkspace: true,
+            credentialPath: "/tmp/cred-work.json",
+            nodeId: "node-work",
+            holderPid: null,
+            holderWorkspace: null,
+            error: null,
+          },
+        });
+      });
+
+      await trigger.click();
+      await expect(menu.getByRole("button", { name: "云端设置" })).toHaveCount(
+        0,
+      );
+      const personalRow = menu
+        .locator(".desktop-cloud-mode-row")
+        .filter({ hasText: "@shafreeck" });
+      await personalRow.hover();
+      const logoutBtn = personalRow.getByRole("button", {
+        name: "退出 @shafreeck",
+      });
+      await expect(logoutBtn).toBeVisible();
+      await logoutBtn.click();
+      const confirmLogoutBtn = personalRow.getByRole("button", {
+        name: "确认退出 @shafreeck",
+      });
+      await expect(confirmLogoutBtn).toBeVisible();
+
+      // Moving pointer away cancels the pending confirmation without logging out.
+      const logoutCallsBeforeCancel = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __desktopCloudTest: { calls: Array<[string, ...unknown[]]> };
+            }
+          ).__desktopCloudTest.calls.filter(([name]) => name === "logout")
+            .length,
+      );
+      await menu.getByRole("radio", { name: /本地/ }).hover();
+      await expect(confirmLogoutBtn).toHaveCount(0);
+
+      // Hover again -> click logout -> click inline confirm actually logs out @shafreeck.
+      await personalRow.hover();
+      await personalRow.getByRole("button", { name: "退出 @shafreeck" }).click();
+      await personalRow
+        .getByRole("button", { name: "确认退出 @shafreeck" })
+        .click();
+      await expect(menu.getByRole("radio", { name: /@shafreeck/ })).toHaveCount(
+        0,
+      );
+      await expect(trigger).toHaveAttribute("aria-label", "当前：@work");
+      const logoutCallsAfterConfirm = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __desktopCloudTest: { calls: Array<[string, ...unknown[]]> };
+            }
+          ).__desktopCloudTest.calls.filter(([name]) => name === "logout")
+            .length,
+      );
+      assert.equal(logoutCallsAfterConfirm, logoutCallsBeforeCancel + 1);
+      await page.keyboard.press("Escape");
+      await expect(menu).not.toBeVisible();
 
       // 5. lockedToArgs hides both topbar trigger and settings visibility toggle.
       await page.evaluate(() => {

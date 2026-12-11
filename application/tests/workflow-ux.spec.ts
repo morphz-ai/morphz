@@ -4,6 +4,8 @@ import {
   openInput,
   composerAction,
   openComposerMedia,
+  openWorkspaceDesk,
+  navigateWorkspace,
 } from "./interaction-helpers.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
@@ -82,10 +84,7 @@ test("系统附件选择期间失焦不卸载输入，取消和选中后均恢�
 test("切换工作页面和重新展开输入不重复挂载附件按钮", async ({ page }) => {
   await page.goto("/");
   for (const name of ["对话", "工作台", "内容库", "对话", "工作台"]) {
-    await page
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name, exact: true })
-      .click();
+    await navigateWorkspace(page, name);
     await openInput(page);
     await expect(
       page.getByRole("button", { name: "新建或添加", exact: true }),
@@ -118,7 +117,7 @@ test("half-open history has a translucent boundary without dimming text or resiz
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   for (const appearance of ["亮色", "暗色"]) {
     await openSettings(page, "外观");
     await page.getByRole("button", { name: appearance, exact: true }).click();
@@ -181,7 +180,7 @@ test("browser has an address field before creating an object; attachment draft p
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   // A restored out-of-process application frame has just been hidden. Wait for
   // the launcher to be painted before one real mouse click (no event injection).
@@ -337,7 +336,7 @@ test("浏览器仍能导航和恢复地址，不再把收藏写进内容", async
     };
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page.locator(".application-launcher").screenshot();
   await page.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();

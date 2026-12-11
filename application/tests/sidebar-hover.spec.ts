@@ -5,6 +5,7 @@ import {
   expect,
   conversationClient,
 } from "./project-conversation-fixture.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 async function openProject(page: Page) {
   await page.goto("/");
@@ -30,7 +31,7 @@ test("项目与会话整行呈现悬停背景，子按钮不叠色，键盘焦�
   const create = project.getByLabel("新建项目对话：" + title, { exact: true });
   const away = page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true });
+    .getByRole("button", { name: "对话", exact: true });
   // The restored canvas may contain an iframe. Use a known host control as
   // the off-row target, rather than a coordinate inside an unrelated app.
   await away.hover();
@@ -96,10 +97,7 @@ test("项目与会话整行呈现悬停背景，子按钮不叠色，键盘焦�
     }
   }
   // A non-selected row also highlights as one surface, not just its text button.
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await expect(heading).toHaveAttribute("data-active", "false");
   await heading.locator(".project-link").hover();
   await expect(heading).toHaveCSS(

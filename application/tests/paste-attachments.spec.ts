@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { openComposerMedia } from "./interaction-helpers.js";
+import {openComposerMedia, openWorkspaceDesk } from "./interaction-helpers.js";
 
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=";
@@ -139,10 +139,7 @@ test("粘贴多文件和图片成为当前草稿附件，不插入路径、不�
     attachments.getByRole("button", { name: /^移除附件/ }),
   ).toHaveCount(3);
   await expect(input).toHaveValue("保留原有文字");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await expect(attachments).toHaveCount(0);
   await page
     .getByRole("navigation", { name: "主导航" })
@@ -222,10 +219,7 @@ test("上传中再次粘贴有明确提示，迟到附件不会进入切换后�
   await request;
   await pasteFiles(page, [{ name: "retry.txt" }]);
   await expect(page.getByRole("alert")).toContainText("请稍后再添加附件");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   release();
   await expect(page.getByLabel("消息附件", { exact: true })).toHaveCount(0);
   await page

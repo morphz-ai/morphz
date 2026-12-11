@@ -3,6 +3,7 @@ import {
   openInput,
   composerAction,
   openComposerMedia,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import {
   PlatformClient,
@@ -144,10 +145,7 @@ test.afterEach(async ({ page }, info) => {
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await openInput(page);
   await composerAction(page, "查看交流记录");
@@ -311,7 +309,7 @@ test("键盘可伸缩，调整高度按工作页面保存，刷新和切换仍�
   await nav.getByRole("button", { name: /^事项/ }).click();
   await openInput(page);
   await resizeTo(page, 180);
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(page);
   await openInput(page);
   // Reopening restores the selected reading view as well as its saved height.
   await expect(handle(page)).toHaveCount(1);

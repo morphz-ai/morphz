@@ -3,6 +3,7 @@ import {
   openInput,
   openExchangeReading,
   composerAction,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
@@ -76,10 +77,7 @@ async function failedMessage(
     await route.fulfill({ json: { accepted: true } });
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   // Other suites may have left an artifact open in the shared test center.
   // Test the work surface, not that artifact's scoped message history.
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();

@@ -8,7 +8,11 @@ import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import {
+  openAppShortcutMenuItem,
+  openInput,
+  openWorkspaceDesk,
+} from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 import { httpFixtureClient } from "./http-fixture-client.js";
 
@@ -648,10 +652,7 @@ test("活动列表使用真实线程身份与终态，目标仅展开其关联�
   await expect(
     panel.getByRole("button", { name: "返回活动列表", exact: true }),
   ).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await expect(panel).toBeVisible();
   await expect(
     panel.getByRole("button", { name: "返回活动列表", exact: true }),
@@ -737,10 +738,7 @@ test("统一活动不显示空项目占位，保留真实项目来源，查看�
     ),
   ).toHaveText(title);
   await expect(input).toHaveValue(draft);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await expect(panel.locator(".execution-activity-row")).toHaveCount(2);
   await expect(
     panel.locator('[data-thread-id="display-project-work"]'),
@@ -1041,25 +1039,10 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   await expect(catalog).toBeFocused();
   await expect(catalog).toHaveCSS("outline-style", "none");
   const pins = catalog.locator(".application-dock-pin");
-  await page.mouse.move(1, 1);
-  for (const pin of await pins.all()) {
-    await expect(pin).toHaveCSS("opacity", "0");
-    await expect(pin).toHaveCSS("pointer-events", "none");
-  }
+  await expect(pins).toHaveCount(0);
   const firstLaunch = catalog.locator(".application-dock-launch").first();
-  const firstPin = pins.first();
-  await firstLaunch.hover();
-  await expect(firstPin).toHaveCSS("opacity", "1");
-  await expect(firstPin).toHaveCSS("pointer-events", "auto");
-  await expect(pins.nth(1)).toHaveCSS("opacity", "0");
-  await page.mouse.move(1, 1);
-  await expect(firstPin).toHaveCSS("opacity", "0");
   await page.keyboard.press("Tab");
   await expect(firstLaunch).toBeFocused();
-  await expect(firstPin).toHaveCSS("opacity", "1");
-  await page.keyboard.press("Tab");
-  await expect(firstPin).toBeFocused();
-  await expect(firstPin).toHaveCSS("pointer-events", "auto");
   await page.keyboard.press("Escape");
   const launcher = dock.getByRole("button", {
     name: "全部应用",
@@ -1083,8 +1066,7 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
           .color,
     ),
   ).toBe(true);
-  for (const pin of await pins.all())
-    await expect(pin).toHaveCSS("opacity", "0");
+  await expect(pins).toHaveCount(0);
   // Inspect rendered geometry, not just the presence of a Grid icon.
   for (const [width, columns] of [
     [1440, 4],
@@ -1173,24 +1155,17 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   });
   await page.setViewportSize({ width: 1440, height: 850 });
   const beforePin = await expectLauncherCentered(catalog);
-  // Pin stays unobtrusive at rest, but keyboard focus reveals it before action.
-  const readerPin = catalog.getByRole("button", {
-    name: "固定到 Dock：阅读",
+  const readerTile = catalog.getByRole("button", {
+    name: "打开阅读",
     exact: true,
   });
-  await page.mouse.move(1, 1);
-  await catalog
-    .getByRole("button", { name: "打开浏览器", exact: true })
-    .focus();
-  await expect(readerPin).toHaveCSS("opacity", "0");
-  await catalog.getByRole("button", { name: "打开阅读", exact: true }).focus();
-  await page.keyboard.press("Tab");
-  await expect(readerPin).toBeFocused();
-  await expect(readerPin).toHaveCSS("opacity", "1");
-  await page.keyboard.press("Space");
-  await expect(
-    catalog.getByRole("button", { name: "从 Dock 移除：阅读", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await readerTile.focus();
+  await page.keyboard.press("Shift+F10");
+  const contextMenu = page.locator('[data-app-shortcut-menu="true"]');
+  await expect(contextMenu).toBeVisible();
+  await contextMenu
+    .getByRole("menuitem", { name: "固定到 Dock", exact: true })
+    .press("Enter");
   // A live pin changes the entire shortcut-group width while the panel stays
   // open. It must re-anchor to that group, not the old last-button position.
   const afterPin = await expectLauncherCentered(catalog);
@@ -1209,12 +1184,11 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   ).toBeVisible();
   await dock.getByRole("button", { name: "全部应用", exact: true }).click();
   const beforeUnpin = await expectLauncherCentered(catalog);
-  await catalog
-    .getByRole("button", { name: "打开浏览器", exact: true })
-    .hover();
-  await catalog
-    .getByRole("button", { name: "从 Dock 移除：浏览器", exact: true })
-    .click();
+  await openAppShortcutMenuItem(
+    page,
+    catalog.getByRole("button", { name: "打开浏览器", exact: true }),
+    "从 Dock 移除",
+  );
   const afterUnpin = await expectLauncherCentered(catalog);
   expect(afterUnpin.dockWidth).toBeLessThan(beforeUnpin.dockWidth);
   await page.keyboard.press("Escape");
@@ -1249,7 +1223,7 @@ test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Sess
   const navigation = page.getByRole("navigation", { name: "主导航" });
   await navigation.getByRole("button", { name: "对话", exact: true }).click();
   await expect(await openInput(page)).toHaveValue(draft);
-  await navigation.getByRole("button", { name: "工作台", exact: true }).click();
+  await dock.getByRole("button", { name: "打开阅读", exact: true }).click();
   await expect(
     page.getByRole("tab", { name: "阅读", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
@@ -1330,20 +1304,32 @@ test.describe("触控 Launcher 固定操作", () => {
       exact: true,
     });
     await expect(catalog).toBeVisible();
-    const pins = catalog.locator(".application-dock-pin");
-    expect(await pins.count()).toBeGreaterThan(0);
-    for (const pin of await pins.all()) {
-      await expect(pin).toHaveCSS("opacity", "1");
-      await expect(pin).toHaveCSS("pointer-events", "auto");
-      await expect(pin).toBeInViewport();
-    }
-    const firstPin = pins.first();
-    const selected = await firstPin.getAttribute("aria-pressed");
-    await firstPin.tap();
-    await expect(firstPin).toHaveAttribute(
-      "aria-pressed",
-      selected === "true" ? "false" : "true",
-    );
+    await expect(catalog.locator(".application-dock-pin")).toHaveCount(0);
+    const firstTile = catalog.locator(".application-dock-launch").first();
+    const box = (await firstTile.boundingBox())!;
+    await firstTile.dispatchEvent("pointerdown", {
+      pointerId: 12,
+      isPrimary: true,
+      pointerType: "touch",
+      button: 0,
+      clientX: box.x + box.width / 2,
+      clientY: box.y + box.height / 2,
+    });
+    const touchMenu = page.locator('[data-app-shortcut-menu="true"]');
+    await expect(touchMenu).toBeVisible({ timeout: 2000 });
+    await firstTile.dispatchEvent("pointerup", {
+      pointerId: 12,
+      isPrimary: true,
+      pointerType: "touch",
+      button: 0,
+      clientX: box.x + box.width / 2,
+      clientY: box.y + box.height / 2,
+    });
+    const dockMenuItem = touchMenu.getByRole("menuitem", {
+      name: /(?:固定到|从) Dock(?: 移除)?/,
+    });
+    await expect(dockMenuItem).toBeInViewport();
+    await dockMenuItem.tap();
     await expect(catalog).toBeVisible();
     await launcher.tap();
     await expect(catalog).not.toBeVisible();

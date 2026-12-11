@@ -23,6 +23,7 @@ import {
   openInput,
   openComposerSettings,
   settleTransitions,
+  navigateWorkspace,
 } from "./interaction-helpers.js";
 import { chooseReasoning } from "./reasoning-helpers.js";
 
@@ -547,7 +548,7 @@ test("同一全局Session跨对话、事项、内容、工作台和项目页面�
   await page.keyboard.press("Escape");
   const nav = page.getByRole("navigation", { name: "主导航" });
   for (const name of ["事项 0", "内容库", "工作台", "对话"]) {
-    await nav.getByRole("button", { name, exact: true }).click();
+    await navigateWorkspace(page, name);
     await openInput(page);
     const settings = await openComposerSettings(page);
     await expect(settings.getByLabel("会话模型", { exact: true })).toHaveValue(

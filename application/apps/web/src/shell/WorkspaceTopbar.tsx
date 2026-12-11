@@ -37,11 +37,15 @@ export function WorkspaceTopbar({
   view,
   history,
   sidebarExpanded,
+  showSidebarToggle = true,
+  leadingChrome,
+  trailingChrome,
   mobileMenuOpen,
   mobileMenuBadge,
   slots,
   projectControls,
   onToggleSidebar,
+  onSidebarToggleContextMenu,
   onToggleMobileMenu,
   onTravel,
   onNavigateView,
@@ -51,11 +55,19 @@ export function WorkspaceTopbar({
   view: WorkspaceTopbarView;
   history: Readonly<{ index: number; length: number }>;
   sidebarExpanded: boolean;
+  showSidebarToggle?: boolean;
+  leadingChrome?: ReactNode;
+  trailingChrome?: ReactNode;
   mobileMenuOpen?: boolean;
   mobileMenuBadge?: boolean;
   slots: WorkspaceToolbarSlots;
   projectControls: ReactNode;
   onToggleSidebar: () => void;
+  onSidebarToggleContextMenu?: (point: {
+    x: number;
+    y: number;
+    target: HTMLElement;
+  }) => void;
   onToggleMobileMenu?: () => void;
   onTravel: (direction: -1 | 1) => void;
   onNavigateView: () => void;
@@ -67,14 +79,51 @@ export function WorkspaceTopbar({
       className="topbar"
       aria-label={`${view.applicationWorkspaceOpen ? view.projectTitle : view.viewLabel}工具栏`}
     >
-      <SidebarToggle
-        className="sidebar-toggle"
-        side="left"
-        expanded={sidebarExpanded}
-        controls="workspace-sidebar"
-        onClick={onToggleSidebar}
-      />
-      {onToggleMobileMenu && (
+      {showSidebarToggle && (
+        <SidebarToggle
+          className="sidebar-toggle"
+          side="left"
+          expanded={sidebarExpanded}
+          controls="workspace-sidebar"
+          title={
+            onSidebarToggleContextMenu
+              ? `${sidebarExpanded ? "隐藏侧边栏" : "显示侧边栏"}（右键切换显示模式）`
+              : undefined
+          }
+          onClick={onToggleSidebar}
+          onContextMenu={
+            onSidebarToggleContextMenu
+              ? (event) => {
+                  event.preventDefault();
+                  onSidebarToggleContextMenu({
+                    x: event.clientX,
+                    y: event.clientY,
+                    target: event.currentTarget,
+                  });
+                }
+              : undefined
+          }
+          onKeyDown={
+            onSidebarToggleContextMenu
+              ? (event) => {
+                  if (
+                    event.key === "ContextMenu" ||
+                    (event.key === "F10" && event.shiftKey)
+                  ) {
+                    event.preventDefault();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    onSidebarToggleContextMenu({
+                      x: rect.left,
+                      y: rect.bottom + 4,
+                      target: event.currentTarget,
+                    });
+                  }
+                }
+              : undefined
+          }
+        />
+      )}
+      {showSidebarToggle && onToggleMobileMenu && (
         <Button
           variant="ghost"
           size="icon"
@@ -89,6 +138,9 @@ export function WorkspaceTopbar({
             <span className="mobile-nav-badge" aria-hidden="true" />
           )}
         </Button>
+      )}
+      {leadingChrome && (
+        <div className="topbar-empty-leading">{leadingChrome}</div>
       )}
       <div className="navigation-history" role="group" aria-label="浏览位置">
         <Button
@@ -193,6 +245,9 @@ export function WorkspaceTopbar({
           >
             <MessageSquareText />
           </Button>
+        )}
+        {trailingChrome && (
+          <div className="topbar-empty-trailing">{trailingChrome}</div>
         )}
       </div>
     </header>

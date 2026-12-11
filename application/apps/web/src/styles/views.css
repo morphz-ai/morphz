@@ -2025,7 +2025,9 @@ h3 {
 .app .unread-label {
   color: var(--accent-strong);
 }
-.app .workspace-search-controls input:focus {
+.app .workspace-search-controls input:focus,
+.app .workspace-search-controls input:focus-visible {
+  outline: none;
   box-shadow: none;
 }
 .unread-label {
@@ -4627,24 +4629,41 @@ body:has(dialog[open]) .cognitive-application-frame {
   padding: 10px 16px;
   border-bottom: 1px solid var(--hairline);
 }
-.workspace-search-controls .search-field {
+.app .workspace-search-controls .search-field {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
   height: 36px;
   padding: 0;
   border: 0;
+  background: transparent;
   box-shadow: none;
   outline: none;
 }
-.workspace-search-controls .search-field svg {
+.app .workspace-search-controls .search-field:focus-within {
+  outline: none;
+}
+.workspace-search-controls .search-field > svg {
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
 }
 .app .workspace-search-controls input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
   border: 0;
   font-size: 16px;
   padding: 6px 8px;
   outline: none;
   background: transparent;
   caret-color: var(--accent);
+}
+.app .workspace-search-controls input:focus,
+.app .workspace-search-controls input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 .workspace-search-controls button {
   min-height: 32px;
@@ -4653,6 +4672,11 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .workspace-search-controls:focus-within {
   border-bottom-color: var(--line-strong);
+}
+@media (forced-colors: active) {
+  .workspace-search-controls:focus-within {
+    border-bottom-color: Highlight;
+  }
 }
 .search-scope {
   display: flex;
@@ -5192,6 +5216,23 @@ summary:focus-visible {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.desktop-cloud-mode-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--motion-feedback) ease,
+    border-color var(--motion-feedback) ease;
+}
+.desktop-cloud-mode-row:hover:not(:has(.desktop-cloud-mode-option:disabled)) {
+  background: var(--studio-hover);
+}
+.desktop-cloud-mode-row[data-checked="true"] {
+  border-color: color-mix(in oklab, var(--studio-accent) 24%, transparent);
+  background: var(--tint);
+}
 .app .desktop-cloud-mode-option {
   display: flex;
   align-items: center;
@@ -5207,7 +5248,14 @@ summary:focus-visible {
   transition:
     background-color var(--motion-feedback) ease,
     border-color var(--motion-feedback) ease,
-    color var(--motion-feedback) ease;
+    color var(--motion-feedback) ease,
+    padding var(--motion-feedback) ease;
+}
+.desktop-cloud-mode-row > .desktop-cloud-mode-option {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
 }
 .desktop-cloud-mode-icon {
   color: var(--studio-muted);
@@ -5217,12 +5265,23 @@ summary:focus-visible {
   background: var(--studio-hover);
   color: var(--studio-ink);
 }
-.app .desktop-cloud-mode-option:hover:not(:disabled) .desktop-cloud-mode-icon {
+.app .desktop-cloud-mode-row:hover:not(:has(.desktop-cloud-mode-option:disabled)) > .desktop-cloud-mode-option,
+.app .desktop-cloud-mode-row > .desktop-cloud-mode-option:hover:not(:disabled) {
+  background: transparent;
+  color: var(--studio-ink);
+}
+.app .desktop-cloud-mode-option:hover:not(:disabled) .desktop-cloud-mode-icon,
+.app .desktop-cloud-mode-row:hover:not(:has(.desktop-cloud-mode-option:disabled)) .desktop-cloud-mode-icon {
   color: var(--studio-ink-secondary);
 }
 .app .desktop-cloud-mode-option[aria-checked="true"] {
   border-color: color-mix(in oklab, var(--studio-accent) 24%, transparent);
   background: var(--tint);
+  color: var(--studio-ink);
+}
+.app .desktop-cloud-mode-row > .desktop-cloud-mode-option[aria-checked="true"] {
+  border-color: transparent;
+  background: transparent;
   color: var(--studio-ink);
 }
 .app .desktop-cloud-mode-option[aria-checked="true"] .desktop-cloud-mode-icon {
@@ -5249,6 +5308,9 @@ summary:focus-visible {
   font-weight: 500;
   line-height: 1.3;
   color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .app .desktop-cloud-mode-option[aria-checked="true"] .desktop-cloud-mode-copy > strong {
   font-weight: 600;
@@ -5266,6 +5328,93 @@ summary:focus-visible {
 }
 .desktop-cloud-mode-check {
   color: var(--studio-accent);
+  transition: opacity var(--motion-feedback) ease;
+}
+.desktop-cloud-row-trailing {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+}
+.app .desktop-cloud-logout-trigger {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--studio-muted);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition:
+    opacity var(--motion-feedback) ease,
+    background-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
+}
+.app .desktop-cloud-logout-trigger:hover:not(:disabled) {
+  color: var(--studio-danger);
+  background: color-mix(in oklab, var(--studio-danger) 10%, transparent);
+}
+.app .desktop-cloud-logout-trigger:focus-visible {
+  outline: 2px solid var(--studio-danger);
+  outline-offset: -2px;
+}
+.app .desktop-cloud-logout-trigger:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: default;
+}
+.desktop-cloud-mode-row:is(:hover, :has(:focus-visible)):not([data-confirming="true"]) > .desktop-cloud-mode-option {
+  padding-inline-end: 34px;
+}
+.desktop-cloud-mode-row:is(:hover, :has(:focus-visible)):not([data-confirming="true"]) .desktop-cloud-mode-check {
+  opacity: 0;
+}
+.desktop-cloud-mode-row:is(:hover, :has(:focus-visible)):not([data-confirming="true"]) .desktop-cloud-logout-trigger:not(:disabled) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.desktop-cloud-mode-row[data-confirming="true"] .desktop-cloud-row-trailing {
+  position: static;
+  transform: none;
+  flex: 0 0 auto;
+  margin-inline-end: 6px;
+}
+.app .desktop-cloud-logout-confirm {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  justify-content: center;
+  color: var(--studio-danger);
+  background: color-mix(in oklab, var(--studio-danger) 12%, transparent);
+  border: 1px solid color-mix(in oklab, var(--studio-danger) 28%, transparent);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-feedback) ease,
+    border-color var(--motion-feedback) ease;
+}
+.app .desktop-cloud-logout-confirm:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--studio-danger) 18%, transparent);
+  border-color: color-mix(in oklab, var(--studio-danger) 40%, transparent);
+}
+.app .desktop-cloud-logout-confirm:focus-visible {
+  outline: 2px solid var(--studio-danger);
+  outline-offset: 1px;
+}
+.app .desktop-cloud-logout-confirm:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .app .desktop-cloud-action {
   display: flex;
@@ -5308,18 +5457,6 @@ summary:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.desktop-cloud-action-chevron {
-  color: var(--studio-muted);
-  opacity: 0.72;
-  flex: 0 0 auto;
-  transition:
-    transform var(--motion-feedback) ease,
-    opacity var(--motion-feedback) ease;
-}
-.app .desktop-cloud-action:hover:not(:disabled) .desktop-cloud-action-chevron {
-  opacity: 1;
-  transform: translateX(1px);
 }
 .app .desktop-cloud-action-subtle {
   justify-content: center;
@@ -5364,23 +5501,35 @@ summary:focus-visible {
   align-items: center;
   gap: 6px;
 }
-:root[data-app-motion="reduce"] .desktop-cloud-action-chevron {
+:root[data-app-motion="reduce"] .desktop-cloud-logout-trigger,
+:root[data-app-motion="reduce"] .desktop-cloud-mode-check {
   transition: none;
 }
-:root[data-app-motion="reduce"] .app .desktop-cloud-action:hover:not(:disabled) .desktop-cloud-action-chevron {
-  transform: none;
-}
 @media (prefers-reduced-motion: reduce) {
-  .desktop-cloud-action-chevron {
+  .desktop-cloud-logout-trigger,
+  .desktop-cloud-mode-check {
     transition: none;
-  }
-  .app .desktop-cloud-action:hover:not(:disabled) .desktop-cloud-action-chevron {
-    transform: none;
   }
 }
 @media (pointer: coarse) {
   .app :is(.desktop-cloud-mode-option, .desktop-cloud-action, .cloud-account-select) {
     min-height: 44px;
+  }
+  .desktop-cloud-row-trailing {
+    position: static;
+    transform: none;
+    flex: 0 0 auto;
+    margin-inline-end: 4px;
+  }
+  .app .desktop-cloud-logout-trigger {
+    opacity: 0.72;
+    pointer-events: auto;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .app .desktop-cloud-logout-confirm {
+    min-height: 36px;
+    padding: 0 10px;
   }
 }
 .cloud-account-list {
@@ -12676,35 +12825,71 @@ button.needs-input::before,
 .application-dock-launch[data-drag-source] {
   opacity: 0.45;
 }
+.application-dock-shortcut[data-drag-source] {
+  outline: 1px dashed var(--studio-border-strong);
+  outline-offset: -2px;
+}
+.application-dock-launch[data-drag-source] .application-dock-app-icon {
+  transform: scale(0.94);
+  transition: transform var(--motion-feedback) var(--motion-ease);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .application-dock-pins {
+    transition: padding-inline-end 180ms var(--motion-ease);
+  }
+  .application-dock[data-dragging="true"] .application-dock-shortcut {
+    transition: margin-inline-start 180ms var(--motion-ease);
+  }
+}
+:root[data-app-motion="reduce"] .application-dock-pins,
+:root[data-app-motion="reduce"]
+  .application-dock[data-dragging="true"]
+  .application-dock-shortcut {
+  transition: none;
+}
+.application-dock[data-dragging="true"]
+  .application-dock-pins[data-dock-drop-over="true"] {
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--studio-accent-soft) 36%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in oklab, var(--studio-accent) 32%, transparent);
+}
+.application-dock[data-dragging="true"]
+  .application-dock-shortcut[data-drop-before] {
+  margin-inline-start: 28px;
+}
+.application-dock[data-dragging="true"] .application-dock-pins[data-drop-end] {
+  padding-inline-end: 28px;
+}
 .application-dock-shortcut[data-drop-before]::before,
 .application-dock-pins[data-drop-end]::after {
   content: "";
   position: absolute;
   top: 4px;
   bottom: 4px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--accent-strong);
+  width: 2.5px;
+  border-radius: var(--radius-pill);
+  background: var(--studio-accent);
+  box-shadow:
+    0 0 0 2px var(--studio-accent-soft),
+    0 0 10px color-mix(in oklab, var(--studio-accent) 45%, transparent);
   pointer-events: none;
 }
 .application-dock-shortcut[data-drop-before]::before {
   left: 0;
+}
+.application-dock[data-dragging="true"]
+  .application-dock-shortcut[data-drop-before]::before {
+  left: -15px;
 }
 .application-dock-pins[data-drop-end]::after {
   right: 0;
   top: 8px;
   bottom: 8px;
 }
-.application-dock-drag-hint {
-  position: absolute;
-  bottom: 100%;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--surface-raised);
-  color: var(--ink);
-  white-space: nowrap;
-  font-size: 12px;
-  pointer-events: none;
+.application-dock[data-dragging="true"]
+  .application-dock-pins[data-drop-end]::after {
+  right: 12px;
 }
 .application-dock-announcement {
   position: absolute;
@@ -12798,38 +12983,370 @@ button.needs-input::before,
   font-size: 13px;
   line-height: 1.4;
 }
-.app .application-dock-pin {
-  position: absolute;
+.app .application-dock-shortcut,
+.app .application-dock-launch {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.app .application-dock-launch:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
+}
+.app .app-shortcut-menu {
+  position: fixed;
+  margin: 0;
+  padding: 6px;
+  min-width: 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.app .app-shortcut-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--studio-ink);
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  transition:
+    background-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
+}
+.app .app-shortcut-menu-item:hover:not(:disabled) {
+  background: var(--studio-hover);
+}
+.app .app-shortcut-menu-item:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: -2px;
+}
+.app .app-shortcut-menu-item:disabled {
+  opacity: 0.4;
+}
+.app .app-shortcut-menu-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--studio-muted);
+}
+.app .app-shortcut-menu-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.app .app-shortcut-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.app .app-shortcut-menu-check {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--studio-accent);
+}
+:root[data-app-dragging="true"] .app,
+:root[data-app-dragging="true"] .app * {
+  cursor: grabbing;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.app .popover-surface.app-drag-ghost,
+.app .app-drag-ghost[popover] {
+  position: fixed;
+  inset: auto;
   top: 0;
-  right: 0;
+  left: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  overflow: visible;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  will-change: transform;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  color: var(--studio-ink);
+}
+.app .popover-surface.app-drag-ghost[data-variant="sidebar-compact"] {
+  align-items: center;
+}
+.app .app-drag-ghost-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px 6px 7px;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 13px;
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
+  box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
+  color: var(--studio-ink);
+  transition:
+    transform 140ms var(--motion-ease),
+    opacity 140ms var(--motion-ease),
+    border-color 140ms var(--motion-ease),
+    box-shadow 140ms var(--motion-ease);
+}
+.app .app-drag-ghost[data-variant="dock-icon"] {
+  align-items: center;
+}
+.app .app-drag-ghost[data-variant="dock-icon"] .app-drag-ghost-card {
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.app .app-drag-ghost[data-variant="dock-icon"] .app-drag-ghost-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  filter: drop-shadow(
+    0 8px 16px color-mix(in oklab, var(--studio-ink) 24%, transparent)
+  );
+}
+.app .app-drag-ghost[data-variant="sidebar-row"] .app-drag-ghost-card {
+  gap: 10px;
+  width: var(--drag-ghost-width, 208px);
+  min-height: 38px;
+  padding: 7px 11px;
+  border-radius: 9px;
+}
+.app .app-drag-ghost[data-variant="sidebar-compact"] .app-drag-ghost-card {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 12px;
+}
+.app .app-drag-ghost-icon {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+}
+.app .app-drag-ghost[data-variant="sidebar-row"] .app-drag-ghost-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+.app .app-drag-ghost[data-variant="sidebar-compact"] .app-drag-ghost-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+}
+.app .app-drag-ghost-icon > svg,
+.app .app-drag-ghost-icon > img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  border-radius: inherit;
+}
+.app
+  .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"])
+  .app-drag-ghost-icon
+  > svg {
+  stroke-width: 2;
+  color: var(--studio-ink-secondary);
+}
+.app
+  .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"])
+  .app-drag-ghost-icon
+  > img {
+  filter: grayscale(1) contrast(1.18) brightness(0.92);
+  opacity: 0.88;
+}
+.app[data-appearance="dark"]
+  .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"])
+  .app-drag-ghost-icon
+  > img {
+  filter: grayscale(1) contrast(1.12) brightness(1.18);
+  opacity: 0.9;
+}
+@media (prefers-color-scheme: dark) {
+  .app[data-appearance="system"]
+    .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"])
+    .app-drag-ghost-icon
+    > img {
+    filter: grayscale(1) contrast(1.12) brightness(1.18);
+    opacity: 0.9;
+  }
+}
+.app .app-drag-ghost-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: 520;
+  line-height: 1.35;
+}
+.app
+  .app-drag-ghost:not([data-variant="dock-icon"]):is(
+    [data-intent="pin-sidebar"],
+    [data-intent="pin-dock"],
+    [data-intent="reorder-dock"],
+    [data-intent="reorder-sidebar"]
+  )
+  .app-drag-ghost-card {
+  border-color: color-mix(in oklab, var(--studio-accent) 60%, transparent);
+  box-shadow:
+    var(--studio-elevation-floating),
+    var(--studio-glass-rim),
+    0 0 0 2px var(--studio-accent-soft);
+}
+.app
+  .app-drag-ghost:is([data-variant="sidebar-row"], [data-variant="sidebar-compact"]):is(
+    [data-intent="pin-sidebar"],
+    [data-intent="reorder-sidebar"]
+  )
+  .app-drag-ghost-icon
+  > svg {
+  color: var(--studio-accent);
+}
+.app
+  .app-drag-ghost[data-intent="remove"]:not([data-variant="dock-icon"])
+  .app-drag-ghost-card {
+  opacity: 0.88;
+  border-color: color-mix(in oklab, var(--studio-danger) 55%, transparent);
+  box-shadow:
+    var(--studio-elevation-floating),
+    var(--studio-glass-rim),
+    0 0 0 2px color-mix(in oklab, var(--studio-danger) 16%, transparent);
+}
+.app
+  .app-drag-ghost[data-intent="remove"][data-variant="dock-icon"]
+  .app-drag-ghost-card {
+  opacity: 0.78;
+}
+.app
+  .app-drag-ghost[data-intent="remove"]:is(
+    [data-variant="sidebar-row"],
+    [data-variant="sidebar-compact"]
+  )
+  .app-drag-ghost-icon
+  > svg {
+  color: var(--studio-danger);
+}
+.app .app-drag-ghost-hint {
+  margin-top: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--studio-border-strong);
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
+  box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
+  color: var(--studio-ink-secondary);
+  font-size: 11px;
+  font-weight: 520;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.app .app-drag-ghost[data-hint-placement="above"] .app-drag-ghost-hint {
+  margin-top: 0;
+  margin-bottom: 6px;
+}
+.app
+  .app-drag-ghost:is(
+    [data-intent="pin-sidebar"],
+    [data-intent="pin-dock"],
+    [data-intent="reorder-dock"],
+    [data-intent="reorder-sidebar"]
+  )
+  .app-drag-ghost-hint {
+  border-color: color-mix(in oklab, var(--studio-accent) 42%, transparent);
+  color: var(--studio-accent);
+}
+.app .app-drag-ghost[data-intent="remove"] .app-drag-ghost-hint {
+  border-color: color-mix(in oklab, var(--studio-danger) 42%, transparent);
+  color: var(--studio-danger);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app .app-drag-ghost-card {
+    transform: scale(1.03);
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.92);
+    }
+  }
+  .app .app-drag-ghost[data-variant="dock-icon"] .app-drag-ghost-card {
+    transform: scale(1.12);
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.94);
+    }
+  }
+  .app .app-drag-ghost[data-intent="remove"] .app-drag-ghost-card {
+    transform: scale(0.9);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app .app-drag-ghost-card,
+  .application-dock-launch[data-drag-source] .application-dock-app-icon {
+    transform: none;
+    transition: none;
+  }
+}
+:root[data-app-motion="reduce"] .app .app-drag-ghost-card,
+:root[data-app-motion="reduce"]
+  .application-dock-launch[data-drag-source]
+  .application-dock-app-icon {
+  transform: none;
+  transition: none;
+}
+.app .application-tile-wrap {
+  position: relative;
+  min-width: 0;
+}
+.app .application-tile-menu {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+}
+.app .application-tile-menu-trigger {
   width: 28px;
   min-width: 28px;
   height: 28px;
   min-height: 28px;
-  padding: 6px;
-  border-radius: 50%;
-  background: var(--paper);
-  color: var(--muted);
   opacity: 0;
-  pointer-events: none;
+  transition: opacity var(--motion-feedback) ease;
 }
-.application-dock-pin svg {
-  width: 16px;
-  height: 16px;
-}
-.application-dock-entry:hover .application-dock-pin,
-.application-dock-entry:focus-within .application-dock-pin {
+.app .application-tile-wrap:hover .application-tile-menu-trigger,
+.app .application-tile-wrap:focus-within .application-tile-menu-trigger,
+.app .application-tile-menu-trigger[aria-expanded="true"] {
   opacity: 1;
-  pointer-events: auto;
-}
-.app .application-dock-pin:hover {
-  color: var(--ink);
-  background: var(--hover);
-}
-.app .application-dock-launch:focus-visible,
-.app .application-dock-pin:focus-visible {
-  outline: 2px solid var(--accent-strong);
-  outline-offset: -2px;
 }
 .app .composer-options .application-dock-manage {
   margin-top: 12px;
@@ -12860,30 +13377,11 @@ button.needs-input::before,
   }
 }
 @media (hover: none), (pointer: coarse) {
-.app .application-dock-entry > .icon-button.application-dock-pin {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    width: 24px;
-    min-width: 24px;
-    height: 24px;
-    min-height: 24px;
-    padding: 4px;
-    border: 1px solid var(--studio-border);
-    border-radius: var(--radius-pill);
-    background: var(--studio-surface-raised);
-    box-shadow: var(--studio-elevation-small);
+.app .application-tile-menu-trigger {
     opacity: 1;
-    pointer-events: auto;
   }
-.app .application-dock-entry > .icon-button.application-dock-pin svg {
-    width: 12px;
-    height: 12px;
-  }
-.app .application-dock-entry > .icon-button.application-dock-pin::after {
-    content: "";
-    position: absolute;
-    inset: -8px;
+.app .app-shortcut-menu-item {
+    min-height: 40px;
   }
 }
 

@@ -8,6 +8,7 @@ import {
   openInput,
   composerAction,
   openExecutionPanel,
+  openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
 test.beforeEach(async ({ page }) => {
@@ -273,10 +274,7 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
   await page.goto("/");
   // Outside focus can collapse the Workbench exchange. The full Dialogue
   // canvas does not expose the collapsed-history control.
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await openInput(page);
   await composerAction(page, "查看交流记录");
   await expect(page.locator(".conversation-heading")).toHaveCount(0);

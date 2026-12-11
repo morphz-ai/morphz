@@ -6,7 +6,16 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Film, Upload, X, PanelLeftClose } from "lucide-react";
+import {
+  Film,
+  MoreHorizontal,
+  PanelLeft,
+  PanelLeftClose,
+  Pin,
+  PinOff,
+  Upload,
+  X,
+} from "lucide-react";
 import {
   applicationManifestSchema,
   applicationDescription,
@@ -54,8 +63,18 @@ import {
   presentationVersion,
   projectApplicationPresentation,
   type ApplicationPresentationDirectory,
+  type ApplicationPresentationEntry,
   type CognitiveApplicationEntry,
 } from "./application-presentation.js";
+import { ComposerOptions } from "./ComposerOptions.js";
+import {
+  coreSurfaceForKey,
+  type CoreSurfaceView,
+} from "./core-surface-applications.js";
+import {
+  catalogWithCoreSurfaceEntries,
+  isSidebarPinnableEntry,
+} from "./sidebar-navigation-model.js";
 import {
   AppIcon,
   ApplicationImage,
@@ -103,6 +122,11 @@ export function ApplicationHost({
   cognitiveChoiceScopeKey,
   onChooseCognitiveApplication,
   onOpenCognitiveApplication,
+  onOpenCoreSurface,
+  sidebarPinnedKeys,
+  dockPinnedKeys,
+  onToggleSidebarPin,
+  onToggleDockPin,
 }: {
   client: WorkspaceClient;
   workspaceId: string;
@@ -131,6 +155,11 @@ export function ApplicationHost({
     entry: CognitiveApplicationEntry,
     scopeKey: string,
   ): void;
+  onOpenCoreSurface?(view: CoreSurfaceView): void;
+  sidebarPinnedKeys?: readonly string[];
+  dockPinnedKeys?: readonly string[];
+  onToggleSidebarPin?(key: string): void;
+  onToggleDockPin?(entry: ApplicationPresentationEntry): void;
 }) {
   const state = client.boot!.workspace;
   const space = state.projects.find((p) => p.id === workspaceId)!;
@@ -145,7 +174,7 @@ export function ApplicationHost({
     catalogContentEntries(state, client.contentCatalog),
     spaceKind(space) === "project" ? workspaceId : null,
   );
-  const applications = (
+  const baseApplications = (
     applicationDirectory ??
     projectApplicationPresentation({
       workspace: state,
@@ -154,6 +183,10 @@ export function ApplicationHost({
       cognitiveCatalog: client.cognitiveAppCatalog,
     })
   ).entries;
+  const applications =
+    spaceKind(space) === "desk" && onOpenCoreSurface
+      ? catalogWithCoreSurfaceEntries(baseApplications)
+      : baseApplications;
   const cognitiveVersions = applications.flatMap((entry) =>
     entry.kind === "cognitive" ? [entry.metadata] : [],
   );
@@ -428,75 +461,136 @@ export function ApplicationHost({
               aria-label="应用列表"
               aria-busy={busy}
             >
-              {applications.map((app) => (
-                <div role="listitem" key={presentationKey(app)}>
-                  <Button
-                    unstyled
-                    className="application-tile"
-                    aria-label={
-                      app.kind === "cognitive"
-                        ? `${app.gui === "available" ? "打开界面" : "用于本次输入"}：${presentationTitle(app)} ${presentationVersion(app)}`
-                        : `${presentationTitle(app)} ${presentationVersion(app)}`
-                    }
-                    title={
-                      app.kind === "cognitive"
-                        ? cognitiveAvailabilityReason(app) ||
-                          (app.gui === "available"
-                            ? "明确选择数据连接后打开界面，不开始工作"
-                            : "用于本次输入，不打开界面或开始工作")
-                        : undefined
-                    }
-                    disabled={
-                      busy ||
-                      (app.kind === "cognitive" &&
-                        (app.inputAvailability !== "selectable" ||
-                          !(app.gui === "available"
-                            ? onOpenCognitiveApplication
-                            : onChooseCognitiveApplication) ||
-                          cognitiveChoiceScopeKey === undefined))
-                    }
-                    onClick={() => {
-                      if (app.kind === "cognitive") {
-                        if (cognitiveChoiceScopeKey !== undefined)
-                          (app.gui === "available"
-                            ? onOpenCognitiveApplication
-                            : onChooseCognitiveApplication)?.(
-                            app,
-                            cognitiveChoiceScopeKey,
-                          );
-                      } else void launch(app.application);
-                    }}
+              {applications.map((app) => {
+                const key = presentationKey(app);
+                const title = presentationTitle(app);
+                const coreView = coreSurfaceForKey(key);
+                const sidebarEligible =
+                  Boolean(onToggleSidebarPin) && isSidebarPinnableEntry(app);
+                const dockEligible =
+                  Boolean(onToggleDockPin) &&
+                  (app.kind !== "cognitive" ||
+                    app.inputAvailability === "selectable");
+                const inSidebar = Boolean(sidebarPinnedKeys?.includes(key));
+                const inDock = Boolean(dockPinnedKeys?.includes(key));
+                return (
+                  <div
+                    role="listitem"
+                    key={key}
+                    className="application-tile-wrap"
                   >
-                    <span className="application-icon">
-                      {app.kind === "builtin" ? (
-                        <AppIcon app={app.application} presentation="tile" />
-                      ) : (
-                        <ApplicationImage
-                          app={
-                            app.kind === "cognitive"
-                              ? app.metadata
-                              : app.application
-                          }
+                    <Button
+                      unstyled
+                      className="application-tile"
+                      aria-label={
+                        app.kind === "cognitive"
+                          ? `${app.gui === "available" ? "打开界面" : "用于本次输入"}：${title} ${presentationVersion(app)}`
+                          : `${title} ${presentationVersion(app)}`
+                      }
+                      title={
+                        app.kind === "cognitive"
+                          ? cognitiveAvailabilityReason(app) ||
+                            (app.gui === "available"
+                              ? "明确选择数据连接后打开界面，不开始工作"
+                              : "用于本次输入，不打开界面或开始工作")
+                          : undefined
+                      }
+                      disabled={
+                        busy ||
+                        (app.kind === "cognitive" &&
+                          (app.inputAvailability !== "selectable" ||
+                            !(app.gui === "available"
+                              ? onOpenCognitiveApplication
+                              : onChooseCognitiveApplication) ||
+                            cognitiveChoiceScopeKey === undefined))
+                      }
+                      onClick={() => {
+                        if (coreView && onOpenCoreSurface) {
+                          onOpenCoreSurface(coreView);
+                          return;
+                        }
+                        if (app.kind === "cognitive") {
+                          if (cognitiveChoiceScopeKey !== undefined)
+                            (app.gui === "available"
+                              ? onOpenCognitiveApplication
+                              : onChooseCognitiveApplication)?.(
+                              app,
+                              cognitiveChoiceScopeKey,
+                            );
+                        } else void launch(app.application);
+                      }}
+                    >
+                      <span className="application-icon">
+                        {app.kind === "builtin" ? (
+                          <AppIcon app={app.application} presentation="tile" />
+                        ) : (
+                          <ApplicationImage
+                            app={
+                              app.kind === "cognitive"
+                                ? app.metadata
+                                : app.application
+                            }
+                          />
+                        )}
+                      </span>
+                      <strong>
+                        {title}
+                        {app.kind === "cognitive"
+                          ? ` ${presentationVersion(app)}`
+                          : ""}
+                      </strong>
+                      <small>
+                        {app.kind === "cognitive"
+                          ? cognitiveAvailabilityReason(app) ||
+                            (app.gui === "available"
+                              ? "打开独立界面"
+                              : "用于本次输入")
+                          : applicationDescription(app.application)}
+                      </small>
+                    </Button>
+                    {(sidebarEligible || dockEligible) && (
+                      <div className="application-tile-menu">
+                        <ComposerOptions
+                          label={`管理${title}快捷入口`}
+                          menuLabel={`${title}快捷操作`}
+                          triggerIcon={<MoreHorizontal />}
+                          triggerClassName="icon-button application-tile-menu-trigger"
+                          below
+                          align="end"
+                          options={[
+                            ...(sidebarEligible
+                              ? [
+                                  {
+                                    id: "sidebar",
+                                    label: inSidebar
+                                      ? "从左侧栏移除"
+                                      : "固定到左侧栏",
+                                    icon: inSidebar ? (
+                                      <PanelLeftClose />
+                                    ) : (
+                                      <PanelLeft />
+                                    ),
+                                    onSelect: () => onToggleSidebarPin!(key),
+                                  },
+                                ]
+                              : []),
+                            ...(dockEligible
+                              ? [
+                                  {
+                                    id: "dock",
+                                    label: inDock ? "从 Dock 移除" : "固定到 Dock",
+                                    icon: inDock ? <PinOff /> : <Pin />,
+                                    onSelect: () => onToggleDockPin!(app),
+                                  },
+                                ]
+                              : []),
+                          ]}
                         />
-                      )}
-                    </span>
-                    <strong>
-                      {presentationTitle(app)}
-                      {app.kind === "cognitive"
-                        ? ` ${presentationVersion(app)}`
-                        : ""}
-                    </strong>
-                    <small>
-                      {app.kind === "cognitive"
-                        ? cognitiveAvailabilityReason(app) ||
-                          (app.gui === "available"
-                            ? "打开独立界面"
-                            : "用于本次输入")
-                        : applicationDescription(app.application)}
-                    </small>
-                  </Button>
-                </div>
-              ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </section>
         </div>

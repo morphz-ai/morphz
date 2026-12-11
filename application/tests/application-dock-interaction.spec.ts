@@ -456,12 +456,18 @@ test("keyboard and original pin paths remain available; removal restores Launche
     page.getByRole("button", { name: "全部应用", exact: true }),
   ).toBeFocused();
   await page.keyboard.press("Enter");
-  const pin = page.getByRole("button", {
-    name: `固定到 Dock：${readerApplication.title}`,
+  await expect(page.locator(".application-dock-pin")).toHaveCount(0);
+  const readerTile = page.getByRole("button", {
+    name: `打开${readerApplication.title}`,
     exact: true,
   });
-  await pin.focus();
-  await page.keyboard.press("Space");
+  await readerTile.focus();
+  await page.keyboard.press("Shift+F10");
+  const menu = page.locator('[data-app-shortcut-menu="true"]');
+  await expect(menu).toBeVisible();
+  await menu
+    .getByRole("menuitem", { name: "固定到 Dock", exact: true })
+    .press("Enter");
   expect((await report(page)).keys).toEqual([hidden, studio, reader]);
 });
 test("glyph hover never changes layout/hit geometry; menu and dynamic local reduce clear paint immediately", async ({
@@ -885,13 +891,34 @@ test("coarse touch retains 44px targets, visible pins and no hover/drag requirem
       .evaluate((e) => getComputedStyle(e).transform),
   ).toBe("none");
   await page.getByRole("button", { name: "全部应用", exact: true }).tap();
-  const pin = page.getByRole("button", {
-    name: `固定到 Dock：${readerApplication.title}`,
+  await expect(page.locator(".application-dock-pin")).toHaveCount(0);
+  const readerTile = page.getByRole("button", {
+    name: `打开${readerApplication.title}`,
     exact: true,
   });
-  await expect(pin).toBeVisible();
-  expect(await pin.evaluate((e) => getComputedStyle(e).opacity)).toBe("1");
-  await pin.tap();
+  await expect(readerTile).toBeVisible();
+  const box = (await readerTile.boundingBox())!;
+  await readerTile.dispatchEvent("pointerdown", {
+    pointerId: 11,
+    isPrimary: true,
+    pointerType: "touch",
+    button: 0,
+    clientX: box.x + box.width / 2,
+    clientY: box.y + box.height / 2,
+  });
+  const touchMenu = page.locator('[data-app-shortcut-menu="true"]');
+  await expect(touchMenu).toBeVisible({ timeout: 2000 });
+  await readerTile.dispatchEvent("pointerup", {
+    pointerId: 11,
+    isPrimary: true,
+    pointerType: "touch",
+    button: 0,
+    clientX: box.x + box.width / 2,
+    clientY: box.y + box.height / 2,
+  });
+  await touchMenu
+    .getByRole("menuitem", { name: "固定到 Dock", exact: true })
+    .tap();
   expect((await report(page)).keys).toEqual([studio, hidden, browser, reader]);
   expect((await report(page)).launches).toBe(0);
   await context.close();

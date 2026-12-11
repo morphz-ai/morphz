@@ -1,5 +1,6 @@
 import { test, expect, type Request } from "@playwright/test";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("正式 Platform 会话显式唤醒复用正文，健康空闲不读取，新事件版本才重读", async ({
   page,
@@ -63,10 +64,7 @@ test("正式 Platform 会话显式唤醒复用正文，健康空闲不读取，�
     },
   );
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "工作台", exact: true }),

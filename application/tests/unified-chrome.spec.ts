@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { openLibrary } from "./application-helpers.js";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 
 test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗口保持可操作", async ({
   page,
@@ -83,7 +84,7 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
       path: `test-results/unified-projects-${width}.png`,
     });
 
-    await nav.getByRole("button", { name: "工作台", exact: true }).click();
+    await openWorkspaceDesk(page);
     await bar.getByRole("button", { name: "应用启动台", exact: true }).click();
     await expect(
       bar.getByRole("heading", { name: "工作台", exact: true }),
