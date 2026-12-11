@@ -1490,31 +1490,48 @@ test(
       // not have installed the hold timer when event dispatch returns.
       await pauseRunningBrowserClock(page);
       let acceptFade!: () => void;
+      let acceptRetirement!: () => void;
       const fade = new Promise<void>((resolve) => { acceptFade = resolve; });
-      await page.exposeBinding("observeSlowStartupFade", ({ frame }) => {
+      const retirement = new Promise<void>((resolve) => { acceptRetirement = resolve; });
+      await page.exposeBinding("observeSlowStartupPhase", ({ frame }, phase: unknown) => {
         assert.equal(frame, page.mainFrame());
-        acceptFade();
+        if (phase === "exiting") acceptFade();
+        if (phase === "retired") acceptRetirement();
       });
       await overlay.evaluate((surface) => {
+        let sawFade = false;
         const observer = new MutationObserver(() => {
-          if (surface.getAttribute("data-phase") !== "exiting") return;
-          observer.disconnect();
-          void Reflect.get(window, "observeSlowStartupFade")();
+          if (!sawFade && surface.getAttribute("data-phase") === "exiting") {
+            sawFade = true;
+            void Reflect.get(window, "observeSlowStartupPhase")("exiting");
+          }
+          if (!surface.isConnected) {
+            observer.disconnect();
+            void Reflect.get(window, "observeSlowStartupPhase")("retired");
+          }
         });
         observer.observe(surface, { attributes: true, attributeFilter: ["data-phase"] });
+        observer.observe(surface.parentElement!, { childList: true });
         window.dispatchEvent(new Event("fixture-ready"));
       });
       await expect(page.locator(".app")).toHaveAttribute("data-test-data-ready", "true");
       // Resume after the committed readiness edge. Keep the real exit
       // behavior, but observe the 50ms phase in the renderer, not by polling.
       await page.clock.resume();
-      await waitForFixtureReadySignal(fade, 5_000, "Slow Web startup fade");
-      await expect(overlay).toHaveCount(0);
+      // Observe both genuine DOM edges. If the renderer is blocked in the
+      // next GL frame, host polling can report the old overlay after React
+      // already retired it. Keep one wall deadline for the entire handoff.
+      await waitForFixtureReadySignal(
+        Promise.all([fade, retirement]).then(() => {}),
+        5_000,
+        "Slow Web startup fade and retirement",
+      );
 
       // The separate blurred ambient backdrop must still paint a real frame.
       const backdrop = page.locator('[data-testid="cosmic-backdrop"]');
       await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: firstFrameTimeout(10_000) });
       await requirePaintedWebGL(page, ".cosmic-backdrop-canvas");
+      assert.equal(await overlay.count(), 0, "the painted backdrop cannot coexist with the retired splash");
 
       assert.deepEqual(pageErrors, []);
     } finally {
