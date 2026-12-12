@@ -73,6 +73,7 @@ pub(in crate::web) use tower_http::{
 
 mod admin;
 mod auth;
+mod computer;
 mod coordination;
 mod edge;
 mod objectives;
@@ -757,6 +758,16 @@ impl Server {
                 get(session_io_http::message_page),
             )
             .route("/api/execution-jobs", get(handle_list_execution_jobs))
+            .route(
+                "/api/execution-jobs/:job_id/computer",
+                post(computer::control),
+            )
+            .route(
+                "/api/edge/nodes/:node_id/computer",
+                get(computer::connect)
+                    .post(computer::answer)
+                    .layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)),
+            )
             .route(
                 "/api/execution-jobs/:job_id/workspace-file",
                 post(handle_execution_workspace_file),

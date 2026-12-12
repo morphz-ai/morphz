@@ -1465,6 +1465,70 @@ impl MorphzSdk {
         Ok(ArtifactTransferOutput { job, event })
     }
 
+    pub(crate) async fn computer_control(
+        &self,
+        principal: &str,
+        id: &str,
+        command: crate::computer_use::Control,
+    ) -> SdkResult<serde_json::Value> {
+        use crate::computer_use::Work;
+        let job = self.inspect_execution_job(principal, id).await?;
+        let deny = || {
+            SdkError::new(
+                SdkErrorCode::Forbidden,
+                "This job has no active computer window",
+            )
+        };
+        if job.initiating_principal_id.as_deref() != Some(principal)
+            || job.status != crate::memory::ExecutionJobStatus::Succeeded
+            || job.request["action"] != "observe"
+        {
+            return Err(deny());
+        }
+        let work = Work::from_job(&job).map_err(|_| deny())?;
+        let window = job.request["window"].as_str().ok_or_else(deny)?;
+        self.authorize_session(principal, &job.session_id).await?;
+        let target = self
+            .inspect_execution_target(principal, &job.target_id)
+            .await?;
+        let frozen = crate::execution_target::route_snapshot_from_job(&job).map_err(|_| deny())?;
+        if target.status != ExecutionTargetStatus::Online
+            || target.kind != frozen.backend_kind
+            || target.provider_node_id != frozen.provider_node_id
+            || target.policy_digest != frozen.policy_digest
+            || !target
+                .capabilities
+                .iter()
+                .any(|c| c == crate::computer_use::TOOL)
+            || crate::browser_edge::is_browser_edge(&target.id)
+        {
+            return Err(deny());
+        }
+        self.runtime
+            .authorize_computer_window(&job, &target)
+            .await
+            .map_err(|_| deny())?;
+        let viewer = self.runtime.computer();
+        let result = match target.kind {
+            ExecutionTargetKind::InProcessLocal
+                if self.runtime.config().execution_targets.local_enabled =>
+            {
+                viewer.control(&work, window, command).await
+            }
+            ExecutionTargetKind::EdgeNode => {
+                let node = target.provider_node_id.as_deref().ok_or_else(deny)?;
+                viewer
+                    .relay
+                    .send(node, work, window.to_owned(), command)
+                    .await
+            }
+            _ => return Err(deny()),
+        }
+        .map_err(|error| SdkError::new(SdkErrorCode::Conflict, error.to_string()))?;
+        self.authorize_session(principal, &job.session_id).await?;
+        Ok(result)
+    }
+
     pub async fn inspect_execution_job(
         &self,
         principal_id: &str,
@@ -1732,7 +1796,7 @@ impl MorphzSdk {
                 && self.runtime.identity().principal_id == principal_id)
     }
 
-    pub(super) async fn authenticate_node(
+    pub(crate) async fn authenticate_node(
         &self,
         node_id: &str,
         device_token: &str,

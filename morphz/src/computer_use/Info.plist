@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>ai.morphz.computer-use</string>
+<key>CFBundleExecutable</key><string>MorphzComputer</string>
+<key>CFBundleName</key><string>Morphz Computer Use</string>
+<key>CFBundleDisplayName</key><string>Morphz Computer Use</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSAccessibilityUsageDescription</key><string>在你授权的任务中操作指定应用的控件。</string>
+<key>NSScreenCaptureUsageDescription</key><string>观察任务窗口并按需提供实时预览。</string>
+</dict></plist>

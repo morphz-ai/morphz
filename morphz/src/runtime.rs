@@ -209,6 +209,7 @@ pub(in crate::runtime) use self::types::{
 };
 
 pub(in crate::runtime) struct RuntimeInner {
+    pub(in crate::runtime) computer: Arc<crate::computer_use::Computer>,
     pub(in crate::runtime) terminals: Arc<crate::terminal::TerminalManager>,
     pub(in crate::runtime) session_io: crate::session_io::Registry,
     pub(in crate::runtime) config: AppConfig,

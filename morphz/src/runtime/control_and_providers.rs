@@ -2902,6 +2902,8 @@ impl MorphzRuntime {
                                                                                                 command,
                                                                                             )
                                                                                             .await
+                                                                                    } else if command.tool_name == crate::computer_use::TOOL {
+                                                                                        crate::computer_use::execute_edge(tool.as_ref(),command).await
                                                                                     } else if let Some(secrets) = materialized_secrets {
                                                                                         crate::tool::CURRENT_EDGE_MATERIALIZED_SECRETS
                                                                                             .scope(secrets, tool.execute(&command.arguments))

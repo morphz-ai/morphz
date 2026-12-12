@@ -5,6 +5,7 @@
 //! commands, and executes them through the same local Tool registry,
 //! PermissionBroker and NativeSandbox used by a single-machine Runtime.
 
+pub(crate) mod computer;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -2464,6 +2465,9 @@ impl EdgeNodeWorker {
         &self,
         command: &EdgeCommandRecord,
     ) -> Result<(EdgeCommandRecord, bool, Option<PreparedEdgeArtifactChannel>), EdgeNodeError> {
+        if self.config.lock_workspace && command.tool_name == crate::computer_use::TOOL {
+            return Err("a workspace-locked Edge cannot access the desktop".into());
+        }
         if command.tool_name == ARTIFACT_TRANSFER_TOOL_NAME {
             let channel = edge_artifact_data_channel_from_route(&command.route)?;
             let routes: ArtifactTransferRouteSnapshot =
@@ -2903,7 +2907,8 @@ pub(crate) fn cloud_authority_covers_requirement(
         ) => {
             granted_tool == tool
                 && (granted_operation == operation
-                    || granted_operation == "execute_on_remote_target")
+                    || (tool != crate::computer_use::TOOL
+                        && granted_operation == "execute_on_remote_target"))
                 && (granted_target.is_none()
                     || granted_target == target
                     || granted_target

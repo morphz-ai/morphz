@@ -1017,6 +1017,20 @@ impl PermissionBroker {
         }
     }
 
+    // Window authority is keyed by the exact operation and process incarnation.
+    // It does not imply any filesystem, network, or secret capability.
+    fn needs_review(
+        profile: &PermissionProfile,
+        action: &ApprovalAction,
+        requested: &CapabilityDelta,
+    ) -> Result<bool, PermissionError> {
+        let window = matches!(action, ApprovalAction::ToolOperation {tool,..} if tool == crate::computer_use::TOOL);
+        if window && profile.workspace_boundary {
+            return Err("workspace-only service cannot access the desktop".into());
+        }
+        Ok(!profile.full_access() && (window || !requested.is_empty()))
+    }
+
     pub fn approval_requirement_for_delta(
         &self,
         action: ApprovalAction,
@@ -1024,7 +1038,7 @@ impl PermissionBroker {
         justification: String,
     ) -> Result<Option<ApprovalRequirement>, PermissionError> {
         let profile = self.profile();
-        if requested.is_empty() || profile.full_access() {
+        if !Self::needs_review(&profile, &action, &requested)? {
             return Ok(None);
         }
         if profile.approval_policy == ApprovalPolicy::Never {
@@ -1073,7 +1087,7 @@ impl PermissionBroker {
         context: ApprovalContext,
     ) -> Result<(), PermissionError> {
         let profile = self.profile();
-        if requested.is_empty() || profile.full_access() {
+        if !Self::needs_review(&profile, &action, &requested)? {
             return Ok(());
         }
         if profile.approval_policy == ApprovalPolicy::Never {

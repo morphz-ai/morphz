@@ -599,9 +599,14 @@ impl MorphzRuntimeBuilder {
         };
         let thread_control = Arc::new(crate::thread_control::ThreadControlTool::default());
         registry.register(thread_control.clone());
+        let computer = Arc::new(crate::computer_use::Computer::default());
         let terminals =
             crate::terminal::TerminalManager::new(Arc::clone(&store), Arc::clone(&permissions));
         if !self.tool_policy.context_only {
+            registry.register(Arc::new(crate::computer_use::ComputerTool {
+                manager: Arc::clone(&computer),
+                permissions: Arc::clone(&permissions),
+            }));
             registry.register(Arc::new(crate::terminal::TerminalTool::new(Arc::clone(
                 &terminals,
             ))));
@@ -1021,6 +1026,7 @@ impl MorphzRuntimeBuilder {
                 artifact_transfer_stages,
                 message_attachment_stages,
                 background_scheduler,
+                computer,
                 terminals,
                 secret_store,
                 provider_auth_manager,

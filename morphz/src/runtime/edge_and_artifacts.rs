@@ -1,6 +1,39 @@
 use super::*;
 
 impl MorphzRuntime {
+    pub(crate) fn computer(&self) -> &crate::computer_use::Computer {
+        &self.inner.computer
+    }
+
+    pub(crate) async fn authorize_computer_window(
+        &self,
+        job: &crate::memory::ExecutionJobRecord,
+        target: &crate::memory::ExecutionTargetRecord,
+    ) -> Result<(), RuntimeError> {
+        let thread = self
+            .session_thread_by_id(&job.session_id, &job.thread_id)
+            .await?
+            .ok_or("computer task not found")?;
+        if thread.lifecycle != crate::memory::ThreadLifecycle::Open
+            || thread.target_id.as_ref() != Some(&target.id)
+            || thread.agent_id != job.agent_id
+            || thread.context_id != job.context_id
+            || thread.initiating_principal_id != job.initiating_principal_id
+        {
+            return Err("computer task is no longer active on this node".into());
+        }
+        self.inner
+            .execution_targets
+            .ensure_target_authorized(
+                target,
+                job.initiating_principal_id.as_deref(),
+                &job.agent_id,
+                &job.context_id,
+                &job.thread_id,
+            )
+            .await
+    }
+
     pub fn agent(&self, id: impl Into<String>) -> AgentHandle {
         AgentHandle {
             runtime: self.clone(),

@@ -1,0 +1,462 @@
+use super::{native, Action, Input, Owner, Result, Work};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
+
+const SESSION: Duration = Duration::from_secs(600);
+const AGENT_FRAME: Duration = Duration::from_secs(90);
+const USER_FRAME: Duration = Duration::from_secs(3);
+const USER_LEASE: Duration = Duration::from_secs(12);
+
+pub(crate) fn nonce() -> Result<String> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|_| "could not generate control token")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(id)))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Control {
+    View {
+        #[serde(default)]
+        thumbnail: bool,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    Take {
+        epoch: String,
+    },
+    Input {
+        key: String,
+        frame: String,
+        sequence: u64,
+        input: Input,
+    },
+    Pause {
+        key: String,
+    },
+    HandBack {
+        key: String,
+    },
+    Stop {
+        epoch: String,
+    },
+}
+
+struct Frame {
+    token: String,
+    at: Instant,
+    source: Value,
+    elements: Value,
+}
+
+impl Frame {
+    fn new(info: &mut Value) -> Result<Self> {
+        let token = nonce()?;
+        info["frame"] = json!(token);
+        Ok(Self {
+            token,
+            at: Instant::now(),
+            source: info["source"].clone(),
+            elements: info["elements"].clone(),
+        })
+    }
+
+    fn prepare(&self, window: &str, input: &Input) -> Result<Value> {
+        input.validate()?;
+        let mut args = serde_json::to_value(input)?;
+        args["window"] = json!(window);
+        args["expected"] = self.source.clone();
+        if let Input::Press { element } | Input::SetValue { element, .. } = input {
+            args["expected_element"] = self
+                .elements
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["element"] == *element))
+                .ok_or("control not in current observation")?
+                .clone();
+        }
+        Ok(args)
+    }
+}
+
+enum Driver {
+    Agent,
+    Human {
+        key: String,
+        sequence: u64,
+        seen: Instant,
+    },
+    Paused,
+    Stopped,
+}
+
+struct Window {
+    owner: Owner,
+    jobs: VecDeque<String>,
+    epoch: String,
+    driver: Driver,
+    transition: tokio::sync::watch::Sender<()>,
+    updated: Instant,
+    agent_frame: Option<Frame>,
+    human_frames: VecDeque<Frame>,
+}
+
+impl Window {
+    fn new(owner: Owner) -> Result<Self> {
+        Ok(Self {
+            owner,
+            jobs: VecDeque::new(),
+            epoch: nonce()?,
+            driver: Driver::Agent,
+            transition: tokio::sync::watch::channel(()).0,
+            updated: Instant::now(),
+            agent_frame: None,
+            human_frames: VecDeque::new(),
+        })
+    }
+
+    fn switch(&mut self, driver: Driver) -> Result<()> {
+        self.driver = driver;
+        self.updated = Instant::now();
+        self.agent_frame = None;
+        self.human_frames.clear();
+        self.epoch = nonce()?;
+        self.transition.send_replace(());
+        Ok(())
+    }
+
+    fn expire(&mut self) -> Result<()> {
+        if matches!(self.driver,Driver::Human{seen,..} if seen.elapsed()>USER_LEASE) {
+            self.switch(Driver::Paused)?;
+        }
+        Ok(())
+    }
+
+    fn human(&mut self, token: &str) -> Result<&mut u64> {
+        match &mut self.driver {
+            Driver::Human {
+                key,
+                sequence,
+                seen,
+            } if token == key => {
+                *seen = Instant::now();
+                Ok(sequence)
+            }
+            _ => Err("control has changed".into()),
+        }
+    }
+
+    fn stamp(&self, info: &mut Value) {
+        info["epoch"] = json!(self.epoch);
+        info["controller"] = json!(match self.driver {
+            Driver::Agent => "agent",
+            Driver::Human { .. } => "human",
+            Driver::Paused => "paused",
+            Driver::Stopped => "stopped",
+        });
+    }
+}
+
+type Lane = Arc<AsyncMutex<Window>>;
+type Native = fn(Value) -> Result<Value>;
+
+pub(crate) struct Computer {
+    pub(crate) relay: super::relay::Relay,
+    // This lock only protects the bounded set of live windows. No OS or
+    // network call holds it. Independent windows run on independent lanes.
+    live: Mutex<HashMap<String, Lane>>,
+    front: Arc<AsyncMutex<()>>,
+    perform: Native,
+}
+
+impl Default for Computer {
+    fn default() -> Self {
+        Self {
+            relay: Default::default(),
+            live: Mutex::default(),
+            front: Arc::default(),
+            perform: native::perform,
+        }
+    }
+}
+
+impl Computer {
+    #[cfg(test)]
+    pub(super) fn testing(perform: Native) -> Self {
+        Self {
+            perform,
+            ..Default::default()
+        }
+    }
+    pub(crate) async fn disconnect(&self) {
+        let lanes = self
+            .live
+            .lock()
+            .map(|all| all.values().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for lane in lanes {
+            let mut state = lane.lock().await;
+            if matches!(state.driver, Driver::Human { .. }) {
+                let _ = state.switch(Driver::Paused);
+            }
+        }
+    }
+
+    fn lane(&self, window: &str, create: Option<&Owner>) -> Result<Lane> {
+        let mut live = self
+            .live
+            .lock()
+            .map_err(|_| "window registry unavailable")?;
+        live.retain(|_, lane| {
+            Arc::strong_count(lane) > 1
+                || lane
+                    .try_lock()
+                    .map_or(true, |state| state.updated.elapsed() < SESSION)
+        });
+        if let Some(lane) = live.get(window) {
+            return Ok(lane.clone());
+        }
+        let owner = create.ok_or("window operation expired")?;
+        if live.len() >= 32 {
+            return Err("too many active window operations".into());
+        }
+        let lane = Arc::new(AsyncMutex::new(Window::new(owner.clone())?));
+        live.insert(window.to_string(), lane.clone());
+        Ok(lane)
+    }
+
+    async fn call(&self, request: Value) -> Result<Value> {
+        let perform = self.perform;
+        tokio::task::spawn_blocking(move || perform(request)).await?
+    }
+
+    async fn submit(
+        &self,
+        mut state: tokio::sync::OwnedMutexGuard<Window>,
+        request: Value,
+        agent: bool,
+    ) -> Result<Value> {
+        let foreground = !matches!(request["action"].as_str(), Some("press" | "set_value"));
+        let front = if foreground {
+            Some(
+                self.front
+                    .clone()
+                    .try_lock_owned()
+                    .map_err(|_| "another window is using foreground input")?,
+            )
+        } else {
+            None
+        };
+        if agent {
+            crate::tool::mark_physical_side_effect().await?;
+        }
+        let perform = self.perform;
+        // Keep both fences through the native call even if its caller disconnects.
+        // Never queue unbounded key input on the blocking pool.
+        let submitted = Instant::now();
+        tokio::task::spawn_blocking(move || {
+            let _front = front;
+            if submitted.elapsed() > Duration::from_millis(500) {
+                return Err("input expired".into());
+            }
+            let response = perform(request);
+            if response.is_err() && !agent {
+                state.switch(Driver::Paused)?;
+            }
+            state.updated = Instant::now();
+            response
+        })
+        .await?
+    }
+
+    // Park a live Job, not the whole Thread or node. Only an observation may
+    // continue after handback. Input constructed before takeover stays stale.
+    pub(super) async fn wait_for_handback(&self, work: &Work, action: &Action) -> Result<()> {
+        let window = match action {
+            Action::Observe(window, _) | Action::Input(window, ..) => window,
+            _ => return Ok(()),
+        };
+        let lane = self.lane(
+            window,
+            matches!(action, Action::Observe(..)).then_some(&work.owner),
+        )?;
+        let deadline = tokio::time::Instant::now() + SESSION;
+        loop {
+            let mut change = {
+                let mut state = lane.lock().await;
+                state.expire()?;
+                if work.owner != state.owner {
+                    return Err("window is being used by another task".into());
+                }
+                match state.driver {
+                    Driver::Agent => return Ok(()),
+                    Driver::Stopped => return Err("window control stopped by user".into()),
+                    _ => state.transition.subscribe(),
+                }
+            };
+            tokio::time::timeout_at(deadline, change.changed())
+                .await
+                .map_err(|_| "still paused; wait for explicit handback")??;
+        }
+    }
+
+    pub(super) async fn agent(&self, work: Work, action: Action) -> Result<Value> {
+        let (window, create) = match &action {
+            Action::Status => return self.call(json!({"action":"status"})).await,
+            Action::Windows(after) => {
+                let mut request = json!({"action":"windows"});
+                if let Some(after) = after {
+                    request["after"] = json!(after);
+                }
+                return self.call(request).await;
+            }
+            Action::Observe(window, _) => (window.clone(), Some(&work.owner)),
+            Action::Release(window) | Action::Input(window, ..) => (window.clone(), None),
+        };
+        let lane = self.lane(&window, create)?;
+        let mut state = lane.clone().lock_owned().await;
+        state.expire()?;
+        if state.owner != work.owner {
+            return Err("window already in use by another task".into());
+        }
+        if !matches!(state.driver, Driver::Agent) {
+            return Err("human control or paused; await explicit handback".into());
+        }
+        match action {
+            Action::Observe(_, cursor) => {
+                state.agent_frame = None;
+                let mut request = json!({"action":"observe","window":window,"max_side":1280});
+                if let Some(cursor) = cursor {
+                    request["cursor"] = json!(cursor);
+                }
+                let mut result = self.call(request).await?;
+                state.agent_frame = Some(Frame::new(&mut result)?);
+                state.updated = Instant::now();
+                if state.jobs.len() >= 32 {
+                    state.jobs.pop_front();
+                }
+                state.jobs.push_back(work.job);
+                state.stamp(&mut result);
+                Ok(result)
+            }
+            Action::Input(_, token, input) => {
+                let frame = state
+                    .agent_frame
+                    .as_ref()
+                    .filter(|f| f.token == token && f.at.elapsed() <= AGENT_FRAME)
+                    .ok_or("stale frame; observe again")?;
+                let request = frame.prepare(&window, &input)?;
+                state.agent_frame = None;
+                self.submit(state, request, true).await
+            }
+            Action::Release(_) => {
+                state.switch(Driver::Stopped)?;
+                let mut live = self
+                    .live
+                    .lock()
+                    .map_err(|_| "window registry unavailable")?;
+                if live.get(&window).is_some_and(|l| Arc::ptr_eq(l, &lane)) {
+                    live.remove(&window);
+                }
+                Ok(json!({"released":true}))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) async fn control(
+        &self,
+        work: &Work,
+        window: &str,
+        command: Control,
+    ) -> Result<Value> {
+        let mut state = self.lane(window, None)?.lock_owned().await;
+        if work.owner != state.owner || !state.jobs.contains(&work.job) {
+            return Err("window does not belong to this job".into());
+        }
+        state.expire()?;
+        if matches!(state.driver, Driver::Stopped) {
+            return Err("window operation stopped".into());
+        }
+        let mut result = json!({});
+        match command {
+            Control::View { thumbnail, key } => {
+                let human = key.is_some();
+                if let Some(token) = key {
+                    state.human(&token)?;
+                } else if matches!(state.driver, Driver::Human { .. } | Driver::Paused) {
+                    state.stamp(&mut result);
+                    return Ok(result);
+                }
+                let request = json!({"action":"preview","window":window,"max_side":if thumbnail{480}else{1280}});
+                result = match self.call(request).await {
+                    Ok(info) => info,
+                    Err(error) => {
+                        state.switch(Driver::Paused)?;
+                        return Err(error);
+                    }
+                };
+                if human {
+                    let frame = Frame::new(&mut result)?;
+                    state.human_frames.retain(|f| f.at.elapsed() <= USER_FRAME);
+                    if state.human_frames.len() >= 24 {
+                        state.human_frames.pop_front();
+                    }
+                    state.human_frames.push_back(frame);
+                }
+                state.updated = Instant::now();
+            }
+            Control::Take { epoch } => {
+                if state.epoch != epoch || matches!(state.driver, Driver::Human { .. }) {
+                    return Err("control has changed".into());
+                }
+                let key = nonce()?;
+                state.switch(Driver::Human {
+                    key: key.clone(),
+                    sequence: 0,
+                    seen: Instant::now(),
+                })?;
+                result["key"] = json!(key);
+            }
+            Control::Pause { key } => {
+                state.human(&key)?;
+                state.switch(Driver::Paused)?;
+            }
+            Control::HandBack { key } => {
+                state.human(&key)?;
+                state.switch(Driver::Agent)?;
+                result["observe_required"] = json!(true);
+            }
+            Control::Input {
+                key,
+                frame,
+                sequence,
+                input,
+            } => {
+                let previous = state.human(&key)?;
+                if previous.checked_add(1) != Some(sequence) {
+                    return Err("out of order input".into());
+                }
+                let frame = state
+                    .human_frames
+                    .iter()
+                    .find(|f| f.token == frame && f.at.elapsed() <= USER_FRAME)
+                    .ok_or("stale viewer frame")?;
+                let request = frame.prepare(window, &input)?;
+                *state.human(&key)? = sequence;
+                return self.submit(state, request, false).await;
+            }
+            Control::Stop { epoch } => {
+                if state.epoch != epoch {
+                    return Err("control has changed".into());
+                }
+                state.switch(Driver::Stopped)?;
+            }
+        }
+        state.stamp(&mut result);
+        Ok(result)
+    }
+}

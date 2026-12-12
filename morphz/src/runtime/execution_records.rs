@@ -477,7 +477,11 @@ impl MorphzRuntime {
             let tool_name = header.tool_name.as_str();
             if !matches!(
                 tool_name,
-                "exec" | "exec/background" | "exec_command" | "terminal"
+                "exec"
+                    | "exec/background"
+                    | "exec_command"
+                    | "terminal"
+                    | crate::computer_use::TOOL
             ) {
                 continue;
             }
@@ -494,6 +498,13 @@ impl MorphzRuntime {
             let Some(request) = request.as_ref() else {
                 continue;
             };
+            if tool_name == crate::computer_use::TOOL {
+                header.computer_action = request["action"]
+                    .as_str()
+                    .filter(|a| matches!(*a, "observe" | "release"))
+                    .map(str::to_owned);
+                continue;
+            }
             let mut raw = extract_job_command_text(tool_name, request).map(str::to_owned);
             if raw.is_none() && tool_name == "exec/background" {
                 let parent_job_id = request

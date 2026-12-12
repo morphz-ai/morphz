@@ -31,6 +31,8 @@ pub struct JobHeader {
     pub execution_target: Option<crate::runtime::ExecutionTargetSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_action: Option<String>,
 }
 
 /// Internal annotation proof, never a replacement physical request. Oversized
@@ -186,6 +188,7 @@ macro_rules! header_from_row {
             progress_ref: r.get("progress_ref"),
             execution_target: None,
             command_preview: None,
+            computer_action: None,
         }
     }};
 }

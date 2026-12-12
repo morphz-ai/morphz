@@ -865,7 +865,10 @@ pub async fn start_edge_node(
         .workers
         .unwrap_or(app_config.edge_execution.max_in_flight_per_node)
         .clamp(1, app_config.edge_execution.max_in_flight_per_node.max(1));
-    let capabilities = runtime.physical_tool_names();
+    let mut capabilities = runtime.physical_tool_names();
+    if options.lock_workspace {
+        capabilities.retain(|name| name != crate::computer_use::TOOL);
+    }
     let target = ExecutionTargetRegistration {
         id: target_id.clone(),
         owner_principal_id: None,
@@ -912,6 +915,19 @@ pub async fn start_edge_node(
         .with_activity(Arc::clone(&activity))
         .with_release_hint_sender(release_hint_tx.clone());
         workers.spawn(worker.run_until_shutdown(shutdown_rx.clone()));
+    }
+    if advertisement
+        .capabilities
+        .iter()
+        .any(|name| name == crate::computer_use::TOOL)
+    {
+        workers.spawn(crate::edge_node::computer::run(
+            gateway.clone(),
+            credentials.clone(),
+            target_id.clone(),
+            runtime.clone(),
+            shutdown_rx.clone(),
+        ));
     }
     let pending_exec_restart = Arc::new(std::sync::Mutex::new(None));
     let updater_task = spawn_auto_update_task(

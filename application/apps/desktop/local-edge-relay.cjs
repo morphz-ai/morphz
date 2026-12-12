@@ -69,6 +69,10 @@ function matchAllowedEdgeRoute(method, rawUrl) {
     return { pathname: rawPath, search: rawSearch };
   }
 
+  if (segments.length === 5 && action === "computer" && ["GET","POST"].includes(upperMethod)) {
+    return { pathname: rawPath, search: rawSearch };
+  }
+
   if (segments[4] !== "jobs") {
     return null;
   }

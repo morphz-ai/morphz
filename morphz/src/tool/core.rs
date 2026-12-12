@@ -613,6 +613,9 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, entry)| entry.tool.execution_class() == ToolExecutionClass::PhysicalJob)
+            .filter(|(name, _)| {
+                name.as_str() != crate::computer_use::TOOL || crate::computer_use::installed()
+            })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         names.sort();

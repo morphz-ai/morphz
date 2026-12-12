@@ -14,6 +14,7 @@ pub mod artifact;
 pub(crate) mod browser_edge;
 pub mod build_info;
 pub mod cli;
+pub(crate) mod computer_use;
 pub mod config;
 /// Structured Context content, including caller-defined read-only Custom data.
 pub mod context;
