@@ -37,7 +37,7 @@ import {
   type ConversationStream,
   type LiveMessage,
 } from "../../../packages/core/src/live-conversation.js";
-import type {} from "./desktop.js";
+import type { FileLinkAction, FileLinkRequest } from "./desktop.js";
 import {
   discussionReplyNoticesSchema,
   type DiscussionReplyNotices,
@@ -104,10 +104,17 @@ type SessionFileOpenResult =
   | { action: "opened" | "revealed" | "saved" | "cancelled" }
   | { action: "preview"; file: SessionTargetFileResult };
 
+export async function fileLinkMenu(link: FileLinkRequest) {
+  if (identityTransition) return null;
+  const epoch = connectionEpoch;
+  const choice = await window.morphzDesktop?.fileLinkMenu?.(link, generation);
+  return epoch === connectionEpoch ? choice : null;
+}
+
 export async function openSessionFile(
   request: SessionTargetFileReadRequest,
   signal: AbortSignal,
-  reveal = false,
+  intent: FileLinkAction = "open",
 ): Promise<SessionFileOpenResult> {
   const native =
     typeof window !== "undefined" &&
@@ -117,9 +124,9 @@ export async function openSessionFile(
       "session-files.read",
       request,
       { signal },
-      (invocation) => native(invocation, reveal),
+      (invocation) => native(invocation, intent),
     )) as SessionFileOpenResult;
-  if (reveal) throw new Error("请在文件所在的电脑上定位原文件。");
+  if (intent !== "open") throw new Error("当前操作需要桌面端支持。");
   const file = (await applicationCall(
     "session-files.read",
     { ...request, delivery: "browser" },

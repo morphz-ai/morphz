@@ -52,6 +52,7 @@ const { createScriptExportSaver } = require("./script-export.cjs");
 const { createMessageImageOutput } = require("./message-images.cjs");
 const {
   createLocalFileOpener,
+  createFileLinkMenu,
   createSessionFileOpener,
 } = require("./local-file-links.cjs");
 const { registerFileDownloads } = require("./file-downloads.cjs");
@@ -965,29 +966,31 @@ else {
           return null;
         return { id: edge.targetId, root: root.trim() };
       }
-      ipcMain.handle("file-link-menu", async (event, targetId) => {
-        requireMain(event);
-        const source = application.current();
-        const local = localFileTarget();
-        const choice = await new Promise((resolve) => {
-          const items = [{ label: "打开", click: () => resolve("open") }];
-          if (local && (!targetId || targetId === local.id)) {
-            items.push({
-              label:
-                process.platform === "darwin"
-                  ? "在 Finder 中显示"
-                  : "在文件夹中显示",
-              click: () => resolve("reveal"),
+      ipcMain.handle(
+        "file-link-menu",
+        createFileLinkMenu({
+          requireMain,
+          current: application.current,
+          localTarget: localFileTarget,
+          popup: (original) => new Promise((resolve) => {
+            const items = original
+              ? [
+                  { label: "打开", click: () => resolve("open") },
+                  {
+                    label: process.platform === "darwin"
+                      ? "在 Finder 中显示"
+                      : "在文件夹中显示",
+                    click: () => resolve("reveal"),
+                  },
+                ]
+              : [{ label: "下载到本机…", click: () => resolve("download") }];
+            Menu.buildFromTemplate(items).popup({
+              window,
+              callback: () => setImmediate(() => resolve(null)),
             });
-          }
-          Menu.buildFromTemplate(items).popup({
-            window,
-            callback: () => setImmediate(() => resolve(null)),
-          });
-        });
-        requireMain(event);
-        return application.current() === source ? choice : null;
-      });
+          }),
+        }),
+      );
       ipcMain.handle(
         "open-local-file",
         createLocalFileOpener({

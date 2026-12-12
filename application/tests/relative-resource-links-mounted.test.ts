@@ -24,7 +24,7 @@ test(
 import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
 import {SafeMarkdown} from '/src/SafeMarkdown.tsx';import {initialWorkspace} from '/@fs/${resolve("packages/core/src/model.ts")}';
 ${currentAppCSSImports()}
-const reveals=[],opened=[],reads=[],fileReads=[],received=[],pickerReads=[],cancelled=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
+const menus=[],downloads=[],reveals=[],opened=[],reads=[],fileReads=[],received=[],pickerReads=[],cancelled=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
 let pendingTargets;
 window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(envelope){
  if(envelope.method==='session-files.read'){
@@ -47,8 +47,13 @@ window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(
  reads.push(structuredClone(envelope.params));
  if(mode==='forbidden')return {ok:false,error:{status:403,code:'forbidden',message:'TEST 无权读取原会话'}};
  return {ok:true,value:{scope:{...scope,kind:'conversation',...(mode==='wrong-scope'?{conversationId:'TEST-other'}:{})},runtimeSessionId:'TEST-session',permissionMode:'request_approval',sandboxMode:'workspace-write',reviewer:'user',source:'runtime',canUpdate:false,readOnlyReason:null,fingerprint:'a'.repeat(64),workspace:{targetId:mode==='remote'?'target-ssh':'target-default',targetName:'TEST node',workspaceRoot:'/tmp/TEST execution workspace',ready:true,reason:null}}};
-},async openSessionFile(envelope,reveal){
- if(reveal){reveals.push(envelope.params);return {ok:true,value:{action:'revealed'}};}
+},async openSessionFile(envelope,intent){
+ if(intent==='reveal'){reveals.push(envelope.params);return {ok:true,value:{action:'revealed'}};}
+ if(intent==='download'){
+  downloads.push(envelope.params);
+  if(mode==='broken-download')return {ok:false,error:{status:503,code:'unavailable',message:'TEST 下载中断'}};
+  return {ok:true,value:{action:'saved'}};
+ }
  const result=await window.morphzDesktop.application.invoke(envelope);
  if(!result.ok)return result;
  if(envelope.params.path==='artifacts/cinema.html'){
@@ -56,8 +61,11 @@ window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(
   return {ok:true,value:{action:'preview',file:{...result.value,name:'cinema.html',mediaType:'text/html',resolvedPath:'/TEST/Long workspace path/screens/cinema.html',targetName:'Default local execution environment',bytes,sizeBytes:bytes.length}}};
  }
  const file=result.value;received.push({name:file.name,bytes:[...file.bytes]});return {ok:true,value:{action:'opened'}};
-}},macOS:true,async fileLinkMenu(){return mode==='dismiss'?null:'reveal';},async openLocalFile(path,reveal){if(reveal){reveals.push(path);return {action:'revealed'};}opened.push(path);return {action:'opened'};}};
-window.linkFixture={reveals,opened,reads,fileReads,received,pickerReads,cancelled,finishTargets:()=>pendingTargets(),mode:value=>mode=value};
+}},macOS:true,async fileLinkMenu(link){
+ menus.push(link);
+ return mode==='dismiss'?null:mode==='local'&&link.threadId?'reveal':'download';
+},async openLocalFile(path,reveal){if(reveal){reveals.push(path);return {action:'revealed'};}opened.push(path);return {action:'opened'};}};
+window.linkFixture={menus,downloads,reveals,opened,reads,fileReads,received,pickerReads,cancelled,finishTargets:()=>pendingTargets(),mode:value=>mode=value};
 function Picker(){
  const [conversationId,setConversationId]=useState('TEST-old');
  window.linkFixture.switchScope=()=>setConversationId('TEST-new');
@@ -426,20 +434,45 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
     await page.evaluate(() => Reflect.get(window, "linkFixture").mode("local"));
     await history.click({ button: "right" });
     await expect(history).toBeEnabled();
+    const sourceFile = {
+      projectId: "TEST-original-project",
+      conversationId: "TEST-original-conversation",
+      threadId: "TEST-original-thread",
+      rootTurnId: "TEST-original-root",
+      path: "artifacts/original.jpg",
+    };
+    assert.deepEqual(
+      await page.evaluate(() => Reflect.get(window, "linkFixture").menus),
+      [sourceFile, sourceFile],
+    );
+    await page.evaluate(() =>
+      Reflect.get(window, "linkFixture").mode("broken-download"),
+    );
+    await history.click({ button: "right" });
+    const failedDownload = page.getByRole("dialog", { name: "无法打开文件" });
+    await expect(failedDownload).toContainText("TEST 下载中断");
+    await page.evaluate(() =>
+      Reflect.get(window, "linkFixture").mode("remote"),
+    );
+    await failedDownload.getByRole("button", { name: "重试" }).click();
+    await expect(failedDownload).toHaveCount(0);
     await link.click({ button: "right" });
     await expect(link).toBeEnabled();
     assert.deepEqual(
-      await page.evaluate(() => Reflect.get(window, "linkFixture").reveals),
+      await page.evaluate(() => Reflect.get(window, "linkFixture").downloads),
       [
+        sourceFile,
+        sourceFile,
         {
-          projectId: "TEST-original-project",
-          conversationId: "TEST-original-conversation",
-          threadId: "TEST-original-thread",
-          rootTurnId: "TEST-original-root",
-          path: "artifacts/original.jpg",
+          projectId: sourceFile.projectId,
+          conversationId: sourceFile.conversationId,
+          path: "artifacts/24frames-wechat-header-fix-20261025.jpg",
         },
-        "/tmp/TEST execution workspace/artifacts/24frames-wechat-header-fix-20261025.jpg",
       ],
+    );
+    assert.deepEqual(
+      await page.evaluate(() => Reflect.get(window, "linkFixture").reveals),
+      [sourceFile],
     );
     assert.deepEqual(
       await page.evaluate(() => {

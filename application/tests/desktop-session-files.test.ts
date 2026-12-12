@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   mkdtemp,
+  readFile,
   realpath,
   rm,
   stat,
@@ -18,6 +19,7 @@ import { readNativeLocation } from "../packages/core/src/session-target-files.js
 
 const require = createRequire(import.meta.url);
 const {
+  createFileLinkMenu,
   createSessionFileOpener,
 } = require("../apps/desktop/local-file-links.cjs");
 const {
@@ -124,11 +126,11 @@ test("native open uses only metadata at and beyond the transfer budget", async (
     const receipt = await nativeReceipt(path);
     if (process.platform === "win32") receipt.resolvedPath = "\\\\?\\" + path;
     assert.deepEqual(await open({}, receipt, () => {}), { action: "opened" });
-    assert.deepEqual(await open({}, receipt, () => {}, true), {
+    assert.deepEqual(await open({}, receipt, () => {}, "reveal"), {
       action: "revealed",
     });
     await assert.rejects(
-      open({}, { ...receipt, modifiedNs: "-1" }, () => {}, true),
+      open({}, { ...receipt, modifiedNs: "-1" }, () => {}, "reveal"),
       /已变化/,
     );
     await assert.rejects(
@@ -138,6 +140,124 @@ test("native open uses only metadata at and beyond the transfer budget", async (
   }
   assert.deepEqual(opened, [path, path, path, path]);
   assert.deepEqual(revealed, [path, path, path, path]);
+});
+
+test("Desktop only offers Finder for the machine that produced the message, including plain paths", async () => {
+  const local = { id: "target-default", root: null };
+  const edge = { id: "my-mac", root: "/workspace" };
+  const link = {
+    projectId: "p",
+    conversationId: "c",
+    threadId: "original-thread",
+    rootTurnId: "original-turn",
+    path: "/workspace/movie.mp4",
+  };
+  const menus: boolean[] = [];
+  const requests: unknown[] = [];
+  let node: { id: string; root: string | null } | null = local;
+  let receipt: unknown = { kind: "local-path", targetId: local.id };
+  let switchDuringLookup = false;
+  let switchDuringMenu = false;
+  const sender = {};
+  const source = {
+    call: async (
+      method: string,
+      params: unknown,
+      options: { identityGeneration: string },
+    ) => {
+      requests.push({ method, params, generation: options.identityGeneration });
+      if (switchDuringLookup) node = null;
+      if (receipt instanceof Error) throw receipt;
+      return receipt;
+    },
+  };
+  const menu = createFileLinkMenu({
+    requireMain: (event: object) => {
+      if (event !== sender) throw Error("untrusted");
+    },
+    current: () => source,
+    localTarget: () => node,
+    popup: (canReveal: boolean) => {
+      menus.push(canReveal);
+      if (switchDuringMenu) node = edge;
+      return canReveal ? "reveal" : "download";
+    },
+  });
+  await assert.rejects(menu({}, link), /untrusted/);
+  assert.equal(await menu(sender, link, "active"), "reveal");
+  assert.deepEqual(requests, [
+    {
+      method: "session-files.read",
+      params: { ...link, localOpenTargetId: local.id, delivery: "location" },
+      generation: "active",
+    },
+  ]);
+  assert.equal(
+    await menu(sender, { ...link, targetId: "another-mac" }),
+    "download",
+  );
+  assert.equal(
+    requests.length,
+    1,
+    "explicitly remote links need no location check",
+  );
+  receipt = Error("original node is remote");
+  assert.equal(await menu(sender, link), "download");
+  receipt = { kind: "edge-path", targetId: "another-mac" };
+  node = edge;
+  assert.equal(await menu(sender, link), "download");
+  receipt = { kind: "local-path", targetId: edge.id };
+  assert.equal(await menu(sender, link), "download");
+  receipt = { kind: "edge-path", targetId: edge.id };
+  assert.equal(await menu(sender, link), "reveal");
+  assert.equal(
+    await menu(sender, { ...link, threadId: undefined, rootTurnId: undefined }),
+    "download",
+  );
+  assert.equal(await menu(sender, { path: link.path }), null);
+  switchDuringLookup = true;
+  assert.equal(await menu(sender, link), null);
+  assert.equal(await menu(sender, link), "download");
+  assert.deepEqual(menus, [
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false,
+  ]);
+  node = local;
+  assert.equal(await menu(sender, { path: process.cwd() }), "reveal");
+  switchDuringMenu = true;
+  assert.equal(await menu(sender, { path: process.cwd() }), null);
+});
+
+test("remote Save As does not open a player or reveal a cached copy even for small video files", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "morphz-save-video-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "movie.mp4");
+  const open = createSessionFileOpener({
+    localTarget: () => null,
+    chooseDestination: async () => ({ canceled: false, filePath: path }),
+  });
+  for (const bytes of [Buffer.from("TEST video"), Buffer.alloc(0)]) {
+    const file = {
+      bytes,
+      name: "movie.mp4",
+      sizeBytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+    await assert.rejects(
+      open({}, file, () => {}, "reveal"),
+      /所在的电脑/,
+    );
+    assert.deepEqual(await open({}, file, () => {}, "download"), {
+      action: "saved",
+    });
+    assert.deepEqual(await readFile(path), bytes);
+  }
 });
 
 test("native receipts require a positive match on the local target and never substitute a different Edge path", async () => {

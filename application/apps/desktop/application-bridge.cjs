@@ -27,10 +27,11 @@ function registerApplicationBridge(
   // operation. Only the authenticated connection supplies the file receipt.
   ipcMain.handle(
     "application:open-session-file",
-    async (event, request, intent) => {
+    async (event, request, intent = "open") => {
       requireMain(event);
       if (
         request?.method !== "session-files.read" ||
+        !["open", "reveal", "download"].includes(intent) ||
         typeof request.id !== "string" ||
         !request.id ||
         request.id.length > 128 ||
@@ -41,7 +42,7 @@ function registerApplicationBridge(
       const source = connection.current();
       const generation = owner;
       const controller = new AbortController();
-      const reveal = intent === true;
+      const reveal = intent === "reveal";
       let stream;
       const local = localFileTarget();
       const check = () => {
@@ -62,7 +63,7 @@ function registerApplicationBridge(
           ...request,
           params: {
             ...request.params,
-            localOpenTargetId: local?.id,
+            localOpenTargetId: intent === "download" ? undefined : local?.id,
             delivery: reveal ? "location" : "stream",
           },
         });
@@ -91,7 +92,7 @@ function registerApplicationBridge(
           event,
           result.value,
           check,
-          reveal,
+          intent,
           controller.signal,
         );
         check();

@@ -36,8 +36,8 @@ contextBridge.exposeInMainWorld(
       ? Object.freeze({
           invoke: (request) =>
             ipcRenderer.invoke("application:invoke", request),
-          openSessionFile: (request, reveal) =>
-            ipcRenderer.invoke("application:open-session-file", request, reveal === true),
+          openSessionFile: (request, intent) =>
+            ipcRenderer.invoke("application:open-session-file", request, intent),
           cancel: (id) => ipcRenderer.send("application:cancel", id),
           subscribe: (id, scope, generation) =>
             ipcRenderer.invoke("application:subscribe", id, scope, generation),
@@ -85,7 +85,8 @@ contextBridge.exposeInMainWorld(
     }),
     openExternal: (url) => ipcRenderer.invoke("open-external", url),
     macOS: process.platform === "darwin",
-    fileLinkMenu: (targetId) => ipcRenderer.invoke("file-link-menu", targetId),
+    fileLinkMenu: (link, generation) =>
+      ipcRenderer.invoke("file-link-menu", link, generation),
     openLocalFile: (path, reveal) => ipcRenderer.invoke("open-local-file", path, reveal === true),
     composerFiles: hasApplicationBridge
       ? Object.freeze({

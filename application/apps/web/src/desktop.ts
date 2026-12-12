@@ -1,3 +1,9 @@
+import type { SessionTargetFileReadRequest } from "../../../packages/core/src/session-target-files.js";
+export type FileLinkAction = "open" | "reveal" | "download";
+export type FileLinkRequest = Omit<
+  SessionTargetFileReadRequest,
+  "delivery" | "localOpenTargetId"
+> | { path: string; targetId?: string };
 export type DesktopAppearanceState = {
   revision: number;
   material: "sidebar" | "solid";
@@ -39,7 +45,7 @@ declare global {
         >;
         openSessionFile?(
           request: import("../../../packages/core/src/application-api.js").ApplicationInvocation,
-          reveal?: boolean,
+          intent: FileLinkAction,
         ): Promise<
           import("../../../packages/core/src/application-api.js").ApplicationReply
         >;
@@ -126,7 +132,10 @@ declare global {
       };
       openExternal?(url: string): Promise<void>;
       macOS?: boolean;
-      fileLinkMenu?(targetId?: string): Promise<"open" | "reveal" | null>;
+      fileLinkMenu?(
+        link: FileLinkRequest,
+        generation: string,
+      ): Promise<FileLinkAction | null>;
       openLocalFile?(path: string, reveal?: boolean): Promise<{ action: "opened" | "revealed" }>;
       composerFiles?: {
         stage(

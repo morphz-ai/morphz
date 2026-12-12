@@ -338,8 +338,53 @@ function createRemoteFileOpener({
   };
 }
 
-// target-default is local only for the embedded center. In cloud mode the
-// connected Edge must be this machine and its real workspace is the boundary.
+// A plain path may belong to a different machine, even when both machines
+// have that file. Ask for metadata on demand, never probe by opening a copy.
+function createFileLinkMenu({ requireMain, current, localTarget, popup }) {
+  return async (event, link, identityGeneration) => {
+    requireMain(event);
+    const connection = current();
+    const local = localTarget();
+    const unchanged = () => {
+      requireMain(event);
+      const now = localTarget();
+      return (
+        current() === connection &&
+        local?.id === now?.id &&
+        local?.root === now?.root
+      );
+    };
+    const scoped = Boolean(link.projectId && link.conversationId);
+    const matches = local && (!link.targetId || link.targetId === local.id);
+    let original = false;
+    if (
+      matches &&
+      scoped &&
+      (link.threadId || link.rootTurnId || link.targetId)
+    ) {
+      try {
+        const location = await connection.call(
+          "session-files.read",
+          { ...link, localOpenTargetId: local.id, delivery: "location" },
+          { identityGeneration, signal: AbortSignal.timeout(3000) },
+        );
+        original =
+          location.targetId === local.id &&
+          location.kind === (local.root === null ? "local-path" : "edge-path");
+      } catch {
+        // Unavailable or unverified sources never acquire a Finder action.
+      }
+    } else if (matches && !scoped && !link.threadId && !link.rootTurnId) {
+      // Standalone, explicitly local references have no session to query.
+      original =
+        isAbsolute(link.path) && (local.root === null || !!link.targetId);
+    }
+    if (!unchanged() || (!original && !scoped)) return null;
+    const choice = await popup(original);
+    return unchanged() ? choice : null;
+  };
+}
+
 // A remote file larger than the preview budget goes straight to a private
 // sibling of the chosen destination. A failed transfer never replaces it.
 async function saveRemoteStream(file, chooseDestination, check, signal) {
@@ -352,7 +397,7 @@ async function saveRemoteStream(file, chooseDestination, check, signal) {
   try {
     if (
       !Number.isSafeInteger(file.sizeBytes) ||
-      file.sizeBytes < 1 ||
+      file.sizeBytes < 0 ||
       !/^[a-f0-9]{64}$/.test(file.sha256) ||
       !file.body
     )
@@ -408,8 +453,27 @@ function createSessionFileOpener({
   localTarget,
   chooseDestination,
 }) {
-  return async (event, file, check, reveal = false, signal) => {
+  return async (event, file, check, intent = "open", signal) => {
     check();
+    const reveal = intent === "reveal";
+    if (intent === "download" && file.kind !== "stream") {
+      if (file.kind || !(file.bytes instanceof Uint8Array))
+        throw new Error("下载未返回文件内容。");
+      // Small replies have already been verified by the buffered reader.
+      // Explicit downloads always use Save As, including for playable media.
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(file.bytes);
+          controller.close();
+        },
+      });
+      return saveRemoteStream(
+        { ...file, body },
+        chooseDestination,
+        check,
+        signal,
+      );
+    }
     if (file.kind === "stream" && !reveal)
       return saveRemoteStream(file, chooseDestination, check, signal);
     if (reveal && !["local-path", "edge-path"].includes(file.kind))
@@ -455,6 +519,7 @@ function createSessionFileOpener({
 }
 
 module.exports = {
+  createFileLinkMenu,
   createLocalFileOpener,
   createRemoteFileOpener,
   createSessionFileOpener,

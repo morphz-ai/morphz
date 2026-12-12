@@ -236,7 +236,7 @@ test("cancel, corruption, revocation and wrong target never overwrite a destinat
         {},
         { ...metadata, sizeBytes: 2 * block.length, body },
         () => {},
-        false,
+        "open",
         controller.signal,
       ),
     );

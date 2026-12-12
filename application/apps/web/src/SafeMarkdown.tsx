@@ -35,8 +35,10 @@ import {
 import {
   applicationCall,
   applicationIdentity,
+  fileLinkMenu,
   openSessionFile,
 } from "./application-transport.js";
+import type { FileLinkAction } from "./desktop.js";
 import {
   sessionPermissionsSnapshotSchema,
   type SessionExecutionTarget,
@@ -58,9 +60,23 @@ type MarkdownResourceScope = SessionPermissionsRead & {
 };
 type OpenLinkedFile = (request: {
   path: string;
-  reveal?: boolean;
+  intent?: FileLinkAction;
   targetId?: string;
 }) => Promise<"revealed" | void>;
+
+function sessionLink(
+  scope: MarkdownResourceScope,
+  path: string,
+  targetId?: string,
+) {
+  return {
+    ...sessionPermissionsReadScope(scope),
+    path,
+    ...(targetId ? { targetId } : {}),
+    ...(scope.threadId ? { threadId: scope.threadId } : {}),
+    ...(scope.rootTurnId ? { rootTurnId: scope.rootTurnId } : {}),
+  };
+}
 const revealNotice =
   "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。";
 const noPreviewTargets: readonly SessionExecutionTarget[] = [];
@@ -262,7 +278,15 @@ function Link({
       if (target) await onOpen(target.id, target.revision);
       else {
         const identity = applicationIdentity();
-        const choice = contextMenu ? await menu!(targetFile?.targetId) : "open";
+        const requestedPath = targetFile?.path ?? path ?? relative!;
+        const explicitTargetId = targetFile?.targetId;
+        const choice = contextMenu
+          ? await fileLinkMenu(
+              resourceScope
+                ? sessionLink(resourceScope, requestedPath, explicitTargetId)
+                : { path: requestedPath, targetId: explicitTargetId },
+            )
+          : "open";
         if (
           !choice ||
           !eventTarget.isConnected ||
@@ -270,17 +294,22 @@ function Link({
         )
           return;
         const reveal = choice === "reveal";
-        const requestedPath = targetFile?.path ?? path ?? relative!;
-        const explicitTargetId = targetFile?.targetId;
-        // Desktop's current workspace describes where new work goes,
-        // not the node that produced this historical message.
-        if (resourceScope?.threadId || resourceScope?.rootTurnId) {
+        // Even an absolute path can be remote. Use the same session route
+        // for the menu and its action. A standalone native path bridge has
+        // no session resolver and handles only unqualified local paths.
+        if (
+          resourceScope?.threadId ||
+          resourceScope?.rootTurnId ||
+          (resourceScope &&
+            (contextMenu ||
+              (path && window.morphzDesktop?.application?.openSessionFile)))
+        ) {
           if (!openRemoteFile) throw new Error("无法验证原始线程的执行节点。");
           // An explicit link can name the source, not override it.
           // Runtime accepts the target only if it agrees with the thread.
           const action = await openRemoteFile({
             path: requestedPath,
-            reveal,
+            intent: choice,
             targetId: explicitTargetId,
           });
           if (!reveal && action === "revealed") setError(revealNotice);
@@ -425,7 +454,7 @@ function Link({
           if (resourceScope && openRemoteFile) {
             const action = await openRemoteFile({
               path: requestedPath,
-              reveal,
+              intent: choice,
               targetId: explicitTargetId,
             });
             if (!reveal && action === "revealed") setError(revealNotice);
@@ -438,7 +467,7 @@ function Link({
         if (resourceScope && openRemoteFile) {
           await openRemoteFile({
             path: requestedPath,
-            reveal,
+            intent: choice,
             ...(explicitTargetId ? { targetId: explicitTargetId } : {}),
           });
           return;
@@ -607,6 +636,7 @@ export function SafeMarkdown({
   const [activeRequest, setActiveRequest] = useState<{
     path: string;
     targetId?: string;
+    intent: FileLinkAction;
   } | null>(null);
   const [availableTargets, setAvailableTargets] =
     useState<readonly SessionExecutionTarget[]>(noPreviewTargets);
@@ -648,7 +678,7 @@ export function SafeMarkdown({
   }, [previewScope, closePreview, cancelPreviewRequests]);
 
   const openRemoteFile = useCallback<OpenLinkedFile>(
-    async ({ path, targetId, reveal = false }) => {
+    async ({ path, targetId, intent = "open" }) => {
       if (!resourceScope) {
         throw new Error("缺少原会话来源，无法打开该文件。");
       }
@@ -662,7 +692,7 @@ export function SafeMarkdown({
       abortRef.current = controller;
       setPreviewFile(null);
       setPreviewError(null);
-      setActiveRequest({ path, ...(targetId ? { targetId } : {}) });
+      setActiveRequest({ path, intent, ...(targetId ? { targetId } : {}) });
       const browserTarget = browserNodeId.safeParse(targetId).data;
       // Native opens usually finish before a dialog can be useful. Keep
       // the link busy immediately and show progress only on slower reads.
@@ -676,6 +706,7 @@ export function SafeMarkdown({
       if (!native) setLoadingPath(path);
       if (
         !browserTarget &&
+        intent === "open" &&
         !resourceScope.threadId &&
         !resourceScope.rootTurnId &&
         !targetRequestRef.current
@@ -725,19 +756,9 @@ export function SafeMarkdown({
               ),
             }
           : await openSessionFile(
-              {
-                ...sessionPermissionsReadScope(resourceScope),
-                path,
-                ...(targetId ? { targetId } : {}),
-                ...(resourceScope.threadId
-                  ? { threadId: resourceScope.threadId }
-                  : {}),
-                ...(resourceScope.rootTurnId
-                  ? { rootTurnId: resourceScope.rootTurnId }
-                  : {}),
-              },
+              sessionLink(resourceScope, path, targetId),
               controller.signal,
-              reveal,
+              intent,
             );
         if (controller.signal.aborted || applicationIdentity() !== identity)
           return;
@@ -791,13 +812,20 @@ export function SafeMarkdown({
               : null
           }
           targets={
-            resourceScope?.threadId || resourceScope?.rootTurnId
+            resourceScope?.threadId ||
+            resourceScope?.rootTurnId ||
+            activeRequest?.intent !== "open"
               ? []
               : availableTargets
           }
           selectedTargetId={previewFile?.targetId ?? activeRequest?.targetId}
           onSelectTarget={(nextTargetId) => {
-            if (resourceScope?.threadId || resourceScope?.rootTurnId) return;
+            if (
+              resourceScope?.threadId ||
+              resourceScope?.rootTurnId ||
+              activeRequest?.intent !== "open"
+            )
+              return;
             const retryPath =
               activeRequest?.path ??
               previewError?.path ??
@@ -812,6 +840,7 @@ export function SafeMarkdown({
                   void openRemoteFile({
                     path: previewError.path,
                     targetId: previewError.targetId,
+                    intent: activeRequest?.intent,
                   })
               : undefined
           }
