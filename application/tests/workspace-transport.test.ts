@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   applicationCall,
   subscribeWorkspaceChanges,
+  subscribeWorkspaceDomainChanges,
 } from "../apps/web/src/application-transport.js";
 
 function nativeFixture() {
@@ -80,7 +81,7 @@ test("native workspace stream is strict, distinct from chat, ordered and cancell
       },
     });
     const first = fixture.subscriptions[0]!;
-    assert.deepEqual(first.scope, { kind: "workspace" });
+    assert.deepEqual(first.scope, { kind: "workspace", includeDomains: true });
     assert.equal(first.generation, "generation-one");
     fixture.emit("another", frame(1));
     fixture.emit(first.id, frame(1, "resync"));
@@ -92,6 +93,7 @@ test("native workspace stream is strict, distinct from chat, ordered and cancell
     assert.equal(closed, 1);
     t.mock.timers.tick(1000);
     const second = fixture.subscriptions[1]!;
+    assert.deepEqual(second.scope, first.scope);
     assert.notEqual(second.id, first.id);
     assert.ok(fixture.removed.includes(first.id));
     fixture.emit(first.id, frame(3));
@@ -103,6 +105,35 @@ test("native workspace stream is strict, distinct from chat, ordered and cancell
     assert.equal(received.length, 3);
     assert.equal(fixture.listeners.size, 0);
   } finally {
+    dispose();
+    fixture.restore();
+  }
+});
+
+test("scoped invalidations notify their listeners without global refresh unless access changed", async () => {
+  const fixture = nativeFixture();
+  const global: number[] = [];
+  const scoped: number[] = [];
+  const stopDomain = subscribeWorkspaceDomainChanges((event) =>
+    scoped.push(event.sequence),
+  );
+  let dispose = () => {};
+  try {
+    await applicationCall("platform.bootstrap");
+    dispose = subscribeWorkspaceChanges((event) => global.push(event.sequence));
+    assert.equal(fixture.subscriptions.length, 1);
+    const { id } = fixture.subscriptions[0]!;
+    fixture.emit(id, frame(1, "resync"));
+    fixture.emit(id, { ...frame(2), domains: ["reader"] });
+    fixture.emit(id, { ...frame(2), domains: ["platform"] });
+    fixture.emit(id, { ...frame(3), domains: ["reader"], accessChanged: true });
+    fixture.emit(id, { ...frame(4), domains: ["reader", "objects"] });
+    stopDomain();
+    fixture.emit(id, frame(5));
+    assert.deepEqual(scoped, [1, 2, 3, 4]);
+    assert.deepEqual(global, [1, 3, 4, 5]);
+  } finally {
+    stopDomain();
     dispose();
     fixture.restore();
   }
@@ -168,7 +199,7 @@ test("Web workspace SSE resets connection-local sequence and rejects unknown fie
     },
   });
   try {
-    assert.equal(stream.url, "/api/platform/workspace/stream");
+    assert.equal(stream.url, "/api/platform/workspace/stream?domains=1");
     stream.onopen!();
     stream.onmessage!({ data: JSON.stringify(frame(5, "resync")) });
     stream.onmessage!({
