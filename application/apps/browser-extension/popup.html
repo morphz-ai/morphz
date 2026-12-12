@@ -15,6 +15,28 @@
       <h1>浏览器工作区</h1>
       <p></p>
       <nav aria-label="网页协助"></nav>
+      <details id="mac" hidden>
+        <summary>连接这台 Mac</summary>
+        <form>
+          <label for="code"
+            >在终端运行
+            <code>morphz-edge browser pair</code>，粘贴一次性配对码。</label
+          >
+          <input
+            id="code"
+            type="password"
+            autocomplete="off"
+            maxlength="32"
+            required
+            placeholder="配对码"
+          />
+          <button class="primary" type="submit">连接</button>
+        </form>
+        <div id="manage">
+          <button type="button" id="resume">重新连接</button>
+          <button type="button" id="forget" class="subtle">解除配对</button>
+        </div>
+      </details>
       <output aria-live="polite"></output>
     </main>
     <script src="popup.js"></script>

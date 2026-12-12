@@ -403,7 +403,7 @@ pub fn edge_execution_subcommands(locale: Locale) -> Vec<Command> {
 }
 
 pub fn standalone_edge_command() -> Command {
-    Command::new("morphz-edge")
+    let cmd = Command::new("morphz-edge")
         .about("Morphz execution-only Edge Node")
         .version(crate::build_info::VERSION)
         .help_expected(true)
@@ -446,5 +446,30 @@ pub fn standalone_edge_command() -> Command {
                 .help("Select output format"),
         )
         .args(edge_shared_global_args(Locale::English))
-        .subcommands(edge_execution_subcommands(Locale::English))
+        .subcommands(edge_execution_subcommands(Locale::English));
+    #[cfg(target_os = "macos")]
+    let cmd = cmd.subcommand(
+        Command::new("browser")
+            .about("Pair an installed Morphz extension on this Mac")
+            .subcommand_required(true)
+            .subcommand(
+                Command::new("pair")
+                    .about("Install the per-user host and issue a ten-minute pairing code"),
+            )
+            .subcommand(
+                Command::new("status")
+                    .about("Show the selected browser profile and connection state"),
+            )
+            .subcommand(
+                Command::new("select")
+                    .about("Select a paired profile")
+                    .arg(Arg::new("id").required(true).help("Profile ID")),
+            )
+            .subcommand(
+                Command::new("forget")
+                    .about("Revoke a browser profile")
+                    .arg(Arg::new("id").required(true).help("Profile ID")),
+            ),
+    );
+    cmd
 }

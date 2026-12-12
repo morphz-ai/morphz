@@ -65,7 +65,18 @@ pub struct EdgeCliRuntimeContext {
 }
 
 pub async fn run_standalone_main() -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == crate::browser_use::native::ORIGIN)
+    {
+        return crate::browser_use::native::host().await;
+    }
     let matches = standalone_edge_command().get_matches();
+    #[cfg(target_os = "macos")]
+    if let Some(sub) = matches.subcommand_matches("browser") {
+        return crate::browser_use::native::manage(sub);
+    }
     let ctx = EdgeCliRuntimeContext {
         entrypoint: EdgeCliEntrypoint::StandaloneBinary,
         config: matches.get_one::<String>("config").cloned(),

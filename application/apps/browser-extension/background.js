@@ -8,6 +8,7 @@ import {
   disconnect,
 } from "./driver.js";
 import { extensionBinding } from "../../packages/core/src/browser-extension.ts";
+import { nativeLink } from "./native.js";
 const db = chrome.storage.session,
   local = chrome.storage.local;
 const access = (key) => db.get(key).then((x) => x[key]);
@@ -130,7 +131,9 @@ export function serve(port, provider, identity, center) {
     }
     if (!request || !identity.active()) return;
     if (
-      request.owner?.target !== provider ||
+      (identity.accepts
+        ? !identity.accepts(request)
+        : request.owner?.target !== provider) ||
       !origin(request.task?.site) ||
       request.task.site === center ||
       request.task.site !== origin(request.task.site)
@@ -221,6 +224,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     port.postMessage(ticket.value);
   })().catch(() => port.disconnect());
 });
+const mac = nativeLink(profile, serve, disconnect);
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (
     sender.id !== chrome.runtime.id ||
@@ -240,8 +244,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const connector = target && (await access("node:" + target));
     const p = tab && (await forTab(tab.id));
     switch (msg.type) {
+      case "pair-mac":
+        return mac.connect(msg.code);
+      case "unpair-mac":
+        return mac.unlink();
+      case "offer-mac": {
+        const n = await mac.status();
+        if (!center && n.target) return offer(tab.id, n.target, site);
+        break;
+      }
       case "status":
         return {
+          mac: await mac.status(),
           profile: await profile,
           canPair: !!candidate,
           center,

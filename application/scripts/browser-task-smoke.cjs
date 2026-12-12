@@ -19,9 +19,17 @@ const actions = [];
 let published = 0,
   auto = 0,
   downloaded = 0;
+const together = new Set();
 const server = createServer((req, res) => {
   if (!req.headers.cookie?.includes("session=test-one"))
     return res.writeHead(403).end("need login");
+  if (req.url.startsWith("/parallel/")) {
+    together.add(res);
+    if (together.size === 3)
+      for (const r of together)
+        r.end('<title>Parallel</title><input aria-label="sku">');
+    return;
+  }
   if (req.url === "/file") {
     downloaded++;
     return res
@@ -195,6 +203,58 @@ const run = async () => {
     assert.equal(openChild.status, "human");
     assert.equal((await go({ type: "snapshot" })).rejected, true);
     assert.equal(openChild.web.debugger.isAttached(), false);
+    // Do not release any document until all three navigations overlap.
+    const parallel = await Promise.all(
+      [0, 1, 2].map(async (index) => {
+        const actor = { ...owner, threadId: "independent-" + index };
+        let current;
+        const call = async (command) => {
+          const receipt = await manager.perform(
+            actor,
+            { ...task, command, ...current },
+            randomUUID(),
+          );
+          if (receipt.page)
+            current = {
+              pageId: receipt.page.pageId,
+              epoch: receipt.page.epoch,
+            };
+          return receipt;
+        };
+        check(await call({ type: "open", url: site + "/parallel/" + index }));
+        const snap = await call({ type: "snapshot", name: "sku" });
+        check(snap);
+        return {
+          call,
+          tab: manager.pages.get(current.pageId),
+          fill: {
+            type: "fill",
+            snapshotId: snap.snapshotId,
+            ref: snap.elements[0].ref,
+            value: "sku-" + index,
+          },
+        };
+      }),
+    );
+    assert.equal(together.size, 3);
+    parallel[0].tab.pause("human");
+    const writes = await Promise.all(
+      parallel.map(({ call, fill }) => call(fill)),
+    );
+    assert.ok(writes[0].rejected);
+    check(writes[1]);
+    check(writes[2]);
+    assert.deepEqual(
+      await Promise.all(
+        parallel.map(({ tab }) =>
+          tab.web.executeJavaScript("document.querySelector('input').value"),
+        ),
+      ),
+      ["", "sku-1", "sku-2"],
+    );
+    console.log(
+      "PASS embedded browser: 3 simultaneous task tabs on one site, pause isolated",
+    );
     page = doc.state();
     await profile.cookies.set({
       url: site,

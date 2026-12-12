@@ -282,6 +282,8 @@ export async function profileActualTransportFixture(
     evalCallableTools?: readonly string[];
     /** Disable the in-process node in the isolated Runtime. */
     browserOnly?: boolean;
+    /** Override only with a new temporary Native Messaging test home. */
+    browserHome?: string;
     /** Exercise the real personal Cloud owner HTTP policy with a fixture token. */
     cloudOwner?: boolean;
     permissionNetwork?: boolean;
@@ -750,6 +752,7 @@ export async function profileActualTransportFixture(
           HOME: process.env.HOME,
           TMPDIR: process.env.TMPDIR,
           MORPHZ_HOME: runtimeRoot,
+          MORPHZ_BROWSER_HOME: options.browserHome ?? join(directory, "isolated-browser"),
           MORPHZ_STORAGE_SQLITE_PATH: databasePath,
           MORPHZ_DASHBOARD_TOKEN: operator,
           PROFILE_ACTUAL_KEY: "synthetic-test-only",
@@ -920,6 +923,16 @@ export async function profileActualTransportFixture(
       runtime,
       client,
       options: callOptions,
+      async createTemporaryEdgePairing() {
+        const response = await fetch(runtimeUrl + "/api/edge/pairing-codes", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + operator, "Content-Type": "application/json" },
+          body: JSON.stringify({ expires_in_seconds: 120 }),
+        });
+        assert.equal(response.status, 201);
+        const { code } = (await response.json()) as { code: string };
+        return { server: runtimeUrl, code };
+      },
       registerTestTarget: (id: string, name: string, kind: "edge_node" | "managed_cloud_worker") =>
         fetch(runtimeUrl + "/api/execution-targets", {
           method: "POST",

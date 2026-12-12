@@ -622,12 +622,14 @@ export async function detached({ tabId }) {
     await surrender(await forTab(tabId), "debugger_detached");
 }
 chrome.debugger.onDetach.addListener(detached);
-chrome.permissions.onRemoved.addListener(() => {
-  for (const p of docs.values())
-    void allowed(p.site).then((ok) => {
-      if (!ok) return surrender(p, "authorization_revoked");
-    });
-});
+export async function permissionRemoved() {
+  await Promise.all(
+    [...docs.values()].map(async (p) => {
+      if (!(await allowed(p.site))) await surrender(p, "authorization_revoked");
+    }),
+  );
+}
+chrome.permissions.onRemoved.addListener(permissionRemoved);
 function accountChanged({ cookie }) {
   if (
     !cookie.httpOnly &&

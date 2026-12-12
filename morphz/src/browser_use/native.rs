@@ -1,0 +1,479 @@
+//! The browser starts morphz-edge as a Native Messaging host. Only the host
+//! speaks to the extension. Runtime and Edge use the same per-profile socket.
+//! No HTTP listener, shell operation, file path or browser-supplied method.
+use super::{json, Result, Value};
+use crate::computer_use::Work;
+use serde_json::from_slice;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    sync::mpsc,
+    time::timeout,
+};
+pub(crate) const ORIGIN: &str = "chrome-extension://pbnclfhggfiijhlpkcjpkkachoaenabd/";
+const HOST: &str = "ai.morphz.browser";
+const FRAME: usize = 900 * 1024;
+mod files;
+
+fn base() -> Result<PathBuf> {
+    Ok(PathBuf::from(env::var_os("HOME").ok_or("missing home")?)
+        .join("Library/Application Support"))
+}
+fn root() -> Result<PathBuf> {
+    let path = env::var_os("MORPHZ_BROWSER_HOME")
+        .map(PathBuf::from)
+        .unwrap_or(base()?.join("Morphz/Browser"));
+    if !path.is_absolute() {
+        return Err("invalid browser home".into());
+    }
+    Ok(path)
+}
+fn private(path: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+        return Err("browser home must be a private directory".into());
+    }
+    Ok(())
+}
+fn random() -> Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| "OS randomness unavailable")?;
+    b[6] = (b[6] & 15) | 64;
+    b[8] = (b[8] & 63) | 128;
+    let n = u128::from_be_bytes(b);
+    let s = format!("{n:032x}");
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &s[..8],
+        &s[8..12],
+        &s[12..16],
+        &s[16..20],
+        &s[20..]
+    ))
+}
+fn id(v: &str) -> Result<&str> {
+    if v.len() != 36
+        || !v.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+    {
+        return Err("invalid browser identity".into());
+    }
+    Ok(v)
+}
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension(random()?);
+    let mut f = fs::OpenOptions::new()
+        .mode(0o600)
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+fn selected(base: &Path) -> Result<String> {
+    let v = fs::read_to_string(base.join("selected"))?;
+    Ok(id(&v)?.to_owned())
+}
+fn socket(base: &Path, profile: &str) -> PathBuf {
+    let uid = format!("{:x}", Sha256::digest(profile.as_bytes()));
+    base.join(format!("{}.sock", &uid[..16]))
+}
+fn grant(base: &Path, profile: &str) -> PathBuf {
+    base.join(format!("{profile}.grant"))
+}
+pub(super) fn connected() -> bool {
+    let Ok(base) = root() else { return false };
+    let Ok(profile) = selected(&base) else {
+        return false;
+    };
+    let path = socket(&base, &profile);
+    grant(&base, &profile).is_file()
+        && fs::symlink_metadata(&path).is_ok_and(|v| v.file_type().is_socket())
+        // Query the host-held lock. A connection used only to check status
+        // can disappear before accept() obtains peer credentials on macOS.
+        && fs::File::open(path.with_extension("lock")).is_ok_and(|f|
+            matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+fn install() -> Result<()> {
+    let exe = env::current_exe()?.canonicalize()?;
+    for product in ["Google/Chrome", "Microsoft Edge"] {
+        let folder = base()?.join(product).join("NativeMessagingHosts");
+        fs::create_dir_all(&folder)?;
+        let dest = folder.join(format!("{HOST}.json"));
+        if dest.exists() {
+            let old: Value = from_slice(&fs::read(&dest)?)?;
+            if old["name"] != HOST || old["allowed_origins"] != json!([ORIGIN]) {
+                return Err("another host already owns this manifest".into());
+            }
+        }
+        write(
+            &dest,
+            &serde_json::to_vec_pretty(
+                &json!({"name":HOST,"description":"Morphz browser connection","path":exe,"type":"stdio","allowed_origins":[ORIGIN]}),
+            )?,
+        )?;
+    }
+    Ok(())
+}
+pub(crate) fn manage(args: &clap::ArgMatches) -> Result<()> {
+    let base = root()?;
+    private(&base)?;
+    let (cmd, sub) = args.subcommand().ok_or("choose a browser action")?;
+    match cmd {
+        "pair" => {
+            install()?;
+            let code = random()?.replace("-", "");
+            write(
+                &base.join("invite"),
+                &serde_json::to_vec(&json!({"code":code,"expires":now()?+600}))?,
+            )?;
+            println!("在需要连接的浏览器配置中打开 Morphz 扩展，选择「连接这台 Mac」，输入配对码。十分钟内有效，仅限一次。\n{code}");
+        }
+        "status" => println!(
+            "{}",
+            json!({"profile":selected(&base).ok(),"connected":connected()})
+        ),
+        "select" | "forget" => {
+            let p = id(sub.get_one::<String>("id").ok_or("missing profile")?)?;
+            if cmd == "forget" {
+                fs::remove_file(grant(&base, p))?;
+                if selected(&base).as_deref().ok() == Some(p) {
+                    fs::remove_file(base.join("selected"))?;
+                }
+            } else {
+                if !grant(&base, p).is_file() {
+                    return Err("pair this profile first".into());
+                }
+                write(&base.join("selected"), p.as_bytes())?;
+            }
+        }
+        _ => return Err("unknown browser command".into()),
+    }
+    Ok(())
+}
+fn authenticate(base: &Path, profile: &str, hello: &Value) -> Result<String> {
+    let path = grant(base, id(profile)?);
+    if let Some(code) = hello["code"].as_str() {
+        let invite = base.join("invite");
+        let mut f = fs::File::open(&invite)?;
+        f.try_lock()?;
+        let token: Value = serde_json::from_reader(&mut f)?;
+        if code.is_empty()
+            || token["code"] != code
+            || token["expires"].as_u64().unwrap_or(0) < now()?
+            || fs::metadata(&invite)?.ino() != f.metadata()?.ino()
+        {
+            return Err("pairing code invalid or expired".into());
+        }
+        fs::remove_file(invite)?;
+        let secret = random()?;
+        write(&path, secret.as_bytes())?;
+        write(&base.join("selected"), profile.as_bytes())?;
+        Ok(secret)
+    } else {
+        let key = fs::read_to_string(path)?;
+        if hello["proof"] != key || key.is_empty() {
+            return Err("pairing revoked".into());
+        }
+        Ok(key)
+    }
+}
+fn encoded(value: &Value) -> Result<Vec<u8>> {
+    let data = serde_json::to_vec(value)?;
+    if data.len() > FRAME {
+        return Err("native message exceeds control envelope".into());
+    }
+    let mut v = (data.len() as u32).to_le_bytes().to_vec();
+    v.extend(data);
+    Ok(v)
+}
+fn size(n: u32) -> Result<usize> {
+    if n == 0 || n as usize > FRAME {
+        return Err("invalid native message".into());
+    }
+    Ok(n as usize)
+}
+fn read_native(input: &mut impl Read) -> Result<Value> {
+    let mut b = [0; 4];
+    input.read_exact(&mut b)?;
+    let mut v = vec![0; size(u32::from_le_bytes(b))?];
+    input.read_exact(&mut v)?;
+    Ok(from_slice(&v)?)
+}
+async fn read(s: &mut UnixStream) -> Result<Value> {
+    let mut data = vec![0; size(s.read_u32_le().await?)?];
+    s.read_exact(&mut data).await?;
+    Ok(from_slice(&data)?)
+}
+async fn write_local(s: &mut UnixStream, v: &Value) -> Result<()> {
+    s.write_all(&encoded(v)?).await?;
+    Ok(())
+}
+fn send(v: &Value) -> Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(&encoded(v)?)?;
+    out.flush()?;
+    Ok(())
+}
+enum Event {
+    Start(String, Value, mpsc::Sender<Value>),
+    Part(Value),
+    Done(String, bool),
+}
+async fn client(
+    mut stream: UnixStream,
+    tx: mpsc::Sender<Event>,
+    profile: String,
+    proof: String,
+) -> Result<()> {
+    let mut request = timeout(Duration::from_secs(5), read(&mut stream)).await??;
+    let base = root()?;
+    if request["proof"] != proof
+        || fs::read_to_string(grant(&base, &profile))? != proof
+        || selected(&base)? != profile
+        || request["request"]["task"]["profile"] != profile
+    {
+        return Err("browser profile or grant changed".into());
+    }
+    let call = random()?;
+    let (out, mut replies) = mpsc::channel(2);
+    let msg =
+        json!({"id":call,"request":request["request"].take(),"input":request["input"].take()});
+    tx.send(Event::Start(call.clone(), msg, out)).await?;
+    let result:Result<()>=async {
+  loop{
+   // A cancelled Runtime drops its socket. Cancel even if Chrome is waiting
+   // on the page, without cancelling another tab on this connection.
+   let answer=tokio::select!{
+     v=replies.recv()=>v.ok_or("browser disconnected")?,
+     _=stream.read_u8()=>return Err("browser request cancelled".into()),
+   };
+   write_local(&mut stream,&answer).await?;
+   if answer.get("result").is_some(){return Ok(())}
+   let part=timeout(Duration::from_secs(30),read(&mut stream)).await??;
+   let response=if answer.get("pull").is_some(){
+     json!({"id":call,"part":part["part"].as_str().ok_or("missing data")?,"sent":part["sent"].as_u64().ok_or("missing length")?})
+   }else{
+     json!({"id":call,"offset":part["offset"].as_u64().ok_or("missing acknowledgement")?})
+   };
+   tx.send(Event::Part(response)).await?;
+  }
+ }.await;
+    let _ = tx.send(Event::Done(call, result.is_err())).await;
+    result
+}
+struct Bound(PathBuf);
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+pub(crate) async fn host() -> Result<()> {
+    let base = root()?;
+    private(&base)?;
+    let (inputs, mut rx) = mpsc::channel(8);
+    std::thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        while let Ok(v) = read_native(&mut stdin) {
+            if inputs.blocking_send(v).is_err() {
+                break;
+            }
+        }
+    });
+    let first = timeout(Duration::from_secs(15), rx.recv())
+        .await?
+        .ok_or("browser closed")?;
+    let profile = id(first["profile"].as_str().ok_or("missing profile")?)?.to_string();
+    let path = socket(&base, &profile);
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path.with_extension("lock"))?;
+    lock.try_lock()?;
+    let proof = authenticate(&base, &profile, &first)?;
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+        fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path)?;
+    let _remove = Bound(path.clone());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let uid = fs::metadata(&path)?.uid();
+    send(&json!({"connected":true,"profile":profile,"proof":proof}))?;
+    let mut active: HashMap<String, mpsc::Sender<Value>> = HashMap::new();
+    let (tx, mut events) = mpsc::channel(32);
+    loop {
+        tokio::select! {
+         input=rx.recv()=>{
+          let Some(v)=input else{break};
+          if v["unpair"]==true{
+            fs::remove_file(grant(&base,&profile))?;
+            if selected(&base).as_deref().ok()==Some(&profile){let _=fs::remove_file(base.join("selected"));}
+            send(&json!({"unpaired":true}))?;
+            break;
+          }
+          if let Some(ch)=v["id"].as_str().and_then(|key|active.get(key)){
+            let _=ch.try_send(v);
+          }
+         }
+         incoming=listener.accept()=>{
+          let (stream,_)=incoming?;
+          if stream.peer_cred().is_ok_and(|cred|cred.uid()==uid){
+           tokio::spawn(client(stream,tx.clone(),profile.clone(),proof.clone()));
+          }
+         }
+         Some(event)=events.recv()=>match event{
+          Event::Start(k,v,ch)=>{active.insert(k,ch);send(&v)?;}
+          Event::Part(v)=>send(&v)?,
+          Event::Done(k,cancel)=>{
+            active.remove(&k);
+            if cancel{send(&json!({"id":k,"cancel":true}))?;}
+          }
+         }
+        }
+    }
+    Ok(())
+}
+pub(super) async fn run(work: Work, mut task: Value, source: Option<PathBuf>) -> Result<String> {
+    let base = root()?;
+    let profile = selected(&base).map_err(|_| "connect this Mac to the browser extension first")?;
+    if task.get("profile").is_some() && task["profile"] != profile {
+        return Err("browser profile changed; confirm the selected browser".into());
+    }
+    task["profile"] = json!(profile);
+    let mut transfer = if let Some(path) = source {
+        let handle = random()?;
+        let file =
+            files::Exchange::capture(&base, &path, task["command"]["version"].as_str(), &handle)
+                .await?;
+        task["command"]["file"] = json!(handle);
+        task["command"].as_object_mut().unwrap().remove("version");
+        file
+    } else {
+        files::Exchange::prepare(&base, &work, &task).await?
+    };
+    let mut peer = UnixStream::connect(socket(&base, &profile))
+        .await
+        .map_err(|_| "paired browser offline; reconnect the selected profile")?;
+    if peer.peer_cred()?.uid() != fs::metadata(&base)?.uid() {
+        return Err("unexpected browser host".into());
+    }
+    let proof = fs::read_to_string(grant(&base, &profile))?;
+    let msg = json!({"proof":proof,"request":{"job":work.job,"owner":work.owner,"task":task},"input":transfer.input()});
+    write_local(&mut peer, &msg).await?;
+    loop {
+        let frame = timeout(Duration::from_secs(45), read(&mut peer))
+            .await
+            .map_err(|_| "browser acknowledgement missing; observe before continuing")?
+            .map_err(|_| "browser disconnected; check page state before continuing")?;
+        if let Some(mut result) = frame.get("result").cloned() {
+            if !result.is_object() {
+                return Err("invalid browser receipt".into());
+            }
+            if task["command"]["type"] == "upload" && result["dispatched"] == true {
+                result["uploaded"] = transfer.uploaded()?;
+            }
+            if let Some(length) = result.get("collected").and_then(Value::as_u64) {
+                result["artifact"] = transfer.finish(length).await?
+            }
+            result["profile"] = json!(profile);
+            let text = serde_json::to_string(&result)?;
+            if text.len() > 65000 {
+                return Err("browser receipt too large; use a smaller page".into());
+            }
+            return Ok(text);
+        }
+        write_local(&mut peer, &transfer.next(frame).await?).await?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn work() -> Work {
+        serde_json::from_value(json!({"job":"job","owner":{"agent":"a","principal":"p","context":"c","thread":"t","session":"s","target":"device"}})).unwrap()
+    }
+    #[test]
+    fn pairing_is_one_time_profile_bound_and_revocable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let profile = random().unwrap();
+        let invite = |expires: u64| {
+            write(
+                &path.join("invite"),
+                &serde_json::to_vec(&json!({"code":"private","expires":expires})).unwrap(),
+            )
+            .unwrap()
+        };
+        let hello = json!({"code":"private"});
+        invite(0);
+        assert!(authenticate(path, &profile, &hello).is_err());
+        invite(now().unwrap() + 60);
+        let proof = authenticate(path, &profile, &hello).unwrap();
+        assert!(authenticate(path, &profile, &hello).is_err());
+        let renew = json!({"proof":proof});
+        assert!(authenticate(path, &random().unwrap(), &renew).is_err());
+        assert_eq!(authenticate(path, &profile, &renew).unwrap(), proof);
+        fs::remove_file(grant(path, &profile)).unwrap();
+        assert!(authenticate(path, &profile, &renew).is_err());
+        assert!(authenticate(path, "../../unknown", &hello).is_err());
+    }
+    #[test]
+    fn native_message_framing_rejects_invalid_lengths_before_allocating() {
+        let msg = json!({"name":"已保存"});
+        let out = encoded(&msg).unwrap();
+        assert_eq!(read_native(&mut &out[..]).unwrap(), msg);
+        assert!(read_native(&mut &out[..out.len() - 1]).is_err());
+        assert!(read_native(&mut &u32::MAX.to_le_bytes()[..]).is_err());
+    }
+    #[tokio::test]
+    async fn native_task_files_do_not_cross_owners_or_revisions() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let a = work();
+        let mut b = a.clone();
+        b.owner.target = "another".into();
+        let collect = json!({"profile":"p","command":{"type":"collect","name":"report.txt"}});
+        let mut out = files::Exchange::prepare(base, &a, &collect).await.unwrap();
+        let packet = |offset| json!({"chunk":STANDARD.encode(b"exact"),"offset":offset});
+        assert!(out.next(packet(1)).await.is_err());
+        assert_eq!(out.next(packet(0)).await.unwrap()["offset"], 5);
+        let receipt = out.finish(5).await.unwrap();
+        let input = json!({"profile":"p","command":{"type":"upload","file":receipt["file"]}});
+        assert!(files::Exchange::prepare(base, &b, &input).await.is_err());
+        let mut read = files::Exchange::prepare(base, &a, &input).await.unwrap();
+        assert!(read.uploaded().is_err());
+        fs::write(receipt["path"].as_str().unwrap(), "other").unwrap();
+        assert!(files::Exchange::prepare(base, &a, &input).await.is_err());
+        assert_eq!(
+            read.next(json!({"pull":0})).await.unwrap()["part"],
+            STANDARD.encode(b"exact")
+        );
+        assert_eq!(read.uploaded().unwrap()["version"], receipt["version"]);
+    }
+}

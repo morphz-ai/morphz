@@ -1,5 +1,9 @@
 # 桌面能力实施记录
 
+## 2026-12-13 Mac 配对与多标签协作
+
+在 Mac 上运行 `morphz-edge browser pair`，从 Morphz 扩展连接。已运行的原生 Edge 在下一次上报时更新可用能力。普通网页操作默认在独立任务页执行。原生配对、文件版本、并发与测试见[操作设计第 16 节](../../docs/architecture/browser_and_computer_use.md#16-在-mac-执行节点配对外置浏览器)。
+
 ## 2026-12-13 外置浏览器工作区
 
 Chrome 与 Edge 可从工具栏连接当前浏览器节点。连接页独立于聊天页，默认新开任务标签，交接原页时保留用户编辑。下载记录与文件读取分开授权。构建和隔离验证见[本地与远程操作设计](../../docs/architecture/browser_and_computer_use.md#15-chrome-与-edge-的浏览器工作区)。

@@ -3,8 +3,12 @@
   const actions = $("nav");
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   let stopped = false;
-  async function message(type) {
-    const reply = await chrome.runtime.sendMessage({ type, tab: tab?.id });
+  async function message(type, code) {
+    const reply = await chrome.runtime.sendMessage({
+      type,
+      tab: tab?.id,
+      code,
+    });
     if (!reply?.ok) throw new Error(reply?.error || "浏览器连接已断开。");
     return reply.data;
   }
@@ -57,21 +61,36 @@
       connected,
       connector,
       canPair,
+      mac,
     } = state;
     actions.replaceChildren();
+    $("#mac").hidden = !navigator.platform.startsWith("Mac");
+    $("summary").textContent = mac.paired
+      ? mac.connected
+        ? "管理 Mac 配对"
+        : "这台 Mac 已断开"
+      : "连接这台 Mac";
+    $("#mac form").hidden = mac.paired;
+    $("#manage").hidden = !mac.paired;
+    $("#resume").hidden = mac.connected;
     $("#status").textContent = connected
       ? "工作区在线"
-      : connector
-        ? "连接中"
-        : "未连接";
-    $("#status").dataset.live = String(connected);
+      : mac.connected
+        ? "Mac 在线"
+        : connector
+          ? "连接中"
+          : "未连接";
+    $("#status").dataset.live = String(connected || mac.connected);
     const label = (text, hint) => {
       $("h1").textContent = text;
       $("p").textContent = hint;
     };
     if (page) {
       const mine = page.status === "human";
-      label(mine ? "你正在操作" : "Morphz 正在协助", new URL(site).host);
+      label(
+        mine ? "你正在操作" : "Morphz 正在协助",
+        site ? new URL(site).host : "当前网站的访问权限已变化",
+      );
       if (
         mine &&
         [
@@ -110,9 +129,9 @@
         },
         "primary",
       );
-    } else if (!center && site && connected) {
+    } else if (!center && site && (connected || mac.connected)) {
       label("使用当前页", new URL(site).host);
-      if (permitted)
+      if (permitted && connected)
         action(
           "交给 Morphz 协助",
           async () => {
@@ -122,7 +141,15 @@
           },
           "primary",
         );
-      else permit(site);
+      if (permitted && mac.target)
+        action("交给这台 Mac 上的任务", async () => {
+          await message("offer-mac");
+          $("output").textContent =
+            "已保留当前页两分钟。请回到对话说明要做的事。";
+        });
+      if (!permitted) permit(site);
+      else if (!connected && !mac.target)
+        label("这台 Mac 已连接", "请在对话中选择这台 Mac，开始浏览器任务。");
     } else if (connector) {
       label(
         connected ? "当前对话已连接" : "正在连接工作区",
@@ -133,7 +160,12 @@
         () => chrome.tabs.update(connector, { active: true }),
         "primary",
       );
-    } else
+    } else if (mac.connected)
+      label(
+        "在新标签页中协助",
+        "在对话中选择这台 Mac。需要使用已有页面时，请在那个标签页打开扩展。",
+      );
+    else
       label(
         "连接浏览器",
         "在 Morphz 中打开对话，选择当前浏览器作为执行节点，然后从这里连接。",
@@ -141,5 +173,27 @@
     if (connector && !page)
       action("断开工作区", () => message("disconnect"), "subtle");
   }
+  async function pairMac(action, code) {
+    if (stopped) return;
+    stopped = true;
+    $("output").textContent = "";
+    try {
+      await message(action, code);
+      $("#mac").open = false;
+      await refresh();
+    } catch (error) {
+      warn(error);
+    } finally {
+      stopped = false;
+    }
+  }
+  $("#mac form").onsubmit = (event) => {
+    event.preventDefault();
+    const value = $("#code").value.trim();
+    $("#code").value = "";
+    void pairMac("pair-mac", value);
+  };
+  $("#resume").onclick = () => pairMac("pair-mac");
+  $("#forget").onclick = () => pairMac("unpair-mac");
   await refresh().catch(warn);
 })();

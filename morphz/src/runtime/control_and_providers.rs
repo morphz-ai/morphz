@@ -2892,7 +2892,7 @@ impl MorphzRuntime {
                                                                                                 command,
                                                                                             )
                                                                                             .await
-                                                                                    } else if command.tool_name == crate::computer_use::TOOL {
+                                                                                    } else if matches!(command.tool_name.as_str(), crate::computer_use::TOOL | crate::host_tools::BROWSER_USE) {
                                                                                         crate::computer_use::execute_edge(tool.as_ref(),command).await
                                                                                     } else if let Some(secrets) = materialized_secrets {
                                                                                         crate::tool::CURRENT_EDGE_MATERIALIZED_SECRETS

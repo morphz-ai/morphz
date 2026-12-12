@@ -52,7 +52,18 @@ pub(crate) fn access(t: &Value, driver: Option<&Value>) -> Result<Access, Error>
         "interact" => "navigate, click and fill forms; site scripts may auto-save",
         "download" => "download to this task's local file area",
         "upload" => {
-            grant["file"] = json!(max_string(&cmd["file"], 128)?);
+            let file = max_string(&cmd["file"], if driver.is_some() { 4096 } else { 128 })?;
+            grant["file"] = json!(file);
+            if driver.is_some() && file.starts_with('/') {
+                scope = ApprovalScope::Once;
+                if let Some(value) = cmd.get("version") {
+                    let sha = max_string(value, 64)?;
+                    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err("expected SHA-256 file version".into());
+                    }
+                    grant["version"] = json!(sha);
+                }
+            }
             "send this specific file to the site"
         }
         "submit" | "publish" => {
@@ -66,7 +77,10 @@ pub(crate) fn access(t: &Value, driver: Option<&Value>) -> Result<Access, Error>
         _ => return Err("invalid browser task mode".into()),
     };
     let driver_label = driver.map(|d| format!(" · {d}")).unwrap_or_default();
-    let why = format!("Browser{driver_label} · {site} · {op} · {effect} · {purpose}");
+    let mut why = format!("Browser{driver_label} · {site} · {op} · {effect} · {purpose}");
+    if mode == "upload" {
+        why.push_str(&format!(" · {}", grant["file"]))
+    }
     let operation = match driver {
         Some(d) => json!({"extension":d,"grant":grant}).to_string(),
         None => grant.to_string(),

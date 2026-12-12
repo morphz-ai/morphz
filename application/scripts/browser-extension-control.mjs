@@ -176,6 +176,23 @@ try {
   );
   console.log("PASS", engine, "account changed");
   tab = await open();
+  const selection = await controls("Save");
+  await worker.evaluate(() => qa.revokeOrigin("http://127.0.0.1/*"));
+  assert.equal(
+    await worker.evaluate((t) => qa.forTab(t).then((p) => p.reason), tab),
+    "authorization_revoked",
+  );
+  assert.equal(
+    (await run({ type: "click", ...selection })).reason,
+    "page_or_control_changed",
+  );
+  await assert.rejects(worker.evaluate((t) => qa.human(t, "give"), tab));
+  console.log(
+    "PASS",
+    engine,
+    "simulated per-site permission removal does not revive after regrant",
+  );
+  tab = await open();
   const state = await controls("Save");
   const actual = context.pages()[0];
   const cdp = await context.newCDPSession(actual);

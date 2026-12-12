@@ -16,6 +16,8 @@ mod execution_target_info;
 mod execution_workspace;
 mod scheduler_directory_audit;
 mod session_target_file;
+#[cfg(target_os = "macos")]
+pub(crate) use session_target_file::open_regular_file;
 pub(crate) mod target_file_links;
 mod user_input;
 pub use execution_workspace::{ExecutionWorkspaceFile, ExecutionWorkspaceRead};

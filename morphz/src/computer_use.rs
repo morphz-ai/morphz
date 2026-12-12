@@ -70,7 +70,7 @@ impl Work {
         })
     }
 
-    fn current() -> Result<Self> {
+    pub(crate) fn current() -> Result<Self> {
         if let Ok(work) = EDGE_WORK.try_with(Clone::clone) {
             return Ok(work);
         }

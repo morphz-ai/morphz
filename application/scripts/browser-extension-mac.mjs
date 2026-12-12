@@ -1,0 +1,343 @@
+// macOS only. Use a fresh OS home, browser user data, files and isolated Runtime.
+import { chromium, expect } from "@playwright/test";
+import { spawn, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  copyFileSync,
+  readFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { join, resolve } from "node:path";
+import assert from "node:assert/strict";
+import {
+  profileActualTransportFixture,
+  profileFixtureObservationResult,
+} from "../tests/profile-actual-transport-fixture.ts";
+if (process.platform !== "darwin") throw new Error("macOS browser test");
+const binary = resolve("../target/debug/morphz-edge");
+const path = resolve("dist/browser-extension-qa");
+const root = mkdtempSync("/tmp/morphz-b-");
+const browserHome = join(root, "ipc"),
+  userData = join(root, "browser");
+const approved = join(root, "workspace", "preview.txt");
+const preview = Buffer.from("December forecast · 126");
+const version = createHash("sha256").update(preview).digest("hex");
+const engine = process.env.MZ_ENGINE === "edge" ? "msedge" : "chromium";
+const env = { ...process.env, HOME: root, MORPHZ_BROWSER_HOME: browserHome };
+const cli = (...args) =>
+  execFileSync(binary, ["browser", ...args], { encoding: "utf8", env }).trim();
+const content = Buffer.from("month,total\n12,126\n" + "23,445\n".repeat(16032));
+let hits = 0;
+const server = createServer((req, res) => {
+  if (req.url === "/report.csv") {
+    hits++;
+    res.setHeader("content-type", "text/csv");
+    res.end(content);
+    return;
+  }
+  res.setHeader("content-type", "text/html;charset=UTF-8");
+  res.end(
+    `<title>销售表</title><a href="/report.csv">导出</a><input aria-label="导入" type="file" onchange="document.title=this.files[0].size+' bytes'">`,
+  );
+});
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+const site = "http://127.0.0.1:" + server.address().port;
+const remote = process.env.MZ_REMOTE === "1";
+let context,
+  fixture,
+  edge,
+  diagnostic = "";
+const targetName = "月报测试 Mac";
+const targetId = "edge-browser-qa";
+try {
+  const code = cli("pair").split("\n").pop();
+  assert.equal(code.length, 32);
+  const manifest = "NativeMessagingHosts/ai.morphz.browser.json";
+  const base = join(root, "Library/Application Support");
+  const installed = join(base, "Google/Chrome", manifest);
+  assert.equal(JSON.parse(readFileSync(installed)).path, binary);
+  // Chromium distributions resolve the per-user manifest under their own user-data path.
+  for (const p of [
+    userData,
+    join(base, "Chromium"),
+    join(base, "Google/Chrome for Testing"),
+  ]) {
+    mkdirSync(join(p, "NativeMessagingHosts"), { recursive: true });
+    copyFileSync(installed, join(p, manifest));
+  }
+  context = await chromium.launchPersistentContext(userData, {
+    channel: engine,
+    headless: true,
+    env,
+    acceptDownloads: true,
+    args: [
+      "--disable-extensions-except=" + path,
+      "--load-extension=" + path,
+      "--use-mock-keychain",
+      "--no-default-browser-check",
+    ],
+    viewport: { width: 720, height: 680 },
+  });
+  const worker =
+    context.serviceWorkers()[0] ??
+    (await context.waitForEvent("serviceworker", { timeout: 12000 }));
+  const popup = context.pages()[0] ?? (await context.newPage());
+  await popup.goto(new URL("popup.html", worker.url()).href);
+  const capture = async (name) => {
+    if (process.env.MZ_EVIDENCE)
+      await popup
+        .locator("body")
+        .screenshot({
+          path: join(
+            process.env.MZ_EVIDENCE,
+            "pair-" + engine + "-" + name + ".png",
+          ),
+        });
+  };
+  let stage = 0,
+    artifact;
+  const rows = () =>
+    fixture.sql(
+      "SELECT status, target_id,error FROM execution_jobs WHERE tool_name='browser_use' ORDER BY created_at,id",
+    );
+
+  async function startRuntime() {
+    fixture = await profileActualTransportFixture({
+      browserHome: remote ? undefined : browserHome,
+      deterministicTool(req) {
+        if (!JSON.stringify(req.messages).includes("MZ_EXTENSION_MAC"))
+          return { text: "MZ_MAC_READY" };
+        if (!stage)
+          console.log(
+            "browser tool advertised",
+            JSON.stringify(req.tools).includes("browser_use"),
+          );
+        let r;
+        try {
+          r = stage
+            ? profileFixtureObservationResult(req, "browser_use")
+            : undefined;
+        } catch (error) {
+          console.log("fixture result failure", error.message.slice(0, 107));
+        }
+        console.log("step", stage, JSON.stringify(r)?.slice(0, 157));
+        if (stage > 0 && (!r || r.unknown || r.rejected))
+          return { text: "MZ_MAC_STOP" };
+        if (stage === 3) {
+          artifact = r.artifact;
+          if (remote) writeFileSync(approved, preview);
+        }
+        if (stage === 5 && remote && r.uploaded?.version !== version)
+          return { text: "MZ_MAC_STOP" };
+        const ref = () => ({
+          ref: r.elements[0].ref,
+          snapshotId: r.snapshotId,
+        });
+        const seq = [
+          () => ({ type: "open", url: site + "/" }),
+          () => ({ type: "snapshot", name: "导出" }),
+          () => ({
+            type: "collect",
+            url: site + "/report.csv",
+            name: "report.csv",
+            ...ref(),
+          }),
+          () => ({ type: "snapshot", name: "导入" }),
+          () => ({
+            type: "upload",
+            ...(remote ? { file: approved, version } : { file: artifact.file }),
+            ...ref(),
+          }),
+        ];
+        if (stage === seq.length) return { text: "MZ_MAC_DONE" };
+        const command = seq[stage++]();
+        return {
+          name: "browser_use",
+          arguments: {
+            site,
+            mode:
+              command.type === "collect"
+                ? "download"
+                : command.type === "upload"
+                  ? "upload"
+                  : "interact",
+            purpose: "月报草稿",
+            command,
+            ...(r?.page
+              ? {
+                  pageId: r.page.pageId,
+                  epoch: r.page.epoch,
+                  profile: r.profile,
+                }
+              : {}),
+          },
+        };
+      },
+    });
+  }
+  const advertised = () =>
+    fixture.sql(
+      "select capabilities_json from execution_targets where id='edge-browser-qa' limit 1",
+    )[0]?.capabilities_json;
+  if (remote) {
+    await startRuntime();
+    const { server: origin, code: ticket } =
+      await fixture.createTemporaryEdgePairing();
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const options = {
+      cwd: workspace,
+      env: { ...env, MORPHZ_HOME: join(root, "edge") },
+    };
+    const args = [
+      "--workspace",
+      workspace,
+      "--credential-file",
+      join(root, "edge.json"),
+      "--no-auto-update",
+    ];
+    execFileSync(
+      binary,
+      [
+        "pair",
+        ...args,
+        "--server-url",
+        origin,
+        "--pairing-code",
+        ticket,
+        "--node-name",
+        targetName,
+      ],
+      options,
+    );
+    edge = spawn(
+      binary,
+      [
+        "run",
+        ...args,
+        "--workers",
+        "2",
+        "--target-name",
+        targetName,
+        "--target-id",
+        targetId,
+      ],
+      { ...options, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    edge.stderr.on("data", (d) => {
+      diagnostic = (diagnostic + String(d)).slice(-730);
+    });
+    await expect.poll(() => advertised(), { timeout: 12000 }).toBeTruthy();
+    assert.ok(!advertised().includes("browser_use"));
+    console.log("PASS", engine, "Edge connected before browser pairing");
+  }
+  await popup.locator("summary").click();
+  await capture("entry");
+  await popup.locator("#code").fill(code);
+  await popup.locator("form button").click();
+  await expect
+    .poll(async () => popup.locator("summary").textContent(), { timeout: 6000 })
+    .toContain("管理 Mac 配对")
+    .catch(async (err) => {
+      console.log("pair error", await popup.locator("output").textContent());
+      throw err;
+    });
+  const status = () => JSON.parse(cli("status"));
+  assert.equal(status().connected, true);
+  await expect.poll(() => status().connected, { timeout: 1600 }).toBe(true);
+  await capture("active");
+  console.log("PASS", engine, "native messaging proof and socket");
+  if (remote) {
+    await expect
+      .poll(() => advertised(), { timeout: 35000 })
+      .toContain("browser_use");
+    console.log("PASS", engine, "live Edge capability added");
+  } else await startRuntime();
+  const front = await context.newPage();
+  await front.goto(fixture.origin);
+  const input = front.getByLabel("AI 输入内容");
+  await input.fill("MZ_WARMUP");
+  await input.press("Enter");
+  await expect(
+    front.getByText("MZ_MAC_READY", { exact: true }).last(),
+  ).toBeVisible({ timeout: 25000 });
+  const session = fixture.sql(
+    "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
+  )[0];
+  assert.ok((await fixture.setSessionPermission(session.id, "full_access")).ok);
+  if (remote) {
+    await front
+      .getByRole("button", { name: "默认执行节点", exact: true })
+      .click();
+    await front
+      .getByRole("menuitemradio", { name: targetName })
+      .click({ timeout: 4500 });
+  }
+  await input.fill("MZ_EXTENSION_MAC");
+  await input.press("Enter");
+  await expect(front.getByText(/MZ_MAC_(STOP|DONE)/).last())
+    .toBeVisible({ timeout: 16000 })
+    .catch(async (e) => {
+      console.log(
+        "blocked",
+        status().connected,
+        rows(),
+        (await front.locator("body").innerText()).slice(-310),
+      );
+      throw e;
+    });
+  await expect(
+    front.getByText("MZ_MAC_DONE", { exact: true }).last(),
+  ).toBeVisible({ timeout: 3000 });
+  console.log(
+    "rows",
+    rows().map((r) => [r.status, r.target_id, r.error?.slice(0, 150)]),
+  );
+  assert.equal(rows().filter((r) => r.status === "succeeded").length, 5);
+  if (remote) assert.ok(rows().every((row) => row.target_id === targetId));
+  assert.deepEqual(readFileSync(artifact.path), content);
+  assert.equal(
+    await context
+      .pages()
+      .find((t) => t.url() === site + "/")
+      .title(),
+    (remote ? preview : content).length + " bytes",
+  );
+  assert.equal(hits, 1);
+  assert.equal(await worker.evaluate(() => qa.calls()), 0);
+  await popup.bringToFront();
+  await popup.locator("summary").click();
+  await popup.locator("#forget").click();
+  await expect.poll(() => status().connected).toBe(false);
+  if (remote)
+    await expect
+      .poll(() => advertised(), { timeout: 35000 })
+      .not.toContain("browser_use");
+  console.log(
+    "PASS",
+    engine,
+    remote
+      ? "real native Edge, verified document revision"
+      : "local, multipacket CSV roundtrip",
+    "zero debugger, unpair",
+  );
+} catch (err) {
+  console.error("edge diagnostic", diagnostic);
+  throw err;
+} finally {
+  if (edge && edge.exitCode === null) {
+    const done = once(edge, "exit");
+    edge.kill("SIGTERM");
+    await done;
+  }
+  await context?.close();
+  await fixture?.close();
+  server.close();
+  rmSync(root, { recursive: true, force: true });
+}

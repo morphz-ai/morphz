@@ -26,6 +26,18 @@ const context = await chromium.launchPersistentContext(root, {
 const { profileActualTransportFixture } =
   await import("../tests/profile-actual-transport-fixture.ts");
 let exports = 0;
+const parallel = process.argv.includes("--parallel");
+const arrivals = new Map();
+
+function releasePages() {
+  for (const response of arrivals.values()) {
+    if (!response.writableEnded)
+      response.end(
+        '<title>独立报价</title><input aria-label="品类"><output></output>',
+      );
+  }
+}
+
 const servers = [41, 42, 43].map((amount) =>
   createServer((req, res) => {
     if (req.url === "/favicon.ico") return res.writeHead(204).end();
@@ -36,6 +48,11 @@ const servers = [41, 42, 43].map((amount) =>
       return;
     }
     res.writeHead(200, { "Content-Type": "text/html;charset=UTF-8" });
+    if (parallel) {
+      console.log("arrived", amount);
+      arrivals.set(amount, res);
+      return;
+    }
     res.end(
       '<title>采购</title><input aria-label="品类"><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">查询</button><output></output><a href="/quote.csv">报价</a><input type="file" aria-label="上传" onchange="document.title=this.files[0].name">',
     );
@@ -79,6 +96,59 @@ try {
       const wire = JSON.stringify(request.messages);
       if (!wire.includes("MZ_EXTENSION_PURCHASE"))
         return { text: "MZ_EXT_READY" };
+      if (parallel) {
+        const calls = rows();
+        if (
+          stage > 0 &&
+          calls.filter((r) => r.output).length <
+            Math.min(stage * 3, 9 + Math.max(0, stage - 3) * 2)
+        ) {
+          console.log(
+            "early response",
+            stage,
+            calls.map((r) => r.status),
+          );
+          return { text: "MZ_PENDING" };
+        }
+        if (stage >= 5) return { text: "MZ_PARALLEL_DONE" };
+        const commands = sites
+          .map((site, i) => {
+            const record = calls
+              .filter((r) => JSON.parse(r.arguments).site === site)
+              .at(-1);
+            const last = record?.output && JSON.parse(record.output);
+            if (stage > 2 && i === 0) return null;
+            const page = last?.page;
+            const cmd = [
+              () => ({ type: "open", url: site + "/" }),
+              () => ({ type: "snapshot", name: "品类" }),
+              () => ({ type: "wait", name: "Ready", timeoutMs: 7900 }),
+              () => ({ type: "snapshot", name: "品类" }),
+              () => ({
+                type: "fill",
+                snapshotId: last.snapshotId,
+                ref: last.elements[0].ref,
+                value: "quote-" + i,
+              }),
+            ][stage]();
+            return {
+              name: "browser_use",
+              arguments: {
+                site,
+                mode: "interact",
+                purpose: "并行核价",
+                command: cmd,
+                ...(stage > 0
+                  ? { pageId: page?.pageId, epoch: page?.epoch }
+                  : {}),
+              },
+            };
+          })
+          .filter(Boolean);
+        console.log("start concurrent batch", stage, commands.length);
+        stage++;
+        return commands;
+      }
       if (!stage)
         console.log(
           "wire offers browser",
@@ -121,18 +191,16 @@ try {
           ...ref(),
           file: JSON.parse(rows()[6].output).artifact.file,
         }),
-        ...sites
-          .slice(1)
-          .flatMap((origin) => [
-            () => ({ type: "open", url: origin + "/" }),
-            () => ({ type: "snapshot", name: "报价" }),
-            () => ({
-              type: "collect",
-              ...ref(),
-              name: "quote.csv",
-              url: origin + "/quote.csv",
-            }),
-          ]),
+        ...sites.slice(1).flatMap((origin) => [
+          () => ({ type: "open", url: origin + "/" }),
+          () => ({ type: "snapshot", name: "报价" }),
+          () => ({
+            type: "collect",
+            ...ref(),
+            name: "quote.csv",
+            url: origin + "/quote.csv",
+          }),
+        ]),
       ];
       if (stage >= commands.length) {
         if (computed) return { text: "MZ_EXTENSION_OK" };
@@ -210,11 +278,9 @@ try {
   const pair = popup.getByRole("button", { name: "连接浏览器工作区" });
   await expect(pair).toBeVisible();
   if (process.env.MZ_EVIDENCE)
-    await popup
-      .locator("body")
-      .screenshot({
-        path: join(process.env.MZ_EVIDENCE, "popup-" + engine + ".png"),
-      });
+    await popup.locator("body").screenshot({
+      path: join(process.env.MZ_EVIDENCE, "popup-" + engine + ".png"),
+    });
   const opened = context.waitForEvent("page", { timeout: 6000 });
   context.on("page", (p) => {
     p.on("pageerror", (e) => console.log("error", e.message.slice(0, 140)));
@@ -239,30 +305,89 @@ try {
   await input.press("Enter");
   await expect.poll(() => rows().length, { timeout: 15000 }).toBeGreaterThan(0);
   await front.close();
-  await expect.poll(() => rows().length, { timeout: 50000 }).toBe(15);
-  await expect
-    .poll(
-      () =>
-        fixture.sql(
-          "SELECT status,output,error FROM edge_execution_commands WHERE tool_name='run_program' LIMIT 1",
-        )[0]?.output,
-      { timeout: 18000 },
-    )
-    .toContain("126");
-  assert.equal(rows().filter((r) => r.status === "succeeded").length, 15);
-  const tab = context.pages().find((p) => p.url() === site + "/");
-  assert.equal(await tab.locator("output").innerText(), "麦茶");
-  assert.equal(await service.evaluate(() => globalThis.debugAttempts), 0);
-  const result = JSON.parse(rows().at(-1).output);
-  assert.equal(result.artifact.bytes, 21);
-  assert.equal(await tab.title(), "price.csv");
-  assert.equal(exports, 3);
-  console.log(
-    "PASS",
-    engine,
-    "real Runtime, 15 browser actions across 3 websites, Web closed, CSV upload, JS comparison total 126, no debugger",
-  );
+  if (parallel) {
+    await expect.poll(() => arrivals.size, { timeout: 7000 }).toBe(3);
+    assert.equal(rows().filter((row) => row.status === "succeeded").length, 0);
+    releasePages();
+    await expect.poll(() => rows().length, { timeout: 15000 }).toBe(9);
+    const tabs = sites.map((site) =>
+      context.pages().find((p) => p.url() === site + "/"),
+    );
+    const busy = () =>
+      service.evaluate(async (sites) => {
+        const pages = await Promise.all(
+          sites.map(async (site) => {
+            const [tab] = (
+              await chrome.tabs.query({ url: "http://127.0.0.1/*" })
+            ).filter((t) => t.url === site + "/");
+            return tab && qa.forTab(tab.id);
+          }),
+        );
+        return pages.map((p) => p?.busy || null);
+      }, sites);
+    await expect
+      .poll(async () => (await busy()).filter(Boolean).length, {
+        timeout: 4500,
+        intervals: [50, 100, 180],
+      })
+      .toBe(3);
+    await service.evaluate(async (site) => {
+      const [tab] = (
+        await chrome.tabs.query({ url: "http://127.0.0.1/*" })
+      ).filter((t) => t.url === site + "/");
+      await qa.human(tab.id, "take");
+    }, sites[0]);
+    await tabs[0].locator("input").fill("作者保留");
+    await Promise.all(
+      tabs.map((p) =>
+        p.evaluate(() => {
+          const b = document.createElement("button");
+          b.textContent = "Ready";
+          document.body.append(b);
+        }),
+      ),
+    );
+    await expect
+      .poll(() => rows().filter((r) => r.output).length, { timeout: 18000 })
+      .toBe(13);
+    const result = await Promise.all(
+      tabs.map((p) => p.locator("input").inputValue()),
+    );
+    assert.deepEqual(result, ["作者保留", "quote-1", "quote-2"]);
+    assert.equal(await service.evaluate(() => globalThis.debugAttempts), 0);
+    console.log(
+      "PASS",
+      engine,
+      "one provider turn, three concurrent requests, three active waits, manual takeover isolated",
+      result,
+    );
+  } else {
+    await expect.poll(() => rows().length, { timeout: 50000 }).toBe(15);
+    await expect
+      .poll(
+        () =>
+          fixture.sql(
+            "SELECT status,output,error FROM edge_execution_commands WHERE tool_name='run_program' LIMIT 1",
+          )[0]?.output,
+        { timeout: 18000 },
+      )
+      .toContain("126");
+    assert.equal(rows().filter((r) => r.status === "succeeded").length, 15);
+    const tab = context.pages().find((p) => p.url() === site + "/");
+    assert.equal(await tab.locator("output").innerText(), "麦茶");
+    assert.equal(await service.evaluate(() => globalThis.debugAttempts), 0);
+    const result = JSON.parse(rows().at(-1).output);
+    assert.equal(result.artifact.bytes, 21);
+    assert.equal(await tab.title(), "price.csv");
+    assert.equal(exports, 3);
+    console.log(
+      "PASS",
+      engine,
+      "real Runtime, 15 browser actions across 3 websites, Web closed, CSV upload, JS comparison total 126, no debugger",
+    );
+  }
 } catch (error) {
+  releasePages();
   console.log("FAILED", String(error).slice(0, 420));
   if (fixture) {
     console.log("calls", fixture.requests.length);

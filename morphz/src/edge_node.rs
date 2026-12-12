@@ -1878,9 +1878,37 @@ impl EdgeNodeWorker {
     }
 
     pub async fn advertise(&self) -> Result<ExecutionNodeRecord, EdgeNodeError> {
+        // Pairing a profile must not require restarting the Edge worker.
+        // Refresh only this dynamic capability, never widen a locked workspace.
+        #[cfg(not(target_os = "macos"))]
+        let advertisement = &self.advertisement;
+        #[cfg(target_os = "macos")]
+        let dynamic = {
+            let mut advertisement = self.advertisement.clone();
+            let online = !self.config.lock_workspace && crate::browser_use::paired();
+            let refresh = |names: &mut Vec<String>| {
+                let tool = crate::host_tools::BROWSER_USE;
+                if !online {
+                    names.retain(|n| n != tool);
+                } else if !names.iter().any(|n| n == tool) {
+                    names.push(tool.into());
+                }
+            };
+            refresh(&mut advertisement.capabilities);
+            for target in &mut advertisement.targets {
+                if target.provider_node_id.as_deref() == Some(self.credentials.node_id.as_str())
+                    && target.kind == crate::memory::ExecutionTargetKind::EdgeNode
+                {
+                    refresh(&mut target.capabilities);
+                }
+            }
+            advertisement
+        };
+        #[cfg(target_os = "macos")]
+        let advertisement = &dynamic;
         let (record, release_hint) = self
             .gateway
-            .heartbeat_node_with_release_hint(&self.credentials, &self.advertisement)
+            .heartbeat_node_with_release_hint(&self.credentials, advertisement)
             .await?;
         if let (Some(sha), Some(tx)) = (release_hint, &self.release_hint_tx) {
             tx.send_if_modified(|current| {

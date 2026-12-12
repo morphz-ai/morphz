@@ -491,7 +491,9 @@ fn local_file_location(
 }
 
 #[cfg(unix)]
-fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
+pub(crate) fn open_regular_file(
+    path: &Path,
+) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
     use nix::fcntl::{open, openat, OFlag};
     use nix::sys::stat::Mode;
     // Server stage paths may be relative or below a system alias; local

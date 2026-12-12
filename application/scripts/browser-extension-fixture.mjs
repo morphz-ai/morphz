@@ -4,6 +4,7 @@ import {
   dispatch,
   forTab,
   detached,
+  permissionRemoved,
   human,
   offer,
 } from "../apps/browser-extension/driver.js";
@@ -21,6 +22,16 @@ globalThis.qa = {
     await chrome.debugger.detach({ tabId });
     // Chrome does not deliver onDetach to the caller of detach().
     await detached({ tabId }, "canceled_by_user");
+  },
+  async revokeOrigin(origin) {
+    const check = chrome.permissions.contains.bind(chrome.permissions);
+    chrome.permissions.contains = (args) =>
+      args.origins?.includes(origin) ? Promise.resolve(false) : check(args);
+    try {
+      await permissionRemoved();
+    } finally {
+      chrome.permissions.contains = check;
+    }
   },
   calls: () => count,
   run: (request) => dispatch(request, "fixture", {}, new AbortController()),

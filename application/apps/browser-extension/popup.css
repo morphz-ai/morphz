@@ -102,3 +102,52 @@ output:not(:empty) {
   color: var(--secondary);
   overflow-wrap: anywhere;
 }
+
+#mac {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+#mac summary {
+  font-size: 13px;
+  color: var(--secondary);
+  cursor: pointer;
+  line-height: 26px;
+}
+#mac summary:hover {
+  color: var(--accent);
+}
+#mac label {
+  display: block;
+  font-size: 13px;
+  color: var(--secondary);
+  margin: 8px 0;
+}
+#mac code {
+  font:
+    12px ui-monospace,
+    monospace;
+  color: var(--ink);
+  white-space: nowrap;
+}
+#mac input {
+  width: 100%;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  padding: 10px;
+  font: inherit;
+}
+#mac input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#mac button {
+  width: 100%;
+  margin: 10px 0 0;
+}
+[hidden] {
+  display: none !important;
+}
