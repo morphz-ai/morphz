@@ -1,4 +1,5 @@
 import { _electron, expect } from "@playwright/test";
+import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import {
   mkdtempSync,
@@ -176,10 +177,7 @@ try {
       }),
     );
   }
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })

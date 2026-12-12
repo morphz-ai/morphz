@@ -1,5 +1,6 @@
 // Production Desktop + real Runtime; synthetic books, credentials and provider only.
 import { _electron, expect } from "@playwright/test";
+import { openExchangeReading, openWorkspaceDesk } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -254,10 +255,7 @@ try {
       timeout: 20000,
     })
     .toBe(true);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -324,6 +322,7 @@ try {
     .getByLabel("AI 输入内容", { exact: true })
     .fill("TEST 流式与停止：今天心情不错，不讨论书籍，不写入记忆或内容。");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await openExchangeReading(page);
   await expect(
     page.getByRole("button", { name: "停止这次处理", exact: true }),
   ).toBeVisible();
@@ -356,11 +355,13 @@ try {
     .getByRole("button", { name: "第二章", exact: true })
     .click();
   await expect(text).toContainText("下一章的测试内容");
-  let reopen = page.locator(".composer-reopen");
-  if (await reopen.isVisible()) await reopen.click();
-  await expect(
-    page.getByRole("button", { name: /第一章 · 回到原文/ }),
-  ).toBeVisible();
+  await openExchangeReading(page);
+  const originalChapter = () =>
+    page.getByRole("button", {
+      name: `打开关联资源：${book.title} · 第一章 · v${bookRevision}`,
+      exact: true,
+    });
+  await expect(originalChapter()).toBeVisible();
   await page.screenshot({
     path: join(fixture, "stream-after-page-change.png"),
   });
@@ -388,7 +389,7 @@ try {
     input.reading,
   );
   await page.reload();
-  if (await reopen.isVisible()) await reopen.click();
+  await openExchangeReading(page);
   await expect(
     page.getByText("TEST 阅读流式前缀：先比较不同说法。", { exact: true }),
   ).toBeVisible({ timeout: 15000 });
@@ -402,7 +403,7 @@ try {
     input.reading,
   );
   assert.equal(calls, 1, "Reload must not replay a stopped request");
-  await expect(page.getByText("未完成的回复", { exact: true })).toBeVisible();
+  await expect(page.getByText("已取消", { exact: true })).toBeVisible();
 
   // A renderer reload can reuse the host's in-memory feed. Restart both
   // processes against the same synthetic databases to prove durable recovery.
@@ -442,13 +443,12 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   reader = page.locator(".reading-app:visible");
   text = reader.locator(".reader-text");
-  reopen = page.locator(".composer-reopen");
   await expect(reader).toBeVisible({ timeout: 15000 });
-  if (await reopen.isVisible()) await reopen.click();
+  await openExchangeReading(page);
   await expect(
     page.getByText("TEST 阅读流式前缀：先比较不同说法。", { exact: true }),
   ).toBeVisible({ timeout: 20000 });
-  await expect(page.getByText("未完成的回复", { exact: true })).toBeVisible();
+  await expect(page.getByText("已取消", { exact: true })).toBeVisible();
   const restarted = await liveRuntime();
   assert.equal(
     restarted.deliveries.find((d) => d.inputId === input.id).state,
@@ -459,10 +459,8 @@ try {
     input.reading,
   );
   assert.equal(calls, 1);
-  await expect(
-    page.getByRole("button", { name: /第一章 · 回到原文/ }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: /第一章 · 回到原文/ }).click();
+  await expect(originalChapter()).toBeVisible();
+  await originalChapter().click();
   await expect(text).toContainText("兼听则明");
   phase = "complete";
   const collapse = page.getByRole("button", {
@@ -471,6 +469,7 @@ try {
   });
   if (await collapse.isVisible()) await collapse.click();
   await ask("TEST 停止后继续：只解释这段。");
+  await openExchangeReading(page);
   await expect(
     page.getByText("TEST 已按第一章继续回答。", { exact: true }),
   ).toBeVisible({ timeout: 30000 });
@@ -587,11 +586,13 @@ try {
     .getByRole("button", { name: "第一章", exact: true })
     .click();
   await expect(text).toContainText("兼听则明");
-  if (await reopen.isVisible()) await reopen.click();
+  const finalReopen = page.locator(".composer-reopen");
+  if (await finalReopen.isVisible()) await finalReopen.click();
   await page
     .getByLabel("AI 输入内容", { exact: true })
     .fill("TEST 请联系后文，读取第二章原文。");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await openExchangeReading(page);
   await expect(
     page.getByText("TEST 已通过工具读到第二章原文。", { exact: true }),
   ).toBeVisible({ timeout: 30000 });

@@ -1,4 +1,5 @@
 import { _electron, expect } from "@playwright/test";
+import { openWorkspaceDesk } from "../tests/interaction-helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -121,10 +122,7 @@ try {
     await expect(
       window.getByRole("region", { name: "当前对话", exact: true }),
     ).toBeVisible();
-    await window
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
+    await openWorkspaceDesk(window);
     await expect(
       window.getByRole("heading", { name: "工作台", exact: true }),
     ).toBeVisible();
@@ -394,10 +392,7 @@ try {
     { projectId: stored.projectId, data: pdf },
   );
   assert.ok(imported.entityId);
-  await window
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(window);
   await window.getByRole("button", { name: "应用启动台", exact: true }).click();
   await window
     .getByRole("region", { name: "应用", exact: true })
@@ -449,10 +444,7 @@ try {
   await app.close();
   app = await launch();
   window = await mainWindow(app);
-  await window
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(window);
   await window.getByRole("button", { name: "应用启动台", exact: true }).click();
   await window
     .getByRole("region", { name: "应用", exact: true })
