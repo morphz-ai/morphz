@@ -771,6 +771,10 @@ impl Orchestrator {
                             }
                             ThreadActivationStatus::Running => {
                                 if recovery_owns_activation {
+                                    // A failed route read must leave the Running recovery
+                                    // boundary intact, including its forced redispatch.
+                                    let child =
+                                        self.recovery_uses_child_handoff(&activation).await?;
                                     tracing::warn!(
                                         activation_id = %activation.id,
                                         claimed_by = ?activation.claimed_by,
@@ -797,8 +801,10 @@ impl Orchestrator {
                                                 activation_admission_key(&queued, &trigger),
                                             )? == RestoreQueuedOutcome::Restored
                                             {
-                                                self.dispatch_recovered_activation(
-                                                    &queued, trigger,
+                                                dispatch_persisted_tool_handoff(
+                                                    self.bus.as_ref(),
+                                                    trigger,
+                                                    child,
                                                 )
                                                 .await?;
                                             }
@@ -2368,6 +2374,105 @@ mod activation_recovery_tests {
             .unwrap();
         assert_eq!(timer.generation, owner.revision);
         assert_eq!(timer.status, RuntimeTimerStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn live_lease_retry_dispatches_once_after_handoff_repair() {
+        assert_lease_retry_after_handoff_repair(false).await;
+    }
+
+    #[tokio::test]
+    async fn startup_lease_retry_preserves_recovery_after_handoff_repair() {
+        assert_lease_retry_after_handoff_repair(true).await;
+    }
+
+    async fn assert_lease_retry_after_handoff_repair(startup: bool) {
+        let (_dir, store, _, row) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        let recovery = worker(&store, store.clone());
+        let ThreadActivationMutation::Updated(running) = store
+            .update_thread_activation(
+                &row.id,
+                row.revision,
+                ThreadActivationStatus::Running,
+                Some("exited"),
+                Some(Utc::now() - chrono::Duration::seconds(1)),
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected an expired lease");
+        };
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        recovery.bus.subscribe(
+            "*".into(),
+            Arc::new(move |event| {
+                if event.id == "group-trigger" {
+                    sent.send(event).unwrap();
+                }
+                Box::pin(async { Ok(()) })
+            }),
+        );
+        let timer_id = activation_lease_timer_id(&row.id);
+        let wait_for_timer = async |status| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let timer = store.get_runtime_timer(&timer_id).await.unwrap().unwrap();
+                    if timer.status == status
+                        && (status == RuntimeTimerStatus::Fired || timer.last_error.is_some())
+                    {
+                        break timer;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap()
+        };
+        sqlx::query("UPDATE threads SET executor_kind='plan_infer' WHERE id='group-owner'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let error = if startup {
+            recovery
+                .recover_thread_activations()
+                .await
+                .unwrap_err()
+                .to_string()
+        } else {
+            recovery.arm_activation_lease(&running).await.unwrap();
+            wait_for_timer(RuntimeTimerStatus::Pending)
+                .await
+                .last_error
+                .unwrap()
+        };
+        assert!(
+            error.contains("missing its parent Plan identity"),
+            "{error}"
+        );
+        assert!(received.try_recv().is_err());
+        sqlx::query("UPDATE threads SET executor_kind='self' WHERE id='group-owner'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        if startup {
+            recovery.recover_thread_activations().await.unwrap();
+        } else {
+            wait_for_timer(RuntimeTimerStatus::Fired).await;
+        }
+        recovery.refill_activation_admission_queue().await.unwrap();
+        let trigger = received
+            .try_recv()
+            .expect("expired activation stranded after retry");
+        assert_eq!(
+            trigger.payload.get("runtime_recovery_activation_id"),
+            Some(&json!(row.id))
+        );
+        assert_eq!(
+            trigger.payload.get("runtime_force_evaluation"),
+            Some(&json!(true))
+        );
+        assert!(received.try_recv().is_err());
     }
 
     #[tokio::test]

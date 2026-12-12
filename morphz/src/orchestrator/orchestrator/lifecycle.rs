@@ -1441,6 +1441,9 @@ impl Orchestrator {
             "runtime_recovery_activation_id".to_string(),
             json!(&current.id),
         );
+        // Validate the route while a failed timer can still retry this
+        // Running revision. Once queued, the same timer is a no-op.
+        let child = plan_children::recovery_uses_child_handoff(&current, &thread)?;
         // The timer is the live-process crash detector.  Replaying the Event
         // alone is insufficient: claim_thread_signal_batch intentionally
         // reuses the existing running row, so no evaluator can acquire it.
@@ -1472,7 +1475,7 @@ impl Orchestrator {
                             event_code = "orchestrator.activation.expired_lease_reclaimed",
                             "Reclaimed a zombie Activation with an expired lease at runtime"
                         );
-                        self.dispatch_recovered_activation(&queued, trigger).await?;
+                        dispatch_persisted_tool_handoff(self.bus.as_ref(), trigger, child).await?;
                     }
                     RestoreQueuedOutcome::AlreadyTracked
                     | RestoreQueuedOutcome::DeferredWindowFull => {
