@@ -3448,10 +3448,18 @@ mod tests {
         assert!(!state.accounts.contains_key("account-b"));
     }
 
-    async fn assert_probe_throttle_fences_normal_binding(http_ok: bool) {
+    #[derive(Clone, Copy)]
+    enum ProbeThrottle {
+        Http,
+        Embedded,
+        StalledBody,
+    }
+
+    async fn assert_probe_throttle_fences_normal_binding(throttle: ProbeThrottle) {
         use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
         use serde_json::json;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
 
         let requests = Arc::new(AtomicUsize::new(0));
         let observed = requests.clone();
@@ -3462,9 +3470,14 @@ mod tests {
                     let body = Json(json!({"status":"failed","error":{
                         "code":"rate_limit_exceeded","message":"slow down"
                     }}));
-                    if http_ok {
-                        return body.into_response();
-                    }
+                    let body = match throttle {
+                        ProbeThrottle::Embedded => return body.into_response(),
+                        ProbeThrottle::Http => body.into_response(),
+                        ProbeThrottle::StalledBody => crate::provider::tests::gated_sse(
+                            vec!["{", "}"],
+                            Arc::new(tokio::sync::Semaphore::new(0)),
+                        ),
+                    };
                     return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After","3600")], body).into_response();
                 }
                 Json(json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}})).into_response()
@@ -3494,8 +3507,34 @@ mod tests {
             required_capabilities: vec![],
         };
         let first = client.bind_model_attempt(&request).await.unwrap();
-        let earliest = Utc::now() + ChronoDuration::seconds(if http_ok { 60 } else { 3600 });
-        let error = client.probe_health_bound(&first).await.unwrap_err();
+        let delay = if matches!(throttle, ProbeThrottle::Embedded) {
+            60
+        } else {
+            3600
+        };
+        let earliest = Utc::now() + ChronoDuration::seconds(delay);
+        let probe = client.probe_health_bound(&first);
+        let error = if matches!(throttle, ProbeThrottle::StalledBody) {
+            tokio::time::timeout(Duration::from_secs(34), async {
+                let advance_body_timeout = async {
+                    // Deliver real loopback headers before advancing only
+                    // the probe's body deadline; SQLite uses wall time.
+                    while requests.load(Ordering::SeqCst) == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(31)).await;
+                    tokio::time::resume();
+                };
+                tokio::join!(probe, advance_body_timeout).0
+            })
+            .await
+            .expect("a stalled 429 body prevented the probe from recording Retry-After")
+            .unwrap_err()
+        } else {
+            probe.await.unwrap_err()
+        };
         assert_eq!(
             error.downcast_ref::<ModelFailure>().unwrap().kind,
             ModelFailureKind::RateLimited
@@ -3525,12 +3564,17 @@ mod tests {
 
     #[tokio::test]
     async fn bound_probe_http_throttle_fences_normal_binding() {
-        assert_probe_throttle_fences_normal_binding(false).await;
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::Http).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_stalled_throttle_body_preserves_retry_after() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::StalledBody).await;
     }
 
     #[tokio::test]
     async fn bound_probe_embedded_failure_is_not_a_healthy_response() {
-        assert_probe_throttle_fences_normal_binding(true).await;
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::Embedded).await;
     }
 
     fn cross_model_fallback_config(fallback: bool) -> AppConfig {

@@ -1854,7 +1854,13 @@ impl Client for ProtocolClient {
         let status = response.status();
         if !status.is_success() {
             let retry_after = retry_after_seconds(response.headers());
-            let text = response.text().await.unwrap_or_default();
+            // A stalled diagnostic body must not hide the HTTP status and
+            // Retry-After already received by the bound account probe.
+            let text = tokio::time::timeout(HEALTH_PROBE_TIMEOUT, response.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
             return Err(boxed_model_failure(http_model_failure(
                 status,
                 text,
