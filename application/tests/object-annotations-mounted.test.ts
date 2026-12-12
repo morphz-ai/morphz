@@ -226,9 +226,16 @@ test("actual Git9c6 complete state/effect/projection/panel/query/receipt provena
           isPropertyAssignment(node) &&
           node.name.getText() === "onResolved" &&
           node.getText().includes("setAnnotationRefresh"),
-        "unchanged full receipt callback",
+        "full receipt callback with current input tracking",
       ).getText(),
-      fixed.spans.AnnotationReceipt.raw,
+      // fa6ceeb9 remembers non-staged inputs on the active surface.
+      // Keep the original supplement and annotation receipt bytes pinned.
+      fixed.spans.AnnotationReceipt.raw.replace(
+        "onResolved: (result) => {",
+        `onResolved: (result) => {
+          if (!staged && result.kind === "input" && currentContext.current === key)
+            rememberInput(result.receipt.entityId);`,
+      ),
     );
     assert.equal(
       one(

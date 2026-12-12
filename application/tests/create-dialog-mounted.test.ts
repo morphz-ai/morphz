@@ -87,7 +87,8 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
   // Keep the original migration archive immutable. These shared owners have
   // independently reviewed changes since it: 28eacb29 modal anchoring,
   // 5aee0792 retry-record ownership, af01bac4 topbar conversation search,
-  // 7c19731b optional mobile nav trigger (no change to creation slots).
+  // 7c19731b optional mobile nav trigger, 93c388c4 through d71f7fbe
+  // sidebar chrome and dialogue/channel controls (creation slots unchanged).
   assert.deepEqual(fixedCreationDependencySha, {
     useModal:
       "f9f45b71766ac08a3ae47ff3a5b4300a61193f2fef17e76f99ab63924781cac4",
@@ -98,7 +99,7 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
     useModal:
       "8ceb55250ffa2f6130837b3f7d9cf7d401821ed08ae991d8f5d938b99e513592",
     storage: "6f09efcb7293367e366d12a791c9d3fa78c4fdf4e6415e6e21906ec5fbc3bf70",
-    topbar: "26ac3b82591139d353decf8a5bcd9387c96132173f3051bdbf80d65e0adb76f9",
+    topbar: "14be3c18f4224d5b41a87e71798063870fb6ba6d751c1812f2ea2268f707ba44",
   };
   for (const [key, path] of [
     ["useModal", "apps/web/src/useModal.ts"],

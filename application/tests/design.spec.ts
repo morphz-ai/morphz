@@ -7,12 +7,28 @@ import { navigateWorkspace, openInput } from "./interaction-helpers.js";
 test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏和四主题", async ({
   page,
 }) => {
+  // Budget the entire multi-document, four-theme journey separately from
+  // the normal per-interaction and visual assertions.
+  test.setTimeout(60_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
   await page.getByRole("button", { name: "新建项目", exact: true }).click();
   await page.getByLabel("项目名称", { exact: true }).fill("设计工作室");
+  const creation = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/platform/projects",
+  );
   await page.getByRole("button", { name: "创建", exact: true }).click();
+  const receipt = await creation;
+  expect(receipt.ok()).toBe(true);
+  expect(await receipt.json()).toBe(receipt.request().postDataJSON().projectId);
+  // Creation changes the access revision. Allow the workspace to reopen
+  // before checking the toolbar of the newly selected project.
+  await expect(
+    page.locator('.sidebar-project[data-active="true"] .project-link'),
+  ).toHaveText("设计工作室", { timeout: 15_000 });
   await expect(
     page.getByRole("heading", { name: "设计工作室", exact: true }),
   ).toBeVisible();
