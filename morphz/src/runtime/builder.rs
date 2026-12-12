@@ -651,6 +651,7 @@ impl MorphzRuntimeBuilder {
             ),
         ));
         for tool in self.extra_tools {
+            let tool = tool.bind_runtime_permissions(&permissions).unwrap_or(tool);
             registry.register(tool);
         }
         // Register eval only after the complete default and extension Registry

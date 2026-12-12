@@ -1024,7 +1024,8 @@ impl PermissionBroker {
         action: &ApprovalAction,
         requested: &CapabilityDelta,
     ) -> Result<bool, PermissionError> {
-        let window = matches!(action, ApprovalAction::ToolOperation {tool,..} if tool == crate::computer_use::TOOL);
+        let window = matches!(action, ApprovalAction::ToolOperation {tool,..}
+            if tool == crate::computer_use::TOOL || tool == crate::host_tools::BROWSER_USE);
         if window && profile.workspace_boundary {
             return Err("workspace-only service cannot access the desktop".into());
         }

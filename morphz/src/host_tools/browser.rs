@@ -1,0 +1,172 @@
+//! Only the host-supplied invocation may attest a browser operation. The
+//! model's task names the requested scope, never the approval decision.
+use super::{Error, HostTool, Value, BROWSER_USE};
+use crate::approval::{ApprovalAction, ApprovalScope, CapabilityDelta};
+use crate::permission::{ApprovalRequirement, PermissionBroker};
+use serde_json::json;
+
+struct Access {
+    action: ApprovalAction,
+    why: String,
+    scope: ApprovalScope,
+    grant: Value,
+}
+
+fn task(args: &Value) -> Option<&Value> {
+    match args.get("action")?.as_str()? {
+        "browser" => args.pointer("/browser/task"),
+        "operations"
+            if args.pointer("/operations/action")?.as_str()? == "invoke"
+                && args.pointer("/operations/operationId")?.as_str()? == "browser.control" =>
+        {
+            args.pointer("/operations/parameters/browser/task")
+        }
+        _ => None,
+    }
+}
+fn parse(args: &Value) -> Result<Option<Access>, Error> {
+    let Some(t) = task(args) else { return Ok(None) };
+    let field = |name: &str| max_string(&t[name], 512);
+    let site = field("site")?;
+    let origin = url::Url::parse(site)?;
+    if !matches!(origin.scheme(), "http" | "https") || origin.origin().ascii_serialization() != site
+    {
+        return Err("browser task needs an exact web origin without a path or login".into());
+    }
+    let purpose = field("purpose")?;
+    let mode = field("mode")?;
+    let account = t.get("account").map(|v| max_string(v, 160)).transpose()?;
+    let cmd = &t["command"];
+    let op = max_string(&cmd["type"], 32)?;
+    let mut scope = match t.get("approvalScope") {
+        None => ApprovalScope::Thread,
+        Some(s) => serde_json::from_value(s.clone())?,
+    };
+    let mut grant = json!({"site":site,"mode":mode,"purpose":purpose,"account":account});
+    let effect = match mode {
+        "browse" => "read a signed-in site and navigate",
+        "interact" => "navigate, click and fill forms; site scripts may auto-save",
+        "download" => "download to this task's local file area",
+        "upload" => {
+            grant["file"] = json!(max_string(&cmd["file"], 128)?);
+            "send this specific file to the site"
+        }
+        "submit" | "publish" => {
+            // Approval of one visible form must not authorize another
+            // external commitment, even with the same task description.
+            scope = ApprovalScope::Once;
+            grant["snapshotId"] = json!(max_string(&cmd["snapshotId"], 128)?);
+            grant["ref"] = json!(max_string(&cmd["ref"], 64)?);
+            "submit or publish this specific selection on the site"
+        }
+        _ => return Err("invalid browser task mode".into()),
+    };
+    let why = format!("Browser · {site} · {op} · {effect} · {purpose}");
+    Ok(Some(Access {
+        action: ApprovalAction::ToolOperation {
+            tool: BROWSER_USE.into(),
+            operation: grant.to_string(),
+            target: None,
+        },
+        why,
+        scope,
+        grant,
+    }))
+}
+
+fn max_string(v: &Value, n: usize) -> Result<&str, Error> {
+    v.as_str()
+        .filter(|s| {
+            !s.trim().is_empty() && s.chars().count() <= n && !s.chars().any(char::is_control)
+        })
+        .ok_or_else(|| "invalid browser approval scope".into())
+}
+fn broker(tool: &HostTool) -> Result<&PermissionBroker, Error> {
+    tool.permissions
+        .as_deref()
+        .ok_or_else(|| "browser task requires the Runtime approval broker".into())
+}
+pub(super) fn requirement(
+    tool: &HostTool,
+    args: &Value,
+) -> Result<Option<ApprovalRequirement>, Error> {
+    let Some(access) = parse(args)? else {
+        return Ok(None);
+    };
+    let mut need = broker(tool)?.approval_requirement_for_delta(
+        access.action,
+        CapabilityDelta::default(),
+        access.why,
+    )?;
+    if let Some(need) = &mut need {
+        need.requested_scope = access.scope
+    }
+    Ok(need)
+}
+pub(super) async fn authorize(tool: &HostTool, args: &Value) -> Result<Option<Value>, Error> {
+    let Some(access) = parse(args)? else {
+        return Ok(None);
+    };
+    broker(tool)?
+        .authorize_delta(
+            access.action,
+            CapabilityDelta::default(),
+            access.why,
+            crate::tool::current_approval_context(),
+        )
+        .await?;
+    Ok(Some(access.grant))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn request() -> Value {
+        json!({"action":"browser","browser":{"task":{"site":"https://shop.test","mode":"interact","purpose":"Filter reports","command":{"type":"open","url":"https://shop.test/reports"}}}})
+    }
+    #[test]
+    fn catalog_and_direct_have_identical_boundaries() {
+        let args = request();
+        let a = parse(&args).unwrap().unwrap();
+        let catalog = json!({"action":"operations","operations":{"action":"invoke","operationId":"browser.control","parameters":{"browser":args["browser"]}}});
+        assert_eq!(a.action, parse(&catalog).unwrap().unwrap().action);
+        assert!(parse(&json!({"action":"browser","browser":{}}))
+            .unwrap()
+            .is_none());
+        for (field, value) in [
+            ("site", "https://other.test"),
+            ("account", "New"),
+            ("mode", "browse"),
+            ("purpose", "different"),
+        ] {
+            let mut other = args.clone();
+            other["browser"]["task"][field] = json!(value);
+            assert_ne!(a.action, parse(&other).unwrap().unwrap().action);
+        }
+        for field in [
+            "https://u@shop.test",
+            "https://shop.test/x",
+            "file:///x",
+            "javascript:void(0)",
+        ] {
+            let mut other = args.clone();
+            other["browser"]["task"]["site"] = json!(field);
+            assert!(parse(&other).is_err());
+        }
+    }
+    #[test]
+    fn upload_and_commit_are_bound_to_concrete_objects() {
+        let mut a = request();
+        let t = &mut a["browser"]["task"];
+        t["mode"] = json!("upload");
+        t["command"] = json!({"type":"upload","file":"A"});
+        let old = parse(&a).unwrap().unwrap();
+        a["browser"]["task"]["command"]["file"] = json!("B");
+        assert_ne!(old.action, parse(&a).unwrap().unwrap().action);
+        a["browser"]["task"]["mode"] = json!("publish");
+        assert!(parse(&a).is_err());
+        a["browser"]["task"]["command"] = json!({"type":"click","ref":"e0","snapshotId":"exact"});
+        a["browser"]["task"]["approvalScope"] = json!("session");
+        assert_eq!(parse(&a).unwrap().unwrap().scope, ApprovalScope::Once);
+    }
+}

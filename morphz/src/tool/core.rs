@@ -395,6 +395,11 @@ pub(in crate::tool) fn broker_from_config(config: Arc<PermissionConfig>) -> Arc<
 
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
+    /// Host adapters are loaded before the per-Runtime broker exists. A
+    /// shared registration may bind a private, policy-aware copy per Runtime.
+    fn bind_runtime_permissions(&self, _broker: &Arc<PermissionBroker>) -> Option<Arc<dyn Tool>> {
+        None
+    }
     fn name(&self) -> &str;
     fn definition(&self) -> ToolDefinition;
     /// Runtime execution ownership. Physical tools must be materialized as a

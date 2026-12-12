@@ -22,6 +22,8 @@ use crate::{
 };
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
+mod browser;
+pub(crate) const BROWSER_USE: &str = "browser_use";
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 pub(crate) const READER_HOST_TOOL: &str = "host_morphz";
@@ -164,7 +166,9 @@ impl Registration {
     }
 }
 
+#[derive(Clone)]
 struct HostTool {
+    permissions: Option<Arc<crate::permission::PermissionBroker>>,
     registration: Registration,
     client: reqwest::Client,
     #[cfg(unix)]
@@ -554,6 +558,7 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
         .timeout(Duration::from_secs(20))
         .build()?;
     let transport = |registration| HostTool {
+        permissions: None,
         registration,
         client: client.clone(),
         #[cfg(unix)]
@@ -601,6 +606,26 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
 
 #[async_trait::async_trait]
 impl Tool for HostTool {
+    fn bind_runtime_permissions(
+        &self,
+        broker: &Arc<crate::permission::PermissionBroker>,
+    ) -> Option<Arc<dyn Tool>> {
+        (self.name() == READER_HOST_TOOL).then(|| {
+            Arc::new(Self {
+                permissions: Some(broker.clone()),
+                ..self.clone()
+            }) as Arc<dyn Tool>
+        })
+    }
+    fn approval_requirement(
+        &self,
+        arguments: &str,
+    ) -> Result<Option<crate::permission::ApprovalRequirement>, Error> {
+        if self.name() != READER_HOST_TOOL {
+            return Ok(None);
+        }
+        browser::requirement(self, &serde_json::from_str(arguments)?)
+    }
     fn name(&self) -> &str {
         &self.registration.definition.name
     }
@@ -651,7 +676,7 @@ impl HostTool {
         route: &ToolExecutionJobContext,
         arguments: Value,
     ) -> Result<Vec<u8>, Error> {
-        let envelope = json!({
+        let mut envelope = json!({
             "protocol": 1, "tool": self.name(), "arguments": arguments,
             "invocation": {
                 "job_id": route.parent_job_id, "tool_call_id": route.tool_call_id,
@@ -660,6 +685,11 @@ impl HostTool {
                 "thread_id": route.thread_id, "target_id": route.target_id,
             }
         });
+        if self.name() == READER_HOST_TOOL {
+            if let Some(grant) = browser::authorize(self, &envelope["arguments"]).await? {
+                envelope["invocation"]["browser_access"] = grant;
+            }
+        }
         #[cfg(unix)]
         if let Some(path) = &self.registration.ipc_path {
             return self.local_request(path, &envelope).await;
@@ -872,6 +902,7 @@ mod tests {
     #[tokio::test]
     async fn calls_without_durable_job_fail_before_network() {
         let tool = HostTool {
+            permissions: None,
             registration: registration(),
             client: reqwest::Client::new(),
             #[cfg(unix)]
@@ -888,6 +919,7 @@ mod tests {
     #[tokio::test]
     async fn native_search_cannot_be_reached_as_a_standalone_host_tool_action() {
         let tool = HostTool {
+            permissions: None,
             registration: registration(),
             client: reqwest::Client::new(),
             #[cfg(unix)]
@@ -988,6 +1020,7 @@ mod tests {
         registration.endpoint.clear();
         registration.ipc_path = Some(path.to_string_lossy().into());
         let tool = HostTool {
+            permissions: None,
             registration,
             client: reqwest::Client::new(),
             owner: Some(fs::metadata(&root).unwrap().uid()),
@@ -1089,6 +1122,7 @@ mod tests {
             }
         });
         let tool = HostTool {
+            permissions: None,
             registration: registration(),
             client: reqwest::Client::new(),
             owner: Some(fs::metadata(&root).unwrap().uid()),
@@ -1130,6 +1164,7 @@ mod tests {
             socket.shutdown().await.unwrap();
         });
         let tool = HostTool {
+            permissions: None,
             registration: registration(),
             client: reqwest::Client::new(),
             owner: Some(fs::metadata(&root).unwrap().uid()),
@@ -1144,6 +1179,7 @@ mod tests {
     #[test]
     fn host_tool_routes_as_runtime_host_without_injecting_target_parameter() {
         let tool = Arc::new(HostTool {
+            permissions: None,
             registration: registration(),
             client: reqwest::Client::new(),
             #[cfg(unix)]
