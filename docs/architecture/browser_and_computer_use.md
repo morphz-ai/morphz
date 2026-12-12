@@ -206,3 +206,18 @@
 把同一组任务交给候选库和直接使用宿主接口的驱动，覆盖动态列表、跨来源框架、弹窗、文件上传下载、中文输入、焦点争用和断线恢复。分别记录无人干预完成率、平台提示与重复审批次数、前台占用时间、操作延迟、模型用量、包体增量和维护成本。画中画另测画面延迟与控制交接延迟。
 
 **串账号、串设备、接管后继续输入、重复提交，任一项都足以淘汰该接入方式。** 通过后优先选择任务完成率高、打扰少的方案。效果相当时选依赖更轻、维护成本更低的方案。两端可以选用不同的实现。
+
+### 第一阶段的驱动验证
+
+两项隔离实验共用 `puppeteer-core@25.19.0`。当前选型是内置端优先使用单页面连接，外置端保留原生脚本路径，按需加载调试驱动。Playwright 继续用于测试。暂未将驱动加入产品依赖。
+
+- [内置页实验](../../application/scripts/browser-driver-probe.cjs)在 Electron 44.9.3 中只接一个 WebContentsView。普通隐藏窗口中定位输入连续两次超时。启用离屏绘制后，中文输入、等待按钮启用、内嵌页输入、断开与重连通过，外层输入框保持原值。仍需在实际浏览器视图下检查离屏绘制的性能和前后台切换。
+- [扩展实验](../../application/scripts/browser-extension-probe.mjs)用独立临时配置启动 Chromium 153，不连接 Playwright 调试客户端。在普通操作写入后核实目标标签尚未附加调试器，再用 ExtensionTransport 完成第二次输入与点击，旁边标签的输入保持为空。未压缩的实验工作者约 1.86 MB。实验只覆盖本机页面，尚未验收真实网站、工作者重启、用户取消调试和 Chrome、Edge 的提示体验。
+
+在仓库根目录安装好 application 的开发依赖后，可用以下命令复现。第二条按 macOS 路径启动 Electron。
+
+```sh
+npm install --prefix "$PWD/target/computer-use-validation" --ignore-scripts --no-audit --no-fund puppeteer-core@25.19.0
+application/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron application/scripts/browser-driver-probe.cjs "$PWD/target/computer-use-validation"
+node application/scripts/browser-extension-probe.mjs "$PWD/target/computer-use-validation"
+```
