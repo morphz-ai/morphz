@@ -924,6 +924,7 @@ async fn active_claim_can_wait_after_a_peer_with_a_faster_clock() {
             },
             &response,
             TerminalResponseEvidence {
+                direct_reply: false,
                 model_attempt_id: &row.id,
                 annotation_bundle: None,
                 context_view_manifest: &manifest,
@@ -1004,6 +1005,7 @@ async fn stale_worker_cannot_replace_the_current_owners_wait_timer() {
             },
             &response,
             TerminalResponseEvidence {
+                direct_reply: false,
                 model_attempt_id: &row.id,
                 annotation_bundle: None,
                 context_view_manifest: &manifest,

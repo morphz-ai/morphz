@@ -2411,8 +2411,7 @@ async fn public_output_snapshot_preserves_only_public_text_and_exact_route() {
     persist_model_public_output(
         &bus,
         (None, ""),
-        "context-1",
-        "session-1",
+        ("context-1", "session-1"),
         "internal-attempt",
         &internal_route,
         &internal_accumulator,
@@ -2441,8 +2440,7 @@ async fn public_output_snapshot_preserves_only_public_text_and_exact_route() {
         persist_model_public_output(
             &bus,
             (None, ""),
-            "context-1",
-            "session-1",
+            ("context-1", "session-1"),
             "attempt-1",
             &route,
             &accumulator,
@@ -2490,7 +2488,7 @@ async fn public_output_snapshot_is_bounded_utf8_and_retryable_after_store_error(
         }),
     );
     let accumulator = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator::default()));
-    persist_model_public_output(&bus, (None, ""), "c", "s", "a", &[], &accumulator, false)
+    persist_model_public_output(&bus, (None, ""), ("c", "s"), "a", &[], &accumulator, false)
         .await
         .unwrap();
     assert!(captured.lock().unwrap().is_empty());
@@ -2499,13 +2497,19 @@ async fn public_output_snapshot_is_bounded_utf8_and_retryable_after_store_error(
         value.public_text = "字".repeat(100_000);
         value.public_text_started_at = Some(Utc::now());
     }
-    assert!(
-        persist_model_public_output(&bus, (None, ""), "c", "s", "a", &[], &accumulator, false)
-            .await
-            .is_err()
-    );
+    assert!(persist_model_public_output(
+        &bus,
+        (None, ""),
+        ("c", "s"),
+        "a",
+        &[],
+        &accumulator,
+        false
+    )
+    .await
+    .is_err());
     assert!(!accumulator.lock().await.public_text_persist_started);
-    persist_model_public_output(&bus, (None, ""), "c", "s", "a", &[], &accumulator, false)
+    persist_model_public_output(&bus, (None, ""), ("c", "s"), "a", &[], &accumulator, false)
         .await
         .unwrap();
     let events = captured.lock().unwrap();

@@ -526,9 +526,9 @@ impl Orchestrator {
         response: &crate::llm::Response,
         decision: &TerminalDecision,
         evidence: TerminalResponseEvidence<'_>,
-        direct_reply: bool,
     ) -> Result<String, DynError> {
         let TerminalResponseEvidence {
+            direct_reply,
             model_attempt_id,
             annotation_bundle,
             context_view_manifest,
@@ -2173,6 +2173,7 @@ impl Orchestrator {
         evidence: TerminalResponseEvidence<'_>,
     ) -> Result<(), DynError> {
         let TerminalResponseEvidence {
+            direct_reply: _,
             model_attempt_id,
             annotation_bundle,
             context_view_manifest,

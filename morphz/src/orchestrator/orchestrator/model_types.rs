@@ -1049,8 +1049,7 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_reasoning_summa
 pub(in crate::orchestrator::orchestrator) async fn persist_model_public_output(
     bus: &Arc<InMemoryEventBus>,
     owner: (Option<Arc<dyn crate::memory::SessionStore>>, &str),
-    context_id: &str,
-    session_id: &str,
+    (context_id, session_id): (&str, &str),
     attempt_id: &str,
     route: &[(String, serde_json::Value)],
     accumulator: &Arc<Mutex<ModelReasoningSummaryAccumulator>>,

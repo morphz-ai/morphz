@@ -3657,13 +3657,14 @@ impl Orchestrator {
             if let TerminalDecision::UserInput(request) = &decision {
                 let call_id = self.record_terminal_response(session_id, &attempt_id, &effective_phase,
                     &response, &decision, TerminalResponseEvidence {
+                        direct_reply: false,
                         model_attempt_id: &terminal_model_attempt_id,
                         annotation_bundle: terminal_response_annotations.as_ref(),
                         context_view_manifest: &terminal_context_view_manifest,
                         provider_continuation: terminal_provider_continuation.as_ref(),
                         prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
                         prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
-                    }, false).await?;
+                    }).await?;
                 let call = self.context_engine.find_event(&activation.context_id, &call_id).await?
                     .ok_or("Question native-call boundary is not durable")?;
                 // Keep the question outcome's state machine off the already
@@ -3757,6 +3758,7 @@ impl Orchestrator {
                                 &response,
                                 &decision,
                                 TerminalResponseEvidence {
+                                    direct_reply: true,
                                     model_attempt_id: &terminal_model_attempt_id,
                                     annotation_bundle: terminal_response_annotations.as_ref(),
                                     context_view_manifest: &terminal_context_view_manifest,
@@ -3764,7 +3766,6 @@ impl Orchestrator {
                                     prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
                                     prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
                                 },
-                                true,
                             )
                             .await?;
                             // Delivery may leave an attached child Group open.
@@ -3799,6 +3800,7 @@ impl Orchestrator {
                     },
                     &response,
                     TerminalResponseEvidence {
+                        direct_reply: false,
                         model_attempt_id: &terminal_model_attempt_id,
                         annotation_bundle: waiting_annotations,
                         context_view_manifest: &terminal_context_view_manifest,
@@ -3820,6 +3822,7 @@ impl Orchestrator {
                 &response,
                 &decision,
                 TerminalResponseEvidence {
+                    direct_reply: false,
                     model_attempt_id: &terminal_model_attempt_id,
                     annotation_bundle: terminal_response_annotations.as_ref(),
                     context_view_manifest: &terminal_context_view_manifest,
@@ -3827,7 +3830,6 @@ impl Orchestrator {
                     prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
                     prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
                 },
-                false,
             )
             .await?;
             let result = match decision {
