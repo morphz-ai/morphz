@@ -22,7 +22,16 @@ export const websiteURL = z
     }
   });
 export const browserActionSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("snapshot") }).strict(),
+  z
+    .object({
+      type: z.literal("snapshot"),
+      cursor: z.uuid().optional(),
+      role: z.string().trim().min(1).max(64).optional(),
+      name: z.string().trim().min(1).max(300).optional(),
+      content: z.enum(["controls", "text", "all"]).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
   z
     .object({
       type: z.literal("fill"),

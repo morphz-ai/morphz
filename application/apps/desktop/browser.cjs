@@ -774,10 +774,12 @@ class DesktopBrowser {
     }
     try {
       const result = await this.evaluate(c, r.action);
+      const serialized = JSON.stringify(result);
+      if (serialized.length > 45000) throw new Error("页面读取超出回执预算。");
       c.results.push({
         id: r.id,
         status: "succeeded",
-        result: JSON.stringify(result).slice(0, 45000),
+        result: serialized,
       });
     } catch {
       c.results.push({

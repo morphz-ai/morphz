@@ -1,128 +1,344 @@
-// This fixed program runs in an isolated Chromium world, with no Node or preload.
-// Model arguments are JSON data, never executable JavaScript or CSS selectors.
+// Runs in an isolated world on Desktop and in the extension. It is serialized
+// as one fixed function. No selector or JavaScript comes from the caller.
 function pageAction(action, snapshotId) {
+  const previous = globalThis.__morphzBrowserSnapshot;
   function visible(el) {
-    const r = el.getBoundingClientRect();
+    if (
+      !el.isConnected ||
+      el.hidden ||
+      el.inert ||
+      el.getAttribute("aria-hidden") === "true" ||
+      el.matches(
+        "script,style,template,noscript,head,input[type=password],input[type=hidden]",
+      )
+    )
+      return false;
     const style = getComputedStyle(el);
     return (
-      el.isConnected &&
-      r.width > 0 &&
-      r.height > 0 &&
+      style.display !== "none" &&
       style.visibility !== "hidden" &&
-      style.display !== "none"
+      style.visibility !== "collapse"
     );
   }
   function allowed(el) {
+    const r = el.getBoundingClientRect();
     return (
       visible(el) &&
+      r.width > 0 &&
+      r.height > 0 &&
       !el.disabled &&
-      !el.closest('[inert],[aria-hidden="true"]') &&
-      !(
-        el instanceof HTMLInputElement &&
-        ["password", "hidden", "file"].includes(el.type)
-      )
+      !el.closest(
+        '[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"]',
+      ) &&
+      !el.matches(":disabled")
     );
   }
+  function excerpt(value, length) {
+    if (!value || value.length <= length) return value || "";
+    return value.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
+  }
+  function shortName(el) {
+    // A large linked document or a label containing the entire form must
+    // never cause an unbounded innerText read. Ignore editable contents.
+    if (!el || el.isContentEditable || el.localName === "select") return "";
+    const it = document.createTreeWalker(el, NodeFilter.SHOW_ALL);
+    let out = "";
+    for (let i = 0; i < 64 && out.length < 400; i++) {
+      const next = it.nextNode();
+      if (!next) break;
+      if (
+        next.nodeType === Node.TEXT_NODE &&
+        !next.parentElement?.closest("script,style,[hidden],[aria-hidden=true]")
+      )
+        out += next.substringData(0, 401 - out.length);
+    }
+    return excerpt(out.trim(), 400);
+  }
   function label(el) {
-    return (
+    const id = el.getAttribute("aria-labelledby")?.split(/\s+/, 1)[0];
+    return excerpt(
       el.getAttribute("aria-label") ||
-      (el.labels && [...el.labels].map((l) => l.innerText).join(" ")) ||
-      el.innerText ||
-      el.getAttribute("placeholder") ||
-      el.name ||
-      ""
-    )
-      .trim()
-      .slice(0, 400);
+        shortName(id && el.getRootNode().getElementById(id)) ||
+        shortName(el.labels?.[0]) ||
+        shortName(el) ||
+        el.alt ||
+        el.placeholder ||
+        el.name ||
+        "",
+      400,
+    ).trim();
+  }
+  function role(el) {
+    return (
+      el.getAttribute("role") ||
+      (el.matches("a[href]")
+        ? "link"
+        : el.matches(
+              'button,input[type="button"],input[type=submit],input[type=reset]',
+            )
+          ? "button"
+          : el.matches("select")
+            ? el.multiple
+              ? "listbox"
+              : "combobox"
+            : el.matches("input[type=checkbox],input[type=radio]")
+              ? el.type
+              : el.matches("input[type=search]")
+                ? "searchbox"
+                : el.matches("input,textarea") || el.isContentEditable
+                  ? "textbox"
+                  : el.localName)
+    );
+  }
+  function signature(el) {
+    return {
+      label: label(el),
+      role: role(el),
+      type: el.type || "",
+      url: el.href,
+      form: el.form,
+      action: el.formAction || el.form?.action,
+      method: el.formMethod || el.form?.method,
+      value: el.value,
+      checked: el.checked,
+      target: el.target || el.form?.target,
+      name: el.name,
+    };
+  }
+  function next(node, descend) {
+    if (descend) {
+      const child = node.shadowRoot?.firstChild || node.firstChild;
+      if (child) return child;
+    }
+    while (node && node !== document.body) {
+      if (node.nextSibling) return node.nextSibling;
+      node =
+        node.parentNode instanceof ShadowRoot
+          ? node.parentNode.host
+          : node.parentNode;
+    }
+    return null;
   }
   if (action.type === "snapshot") {
-    const nodes = [
-      ...document.querySelectorAll(
-        'input,textarea,select,button,a[href],[contenteditable="true"],[role="button"]',
-      ),
-    ]
-      .filter(allowed)
-      .slice(0, 150);
-    const refs = nodes.map((el, i) => ({
-      ref: "e" + i,
-      tag: el.tagName.toLowerCase(),
-      type: el.type || "",
-      label: label(el),
-      href: el instanceof HTMLAnchorElement ? el.href : undefined,
-    }));
-    globalThis.__morphzBrowserSnapshot = {
-      id: snapshotId,
-      url: location.href,
-      nodes,
-      labels: nodes.map(label),
-    };
-    return {
+    let state;
+    if (action.cursor) {
+      if (
+        !previous ||
+        previous.nextCursor !== action.cursor ||
+        previous.url !== location.href ||
+        previous.dirty ||
+        previous.observer.takeRecords().length ||
+        !previous.position?.isConnected
+      )
+        throw new Error("页面已变化或续读位置已过期，请重新读取。");
+      if (
+        ["role", "name", "limit", "content"].some(
+          (k) => action[k] !== undefined && action[k] !== previous.filter[k],
+        )
+      )
+        throw new Error("续读时不能更换筛选条件。");
+      state = previous;
+    } else {
+      previous?.observer?.disconnect();
+      if (!document.body || location.href.length > 4000)
+        throw new Error("页面尚未就绪或地址过长。");
+      const {
+        role,
+        name,
+        limit = 48,
+        content = role || name ? "controls" : "all",
+      } = action;
+      state = {
+        url: location.href,
+        position: document.body,
+        offset: 0,
+        filter: { role, name, limit, content },
+      };
+      state.observer = new MutationObserver(() => {
+        state.dirty = true;
+        state.observer.disconnect();
+      });
+      state.observe = (root) =>
+        state.observer.observe(root, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: [
+            "hidden",
+            "disabled",
+            "aria-hidden",
+            "aria-label",
+            "aria-disabled",
+            "href",
+            "role",
+            "type",
+          ],
+        });
+      state.observe(document.body);
+    }
+    const filter = state.filter;
+    const output = {
       snapshotId,
       url: location.href,
-      title: document.title,
-      text: document.body?.innerText.slice(0, 22000) || "",
-      elements: refs,
+      title: excerpt(document.title, 500),
+      text: "",
+      elements: [],
       untrusted: true,
     };
+    state.id = snapshotId;
+    state.entries = [];
+    state.nextCursor = null;
+    const bytes = new TextEncoder();
+    const length = (value) => bytes.encode(JSON.stringify(value)).length;
+    let remaining = 43500 - length(output);
+    if (remaining < 6000) throw new Error("页面地址超出读取预算。");
+    // Store only the next node and the current page of controls. Bounded
+    // traversal also applies to empty results and highly selective filters.
+    for (let visited = 0; state.position && visited < 1536; visited++) {
+      const node = state.position;
+      const element = node.nodeType === Node.ELEMENT_NODE;
+      const descend = element && visible(node);
+      if (descend && node.shadowRoot) state.observe(node.shadowRoot);
+      if (
+        descend &&
+        filter.content !== "text" &&
+        node.matches(
+          'button,a[href],input,textarea,select,[contenteditable="true"],[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=slider],iframe',
+        ) &&
+        (!filter.role || filter.role === role(node)) &&
+        allowed(node) &&
+        (!node.matches("input[type=file]") || action.filesAllowed)
+      ) {
+        const sig = signature(node);
+        if (
+          !filter.name ||
+          sig.label.toLowerCase().includes(filter.name.toLowerCase())
+        ) {
+          const row = {
+            ref: "e" + state.entries.length,
+            tag: node.localName,
+            type: excerpt(sig.type, 80),
+            role: excerpt(sig.role, 80),
+            label: sig.label,
+            href:
+              node instanceof HTMLAnchorElement
+                ? excerpt(node.href, 1024)
+                : undefined,
+            checked: node.matches("input[type=radio],input[type=checkbox]")
+              ? node.checked
+              : undefined,
+            selected: node.matches("select")
+              ? excerpt(node.selectedOptions[0]?.label, 200)
+              : undefined,
+          };
+          const cost = length(row) + 1;
+          if (cost > remaining) break;
+          state.entries.push({ el: node, sig });
+          output.elements.push(row);
+          remaining -= cost;
+        }
+      }
+      if (node.nodeType === Node.TEXT_NODE && filter.content !== "controls") {
+        const rest = node.length - state.offset;
+        const room = Math.min(
+          16000 - output.text.length,
+          Math.floor((remaining - 4) / 6),
+        );
+        if (rest > 0 && room < 2) break;
+        let chunk = node.substringData(state.offset, Math.min(room, rest));
+        if (rest > room) chunk = chunk.replace(/[\uD800-\uDBFF]$/, "");
+        if (chunk.length) {
+          const text = chunk + (chunk.length >= rest ? "\n" : "");
+          output.text += text;
+          remaining -= length(text) - 2;
+          state.offset += chunk.length;
+          if (state.offset < node.length) break;
+        }
+        state.offset = 0;
+      }
+      state.position = next(node, descend);
+      if (state.entries.length >= filter.limit || remaining < 192) break;
+    }
+    if (state.position) state.nextCursor = snapshotId;
+    else state.observer.disconnect();
+    output.nextCursor = state.nextCursor;
+    output.complete = !state.position;
+    globalThis.__morphzBrowserSnapshot = state;
+    return output;
   }
-  const snapshot = globalThis.__morphzBrowserSnapshot;
   if (
-    !snapshot ||
-    snapshot.id !== action.snapshotId ||
-    snapshot.url !== location.href
+    !previous ||
+    previous.id !== action.snapshotId ||
+    previous.url !== location.href
   )
     throw new Error("页面快照已过期，请重新读取。");
-  const i = Number(action.ref.slice(1)),
-    el = snapshot.nodes[i];
-  if (!el || !allowed(el) || label(el) !== snapshot.labels[i])
+  const entry = previous.entries[Number(action.ref.slice(1))],
+    el = entry?.el;
+  if (!el || !allowed(el)) throw new Error("目标已变化，请重新读取页面。");
+  const sig = signature(el);
+  if (Object.keys(sig).some((k) => sig[k] !== entry.sig[k]))
     throw new Error("目标已变化，请重新读取页面。");
-  if (action.type === "inspect")
-    return {
-      label: label(el),
-      tag: el.tagName.toLowerCase(),
-      url: location.href,
-    };
+  const summary = { label: sig.label, tag: el.localName, url: location.href };
+  if (action.type === "inspect") return summary;
+  previous.observer.disconnect();
+  delete globalThis.__morphzBrowserSnapshot;
   if (action.type === "fill") {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (
         el.readOnly ||
         (el instanceof HTMLInputElement &&
-          !["text", "search", "url", "email", "tel", "number"].includes(
-            el.type,
-          ))
+          ![
+            "text",
+            "search",
+            "url",
+            "email",
+            "tel",
+            "number",
+            "date",
+            "time",
+            "datetime-local",
+            "month",
+            "week",
+          ].includes(el.type))
       )
         throw new Error("这个字段不能由 Agent 填写。");
-      const prototype =
+      const proto =
         el instanceof HTMLInputElement
           ? HTMLInputElement.prototype
           : HTMLTextAreaElement.prototype;
-      Object.getOwnPropertyDescriptor(prototype, "value").set.call(
+      const old = el.value;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(
         el,
         action.value,
       );
+      if (el.value !== action.value.replace(/\r\n?/g, "\n")) {
+        el.value = old;
+        throw new Error("字段不能接受此值。");
+      }
     } else if (el instanceof HTMLSelectElement) {
-      if (![...el.options].some((o) => o.value === action.value))
-        throw new Error("选项不存在。");
+      const previousValue = el.value;
       el.value = action.value;
+      if (el.selectedIndex < 0 || el.selectedOptions[0]?.matches(":disabled")) {
+        el.value = previousValue;
+        throw new Error("选项不可用。");
+      }
     } else if (el.isContentEditable) el.textContent = action.value;
     else throw new Error("这个对象不是输入框。");
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
-    delete globalThis.__morphzBrowserSnapshot;
     return {
+      ...summary,
       filled: true,
-      label: label(el),
-      note: "填写完成；字段可能触发网站自动保存。继续操作前需要重新读取。",
+      note: "已填写，网页可能已自动保存。请重新读取并核对。",
     };
   }
   if (action.type === "click") {
-    // Consume the snapshot BEFORE dispatch. A later timeout must never retry.
-    delete globalThis.__morphzBrowserSnapshot;
     el.click();
     return {
+      ...summary,
       dispatched: true,
-      label: label(el),
-      note: "点击已发出，不代表提交成功；请重新读取页面确认结果。",
+      note: "已点击，请重新读取页面核对结果。",
     };
   }
   throw new Error("不支持这个浏览器动作。");
