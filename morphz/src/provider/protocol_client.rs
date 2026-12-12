@@ -856,6 +856,26 @@ impl ProtocolClient {
         stream: &ModelStreamSender,
         claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
     ) -> Result<Response, ProviderError> {
+        self.send_stream_tracking_error_body(
+            model,
+            body,
+            measurement,
+            stream,
+            claude_aliases,
+            &mut None,
+        )
+        .await
+    }
+
+    async fn send_stream_tracking_error_body(
+        &self,
+        model: &str,
+        body: &Value,
+        measurement: Option<&PromptTokenCount>,
+        stream: &ModelStreamSender,
+        claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
+        pending_error: &mut Option<(reqwest::StatusCode, Option<u64>)>,
+    ) -> Result<Response, ProviderError> {
         let protocol = self.protocol_for_model(model);
         let endpoint = self.endpoint_for(true, model)?;
         let mut streaming_body = body.clone();
@@ -900,11 +920,16 @@ impl ProtocolClient {
                 Ok(response) => {
                     let status = response.status();
                     retry_after = retry_after_seconds(response.headers());
+                    // The Codex probe's total deadline can preempt this
+                    // body read. Expose only the current response, never a
+                    // previous attempt once a local retry starts.
+                    *pending_error = Some((status, retry_after));
                     let text = tokio::time::timeout(self.stream_idle_timeout, response.text())
                         .await
                         .ok()
                         .and_then(Result::ok)
                         .unwrap_or_default();
+                    *pending_error = None;
                     let failure = http_model_failure(status, text, retry_after);
                     let retryable = failure.kind.is_provider_transient();
                     if !retryable || attempt >= self.max_retries {
@@ -1822,12 +1847,27 @@ impl Client for ProtocolClient {
         );
         if self.adapter == "openai-codex" {
             let (stream, _events) = tokio::sync::mpsc::unbounded_channel();
+            let mut pending_error = None;
             return tokio::time::timeout(
                 HEALTH_PROBE_TIMEOUT,
-                self.send_stream(&model, &body, None, &stream, None),
+                self.send_stream_tracking_error_body(
+                    &model,
+                    &body,
+                    None,
+                    &stream,
+                    None,
+                    &mut pending_error,
+                ),
             )
             .await
             .map_err(|_| {
+                if let Some((status, retry_after)) = pending_error {
+                    return boxed_model_failure(http_model_failure(
+                        status,
+                        String::new(),
+                        retry_after,
+                    ));
+                }
                 boxed_model_failure(ModelFailure::new(
                     ModelFailureKind::FirstByteTimeout,
                     "Codex health probe timed out",

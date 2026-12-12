@@ -3453,6 +3453,9 @@ mod tests {
         Http,
         Embedded,
         StalledBody,
+        CodexHttp,
+        CodexStalledBody,
+        CodexStalledRetry,
     }
 
     async fn assert_probe_throttle_fences_normal_binding(throttle: ProbeThrottle) {
@@ -3463,6 +3466,13 @@ mod tests {
 
         let requests = Arc::new(AtomicUsize::new(0));
         let observed = requests.clone();
+        let codex = matches!(
+            throttle,
+            ProbeThrottle::CodexHttp
+                | ProbeThrottle::CodexStalledBody
+                | ProbeThrottle::CodexStalledRetry
+        );
+        let retry = matches!(throttle, ProbeThrottle::CodexStalledRetry);
         let app = Router::new().route("/responses", post(move || {
             let observed = observed.clone();
             async move {
@@ -3472,24 +3482,40 @@ mod tests {
                     }}));
                     let body = match throttle {
                         ProbeThrottle::Embedded => return body.into_response(),
-                        ProbeThrottle::Http => body.into_response(),
-                        ProbeThrottle::StalledBody => crate::provider::tests::gated_sse(
+                        ProbeThrottle::CodexStalledRetry => {
+                            return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After","1")], body).into_response();
+                        }
+                        ProbeThrottle::Http | ProbeThrottle::CodexHttp => body.into_response(),
+                        ProbeThrottle::StalledBody | ProbeThrottle::CodexStalledBody => crate::provider::tests::gated_sse(
                             vec!["{", "}"],
                             Arc::new(tokio::sync::Semaphore::new(0)),
                         ),
                     };
                     return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After","3600")], body).into_response();
                 }
+                if retry {
+                    // A different attempt has already returned HTTP 200.
+                    return crate::provider::tests::gated_first_sse(
+                        vec!["data: [DONE]\n\n"],
+                        Arc::new(tokio::sync::Semaphore::new(0)),
+                    );
+                }
+                if codex {
+                    return crate::provider::tests::sse(concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"MORPHZ_OK\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+                    ));
+                }
                 Json(json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}})).into_response()
             }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = routed_config();
-        config
-            .provider_instances
-            .get_mut("direct")
-            .unwrap()
-            .base_url = format!("http://{}", listener.local_addr().unwrap());
+        let provider = config.provider_instances.get_mut("direct").unwrap();
+        provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+        if codex {
+            provider.adapter = "openai-codex".into();
+        }
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let tmp = TempSqliteDb::new().unwrap();
         let store = Arc::new(
@@ -3514,13 +3540,19 @@ mod tests {
         };
         let earliest = Utc::now() + ChronoDuration::seconds(delay);
         let probe = client.probe_health_bound(&first);
-        let error = if matches!(throttle, ProbeThrottle::StalledBody) {
-            tokio::time::timeout(Duration::from_secs(34), async {
+        let error = if matches!(
+            throttle,
+            ProbeThrottle::StalledBody
+                | ProbeThrottle::CodexStalledBody
+                | ProbeThrottle::CodexStalledRetry
+        ) {
+            tokio::time::timeout(Duration::from_secs(36), async {
                 let advance_body_timeout = async {
                     // Deliver real loopback headers before advancing only
                     // the probe's body deadline; SQLite uses wall time.
-                    while requests.load(Ordering::SeqCst) == 0 {
-                        tokio::task::yield_now().await;
+                    let expected_requests = if retry { 2 } else { 1 };
+                    while requests.load(Ordering::SeqCst) < expected_requests {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     tokio::time::pause();
@@ -3530,15 +3562,24 @@ mod tests {
                 tokio::join!(probe, advance_body_timeout).0
             })
             .await
-            .expect("a stalled 429 body prevented the probe from recording Retry-After")
+            .expect("a stalled response body outlived the probe deadline")
             .unwrap_err()
         } else {
             probe.await.unwrap_err()
         };
-        assert_eq!(
-            error.downcast_ref::<ModelFailure>().unwrap().kind,
-            ModelFailureKind::RateLimited
-        );
+        let kind = error.downcast_ref::<ModelFailure>().unwrap().kind;
+        if retry {
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+            assert_eq!(kind, ModelFailureKind::FirstByteTimeout);
+            assert!(store
+                .get_provider_route_account_state(&first.route_id, &first.auth_account_id)
+                .await
+                .unwrap()
+                .is_none_or(|state| state.status != ProviderAccountStatus::RateLimited));
+            server.abort();
+            return;
+        }
+        assert_eq!(kind, ModelFailureKind::RateLimited);
         let next = client
             .bind_model_attempt(&ModelRequestContext {
                 attempt_id: "next".into(),
@@ -3570,6 +3611,21 @@ mod tests {
     #[tokio::test]
     async fn bound_probe_stalled_throttle_body_preserves_retry_after() {
         assert_probe_throttle_fences_normal_binding(ProbeThrottle::StalledBody).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_http_throttle_fences_normal_binding() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexHttp).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_stalled_throttle_body_preserves_retry_after() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexStalledBody).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_timeout_does_not_reuse_a_previous_throttle() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexStalledRetry).await;
     }
 
     #[tokio::test]
