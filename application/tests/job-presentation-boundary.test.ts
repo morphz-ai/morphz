@@ -78,26 +78,44 @@ const snapshotExpected = `export function executionSnapshotJobPresentation(
   const presentation = executionJobPresentation(job, state);
   return {...presentation, statusLabel: ${fixed.spans.snapshotStatus.raw}};
 }`;
-const templates = parse({
-  Legacy: legacyNames
-    .map((name) =>
-      name === "executionJobsInReadingOrder"
-        ? fixed.spans[name].raw
-            .replace("Number.POSITIVE_INFINITY", "Number.NEGATIVE_INFINITY")
-            .replace(
-              "a.milliseconds - b.milliseconds",
-              "b.milliseconds - a.milliseconds",
-            )
-            .replace(
-              "a.nanoseconds - b.nanoseconds",
-              "b.nanoseconds - a.nanoseconds",
-            )
-            .replace(
-              "a.job.id.localeCompare(b.job.id)",
-              "b.job.id.localeCompare(a.job.id)",
-            )
-        : fixed.spans[name].raw,
+// The task viewer and the job list share the Runtime timestamp parser. Pin
+// both functions so a change to the extracted part cannot escape this check.
+const creationTimeExpected = String.raw`function creationTime(timestamp: string) {
+  const milliseconds = Date.parse(timestamp);
+  if (!Number.isFinite(milliseconds))
+    return { milliseconds: Number.NEGATIVE_INFINITY, nanoseconds: 0 };
+  const fraction =
+    /\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i.exec(timestamp)?.[1] ?? "";
+  return {
+    milliseconds,
+    nanoseconds: Number(fraction.slice(3).padEnd(6, "0").slice(0, 6)),
+  };
+}`;
+const readingOrderExpected = `export function executionJobsInReadingOrder(
+  jobs: readonly ExecutionSnapshot["jobs"][number][],
+): ExecutionSnapshot["jobs"] {
+  return jobs
+    .map((job) => ({ job, ...creationTime(job.created_at) }))
+    .sort(
+      (a, b) =>
+        b.milliseconds - a.milliseconds ||
+        b.nanoseconds - a.nanoseconds ||
+        b.job.id.localeCompare(a.job.id),
     )
+    .map(({ job }) => job);
+}`;
+const templates = parse({
+  CreationTime: creationTimeExpected,
+  Legacy: legacyNames
+    .map((name) => {
+      if (name === "executionJobsInReadingOrder") return readingOrderExpected;
+      if (name === "executionJobPresentation")
+        return fixed.spans[name].raw.replace(
+          "|| fallback.title",
+          "|| interactionTitle(job.tool_name, job.interaction_action) || fallback.title",
+        );
+      return fixed.spans[name].raw;
+    })
     .join("\n"),
   Live: liveExpected,
   Snapshot: snapshotExpected,
@@ -513,6 +531,11 @@ function validate(contents: Sources) {
     ),
     "typed-job-result-receipt",
   );
+  same(
+    fn(owner, "creationTime"),
+    fn(templates.get("CreationTime")!, "creationTime"),
+    "runtime-creation-time-precision",
+  );
   for (const name of legacyNames) {
     // Action copy is intentionally extensible: terminal and operations wrappers
     // now disclose the actual action rather than the archived generic route.
@@ -873,7 +896,29 @@ test("snapshot stop requests cannot override a terminal result or lose active pr
     "snapshot-stop-priority",
   );
 });
+test("job sorting rejects lost timestamp precision and reversed order", () => {
+  reject(
+    changed("Owner", "fraction.slice(3)", "fraction.slice(4)"),
+    "runtime-creation-time-precision",
+  );
+  reject(
+    changed(
+      "Owner",
+      "b.nanoseconds - a.nanoseconds",
+      "a.nanoseconds - b.nanoseconds",
+    ),
+    "original-presentation-algorithm:executionJobsInReadingOrder",
+  );
+});
 test("typed annotation receipt and unchanged original Job algorithms stay authoritative", () => {
+  reject(
+    changed(
+      "Owner",
+      "job.tool_name, job.interaction_action",
+      "job.tool_name, job.request.action",
+    ),
+    "original-presentation-algorithm:executionJobPresentation",
+  );
   reject(
     changed(
       "Owner",
