@@ -151,9 +151,17 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
     await server.listen();
     const address = server.httpServer!.address();
     assert.ok(address && typeof address !== "string");
+    // Hosted macOS stalled on the HTML download with full Chrome for
+    // Testing. Use Playwright's pinned headless shell for this fixture
+    // there; keep local and custom browser selections unchanged.
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    const useHeadlessShell =
+      process.env.GITHUB_ACTIONS === "true" &&
+      process.platform === "darwin" &&
+      executable === chromium.executablePath();
     const browser = await chromium.launch({
       headless: true,
-      executablePath: process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || undefined,
+      executablePath: useHeadlessShell ? undefined : executable || undefined,
     });
     context.after(() => browser.close());
     const page = await browser.newPage({
@@ -356,7 +364,7 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
     const downloads: string[] = [];
     page.on("download", (file) => downloads.push(file.suggestedFilename()));
     const [saved] = await Promise.all([
-      page.waitForEvent("download"),
+      page.waitForEvent("download", { timeout: 6000 }),
       preview.getByRole("button", { name: "下载文件" }).click({
         noWaitAfter: true,
       }),
