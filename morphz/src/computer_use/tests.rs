@@ -783,3 +783,69 @@ fn background_actions_are_distinct_window_scoped_capabilities() {
         assert!(Args::parse(&operation(bad)).is_err());
     }
 }
+
+#[tokio::test]
+async fn live_indicator_is_window_scoped_and_discarded_on_takeover() {
+    let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
+        "observe" | "preview" => Ok(
+            json!({"source":{"window":args["window"],"bounds":[-100,20,800,400]},
+                "elements":[{"element":"0.1","bounds":[0,80,200,80]}]}),
+        ),
+        "drag" | "set_value" => Ok(json!({"delivered":true})),
+        _ => panic!("unexpected operation"),
+    });
+    let who = owner();
+    let view = |key| Control::View {
+        thumbnail: false,
+        key,
+        menu_offset: None,
+    };
+    let obs = host.agent(who.clone(), observe()).await.unwrap();
+    host.agent(who.clone(), input(obs["frame"].as_str().unwrap()))
+        .await
+        .unwrap();
+    let first = host.control(&who, WINDOW, view(None)).await.unwrap();
+    assert_eq!(first["pointer"], json!({"x":0.25,"y":0.25,"element":true}));
+    let other = "901-41-678-8";
+    host.agent(who.clone(), Action::Observe(other.into(), None))
+        .await
+        .unwrap();
+    assert!(host.control(&who, other, view(None)).await.unwrap()["pointer"].is_null());
+    let obs = host.agent(who.clone(), observe()).await.unwrap();
+    host.agent(
+        who.clone(),
+        Action::Input(
+            WINDOW.into(),
+            obs["frame"].as_str().unwrap().into(),
+            Input::Drag {
+                x: 0.4,
+                y: 0.7,
+                end_x: 0.8,
+                end_y: 0.3,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let last = host.control(&who, WINDOW, view(None)).await.unwrap();
+    assert_eq!(last["pointer"], json!({"x":0.8,"y":0.3,"element":false}));
+    let grant = host
+        .control(
+            &who,
+            WINDOW,
+            Control::Take {
+                epoch: last["epoch"].as_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+    let after = host
+        .control(
+            &who,
+            WINDOW,
+            view(Some(grant["key"].as_str().unwrap().into())),
+        )
+        .await
+        .unwrap();
+    assert!(after["pointer"].is_null());
+}

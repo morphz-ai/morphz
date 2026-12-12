@@ -102,6 +102,7 @@ async function mount(t: TestContext) {
             : undefined,
         width: 160,
         height: 100,
+        pointer: c.key ? undefined : { x: 0.25, y: 0.5, element: false },
         frame: c.key ? (++frameId).toString(16).padStart(32, "0") : undefined,
         source: {
           app: "TextEdit",
@@ -340,5 +341,85 @@ test(
     assert.equal(await stage.locator("img").count(), 1);
     await tiles.first().getByRole("button", { name: "缩小画面" }).click();
     await tiles.first().locator("img").waitFor();
+  },
+);
+
+test(
+  "fullscreen, local pinch and remote coordinates share exactly the displayed pixels",
+  browserGate,
+  async (t) => {
+    const { button, stage, page, inputs } = await mount(t);
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Emulation.setTouchEmulationEnabled", {
+      enabled: true,
+      maxTouchPoints: 2,
+    });
+    await button.click();
+    const indicator = stage.locator(".computer-pointer");
+    await indicator.waitFor();
+    const marker = (await indicator.boundingBox())!;
+    const initial = (await stage.locator("img").boundingBox())!;
+    assert.ok(
+      Math.abs(
+        marker.x +
+          3 -
+          initial.x -
+          initial.width / 2 +
+          0.25 * Math.min(initial.width, 1.6 * initial.height),
+      ) < 2,
+    );
+    await stage.getByRole("button", { name: "全屏查看" }).click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".computer-stage")?.clientWidth === innerWidth,
+    );
+    await stage.getByRole("button", { name: "接管" }).click();
+    await page.getByText("由我控制").waitFor();
+    await indicator.waitFor({ state: "detached" });
+    await stage.getByRole("textbox").waitFor();
+    const image = stage.locator("img");
+    const r = (await image.boundingBox())!;
+    const x = r.x + r.width / 2,
+      y = r.y + r.height / 2;
+    const fingers = (span: number) => [
+      { x: x - span, y, id: 0 },
+      { x: x + span, y, id: 1 },
+    ];
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: fingers(50),
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: fingers(100),
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await stage.getByRole("button", { name: "还原比例" }).waitFor();
+    const z = (await image.boundingBox())!;
+    assert.ok(Math.abs(z.width - 2 * r.width) < 5);
+    await page.waitForTimeout(310);
+    assert.equal(inputs().length, 0);
+    await page.mouse.click(x + Math.min(z.width, z.height * 1.6) / 8, y);
+    await page.waitForFunction(
+      () => document.body.dataset.delivered === "click",
+    );
+    const first = inputs()[0];
+    assert.ok(
+      first?.action === "click" &&
+        Math.abs(first.x - 0.625) < 0.003 &&
+        Math.abs(first.y - 0.5) < 0.003,
+    );
+    await stage.getByRole("button", { name: "还原比例" }).click();
+    assert.ok(Math.abs((await image.boundingBox())!.width - r.width) < 1);
+    await stage.getByRole("button", { name: "退出全屏" }).click();
+    await page.waitForFunction(
+      () =>
+        !document.fullscreenElement &&
+        document.querySelector(".computer-stage")!.clientWidth < innerWidth,
+    );
+    assert.equal(inputs().length, 1);
   },
 );

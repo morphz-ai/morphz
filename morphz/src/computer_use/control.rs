@@ -114,6 +114,49 @@ enum Driver {
     Stopped,
 }
 
+// This is the last delivered action on this window, never the user's
+// global mouse position. Discard it after a resize or a control change.
+struct Pointer {
+    source: Value,
+    point: Value,
+    at: Instant,
+}
+
+impl Pointer {
+    fn from_request(request: &Value) -> Option<Self> {
+        let source = &request["expected"];
+        let (x, y) = if let (Some(x), Some(y)) = (request["x"].as_f64(), request["y"].as_f64()) {
+            (
+                request["end_x"].as_f64().unwrap_or(x),
+                request["end_y"].as_f64().unwrap_or(y),
+            )
+        } else if matches!(
+            request["action"].as_str(),
+            Some("press" | "set_value" | "show_menu" | "replace_text" | "set_scroll")
+        ) {
+            let area = &source["bounds"];
+            let item = &request["expected_element"]["bounds"];
+            let ratio = |i: usize| -> Option<f64> {
+                Some(
+                    (item[i].as_f64()? + 0.5 * item[i + 2].as_f64()? - area[i].as_f64()?)
+                        / area[i + 2].as_f64()?,
+                )
+            };
+            (ratio(0)?, ratio(1)?)
+        } else {
+            return None;
+        };
+        if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+            return None;
+        }
+        Some(Self {
+            source: source.clone(),
+            point: json!({"x":x,"y":y,"element":request["x"].is_null()}),
+            at: Instant::now(),
+        })
+    }
+}
+
 struct Window {
     owner: Owner,
     claim: Option<super::ownership::Claim>,
@@ -124,6 +167,7 @@ struct Window {
     transition: tokio::sync::watch::Sender<()>,
     updated: Instant,
     agent_frame: Option<Frame>,
+    pointer: Option<Pointer>,
     human_frames: VecDeque<Frame>,
 }
 
@@ -147,6 +191,7 @@ impl Window {
             transition: tokio::sync::watch::channel(()).0,
             updated: Instant::now(),
             agent_frame: None,
+            pointer: None,
             human_frames: VecDeque::new(),
         })
     }
@@ -158,6 +203,7 @@ impl Window {
         self.driver = driver;
         self.updated = Instant::now();
         self.agent_frame = None;
+        self.pointer = None;
         self.human_frames.clear();
         self.epoch = nonce()?;
         self.transition.send_replace(());
@@ -236,6 +282,7 @@ impl Computer {
         for lane in lanes {
             let mut state = lane.lock().await;
             state.agent_frame = None;
+            state.pointer = None;
             if matches!(state.driver, Driver::Human { .. }) {
                 let _ = state.switch(Driver::Paused);
             }
@@ -343,7 +390,17 @@ impl Computer {
             if submitted.elapsed() > Duration::from_millis(500) {
                 return Err("input expired".into());
             }
+            let pointer = Pointer::from_request(&request);
             let response = perform(request);
+            if let Some(mut pointer) = pointer {
+                if response
+                    .as_ref()
+                    .is_ok_and(|value| value["delivered"] == true)
+                {
+                    pointer.at = Instant::now();
+                    state.pointer = Some(pointer);
+                }
+            }
             if response.is_err() && !agent {
                 state.switch(Driver::Paused)?;
             }
@@ -524,6 +581,15 @@ impl Computer {
                         return Err(error);
                     }
                 };
+                if let Some(pointer) = &state.pointer {
+                    if pointer.source == result["source"]
+                        && pointer.at.elapsed() < Duration::from_millis(1800)
+                    {
+                        result["pointer"] = pointer.point.clone();
+                    } else {
+                        state.pointer = None;
+                    }
+                }
                 if human {
                     let frame = Frame::new(&mut result)?;
                     state.human_frames.retain(|f| f.at.elapsed() <= USER_FRAME);

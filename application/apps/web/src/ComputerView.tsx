@@ -3,13 +3,16 @@ import { Button, Input } from "./components/ui/index.js";
 import { createPortal } from "react-dom";
 import {
   ArrowUp,
+  Fullscreen,
   Hand,
   Maximize2,
   Minimize2,
   MonitorPlay,
+  MousePointer2,
   RotateCcw,
   Square,
   X,
+  ZoomOut,
 } from "lucide-react";
 import type { ComputerInput } from "../../../packages/core/src/computer-use.js";
 import {
@@ -20,6 +23,7 @@ import {
 } from "./features/execution/computer-viewer.js";
 
 import { listenComputerGestures } from "./features/execution/computer-gestures.js";
+import { bindComputerZoom } from "./features/execution/computer-zoom.js";
 
 const pictures = new EventTarget();
 export function showComputer(source: ComputerSource) {
@@ -76,6 +80,7 @@ function useInlinePosition(active: boolean) {
       ty = 0;
     let start: { pointerId: number; dx: number; dy: number } | null = null;
     const clamp = (x: number, y: number) => {
+      if (el.dataset.immersive === "true") return;
       const rect = el.getBoundingClientRect();
       const left = Math.max(0, Math.min(x, window.innerWidth - rect.width));
       const top = Math.max(0, Math.min(y, window.innerHeight - rect.height));
@@ -86,6 +91,7 @@ function useInlinePosition(active: boolean) {
     const down = (e: PointerEvent) => {
       if (
         e.button !== 0 ||
+        el.dataset.immersive === "true" ||
         !e.isPrimary ||
         !(e.target instanceof Element) ||
         !e.target.closest(".computer-tile header") ||
@@ -134,6 +140,7 @@ export function ComputerStage({ identity }: { identity: string }) {
   const [sources, setSources] = useState<ComputerSource[]>([]);
   const [external, setExternal] = useState<Window | null>(null);
   const [solo, setSolo] = useState<string>();
+  const [full, setFull] = useState<string>();
   const [reveal, setReveal] = useState<ComputerSource>();
   const popup = useRef<Promise<Window | null> | null>(null);
   useEffect(() => {
@@ -156,6 +163,7 @@ export function ComputerStage({ identity }: { identity: string }) {
             setSources([]);
             setExternal(null);
             setSolo(undefined);
+            setFull(undefined);
             setReveal(undefined);
           },
           { once: true },
@@ -163,6 +171,7 @@ export function ComputerStage({ identity }: { identity: string }) {
       } else await popup.current;
       if (!live) return;
       setSolo(undefined);
+      setFull(undefined);
       setReveal(source);
       setSources((prev) => {
         const existing = prev.find((s) => s.thread === source.thread);
@@ -182,6 +191,27 @@ export function ComputerStage({ identity }: { identity: string }) {
     };
   }, []);
   const position = useInlinePosition(!external && sources.length > 0);
+  const doc = (external ?? window).document;
+  useEffect(() => {
+    const exit = () => {
+      if (!doc.fullscreenElement) setFull(undefined);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !doc.fullscreenElement && full) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFull(undefined);
+      }
+    };
+    doc.addEventListener("fullscreenchange", exit);
+    doc.addEventListener("keydown", escape, true);
+    if (!full && position.current && doc.fullscreenElement === position.current)
+      void doc.exitFullscreen().catch(() => {});
+    return () => {
+      doc.removeEventListener("fullscreenchange", exit);
+      doc.removeEventListener("keydown", escape, true);
+    };
+  }, [doc, full]);
   // Opening another task is an explicit request to see it. Scroll within
   // the picture only and let IntersectionObserver suspend off-screen tiles.
   useLayoutEffect(() => {
@@ -208,7 +238,8 @@ export function ComputerStage({ identity }: { identity: string }) {
       aria-label="电脑画面"
       data-count={sources.length}
       data-external={!!external}
-      data-multiple={sources.length > 1 && !solo}
+      data-multiple={sources.length > 1 && !solo && !full}
+      data-immersive={!!full}
       data-expanded={!!solo}
     >
       {sources.map((source) => (
@@ -217,10 +248,20 @@ export function ComputerStage({ identity }: { identity: string }) {
           identity={identity}
           source={source}
           host={host}
-          hidden={!!solo && solo !== source.thread}
-          thumbnail={!solo && sources.length > 1}
+          hidden={
+            full ? full !== source.thread : !!solo && solo !== source.thread
+          }
+          thumbnail={!solo && !full && sources.length > 1}
+          fullscreen={!!full}
+          toggleFullscreen={() => {
+            if (full) return setFull(undefined);
+            setFull(source.thread);
+            // iPhone and some document-PiP hosts only allow filling the view.
+            if (doc.fullscreenEnabled && !doc.fullscreenElement)
+              void position.current?.requestFullscreen().catch(() => {});
+          }}
           expand={
-            sources.length > 1 || !external
+            !full && sources.length > 1
               ? () => setSolo(solo ? undefined : source.thread)
               : undefined
           }
@@ -230,6 +271,7 @@ export function ComputerStage({ identity }: { identity: string }) {
               items.filter((item) => item.thread !== source.thread),
             );
             setSolo(undefined);
+            setFull(undefined);
             setReveal(undefined);
             if (sources.length === 1) {
               popup.current = null;
@@ -252,6 +294,8 @@ function ComputerTile({
   thumbnail,
   expand,
   expanded,
+  fullscreen,
+  toggleFullscreen,
   close,
 }: {
   identity: string;
@@ -261,12 +305,17 @@ function ComputerTile({
   thumbnail: boolean;
   expand?: () => void;
   expanded: boolean;
+  fullscreen: boolean;
+  toggleFullscreen: () => void;
   close: () => void;
 }) {
   const [state, setState] = useState<ViewerState>({ mine: false, busy: false });
   const [text, setText] = useState("");
   const connection = useRef<ComputerViewer | null>(null);
   const pixels = useRef<HTMLDivElement>(null);
+  const layer = useRef<HTMLSpanElement>(null);
+  const zoom = useRef<ReturnType<typeof bindComputerZoom> | null>(null);
+  const [zoomed, setZoomed] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ x: number; y: number } | undefined>(undefined);
   const image = useRef<HTMLImageElement>(null);
@@ -335,6 +384,16 @@ function ComputerTile({
     };
   }, [url, frame?.frame, mine, hidden]);
   const status = frame?.controller;
+  const hasPixels = !!url;
+  useLayoutEffect(() => {
+    if (!hasPixels || !layer.current || !pixels.current) return;
+    const binding = bindComputerZoom(pixels.current, layer.current, setZoomed);
+    zoom.current = binding;
+    return () => {
+      binding.dispose();
+      zoom.current = null;
+    };
+  }, [hasPixels, identity, source, frame?.source?.window]);
   const stopped = status === "stopped";
   const available = !!frame?.frame && mine && !busy;
   const control = (
@@ -433,6 +492,18 @@ function ComputerTile({
         {title !== source.target && (
           <small title={source.target}>{source.target}</small>
         )}
+        {zoomed && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            type="button"
+            aria-label="还原比例"
+            title="还原比例"
+            onClick={() => zoom.current?.reset()}
+          >
+            <ZoomOut />
+          </Button>
+        )}
         {expand && (
           <Button
             variant="ghost"
@@ -448,6 +519,16 @@ function ComputerTile({
           variant="ghost"
           size="icon-sm"
           type="button"
+          title={fullscreen ? "退出全屏" : "全屏查看"}
+          aria-label={fullscreen ? "退出全屏" : "全屏查看"}
+          onClick={toggleFullscreen}
+        >
+          {fullscreen ? <Minimize2 /> : <Fullscreen />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          type="button"
           title={mine ? "关闭并暂停控制" : "关闭画面"}
           aria-label={mine ? "关闭并暂停控制" : "关闭画面"}
           onClick={close}
@@ -457,19 +538,34 @@ function ComputerTile({
       </header>
       <div ref={pixels} className="computer-pixels">
         {url ? (
-          <img
-            ref={image}
-            src={url}
-            alt={title}
-            draggable={false}
-            onClick={mine && hasMenu ? () => key("escape") : undefined}
-            tabIndex={interactive && !hasMenu ? 0 : undefined}
-            aria-description={
-              interactive
-                ? "单击、双击、右键或拖动，聚焦后可使用快捷键"
-                : undefined
-            }
-          />
+          <span ref={layer} className="computer-picture">
+            <img
+              ref={image}
+              src={url}
+              alt={title}
+              draggable={false}
+              onClick={mine && hasMenu ? () => key("escape") : undefined}
+              tabIndex={interactive && !hasMenu ? 0 : undefined}
+              aria-description={
+                interactive
+                  ? "单击、双击、右键或拖动，聚焦后可使用快捷键"
+                  : undefined
+              }
+            />
+            {frame?.pointer && frame.width && frame.height && (
+              <span
+                className="computer-pointer"
+                aria-hidden="true"
+                data-element={frame.pointer.element}
+                style={{
+                  left: `calc(50% + ${frame.pointer.x - 0.5} * min(100cqw, ${(100 * frame.width) / frame.height}cqh))`,
+                  top: `calc(50% + ${frame.pointer.y - 0.5} * min(100cqh, ${(100 * frame.height) / frame.width}cqw))`,
+                }}
+              >
+                {!frame.pointer.element && <MousePointer2 />}
+              </span>
+            )}
+          </span>
         ) : (
           <div role="status">
             {error ?? (status === "paused" ? "接管后可继续操作" : label)}

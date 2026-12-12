@@ -52,6 +52,18 @@
     border: 0;
     border-radius: 0;
   }
+  .computer-stage[data-immersive="true"] {
+    inset: 0 !important;
+    translate: none !important;
+    inline-size: 100%;
+    block-size: 100dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--studio-canvas);
+  }
   .computer-stage[data-multiple="true"] {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 335px), 1fr));
     grid-auto-rows: minmax(258px, 1fr);
@@ -85,7 +97,9 @@
     background: var(--studio-surface-glass);
     -webkit-app-region: no-drag;
   }
-  .computer-stage[data-external="false"] .computer-tile header {
+  .computer-stage[data-external="false"]:not([data-immersive="true"])
+    .computer-tile
+    header {
     cursor: move;
     user-select: none;
     touch-action: none;
@@ -187,6 +201,7 @@
     color: var(--studio-accent);
   }
   .computer-pixels {
+    container-type: size;
     display: flex;
     position: relative;
     flex: 1;
@@ -196,6 +211,36 @@
     align-items: center;
     justify-content: center;
     overflow: hidden;
+  }
+  .computer-picture {
+    position: absolute;
+    inset: 0;
+    touch-action: none;
+    user-select: none;
+  }
+  .computer-pointer {
+    position: absolute;
+    pointer-events: none;
+    color: var(--studio-accent-strong);
+    transform-origin: top left;
+    transform: scale(calc(1 / var(--remote-scale, 1))) translate(-3px, -3px);
+    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.32));
+  }
+  .computer-pointer svg {
+    display: block;
+    width: 21px;
+    height: 21px;
+    fill: currentColor;
+    stroke: var(--studio-surface-raised);
+    stroke-width: 1.5;
+  }
+  .computer-pointer[data-element="true"] {
+    border-radius: 50%;
+    width: 16px;
+    height: 16px;
+    border: 2px solid currentColor;
+    box-shadow: 0 0 0 1px var(--studio-surface-raised);
+    transform: scale(calc(1 / var(--remote-scale, 1))) translate(-50%, -50%);
   }
   .computer-pixels img {
     position: absolute;

@@ -146,6 +146,7 @@ export function listenComputerGestures(
   };
   const down = (e: PointerEvent) => {
     clearHover();
+    if (e.pointerType === "touch" && !e.isPrimary) return cancel();
     if (!e.isPrimary || e.button !== 0 || e.ctrlKey) return;
     const p = point(e),
       frame = current();
@@ -253,6 +254,7 @@ export function listenComputerGestures(
   const controller = new AbortController();
   const opts = { signal: controller.signal };
   img.addEventListener("pointerdown", down, opts);
+  img.parentElement?.addEventListener("localzoom", cancel, opts);
   img.addEventListener("pointermove", move, opts);
   img.addEventListener("pointerup", up, opts);
   img.addEventListener("pointercancel", cancel, opts);
