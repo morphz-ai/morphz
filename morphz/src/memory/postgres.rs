@@ -480,6 +480,14 @@ impl PostgresStore {
                     activation::migrate_latency_fast_paths(&store.pool),
                 )
                 .await?;
+            // Refresh the server-side CAS on existing stores as well. A newer
+            // revision alone cannot reopen terminal work or steal a live lease.
+            store
+                .run_versioned_migration(
+                    "20261212_01_activation_terminal_and_live_lease_fences",
+                    activation::migrate_latency_fast_paths(&store.pool),
+                )
+                .await?;
             store
                 .run_versioned_migration(
                     "20260731_01_scheduler_dependencies",

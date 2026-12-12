@@ -13,6 +13,9 @@ pub mod kernel;
 pub mod snapshot;
 pub mod store;
 
+#[cfg(test)]
+mod activation_fencing;
+
 pub use commands::{
     stable_command_id, ClaimObjectiveEvaluationCommand, CommitDeliveryOutcomeCommand,
     CommitExecutionJobOutcomeCommand, CommitThreadOutcomeCommand, ControlObjectiveCommand,

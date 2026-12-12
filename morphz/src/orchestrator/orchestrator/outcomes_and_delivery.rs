@@ -1733,7 +1733,7 @@ impl Orchestrator {
                                 .get("context_id")
                                 .and_then(serde_json::Value::as_str)
                                 .unwrap_or("context-unknown"),
-                            "Orchestrator",
+                            &self.runtime_claimant_id,
                         ),
                     )
                     .await
@@ -1748,7 +1748,11 @@ impl Orchestrator {
                     .session_store()
                     .ok_or("Evaluation outcome requires a persistent SessionStore")?;
                 session_store
-                    .commit_activation_outcome(&route.activation_id, event)
+                    .commit_activation_outcome_with_claim(
+                        &route.activation_id,
+                        event,
+                        Some(&self.runtime_claimant_id),
+                    )
                     .await
             };
             match result {

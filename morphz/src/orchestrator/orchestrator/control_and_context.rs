@@ -714,8 +714,7 @@ impl Orchestrator {
                 self.activation_cancellations
                     .request(activation_id, &reason);
                 if let Some(activation) = store.get_thread_activation(activation_id).await? {
-                    self.finish_thread_activation(&activation, ThreadActivationStatus::Cancelled)
-                        .await?;
+                    self.cancel_objective_activation(&activation).await?;
                     self.activation_admission.forget(activation_id);
                 }
             }

@@ -2277,6 +2277,9 @@ impl ActivationStore for SqliteStore {
                    context_snapshot_version = COALESCE(?, context_snapshot_version),
                    updated_at = ?
                WHERE id = ? AND revision = ?
+                 AND status IN ('queued', 'running')
+                 AND (? <> 'running' OR status = 'queued' OR claimed_by IS ?
+                      OR lease_expires_at IS NULL OR lease_expires_at <= ?)
                  AND (? <> 'running' OR NOT EXISTS (
                    SELECT 1 FROM activation_pending_approval_waits w
                    WHERE w.activation_id = thread_activations.id
@@ -2289,6 +2292,9 @@ impl ActivationStore for SqliteStore {
         .bind(&now)
         .bind(id)
         .bind(expected_revision)
+        .bind(thread_activation_status_storage(status))
+        .bind(claimed_by)
+        .bind(&now)
         .bind(thread_activation_status_storage(status))
         .execute(&mut *tx)
         .await?;
@@ -2338,6 +2344,16 @@ impl ActivationStore for SqliteStore {
         activation_id: &str,
         event: &Event,
     ) -> Result<ActivationOutcomeCommit, Box<dyn std::error::Error + Send + Sync>> {
+        self.commit_activation_outcome_with_claim(activation_id, event, None)
+            .await
+    }
+
+    async fn commit_activation_outcome_with_claim(
+        &self,
+        activation_id: &str,
+        event: &Event,
+        expected_claimant: Option<&str>,
+    ) -> Result<ActivationOutcomeCommit, Box<dyn std::error::Error + Send + Sync>> {
         let session_id = event
             .payload
             .get("session_id")
@@ -2349,7 +2365,9 @@ impl ActivationStore for SqliteStore {
             .and_then(JsonValue::as_str)
             .unwrap_or("deliver");
         if disposition == crate::user_input::DISPOSITION {
-            return self.commit_user_input_request(activation_id, event).await;
+            return self
+                .commit_user_input_request(activation_id, event, expected_claimant)
+                .await;
         }
         let root_turn_id = event
             .payload
@@ -2386,6 +2404,7 @@ impl ActivationStore for SqliteStore {
         let activation_route = sqlx::query(
             r#"SELECT activation.generation AS activation_generation,
                       activation.status AS activation_status,
+                      activation.claimed_by AS activation_claimant,
                       thread.generation AS thread_generation,
                       thread.parent_thread_id AS parent_thread_id,
                       thread.thread_group_id AS thread_group_id,
@@ -2442,6 +2461,11 @@ impl ActivationStore for SqliteStore {
             return Ok(ActivationOutcomeCommit::Existing { event_id });
         }
         let activation_status: String = activation_route.get("activation_status");
+        let claimant: Option<String> = activation_route.get("activation_claimant");
+        if expected_claimant.is_some() && claimant.as_deref() != expected_claimant {
+            tx.commit().await?;
+            return Ok(ActivationOutcomeCommit::StaleActivation);
+        }
         if activation_status != ThreadActivationStatus::Running.as_str() {
             let existing = sqlx::query_scalar::<_, String>(
                 "SELECT event_id FROM thread_outcomes WHERE root_turn_id = ?",

@@ -540,6 +540,10 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
                     ),
                     updated_at = p_now
               WHERE id = p_id AND revision = p_expected_revision
+                AND status IN ('queued', 'running')
+                AND (p_status <> 'running' OR status = 'queued'
+                     OR claimed_by IS NOT DISTINCT FROM p_claimed_by
+                     OR lease_expires_at IS NULL OR lease_expires_at <= p_now)
                 AND (p_status <> 'running' OR NOT EXISTS (
                   SELECT 1 FROM activation_pending_approval_waits w
                   WHERE w.activation_id = p_id
@@ -2800,6 +2804,16 @@ impl ActivationStore for PostgresStore {
         activation_id: &str,
         event: &Event,
     ) -> Result<ActivationOutcomeCommit, StoreError> {
+        self.commit_activation_outcome_with_claim(activation_id, event, None)
+            .await
+    }
+
+    async fn commit_activation_outcome_with_claim(
+        &self,
+        activation_id: &str,
+        event: &Event,
+        expected_claimant: Option<&str>,
+    ) -> Result<ActivationOutcomeCommit, StoreError> {
         let session_id = event
             .payload
             .get("session_id")
@@ -2811,7 +2825,9 @@ impl ActivationStore for PostgresStore {
             .and_then(JsonValue::as_str)
             .unwrap_or("deliver");
         if disposition == crate::user_input::DISPOSITION {
-            return self.commit_user_input_request(activation_id, event).await;
+            return self
+                .commit_user_input_request(activation_id, event, expected_claimant)
+                .await;
         }
         let root_turn_id = event
             .payload
@@ -2825,9 +2841,12 @@ impl ActivationStore for PostgresStore {
             .ok_or("Evaluation outcome Event 缺少 thread_id")?;
         let now = now_text();
         let mut tx = self.pool.begin().await?;
+        // A lease takeover can update the Activation without touching the
+        // Thread. Lock both, in cancellation order, through outcome commit.
         let activation_route = sqlx::query(
             r#"SELECT activation.generation AS activation_generation,
                       activation.status AS activation_status,
+                      activation.claimed_by AS activation_claimant,
                       thread.generation AS thread_generation,
                       thread.parent_thread_id AS parent_thread_id,
                       thread.thread_group_id AS thread_group_id,
@@ -2836,10 +2855,10 @@ impl ActivationStore for PostgresStore {
                       thread.supervisor_kind AS supervisor_kind,
                       thread.supervisor_id AS supervisor_id,
                       thread.origin_evaluation_id AS origin_evaluation_id
-               FROM thread_activations activation
-               JOIN threads thread ON thread.root_turn_id = activation.root_turn_id
+               FROM threads thread
+               JOIN thread_activations activation ON thread.root_turn_id = activation.root_turn_id
                WHERE activation.id = $1 AND thread.id = $2
-               FOR UPDATE OF thread"#,
+               FOR UPDATE OF thread, activation"#,
         )
         .bind(activation_id)
         .bind(thread_id)
@@ -2907,6 +2926,11 @@ impl ActivationStore for PostgresStore {
             return Ok(ActivationOutcomeCommit::Existing { event_id });
         }
         let activation_status: String = activation_route.get("activation_status");
+        let claimant: Option<String> = activation_route.get("activation_claimant");
+        if expected_claimant.is_some() && claimant.as_deref() != expected_claimant {
+            tx.commit().await?;
+            return Ok(ActivationOutcomeCommit::StaleActivation);
+        }
         if activation_status != ThreadActivationStatus::Running.as_str() {
             let existing = sqlx::query_scalar::<_, String>(
                 "SELECT event_id FROM thread_outcomes WHERE root_turn_id = $1",

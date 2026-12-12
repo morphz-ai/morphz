@@ -50,6 +50,7 @@ impl SqliteStore {
         &self,
         activation_id: &str,
         event: &Event,
+        expected_claimant: Option<&str>,
     ) -> Result<ActivationOutcomeCommit, Box<dyn std::error::Error + Send + Sync>> {
         let thread_id = event
             .payload
@@ -81,7 +82,10 @@ impl SqliteStore {
         if activation.generation != thread.generation {
             return Ok(ActivationOutcomeCommit::StaleGeneration);
         }
-        if activation.status != ThreadActivationStatus::Running {
+        if activation.status != ThreadActivationStatus::Running
+            || (expected_claimant.is_some()
+                && activation.claimed_by.as_deref() != expected_claimant)
+        {
             return Ok(ActivationOutcomeCommit::StaleActivation);
         }
         let request = user_input::validate_request_owner(event, &thread, &activation)?;

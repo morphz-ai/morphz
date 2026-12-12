@@ -36,6 +36,7 @@ pub(super) use std::sync::Arc;
 pub(super) use tempfile::TempDir;
 pub(super) use tokio::sync::{Barrier, Mutex};
 
+mod activation_fencing;
 mod model_and_cache;
 mod prompts_and_controls;
 
