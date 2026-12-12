@@ -100,6 +100,10 @@ impl ContextEngine {
         self
     }
 
+    pub(crate) fn model_context_transactions_enabled(&self) -> bool {
+        self.config.context_transactions_enabled
+    }
+
     pub fn with_typed_chat(mut self, enabled: bool) -> Self {
         self.typed_chat = enabled;
         self

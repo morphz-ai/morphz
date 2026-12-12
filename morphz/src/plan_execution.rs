@@ -913,6 +913,16 @@ impl PlanExecutionCoordinator {
             return Ok(result);
         }
 
+        // eval remains available on read-only hosts. A matching durable
+        // commit above is a receipt, not permission for a new proposal.
+        if !context_engine.model_context_transactions_enabled() {
+            return Ok(context_noncommit_result(
+                proposal_id,
+                "rejected",
+                "Context transactions are disabled: Mind is read-only".into(),
+            ));
+        }
+
         let mut protected = BTreeSet::new();
         if let Some(activation) = self
             .store
@@ -3742,6 +3752,15 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].payload["after_version"], 1);
 
+        // A restart can change the host to read-only between the commit
+        // and its missing Host receipt. Recovery still reports the truth.
+        let coordinator = coordinator.with_context_engine(Arc::new(ContextEngine::new(
+            store.clone(),
+            crate::config::OrchestratorConfig {
+                context_transactions_enabled: false,
+                ..Default::default()
+            },
+        )));
         let normalized = coordinator
             .execute_host_effect(&queued, &effect)
             .await

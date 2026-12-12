@@ -1784,6 +1784,122 @@ async fn interactive_physical_tool_batch_delivers_its_execution_terminal_directl
 }
 
 #[tokio::test]
+async fn eval_context_proposal_respects_model_read_only_mind() {
+    struct ProposeClient {
+        writable: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Client for ProposeClient {
+        async fn create_completion(
+            &self,
+            messages: Vec<Message>,
+            tools: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            if messages.iter().any(|message| message.role == "tool") {
+                return Ok(text_response("proposal-complete"));
+            }
+            assert!(tools.iter().any(|tool| tool.name == "eval"));
+            assert_eq!(
+                tools.iter().any(|tool| tool.name == "context_tx"),
+                self.writable
+            );
+            Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "proposal".into(),
+                    r#type: "function".into(),
+                    func_name: "eval".into(),
+                    arguments: json!({
+                        "program": "(eval (context.propose (context-transaction (context runtime.context) (transaction (context-tx (base-version 0) (create yao-fact (fact durable)))))))"
+                    })
+                    .to_string(),
+                }],
+            })
+        }
+    }
+
+    for writable in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();
+        config.background_task.artifact_dir = directory
+            .path()
+            .join("artifacts")
+            .to_string_lossy()
+            .into_owned();
+        config.orchestrator.session_posture.enabled = false;
+        config.orchestrator.context_transactions_enabled = writable;
+        let secrets = Arc::new(
+            SecretStore::new(
+                directory.path().join("secrets.json"),
+                Arc::new(crate::secret_store::HostEnvFileSecretBackend::new(
+                    directory.path().join("secrets.env"),
+                )),
+            )
+            .unwrap(),
+        );
+        let runtime = MorphzRuntime::builder(config, Arc::new(ProposeClient { writable }))
+            .secret_store(secrets)
+            .database_path(directory.path().join("runtime.sqlite").to_string_lossy())
+            .tool_policy(RuntimeToolPolicy {
+                context_only: false,
+                coding_eval: true,
+            })
+            .build()
+            .await
+            .unwrap();
+        runtime.start().await.unwrap();
+        let context_id = &runtime.identity().context_id;
+        let session = runtime
+            .ensure_session(NewSession {
+                id: "session-proposal".into(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: context_id.clone(),
+                parent_session_id: None,
+                title: "Context proposal".into(),
+                mount_kind: crate::memory::SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let mut replies = runtime.subscribe("chat/reply", 4);
+        session
+            .send("propose via eval", "User-Test", None)
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.payload["text"], "proposal-complete");
+        assert_eq!(
+            runtime.mind_version(context_id).await.unwrap(),
+            u64::from(writable)
+        );
+        let plans = runtime
+            .inner
+            .store
+            .list_plan_executions(crate::memory::PlanExecutionFilter {
+                context_id: Some(context_id.clone()),
+                session_id: Some(session.id().to_string()),
+                include_terminal: true,
+                limit: Some(2),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(plans.len(), 1);
+        let result = plans[0].result_json.as_ref().unwrap();
+        let expected = if writable { "committed" } else { "rejected" };
+        assert_eq!(
+            crate::yao::structural_record_field(result, "status"),
+            Some(&json!(expected)),
+            "{result}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn eval_runs_through_durable_plan_and_physical_execution_job_before_replying() {
     let database = TempSqliteDb::new().unwrap();
     let workspace = tempfile::tempdir().unwrap();
