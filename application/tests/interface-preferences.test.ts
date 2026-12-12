@@ -16,6 +16,7 @@ test("interface settings normalize absent and invalid stored values without chan
     butterflyScale: 1,
     backdropIntensity: 1,
     sendShortcut: "enter",
+    developerMode: false,
   };
   for (const stored of [
     undefined,
@@ -30,6 +31,7 @@ test("interface settings normalize absent and invalid stored values without chan
       butterflyScale: "big",
       backdropIntensity: "bright",
       sendShortcut: "auto",
+      developerMode: "true",
     },
     { ambientBackdrop: "aurora", butterflyScale: Number.NaN, backdropIntensity: Number.NaN },
     { ambientBackdrop: true, butterflyScale: Number.POSITIVE_INFINITY, backdropIntensity: Number.NEGATIVE_INFINITY },
@@ -46,6 +48,7 @@ test("interface settings normalize absent and invalid stored values without chan
       butterflyScale: 1.45,
       backdropIntensity: 1.35,
       sendShortcut: "mod-enter",
+      developerMode: true,
       view: "projects",
     }),
     {
@@ -57,6 +60,7 @@ test("interface settings normalize absent and invalid stored values without chan
       butterflyScale: 1.45,
       backdropIntensity: 1.35,
       sendShortcut: "mod-enter",
+      developerMode: true,
     },
   );
   assert.deepEqual(interfacePreferences({ ambientBackdrop: "cosmos", butterflyScale: 1.2 }), {

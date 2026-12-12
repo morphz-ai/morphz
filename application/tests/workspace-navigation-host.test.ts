@@ -84,6 +84,7 @@ test("Host keeps original preference normalization/unknown fields and explicit s
       butterflyScale: 1,
       backdropIntensity: 1,
       sendShortcut: "mod-enter",
+      developerMode: false,
       view: "projects",
       projectId: "first-project",
       artifactId: null,

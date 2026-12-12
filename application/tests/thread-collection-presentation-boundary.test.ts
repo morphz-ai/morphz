@@ -999,7 +999,7 @@ function validate(contents: Sources) {
     "overview-count-DOM",
   );
   for (const [raw, rule] of [
-    ["active.map(row)", "overview-active-rows"],
+    ["active.map((threadItem) => row(threadItem))", "overview-active-rows"],
     ["recent.map", "overview-recent-groups"],
   ] as const) {
     const calls = inside(sidebarFn)
@@ -1010,7 +1010,15 @@ function validate(contents: Sources) {
           : node.getText() === raw,
       );
     assert.equal(calls.length, 1, rule);
-    references(sidebar, calls[0]!, overview.fields, rule);
+    references(
+      sidebar,
+      calls[0]!,
+      {
+        ...overview.fields,
+        row: boundName(variable(sidebarFn, "row")),
+      },
+      rule,
+    );
   }
   const quiet = classElement(sidebarFn, "execution-quiet");
   const quietValue = quiet.children.find(isJsxExpression);
@@ -1350,7 +1358,19 @@ test("original background marker, status/provenance click, collection rows and e
     "overview-count-DOM",
   );
   rejected(
-    changed("Sidebar", "{active.map(row)}", "{threads.map(row)}"),
+    changed(
+      "Sidebar",
+      "{active.map((threadItem) => row(threadItem))}",
+      "{threads.map((threadItem) => row(threadItem))}",
+    ),
+    "overview-active-rows",
+  );
+  rejected(
+    changed(
+      "Sidebar",
+      "{active.map((threadItem) => row(threadItem))}",
+      "{active.map((threadItem, index) => row(threadItem, index))}",
+    ),
     "overview-active-rows",
   );
   rejected(
