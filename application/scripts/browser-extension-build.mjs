@@ -2,10 +2,13 @@ import { build } from "esbuild";
 import { readFile, mkdir, writeFile, copyFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+const { values } = parseArgs({
+  options: { fixture: { type: "boolean" }, "out-dir": { type: "string" } },
+});
 const source = "apps/browser-extension";
-const out = resolve("dist/browser-extension");
-await mkdir(out, { recursive: true });
-const test = process.argv.includes("--fixture");
+const out = resolve(values["out-dir"] ?? "dist", "browser-extension");
+const test = values.fixture;
 const centers = [
   "https://morphz.ai/*",
   "https://app.morphz.ai/*",
@@ -16,7 +19,8 @@ const key = (await readFile(join(source, "public-key.txt"), "utf8")).trim();
 const manifest = {
   manifest_version: 3,
   name: "Morphz",
-  version: "0.1.0",
+  // The Chromium extension has its own update sequence, independent of Desktop.
+  version: "0.1.1",
   description: "连接当前会话的浏览器工作区，在你授权的网站协助操作。",
   minimum_chrome_version: "120",
   key,
@@ -55,7 +59,7 @@ if (test) {
 }
 const path = test ? out + "-qa" : out;
 await mkdir(path, { recursive: true });
-await build({
+const bundle = await build({
   entryPoints: {
     background: test
       ? "scripts/browser-extension-fixture.mjs"
@@ -68,8 +72,15 @@ await build({
   platform: "browser",
   target: "chrome120",
   outdir: path,
+  metafile: true,
   legalComments: "inline",
 });
+if (!test) {
+  for (const input of Object.keys(bundle.metafile.inputs)) {
+    if (/^(?:scripts|tests)\//.test(input))
+      throw Error("Unexpected test dependency in the extension: " + input);
+  }
+}
 for (const name of ["popup.html", "popup.css"])
   await copyFile(join(source, name), join(path, name));
 await copyFile("apps/web/public/morphz.png", join(path, "morphz.png"));
