@@ -1,16 +1,20 @@
-// Four genuine Edge processes and browser profiles, one physical Mac and Runtime.
+// Four genuine Edge processes and browser profiles. One Runtime, local by default.
 // The local provider controls ordering. Never connect to personal nodes or sites.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { launchTestMac, openTestAssignment } from "./browser-test-mac.mjs";
+import { connectPeer, peerGroups } from "./browser-mac-fleet-ssh.mjs";
 import {
   profileActualTransportFixture,
   profileFixtureObservationResult,
 } from "../tests/profile-actual-transport-fixture.ts";
 
 const hosts = [];
+const groups = peerGroups(process.env.MZ_FLEET_MACS);
+const engines = ["chromium", "msedge", "msedge", "chromium"];
+const remotes = new Map();
 const targets = [];
 const server = createServer((req, res) => {
   if (!/^\/[1-4]$/.test(req.url)) return res.writeHead(404).end();
@@ -46,7 +50,9 @@ async function assign(host, index, site) {
       "missing page for " +
         marker +
         " " +
-        JSON.stringify(result)?.slice(0, 125),
+        command.type +
+        " " +
+        (result?.reason ?? JSON.stringify(result)?.slice(0, 200)),
     );
     return result;
   };
@@ -92,9 +98,15 @@ try {
   fixture = await profileActualTransportFixture({
     deterministicTool: () => ({ text: "MZ_FLEET_DONE" }),
   });
+  for (const [name, slots] of groups) {
+    const peer = await connectPeer(fixture, site, name, slots, engines);
+    hosts.push(peer);
+    for (const [index, remote] of peer.remotes) remotes.set(index, remote);
+  }
   const pairings = await Promise.allSettled(
     [1, 2, 3, 4].map(async (i) => {
-      const host = await launchTestMac(i % 2 ? "chromium" : "msedge");
+      if (remotes.has(i)) return remotes.get(i);
+      const host = await launchTestMac(engines[i - 1]);
       hosts.push(host);
       host.target = "edge-fleet-" + i;
       await host.pair(fixture, host.target, "工作台 " + i);
@@ -156,14 +168,15 @@ try {
   await assert.rejects(view(c));
   await assertUnaffected(a, d);
   for (const item of pairings)
-    assert.equal(item.value.status().connected, true);
+    assert.equal((await item.value.status()).connected, true);
   for (const t of targets) fixture.release(t.marker);
   console.log(
     "PASS isolated takeover, stop and disconnect. Other node stayed live",
   );
 } finally {
   await Promise.allSettled(targets.map((t) => t.close()));
-  await Promise.allSettled(hosts.map((h) => h.close()));
+  const closed = await Promise.allSettled(hosts.map((h) => h.close()));
   await fixture?.close();
   server.close();
+  for (const item of closed) if (item.status === "rejected") throw item.reason;
 }

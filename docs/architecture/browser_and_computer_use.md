@@ -549,3 +549,19 @@ Mac 上在 application 中运行 `npm run test:browser-mac-fleet`。一次启动
 ### 两台 Mac 上的四路实测
 
 将四路隔离用例的第一路、第三路放到 mini M4，分别运行 Chrome for Testing 和 Microsoft Edge。其余两路在本机，四个独立的执行节点各有自己的配对、配置与工作区。使用临时 SSH 转发访问同一个隔离 Runtime 和本机测试站点。实测同时取得四个不同窗口的 JPEG，跨任务打开被拒绝。接管并交还 mini 的 Chrome、停止本机的一路、断开 mini 的 Edge 进程，逐步确认未受影响的控制权、窗口和图像。退出后已移除 mini 的临时测试包。此项实际覆盖两台物理机与四个执行进程，不等同于四台独立被控设备。
+
+### 在指定的 Mac 上复跑四路测试
+
+在 `application` 目录中运行。默认只用本机。设置 `MZ_FLEET_MACS` 后，按顺序指定四路所在的机器，`local` 表示本机，其余填已获准用于验收的 SSH 主机别名。第一、四路运行 Chrome for Testing，第二、三路运行 Microsoft Edge。下例中的 `lab-b` 等均为占位名。
+
+```sh
+# 两台 Mac 各运行两路
+MZ_FLEET_MACS=lab-b,local,lab-b,local npm run test:browser-mac-fleet
+
+# 四台不同的 Mac 各运行一路
+MZ_FLEET_MACS=local,lab-b,lab-c,lab-d npm run test:browser-mac-fleet
+```
+
+- 本机需有可在各测试机上运行的 `target/debug/morphz-edge` 和 Application 测试依赖。远端使用已有 Node.js 和对应测试浏览器。须已核实 SSH 主机密钥、能非交互登录，且允许回环端口转发。
+- 测试程序向每台指定的远端临时目录传送测试驱动、扩展测试包、Playwright 和执行节点程序。通过 SSH 转发隔离 Runtime 和测试站点，逐路发放有效期两分钟的配对码。测试不安装长期服务，不读取日用浏览器配置。退出时关闭测试进程，移除临时目录。
+- 脚本按别名分配任务，不能由别名数量推断物理机数量。验收时应单独记录实际设备。四路是测试场景的规模，不是标签页并发上限。

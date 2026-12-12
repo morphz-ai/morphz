@@ -949,6 +949,7 @@ export async function profileActualTransportFixture(
     const callOptions = { identityGeneration: boot.csrfToken };
     return {
       origin,
+      runtimeUrl,
       runtimeRoot,
       cloudProxyToken,
       disconnectWorkspaceStreams() {

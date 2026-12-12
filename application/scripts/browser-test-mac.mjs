@@ -15,7 +15,26 @@ import assert from "node:assert/strict";
 if (process.platform !== "darwin") throw new Error("macOS browser test");
 const path = resolve("dist/browser-extension-qa");
 
-export async function launchTestMac(engine, { computerEdge } = {}) {
+export async function verifyBrowserPairing(fixture, targetId, state) {
+  const advertised = () =>
+    fixture.sql(
+      "SELECT capabilities_json FROM execution_targets WHERE id=? LIMIT 1",
+      targetId,
+    )[0]?.capabilities_json;
+  if (state === "registered") {
+    await expect.poll(advertised, { timeout: 12000 }).toBeTruthy();
+    assert.ok(!advertised().includes("browser_use"));
+  } else {
+    assert.equal(state, "paired");
+    await expect.poll(advertised, { timeout: 35000 }).toContain("browser_use");
+  }
+  return advertised;
+}
+
+export async function launchTestMac(
+  engine,
+  { computerEdge, chromiumPath } = {},
+) {
   const binary = resolve(computerEdge ?? "../target/debug/morphz-edge");
   const root = mkdtempSync("/tmp/morphz-b-");
   const browserHome = join(root, "ipc"),
@@ -65,7 +84,9 @@ export async function launchTestMac(engine, { computerEdge } = {}) {
       copyFileSync(installed, join(p, manifest));
     }
     context = await chromium.launchPersistentContext(userData, {
-      channel: engine,
+      ...(chromiumPath
+        ? { executablePath: chromiumPath }
+        : { channel: engine }),
       headless: true,
       env,
       acceptDownloads: true,
@@ -93,13 +114,14 @@ export async function launchTestMac(engine, { computerEdge } = {}) {
     };
 
     const status = () => JSON.parse(cli("status"));
-    async function pair(fixture, targetId, targetName) {
+    async function pair(
+      fixture,
+      targetId,
+      targetName,
+      confirm = verifyBrowserPairing,
+    ) {
       assert.match(targetId, /^[a-z0-9-]+$/);
-      const advertised = () =>
-        fixture.sql(
-          `select capabilities_json from execution_targets where id='${targetId}' limit 1`,
-        )[0]?.capabilities_json;
-
+      let advertised;
       const remote = !!fixture;
       if (remote) {
         const { server: origin, code: ticket } =
@@ -152,8 +174,7 @@ export async function launchTestMac(engine, { computerEdge } = {}) {
         edge.stderr.on("data", (d) => {
           diagnostic = (diagnostic + String(d)).slice(-730);
         });
-        await expect.poll(() => advertised(), { timeout: 12000 }).toBeTruthy();
-        assert.ok(!advertised().includes("browser_use"));
+        await confirm(fixture, targetId, "registered");
         console.log("PASS", engine, "Edge connected before browser pairing");
       }
       await popup.locator("summary").click();
@@ -178,9 +199,7 @@ export async function launchTestMac(engine, { computerEdge } = {}) {
       await capture("active");
       console.log("PASS", engine, "native messaging proof and socket");
       if (remote) {
-        await expect
-          .poll(() => advertised(), { timeout: 35000 })
-          .toContain("browser_use");
+        advertised = await confirm(fixture, targetId, "paired");
         console.log("PASS", engine, "live Edge capability added");
       }
 
