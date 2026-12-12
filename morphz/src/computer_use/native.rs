@@ -3,7 +3,7 @@ use super::{Result, Value};
 pub(crate) fn installed() -> bool {
     #[cfg(target_os = "macos")]
     {
-        super::helper::app().is_some()
+        super::helper::app().is_some_and(|app| super::helper::compatible(&app))
     }
     #[cfg(not(target_os = "macos"))]
     {

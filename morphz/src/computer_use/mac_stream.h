@@ -125,8 +125,10 @@ static NSDictionary *currentPixels(NSDictionary *image, NSString *previous) {
     NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:2];
     while (!_ended && !_frame && [_gate waitUntilDate:deadline]) {}
     NSDictionary *frame=_frame;
+    BOOL ended=_ended;
     [_gate unlock];
-    return frame ? currentPixels(frame,previous) : failure(@"window_stream_unavailable");
+    return frame ? currentPixels(frame,previous) :
+        failure(ended?@"window_stream_unavailable":@"window_stream_timeout");
 }
 @end
 

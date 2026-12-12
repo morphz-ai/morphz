@@ -69,10 +69,12 @@ static NSDictionary *MZHardwareCounters(void) {
         return YES;
     }
 }
-- (void)mode:(NSString *)mode window:(NSString *)key {
+- (BOOL)mode:(NSString *)mode window:(NSString *)key {
     @synchronized(self) {
+        [self expire:NSProcessInfo.processInfo.systemUptime];
         NSMutableDictionary *item=_windows[key];
-        if (!item) return;
+        if (!item) return NO;
+        if ([item[@"local"] boolValue] && ([mode isEqual:@"human"] || [mode isEqual:@"agent"])) return NO;
         if ([mode isEqual:@"stopped"]) {
             [_windows removeObjectForKey:key];
             [self changed];
@@ -87,6 +89,7 @@ static NSDictionary *MZHardwareCounters(void) {
             }
             [self changed];
         }
+        return YES;
     }
 }
 - (NSString *)beforeCapture:(NSString *)key epoch:(NSString *)epoch {

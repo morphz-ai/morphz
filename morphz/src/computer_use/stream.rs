@@ -361,8 +361,9 @@ mod tests {
     async fn target() -> (Arc<Computer>, Work, Value) {
         let host = Arc::new(Computer::testing(|args| {
             match args["action"].as_str().unwrap() {
+                "control_status" => Ok(json!({})),
                 "observe" | "preview" => Ok(
-                    json!({"source":{"window":WIN},"jpeg":"A".repeat(45000),"width":400,"height":300}),
+                    json!({"local_revision":"private","source":{"window":WIN},"jpeg":"A".repeat(45000),"width":400,"height":300}),
                 ),
                 "type" => Ok(json!({"delivered":true})),
                 _ => panic!("unexpected request"),

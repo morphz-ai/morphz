@@ -41,8 +41,11 @@ mkdir -p "$parent"
 stage="$(mktemp -d "$parent/.morphz-cu.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Morphz Computer Use.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$src/Info.plist" "$app/Contents/Info.plist"
+# Advertise the protocol without launching the helper or touching TCC.
+# This resource is sealed by codesign. Runtime also verifies the live peer.
+printf '%s\n' '{"protocol":3,"local_control":true}' > "$app/Contents/Resources/computer-use.json"
 arch="${MORPHZ_COMPUTER_ARCH:-$(uname -m)}"
 case "$arch" in
   arm64|x86_64) ;;

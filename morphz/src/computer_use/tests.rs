@@ -2,6 +2,8 @@ use super::*;
 use crate::approval::DenyAllApprovalProvider;
 use crate::permission::{PermissionConfig, PermissionMode, PermissionProfile};
 
+mod preview;
+
 const WINDOW: &str = "811-41-678-8";
 
 #[test]
@@ -68,8 +70,9 @@ pub(super) fn owner() -> Work {
 }
 fn fixture(args: Value) -> Result<Value> {
     match args["action"].as_str().unwrap() {
+        "control_status" => Ok(json!({})),
         "observe" | "preview" => Ok(
-            json!({"source":{"window":args["window"]},"jpeg":"YWJj","elements":[{"element":"0.1","role":"AXTextArea"}]}),
+            json!({"local_revision":"private-on-Mac","source":{"window":args["window"]},"jpeg":"YWJj","elements":[{"element":"0.1","role":"AXTextArea"}]}),
         ),
         "set_value" | "type" => {
             assert_eq!(args["window"], args["expected"]["window"]);
@@ -621,8 +624,9 @@ fn extended_actions_have_closed_shapes_and_scoped_approvals() {
 #[tokio::test]
 async fn gesture_uses_one_frame_and_menu_selection_is_observation_bound() {
     let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
+        "control_status" => Ok(json!({})),
         "observe" | "preview" => Ok(
-            json!({"source":{"window":WINDOW},"menu":[{"index":2,"title":"拷贝","enabled":true},{"index":3,"title":"粘贴","enabled":false}]}),
+            json!({"local_revision":"private","source":{"window":WINDOW},"menu":[{"index":2,"title":"拷贝","enabled":true},{"index":3,"title":"粘贴","enabled":false}]}),
         ),
         "menu_item" => {
             assert_eq!(args["expected_menu_item"]["title"], "拷贝");
@@ -721,7 +725,9 @@ async fn menu_continuation_is_separate_from_control_cursor_and_blanket_grants() 
         assert_eq!(req["action"], "observe");
         assert_eq!(req["menu_offset"], 24);
         assert!(req.get("cursor").is_none());
-        Ok(json!({"source":{"window":WINDOW},"menu":[{"index":24,"title":"拷贝","enabled":true}]}))
+        Ok(
+            json!({"local_revision":"private","source":{"window":WINDOW},"menu":[{"index":24,"title":"拷贝","enabled":true}]}),
+        )
     });
     let (_, action) =
         Args::parse(&json!({"action":"observe","window":WINDOW,"cursor":"menu.24"}).to_string())
@@ -793,7 +799,7 @@ async fn eight_windows_can_be_watched_and_only_one_is_taken_over() {
 #[tokio::test]
 async fn editor_reads_are_bounded_and_retire_on_write_or_takeover() {
     let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
-        "observe" => fixture(args),
+        "observe" | "control_status" => fixture(args),
         "read_text" => {
             assert_eq!(args["expected_element"]["element"], "0.1");
             assert_eq!(args["limit"], 32);
@@ -909,8 +915,9 @@ fn background_actions_are_distinct_window_scoped_capabilities() {
 #[tokio::test]
 async fn live_indicator_is_window_scoped_and_discarded_on_takeover() {
     let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
+        "control_status" => Ok(json!({})),
         "observe" | "preview" => Ok(
-            json!({"source":{"window":args["window"],"bounds":[-100,20,800,400]},
+            json!({"local_revision":"private","source":{"window":args["window"],"bounds":[-100,20,800,400]},
                 "elements":[{"element":"0.1","bounds":[0,80,200,80]}]}),
         ),
         "drag" | "set_value" => Ok(json!({"delivered":true})),
@@ -976,7 +983,8 @@ async fn live_indicator_is_window_scoped_and_discarded_on_takeover() {
 #[tokio::test]
 async fn repeated_window_pixels_can_be_reused_only_inside_one_control_epoch() {
     let host = Computer::testing(|args| {
-        let mut out = json!({"source":{"window":WINDOW},"width":800,"height":600});
+        let mut out =
+            json!({"local_revision":"private","source":{"window":WINDOW},"width":800,"height":600});
         if args["action"] == "preview" {
             assert_eq!(args["view_epoch"].as_str().unwrap().len(), 32);
             // Stand in for a fresh native buffer on each control transition.

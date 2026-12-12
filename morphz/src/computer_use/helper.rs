@@ -20,6 +20,23 @@ static PEER: Mutex<Connection> = Mutex::new(Connection::Idle);
 
 const BUNDLE: &str = "Morphz Computer Use.app";
 const HELPER: &str = "Contents/MacOS/MorphzComputer";
+const CAPABILITIES: &str = "Contents/Resources/computer-use.json";
+const UPDATE: &str = "update Morphz Computer Use on this Mac (1.7 or later) for local takeover protection before controlling windows";
+
+fn local_control(status: &Value) -> bool {
+    status["protocol"] == 3 && status["local_control"] == true
+}
+
+// Discovery must not start an app or ask for permissions. An incompatible
+// existing helper still owns its approvals. Never silently pick another one.
+pub(super) fn compatible(app: &Path) -> bool {
+    let manifest = app.join(CAPABILITIES);
+    std::fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.is_file() && meta.len() <= 1024)
+        && std::fs::File::open(manifest)
+            .ok()
+            .and_then(|file| serde_json::from_reader(file.take(1025)).ok())
+            .is_some_and(|info| local_control(&info))
+}
 
 pub(super) fn app() -> Option<PathBuf> {
     locate(
@@ -56,6 +73,9 @@ fn locate(exe: Option<&Path>, home: Option<&Path>, system: &Path) -> Option<Path
 }
 
 fn connect(app: &Path) -> Result<BufReader<UnixStream>> {
+    if !compatible(app) {
+        return Err(UPDATE.into());
+    }
     // Validate the sealed app once per connection, not once per preview frame.
     // The peer path and the helper's own Runtime approval are still mandatory.
     if !std::process::Command::new("/usr/bin/codesign")
@@ -144,8 +164,8 @@ fn pairing_status(stream: &mut BufReader<UnixStream>) -> Result<()> {
         }) => return Err("Morphz Computer Use connection timed out. Check the connection prompt on the Mac for this execution node. No input was sent. Do not retry until the user confirms.".into()),
         result => result?,
     };
-    if status["protocol"] != 2 {
-        return Err("update Morphz Computer Use on this Mac before controlling windows".into());
+    if !local_control(&status) {
+        return Err(UPDATE.into());
     }
     Ok(())
 }
@@ -248,13 +268,30 @@ mod tests {
     }
 
     #[test]
-    fn wrong_protocol_never_opens_a_control_channel() {
-        let (socket, mut peer) = UnixStream::pair().unwrap();
-        peer.write_all(b"{\"protocol\":1}\n").unwrap();
-        let mut reader = BufReader::new(socket);
-        assert!(pairing_status(&mut reader)
-            .unwrap_err()
-            .to_string()
-            .contains("update"));
+    fn discovery_and_handshake_both_require_local_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join(CAPABILITIES);
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        assert!(!compatible(dir.path()));
+        for (response, allowed) in [
+            (r#"{"protocol":1}"#, false),
+            (r#"{"protocol":2,"local_control":true}"#, false),
+            (r#"{"protocol":3}"#, false),
+            (r#"{"protocol":3,"local_control":false}"#, false),
+            (r#"{"protocol":3,"local_control":true}"#, true),
+        ] {
+            std::fs::write(&manifest, response).unwrap();
+            assert_eq!(compatible(dir.path()), allowed);
+            let (socket, mut peer) = UnixStream::pair().unwrap();
+            writeln!(peer, "{response}").unwrap();
+            let result = pairing_status(&mut BufReader::new(socket));
+            assert_eq!(result.is_ok(), allowed);
+            if !allowed {
+                assert!(result.unwrap_err().to_string().contains("update"));
+            }
+            let mut sent = String::new();
+            peer.read_to_string(&mut sent).unwrap();
+            assert_eq!(sent, "{\"action\":\"status\"}\n");
+        }
     }
 }

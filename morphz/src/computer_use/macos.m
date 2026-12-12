@@ -306,13 +306,18 @@ static NSDictionary *run(NSDictionary *request) {
         NSString *mode=request[@"controller"];
         if (!request[@"window"] || ![@[@"agent",@"human",@"paused",@"stopped"] containsObject:mode])
             return failure(@"invalid_control_status");
-        [MZLedger() mode:mode window:request[@"window"]];
+        if ([mode isEqual:@"human"] || [mode isEqual:@"agent"]) {
+            if (!unlocked()) return failure(@"screen_locked");
+            if (!CGPreflightScreenCaptureAccess()) return failure(@"screen_recording_permission_required");
+            if (!AXIsProcessTrusted()) return failure(@"accessibility_permission_required");
+        }
+        if (![MZLedger() mode:mode window:request[@"window"]]) return failure(@"local_user_control");
         return @{};
     }
     BOOL available = NO;
     if (@available(macOS 14.0,*)) available = YES;
     if ([action isEqual:@"status"]) {
-        return @{@"protocol":@2,@"platform":@"macos",@"supported":@(available),@"locked":@((BOOL)!unlocked()),
+        return @{@"protocol":@3,@"local_control":@YES,@"platform":@"macos",@"supported":@(available),@"locked":@((BOOL)!unlocked()),
             @"screen_capture":@(CGPreflightScreenCaptureAccess()),@"accessibility":@((BOOL)AXIsProcessTrusted())};
     }
     if (!unlocked()) return failure(@"screen_locked");
@@ -328,18 +333,21 @@ static NSDictionary *run(NSDictionary *request) {
     if (request[@"expected"] && ![win isEqual:request[@"expected"]]) return failure(@"window_changed");
     BOOL preview = [action isEqual:@"preview"];
     BOOL observe = [action isEqual:@"observe"];
-    BOOL managed = [request[@"local_control"] boolValue];
     NSString *controller=[request[@"operator"] boolValue]?@"human":@"agent";
     NSString *epoch=[request[@"operator"] boolValue]?request[@"view_epoch"]:nil;
     if (observe || preview) {
+        if (![request[@"local_control"] boolValue]) return failure(@"update_runtime_for_local_control");
         if (@available(macOS 14.0,*)) {
-            NSString *revision=nil;
-            if (managed) {
-                revision=[MZLedger() beforeCapture:win[@"window"] epoch:epoch];
-                if (!revision) return failure(@"local_user_control");
-            }
+            NSString *revision=[MZLedger() beforeCapture:win[@"window"] epoch:epoch];
+            if (!revision) return failure(@"local_user_control");
             NSDictionary *image = preview && request[@"view_epoch"] ? liveWindow(win,request) : snapshot(win,[request[@"max_side"] unsignedIntegerValue]);
-            if (image[@"error"]) return image;
+            // Only report a retryable stream failure while the exact window,
+            // screen permission and session are still valid.
+            if (image[@"error"]) {
+                if (!unlocked() || !CGPreflightScreenCaptureAccess() || ![lookup(win[@"window"]) isEqual:win])
+                    return failure(@"window_changed");
+                return image;
+            }
             NSMutableDictionary *out = [image mutableCopy];
             out[@"source"] = win;
             NSDictionary *activity=nil;
@@ -348,7 +356,7 @@ static NSDictionary *run(NSDictionary *request) {
                 AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app,0.25);
                 id root = windowElement(app,win);
                 if (root) {
-                    if (managed) activity=localActivity(win,app,root);
+                    activity=localActivity(win,app,root);
                     if (observe) [out addEntriesFromDictionary:controls(root,request[@"cursor"])];
                     BOOL foreground=front(app,root,[win[@"pid"] intValue]);
                     out[@"foreground"]=@(foreground);
@@ -358,12 +366,10 @@ static NSDictionary *run(NSDictionary *request) {
             }
             if (!unlocked() || !CGPreflightScreenCaptureAccess() || ![lookup(win[@"window"]) isEqual:win])
                 return failure(@"window_changed");
-            if (managed) {
-                revision=[MZLedger() check:win mode:controller epoch:epoch counters:activity
-                    expected:revision.length?revision:nil];
-                if (!revision) return failure(@"local_user_control");
-                out[@"local_revision"]=revision;
-            }
+            revision=[MZLedger() check:win mode:controller epoch:epoch counters:activity
+                expected:revision.length?revision:nil];
+            if (!revision) return failure(@"local_user_control");
+            out[@"local_revision"]=revision;
             return out;
         }
         return failure(@"requires_macos_14");
@@ -376,7 +382,7 @@ static NSDictionary *run(NSDictionary *request) {
     if (!root) return failure(@"window_not_identified");
     if (![lookup(win[@"window"]) isEqual:win] || !unlocked() || !AXIsProcessTrusted()
         || !CGPreflightScreenCaptureAccess()) return failure(@"input_precondition_changed");
-    if (request[@"local_revision"] && ![MZLedger() check:win mode:controller epoch:nil
+    if (![request[@"local_revision"] length] || ![MZLedger() check:win mode:controller epoch:nil
             counters:localActivity(win,app,root) expected:request[@"local_revision"]])
         return failure(@"local_user_control_observe_again");
     if ([@[@"focus",@"move_window",@"resize_window",@"minimize",@"zoom"] containsObject:action])

@@ -7,10 +7,32 @@ trap 'rm -rf "$work"' EXIT
 app="Morphz Computer Use.app"
 exe="Contents/MacOS/MorphzComputer"
 installer="install-computer-use-macos.sh"
+xcrun clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -Wall -Werror \
+  -framework Foundation -framework Security \
+  "$(dirname "$0")/../morphz/src/computer_use/tests/upgrade.m" -o "$work/upgrade"
+"$work/upgrade" "$work"
 tar -xzf "$1" -C "$work" "$app" "$installer"
 cd "$work"
 /usr/bin/lipo "$app/$exe" -verify_arch "$2"
 /usr/bin/codesign --verify --strict -R='identifier "ai.morphz.computer-use"' "$app"
+[[ "$(/usr/bin/plutil -extract protocol raw "$app/Contents/Resources/computer-use.json")" == 3 ]]
+[[ "$(/usr/bin/plutil -extract local_control raw "$app/Contents/Resources/computer-use.json")" == true ]]
+
+# On a signing host, pass an absolute path to an earlier release as $3.
+# Operate on the clone only. CI can exercise the same transaction without
+# access to a signing identity via the Foundation test above.
+if [[ -n "${3:-}" ]]; then
+  [[ "$3" == /* && "$2" == "$(uname -m)" ]]
+  export HOME="$work/signed home"
+  clone="$HOME/Applications/$app"
+  /usr/bin/ditto "$3" "$clone"
+  previous=$(stat -f '%i' "$clone/$exe")
+  sh "$installer"
+  cmp "$clone/$exe" "$app/$exe"
+  saved=("$HOME"/Applications/.morphz-cu.*/"$app/$exe")
+  [[ ${#saved[@]} == 1 && "$(stat -f '%i' "${saved[0]}")" == "$previous" ]]
+  cmp "${saved[0]}" "$3/$exe"
+fi
 export HOME="$work/test home"
 installed="$HOME/Applications/$app"
 sh "$installer"
@@ -23,6 +45,21 @@ cmp "$app/$exe" "$installed/$exe"
 original=$(stat -f '%i' "$installed/$exe")
 sh "$installer"
 [[ "$(stat -f '%i' "$installed/$exe")" == "$original" ]]
+
+# Even an older correctly sealed build must not be replaced by an
+# incompatible signature. Use a temporary ad-hoc identity, never a Keychain.
+export HOME="$work/legacy"
+legacy="$HOME/Applications/$app"
+/usr/bin/ditto "$app" "$legacy"
+/usr/bin/plutil -replace CFBundleVersion -string 9 "$legacy/Contents/Info.plist"
+rm "$legacy/Contents/Resources/computer-use.json"
+/usr/bin/codesign --force --sign - --timestamp=none "$legacy"
+old=$(stat -f '%i' "$legacy/$exe")
+sh "$installer" > "$work/old.log" 2>&1
+grep -q 'same stable signing identity' "$work/old.log"
+[[ "$(stat -f '%i' "$legacy/$exe")" == "$old" ]]
+[[ ! -e "$legacy/Contents/Resources/computer-use.json" ]]
+export HOME="$work/test home"
 
 # A Desktop installation must not cause a new standalone identity to appear.
 desktop="$HOME/Applications/Morphz.app/Contents/Helpers"

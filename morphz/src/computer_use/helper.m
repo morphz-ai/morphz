@@ -10,6 +10,7 @@
 #import <unistd.h>
 
 #import "mac_trust.h"
+#import "mac_upgrade.h"
 
 extern char *morphz_computer_call(const char *);
 extern void morphz_computer_free(char *);
@@ -169,6 +170,9 @@ static void serve(int fd) {
 
 int main(int argc,const char **argv) {
     @autoreleasepool {
+        if (argc==2 && !strcmp(argv[1],"--install-update")) return MZInstallUpdate();
+        // Hold the lock until process exit, including setup and connection prompts.
+        if (MZLockHelper(NSBundle.mainBundle.bundlePath,LOCK_SH)<0) return 1;
         [NSApplication sharedApplication];
         if (argc==2 && !strcmp(argv[1],"--check-stream")) return morphz_check_window_feed();
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];

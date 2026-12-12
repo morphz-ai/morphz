@@ -28,6 +28,8 @@ int main(void) {
         assert([ledger check:a mode:@"agent" epoch:nil counters:nil expected:nil]);
         assert(![ledger check:a mode:@"agent" epoch:nil counters:changed expected:one]);
         assert([ledger.summary.firstObject[@"mode"] isEqual:@"local"]);
+        assert(![ledger mode:@"human" window:@"one"]);
+        assert(![ledger mode:@"agent" window:@"one"]);
         assert(![ledger beforeCapture:@"one" epoch:nil]);
         assert(![ledger check:a mode:@"agent" epoch:nil counters:changed expected:nil]);
         assert([ledger check:b mode:@"agent" epoch:nil counters:@{} expected:two]);
