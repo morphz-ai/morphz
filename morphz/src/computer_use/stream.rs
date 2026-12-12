@@ -426,6 +426,7 @@ mod tests {
             id: 1,
             ticket: None,
             command: Control::View {
+                previous: None,
                 key,
                 menu_offset: None,
                 thumbnail: false,

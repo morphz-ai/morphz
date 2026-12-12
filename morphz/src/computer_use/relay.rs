@@ -197,6 +197,7 @@ mod tests {
             who,
             "win".into(),
             Control::View {
+                previous: None,
                 menu_offset: None,
                 key: None,
                 thumbnail: true,
@@ -232,6 +233,7 @@ mod tests {
                 work.clone(),
                 "window".into(),
                 Control::View {
+                    previous: None,
                     menu_offset: None,
                     thumbnail: true,
                     key: None,

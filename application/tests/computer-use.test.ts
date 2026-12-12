@@ -196,6 +196,54 @@ test("one visible frame at a time, stop on hide and discard late pixels", async 
   }
 });
 
+test("only reuse unchanged pixels from this window, quality and control epoch", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const image = {
+    epoch,
+    controller: "agent",
+    preview_id: frame,
+    width: 256,
+    height: 180,
+    source: { window: "window", app: "test", title: "A" },
+  } as const;
+  for (const other of [
+    { preview_id: key },
+    { epoch: key },
+    { source: { ...image.source, window: "B" } },
+    { width: 480 },
+  ]) {
+    let i = 0;
+    const { stream, requests, state } = client(async (command) => {
+      assert.equal(command.action, "view");
+      assert.equal(command.previous, i === 0 ? undefined : frame);
+      i++;
+      if (i === 1) return { ...image, jpeg: "initial" };
+      return { ...image, unchanged: true, ...(i === 3 ? other : {}) };
+    });
+    try {
+      stream.setVisible(true);
+      await flush();
+      t.mock.timers.tick(150);
+      await flush();
+      assert.equal(state().receipt?.jpeg, "initial");
+      assert.equal(state().receipt?.unchanged, true);
+      t.mock.timers.tick(150);
+      await flush();
+      assert.equal(state().receipt, undefined);
+      assert.match(state().error ?? "", /已过期/);
+      assert.deepEqual(names(requests), [
+        "open",
+        "view",
+        "view",
+        "view",
+        "close",
+      ]);
+    } finally {
+      stream.close();
+    }
+  }
+});
+
 test("closing in control pauses the window, never silently hands it back", async () => {
   const { stream, requests, state } = client(async (command) => {
     if (command.action === "take") return { controller: "human", epoch, key };

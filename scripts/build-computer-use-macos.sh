@@ -44,7 +44,7 @@ app="$stage/Morphz Computer Use.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$src/Info.plist" "$app/Contents/Info.plist"
 xcrun clang -fobjc-arc -fblocks -O2 -mmacosx-version-min=14.0 -Wall -Werror \
-  -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -framework Security -framework ImageIO \
+  -framework AppKit -framework ScreenCaptureKit -framework CoreMedia -framework VideoToolbox -framework ApplicationServices -framework Security -framework ImageIO \
   "$src/helper.m" "$src/macos.m" -o "$app/Contents/MacOS/MorphzComputer"
 /usr/bin/codesign --sign "$identity" "${flags[@]}" "$app"
 /usr/bin/codesign --verify --strict "$app"

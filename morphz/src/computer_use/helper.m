@@ -13,6 +13,7 @@
 
 extern char *morphz_computer_call(const char *);
 extern void morphz_computer_free(char *);
+extern int morphz_check_window_feed(void);
 static NSString *const product = @"Morphz Computer Use";
 
 static void permissions(void) {
@@ -131,6 +132,7 @@ static void serve(int fd) {
 int main(int argc,const char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        if (argc==2 && !strcmp(argv[1],"--check-stream")) return morphz_check_window_feed();
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         if (argc>=2 && !strcmp(argv[1],"--check")) {
             char *reply=morphz_computer_call("{\"action\":\"status\"}");

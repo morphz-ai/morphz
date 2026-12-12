@@ -211,6 +211,9 @@ export class ComputerViewer {
     try {
       const command: Extract<ComputerCommand, { action: "view" }> = {
         action: "view",
+        ...(this.state.receipt?.preview_id
+          ? { previous: this.state.receipt.preview_id }
+          : {}),
         key: this.key,
         thumbnail: this.thumbnail && !this.key,
         ...(this.key && this.menuOffset
@@ -228,6 +231,23 @@ export class ComputerViewer {
         (this.key && (!receipt.frame || receipt.controller !== "human"))
       )
         throw new Error("控制状态已变化，请重新连接。");
+      if (receipt.unchanged) {
+        const prior = this.state.receipt;
+        if (
+          !prior?.jpeg ||
+          !prior.source?.window ||
+          !prior.width ||
+          !prior.height ||
+          !prior.preview_id ||
+          prior.preview_id !== receipt.preview_id ||
+          prior.epoch !== receipt.epoch ||
+          prior.source?.window !== receipt.source?.window ||
+          prior.width !== receipt.width ||
+          prior.height !== receipt.height
+        )
+          throw new Error("窗口画面已过期，请重新连接。");
+        receipt.jpeg = prior.jpeg;
+      }
       if (!receipt.jpeg && receipt.controller === "agent")
         throw new Error("未收到窗口画面。");
       if (!receipt.menu) this.menuOffset = 0;
@@ -310,7 +330,14 @@ export class ComputerViewer {
         receipt:
           command.action === "input"
             ? receipt
-            : { ...receipt, ...reply, frame: undefined, key: undefined },
+            : {
+                ...receipt,
+                ...reply,
+                frame: undefined,
+                key: undefined,
+                preview_id: undefined,
+                pointer: undefined,
+              },
         busy: false,
       });
       void this.paint();

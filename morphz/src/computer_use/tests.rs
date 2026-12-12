@@ -122,6 +122,7 @@ async fn same_window_one_owner_single_use_and_scoped_view() {
             &other,
             WINDOW,
             Control::View {
+                previous: None,
                 menu_offset: None,
                 thumbnail: true,
                 key: None
@@ -136,6 +137,7 @@ async fn same_window_one_owner_single_use_and_scoped_view() {
             &other,
             WINDOW,
             Control::View {
+                previous: None,
                 menu_offset: None,
                 thumbnail: false,
                 key: None
@@ -201,6 +203,7 @@ async fn takeover_fences_agent_view_input_and_replay_until_fresh_observation() {
             &who,
             WINDOW,
             Control::View {
+                previous: None,
                 menu_offset: None,
                 thumbnail: false,
                 key: None,
@@ -214,6 +217,7 @@ async fn takeover_fences_agent_view_input_and_replay_until_fresh_observation() {
             &who,
             WINDOW,
             Control::View {
+                previous: None,
                 menu_offset: None,
                 thumbnail: false,
                 key: Some(key.clone()),
@@ -293,6 +297,7 @@ async fn live_observation_waits_for_explicit_handback_even_after_disconnect() {
     host.disconnect().await;
     assert!(futures_util::poll!(&mut waiter).is_pending());
     let view = || Control::View {
+        previous: None,
         menu_offset: None,
         thumbnail: true,
         key: None,
@@ -336,6 +341,7 @@ async fn live_viewer_retains_its_job_without_unbounded_history() {
     let viewer = owner();
     host.agent(viewer.clone(), observe()).await.unwrap();
     let view = || Control::View {
+        previous: None,
         menu_offset: None,
         key: None,
         thumbnail: true,
@@ -378,6 +384,7 @@ async fn lost_window_or_screen_permission_invalidates_both_control_and_agent_fra
             &who,
             WINDOW,
             Control::View {
+                previous: None,
                 menu_offset: None,
                 key: Some(key.clone()),
                 thumbnail: false,
@@ -398,6 +405,7 @@ async fn lost_window_or_screen_permission_invalidates_both_control_and_agent_fra
             &who,
             WINDOW,
             Control::View {
+                previous: None,
                 menu_offset: None,
                 key: None,
                 thumbnail: false,
@@ -543,6 +551,7 @@ async fn gesture_uses_one_frame_and_menu_selection_is_observation_bound() {
             &who,
             WINDOW,
             Control::View {
+                previous: None,
                 menu_offset: None,
                 thumbnail: false,
                 key: Some(key.clone()),
@@ -654,6 +663,7 @@ async fn eight_windows_can_be_watched_and_only_one_is_taken_over() {
                     &work,
                     &window,
                     Control::View {
+                        previous: None,
                         thumbnail: true,
                         key: None,
                         menu_offset: None,
@@ -796,6 +806,7 @@ async fn live_indicator_is_window_scoped_and_discarded_on_takeover() {
     });
     let who = owner();
     let view = |key| Control::View {
+        previous: None,
         thumbnail: false,
         key,
         menu_offset: None,
@@ -848,4 +859,62 @@ async fn live_indicator_is_window_scoped_and_discarded_on_takeover() {
         .await
         .unwrap();
     assert!(after["pointer"].is_null());
+}
+
+#[tokio::test]
+async fn repeated_window_pixels_can_be_reused_only_inside_one_control_epoch() {
+    let host = Computer::testing(|args| {
+        let mut out = json!({"source":{"window":WINDOW},"width":800,"height":600});
+        if args["action"] == "preview" {
+            assert_eq!(args["view_epoch"].as_str().unwrap().len(), 32);
+            // Stand in for a fresh native buffer on each control transition.
+            out["preview_id"] = args["view_epoch"].clone();
+            if args["previous"] == out["preview_id"] {
+                out["unchanged"] = json!(true);
+                return Ok(out);
+            }
+        }
+        out["jpeg"] = json!("YWJj");
+        Ok(out)
+    });
+    let who = owner();
+    host.agent(who.clone(), observe()).await.unwrap();
+    let view = |previous: Option<String>, key| Control::View {
+        previous,
+        key,
+        thumbnail: false,
+        menu_offset: None,
+    };
+    let first = host.control(&who, WINDOW, view(None, None)).await.unwrap();
+    let prev = first["preview_id"].as_str().map(str::to_owned);
+    let same = host
+        .control(&who, WINDOW, view(prev.clone(), None))
+        .await
+        .unwrap();
+    assert_eq!(same["unchanged"], true);
+    assert!(same["jpeg"].is_null());
+    assert!(host
+        .control(&who, WINDOW, view(Some("bad".into()), None))
+        .await
+        .is_err());
+    let take = host
+        .control(
+            &who,
+            WINDOW,
+            Control::Take {
+                epoch: first["epoch"].as_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+    let next = host
+        .control(
+            &who,
+            WINDOW,
+            view(prev, take["key"].as_str().map(str::to_owned)),
+        )
+        .await
+        .unwrap();
+    assert_ne!(next["preview_id"], first["preview_id"]);
+    assert!(next["jpeg"].is_string() && next["frame"].is_string());
 }

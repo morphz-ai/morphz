@@ -203,6 +203,11 @@ static NSDictionary *controls(id root, NSString *cursor) {
     return result;
 }
 
+#import "mac_stream.h"
+#import "mac_diagnostic.h"
+
+int morphz_check_window_feed(void) { return checkWindowFeed(); }
+
 static NSDictionary *snapshot(NSDictionary *win, NSUInteger maxSide) API_AVAILABLE(macos(14.0)) {
     if (NSThread.isMainThread) return failure(@"capture_needs_worker");
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
@@ -216,25 +221,12 @@ static NSDictionary *snapshot(NSDictionary *win, NSUInteger maxSide) API_AVAILAB
         }
         if (!window || error || !unlocked()) { dispatch_semaphore_signal(ready); return; }
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-        SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-        CGFloat length = MAX(window.frame.size.width,window.frame.size.height);
-        CGFloat scale = MIN(1.0,maxSide/MAX(1.0,length));
-        config.width = MAX(1,round(window.frame.size.width*scale));
-        config.height = MAX(1,round(window.frame.size.height*scale));
-        config.showsCursor = NO;
-        config.ignoreShadowsSingleWindow = YES;
-        config.scalesToFit = YES;
+        SCStreamConfiguration *config=windowConfiguration(window,maxSide);
         [SCScreenshotManager captureImageWithFilter:filter configuration:config
             completionHandler:^(CGImageRef image, NSError *captureError) {
             @autoreleasepool {
                 if (image && !captureError && unlocked()) {
-                    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-                    NSData *jpeg = [rep representationUsingType:NSBitmapImageFileTypeJPEG
-                        properties:@{NSImageCompressionFactor:@0.74}];
-                    if (jpeg && jpeg.length <= 2*1024*1024) {
-                        answer=@{@"width":@(CGImageGetWidth(image)),@"height":@(CGImageGetHeight(image)),
-                            @"jpeg":[jpeg base64EncodedStringWithOptions:0]};
-                    }
+                    answer=encodeWindow(image);
                 }
                 dispatch_semaphore_signal(ready);
             }
@@ -318,7 +310,7 @@ static NSDictionary *run(NSDictionary *request) {
     BOOL observe = [action isEqual:@"observe"];
     if (observe || preview) {
         if (@available(macOS 14.0,*)) {
-            NSDictionary *image = snapshot(win,[request[@"max_side"] unsignedIntegerValue]);
+            NSDictionary *image = preview && request[@"view_epoch"] ? liveWindow(win,request) : snapshot(win,[request[@"max_side"] unsignedIntegerValue]);
             if (image[@"error"]) return image;
             NSMutableDictionary *out = [image mutableCopy];
             out[@"source"] = win;

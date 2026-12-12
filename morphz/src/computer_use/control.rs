@@ -34,6 +34,8 @@ pub(crate) enum Control {
         peer: String,
     },
     View {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
         #[serde(default)]
         thumbnail: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -641,6 +643,7 @@ impl Computer {
                 return Err("signalling requires the authenticated control route".into())
             }
             Control::View {
+                previous,
                 thumbnail,
                 key,
                 menu_offset,
@@ -652,7 +655,14 @@ impl Computer {
                     state.stamp(&mut result);
                     return Ok(result);
                 }
+                if previous
+                    .as_ref()
+                    .is_some_and(|p| p.len() != 32 || !p.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    return Err("invalid window preview revision".into());
+                }
                 let request = json!({"action":"preview","window":window,"max_side":if thumbnail{480}else{1280},
+                    "view_epoch":state.epoch,"previous":previous,
                     "operator":human,"menu_offset":if human{menu_offset.unwrap_or_default()}else{0}});
                 result = match self.call(request).await {
                     Ok(info) => info,

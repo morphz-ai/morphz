@@ -118,6 +118,7 @@ export const computerCommand = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("view"),
+      previous: token.optional(),
       thumbnail: z.boolean(),
       menu_offset: coordinateIndex.optional(),
       key: token.optional(),
@@ -165,6 +166,8 @@ export const computerReceipt = z.object({
   frame: token.optional(),
   key: token.optional(),
   jpeg: z.string().min(1).max(2_800_000).optional(),
+  preview_id: token.optional(),
+  unchanged: z.boolean().optional(),
   source: z
     .object({
       window: z.string().max(128),
