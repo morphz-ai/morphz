@@ -160,7 +160,30 @@ impl TimerEngine {
             )
             .await?;
         let claimed_count = claimed.len();
-        for timer in claimed {
+        for (index, timer) in claimed.into_iter().enumerate() {
+            // Earlier handlers can await I/O, replace another timer's
+            // generation, or outlive the entire batch lease. A fenced
+            // completion alone cannot undo a stale handler's side effects.
+            // The first claim is fresh; recheck only timers that waited.
+            let timer = if index == 0 {
+                timer
+            } else {
+                let Some(current) = self.store.get_runtime_timer(&timer.id).await? else {
+                    continue;
+                };
+                if current.generation != timer.generation {
+                    continue;
+                }
+                current
+            };
+            if timer.status != crate::memory::RuntimeTimerStatus::Claimed
+                || timer.claimed_by.as_deref() != Some(claim_token.as_str())
+                || timer
+                    .claim_expires_at
+                    .is_none_or(|until| until <= Utc::now())
+            {
+                continue;
+            }
             let handler = self
                 .handlers
                 .read()
@@ -259,6 +282,118 @@ mod tests {
     #[test]
     fn timer_claimants_are_unique_inside_one_process() {
         assert_ne!(new_timer_claimant_id(), new_timer_claimant_id());
+    }
+
+    fn wait_timer(id: &str, generation: u64, due_at: DateTime<Utc>) -> NewRuntimeTimer {
+        NewRuntimeTimer {
+            id: id.to_string(),
+            generation,
+            kind: RuntimeTimerKind::ThreadWait,
+            owner_id: format!("thread-{id}"),
+            due_at,
+            payload: serde_json::json!({}),
+        }
+    }
+
+    #[tokio::test]
+    async fn timer_claim_batch_contains_only_newly_claimed_rows() {
+        let database = TempSqliteDb::new().unwrap();
+        let store = SqliteStore::new(database.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let now = Utc::now();
+        for id in ["first", "second"] {
+            store
+                .upsert_runtime_timer(wait_timer(id, 1, now))
+                .await
+                .unwrap();
+        }
+        for expected in ["first", "second"] {
+            let batch = store
+                .claim_due_runtime_timers(now, "worker", now + ChronoDuration::seconds(30), 1)
+                .await
+                .unwrap();
+            assert_eq!(
+                batch.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn timer_batch_skips_superseded_and_reclaimed_waits_before_dispatch() {
+        let database = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(database.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let engine = TimerEngine::new(store.clone());
+        let now = Utc::now();
+        for (i, id) in ["first", "advanced", "claimed", "last"]
+            .into_iter()
+            .enumerate()
+        {
+            engine
+                .schedule(wait_timer(
+                    id,
+                    1,
+                    now - ChronoDuration::seconds(4 - i as i64),
+                ))
+                .await
+                .unwrap();
+        }
+        let fired = Arc::new(std::sync::Mutex::new(Vec::new()));
+        engine
+            .register_handler(RuntimeTimerKind::ThreadWait, {
+                let store = store.clone();
+                let fired = fired.clone();
+                move |timer| {
+                    let store = store.clone();
+                    let fired = fired.clone();
+                    async move {
+                        fired.lock().unwrap().push(timer.id.clone());
+                        if timer.id == "first" {
+                            // Simulate a new generation and a worker with a later clock
+                            // taking over one expired lease while this handler awaits.
+                            store
+                                .upsert_runtime_timer(wait_timer(
+                                    "advanced",
+                                    2,
+                                    now + ChronoDuration::hours(1),
+                                ))
+                                .await?;
+                            let later =
+                                timer.claim_expires_at.unwrap() + ChronoDuration::seconds(1);
+                            let taken = store
+                                .claim_due_runtime_timers(
+                                    later,
+                                    "peer",
+                                    later + ChronoDuration::seconds(30),
+                                    1,
+                                )
+                                .await?;
+                            assert_eq!(taken[0].id, "claimed");
+                        }
+                        Ok(TimerDisposition::Complete)
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(engine.dispatch_due_once().await.unwrap(), 4);
+        assert_eq!(*fired.lock().unwrap(), ["first", "last"]);
+        let advanced = engine.get("advanced").await.unwrap().unwrap();
+        assert_eq!(
+            (advanced.generation, advanced.status),
+            (2, RuntimeTimerStatus::Pending)
+        );
+        let taken = engine.get("claimed").await.unwrap().unwrap();
+        assert_eq!(taken.claimed_by.as_deref(), Some("peer"));
+        assert!(store
+            .complete_runtime_timer("claimed", 1, "peer")
+            .await
+            .unwrap());
+        assert_eq!(engine.dispatch_due_once().await.unwrap(), 0);
     }
 
     #[tokio::test]

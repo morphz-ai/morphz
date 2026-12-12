@@ -133,8 +133,9 @@ impl TimerStore for SqliteStore {
         if !due {
             return Ok(Vec::new());
         }
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        // Return precisely this bounded claim. Looking up every row for the
+        // token can re-deliver outstanding leases and exceed the batch limit.
+        let rows = sqlx::query(
             r#"UPDATE runtime_timers
                SET status = 'claimed', claimed_by = ?, claim_expires_at = ?, updated_at = ?
                WHERE id IN (
@@ -145,7 +146,8 @@ impl TimerStore for SqliteStore {
                  LIMIT ?
                )
                AND ((status = 'pending' AND due_at <= ?)
-                 OR (status = 'claimed' AND claim_expires_at <= ?))"#,
+                 OR (status = 'claimed' AND claim_expires_at <= ?))
+               RETURNING *"#,
         )
         .bind(claim_token)
         .bind(&claim_expires_at)
@@ -155,16 +157,15 @@ impl TimerStore for SqliteStore {
         .bind(limit)
         .bind(&now)
         .bind(&now)
-        .execute(&mut *tx)
+        .fetch_all(&self.pool)
         .await?;
-        let rows = sqlx::query(
-            "SELECT * FROM runtime_timers WHERE status = 'claimed' AND claimed_by = ? ORDER BY due_at, id",
-        )
-        .bind(claim_token)
-        .fetch_all(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        rows.iter().map(runtime_timer_from_row).collect()
+        let mut timers = rows
+            .iter()
+            .map(runtime_timer_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        // RETURNING does not guarantee the input order, just as on PostgreSQL.
+        timers.sort_by(|a, b| a.due_at.cmp(&b.due_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(timers)
     }
 
     async fn complete_runtime_timer(
