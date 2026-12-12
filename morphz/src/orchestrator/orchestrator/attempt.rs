@@ -1729,6 +1729,7 @@ impl Orchestrator {
         } else {
             prompt_measurement.clone()
         };
+        let mut full_tokens = prompt_measurement.as_ref().map(|c|c.tokens as u64);
         if bounded_critical_projection {
             let recovery_prompt_limit = context
                 .pressure
@@ -2369,6 +2370,7 @@ impl Orchestrator {
                     &context, &protocol_messages, &tools, &request_policy.model_alias, full_count.as_ref(),
                 ).await;
                 if candidate.is_some() {
+                    full_tokens = full_count.as_ref().map(|c|c.tokens as u64);
                     request_prompt_measurement = candidate;
                 } else {
                     if let Some(fallback) = full_fallback.take() {
@@ -2453,6 +2455,17 @@ impl Orchestrator {
                     session_id,
                     &model_attempt_id,
                     ModelCompletionInput {
+                        cost_view: Some(crate::context_economics::View {
+                            full: if full_fallback.is_some() {full_tokens} else {request_prompt_measurement.as_ref().map(|c|c.tokens as u64)},
+                            encoded: request_prompt_measurement.as_ref().map(|c|c.tokens as u64),
+                            delta: full_fallback.is_some(),
+                            work: active_posture == SessionPosture::Work,
+                            after_commit: request_index == 0 && (context_tx_receipt == ContextTxReceipt::Committed
+                                || trigger_event.as_ref().is_some_and(context_tx_output_succeeded)),
+                            new_seed: prompt_cache_transport_seed_to_persist.is_some() && request_index == 0,
+                            critical_at: context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve) as u64,
+                            retry: request_index!=0 || bounded_critical_projection,
+                        }),
                         messages: protocol_messages.clone(),
                         tools: tools.clone(),
                         prompt_measurement: (request_index == 0)
@@ -3945,6 +3958,11 @@ impl Orchestrator {
                 }
                 TerminalDecision::UserInput(_) => unreachable!("questions suspend before terminal delivery"),
             };
+            if result.is_ok() {
+                if let Some(monitor)=self.economics.get() {
+                    monitor.finish(&thread.id, &activation.root_turn_id, activation.generation);
+                }
+            }
             let has_active_work_state = active_root_tasks > 0
                 || pending_schedules > 0
                 || has_pending_thread_group
@@ -4058,6 +4076,9 @@ impl Orchestrator {
             .await;
             let outcome = result?;
             if outcome.context_tx_succeeded {
+                if let (Some(monitor),Some(route))=(self.economics.get(),self.activation_route(&attempt_id)){
+                    monitor.committed(&route.thread_id,&route.root_turn_id,route.thread_generation);
+                }
                 if let Some(gate) = context_maintenance_gate.as_ref() {
                     gate.completed_epoch.fetch_add(1, Ordering::AcqRel);
                     tracing::info!(

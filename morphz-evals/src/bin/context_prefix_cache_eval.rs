@@ -10,6 +10,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         match argument.as_str() {
+            "--keep-history" => config.keep_history = true,
             "--output" => output = PathBuf::from(args.next().ok_or("--output requires PATH")?),
             "--history-chars" => {
                 config.history_chars = args.next().ok_or("--history-chars requires N")?.parse()?;
@@ -59,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: context_prefix_cache_eval [--output PATH] [--history-chars N] [--observations N] [--cached-discount RATIO] [--cache-write-multiplier RATIO] [--output-multiplier RATIO] [--prices UNCACHED,CACHED,CACHE_WRITE,OUTPUT]"
+                    "usage: context_prefix_cache_eval [--keep-history] [--output PATH] [--history-chars N] [--observations N] [--cached-discount RATIO] [--cache-write-multiplier RATIO] [--output-multiplier RATIO] [--prices UNCACHED,CACHED,CACHE_WRITE,OUTPUT]"
                 );
                 return Ok(());
             }

@@ -239,6 +239,7 @@ pub struct Orchestrator {
         Arc<crate::observability::Observability>,
     pub(in crate::orchestrator::orchestrator) orchestrator_config: OrchestratorConfig,
     pub(in crate::orchestrator::orchestrator) model_input_config: crate::config::ModelInputConfig,
+    pub(crate) economics: std::sync::OnceLock<Arc<crate::context_economics::Monitor>>,
     pub(in crate::orchestrator::orchestrator) event_writer_metrics: Arc<DurableEventWriterMetrics>,
     /// Last full model-request measurement per Context/Session. Rebuilding a
     /// Context Encoding produces a component-only fallback; inspection APIs

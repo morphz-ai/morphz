@@ -1900,6 +1900,10 @@ impl Orchestrator {
             ("return_session_id".to_string(), json!(parent_session_id)),
             ("text".to_string(), json!(instruction)),
         ];
+        // Diagnostic only: never change the child's independent causal root.
+        if let Some(parent) = parent_thread.as_ref() {
+            start_payload.push(("cost_parent_root".into(), json!(&parent.root_turn_id)));
+        }
         if let Some(parent) = parent_thread
             .as_ref()
             .filter(|parent| !parent.response_annotations.is_off())

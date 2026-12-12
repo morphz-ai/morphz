@@ -1684,16 +1684,7 @@ impl MorphzRuntime {
             .collect::<Vec<_>>();
         records.reverse();
         for record in &mut records {
-            let physical_model = record
-                .model_binding
-                .as_ref()
-                .map(|binding| binding.physical_model.as_str())
-                .or(record.model.as_deref());
-            record.cost = calculate_model_usage_cost(
-                &self.inner.config.usage_pricing,
-                physical_model,
-                &record.usage,
-            );
+            record.price(&self.inner.config.usage_pricing);
         }
         Ok(records)
     }

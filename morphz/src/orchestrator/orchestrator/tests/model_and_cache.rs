@@ -550,6 +550,7 @@ async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_r
                 "admission-session",
                 "automatic-admission-attempt",
                 super::ModelCompletionInput {
+                    cost_view: None,
                     messages: Vec::new(),
                     tools: Vec::new(),
                     prompt_measurement: None,

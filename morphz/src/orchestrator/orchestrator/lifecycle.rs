@@ -806,6 +806,7 @@ impl Orchestrator {
             observability,
             orchestrator_config,
             model_input_config,
+            economics: std::sync::OnceLock::new(),
             event_writer_metrics: Arc::new(DurableEventWriterMetrics::default()),
             prompt_pressure_measurements: DashMap::new(),
             prompt_usage_anchors: DashMap::new(),

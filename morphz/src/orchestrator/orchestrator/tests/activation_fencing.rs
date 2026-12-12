@@ -816,6 +816,7 @@ async fn known_stale_attempt_never_starts_a_provider_stream() {
             &row.session_id,
             &row.id,
             ModelCompletionInput {
+                cost_view: None,
                 messages: vec![],
                 tools: vec![],
                 prompt_measurement: None,

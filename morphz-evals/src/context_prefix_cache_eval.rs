@@ -7,6 +7,8 @@ use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct PrefixCacheEvalConfig {
+    /// Paired control: same edits and turns, without retiring old observations.
+    pub keep_history: bool,
     pub history_chars: usize,
     pub observations: usize,
     /// Cached input expressed in uncached-input-equivalent tokens when no
@@ -23,6 +25,7 @@ pub struct PrefixCacheEvalConfig {
 impl Default for PrefixCacheEvalConfig {
     fn default() -> Self {
         Self {
+            keep_history: false,
             history_chars: 180_000,
             observations: 480,
             cached_input_discount: 0.1,
@@ -148,6 +151,8 @@ pub struct PrefixCacheArmSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrefixCacheEvalReport {
+    #[serde(default)]
+    pub keep_history: bool,
     pub model: String,
     pub run_id: String,
     pub generated_at: String,
@@ -197,7 +202,7 @@ pub async fn run_context_prefix_cache_eval(
         let stable_system = arm_system_prompt(base_system, &run_id, arm);
         let mut previous_serialized = None::<String>;
         for scenario in scenarios {
-            let context = render_synthetic_context(arm, scenario, &history);
+            let context = render_with_retirement(arm, scenario, &history, !config.keep_history);
             let active_context_chars = context.chars().count();
             let user_message = Message {
                 role: "user".to_string(),
@@ -317,6 +322,7 @@ pub async fn run_context_prefix_cache_eval(
         .map(|arm| summarize_arm(arm, &steps))
         .collect();
     let report = PrefixCacheEvalReport {
+        keep_history: config.keep_history,
         model,
         run_id,
         generated_at: chrono::Utc::now().to_rfc3339(),
@@ -389,12 +395,26 @@ fn synthetic_observations(count: usize, target_chars: usize) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 fn render_synthetic_context(arm: LayoutArm, scenario: Scenario, history: &[String]) -> String {
+    render_with_retirement(arm, scenario, history, true)
+}
+
+fn render_with_retirement(
+    arm: LayoutArm,
+    scenario: Scenario,
+    history: &[String],
+    retire: bool,
+) -> String {
     let retire_count = match scenario {
         Scenario::RetireOldestQuarter
         | Scenario::AppendAfterRetireOne
         | Scenario::AppendAfterRetireTwo
-        | Scenario::AppendAfterRetireThree => history.len() / 4,
+        | Scenario::AppendAfterRetireThree
+            if retire =>
+        {
+            history.len() / 4
+        }
         _ => 0,
     };
     let mut observations = history[retire_count..].to_vec();
@@ -626,6 +646,27 @@ mod tests {
             &history,
         );
         assert!(after.len() < before.len());
+        let keep = render_with_retirement(
+            LayoutArm::InboxFirst,
+            Scenario::RetireOldestQuarter,
+            &history,
+            false,
+        );
+        assert!(keep.contains(&history[0]));
+        assert!(!after.contains(&history[0]));
+        assert_eq!(
+            keep.replacen(&format!("{} ", history[..10].join(" ")), "", 1),
+            after
+        );
+        assert_eq!(
+            before,
+            render_with_retirement(
+                LayoutArm::InboxFirst,
+                Scenario::MindRevision,
+                &history,
+                false
+            )
+        );
     }
 
     #[test]
