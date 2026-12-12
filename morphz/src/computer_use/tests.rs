@@ -5,6 +5,22 @@ use crate::permission::{PermissionConfig, PermissionMode, PermissionProfile};
 const WINDOW: &str = "811-41-678-8";
 
 #[test]
+fn release_targets_the_observed_window_without_an_input_frame() {
+    let definition = tool(PermissionMode::RequestApproval).definition();
+    assert!(definition.description.contains("release(window)"));
+    let mut command = json!({"action":"release"});
+    let Err(error) = Args::parse(&command.to_string()) else {
+        panic!("release without a window could release another task");
+    };
+    assert!(error.to_string().contains("original window ID"));
+    command["window"] = json!(WINDOW);
+    let (_, action) = Args::parse(&command.to_string()).unwrap();
+    assert!(matches!(action, Action::Release(id) if id == WINDOW));
+    command["frame"] = json!("stale");
+    assert!(Args::parse(&command.to_string()).is_err());
+}
+
+#[test]
 fn operator_surface_is_derived_only_from_the_observed_driver() {
     let tab = "fcd217d2-0dcf-4109-b914-4065dbcef2bc";
     let page = json!({"command":{"type":"snapshot"},"pageId":tab});

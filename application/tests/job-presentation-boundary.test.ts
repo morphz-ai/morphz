@@ -1053,8 +1053,8 @@ test("real import symbols, unwrapped calls and original render captures are requ
   reject(
     changed(
       "Dialog",
-      "client.boot!.workspace,\n                  );",
-      "client.getSnapshot().workspace,\n                  );",
+      "client.boot!.workspace,",
+      "client.getSnapshot().workspace,",
     ),
     "actual-snapshot-direct-consumer:captured-arguments",
   );

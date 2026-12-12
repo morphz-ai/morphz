@@ -240,7 +240,12 @@ impl Args {
         {
             return Err("invalid window, cursor or justification".into());
         }
-        let window = || a.window.clone().ok_or("window required");
+        let window = || {
+            a.window.clone().ok_or(match a.action.as_str() {
+                "release" => "release requires the original window ID without a frame",
+                _ => "window required",
+            })
+        };
         if (a.action != "windows" && a.after.is_some())
             || (a.action != "observe" && a.cursor.is_some())
             || (a.action != "launch" && a.bundle_id.is_some())
@@ -335,18 +340,18 @@ impl Tool for ComputerTool {
             name:TOOL.into(),
             description:concat!(
                 "Use a Mac execution node. status checks permissions. windows lists visible windows (after to continue); displays lists display bounds. ",
-                "launch an installed app by bundle_id without forcing focus. observe returns an image and controls (cursor for more). ",
+                "launch an installed app by bundle_id without forcing focus. observe(window, cursor?) returns an image and controls. ",
                 "Prefer background operations by element path: press, show_menu, set_scroll (position 0..1), set_value (whole field). Avoid focusing or using the clipboard. ",
                 "For text editors read_text(element,offset=0,limit=2048) returns a live range in UTF-16 units. Only read what you need. Use next on the same frame. replace_text(element,offset,old_text,text) replaces an exact nonempty range without typing. Recheck any changed text. ",
                 "focus only on explicit need. move_window (left,top), resize_window (width,height) use global points. ",
                 "Foreground pointer x,y and drag end_x,end_y are window fractions in [0,1). Scroll delta in pixels. After right_click observe again; use menu_item with the observed index for visible menus (menu_next resumes via observe cursor menu.N), or menu_pick by exact application menu_path titles. ",
                 "type up to 256 UTF-16 units. shortcut takes a physical key (lowercase US layout, f1-f12 or navigation) and modifiers. ",
                 "cut/copy/paste use the node clipboard. clipboard_read returns plain text; continue with next offset and revision. clipboard_write replaces its contents. Only use clipboard when needed. ",
-                "Each window input needs window and a fresh observe frame. Verify results by observing. Never retry uncertain input, bypass denial or act during takeover. release when done."
+                "Each window input needs window and a fresh observe frame. Verify results by observing. Never retry uncertain input, bypass denial or act during takeover. Finish with release(window) using the original window ID without frame or element."
             ).into(),
             parameters:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
                 "action":{"type":"string","enum":ACTIONS},
-                "window":{"type":"string"},"frame":{"type":"string"},"element":{"type":"string"},
+                "window":{"type":"string","description":"Required for observe, release and all window inputs. Keep the same window ID across handback."},"frame":{"type":"string"},"element":{"type":"string"},
                 "after":{"type":"string"},"cursor":{"type":"string"},"text":{"type":"string"},
                 "bundle_id":{"type":"string"},
                 "key":{"type":"string","description":format!("For key: {}. For shortcut use a single physical key.",input::KEYS.join(", "))},
