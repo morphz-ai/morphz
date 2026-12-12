@@ -399,9 +399,12 @@ export function BrowserHost({
     };
   }, [desktop, page?.pageId]);
   const csrfToken = client.boot?.csrfToken;
+  const [bookmarksFailed, setBookmarksFailed] = useState(false);
+  const [retryBookmarks, setRetryBookmarks] = useState(0);
   const bookmarkCapability = !!client.boot?.capabilities.browserBookmarks;
   useEffect(() => {
     if (!activeView || page || artifact || !csrfToken) return;
+    setBookmarksFailed(false);
     if (!bookmarkCapability) {
       setStartBookmarks(
         (client.boot?.workspace.bookmarks ?? [])
@@ -416,11 +419,16 @@ export function BrowserHost({
       .then((rows) => {
         if (current) setStartBookmarks(rows.slice(0, 8));
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!current) return;
+        setStartBookmarks([]);
+        setBookmarksFailed(true);
+      });
     return () => {
       current = false;
     };
   }, [
+    retryBookmarks,
     activeView,
     !!page,
     !!artifact,
@@ -674,6 +682,12 @@ export function BrowserHost({
             title="网站地址 · ⌘L / Ctrl+L"
             autoFocus={!artifact}
             placeholder="输入网址"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            onFocus={(event) => {
+              if (!urlDirty.current) event.currentTarget.select();
+            }}
             value={url}
             onChange={(e) => {
               urlDirty.current = true;
@@ -684,6 +698,7 @@ export function BrowserHost({
               if (!urlDirty.current && page?.url) setURL(page.url);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 urlDirty.current = false;
@@ -887,6 +902,14 @@ export function BrowserHost({
               内置浏览器与 Agent 协助仅支持桌面端；在网页版中点击收藏或输入网址将在新标签页打开。
             </p>
           )}
+          {!artifact && bookmarksFailed && (
+            <div role="status" className="browser-bookmark-status">
+              常用收藏暂时无法读取
+              <Button size="sm" variant="secondary" onClick={() => setRetryBookmarks((n) => n + 1)}>
+                重试
+              </Button>
+            </div>
+          )}
           {!artifact && startBookmarks.length > 0 && (
             <div className="browser-start-bookmarks" aria-label="常用收藏">
               <div className="browser-start-bookmarks-label">常用收藏</div>
@@ -913,6 +936,7 @@ export function BrowserHost({
                       void start(b.url);
                     }}
                   >
+                    <Globe aria-hidden="true" />
                     <strong>{b.title}</strong>
                     <small>{b.url}</small>
                   </Button>

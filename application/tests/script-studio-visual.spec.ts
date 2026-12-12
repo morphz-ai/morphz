@@ -539,3 +539,20 @@ test("reviews, overview and renamed candidate retain meaningful titles and consi
   ).toBeLessThanOrEqual(820);
   await page.screenshot({ path: info.outputPath("overview-light.png") });
 });
+
+test("目录可直接查找折叠的角色和分场，清除搜索保留正在看的稿件", async ({
+  page,
+}) => {
+  await openCandidate(page);
+  const before = await page.locator(".script-candidate-body pre").innerText();
+  const search = page.getByRole("textbox", { name: "查找剧本目录" });
+  const results = page.locator(".script-nav-matches");
+  await search.fill("主角二");
+  await expect(results.getByRole("button", { name: "主角二" })).toBeVisible();
+  await search.fill("一场较长");
+  await expect(results).toContainText("分场 · 第一集");
+  await search.press("Escape");
+  await expect(results).toHaveCount(0);
+  await expect(search).toBeFocused();
+  await expect(page.locator(".script-candidate-body pre")).toHaveText(before);
+});

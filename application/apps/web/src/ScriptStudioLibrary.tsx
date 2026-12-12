@@ -1,4 +1,5 @@
-import { Clapperboard, Search, X } from "lucide-react";
+import { CollectionSearch } from "./CollectionSearch.js";
+import { Clapperboard } from "lucide-react";
 import { useLayoutEffect } from "react";
 import type { ScriptLibraryEntry } from "./platform-client.js";
 import { scriptDisplayTime } from "../../../packages/core/src/script-studio-presentation.js";
@@ -8,7 +9,7 @@ import type { WorkspaceClient } from "./client.js";
 import { useVisibleScriptOverview } from "./useVisibleScriptOverview.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { scriptLibraryEntryFromContent } from "./platform-workspace-view.js";
-import { Button, Input } from "./components/ui/index.js";
+import { Button } from "./components/ui/index.js";
 
 /** A view of this workspace's existing scripts, never a second object store. */
 export function ScriptStudioLibrary({
@@ -58,30 +59,19 @@ export function ScriptStudioLibrary({
   return (
     <div className="script-library">
       <div className="script-library-filters">
-        <div className="script-library-search">
-          <Search aria-hidden="true" />
-          <Input
-            unstyled
-            aria-label="查找剧本"
-            placeholder="查找剧本"
-            type="search"
-            value={query}
-            onChange={(event) => onQuery(event.target.value)}
-          />
-        </div>
-        <span role="status">{directory.count ?? matches.length} 部剧本</span>
-        {query && (
-          <Button
-            variant="ghost"
-            size="sm"
-            type="button"
-            className="text-button"
-            onClick={() => onQuery("")}
-          >
-            <X />
-            清除搜索
-          </Button>
-        )}
+        <CollectionSearch
+          type="search"
+          className="script-library-search"
+          label="查找剧本"
+          maxLength={200}
+          value={query}
+          onChange={onQuery}
+        />
+        <span role="status">
+          {directory.busy && !matches.length
+            ? "正在读取…"
+            : `${directory.count ?? matches.length} 部剧本`}
+        </span>
       </div>
       {directory.error && (
         <p className="script-error" role="alert">
@@ -172,6 +162,7 @@ function ScriptLibraryCard({
         type="button"
         className="script-library-card"
         data-production-id={p.id}
+        data-recent={p.id === lastOpenedId}
         aria-label={`打开剧本：${p.title}`}
         title={p.title}
         disabled={disabled}
@@ -195,7 +186,11 @@ function ScriptLibraryCard({
               ? `${episodes} 集 · ${scenes} 场`
               : "尚无分集或分场"
             : "\u00a0"}
-          {pending > 0 && <span>{pending} 个候选待决定</span>}
+          {pending > 0 && (
+            <span className="script-awaiting-choice">
+              {pending} 个候选待决定
+            </span>
+          )}
         </span>
         <span className="script-card-footer">
           <time dateTime={p.updatedAt}>{scriptDisplayTime(p.updatedAt)}</time>

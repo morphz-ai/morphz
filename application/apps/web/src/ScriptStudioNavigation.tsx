@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CollectionSearch } from "./CollectionSearch.js";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   BookOpen,
   ChevronRight,
@@ -23,6 +31,14 @@ export const scriptCreateLabels: Record<ScriptItem["kind"], string> = {
   character: "添加角色",
   setting: "添加设定",
   source: "添加参考资料",
+};
+const kindLabels = {
+  outline: "大纲",
+  episode: "分集",
+  scene: "分场",
+  setting: "设定",
+  character: "角色",
+  source: "资料",
 };
 const createKinds: ScriptItem["kind"][] = [
   "episode",
@@ -85,7 +101,18 @@ export function ScriptStudioNavigation({
   onCreate: (kind: ScriptItem["kind"], parentId?: string) => void;
   onNotice: (message: string) => void;
 }) {
-  const directory = scriptDirectory(items);
+  const directory = useMemo(() => scriptDirectory(items), [items]);
+  const episodeTitles = useMemo(
+    () =>
+      new Map(directory.episodes.map((episode) => [episode.id, episode.title])),
+    [directory],
+  );
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase();
+  const results = term
+    ? items.filter((item) => item.title.toLocaleLowerCase().includes(term))
+    : null;
+  useEffect(() => setQuery(""), [locationKey]);
   const storage = scopedStorage(storageScope);
   const id = useId();
   const nav = useRef<HTMLElement>(null);
@@ -104,6 +131,9 @@ export function ScriptStudioNavigation({
           : "people";
   const selectedParent = selected ? selected.parentId : null;
   const choose = (id?: string) => {
+    if (term && !compact)
+      nav.current?.querySelector("input")?.focus({ preventScroll: true });
+    setQuery("");
     onChoose(id);
     if (compact) onClose();
   };
@@ -231,6 +261,7 @@ export function ScriptStudioNavigation({
         className="script-outline"
         aria-label="剧本目录"
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
           if (
             event.key === "Escape" &&
             !event.defaultPrevented &&
@@ -300,133 +331,163 @@ export function ScriptStudioNavigation({
             }))}
           />
         </div>
-        <Button
-          unstyled
-          type="button"
-          className="script-tree-row script-overview-link"
-          aria-current={!selected ? "true" : undefined}
-          onClick={() => choose()}
-        >
-          <LayoutDashboard />
-          <span>概览</span>
-        </Button>
-        {group(
-          "outlines",
-          "全剧大纲",
-          <FileText />,
-          directory.outlines.length,
-          add("outline"),
-          directory.outlines.length ? (
-            directory.outlines.map((item) => (
-              <div key={item.id}>{row(item)}</div>
-            ))
-          ) : (
-            <p className="script-nav-empty">尚无全剧大纲</p>
-          ),
+        {(items.length > 1 || query) && (
+          <CollectionSearch
+            label="查找剧本目录"
+            placeholder="集、场次、角色…"
+            clearLabel="清除目录搜索"
+            value={query}
+            onChange={setQuery}
+          />
         )}
-        {group(
-          "episodes",
-          "分集剧本",
-          <Clapperboard />,
-          directory.episodes.length,
-          add("episode"),
-          <>
-            {directory.episodes.map((episode) => {
-              const scenes = directory.scenes.get(episode.id) ?? [];
-              const title = episode.title;
-              return (
-                <div key={episode.id} data-script-episode={episode.id}>
-                  <div
-                    className="script-nav-entry"
-                    data-contains-current={
-                      episode.id === itemId ||
-                      selectedParent === episode.id ||
-                      undefined
-                    }
-                  >
-                    <Button
-                      unstyled
-                      type="button"
-                      className="icon-button script-episode-toggle"
-                      aria-label="分场目录"
-                      title={`${collapsed[episode.id] ? "展开" : "收起"} ${title} 的分场`}
-                      aria-expanded={!collapsed[episode.id]}
-                      aria-controls={`${id}-${episode.id}`}
-                      onClick={() => toggle(episode.id)}
-                    >
-                      <ChevronRight className="script-chevron" />
-                    </Button>
-                    {row(episode)}
-                    {add("scene", episode.id)}
-                  </div>
-                  <div
-                    id={`${id}-${episode.id}`}
-                    hidden={!!collapsed[episode.id]}
-                    className="script-scene-list"
-                  >
-                    {scenes.length ? (
-                      scenes.map((scene) => (
-                        <div key={scene.id}>{row(scene)}</div>
-                      ))
-                    ) : (
-                      <p className="script-nav-empty">尚无分场</p>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            {!directory.episodes.length && (
-              <p className="script-nav-empty">从任意一集开始</p>
-            )}
-            {directory.unassigned.length > 0 && (
-              <div className="script-unassigned">
-                <span>待归属分场</span>
-                {directory.unassigned.map((scene) => (
-                  <div key={scene.id}>{row(scene)}</div>
-                ))}
+        {results ? (
+          <div className="script-nav-matches">
+            <p role="status" className="script-nav-empty">
+              {results.length ? `${results.length} 个匹配项` : "没有匹配的条目"}
+            </p>
+            {results.map((item) => (
+              <div key={item.id}>
+                <small>
+                  {kindLabels[item.kind]}
+                  {item.kind === "scene" &&
+                    item.parentId &&
+                    ` · ${episodeTitles.get(item.parentId) ?? "待归属"}`}
+                </small>
+                {row(item)}
               </div>
+            ))}
+          </div>
+        ) : (
+          <>
+            <Button
+              unstyled
+              type="button"
+              className="script-tree-row script-overview-link"
+              aria-current={!selected ? "true" : undefined}
+              onClick={() => choose()}
+            >
+              <LayoutDashboard />
+              <span>概览</span>
+            </Button>
+            {group(
+              "outlines",
+              "全剧大纲",
+              <FileText />,
+              directory.outlines.length,
+              add("outline"),
+              directory.outlines.length ? (
+                directory.outlines.map((item) => (
+                  <div key={item.id}>{row(item)}</div>
+                ))
+              ) : (
+                <p className="script-nav-empty">尚无全剧大纲</p>
+              ),
             )}
-          </>,
-        )}
-        {group(
-          "people",
-          "设定与角色",
-          <Users />,
-          directory.people.length,
-          <ComposerOptions
-            label="添加设定或角色"
-            menuLabel="设定与角色操作"
-            triggerIcon={<Plus />}
-            triggerClassName="icon-button script-nav-add"
-            below
-            options={["character", "setting"].map((kind) => ({
-              label: scriptCreateLabels[kind as ScriptItem["kind"]],
-              icon: <Users />,
-              disabled: !canWrite,
-              onSelect: () => onCreate(kind as ScriptItem["kind"]),
-            }))}
-          />,
-          directory.people.length ? (
-            directory.people.map((item) => (
-              <div key={item.id}>{row(item, true)}</div>
-            ))
-          ) : (
-            <p className="script-nav-empty">按创作需要随时补充</p>
-          ),
-        )}
-        {group(
-          "sources",
-          "参考资料",
-          <BookOpen />,
-          directory.sources.length,
-          add("source"),
-          directory.sources.length ? (
-            directory.sources.map((item) => (
-              <div key={item.id}>{row(item)}</div>
-            ))
-          ) : (
-            <p className="script-nav-empty">原作、调研与参考</p>
-          ),
+            {group(
+              "episodes",
+              "分集剧本",
+              <Clapperboard />,
+              directory.episodes.length,
+              add("episode"),
+              <>
+                {directory.episodes.map((episode) => {
+                  const scenes = directory.scenes.get(episode.id) ?? [];
+                  const title = episode.title;
+                  return (
+                    <div key={episode.id} data-script-episode={episode.id}>
+                      <div
+                        className="script-nav-entry"
+                        data-contains-current={
+                          episode.id === itemId ||
+                          selectedParent === episode.id ||
+                          undefined
+                        }
+                      >
+                        <Button
+                          unstyled
+                          type="button"
+                          className="icon-button script-episode-toggle"
+                          aria-label="分场目录"
+                          title={`${collapsed[episode.id] ? "展开" : "收起"} ${title} 的分场`}
+                          aria-expanded={!collapsed[episode.id]}
+                          aria-controls={`${id}-${episode.id}`}
+                          onClick={() => toggle(episode.id)}
+                        >
+                          <ChevronRight className="script-chevron" />
+                        </Button>
+                        {row(episode)}
+                        {add("scene", episode.id)}
+                      </div>
+                      <div
+                        id={`${id}-${episode.id}`}
+                        hidden={!!collapsed[episode.id]}
+                        className="script-scene-list"
+                      >
+                        {scenes.length ? (
+                          scenes.map((scene) => (
+                            <div key={scene.id}>{row(scene)}</div>
+                          ))
+                        ) : (
+                          <p className="script-nav-empty">尚无分场</p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {!directory.episodes.length && (
+                  <p className="script-nav-empty">从任意一集开始</p>
+                )}
+                {directory.unassigned.length > 0 && (
+                  <div className="script-unassigned">
+                    <span>待归属分场</span>
+                    {directory.unassigned.map((scene) => (
+                      <div key={scene.id}>{row(scene)}</div>
+                    ))}
+                  </div>
+                )}
+              </>,
+            )}
+            {group(
+              "people",
+              "设定与角色",
+              <Users />,
+              directory.people.length,
+              <ComposerOptions
+                label="添加设定或角色"
+                menuLabel="设定与角色操作"
+                triggerIcon={<Plus />}
+                triggerClassName="icon-button script-nav-add"
+                below
+                options={["character", "setting"].map((kind) => ({
+                  label: scriptCreateLabels[kind as ScriptItem["kind"]],
+                  icon: <Users />,
+                  disabled: !canWrite,
+                  onSelect: () => onCreate(kind as ScriptItem["kind"]),
+                }))}
+              />,
+              directory.people.length ? (
+                directory.people.map((item) => (
+                  <div key={item.id}>{row(item, true)}</div>
+                ))
+              ) : (
+                <p className="script-nav-empty">按创作需要随时补充</p>
+              ),
+            )}
+            {group(
+              "sources",
+              "参考资料",
+              <BookOpen />,
+              directory.sources.length,
+              add("source"),
+              directory.sources.length ? (
+                directory.sources.map((item) => (
+                  <div key={item.id}>{row(item)}</div>
+                ))
+              ) : (
+                <p className="script-nav-empty">原作、调研与参考</p>
+              ),
+            )}
+          </>
         )}
       </nav>
     </div>

@@ -17,6 +17,16 @@ test("Agent 代表 Human 创作时来源显示 Agent，不误认另一位 Human"
   const actors = viewModelFixture().state.actants;
   assert.equal(
     contentOrigin(
+      {
+        createdBy: { principalId: "local-owner", actantId: "morphz-agent" },
+        content: { kind: "publication" },
+      },
+      actors,
+    ),
+    "导入副本",
+  );
+  assert.equal(
+    contentOrigin(
       { createdBy: { principalId: "local-owner", actantId: "morphz-agent" } },
       actors,
     ),

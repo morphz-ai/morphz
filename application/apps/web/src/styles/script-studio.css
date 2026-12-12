@@ -155,24 +155,32 @@
   font-size: 12px;
 }
 .script-library-search {
-  position: relative;
-  display: flex;
-  align-items: center;
   width: min(100%, 280px);
   min-width: 0;
 }
-.script-library-search svg {
-  position: absolute;
-  left: 9px;
-  width: 15px;
-  height: 15px;
-  pointer-events: none;
-}
-.script-studio .script-library-search input[type="search"] {
-  width: 100%;
+.script-studio .collection-search input[type] {
   min-width: 0;
-  min-height: 34px;
-  padding-left: 30px;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+}
+.script-outline .collection-search {
+  width: 100%;
+  margin-block: 4px 10px;
+}
+.script-nav-matches > div {
+  padding-block: 4px;
+}
+.script-nav-matches > div > small {
+  display: block;
+  padding-inline: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--studio-ink-secondary);
+  font-size: var(--text-xs);
 }
 .script-library-list {
   display: grid;
@@ -234,7 +242,15 @@
 }
 .script-card-heading svg {
   margin-top: 3px;
-  color: var(--text-secondary);
+  color: var(--studio-accent);
+}
+.script-card-footer > span,
+.script-awaiting-choice {
+  font-weight: 600;
+  color: var(--studio-accent);
+}
+.script-studio .script-library-card[data-recent="true"] {
+  border-color: color-mix(in oklab, var(--studio-accent) 40%, var(--studio-border));
 }
 .script-card-meta {
   color: var(--text-secondary);

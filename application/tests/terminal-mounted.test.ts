@@ -43,7 +43,7 @@ function Frame(){
  return <div className="app" data-appearance={facts.appearance} data-accent={facts.accent} style={{height:'100dvh',display:'block',colorScheme:facts.appearance==='system'?'light dark':facts.appearance}}><Terminal client={client} instance={facts.instance} projectId="project-exact" conversationId="conversation-exact" active={facts.active} onContext={value=>events.push(['context',value])} onNotice={value=>events.push(['notice',value])}/></div>;
 }
 createRoot(document.getElementById('root')).render(<StrictMode><Frame/></StrictMode>);
-Reflect.set(window,'terminalFixture',{set:value=>api.set(value),wake,state:()=>({events:[...events],copied,feeds:feeds.size})});
+Reflect.set(window,'terminalFixture',{set:value=>api.set(value),wake,disconnect:()=>{for(const feed of feeds)feed.onerror?.();},state:()=>({events:[...events],copied,feeds:feeds.size})});
 `;
 
 test("mounted Terminal uses one Agent composer, compact stable copy feedback and bounded active-only reads", async (t) => {
@@ -106,6 +106,30 @@ test("mounted Terminal uses one Agent composer, compact stable copy feedback and
     page.getByRole("region", { name: "真实终端屏幕" }),
   ).toContainText("实际输出：中文");
   assert.equal(await page.locator(".terminal-app script").count(), 0);
+  const readsAndWrites = () =>
+    page.evaluate(() => {
+      const { events, feeds } = Reflect.get(window, "terminalFixture").state();
+      return {
+        feeds,
+        reads: events.filter(([kind]: string[]) => kind === "read").length,
+        writes: events.filter(
+          ([kind]: string[]) => kind === "command" || kind === "open",
+        ),
+      };
+    });
+  const original = await readsAndWrites();
+  await page.evaluate(() =>
+    Reflect.get(window, "terminalFixture").disconnect(),
+  );
+  const reconnect = page.getByRole("button", { name: "刷新核对" });
+  await reconnect.click();
+  await expect(reconnect).toBeHidden();
+  await expect
+    .poll(async () => (await readsAndWrites()).reads)
+    .toBeGreaterThan(original.reads);
+  const recovered = await readsAndWrites();
+  assert.equal(recovered.feeds, 1);
+  assert.deepEqual(recovered.writes, original.writes);
   const before = await page.locator(".terminal-toolbar").boundingBox();
   const copyBefore = await page
     .getByRole("button", { name: "复制当前屏幕文本" })

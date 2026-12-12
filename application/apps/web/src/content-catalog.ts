@@ -21,10 +21,13 @@ export function compareContent(
   );
 }
 export function contentOrigin(
-  a: Pick<Artifact, "createdBy"> & Partial<Pick<Artifact, "source">>,
+  a: Pick<Artifact, "createdBy"> &
+    Partial<Pick<Artifact, "source">> & {
+      content?: Pick<Artifact["content"], "kind">;
+    },
   actors: Workspace["actants"],
 ) {
-  if (a.source) return "导入副本";
+  if (a.source || a.content?.kind === "publication") return "导入副本";
   // Agent work records the initiating Human principal and the Agent actant.
   // Human attribution still requires both IDs to match.
   const author = actors.find(

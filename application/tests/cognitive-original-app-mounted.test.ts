@@ -133,6 +133,8 @@ test(
         });
         await dialog.waitFor();
         assert.ok((await dialog.textContent())?.includes("尚未接入应用"));
+        await dialog.getByRole("button", { name: "选择接入方式" }).click();
+        await dialog.getByRole("region", { name: "添加应用" }).waitFor();
         const opened = await report(page);
         for (const [key, bytes] of draftBytes)
           assert.equal(

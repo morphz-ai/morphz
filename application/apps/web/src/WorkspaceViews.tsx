@@ -1,3 +1,4 @@
+import { CollectionSearch } from "./CollectionSearch.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { scopedStorage } from "./client.js";
 import {
@@ -10,7 +11,7 @@ import { ProjectMenu, type ProjectAction } from "./ProjectManagement.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { createPortal } from "react-dom";
 import {
-  ArrowUpRight,
+  ArchiveRestore,
   Folder,
   Plus,
   Search,
@@ -19,7 +20,7 @@ import {
 } from "lucide-react";
 import { spaceKind, type Workspace } from "../../../packages/core/src/model.js";
 import type { PlatformContentCount } from "./platform-client.js";
-import { Button, Card, EmptyState, Input, Select } from "./components/ui/index.js";
+import { Button, Card, EmptyState, Select } from "./components/ui/index.js";
 const dateLabel = (value: string) =>
   new Date(value).toLocaleDateString("zh-CN", {
     month: "short",
@@ -125,17 +126,13 @@ export function ProjectDirectory({
             <div className="project-directory-wide">
               {scopeControl("项目范围")}
             </div>
-            <label className="search-field">
-              <Search />
-              <Input
-                unstyled
-                ref={searchInput}
-                aria-label="搜索项目"
-                value={query}
-                placeholder="搜索项目"
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
+            <CollectionSearch
+              label="搜索项目"
+              clearLabel="清除项目搜索"
+              inputRef={searchInput}
+              value={query}
+              onChange={setQuery}
+            />
             <div className="project-directory-wide">
               {sortControl("项目排序")}
             </div>
@@ -188,29 +185,37 @@ export function ProjectDirectory({
               key={p.id}
               className="project-card relative flex flex-col"
             >
-              <ProjectMenu project={p} onAction={onManage} />
               <Button
                 unstyled
-                className="project-card-open flex flex-col gap-2 w-full p-3.5 text-left rounded-card bg-transparent border-0"
+                className="project-card-open"
                 aria-label={`打开项目：${p.title}`}
+                title={p.title}
                 onClick={() => onOpen(p.id)}
               >
-                <span className="project-card-top flex items-center justify-between pr-8">
-                  <span className="project-folder inline-flex h-8 w-8 items-center justify-center rounded-control bg-brand-soft text-brand-strong">
-                    <Folder className="w-4 h-4" />
-                  </span>
-                  <ArrowUpRight className="w-4 h-4 text-muted-foreground opacity-60" />
-                </span>
-                <h2 className="text-[14px] font-semibold leading-snug text-foreground truncate pr-2">{p.title}</h2>
-                <p className="text-[12px] text-ink-secondary">
-                  {countsByProject.get(p.id) ?? 0} 项内容
-                  {todo ? " · " + todo + " 项待推进" : ""}
-                </p>
-                <span className="project-card-bottom inline-flex items-center gap-1.5 pt-1 text-[11px] text-muted-foreground tabular-nums">
-                  <Clock3 className="w-3.5 h-3.5" />
-                  {"最近活动 " + dateLabel(latest)}
+                <Folder className="project-folder" aria-hidden="true" />
+                <h2>{p.title}</h2>
+                <span className="project-card-facts">
+                  <span>{countsByProject.get(p.id) ?? 0} 项内容</span>
+                  {todo > 0 && <strong>{todo} 项待推进</strong>}
+                  <time dateTime={latest} title={new Date(latest).toLocaleString("zh-CN")}>
+                    <Clock3 aria-hidden="true" />
+                    {"最近活动 " + dateLabel(latest)}
+                  </time>
                 </span>
               </Button>
+              <div className="project-card-tools">
+                {status === "deleted" ? (
+                  <Button
+                    size="sm"
+                    aria-label={`恢复项目：${p.title}`}
+                    onClick={() => onManage(p, "restore")}
+                  >
+                    <ArchiveRestore className="size-4" />恢复
+                  </Button>
+                ) : (
+                  <ProjectMenu project={p} onAction={onManage} />
+                )}
+              </div>
             </Card>
           );
         })}

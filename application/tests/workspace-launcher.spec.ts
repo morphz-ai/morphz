@@ -469,3 +469,55 @@ test("长标题、亮暗与窄窗下分区和内容入口清楚可达", async ({
     }
   }
 });
+
+test("查找应用和清除筛选保持启动台的原有应用和顺序", async ({ page }) => {
+  await setup(page);
+  await home(page);
+  const search = page.getByRole("textbox", { name: "查找应用" });
+  const apps = page
+    .getByRole("list", { name: "应用列表" })
+    .getByRole("listitem");
+  await expect(apps.first()).toBeVisible();
+  const before = await apps.allTextContents();
+  await search.fill("剧本工作室");
+  await expect(apps).toHaveCount(1);
+  await expect(apps).toContainText("剧本工作室");
+  await search.fill("TEST-No-Such-Application");
+  await expect(page.getByText("未找到匹配的应用")).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toBeFocused();
+  await expect(apps).toHaveText(before);
+});
+
+test("写作目录按标题跨页查找，保留项目边界和当前文稿", async ({ page }) => {
+  const { source, desk, prefix } = await setup(page);
+  const first = prefix + " 拂晓";
+  await seed(source, desk.id, first);
+  for (let i = 0; i < 20; i++) await seed(source, desk.id, prefix + " 稿 " + i);
+  const other = randomUUID();
+  await source.createProject(prefix + " 其他项目", randomUUID(), other);
+  await seed(source, other, first + " 其他项目");
+  await home(page);
+  await page
+    .locator(".application-grid")
+    .getByRole("button", { name: /^写作 / })
+    .first()
+    .click();
+  const title = page.getByLabel("文稿标题", { exact: true });
+  await title.fill(prefix + " 正在写");
+  await page.locator("#documents").click();
+  const rows = page.locator("#library-items .library-item");
+  await expect(rows).toHaveCount(20);
+  await expect(rows.filter({ hasText: first })).toHaveCount(0);
+  const search = page.getByLabel("查找文稿");
+  await search.fill(first);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator(".name")).toHaveText(first);
+  await expect(page.locator("#more-documents")).toBeHidden();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(rows).toHaveCount(20);
+  await search.press("Escape");
+  await expect(page.locator("#library")).toBeHidden();
+  await expect(title).toHaveValue(prefix + " 正在写");
+});

@@ -111,8 +111,8 @@ function renderExtraDefs(identity: ApplicationIdentity, p: (name: string) => str
           </linearGradient>
           <linearGradient id={p("front")} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="#ffffff" />
-            <stop offset="0.5" stopColor="#effff5" />
-            <stop offset="1" stopColor="#b3f6d7" />
+            <stop offset="0.5" stopColor="#8ef7d9" />
+            <stop offset="1" stopColor="#2cd3aa" />
           </linearGradient>
         </>
       );
@@ -135,7 +135,7 @@ function renderExtraDefs(identity: ApplicationIdentity, p: (name: string) => str
           <linearGradient id={p("current")} x1="0" y1="0.5" x2="1" y2="0.5">
             <stop offset="0" stopColor="#70edff" />
             <stop offset="0.5" stopColor="#bfffff" />
-            <stop offset="1" stopColor="#53ffc0" />
+            <stop offset="1" stopColor="#aaff92" />
           </linearGradient>
         </>
       );
@@ -223,7 +223,12 @@ function renderExtraDefs(identity: ApplicationIdentity, p: (name: string) => str
         </>
       );
     case "inbox":
-      return null;
+      return (
+        <linearGradient id={p("progress")} x1="0" y1="0" x2=".65" y2="1">
+          <stop offset="0" stopColor="#fff2c8" />
+          <stop offset="1" stopColor="#ff98af" />
+        </linearGradient>
+      );
   }
 }
 
@@ -256,45 +261,23 @@ function renderForeground(identity: ApplicationIdentity, p: (name: string) => st
     case "inbox":
       return (
         <g filter={`url(#${p("lift")})`}>
-          <path d="M99.3 58A36 36 0 1 1 81 32.25" stroke="#ffd4c3" strokeWidth="11" />
-          <path d="M99.3 58A36 36 0 1 1 81 32.25" stroke={`url(#${p("pearl")})`} strokeWidth="10" />
-          <path d="M45 62L59 76L99.5 34" stroke="#ffdacf" strokeWidth="12" />
-          <path d="M45 62L59 76L99.5 34" stroke="#ffffff" strokeWidth="11" />
+          <path d="M102 65A39 39 0 1 1 77 27" stroke={`url(#${p("progress")})`} strokeWidth="10" />
+          <path d="M40 66L57 82L104 32" stroke={`url(#${p("pearl")})`} strokeWidth="13" />
         </g>
       );
     case "objects":
       return (
-        <>
-          <g transform="translate(0 37)">
-            <g filter={`url(#${p("lift")})`}>
-              <path
-                d="M22 41L58 24Q64 21 70 24L106 41Q114 45 106 49L70 66Q64 69 58 66L22 49Q14 45 22 41Z"
-                fill={`url(#${p("page-a")})`}
-                stroke="#d5eaff"
-                strokeWidth="1.2"
-              />
-            </g>
+        <g filter={`url(#${p("lift")})`}>
+          <rect x="23" y="27" width="66" height="75" rx="9" transform="rotate(-14 56 64)" fill={`url(#${p("page-b")})`} />
+          <rect x="33" y="20" width="67" height="80" rx="10" fill="#bdf7ff" />
+          <g transform="rotate(11 69 68)">
+            <rect x="36" y="28" width="68" height="80" rx="10" fill={`url(#${p("page-c")})`} />
+            <rect x="43" y="35" width="54" height="43" rx="6" fill={`url(#${p("page-a")})`} />
+            <circle cx="83" cy="47" r="6" fill="#fff8b1" />
+            <path d="M43 67L56 55Q58 53 60 55L69 65L76 59Q78 57 80 59L97 73Q97 78 91 78H49Q43 78 43 72Z" fill="#eef4ff" />
+            <path d="M47 90H76" stroke="#695ae5" strokeWidth="5" />
           </g>
-          <g transform="translate(0 19)">
-            <g filter={`url(#${p("lift")})`}>
-              <path
-                d="M22 41L58 24Q64 21 70 24L106 41Q114 45 106 49L70 66Q64 69 58 66L22 49Q14 45 22 41Z"
-                fill={`url(#${p("page-b")})`}
-                stroke="#d5eaff"
-                strokeWidth="1.2"
-              />
-            </g>
-          </g>
-          <g filter={`url(#${p("lift")})`}>
-            <path
-              d="M22 41L58 24Q64 21 70 24L106 41Q114 45 106 49L70 66Q64 69 58 66L22 49Q14 45 22 41Z"
-              fill={`url(#${p("page-c")})`}
-              stroke="#ffffff"
-              strokeWidth="1.2"
-            />
-          </g>
-          <path d="M47 45L66 36M57 50L70 44" stroke="#7764ef" strokeWidth="4.3" />
-        </>
+        </g>
       );
     case "projects":
       return (
@@ -306,7 +289,7 @@ function renderForeground(identity: ApplicationIdentity, p: (name: string) => st
             strokeWidth="1"
           />
           <g transform="rotate(-6 64 63)">
-            <rect x="28" y="43" width="71" height="47" rx="5" fill="#62e2be" />
+            <rect x="28" y="43" width="71" height="47" rx="5" fill="#ffcf70" />
           </g>
           <g filter={`url(#${p("fold")})`}>
             <rect x="26" y="46" width="76" height="39" rx="4" fill="#f5fff9" />
@@ -341,8 +324,8 @@ function renderForeground(identity: ApplicationIdentity, p: (name: string) => st
             <circle cx="36" cy="35" r="3.1" fill="#ffcb66" />
             <circle cx="46" cy="35" r="3.1" fill="#61de9e" />
           </g>
-          <path d="M37 57L55 73L37 89" stroke="#f7fbff" strokeWidth="8.7" />
-          <path d="M66 89H91" stroke="#63ffcd" strokeWidth="8.3" />
+          <path d="M33 56L54 73L33 90" stroke="#ddf5ff" strokeWidth="10" />
+          <path d="M68 89H93" stroke="#63ffcd" strokeWidth="10" />
         </>
       );
     case "monitor":
@@ -355,12 +338,12 @@ function renderForeground(identity: ApplicationIdentity, p: (name: string) => st
           <path d="M78 17V111M17 78H111" opacity="0.17" stroke="#6ef8f4" strokeWidth="1" />
           <path d="M92 17V111M17 92H111" opacity="0.17" stroke="#6ef8f4" strokeWidth="1" />
           <path d="M106 17V111M17 106H111" opacity="0.17" stroke="#6ef8f4" strokeWidth="1" />
-          <path d="M14 71H31L43 49L56 94L72 28L84 71L92 58H110V112H14Z" fill={`url(#${p("signal")})`} />
+          <path d="M14 75C27 75 26 44 37 44S47 90 58 90S72 29 84 29S93 68 110 68V112H14Z" fill={`url(#${p("signal")})`} />
           <g filter={`url(#${p("lift")})`}>
-            <path d="M14 71H31L43 49L56 94L72 28L84 71L92 58H110" opacity="0.55" stroke="#016473" strokeWidth="10" />
-            <path d="M14 71H31L43 49L56 94L72 28L84 71L92 58H110" stroke={`url(#${p("current")})`} strokeWidth="6.6" />
+            <path d="M14 75C27 75 26 44 37 44S47 90 58 90S72 29 84 29S93 68 110 68" opacity="0.55" stroke="#016473" strokeWidth="10" />
+            <path d="M14 75C27 75 26 44 37 44S47 90 58 90S72 29 84 29S93 68 110 68" stroke={`url(#${p("current")})`} strokeWidth="6.6" />
           </g>
-          <circle cx="110" cy="58" r="6.4" fill="#ffffff" stroke="#49ffcb" strokeWidth="2" />
+          <circle cx="110" cy="68" r="6.4" fill="#ffffff" stroke="#49ffcb" strokeWidth="2" />
         </>
       );
     case "cognition":
@@ -564,6 +547,9 @@ export function renderApplicationEmblemSvg({
   paintPrefix: string;
 }) {
   const spec = EMBLEM_SPECS[identity];
+  // Keep the original dialogue painting. The other glyphs need a deeper
+  // midtone to stay legible against the highlight at Dock scale.
+  const inset = identity !== "dialogue";
   const p = (name: string) => `${paintPrefix}-${name}`;
   return (
     <svg
@@ -636,6 +622,13 @@ export function renderApplicationEmblemSvg({
             <stop offset="1" stopColor="#e5f0ff" />
           </linearGradient>
         )}
+        {inset && (
+          <linearGradient id={p("depth")} x1=".15" y1="0" x2=".6" y2="1">
+            <stop offset="0" stopColor="#131932" stopOpacity="0.08" />
+            <stop offset=".6" stopColor="#0d0926" stopOpacity="0.47" />
+            <stop offset="1" stopColor="#0d0926" stopOpacity="0.08" />
+          </linearGradient>
+        )}
         {renderExtraDefs(identity, p)}
       </defs>
       <g clipPath={`url(#${p("tile")})`}>
@@ -643,8 +636,9 @@ export function renderApplicationEmblemSvg({
         <path d={SQUIRCLE_PATH} fill={`url(#${p("sun")})`} />
         <path d={SQUIRCLE_PATH} fill={`url(#${p("bounce")})`} />
         <path d={SQUIRCLE_PATH} fill={`url(#${p("edge")})`} />
+        {inset && <path d={SQUIRCLE_PATH} fill={`url(#${p("depth")})`} />}
         {renderForeground(identity, p)}
-        <path d={SQUIRCLE_PATH} stroke={`url(#${p("rim")})`} strokeWidth="2.5" />
+        <path d={SQUIRCLE_PATH} stroke={`url(#${p("rim")})`} strokeWidth={inset ? 4 : 2.5} />
       </g>
     </svg>
   );

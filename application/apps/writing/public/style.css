@@ -436,6 +436,21 @@ dialog::backdrop {
   flex-wrap: wrap;
   margin-bottom: 12px;
 }
+#library-search {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-block: 2px 10px;
+  caret-color: var(--accent);
+}
+.library-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(44dvh, 440px);
+  scrollbar-gutter: stable;
+}
 .library-list li {
   border-bottom: 1px solid var(--line);
 }
@@ -459,6 +474,8 @@ dialog::backdrop {
 }
 .library-item[aria-current="true"] {
   color: var(--accent);
+  background: var(--accent-wash);
+  font-weight: 600;
 }
 #more-documents {
   margin-top: 7px;

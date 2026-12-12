@@ -223,21 +223,55 @@ export function mountWriting({
     return { ...saved.record, text };
   }
 
-  async function openLibrary() {
-    $("library").showModal();
+  let searchDelay;
+  function resetDirectory(query = "") {
+    clearTimeout(searchDelay);
+    directory = { next: null, loading: false, query };
     $("library-items").replaceChildren();
-    directory = { next: null, loading: false };
+    $("more-documents").hidden = true;
+    setStatus("library-status", "正在读取文稿…");
+  }
+
+  async function openLibrary() {
+    $("library-search").hidden = !db.titleSearch;
+    $("library-search").value = "";
+    resetDirectory();
+    $("library").showModal();
+    if (db.titleSearch) $("library-search").focus();
     await listDocuments();
   }
 
+  const filterLibrary = (event) => {
+    resetDirectory(event.target.value.trim());
+    if (!event.isComposing) searchDelay = setTimeout(listDocuments, 180);
+  };
+  $("library-search").addEventListener("input", filterLibrary);
+  $("library-search").addEventListener("compositionend", filterLibrary);
+  $("library-search").addEventListener("keydown", (event) => {
+    if (event.isComposing || event.key !== "Escape" || !event.target.value)
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.target.value = "";
+    resetDirectory();
+    void listDocuments();
+  });
+  $("library").addEventListener("close", () => {
+    if ($("library").open) return;
+    clearTimeout(searchDelay);
+    directory = null;
+  });
+
   async function listDocuments() {
     const page = directory;
-    if (page.loading) return;
+    if (!page || page.loading || !$("library").open || lifetime.signal.aborted)
+      return;
     page.loading = true;
     $("more-documents").disabled = true;
     try {
-      const result = await db.list(page.next);
-      if (directory !== page || !$("library").open) return;
+      const result = await db.list(page.next, 20, page.query);
+      if (directory !== page || !$("library").open || lifetime.signal.aborted)
+        return;
       page.next = result.next;
       for (const entry of result.entries) {
         const li = document.createElement("li");
@@ -246,11 +280,13 @@ export function mountWriting({
         item.setAttribute("aria-current", String(entry.id === current?.id));
         const name = document.createElement("span");
         name.className = "name";
-        name.textContent = entry.title;
+        name.textContent = entry.title || "未命名文稿";
+        item.title = name.textContent;
         const time = document.createElement("time");
         const modified = entry.modifiedAt ?? entry.updatedAt;
         time.dateTime = new Date(modified).toISOString();
         time.textContent = dateFormat.format(modified);
+        time.title = new Date(modified).toLocaleString("zh-CN");
         item.append(name, time);
         item.addEventListener("click", () =>
           withLibrary(async () => {
@@ -267,16 +303,25 @@ export function mountWriting({
         li.append(item);
         $("library-items").append(li);
       }
+      $("more-documents").textContent = "查看更多文稿";
       $("more-documents").hidden = !page.next;
       setStatus(
         "library-status",
-        $("library-items").childElementCount ? "" : "还没有保存的文稿",
+        $("library-items").childElementCount
+          ? ""
+          : page.query
+            ? "没有匹配的文稿"
+            : "还没有保存的文稿",
       );
     } catch {
-      setStatus("library-status", "暂时无法读取文稿目录。");
+      if (directory === page && $("library").open) {
+        setStatus("library-status", "暂时无法读取文稿目录。");
+        $("more-documents").textContent = "重试";
+        $("more-documents").hidden = false;
+      }
     } finally {
       page.loading = false;
-      $("more-documents").disabled = false;
+      if (directory === page) $("more-documents").disabled = false;
     }
   }
 
@@ -958,6 +1003,7 @@ export function mountWriting({
   return {
     suspend,
     close() {
+      clearTimeout(searchDelay);
       lifetime.abort();
       suspend();
       void Promise.resolve(savePromise).finally(() => db?.close());

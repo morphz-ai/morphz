@@ -1,3 +1,4 @@
+import { CollectionSearch } from "./CollectionSearch.js";
 import {
   lazy,
   memo,
@@ -226,19 +227,18 @@ export function Reader(props: ReaderProps) {
           <BookOpen />
           阅读
         </h2>
-        <label className="reader-library-search">
-          <Search />
-          <Input
-            unstyled
-            type="search"
-            aria-label="查找读物"
-            placeholder="按书名查找"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-        <span className="reader-library-count">
-          {directory.count ?? books.length} 份读物
+        <CollectionSearch
+          type="search"
+          className="reader-library-search"
+          label="查找读物"
+          placeholder="按书名查找"
+          value={query}
+          clearLabel="清除书库搜索"
+          onChange={setQuery}
+          maxLength={200}
+        />
+        <span className="reader-library-count" role="status">
+          {directory.busy && !books.length ? "正在读取…" : `${directory.count ?? books.length} 份读物`}
         </span>
         <Button
           variant="primary"
@@ -323,6 +323,8 @@ export function Reader(props: ReaderProps) {
                 unstyled
                 onClick={() => onOpen(a.id)}
                 aria-label={`阅读：${a.title}`}
+                title={a.title}
+                data-format={label}
               >
                 <span className="reader-book-spine">
                   <BookOpen />
@@ -495,6 +497,25 @@ function ReadingBook({
   const [panel, setPanel] = useState<"contents" | "marks" | "settings" | null>(
     null,
   );
+  const [contentsQuery, setContentsQuery] = useState("");
+  const chapterTerm = contentsQuery.trim().toLocaleLowerCase();
+  const chapters = panel === "contents" && chapterTerm
+    ? sections.filter((s) => s.title.toLocaleLowerCase().includes(chapterTerm))
+    : sections;
+  useLayoutEffect(() => {
+    if (panel !== "contents") {
+      setContentsQuery("");
+      return;
+    }
+    // Only move the directory. Scrolling an ancestor can move the reading page.
+    const list = marksPanel.current?.querySelector("nav");
+    if (!list || !active) return;
+    const row = list.querySelector<HTMLElement>('[aria-current="location"]');
+    list.scrollTop = row && !chapterTerm
+      ? row.getBoundingClientRect().top - list.getBoundingClientRect().top +
+        list.scrollTop - (list.clientHeight - row.offsetHeight) / 2
+      : 0;
+  }, [panel, active, sectionId, chapterTerm, sections]);
   useLayoutEffect(() => {
     // Pagination geometry belongs to the committed list, not a pending React
     // state update. A frame/ResizeObserver can otherwise see the empty panel
@@ -2018,7 +2039,8 @@ function ReadingBook({
           onClick={() => {
             const next = !findOpen;
             setFindOpen(next);
-            if (next) requestAnimationFrame(() => findInputRef.current?.focus());
+            if (next)
+              requestAnimationFrame(() => findInputRef.current?.focus());
           }}
         >
           <Search />
@@ -2120,6 +2142,7 @@ function ReadingBook({
           <aside
             ref={marksPanel}
             className="reader-panel"
+            data-panel={panel}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
@@ -2153,22 +2176,37 @@ function ReadingBook({
               </Button>
             </div>
             {panel === "contents" && (
-              <nav>
-                {sections.map((s) => (
-                  <Button
-                    unstyled
-                    key={s.id}
-                    aria-current={
-                      s.id === readingBaseSection(sectionId)
-                        ? "location"
-                        : undefined
-                    }
-                    onClick={() => changeSection(s.id)}
-                  >
-                    {s.title}
-                  </Button>
-                ))}
-              </nav>
+              <>
+                {sections.length > 1 && (
+                  <CollectionSearch
+                    label="查找章节"
+                    value={contentsQuery}
+                    onChange={setContentsQuery}
+                    clearLabel="清除章节搜索"
+                  />
+                )}
+                <nav>
+                  {chapters.map((s) => (
+                    <Button
+                      unstyled
+                      key={s.id}
+                      aria-current={
+                        s.id === readingBaseSection(sectionId)
+                          ? "location"
+                          : undefined
+                      }
+                      onClick={() => changeSection(s.id)}
+                    >
+                      {s.title}
+                    </Button>
+                  ))}
+                  {chapterTerm && !chapters.length && (
+                    <p className="reader-no-section" role="status">
+                      没有匹配的章节
+                    </p>
+                  )}
+                </nav>
+              </>
             )}
             {panel === "marks" && (
               <div className="reader-mark-list">
@@ -2212,7 +2250,11 @@ function ReadingBook({
                 {marksError && (
                   <p role="alert">
                     {marksError}{" "}
-                    <Button variant="secondary" size="xs" onClick={refreshMarks}>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={refreshMarks}
+                    >
                       重试读取
                     </Button>
                   </p>
@@ -2339,7 +2381,11 @@ function ReadingBook({
                   </Select>
                 </label>
                 {isPdf && (
-                  <div className="reader-pdf-zoom" role="group" aria-label="页面缩放">
+                  <div
+                    className="reader-pdf-zoom"
+                    role="group"
+                    aria-label="页面缩放"
+                  >
                     <span>页面缩放</span>
                     <div className="reader-pdf-zoom-actions">
                       <Button
@@ -2504,7 +2550,11 @@ function ReadingBook({
             {error ? (
               <div className="reader-empty" role="alert">
                 <p>{error}</p>
-                <Button variant="secondary" size="sm" onClick={() => setRetry((n) => n + 1)}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setRetry((n) => n + 1)}
+                >
                   重试读取
                 </Button>
               </div>
@@ -2750,9 +2800,16 @@ function ReadingBook({
                       </Button>
                     ))}
                   </span>
-                  <span className="reader-selection-divider" aria-hidden="true" />
+                  <span
+                    className="reader-selection-divider"
+                    aria-hidden="true"
+                  />
                   {(mark.kind === "note" || mark.note) && (
-                    <Button unstyled disabled={busy} onClick={() => setEditing(mark)}>
+                    <Button
+                      unstyled
+                      disabled={busy}
+                      onClick={() => setEditing(mark)}
+                    >
                       <Pencil />
                       编辑批注
                     </Button>
@@ -2844,7 +2901,10 @@ function ReadingBook({
                       ))}
                     </span>
                   )}
-                  <span className="reader-selection-divider" aria-hidden="true" />
+                  <span
+                    className="reader-selection-divider"
+                    aria-hidden="true"
+                  />
                 </>
               )}
               {!selectedMarks.some((m) => m.kind === "note" || m.note) && (
@@ -2887,7 +2947,10 @@ function ReadingBook({
               )}
             </div>
             <div className="reader-selection-row reader-selection-ai-row">
-              <Sparkles className="reader-selection-ai-icon" aria-hidden="true" />
+              <Sparkles
+                className="reader-selection-ai-icon"
+                aria-hidden="true"
+              />
               <Button
                 unstyled
                 title="解释选文"

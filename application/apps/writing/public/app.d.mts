@@ -32,9 +32,11 @@ export type WritingRequest = {
 export type WritingFrame = { id: string; type: string; error?: string };
 export type WritingStore = {
   close(): void;
+  titleSearch?: boolean;
   list(
     after: { key: string; contentId: string } | null,
     count?: number,
+    query?: string,
   ): Promise<{
     entries: WritingRecord[];
     next: { key: string; contentId: string } | null;

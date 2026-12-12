@@ -34,7 +34,7 @@ import {
   applicationCall,
   subscribeMonitorEvents,
 } from "../../application-transport.js";
-import { Button, Input, Select } from "../../components/ui/index.js";
+import { Button, Input, Select, TabsList, TabsTrigger } from "../../components/ui/index.js";
 import {
   buildForceGraphData,
   computeNeighborhood,
@@ -308,6 +308,23 @@ export function CognitionView({
   const loadAbortRef = useRef<AbortController | null>(null);
   const frameAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const dismissSearch = useCallback(() => {
+    searchAbortRef.current?.abort();
+    setSearchOpen(false);
+    setSearching(false);
+    setLoadingMoreSearch(false);
+    setSearchPage(null);
+    setSearchError("");
+  }, []);
+  const [searchError, setSearchError] = useState("");
+  const dismissInspector = () => {
+    frameAbortRef.current?.abort();
+    setFrameLoading(false);
+    setSelectedId(null);
+    setSelectedObsNode(null);
+    setFrameDetail(null);
+  };
   const txDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasMissedCommitRef = useRef(false);
   const hasLoadedRef = useRef(false);
@@ -392,8 +409,9 @@ export function CognitionView({
     setSelectedId(null);
     setSelectedObsNode(null);
     setFrameDetail(null);
-    setSearchOpen(false);
-    setSearchPage(null);
+    dismissSearch();
+    setSearchText("");
+    setSearchScope("all");
     setFilterMode("all");
     setSessionFilter("all");
   }, [projectId]);
@@ -404,7 +422,8 @@ export function CognitionView({
       fgRef.current?.pauseAnimation();
       loadAbortRef.current?.abort();
       frameAbortRef.current?.abort();
-      searchAbortRef.current?.abort();
+      dismissSearch();
+      setFrameLoading(false);
       if (txDebounceRef.current) {
         clearTimeout(txDebounceRef.current);
         txDebounceRef.current = null;
@@ -440,6 +459,8 @@ export function CognitionView({
 
     return () => {
       dispose();
+      frameAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
       loadAbortRef.current?.abort();
       if (txDebounceRef.current) {
         clearTimeout(txDebounceRef.current);
@@ -970,8 +991,10 @@ export function CognitionView({
       searchAbortRef.current = ac;
       const targetScope = opts?.scope ?? searchScope;
       setSearchOpen(true);
-      if (opts?.append) setLoadingMoreSearch(true);
-      else setSearching(true);
+      setSearchError("");
+      if (!opts?.append) setSearchPage(null);
+      setLoadingMoreSearch(Boolean(opts?.append));
+      setSearching(!opts?.append);
       try {
         const page = (await applicationCall(
           "cognition.search",
@@ -1004,7 +1027,7 @@ export function CognitionView({
           error instanceof Error && error.message
             ? error.message
             : "检索认知历史失败。";
-        onNotice(msg);
+        setSearchError(msg);
       } finally {
         if (!ac.signal.aborted) {
           setSearching(false);
@@ -1012,11 +1035,11 @@ export function CognitionView({
         }
       }
     },
-    [onNotice, projectId, searchScope, searchText],
+    [projectId, searchScope, searchText],
   );
 
   const handleSelectSearchHit = (hit: CognitionSearchHit) => {
-    setSearchOpen(false);
+    dismissSearch();
     const fg = fgRef.current;
     if (fg) {
       const match = fg
@@ -1098,6 +1121,20 @@ export function CognitionView({
       className="cognition-app"
       ref={containerRef}
       data-testid="cognition-view"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || event.defaultPrevented) return;
+        if (searchOpen) {
+          dismissSearch();
+          searchInput.current?.focus();
+        } else if (event.target === searchInput.current && searchText) {
+          setSearchText("");
+        } else if (selectedId) {
+          dismissInspector();
+          searchInput.current?.focus();
+        } else return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
     >
       {/* force-graph 活体物理星图舞台 */}
       <div
@@ -1152,33 +1189,29 @@ export function CognitionView({
         </div>
 
         <div className="cognition-hud-controls">
-          <div className="cognition-segmented" role="tablist" aria-label="图谱视角筛选">
-            {(
-              [
-                { id: "all", label: "全部" },
-                { id: "protected", label: "核心" },
-                { id: "frames", label: "认知" },
-                { id: "connected", label: "脉络" },
-              ] as const
-            ).map((item) => (
-              <Button
-                unstyled
+          <TabsList unstyled className="cognition-segmented" aria-label="图谱视角筛选">
+            {([
+              { id: "all", label: "全部" },
+              { id: "protected", label: "核心" },
+              { id: "frames", label: "认知" },
+              { id: "connected", label: "脉络" },
+            ] as const).map((item) => (
+              <TabsTrigger
                 key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={filterMode === item.id}
+                unstyled
+                active={filterMode === item.id}
+                tabIndex={filterMode === item.id ? 0 : -1}
                 className={filterMode === item.id ? "is-active" : undefined}
                 onClick={() => setFilterMode(item.id)}
               >
                 {item.label}
-              </Button>
+              </TabsTrigger>
             ))}
-          </div>
+          </TabsList>
 
           {snapshot && snapshot.sessions.length > 1 ? (
             <div className="cognition-select-wrap">
-              <Select
-                unstyled
+              <Select unstyled
                 className="cognition-session-select"
                 aria-label="按来源会话筛选"
                 value={sessionFilter}
@@ -1201,22 +1234,20 @@ export function CognitionView({
 
           <div className="cognition-search-wrap">
             <Search size={13} className="cognition-search-icon" aria-hidden="true" />
-            <Input
-              unstyled
+            <Input unstyled
+              ref={searchInput}
+              maxLength={200}
               type="search"
               className="cognition-search-input"
               placeholder="搜索认知或沉淀历史…"
               aria-label="搜索认知"
               value={searchText}
               onChange={(e) => {
+                dismissSearch();
                 setSearchText(e.target.value);
-                if (!e.target.value.trim()) {
-                  setSearchOpen(false);
-                  setSearchPage(null);
-                }
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && searchText.trim()) {
+                if (!e.nativeEvent.isComposing && e.key === "Enter" && searchText.trim()) {
                   e.preventDefault();
                   void runRecallSearch();
                 }
@@ -1265,10 +1296,10 @@ export function CognitionView({
                   { id: "retired", label: "已沉淀" },
                 ] as const
               ).map((scopeItem) => (
-                <Button
-                  unstyled
+                <Button size="xs"
                   key={scopeItem.id}
                   type="button"
+                  aria-pressed={searchScope === scopeItem.id}
                   className={searchScope === scopeItem.id ? "is-active" : undefined}
                   onClick={() => {
                     setSearchScope(scopeItem.id);
@@ -1279,30 +1310,31 @@ export function CognitionView({
                 </Button>
               ))}
             </div>
-            <Button
-              variant="ghost"
-              size="icon-xs"
+            <Button size="xs"
               type="button"
               className="cognition-close-icon"
               aria-label="关闭检索结果"
-              onClick={() => setSearchOpen(false)}
+              onClick={() => {
+                dismissSearch();
+                searchInput.current?.focus();
+              }}
             >
               <X size={14} />
             </Button>
           </div>
-          <div className="cognition-search-results">
+          <div className="cognition-search-results" aria-busy={searching || loadingMoreSearch}>
+            {searchError && <p role="alert" className="cognition-search-empty">{searchError}</p>}
             {searching ? (
               <div className="cognition-search-empty">正在检索认知索引…</div>
-            ) : !searchPage || searchPage.hits.length === 0 ? (
+            ) : searchError && !searchPage ? null : !searchPage || searchPage.hits.length === 0 ? (
               <div className="cognition-search-empty">未找到匹配的认知记录</div>
             ) : (
               <>
                 {searchPage.hits.map((hit) => (
                   <Button
-                    unstyled
                     key={hit.frameId}
                     type="button"
-                    className="cognition-search-hit"
+                    className="cognition-search-hit h-auto whitespace-normal"
                     onClick={() => handleSelectSearchHit(hit)}
                   >
                     <div className="cognition-search-hit-top">
@@ -1412,18 +1444,14 @@ export function CognitionView({
       {/* 左下角：缩放控制 + 有界上限档位 + 极简图例 */}
       <div className="cognition-hud-bottom">
         <div className="cognition-zoom-controls" role="group" aria-label="画布缩放控制">
-          <Button
-            variant="ghost"
-            size="xs"
+          <Button size="xs"
             type="button"
             aria-label="缩小"
             onClick={() => zoomAt(0.78)}
           >
             <Minus size={14} />
           </Button>
-          <Button
-            variant="ghost"
-            size="xs"
+          <Button size="xs"
             type="button"
             aria-label="适应画面"
             onClick={handleFitView}
@@ -1431,9 +1459,7 @@ export function CognitionView({
             <Maximize2 size={13} />
             <span>适应</span>
           </Button>
-          <Button
-            variant="ghost"
-            size="xs"
+          <Button size="xs"
             type="button"
             aria-label="放大"
             onClick={() => zoomAt(1.28)}
@@ -1448,10 +1474,10 @@ export function CognitionView({
               视图 {snapshot.stats.displayedNodes}/{snapshot.stats.activeFrames}
             </span>
             {([120, 240, 480] as const).map((preset) => (
-              <Button
-                unstyled
+              <Button size="xs"
                 key={preset}
                 type="button"
+                aria-pressed={limit === preset}
                 className={limit === preset ? "is-active" : undefined}
                 onClick={() => {
                   setLimit(preset);
@@ -1538,17 +1564,11 @@ export function CognitionView({
                 <span className="cognition-rev-meta">节点详情</span>
               )}
             </div>
-            <Button
-              variant="ghost"
-              size="icon-xs"
+            <Button size="xs"
               type="button"
               className="cognition-close-icon"
               aria-label="关闭详情面板"
-              onClick={() => {
-                setSelectedId(null);
-                setSelectedObsNode(null);
-                setFrameDetail(null);
-              }}
+              onClick={dismissInspector}
             >
               <X size={15} />
             </Button>
@@ -1609,10 +1629,9 @@ export function CognitionView({
                       const rmeta = relationMeta(item.relation);
                       return (
                         <Button
-                          unstyled
                           key={`${item.direction}-${item.relation}-${item.node.id}`}
                           type="button"
-                          className="cognition-neighbor-item"
+                          className="cognition-neighbor-item h-auto whitespace-normal"
                           onClick={() => {
                             if (item.node.nodeKind === "frame") {
                               void loadFrameDetail(item.node.id);
@@ -1721,10 +1740,8 @@ export function CognitionView({
                 )}
 
                 <Button
-                  variant="ghost"
-                  size="xs"
                   type="button"
-                  className="cognition-raw-toggle"
+                  className="cognition-raw-toggle h-auto whitespace-normal"
                   onClick={() => setRawExpanded((v) => !v)}
                 >
                   {rawExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -1777,10 +1794,9 @@ export function CognitionView({
                           const rmeta = relationMeta(nb.relation);
                           return (
                             <Button
-                              unstyled
                               key={`in-${nb.relation}-${nb.id}`}
                               type="button"
-                              className="cognition-neighbor-item"
+                              className="cognition-neighbor-item h-auto whitespace-normal"
                               onClick={() => void loadFrameDetail(nb.id)}
                             >
                               <span className={`cognition-rel-chip is-${rmeta.category}`}>
@@ -1814,10 +1830,9 @@ export function CognitionView({
                           const rmeta = relationMeta(nb.relation);
                           return (
                             <Button
-                              unstyled
                               key={`out-${nb.relation}-${nb.id}`}
                               type="button"
-                              className="cognition-neighbor-item"
+                              className="cognition-neighbor-item h-auto whitespace-normal"
                               onClick={() => void loadFrameDetail(nb.id)}
                             >
                               <span className={`cognition-rel-chip is-${rmeta.category}`}>

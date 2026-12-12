@@ -56,6 +56,8 @@
     align-items: stretch;
     flex: 1;
     overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
     min-width: 0;
     gap: 2px;
   }
@@ -68,7 +70,8 @@
     border-radius: var(--radius-control);
     min-height: 28px;
     padding: 0 10px;
-    max-width: 200px;
+    flex: 0 0 auto;
+    max-width: min(200px, 100%);
     background: transparent;
     color: var(--terminal-muted);
     font-size: 12px;
@@ -246,15 +249,17 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
+    align-items: center;
+    text-align: center;
+    justify-content: safe center;
+    overflow: auto;
     gap: 12px;
-    padding: 24px clamp(20px, 7vw, 80px);
+    padding: 24px;
     min-height: 0;
   }
 
   .terminal-empty > svg {
-    color: var(--terminal-muted);
+    color: var(--studio-accent);
   }
 
   .terminal-empty p {

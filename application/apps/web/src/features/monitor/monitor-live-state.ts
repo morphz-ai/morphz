@@ -439,6 +439,10 @@ export function formatThreadKindLabel(kind: string | null): string {
   return kind;
 }
 
+export function isRunningProcess(row: MonitorProcessRow) {
+  return row.tier === 1 || row.live;
+}
+
 export function buildUnifiedProcessRows(
   cockpit: MonitorCockpitSnapshot | null,
   liveThreads: ReadonlyMap<string, LiveThreadTelemetry>,
@@ -847,7 +851,7 @@ export function buildUnifiedProcessRows(
     }
   }
 
-  const filtered = activeOnly ? rows.filter((r) => r.tier === 1 || r.live) : rows;
+  const filtered = activeOnly ? rows.filter(isRunningProcess) : rows;
   const sorted = filtered.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     const rateA = a.tokensPerSec ?? -1;

@@ -429,7 +429,7 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
 
   // 2. 通过启动器打开「认知」
   await page.getByRole("button", { name: "全部应用", exact: true }).click();
-  await page.getByRole("button", { name: /认知/ }).click();
+  await page.getByRole("button", { name: "打开认知", exact: true }).click();
 
   const view = page.getByTestId("cognition-view");
   await expect(view).toBeVisible();
@@ -470,6 +470,14 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
   const hitButton = view.locator(".cognition-search-hit", {
     hasText: "去年极客部落初版备忘",
   });
+  await expect(hitButton).toBeVisible();
+  await searchInput.fill("另外一条");
+  await expect(hitButton).toHaveCount(0);
+  await searchInput.press("Escape");
+  await expect(searchInput).toHaveValue("");
+  expect(searchCalls).toHaveLength(1);
+  await searchInput.fill("极客部落");
+  await searchInput.press("Enter");
   await expect(hitButton).toBeVisible();
   await hitButton.click();
 

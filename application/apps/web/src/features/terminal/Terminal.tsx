@@ -139,6 +139,23 @@ export function Terminal({
       ? [view.terminal, ...pageRecords]
       : pageRecords;
   const terminal = view?.terminal ?? records.find((t) => t.id === selection);
+  const tabStrip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = tabStrip.current;
+    if (!active || !strip || !selection) return;
+    const reveal = () => {
+      const tab = strip.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!tab) return;
+      const outer = strip.getBoundingClientRect();
+      const rect = tab.getBoundingClientRect();
+      if (rect.left < outer.left) strip.scrollLeft -= outer.left - rect.left;
+      else if (rect.right > outer.right) strip.scrollLeft += rect.right - outer.right;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [active, selection, records.length]);
   useEffect(() => {
     if (active && terminal && terminal.id === selection)
       contextListener.current?.({
@@ -149,7 +166,9 @@ export function Terminal({
         title: terminal.title,
       });
   }, [active, identity, selection, terminal?.id, terminal?.title]);
-  const connected = !!view?.connected && client.online && !error;
+  const feedScope = JSON.stringify([identity, selection]);
+  const feed = hints?.scope === feedScope ? hints : null;
+  const connected = !!view?.connected && !!feed?.ready && client.online && !error;
   const connectionNotice = terminalConnectionNotice(
     client.online,
     error,
@@ -246,7 +265,7 @@ export function Terminal({
     document.addEventListener("visibilitychange", changed);
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
-  const feedScope = JSON.stringify([identity, selection]);
+  const [reconnect, setReconnect] = useState(0);
   useEffect(() => {
     if (!active || !client.online || !visible) return;
     let closed = false;
@@ -277,7 +296,7 @@ export function Terminal({
             setHints((previous) =>
               previous?.scope === feedScope
                 ? { ...previous, ready: false }
-                : previous,
+                : { scope: feedScope, ready: false, catalog: 0, screen: 0 },
             );
         },
       },
@@ -286,8 +305,17 @@ export function Terminal({
       closed = true;
       dispose();
     };
-  }, [identity, selection, active, client.online, visible]);
-  const feed = hints?.scope === feedScope ? hints : null;
+  }, [identity, selection, active, client.online, visible, reconnect]);
+  function retryRead() {
+    if (!feed?.ready) {
+      // Observers are disabled while disconnected. Reopen the subscription so
+      // its first change revalidates both snapshots without replaying input.
+      setReconnect((attempt) => attempt + 1);
+      return;
+    }
+    void refreshCatalog();
+    void refreshView();
+  }
   const refreshCatalog = useObservedRead({
     scope: identity,
     enabled: active && client.online && visible && !!feed?.ready,
@@ -486,7 +514,12 @@ export function Terminal({
   return (
     <section className="terminal-app" aria-label="Terminal 认知应用">
       <header className="terminal-toolbar">
-        <TabsList unstyled className="terminal-tabs" aria-label="终端会话">
+        <TabsList
+          ref={tabStrip}
+          unstyled
+          className="terminal-tabs"
+          aria-label="终端会话"
+        >
           {(() => {
             const hasSelected = records.some((r) => r.id === selection);
             return records.map((stored, index) => {
@@ -501,23 +534,23 @@ export function Terminal({
                       ? 0
                       : -1
                   }
-                title={terminalSessionDescription(
-                  record,
-                  client.online && !error,
-                )}
-                aria-description={terminalSessionDescription(
-                  record,
-                  client.online && !error,
-                )}
-                key={record.id}
-                disabled={selecting || opening}
-                onClick={() => void select(record.id)}
-              >
-                <span
-                  className={`terminal-status-dot terminal-status-${client.online && !error ? record.status : "unknown"}`}
-                />
-                <span>{record.title}</span>
-              </TabsTrigger>
+                  title={terminalSessionDescription(
+                    record,
+                    client.online && !error,
+                  )}
+                  aria-description={terminalSessionDescription(
+                    record,
+                    client.online && !error,
+                  )}
+                  key={record.id}
+                  disabled={selecting || opening}
+                  onClick={() => void select(record.id)}
+                >
+                  <span
+                    className={`terminal-status-dot terminal-status-${client.online && !error ? record.status : "unknown"}`}
+                  />
+                  <span>{record.title}</span>
+                </TabsTrigger>
               );
             });
           })()}
@@ -538,6 +571,7 @@ export function Terminal({
             unstyled
             className="icon-button"
             aria-label="此前输出"
+            disabled={scrollback >= 500}
             title="此前输出"
             onClick={() =>
               setScrollback(
@@ -616,16 +650,13 @@ export function Terminal({
         >
           <Plus size={16} />
         </Button>
-        {(error || !client.online || view?.checkpoint || (feed && !feed.ready)) && (
+        {(error || view?.checkpoint) && client.online && (
           <Button
             unstyled
             className="icon-button terminal-refresh"
             aria-label="刷新终端"
             title="重新核对终端，不执行命令"
-            onClick={() => {
-              void refreshCatalog();
-              void refreshView();
-            }}
+            onClick={retryRead}
           >
             <RefreshCw size={15} />
           </Button>
@@ -649,19 +680,26 @@ export function Terminal({
           <Button
             variant="secondary"
             size="xs"
-            onClick={() => {
-              void refreshCatalog();
-              void refreshView();
-            }}
+            disabled={!client.online}
+            onClick={retryRead}
           >
             刷新核对
           </Button>
         </div>
       )}
       {scrollback > 0 && (
-        <div className="terminal-notice terminal-scrollback-banner" role="status">
-          <span>正在回看历史输出（上翻 {scrollback} 行），键盘输入已暂停。</span>
-          <Button variant="secondary" size="xs" onClick={() => setScrollback(0)}>
+        <div
+          className="terminal-notice terminal-scrollback-banner"
+          role="status"
+        >
+          <span>
+            正在回看历史输出（上翻 {scrollback} 行），键盘输入已暂停。
+          </span>
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => setScrollback(0)}
+          >
             跳回底部
           </Button>
         </div>
@@ -691,7 +729,11 @@ export function Terminal({
             variant="secondary"
             size="xs"
             onClick={() => {
-              if (keyboard.current && !keyboard.current.acknowledgeAndReset(terminal?.revision)) return;
+              if (
+                keyboard.current &&
+                !keyboard.current.acknowledgeAndReset(terminal?.revision)
+              )
+                return;
               setInputError("");
               setPendingCopy("idle");
               if (terminal) {
@@ -718,7 +760,11 @@ export function Terminal({
               onResize={(rows, cols) => keyboard.current?.resize(rows, cols)}
               onWheelScroll={(delta) =>
                 setScrollback((prev) => {
-                  if (delta > 0 && !view?.screen?.previous_available && prev === 0)
+                  if (
+                    delta > 0 &&
+                    !view?.screen?.previous_available &&
+                    prev === 0
+                  )
                     return 0;
                   return Math.max(0, Math.min(500, prev + delta));
                 })
@@ -736,7 +782,19 @@ export function Terminal({
       ) : (
         <div className="terminal-empty">
           <SquareTerminal size={28} strokeWidth={1.5} />
-          <p>{records.length ? "选择终端" : "还没有运行中的终端"}</p>
+          <p role="status">
+            {records.length
+              ? "选择终端"
+              : !client.online
+                ? "暂时无法连接终端"
+                : catalogError
+                  ? "终端会话暂不可用"
+                  : !feed?.ready
+                    ? "正在连接终端…"
+                    : catalog?.scope !== identity
+                      ? "正在读取终端会话…"
+                      : "还没有终端会话"}
+          </p>
           {!records.length && (
             <Button
               variant="secondary"

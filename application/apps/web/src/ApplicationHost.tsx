@@ -80,6 +80,7 @@ import {
   AppIcon,
   ApplicationImage,
 } from "./ApplicationIcon.js";
+import { CollectionSearch } from "./CollectionSearch.js";
 import { CognitiveAppManager } from "./features/applications/CognitiveAppManager.js";
 import type { ApplicationNavigationActions } from "./host/use-workspace-navigation.js";
 
@@ -195,6 +196,15 @@ export function ApplicationHost({
   const [busy, setBusy] = useState(false),
     [installing, setInstalling] = useState<ApplicationManifest | null>(null);
   const [managing, setManaging] = useState(false);
+  const [appQuery, setAppQuery] = useState("");
+  const term = appQuery.trim().toLocaleLowerCase();
+  const matches = term
+    ? applications.filter((app) =>
+        [presentationTitle(app), presentationKey(app), presentationVersion(app)]
+          .some((field) => field.toLocaleLowerCase().includes(term)),
+      )
+    : applications;
+  useEffect(() => setAppQuery(""), [space.id, active?.id]);
   useEffect(() => {
     if (!enabled || !foreground || active || spaceKind(space) !== "desk")
       setManaging(false);
@@ -449,6 +459,12 @@ export function ApplicationHost({
           <section className="workspace-section" aria-label="应用">
             <div className="workspace-section-heading">
               <h2>应用</h2>
+              <CollectionSearch
+                label="查找应用"
+                clearLabel="清除应用搜索"
+                value={appQuery}
+                onChange={setAppQuery}
+              />
               {spaceKind(space) === "desk" && (
                 <Button
                   variant="secondary"
@@ -466,7 +482,7 @@ export function ApplicationHost({
               aria-label="应用列表"
               aria-busy={busy}
             >
-              {applications.map((app) => {
+              {matches.map((app) => {
                 const key = presentationKey(app);
                 const title = presentationTitle(app);
                 const coreView = coreSurfaceForKey(key);
@@ -597,6 +613,9 @@ export function ApplicationHost({
                 );
               })}
             </div>
+            {term && !matches.length && (
+              <p className="workspace-recent-empty" role="status">未找到匹配的应用</p>
+            )}
           </section>
         </div>
       )}

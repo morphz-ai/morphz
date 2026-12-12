@@ -1,14 +1,18 @@
+import { CollectionSearch } from "./CollectionSearch.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
   Circle,
   CircleDashed,
+  CircleCheck,
+  CircleDot,
+  Ban,
+  ChevronDown,
   Clock3,
   Inbox,
   MessageCircle,
   Plus,
-  Search,
   SlidersHorizontal,
   X,
   List,
@@ -139,6 +143,11 @@ export function TaskList({
   const [quickProjectId, setQuickProjectId] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickFocused, setQuickFocused] = useState(false);
+  const [folded, setFolded] = useState<string[]>([]);
+  // A new filter should reveal its matches, including previously folded groups.
+  useEffect(() => {
+    setFolded([]);
+  }, [options.owner, options.status, options.projectId, options.query, today]);
   const listRoot = useRef<HTMLElement>(null);
   const pendingBoardFocus = useRef<{
     id: string;
@@ -254,11 +263,23 @@ export function TaskList({
         errors: errors as Record<string, string>,
       }),
   });
+  const actors = new Map(state.actants.map((actor) => [actor.id, actor]));
+  const projectTitles = new Map(
+    state.projects.map((p) => [p.id, p.kind === "inbox" ? "无项目" : p.title]),
+  );
+  const resultRequired = new Set<string>();
+  for (const { content } of state.artifacts) {
+    if (
+      content.kind === "task" &&
+      !["completed", "cancelled"].includes(content.execution)
+    ) {
+      for (const id of content.dependsOnIds) resultRequired.add(id);
+    }
+  }
   const presented = (a: TaskArtifact) =>
     taskPresentation(
       a.content,
-      state.actants.find((p) => p.id === a.content.assigneeId)?.kind ===
-        "human",
+      actors.get(a.content.assigneeId)?.kind === "human",
       client.boot!.taskRuns[a.id],
     );
   const boardGroups =
@@ -508,6 +529,7 @@ export function TaskList({
         },
       });
       setQuickTitle("");
+      setFolded((labels) => labels.filter((label) => label !== "未设截止日期"));
       requestAnimationFrame(() => quickInputRef.current?.focus());
     } catch (e) {
       setError(e instanceof Error ? e.message : "快速创建事项失败。");
@@ -563,6 +585,8 @@ export function TaskList({
       ))}
     </Select>
   );
+  // The board keeps completed cards visible after a drag, excluding cancelled cards.
+  const statusLabels = board ? { ...taskStates, open: "未取消" } : taskStates;
   const statusSelect = (
     <Select
       className="w-auto max-w-[130px]"
@@ -575,7 +599,7 @@ export function TaskList({
         })
       }
     >
-      {Object.entries(taskStates).map(([key, label]) => (
+      {Object.entries(statusLabels).map(([key, label]) => (
         <option key={key} value={key}>
           {label}
         </option>
@@ -607,17 +631,14 @@ export function TaskList({
     </Select>
   );
   const search = (
-    <label className="search-field task-search">
-      <Search aria-hidden="true" />
-      <Input
-        unstyled
-        aria-label="搜索事项"
-        placeholder="搜索事项"
-        maxLength={200}
-        value={options.query}
-        onChange={(e) => onOptions({ ...options, query: e.target.value })}
-      />
-    </label>
+    <CollectionSearch
+      className="task-search"
+      label="搜索事项"
+      clearLabel="清除事项搜索"
+      maxLength={200}
+      value={options.query}
+      onChange={(query) => onOptions({ ...options, query })}
+    />
   );
   return (
     <section
@@ -675,15 +696,17 @@ export function TaskList({
               {projectSelect}
             </div>
             <div className="task-list-narrow">
+              {search}
               <ComposerOptions
                 below
-                label={`筛选事项：${taskOwners[options.owner]} · ${taskStates[options.status]}`}
+                label={`筛选事项：${taskOwners[options.owner]} · ${statusLabels[options.status]}`}
                 menuLabel="筛选事项"
                 triggerIcon={
                   <>
                     <SlidersHorizontal />
                     <span>
-                      {taskOwners[options.owner]} · {taskStates[options.status]}
+                      {taskOwners[options.owner]} ·{" "}
+                      {statusLabels[options.status]}
                     </span>
                   </>
                 }
@@ -778,13 +801,19 @@ export function TaskList({
       {quickProjects.length > 0 && (
         <form
           className="task-quick-add"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              setQuickFocused(false);
+          }}
           aria-label="快速新建事项"
           onSubmit={(e) => {
             e.preventDefault();
             void createQuickTask();
           }}
         >
+          <Plus aria-hidden="true" />
           <Input
+            unstyled
             ref={quickInputRef}
             aria-label="快速新建事项标题"
             placeholder="快速添加我的事项，按 Enter 创建…"
@@ -792,6 +821,13 @@ export function TaskList({
             value={quickTitle}
             disabled={quickBusy || !client.online}
             onFocus={() => setQuickFocused(true)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                event.currentTarget.blur();
+              }
+            }}
             onChange={(e) => setQuickTitle(e.target.value)}
           />
           {(quickTitle.trim() || quickFocused) &&
@@ -861,35 +897,57 @@ export function TaskList({
               className="task-group-heading"
               data-overdue={group.label === "已逾期"}
             >
-              <span>{group.label}</span>
-              <small>{group.tasks.length}</small>
+              {board ? (
+                <>
+                  {group.status === "completed" ? (
+                    <CircleCheck />
+                  ) : group.status === "active" ? (
+                    <CircleDot />
+                  ) : group.status === "waiting" ? (
+                    <Clock3 />
+                  ) : group.status === "cancelled" ? (
+                    <Ban />
+                  ) : (
+                    <CircleDashed />
+                  )}
+                  <span>{group.label}</span>
+                  <small>{group.tasks.length}</small>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  className="task-fold"
+                  aria-expanded={!folded.includes(group.label)}
+                  onClick={() =>
+                    setFolded((labels) =>
+                      labels.includes(group.label)
+                        ? labels.filter((label) => label !== group.label)
+                        : [...labels, group.label],
+                    )
+                  }
+                >
+                  <ChevronDown aria-hidden="true" />
+                  {group.label}
+                  <small>{group.tasks.length}</small>
+                </Button>
+              )}
             </h2>
-            <ul>
+            <ul hidden={!board && folded.includes(group.label)}>
               {group.tasks.map((a) => {
                 const task = a.content;
-                const actor = state.actants.find(
-                  (actor) => actor.id === task.assigneeId,
-                );
+                const actor = actors.get(task.assigneeId);
                 const own =
                   actor?.kind === "human" &&
                   task.assigneeId === client.boot!.actantId;
-                const done = presented(a).state === "completed";
-                const ended = done || presented(a).state === "cancelled";
-                const status = presented(a).label;
+                const progress = presented(a);
+                const done = progress.state === "completed";
+                const ended = done || progress.state === "cancelled";
+                const status = progress.label;
                 const canComplete =
                   own &&
                   task.execution !== "cancelled" &&
                   client.boot!.capabilities.taskCompletion;
-                const needsResult =
-                  !done &&
-                  state.artifacts.some(
-                    (dependent) =>
-                      dependent.content.kind === "task" &&
-                      dependent.content.dependsOnIds.includes(a.id) &&
-                      !["completed", "cancelled"].includes(
-                        dependent.content.execution,
-                      ),
-                  );
+                const needsResult = !done && resultRequired.has(a.id);
                 const arrangement = (
                   <ComposerOptions
                     below
@@ -939,6 +997,7 @@ export function TaskList({
                     className="task-row"
                     key={a.id}
                     data-completed={done}
+                    data-status={progress.state}
                     data-task-id={a.id}
                     draggable={!busy && !edit.busy && client.online}
                     onDragStart={(e) => {
@@ -1203,6 +1262,8 @@ export function TaskList({
                       <span className="task-status-icon" title={status}>
                         {done ? (
                           <Check />
+                        ) : presented(a).state === "cancelled" ? (
+                          <Ban />
                         ) : presented(a).state === "waiting" ? (
                           <Clock3 />
                         ) : (
@@ -1220,24 +1281,17 @@ export function TaskList({
                         <h3>{a.title}</h3>
                         <span className="task-row-details">
                           {!board && (
-                            <span>
-                              {state.projects.find((p) => p.id === a.projectId)
-                                ?.kind === "inbox"
-                                ? "无项目"
-                                : state.projects.find(
-                                    (p) => p.id === a.projectId,
-                                  )?.title}
-                            </span>
+                            <span>{projectTitles.get(a.projectId)}</span>
                           )}
                           {!board && options.owner !== "mine" && (
                             <span>{actorName(state, task.assigneeId)}</span>
                           )}
                           {own && needsResult && <span>需提交结果</span>}
-                          {(!own ||
-                            (board && task.execution !== "planned") ||
-                            task.assignment !== "accepted") && (
+                          {(board
+                            ? status !== group.label
+                            : !own || progress.state === "waiting") && (
                             <span
-                              title={[status, presented(a).reason]
+                              title={[status, progress.reason]
                                 .filter(Boolean)
                                 .join("。")}
                             >
@@ -1247,22 +1301,18 @@ export function TaskList({
                         </span>
                       </span>
                       <span className="task-row-trailing">
-                        {task.dueDate && (
+                        {!board && task.dueDate && (
                           <time
                             dateTime={task.dueDate}
                             className="task-due"
                             data-overdue={!ended && task.dueDate < today}
                             title={`截止日期：${task.dueDate}`}
                           >
-                            {board
-                              ? !ended && task.dueDate < today
-                                ? "已逾期"
-                                : ""
-                              : task.dueDate === today
-                                ? "今天"
-                                : task.dueDate.slice(0, 4) === today.slice(0, 4)
-                                  ? `${Number(task.dueDate.slice(5, 7))}月${Number(task.dueDate.slice(8))}日`
-                                  : task.dueDate}
+                            {task.dueDate === today
+                              ? "今天"
+                              : task.dueDate.slice(0, 4) === today.slice(0, 4)
+                                ? `${Number(task.dueDate.slice(5, 7))}月${Number(task.dueDate.slice(8))}日`
+                                : task.dueDate}
                           </time>
                         )}
                       </span>

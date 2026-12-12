@@ -1,7 +1,9 @@
+import { CollectionSearch } from "./CollectionSearch.js";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   FilePlus2,
+  Sparkles,
   Search,
   LayoutGrid,
   List,
@@ -36,7 +38,7 @@ import { useVisibleScriptOverview } from "./useVisibleScriptOverview.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { searchPreview } from "./document-presentation.js";
 import { scriptLibraryEntryFromContent } from "./platform-workspace-view.js";
-import { Button, EmptyState, Input, Select } from "./components/ui/index.js";
+import { Button, EmptyState, Select } from "./components/ui/index.js";
 
 const listedApps = ["morphz.objects", "morphz.reader", "morphz.script-studio"];
 
@@ -198,8 +200,8 @@ export function ObjectCollection({
         title={`让智能体起草文档 · ${project.title}`}
         onClick={() => onCreate("document")}
       >
-        <FilePlus2 className="w-3.5 h-3.5" />
-        <span>起草文档</span>
+        <Sparkles className="w-3.5 h-3.5" />
+        <span>AI 起草文档</span>
       </Button>
       <Button
         variant="secondary"
@@ -286,22 +288,13 @@ export function ObjectCollection({
                   ))}
               </Select>
             )}
-            <label className="search-field" title="查找标题或智能体产物正文">
-              <Search />
-              <Input
-                unstyled
-                aria-label="搜索内容"
-                placeholder="搜索内容"
-                value={query}
-                maxLength={200}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              {query && (
-                <Button unstyled aria-label="清除搜索" onClick={() => setQuery("")}>
-                  <X />
-                </Button>
-              )}
-            </label>
+            <CollectionSearch
+              label="搜索内容"
+              title="查找标题或智能体产物正文"
+              maxLength={200}
+              value={query}
+              onChange={setQuery}
+            />
             <div className="layout-switch" role="group" aria-label="内容布局">
               <Button
                 unstyled
@@ -734,7 +727,7 @@ export function ObjectCollection({
                     onClick={() => {
                       setFilter("all");
                       setQuery("");
-                      if (catalog && !directory.count) onScopeChange?.("all");
+                      if (catalog && scope !== "all") onScopeChange?.("all");
                     }}
                   >
                     显示全部内容

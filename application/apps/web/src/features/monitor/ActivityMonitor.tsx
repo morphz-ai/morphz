@@ -23,10 +23,12 @@ import {
   subscribeMonitorEvents,
 } from "../../application-transport.js";
 import { Button } from "../../components/ui/index.js";
+import { CollectionSearch } from "../../CollectionSearch.js";
 import {
   applyLiveMonitorEvent,
   buildOscilloscopeSeries,
   buildUnifiedProcessRows,
+  isRunningProcess,
   computeLiveRate,
   type LiveThreadTelemetry,
   type MonitorProcessRow,
@@ -300,6 +302,7 @@ export function ActivityMonitor({
   const [error, setError] = useState("");
   const [busyControl, setBusyControl] = useState<string | null>(null);
   const [activeOnly, setActiveOnly] = useState(false);
+  const [query, setQuery] = useState("");
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
@@ -383,6 +386,8 @@ export function ActivityMonitor({
     setBuckets(new Map());
     setError("");
     setStreamConnected(false);
+    setExpandedRowId(null);
+    setQuery("");
   }, [scopeKey]);
 
   // Demand-driven subscription: subscribe before closing the gap, close immediately on hide/unmount.
@@ -540,9 +545,15 @@ export function ActivityMonitor({
     [series],
   );
 
-  const rows = useMemo(
-    () => buildUnifiedProcessRows(cockpit, liveThreads, nowMs, activeOnly),
-    [cockpit, liveThreads, nowMs, activeOnly],
+  const allRows = useMemo(
+    () => buildUnifiedProcessRows(cockpit, liveThreads, nowMs),
+    [cockpit, liveThreads, nowMs],
+  );
+  const runningRows = allRows.filter(isRunningProcess);
+  const term = query.trim().toLocaleLowerCase();
+  const rows = (activeOnly ? runningRows : allRows).filter((row) =>
+    !term || [row.title, row.subtitle, row.phaseLabel, row.model, row.id]
+      .some((field) => field?.toLocaleLowerCase().includes(term)),
   );
 
   const handleControl = async (
@@ -587,18 +598,17 @@ export function ActivityMonitor({
         ? "warn"
         : "ok";
 
-  const activeThreadsCount = rows.filter((r) => r.tier === 1).length;
   const activeModels = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const r of rows) {
+    for (const r of allRows) {
       if (!r.live || !r.model) continue;
       if (seen.has(r.model)) continue;
       seen.add(r.model);
       out.push(r.model);
     }
     return out;
-  }, [rows]);
+  }, [allRows]);
   const headerModelLabel =
     activeModels.length > 0
       ? activeModels.length === 1
@@ -621,6 +631,23 @@ export function ActivityMonitor({
         cockpit?.tokens.throughput.avgTokensPerSec ??
         0);
 
+  if (!cockpit && !liveThreads.size && (error || !client.online)) {
+    return (
+      <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
+        <div className="monitor-unavailable">
+          <Activity size={28} aria-hidden="true" />
+          <h2>暂时无法获取运行状态</h2>
+          <p role="alert">{error || "工作空间已离线，连接恢复后会自动更新。"}</p>
+          {client.online && (
+            <Button variant="secondary" size="sm" onClick={() => void fetchCockpit()}>
+              <RefreshCw size={14} aria-hidden="true" />重新加载
+            </Button>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
       <header className="monitor-topbar">
@@ -631,8 +658,9 @@ export function ActivityMonitor({
           />
           <Activity size={17} className="monitor-title-icon" aria-hidden="true" />
           <h2>活动监视器</h2>
-          <span className="monitor-conn-badge">
-            {streamConnected ? (hasActiveLiveThreads ? "并发执行中" : "实时监测中") : "连接中"}
+          <span className="monitor-conn-badge" data-connected={streamConnected && client.online}>
+            {!client.online ? "已离线" : !streamConnected ? (cockpit ? "上次同步" : "连接中") :
+              hasActiveLiveThreads ? "并发执行中" : "实时监测中"}
           </span>
           {headerModelLabel && (
             <span className="monitor-model-chip" title={headerModelTitle}>
@@ -643,21 +671,21 @@ export function ActivityMonitor({
         </div>
         <div className="monitor-topbar-right">
           <div className="monitor-filter-group" role="group" aria-label="进程过滤">
-            <Button
-              unstyled
+            <Button size="xs"
               type="button"
               className={!activeOnly ? "monitor-filter-btn is-active" : "monitor-filter-btn"}
+              aria-pressed={!activeOnly}
               onClick={() => setActiveOnly(false)}
             >
-              全部 ({rows.length})
+              全部 ({allRows.length})
             </Button>
-            <Button
-              unstyled
+            <Button size="xs"
               type="button"
               className={activeOnly ? "monitor-filter-btn is-active" : "monitor-filter-btn"}
+              aria-pressed={activeOnly}
               onClick={() => setActiveOnly(true)}
             >
-              仅运行中 ({activeThreadsCount})
+              仅运行中 ({runningRows.length})
             </Button>
           </div>
           <Button
@@ -732,12 +760,11 @@ export function ActivityMonitor({
                 </span>
               ))}
             </div>
-            <Button
-              variant="link"
-              size="xs"
+            <Button size="xs"
               type="button"
               className="monitor-link-toggle"
-              onClick={() => setHistoryOpen((v) => !v)}
+              aria-expanded={historyOpen}
+                  onClick={() => setHistoryOpen((v) => !v)}
             >
               {historyOpen ? "收起历史明细" : "历史明细"}
             </Button>
@@ -766,11 +793,10 @@ export function ActivityMonitor({
               <div className="monitor-ring-meta">
                 <span>认知帧 {formatNumber(cockpit?.context.pressure.activeFrames)}</span>
                 <span>观测 {formatNumber(cockpit?.context.pressure.activeObservations)}</span>
-                <Button
-                  variant="link"
-                  size="xs"
+                <Button size="xs"
                   type="button"
                   className="monitor-link-toggle"
+                  aria-expanded={sessionsOpen}
                   onClick={() => setSessionsOpen((v) => !v)}
                 >
                   记忆中 {cockpit?.context.sessions.length ?? 0} 会话
@@ -968,13 +994,28 @@ export function ActivityMonitor({
 
       {/* Single Unified Process / Thread Table */}
       <section className="monitor-process-panel" aria-label="任务与线程列表">
+        <div className="monitor-process-tools">
+          <strong>任务与线程</strong>
+          <span>{rows.length} 项</span>
+          <CollectionSearch
+            label="查找任务与线程"
+            placeholder="名称、阶段或模型"
+            clearLabel="清除线程搜索"
+            value={query}
+            onChange={setQuery}
+          />
+        </div>
         <div className="monitor-table-region monitor-process-region" role="region" tabIndex={0}>
           {rows.length === 0 ? (
             <div className="monitor-empty">
-              {loading
-                ? "正在同步运行态…"
-                : activeOnly
-                  ? "当前没有正在并发执行中的线程或目标。"
+              {loading || !cockpit
+                ? "正在同步运行状态…"
+                : !client.online || !streamConnected
+                  ? "上次同步时没有对应记录，实时连接恢复后会自动更新。"
+                : term
+                  ? "没有匹配的任务或线程"
+                  : activeOnly
+                  ? "当前没有正在运行的线程或目标。"
                   : "系统空闲中，发起对话或任务后这里会实时显示线程与速率。"}
             </div>
           ) : (
@@ -1002,13 +1043,19 @@ export function ActivityMonitor({
                         onClick={() => setExpandedRowId((cur) => (cur === row.id ? null : row.id))}
                       >
                         <td className="monitor-proc-name">
-                          <span className="monitor-expand-caret" aria-hidden="true">
-                            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                          </span>
-                          <div className="monitor-proc-titles">
-                            <strong>{row.title}</strong>
-                            <small>{row.subtitle}</small>
-                          </div>
+                          <Button
+                            className="monitor-process-toggle h-auto w-full justify-start whitespace-normal px-0 text-left"
+                            aria-expanded={expanded}
+                            title={row.title}
+                          >
+                            <span className="monitor-expand-caret" aria-hidden="true">
+                              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                            </span>
+                            <span className="monitor-proc-titles">
+                              <strong>{row.title}</strong>
+                              <small>{row.subtitle}</small>
+                            </span>
+                          </Button>
                         </td>
                         <td>
                           <span className={`monitor-stage-pill is-${row.phaseTone}`}>
@@ -1058,7 +1105,7 @@ export function ActivityMonitor({
                             <Button
                               variant="secondary"
                               size="sm"
-                              disabled={busyControl !== null}
+                              disabled={!client.online || busyControl !== null}
                               onClick={() =>
                                 void handleControl(
                                   row.controlAction!.action,

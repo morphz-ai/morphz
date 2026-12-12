@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { ChevronRight, FileJson, Plus, Upload } from "lucide-react";
+import { Blocks, ChevronRight, FileJson, Plus, Upload } from "lucide-react";
 import {
   parseCognitiveAppRequest,
   type CognitiveAppCatalogDto,
@@ -16,6 +16,7 @@ import {
   protocolLimits,
   type CognitiveAppDefinition,
 } from "../../../../../packages/cognitive-app-sdk/src/protocol.js";
+import { CollectionSearch } from "../../CollectionSearch.js";
 import { ApplicationImage } from "../../ApplicationIcon.js";
 import type { WorkspaceClient } from "../../client.js";
 import { prepareCognitiveInstallation } from "../../data/cognitive-installation-retry.js";
@@ -110,6 +111,15 @@ export function CognitiveAppManager({
   const selection = useRef<string | null>(null);
   const [mode, setMode] = useState<"registered" | "add">("registered");
   const [addMode, setAddMode] = useState<"files" | "register">("files");
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase();
+  const entries = term
+    ? catalog.versions.filter((entry) =>
+        [entry.title, entry.version, entry.appId].some((part) =>
+          part.toLocaleLowerCase().includes(term),
+        ),
+      )
+    : catalog.versions;
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
     identity: string;
@@ -153,6 +163,7 @@ export function CognitiveAppManager({
       identity: identityKey,
     };
     selection.current = null;
+    setQuery("");
     setSelectedKey(null);
     setPreview(null);
     setDefinition(null);
@@ -895,15 +906,37 @@ export function CognitiveAppManager({
                 )}
               </section>
             )}
-            {mode === "registered" ? (
+            {mode === "registered" && !catalog.versions.length ? (
+              <section className="cognitive-app-intro" aria-label="已接入应用">
+                <Blocks size={28} strokeWidth={1.6} aria-hidden="true" />
+                <strong>尚未接入应用</strong>
+                <p>可从文件安装或登记已有应用，在这里管理数据访问权限。</p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={writing}
+                  onClick={() => switchMode("add")}
+                >
+                  选择接入方式
+                </Button>
+              </section>
+            ) : mode === "registered" ? (
               <div className="cognitive-app-manager-layout">
                 <section
                   className="cognitive-app-manager-directory"
                   aria-label="已接入应用"
                 >
-                  {catalog.versions.length ? (
+                  {(catalog.versions.length > 1 || query) && (
+                    <CollectionSearch
+                      label="查找已接入应用"
+                      placeholder="名称、ID 或版本"
+                      value={query}
+                      onChange={setQuery}
+                    />
+                  )}
+                  {entries.length ? (
                     <ul>
-                      {catalog.versions.map((entry) => (
+                      {entries.map((entry) => (
                         <li key={keyOf(entry)}>
                           <Button
                             unstyled
@@ -932,7 +965,9 @@ export function CognitiveAppManager({
                       ))}
                     </ul>
                   ) : (
-                    <p className="cognitive-app-manager-empty">尚未接入应用</p>
+                    <p className="cognitive-app-manager-empty" role="status">
+                      没有匹配的应用
+                    </p>
                   )}
                 </section>
                 <section
@@ -1254,19 +1289,29 @@ export function CognitiveAppManager({
                             disabled={Boolean(busy)}
                             onClick={() => definitionFileInput.current?.click()}
                           >
-                            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                            {definitionName ? "重新选择文件…" : "选择 JSON 文件…"}
+                            <Upload
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            {definitionName
+                              ? "重新选择文件…"
+                              : "选择 JSON 文件…"}
                           </Button>
                           {definitionName ? (
                             <span
                               className="inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-pill border border-border bg-surface-subtle px-2.5 py-1 text-xs font-mono text-foreground"
                               title={definitionName}
                             >
-                              <FileJson className="w-3.5 h-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <FileJson
+                                className="w-3.5 h-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
                               <span className="truncate">{definitionName}</span>
                             </span>
                           ) : (
-                            <span className="text-xs text-muted-foreground">未选择文件</span>
+                            <span className="text-xs text-muted-foreground">
+                              未选择文件
+                            </span>
                           )}
                         </div>
                       </FieldGroup>
@@ -1295,19 +1340,29 @@ export function CognitiveAppManager({
                               disabled={Boolean(busy)}
                               onClick={() => manifestFileInput.current?.click()}
                             >
-                              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                              {manifestName ? "重新选择文件…" : "选择 JSON 文件…"}
+                              <Upload
+                                className="w-3.5 h-3.5"
+                                aria-hidden="true"
+                              />
+                              {manifestName
+                                ? "重新选择文件…"
+                                : "选择 JSON 文件…"}
                             </Button>
                             {manifestName ? (
                               <span
                                 className="inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-pill border border-border bg-surface-subtle px-2.5 py-1 text-xs font-mono text-foreground"
                                 title={manifestName}
                               >
-                                <FileJson className="w-3.5 h-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <FileJson
+                                  className="w-3.5 h-3.5 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
                                 <span className="truncate">{manifestName}</span>
                               </span>
                             ) : (
-                              <span className="text-xs text-muted-foreground">未选择文件</span>
+                              <span className="text-xs text-muted-foreground">
+                                未选择文件
+                              </span>
                             )}
                           </div>
                         </FieldGroup>

@@ -33,6 +33,34 @@ const hostStyle = style
       --warning: var(--studio-approval-ink);
       --shadow: var(--studio-elevation-modal);
     }
+    .toolbar, .status-bar {
+      background: var(--studio-control-glass);
+    }
+    .manuscript {
+      max-width: 52rem;
+      padding-inline: clamp(20px, 6cqw, 60px);
+    }
+    .manuscript-title {
+      font-size: clamp(24px, 4cqw, 34px);
+      margin-block-end: 22px;
+    }
+    .workspace[data-companion] .main-layout {
+      grid-template-columns: minmax(0, 1fr) clamp(255px, 30cqw, 340px);
+    }
+    @container (max-width: 680px) {
+      .workspace[data-companion] .main-layout {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+    .feedback {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      overflow-y: auto;
+      max-height: 100%;
+    }
+    .status-bar .tools {
+      flex: none;
+    }
   `);
 
 export function WritingWorkspace({

@@ -46,6 +46,20 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
             {c.kind === "pdf" ? c.pages.length : c.sections.length} 页
           </small>
         </>
+      ) : c.kind === "publication" ? (
+        <div className="publication-preview">
+          <strong>
+            {c.format.toUpperCase()} · {c.sections.length} 节
+          </strong>
+          {c.author && <span>{c.author}</span>}
+          <p>
+            {c.sections
+              .slice(0, 3)
+              .map((section) => section.title)
+              .filter((title) => title && title !== a.title)
+              .join("　")}
+          </p>
+        </div>
       ) : c.kind === "interactive" ? (
         <div className="content-table-preview">
           {c.description && <p>{c.description}</p>}
@@ -84,7 +98,12 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
           <p>{catalogExcerpt(a)}</p>
         </>
       ) : (
-        <p>{catalogExcerpt(a) || "空白文档"}</p>
+        <p>
+          {catalogExcerpt(a) ||
+            (c.kind === "document" && !c.markdown.trim()
+              ? "空白文档"
+              : "暂无文字预览")}
+        </p>
       )}
     </div>
   );

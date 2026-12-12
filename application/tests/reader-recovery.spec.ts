@@ -242,6 +242,12 @@ test("百万字读物有界加载，末章可达且刷新保留末章位置", as
   expect((await text.innerText()).length).toBeLessThan(13_000);
   await page.getByRole("button", { name: "目录", exact: true }).click();
   const last = book.sections.at(-1)!;
+  const search = page.getByRole("textbox", { name: "查找章节" });
+  await search.fill("没有这个章节");
+  await expect(page.getByText("没有匹配的章节")).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await search.fill(last.title);
   await page
     .getByRole("complementary", { name: "阅读目录", exact: true })
     .getByRole("button", { name: last.title, exact: true })

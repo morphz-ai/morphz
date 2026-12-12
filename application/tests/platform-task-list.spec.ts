@@ -109,3 +109,36 @@ test("正式事项写入失败不伪装完成，也不改变 Platform 原件", a
   ).toBeVisible();
   expect((await source.taskHead(todayId)).execution).toBe("completed");
 });
+
+test("折叠到期组与搜索不丢快速添加的草稿，改筛选时重新露出命中项", async ({
+  page,
+}) => {
+  const { prefix } = await seedTasks();
+  const list = await openTaskList(page, prefix);
+  const group = list.locator('[data-task-group="今天到期"]');
+  const toggle = group.getByRole("button", { name: /^今天到期/ });
+  const draft = list.getByLabel("快速新建事项标题");
+  await draft.fill("这一条还没写完");
+  await draft.press("Escape");
+  await expect(draft).toHaveValue("这一条还没写完");
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(group.locator(".task-row")).toBeHidden();
+  const search = page.getByRole("textbox", { name: "搜索事项" });
+  await search.fill(prefix + " 今天");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(group.locator(".task-row")).toHaveCount(1);
+  await expect(group.locator(".task-row-details")).not.toContainText("待处理");
+  await page.getByRole("button", { name: "看板视图" }).click();
+  await expect(
+    page
+      .getByLabel("事项状态筛选")
+      .filter({ visible: true })
+      .locator("option:checked"),
+  ).toHaveText("未取消");
+  await page.getByRole("button", { name: "清单视图" }).click();
+  await page.getByRole("button", { name: "清除事项搜索" }).click();
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await expect(draft).toHaveValue("这一条还没写完");
+});

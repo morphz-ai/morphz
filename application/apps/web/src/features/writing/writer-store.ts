@@ -80,7 +80,8 @@ export function platformWritingStore(
     async pendingDraft() {
       return stagedRecord() ?? draftRecord()?.draft ?? null;
     },
-    async list(after, count = 20) {
+    titleSearch: true,
+    async list(after, count = 20, query = "") {
       const page = z.array(platformContentSchema).parse(
         await applicationCall("content.list", {
           projectId,
@@ -88,6 +89,7 @@ export function platformWritingStore(
           appId: "morphz.objects",
           availability: "available",
           sort: "created",
+          ...(query ? { query } : {}),
           limit: count + 1,
           ...(after ? { before: after } : {}),
         }),

@@ -333,7 +333,7 @@ test("内容排除事项及其计数，事项入口仍能编辑和关联输入�
   ).toBe(true);
 });
 
-test("内容是固定目录，不再作为应用卡片；全局输入和工作台草稿分别恢复", async ({
+test("内容库快捷入口与主导航打开同一固定目录；全局输入和工作台草稿分别恢复", async ({
   page,
 }) => {
   await page.goto("/");
@@ -342,9 +342,16 @@ test("内容是固定目录，不再作为应用卡片；全局输入和工作�
   await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await (await openInput(page)).fill(deskDraft);
-  await expect(
-    page.locator(".application-tile").filter({ hasText: /^(资料|内容)/ }),
-  ).toHaveCount(0);
+  // Core surfaces have launcher shortcuts now. There must still be only one
+  // content entry, and opening it must never create an application tab.
+  const shortcut = page
+    .locator(".application-tile")
+    .filter({ hasText: /^(资料|内容)/ });
+  await expect(shortcut).toHaveCount(1);
+  await expect(shortcut.locator("strong")).toHaveText("内容库");
+  await shortcut.click();
+  await expect(page.locator(".library-collection")).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "已打开的应用" })).toHaveCount(0);
   await nav.getByRole("button", { name: "内容库", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "内容库", exact: true }),

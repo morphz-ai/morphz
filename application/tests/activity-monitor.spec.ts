@@ -518,7 +518,23 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
   await expect(rejectedRow).not.toContainText("16:59:31");
   await expect(monitor.locator(".monitor-slot-warn")).toHaveCount(0);
 
+  const all = monitor.getByRole("button", { name: /^全部 \(/ });
+  const allLabel = await all.innerText();
   await monitor.getByRole("button", { name: /仅运行中/ }).click();
+  await expect(all).toHaveText(allLabel);
+  const filter = monitor.getByLabel("查找任务与线程");
+  await filter.fill("thread_live_1");
+  await expect(row1).toBeVisible();
+  await expect(row2).toHaveCount(0);
+  const toggle = row1.getByRole("button").first();
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await filter.press("Escape");
+  await expect(row2).toBeVisible();
+  expect(monitorCalls).toHaveLength(1);
+  expect(controlCalls).toEqual([]);
   await expect(monitor.locator(".monitor-proc-row.is-tier-3")).toHaveCount(0);
   await monitor.getByRole("button", { name: /^全部 \(/ }).click();
   await expect(monitor.locator(".monitor-proc-row.is-tier-3")).toHaveCount(2);

@@ -1,3 +1,4 @@
+import { CollectionSearch } from "./CollectionSearch.js";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -295,6 +296,9 @@ function BookmarkDialog({
       setHasMore(hit.hasMore);
       setLoading(false);
     } else {
+      // A stale link must not remain actionable while a new query is in flight.
+      setRows([]);
+      setHasMore(false);
       setLoading(true);
     }
     setListError("");
@@ -546,12 +550,13 @@ function BookmarkDialog({
             <FieldError>{actionError || listError}</FieldError>
           )}
           <div className="bookmark-toolbar-row flex items-center gap-2">
-            <Input
+            <CollectionSearch
               type="search"
-              aria-label="搜索收藏"
-              placeholder="搜索收藏"
+              label="搜索收藏"
+              placeholder="搜索名称或网址"
+              clearLabel="清除收藏搜索"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={setQuery}
             />
             <Button
               variant="secondary"
@@ -577,6 +582,7 @@ function BookmarkDialog({
                     unstyled
                     className="bookmark-open"
                     aria-label={`打开收藏：${b.title}`}
+                    title={b.url}
                     disabled={busy}
                     onClick={() => void open(b)}
                   >
