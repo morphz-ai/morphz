@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import type { ChannelAccountView } from "../../../../packages/core/src/channels.js";
-import { Button } from "../components/ui/index.js";
+import { Button, Input } from "../components/ui/index.js";
 import { cn } from "../lib/utils.js";
 import {
   ChannelBrandIcon,
@@ -157,7 +157,8 @@ export function DialogueChannelList({
               <span className="sidebar-channel-icon" aria-hidden="true">
                 <ChannelBrandIcon channel={account.channel} size={15} />
               </span>
-              <input
+              <Input
+                unstyled
                 ref={renameInputRef}
                 type="text"
                 className="sidebar-channel-rename-input"

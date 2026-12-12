@@ -22,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
   FieldError,
+  Input,
   Switch,
 } from "../components/ui/index.js";
 import {
@@ -202,7 +203,8 @@ export function ChannelThreadBanner({
             <span className="channel-topbar-icon" aria-hidden="true">
               <ChannelBrandIcon channel={account.channel} size={15} />
             </span>
-            <input
+            <Input
+              unstyled
               ref={renameInputRef}
               type="text"
               className="channel-topbar-rename-input"

@@ -2992,7 +2992,10 @@
       width: 100%;
       height: auto;
       min-height: 100%;
-      background: var(--studio-browser-chrome, light-dark(#f3f6fa, #000000));
+      background: var(
+        --studio-browser-chrome,
+        light-dark(var(--studio-splash-light-void), var(--studio-startup-void))
+      );
     }
 
     .startup-splash-overlay,
@@ -3720,7 +3723,7 @@
     .app.sidebar-hidden:not([data-ambient-backdrop]) {
       --solid-mobile-edge: var(
         --studio-browser-chrome,
-        light-dark(#ffffff, #000000)
+        var(--studio-mobile-edge)
       );
       --solid-mobile-top-feather: linear-gradient(
         180deg,

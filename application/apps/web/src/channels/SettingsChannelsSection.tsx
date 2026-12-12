@@ -4,7 +4,7 @@ import type {
   ChannelAccountView,
   ChannelKind,
 } from "../../../../packages/core/src/channels.js";
-import { Badge, Button, Switch } from "../components/ui/index.js";
+import { Badge, Button, Input, Switch } from "../components/ui/index.js";
 import {
   CHANNEL_UI_META,
   ChannelBrandIcon,
@@ -212,7 +212,8 @@ export function SettingsChannelsSection({
                     <div>
                       <div className="settings-channel-title-row">
                         {isEditing ? (
-                          <input
+                          <Input
+                            unstyled
                             ref={renameInputRef}
                             type="text"
                             className="settings-channel-rename-input"

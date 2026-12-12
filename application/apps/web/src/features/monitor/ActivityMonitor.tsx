@@ -643,20 +643,22 @@ export function ActivityMonitor({
         </div>
         <div className="monitor-topbar-right">
           <div className="monitor-filter-group" role="group" aria-label="进程过滤">
-            <button
+            <Button
+              unstyled
               type="button"
               className={!activeOnly ? "monitor-filter-btn is-active" : "monitor-filter-btn"}
               onClick={() => setActiveOnly(false)}
             >
               全部 ({rows.length})
-            </button>
-            <button
+            </Button>
+            <Button
+              unstyled
               type="button"
               className={activeOnly ? "monitor-filter-btn is-active" : "monitor-filter-btn"}
               onClick={() => setActiveOnly(true)}
             >
               仅运行中 ({activeThreadsCount})
-            </button>
+            </Button>
           </div>
           <Button
             variant="secondary"
@@ -730,13 +732,15 @@ export function ActivityMonitor({
                 </span>
               ))}
             </div>
-            <button
+            <Button
+              variant="link"
+              size="xs"
               type="button"
               className="monitor-link-toggle"
               onClick={() => setHistoryOpen((v) => !v)}
             >
               {historyOpen ? "收起历史明细" : "历史明细"}
-            </button>
+            </Button>
           </div>
         </section>
 
@@ -762,13 +766,15 @@ export function ActivityMonitor({
               <div className="monitor-ring-meta">
                 <span>认知帧 {formatNumber(cockpit?.context.pressure.activeFrames)}</span>
                 <span>观测 {formatNumber(cockpit?.context.pressure.activeObservations)}</span>
-                <button
+                <Button
+                  variant="link"
+                  size="xs"
                   type="button"
                   className="monitor-link-toggle"
                   onClick={() => setSessionsOpen((v) => !v)}
                 >
                   记忆中 {cockpit?.context.sessions.length ?? 0} 会话
-                </button>
+                </Button>
               </div>
             </div>
           </section>

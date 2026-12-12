@@ -292,10 +292,13 @@ test("共享侧面在减少透明／增强对比度、显隐和窄窗覆盖时�
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
-      await expect(page.locator(".workspace-inspector")).toHaveCSS(
-        "background-color",
-        "rgb(18, 18, 20)",
-      );
+      // At phone widths the solid inspector shares the canvas, including
+      // the two mobile chrome gradients. The desktop sides use shell above.
+      const mobile = await shellPaint(page);
+      expect(mobile.center.background).toBe("rgb(27, 27, 31)");
+      expect(mobile.right.background).toBe(mobile.center.background);
+      expect(mobile.right.image).toBe(mobile.center.image);
+      expect(mobile.right.image.match(/linear-gradient\(/g)).toHaveLength(2);
     }
     await toggle.click();
     await expect(page.locator(".workspace-inspector")).toHaveCount(0);

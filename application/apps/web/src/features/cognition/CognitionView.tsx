@@ -34,7 +34,7 @@ import {
   applicationCall,
   subscribeMonitorEvents,
 } from "../../application-transport.js";
-import { Button } from "../../components/ui/index.js";
+import { Button, Input, Select } from "../../components/ui/index.js";
 import {
   buildForceGraphData,
   computeNeighborhood,
@@ -1161,7 +1161,8 @@ export function CognitionView({
                 { id: "connected", label: "脉络" },
               ] as const
             ).map((item) => (
-              <button
+              <Button
+                unstyled
                 key={item.id}
                 type="button"
                 role="tab"
@@ -1170,13 +1171,14 @@ export function CognitionView({
                 onClick={() => setFilterMode(item.id)}
               >
                 {item.label}
-              </button>
+              </Button>
             ))}
           </div>
 
           {snapshot && snapshot.sessions.length > 1 ? (
             <div className="cognition-select-wrap">
-              <select
+              <Select
+                unstyled
                 className="cognition-session-select"
                 aria-label="按来源会话筛选"
                 value={sessionFilter}
@@ -1188,7 +1190,7 @@ export function CognitionView({
                     {s.title} ({s.nodeCount})
                   </option>
                 ))}
-              </select>
+              </Select>
               <ChevronDown
                 size={13}
                 className="cognition-select-caret"
@@ -1199,7 +1201,8 @@ export function CognitionView({
 
           <div className="cognition-search-wrap">
             <Search size={13} className="cognition-search-icon" aria-hidden="true" />
-            <input
+            <Input
+              unstyled
               type="search"
               className="cognition-search-input"
               placeholder="搜索认知或沉淀历史…"
@@ -1262,7 +1265,8 @@ export function CognitionView({
                   { id: "retired", label: "已沉淀" },
                 ] as const
               ).map((scopeItem) => (
-                <button
+                <Button
+                  unstyled
                   key={scopeItem.id}
                   type="button"
                   className={searchScope === scopeItem.id ? "is-active" : undefined}
@@ -1272,17 +1276,19 @@ export function CognitionView({
                   }}
                 >
                   {scopeItem.label}
-                </button>
+                </Button>
               ))}
             </div>
-            <button
+            <Button
+              variant="ghost"
+              size="icon-xs"
               type="button"
               className="cognition-close-icon"
               aria-label="关闭检索结果"
               onClick={() => setSearchOpen(false)}
             >
               <X size={14} />
-            </button>
+            </Button>
           </div>
           <div className="cognition-search-results">
             {searching ? (
@@ -1292,7 +1298,8 @@ export function CognitionView({
             ) : (
               <>
                 {searchPage.hits.map((hit) => (
-                  <button
+                  <Button
+                    unstyled
                     key={hit.frameId}
                     type="button"
                     className="cognition-search-hit"
@@ -1309,7 +1316,7 @@ export function CognitionView({
                     {hit.snippet ? (
                       <p className="cognition-search-hit-snippet">{hit.snippet}</p>
                     ) : null}
-                  </button>
+                  </Button>
                 ))}
                 {searchPage.hasMore && searchPage.nextCursor ? (
                   <div className="cognition-search-more">
@@ -1405,28 +1412,34 @@ export function CognitionView({
       {/* 左下角：缩放控制 + 有界上限档位 + 极简图例 */}
       <div className="cognition-hud-bottom">
         <div className="cognition-zoom-controls" role="group" aria-label="画布缩放控制">
-          <button
+          <Button
+            variant="ghost"
+            size="xs"
             type="button"
             aria-label="缩小"
             onClick={() => zoomAt(0.78)}
           >
             <Minus size={14} />
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
             type="button"
             aria-label="适应画面"
             onClick={handleFitView}
           >
             <Maximize2 size={13} />
             <span>适应</span>
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
             type="button"
             aria-label="放大"
             onClick={() => zoomAt(1.28)}
           >
             <Plus size={14} />
-          </button>
+          </Button>
         </div>
 
         {snapshot?.stats.truncated ? (
@@ -1435,7 +1448,8 @@ export function CognitionView({
               视图 {snapshot.stats.displayedNodes}/{snapshot.stats.activeFrames}
             </span>
             {([120, 240, 480] as const).map((preset) => (
-              <button
+              <Button
+                unstyled
                 key={preset}
                 type="button"
                 className={limit === preset ? "is-active" : undefined}
@@ -1446,7 +1460,7 @@ export function CognitionView({
                 }}
               >
                 {preset}
-              </button>
+              </Button>
             ))}
           </div>
         ) : null}
@@ -1524,7 +1538,9 @@ export function CognitionView({
                 <span className="cognition-rev-meta">节点详情</span>
               )}
             </div>
-            <button
+            <Button
+              variant="ghost"
+              size="icon-xs"
               type="button"
               className="cognition-close-icon"
               aria-label="关闭详情面板"
@@ -1535,7 +1551,7 @@ export function CognitionView({
               }}
             >
               <X size={15} />
-            </button>
+            </Button>
           </div>
 
           {selectedObsNode ? (
@@ -1592,7 +1608,8 @@ export function CognitionView({
                     {obsNeighbors.map((item) => {
                       const rmeta = relationMeta(item.relation);
                       return (
-                        <button
+                        <Button
+                          unstyled
                           key={`${item.direction}-${item.relation}-${item.node.id}`}
                           type="button"
                           className="cognition-neighbor-item"
@@ -1624,7 +1641,7 @@ export function CognitionView({
                           >
                             {nodeCategoryLabel(item.node)}
                           </span>
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
@@ -1703,14 +1720,16 @@ export function CognitionView({
                   </p>
                 )}
 
-                <button
+                <Button
+                  variant="ghost"
+                  size="xs"
                   type="button"
                   className="cognition-raw-toggle"
                   onClick={() => setRawExpanded((v) => !v)}
                 >
                   {rawExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                   <span>查看原始结构</span>
-                </button>
+                </Button>
                 {rawExpanded ? (
                   <pre className="cognition-raw-sexpr">{frameDetail.frame.body}</pre>
                 ) : null}
@@ -1757,7 +1776,8 @@ export function CognitionView({
                         {groupedNeighbors.incoming.map((nb) => {
                           const rmeta = relationMeta(nb.relation);
                           return (
-                            <button
+                            <Button
+                              unstyled
                               key={`in-${nb.relation}-${nb.id}`}
                               type="button"
                               className="cognition-neighbor-item"
@@ -1778,7 +1798,7 @@ export function CognitionView({
                                   核心
                                 </span>
                               ) : null}
-                            </button>
+                            </Button>
                           );
                         })}
                       </div>
@@ -1793,7 +1813,8 @@ export function CognitionView({
                         {groupedNeighbors.outgoing.map((nb) => {
                           const rmeta = relationMeta(nb.relation);
                           return (
-                            <button
+                            <Button
+                              unstyled
                               key={`out-${nb.relation}-${nb.id}`}
                               type="button"
                               className="cognition-neighbor-item"
@@ -1814,7 +1835,7 @@ export function CognitionView({
                                   核心
                                 </span>
                               ) : null}
-                            </button>
+                            </Button>
                           );
                         })}
                       </div>

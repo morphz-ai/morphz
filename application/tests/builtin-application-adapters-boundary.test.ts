@@ -379,6 +379,19 @@ function verify(values: typeof sources) {
       "import {BrowserHost}",
       "import {WritingWorkspace} from '/src/features/writing/WritingWorkspace.tsx';\nimport {BrowserHost}",
     )
+    // Monitor follows the conversation; cognition only follows the project.
+    .replace(
+      "):view==='writing'?",
+      `):view==='monitor'?(
+        <ActivityMonitor client={client} projectId={workspaceId} conversationId={conversationId} active={activeView} onNotice={onNotice} />
+      ):view==='cognition'?(
+        <CognitionView client={client} projectId={workspaceId} active={activeView} onNotice={onNotice} />
+      ):view==='writing'?`,
+    )
+    .replace(
+      "import {WritingWorkspace}",
+      "import {ActivityMonitor} from '/src/features/monitor/ActivityMonitor.tsx';\nimport {CognitionView} from '/src/features/cognition/CognitionView.tsx';\nimport {WritingWorkspace}",
+    )
     .replace(
       "}}\n              />):view==='reader'?",
       `}} onResetHome={() => {
@@ -418,6 +431,8 @@ function verify(values: typeof sources) {
     called.map((n) => origin(owner, n.tagName)),
     [
       "../features/terminal/Terminal.js:Terminal",
+      "../features/monitor/ActivityMonitor.js:ActivityMonitor",
+      "../features/cognition/CognitionView.js:CognitionView",
       "../features/writing/WritingWorkspace.js:WritingWorkspace",
       "../BrowserHost.js:BrowserHost",
       "../Reader.js:Reader",

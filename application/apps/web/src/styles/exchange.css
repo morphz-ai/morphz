@@ -54,7 +54,7 @@
     .app .composer-target-edit {
       opacity: 0;
       pointer-events: none;
-      transition: opacity var(--motion-fast, 120ms) ease;
+      transition: opacity var(--motion-feedback) ease;
     }
 
     .app .composer-target-row:is(:hover, :has(:focus-visible)) > .composer-target-edit {

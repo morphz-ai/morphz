@@ -72,6 +72,7 @@
   --studio-splash-wordmark: #ffffff;
   --studio-splash-glow: #56d0de;
   --studio-splash-light-void: #f3f6fa;
+  --studio-mobile-edge: light-dark(#ffffff, #000000);
   --studio-splash-light-ink: #0f172a;
   --studio-splash-light-wordmark: #0f172a;
   --studio-splash-light-glow: #0ea5b7;
@@ -358,6 +359,15 @@
     rgba(214, 248, 255, 0.56)
   );
   --sidebar-width: 260px;
+
+  /* Activity and cognition data series are independent of the user's accent. */
+  --monitor-cyan: #14b8a6;
+  --monitor-amber: #f59e0b;
+  --monitor-emerald: #10b981;
+  --monitor-sky: #38bdf8;
+  --monitor-rose: #f43f5e;
+  --cog-cooling: light-dark(#6c56c2, #9d8df0);
+  --cog-observation: light-dark(#bc5246, #f08a7e);
 
   /* =====================================================================
      shadcn/ui Semantic Mappings
