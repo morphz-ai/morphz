@@ -502,3 +502,11 @@ Web 和 Desktop 从活动里的「查看」打开任务窗口。配对的浏览�
 - 扩展只给已配对的本机进程提供控制接口，仅在用户主动查看时附加调试器。必须重新观察后才能观看重建的任务页。普通 DOM 操作继续独立运行。屏幕帧、控制凭据和输入序号不写进模型上下文。
 - 远程键鼠要匹配接管代次、控制凭据、输入序号、最近显示的画面、视口和文档。页面滚动、控件替换或缩放使旧坐标作废，旧输入不补发。密码页或无法验证来源的内嵌页会暂停。失去控制连接约七秒后暂停等待人处理，单纯观看失联只释放观看占用。
 - 在 application 下运行 `npm run test:browser-extension-viewer`，用 `MZ_ENGINE=edge` 切换浏览器。四路并发观看覆盖接管、后台中文输入、拒绝重放和失效点击、交还、停止、撤回调试、跳转和租约超时。`MZ_REMOTE=1 MZ_VIEW_TAB=1 npm run test:browser-extension-mac` 通过应用接口、独立 Runtime、Mac 执行节点、配对扩展读取真实 JPEG，接管和交还，再核对草稿。这里使用同一台 Mac 的隔离进程和测试站点，不能代替四台物理设备或跨公网实测。
+
+### 用实际模型核验多个标签页
+
+进入 application，显式提供测试专用的 `MORPHZ_PROFILE_LIVE_BASE_URL`、`MORPHZ_PROFILE_LIVE_KEY`、`MORPHZ_PROFILE_LIVE_MODEL` 后运行 `npm run test:browser-extension-model`。只接受本机 Responses 代理，单次验收最多 12 个真实模型请求，会产生费用。使用临时配置和数据库，只向模型提供浏览器操作和上下文工具。普通自动测试不访问模型。
+
+测试请求模型在一个任务中同时访问三个本地站点。三个请求全部到达后，服务器才给出第一份报价。逐页验证三个输入框是甲、乙、丙，汇总为 126，并且没有连接调试器。Chrome for Testing 与 Microsoft Edge 均实测通过。模型决定每一轮调用，测试没有代填表单。结果说明一个任务可以成组调用，无需为每个标签新开一个线程。相同登录态或同一业务记录仍须协调。
+
+`MZ_REMOTE=1 MZ_VIEW_TAB=ui npm run test:browser-extension-mac` 改从真实聊天消息进入执行步骤并打开「查看任务页」，用可见按钮接管、交还和关闭。网页、Runtime、执行节点与原生消息均使用真实程序，测试站点、用户数据和此项的工具序列受控。

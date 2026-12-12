@@ -301,13 +301,19 @@ export async function profileActualTransportFixture(
      * Never consulted for realProvider; existing default replies stay intact. */
     deterministicTool?: (
       request: CapturedRequest,
-    ) => { name: string; arguments: unknown } | { text: string } | undefined;
+    ) =>
+      | { name: string; arguments: unknown }
+      | Array<{ name: string; arguments: unknown }>
+      | { text: string }
+      | undefined;
     realProvider?: {
       model: string;
       baseUrl: string;
       protocol: "openai-chat" | "openai-responses";
       key: string;
       maximumCalls?: number;
+      /** Opt-in live probes may narrow the tool advertisement to their own fixture. */
+      onlyTools?: readonly string[];
     };
   } = {},
 ) {
@@ -502,6 +508,21 @@ export async function profileActualTransportFixture(
         }
         liveCalls++;
         const target = options.realProvider;
+        let body = Buffer.concat(chunks);
+        if (target.onlyTools) {
+          assert.equal(target.protocol, "openai-responses");
+          const tools = Array.isArray(data.tools) ? data.tools : [];
+          const allowed = new Set(target.onlyTools);
+          body = Buffer.from(
+            JSON.stringify({
+              ...data,
+              store: false,
+              tools: tools.filter(
+                (tool) => tool.type === "function" && allowed.has(tool.name),
+              ),
+            }),
+          );
+        }
         const upstream = await fetch(
           target.baseUrl.replace(/\/$/, "") +
             (request.url ?? "").replace(/^\/v1/, ""),
@@ -511,7 +532,7 @@ export async function profileActualTransportFixture(
               Authorization: "Bearer " + target.key,
               "Content-Type": "application/json",
             },
-            body: Buffer.concat(chunks),
+            body,
             redirect: "error",
             signal: AbortSignal.timeout(90_000),
           },

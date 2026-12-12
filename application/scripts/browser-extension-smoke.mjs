@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
+import {
+  liveBrowserProvider,
+  verifyParallelQuotes,
+} from "./browser-model-probe.mjs";
+const model = process.argv.includes("--model") && liveBrowserProvider();
 const path = resolve("dist/browser-extension-qa");
 const root = mkdtempSync(join(tmpdir(), "browser-extension-qa-"));
 const engine = process.env.MZ_ENGINE === "edge" ? "msedge" : "chromium";
@@ -26,14 +31,15 @@ const context = await chromium.launchPersistentContext(root, {
 const { profileActualTransportFixture } =
   await import("../tests/profile-actual-transport-fixture.ts");
 let exports = 0;
-const parallel = process.argv.includes("--parallel");
+const parallel = !!model || process.argv.includes("--parallel");
 const arrivals = new Map();
 
 function releasePages() {
-  for (const response of arrivals.values()) {
+  for (const [amount, response] of arrivals) {
     if (!response.writableEnded)
       response.end(
-        '<title>独立报价</title><input aria-label="品类"><output></output>',
+        '<title>独立报价</title><input aria-label="品类"><output></output>' +
+          (model ? "<button>当前报价 " + amount + "</button>" : ""),
       );
   }
 }
@@ -92,6 +98,9 @@ try {
   });
   fixture = await profileActualTransportFixture({
     browserOnly: true,
+    ...(model
+      ? { realProvider: model, evalCallableTools: model.onlyTools }
+      : {}),
     deterministicTool(request) {
       const wire = JSON.stringify(request.messages);
       if (!wire.includes("MZ_EXTENSION_PURCHASE"))
@@ -244,7 +253,9 @@ try {
   await front.goto(fixture.origin);
   const input = front.getByLabel("AI 输入内容");
   await expect(input).toBeVisible({ timeout: 15000 });
-  await input.fill("MZ_START_BROWSER");
+  await input.fill(
+    model ? "只回复 MZ_EXT_READY，无需使用工具。" : "MZ_START_BROWSER",
+  );
   await input.press("Enter");
   await expect(
     front.getByText("MZ_EXT_READY", { exact: true }).last(),
@@ -301,11 +312,32 @@ try {
   );
   assert.equal(nodes.length, 1);
   assert.ok(JSON.stringify(nodes).includes("browser_use"));
-  await input.fill("MZ_EXTENSION_PURCHASE");
-  await input.press("Enter");
-  await expect.poll(() => rows().length, { timeout: 15000 }).toBeGreaterThan(0);
-  await front.close();
-  if (parallel) {
+  if (!model) {
+    await input.fill("MZ_EXTENSION_PURCHASE");
+    await input.press("Enter");
+    await expect
+      .poll(() => rows().length, { timeout: 15000 })
+      .toBeGreaterThan(0);
+    await front.close();
+  }
+  if (model) {
+    await verifyParallelQuotes({
+      input,
+      front,
+      sites,
+      arrivals,
+      rows,
+      releasePages,
+      context,
+      service,
+    });
+    console.log(
+      "PASS",
+      engine,
+      model.model,
+      "concurrent tasks, three quotes, correct form values and total 126",
+    );
+  } else if (parallel) {
     await expect.poll(() => arrivals.size, { timeout: 7000 }).toBe(3);
     assert.equal(rows().filter((row) => row.status === "succeeded").length, 0);
     releasePages();

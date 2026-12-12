@@ -30,7 +30,8 @@ const cli = (...args) =>
   execFileSync(binary, ["browser", ...args], { encoding: "utf8", env }).trim();
 const content = Buffer.from("month,total\n12,126\n" + "23,445\n".repeat(16032));
 const remote = process.env.MZ_REMOTE === "1";
-const view = process.env.MZ_VIEW_TAB === "1";
+const throughUI = process.env.MZ_VIEW_TAB === "ui";
+const view = throughUI || process.env.MZ_VIEW_TAB === "1";
 const marker = "MZ_EXTENSION_MAC";
 let round;
 const sales = remote ? salesFixture(content, approved) : null;
@@ -268,6 +269,7 @@ try {
     console.log("PASS", engine, "live Edge capability added");
   } else await startRuntime();
   const front = await context.newPage();
+  if (throughUI) await front.setViewportSize({ width: 1440, height: 900 });
   await front.goto(fixture.origin);
   const input = front.getByLabel("AI 输入内容");
   await input.fill("MZ_WARMUP");
@@ -322,27 +324,72 @@ try {
     const observed = list.jobs.find((j) => j.id === job.id);
     assert.equal(observed?.computer_action, "tab");
     assert.match(observed.computer_surface, /^[0-9a-f]{64}$/);
-    const operator = (request) =>
-      fixture.client.call("execution.computer", request, fixture.options);
-    const { viewer } = await operator({ action: "open", scope, jobId: job.id });
-    const send = (command) => operator({ action: "send", viewer, command });
-    const frame = await send({ action: "view", thumbnail: false });
-    assert.match(frame.jpeg, /^\/9j/);
-    assert.match(frame.source.window, /^tab:/);
-    const { key } = await send({ action: "take", epoch: frame.epoch });
-    assert.ok(key);
-    const held = await send({ action: "view", thumbnail: false, key });
-    assert.equal(held.controller, "human");
-    assert.ok(held.frame);
-    assert.equal(
-      (await send({ action: "hand_back", key })).controller,
-      "agent",
-    );
-    await operator({ action: "close", viewer });
-    await assert.rejects(send({ action: "view", thumbnail: false }));
-    console.log(
-      "PASS authenticated tab view, takeover and handback through application and Mac node",
-    );
+    if (throughUI) {
+      await front.getByText(marker, { exact: true }).last().click();
+      await front
+        .getByRole("button", { name: "查看任务页", exact: true })
+        .first()
+        .click({ timeout: 8000 });
+      // Chromium may open a separate document picture-in-picture window.
+      let tile;
+      await expect
+        .poll(
+          async () => {
+            for (const page of context.pages()) {
+              const candidate = page.locator(".computer-tile");
+              if (await candidate.isVisible()) tile = candidate;
+            }
+            return !!tile;
+          },
+          { timeout: 7000 },
+        )
+        .toBe(true);
+      await tile.locator("img").waitFor({ timeout: 9500 });
+      await tile.getByRole("button", { name: "接管", exact: true }).click();
+      await tile.getByText("由我控制").waitFor({ timeout: 9000 });
+      assert.equal(
+        await tile.getByRole("button", { name: "保存", exact: true }).count(),
+        0,
+      );
+      if (process.env.MZ_EVIDENCE)
+        await tile.screenshot({
+          path: join(process.env.MZ_EVIDENCE, "tab-" + engine + "-take.png"),
+        });
+      await tile.getByRole("button", { name: "交还", exact: true }).click();
+      await tile
+        .getByRole("button", { name: "接管", exact: true })
+        .waitFor({ timeout: 9000 });
+      await tile.getByRole("button", { name: "关闭画面", exact: true }).click();
+      console.log(
+        "PASS visible human controls from the original message to the paired task tab",
+      );
+    } else {
+      const operator = (request) =>
+        fixture.client.call("execution.computer", request, fixture.options);
+      const { viewer } = await operator({
+        action: "open",
+        scope,
+        jobId: job.id,
+      });
+      const send = (command) => operator({ action: "send", viewer, command });
+      const frame = await send({ action: "view", thumbnail: false });
+      assert.match(frame.jpeg, /^\/9j/);
+      assert.match(frame.source.window, /^tab:/);
+      const { key } = await send({ action: "take", epoch: frame.epoch });
+      assert.ok(key);
+      const held = await send({ action: "view", thumbnail: false, key });
+      assert.equal(held.controller, "human");
+      assert.ok(held.frame);
+      assert.equal(
+        (await send({ action: "hand_back", key })).controller,
+        "agent",
+      );
+      await operator({ action: "close", viewer });
+      await assert.rejects(send({ action: "view", thumbnail: false }));
+      console.log(
+        "PASS authenticated tab view, takeover and handback through application and Mac node",
+      );
+    }
     fixture.release(marker);
   }
   await expect(front.getByText(/MZ_MAC_(STOP|DONE)/).last())
