@@ -119,6 +119,36 @@ export function useComposerExecutionFiles(
       ? browserWorkspaceScope(conversation)
       : undefined;
 
+  // Read by the installed extension only at the user's pairing gesture.
+  // No API credential, model data or messages leave the web application.
+  useEffect(() => {
+    if (
+      !boundBrowser ||
+      boundBrowser.generation !== generation ||
+      boundBrowser.scope !== browserScope
+    )
+      return;
+    const key = "morphz:active-browser-workspace";
+    const value = JSON.stringify({
+      scope: boundBrowser.scope,
+      binding: {
+        target_id: boundBrowser.targetId,
+        node_id: boundBrowser.targetId,
+      },
+    });
+    try {
+      sessionStorage.setItem(key, value);
+    } catch {
+      return;
+    }
+    return () => {
+      try {
+        if (sessionStorage.getItem(key) === value)
+          sessionStorage.removeItem(key);
+      } catch {}
+    };
+  }, [boundBrowser, generation, browserScope]);
+
   function replaceBrowserFile(
     file: BrowserWorkspaceFile,
     attachment?: InputAttachment,

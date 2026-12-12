@@ -1,0 +1,104 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#18181b, #f4f4f5);
+  --secondary: light-dark(#4a4a52, #b3b3bc);
+  --subtle: light-dark(#62626b, #a4a4ac);
+  --line: light-dark(#18181b1c, #ffffff1e);
+  --accent: light-dark(#066e76, #68d7df);
+  --hover: light-dark(#f0f1f5, #33333b);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  min-width: 326px;
+  width: 348px;
+  margin: 0;
+  padding: 0 20px 18px;
+  background: light-dark(white, #242429);
+  color: var(--ink);
+  font:
+    14px/1.54 -apple-system,
+    BlinkMacSystemFont,
+    system-ui,
+    sans-serif;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 0 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+  letter-spacing: -0.015em;
+}
+#status {
+  margin-inline-start: auto;
+  color: var(--subtle);
+  font-size: 12px;
+}
+#status[data-live="true"] {
+  color: var(--accent);
+}
+h1 {
+  font-size: 19px;
+  line-height: 1.35;
+  margin: 19px 0 8px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+p {
+  color: var(--secondary);
+  margin: 0;
+  text-wrap: pretty;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+nav {
+  display: grid;
+  gap: 7px;
+}
+nav:not(:empty) {
+  margin-top: 18px;
+}
+button {
+  min-height: 37px;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 11px;
+  background: none;
+  overflow-wrap: anywhere;
+}
+button.subtle {
+  border-color: transparent;
+  color: var(--secondary);
+}
+button:hover {
+  background: var(--hover);
+}
+button.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: light-dark(#fff, #112125);
+  font-weight: 600;
+}
+button.primary:hover {
+  background: color-mix(in srgb, var(--accent), black 9%);
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+output:not(:empty) {
+  display: block;
+  font-size: 13px;
+  line-height: 1.6;
+  margin-top: 12px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}

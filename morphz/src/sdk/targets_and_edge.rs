@@ -718,7 +718,13 @@ impl MorphzSdk {
                 .capabilities
                 .iter()
                 .any(|name| name == crate::browser_edge::PROGRAM_TOOL);
-            return self.heartbeat_browser_edge(node, program_available).await;
+            let web = command
+                .capabilities
+                .iter()
+                .any(|name| name == crate::host_tools::BROWSER_USE);
+            return self
+                .heartbeat_browser_edge(node, program_available, web)
+                .await;
         }
         if command
             .targets

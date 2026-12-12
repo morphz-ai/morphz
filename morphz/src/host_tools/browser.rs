@@ -5,11 +5,11 @@ use crate::approval::{ApprovalAction, ApprovalScope, CapabilityDelta};
 use crate::permission::{ApprovalRequirement, PermissionBroker};
 use serde_json::json;
 
-struct Access {
-    action: ApprovalAction,
-    why: String,
-    scope: ApprovalScope,
-    grant: Value,
+pub(crate) struct Access {
+    pub(crate) action: ApprovalAction,
+    pub(crate) why: String,
+    pub(crate) scope: ApprovalScope,
+    pub(crate) grant: Value,
 }
 
 fn task(args: &Value) -> Option<&Value> {
@@ -26,6 +26,10 @@ fn task(args: &Value) -> Option<&Value> {
 }
 fn parse(args: &Value) -> Result<Option<Access>, Error> {
     let Some(t) = task(args) else { return Ok(None) };
+    access(t, None).map(Some)
+}
+
+pub(crate) fn access(t: &Value, driver: Option<&Value>) -> Result<Access, Error> {
     let field = |name: &str| max_string(&t[name], 512);
     let site = field("site")?;
     let origin = url::Url::parse(site)?;
@@ -61,17 +65,22 @@ fn parse(args: &Value) -> Result<Option<Access>, Error> {
         }
         _ => return Err("invalid browser task mode".into()),
     };
-    let why = format!("Browser · {site} · {op} · {effect} · {purpose}");
-    Ok(Some(Access {
+    let driver_label = driver.map(|d| format!(" · {d}")).unwrap_or_default();
+    let why = format!("Browser{driver_label} · {site} · {op} · {effect} · {purpose}");
+    let operation = match driver {
+        Some(d) => json!({"extension":d,"grant":grant}).to_string(),
+        None => grant.to_string(),
+    };
+    Ok(Access {
         action: ApprovalAction::ToolOperation {
             tool: BROWSER_USE.into(),
-            operation: grant.to_string(),
+            operation,
             target: None,
         },
         why,
         scope,
         grant,
-    }))
+    })
 }
 
 fn max_string(v: &Value, n: usize) -> Result<&str, Error> {

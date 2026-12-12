@@ -1251,6 +1251,9 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
     registry.register(Arc::new(crate::browser_edge::RunBrowserProgram::new(
         Arc::clone(permissions),
     )));
+    registry.register(Arc::new(crate::browser_use::BrowserTool(Arc::clone(
+        permissions,
+    ))));
     registry.register(Arc::new(EditFileTool::new_with_runtime(
         Arc::clone(permissions),
         Arc::clone(bus),

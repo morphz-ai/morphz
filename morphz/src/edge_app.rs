@@ -867,7 +867,12 @@ pub async fn start_edge_node(
         .clamp(1, app_config.edge_execution.max_in_flight_per_node.max(1));
     let mut capabilities = runtime.physical_tool_names();
     if options.lock_workspace {
-        capabilities.retain(|name| name != crate::computer_use::TOOL);
+        capabilities.retain(|name| {
+            !matches!(
+                name.as_str(),
+                crate::computer_use::TOOL | crate::host_tools::BROWSER_USE
+            )
+        });
     }
     let target = ExecutionTargetRegistration {
         id: target_id.clone(),

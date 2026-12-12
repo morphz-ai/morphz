@@ -315,10 +315,18 @@ export function createAppServer(
         (req.method === "GET" || req.method === "HEAD") &&
         (req.headers["sec-fetch-mode"] === "navigate" ||
           req.headers["sec-fetch-dest"] === "document");
+      // The paired MV3 action navigates from chrome-extension:// to this
+      // static, credential-free shell. Keep the API's same-origin checks.
+      const isBrowserConnectorNavigation =
+        req.method === "GET" &&
+        url.pathname === "/browser-connector.html" &&
+        !url.search &&
+        req.headers["sec-fetch-mode"] === "navigate" &&
+        req.headers["sec-fetch-dest"] === "document";
       if (
         (req.headers.origin && !origins.has(req.headers.origin)) ||
         (req.headers["sec-fetch-site"] === "cross-site" &&
-          !isCloudCrossSiteNavigation)
+          !isCloudCrossSiteNavigation && !isBrowserConnectorNavigation)
       ) {
         json(res, 403, { message: "不接受跨站请求。" });
         return;

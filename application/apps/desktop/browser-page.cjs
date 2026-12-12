@@ -1,6 +1,14 @@
 // Runs in an isolated world on Desktop and in the extension. It is serialized
 // as one fixed function. No selector or JavaScript comes from the caller.
 function pageAction(action, snapshotId) {
+  // Installed only by the extension in its isolated world. Handback needs a
+  // fresh snapshot even if the worker has not received the input event yet.
+  if (
+    action.control &&
+    (globalThis.__morphzControl?.epoch !== action.control ||
+      globalThis.__morphzControl.paused)
+  )
+    return { rejected: true, reason: "control_changed" };
   if (
     action.site &&
     (location.origin !== action.site ||
@@ -338,7 +346,21 @@ function pageAction(action, snapshotId) {
   if (Object.keys(sig).some((k) => sig[k] !== entry.sig[k]))
     throw new Error("目标已变化，请重新读取页面。");
   const summary = { label: sig.label, tag: el.localName, url: location.href };
+  if (action.type === "inspect" && action.control) {
+    if (!el.matches("a[href]") || new URL(el.href).origin !== action.site)
+      return { rejected: true, reason: "outside_site" };
+    return { source: el.href };
+  }
   if (action.type === "inspect") return summary;
+  if (action.type === "source") {
+    if (
+      !el.matches("a[href]") ||
+      el.href !== action.url ||
+      new URL(el.href).origin !== action.site
+    )
+      return { rejected: true, reason: "resource_changed" };
+    return { source: el.href };
+  }
   const submits =
     el.form &&
     (el.type === "submit" || el.type === "image" || action.key === "Enter");
@@ -363,12 +385,33 @@ function pageAction(action, snapshotId) {
       return { rejected: true, reason: "submit_requires_authorization" };
     if (
       el.matches("input[type=file]") &&
-      !["upload", "resolveFile"].includes(action.type)
+      !["upload", "resolveFile", "prepareUpload"].includes(action.type)
     )
       return { rejected: true, reason: "file_requires_authorization" };
   }
   previous.observer.disconnect();
   delete globalThis.__morphzBrowserSnapshot;
+  if (action.precise) {
+    if (action.frame || window !== window.top)
+      return { rejected: true, reason: "top_frame_required" };
+    el.scrollIntoView({
+      block: "center",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2,
+      y = r.top + r.height / 2;
+    const hit = el.getRootNode().elementFromPoint(x, y);
+    if (hit !== el && !el.contains(hit))
+      return { rejected: true, reason: "occluded" };
+    if (action.type === "key") {
+      el.focus({ preventScroll: true });
+      if (el.getRootNode().activeElement !== el)
+        return { rejected: true, reason: "focus_changed" };
+    }
+    return { x, y };
+  }
   if (action.type === "scroll") {
     el.scrollIntoView({
       block: "center",
@@ -431,6 +474,22 @@ function pageAction(action, snapshotId) {
   if (action.type === "resolveFile") {
     if (!el.matches("input[type=file]")) throw new Error("需要文件输入框。");
     return el;
+  }
+  if (action.type === "prepareUpload" && action.control) {
+    if (
+      !el.matches("input[type=file]") ||
+      el.files.length ||
+      (el.form && new URL(el.form.action).origin !== action.site)
+    )
+      return { rejected: true, reason: "file_input_changed" };
+    globalThis.__morphzControl.file = {
+      el,
+      id: action.operation,
+      name: action.filename,
+      parts: [],
+      action: el.form?.action,
+    };
+    return { ready: true };
   }
   if (action.type === "fill") {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {

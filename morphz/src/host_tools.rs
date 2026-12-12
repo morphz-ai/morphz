@@ -22,7 +22,7 @@ use crate::{
 };
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
-mod browser;
+pub(crate) mod browser;
 pub(crate) const BROWSER_USE: &str = "browser_use";
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;

@@ -1,0 +1,145 @@
+(async () => {
+  const $ = (key) => document.querySelector(key);
+  const actions = $("nav");
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  let stopped = false;
+  async function message(type) {
+    const reply = await chrome.runtime.sendMessage({ type, tab: tab?.id });
+    if (!reply?.ok) throw new Error(reply?.error || "浏览器连接已断开。");
+    return reply.data;
+  }
+  function action(text, fn, style = "") {
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.className = style;
+    b.addEventListener("click", async () => {
+      if (stopped) return;
+      stopped = true;
+      try {
+        await fn();
+        if (!window.closed) await refresh();
+      } catch (error) {
+        warn(error);
+      } finally {
+        stopped = false;
+      }
+    });
+    actions.append(b);
+  }
+  function warn(e) {
+    $("output").textContent = e.message?.slice(0, 140) || "请重新连接网站。";
+  }
+  function permit(site, downloads = false) {
+    const url = new URL(site);
+    const name = url.host;
+    action(
+      downloads ? "允许跟踪下载" : "允许访问 " + name,
+      async () => {
+        const ok = await chrome.permissions.request({
+          origins: [url.protocol + "//" + url.hostname + "/*"],
+          permissions: downloads ? ["downloads", "cookies"] : ["cookies"],
+        });
+        if (!ok) throw new Error("未更改当前权限。");
+        await message("clear");
+        $("output").textContent = "已授权。请重试刚才的任务。";
+      },
+      "primary",
+    );
+  }
+  async function refresh() {
+    const state = await message("status");
+    const {
+      center,
+      site,
+      page,
+      pending,
+      permitted,
+      connected,
+      connector,
+      canPair,
+    } = state;
+    actions.replaceChildren();
+    $("#status").textContent = connected
+      ? "工作区在线"
+      : connector
+        ? "连接中"
+        : "未连接";
+    $("#status").dataset.live = String(connected);
+    const label = (text, hint) => {
+      $("h1").textContent = text;
+      $("p").textContent = hint;
+    };
+    if (page) {
+      const mine = page.status === "human";
+      label(mine ? "你正在操作" : "Morphz 正在协助", new URL(site).host);
+      if (
+        mine &&
+        [
+          "account_changed",
+          "debugger_detached",
+          "authorization_revoked",
+        ].includes(page.reason)
+      ) {
+        $("p").textContent = "账号或权限已变化。停止协助后，可重新选择当前页。";
+      } else
+        action(
+          mine ? "交还给 Morphz" : "我来接管",
+          () => message(mine ? "give" : "take"),
+          "primary",
+        );
+      action("停止协助并保留页面", () => message("stop"));
+    } else if (pending) {
+      label(
+        pending.download ? "查看本次下载" : "需要网站权限",
+        pending.download
+          ? "允许读取下载状态和文件名。不会因此读取文件内容。"
+          : "Morphz 需要在该网站读取页面、填写内容并识别登录变化。",
+      );
+      permit(pending.site, pending.download);
+      action("暂不授权", () => message("clear"));
+    } else if (canPair && !connector) {
+      label(
+        "连接当前对话",
+        "使用当前浏览器的登录状态。连接后会固定一个工作区标签页，关闭对话页也能继续工作。",
+      );
+      action(
+        "连接浏览器工作区",
+        async () => {
+          await message("pair");
+          window.close();
+        },
+        "primary",
+      );
+    } else if (!center && site && connected) {
+      label("使用当前页", new URL(site).host);
+      if (permitted)
+        action(
+          "交给 Morphz 协助",
+          async () => {
+            await message("offer");
+            $("output").textContent =
+              "已保留当前页两分钟。请回到对话说明要做的事。";
+          },
+          "primary",
+        );
+      else permit(site);
+    } else if (connector) {
+      label(
+        connected ? "当前对话已连接" : "正在连接工作区",
+        "在对话里直接说出要做的事。要协助已有网页，请在那个标签页打开 Morphz 扩展。",
+      );
+      action(
+        "查看工作区",
+        () => chrome.tabs.update(connector, { active: true }),
+        "primary",
+      );
+    } else
+      label(
+        "连接浏览器",
+        "在 Morphz 中打开对话，选择当前浏览器作为执行节点，然后从这里连接。",
+      );
+    if (connector && !page)
+      action("断开工作区", () => message("disconnect"), "subtle");
+  }
+  await refresh().catch(warn);
+})();

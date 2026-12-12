@@ -26,11 +26,12 @@ pub(crate) struct BrowserEdgeBinding {
     pub node_id: String,
 }
 
-fn capabilities(program_available: bool) -> Vec<String> {
+fn capabilities(program_available: bool, web: bool) -> Vec<String> {
     FILE_CAPABILITIES
         .iter()
         .copied()
         .chain(program_available.then_some(PROGRAM_TOOL))
+        .chain(web.then_some(crate::host_tools::BROWSER_USE))
         .map(str::to_owned)
         .collect()
 }
@@ -140,7 +141,7 @@ impl MorphzSdk {
                         device_public_key: public_key.clone(),
                         protocol_version: 1,
                         platform: Some("browser".into()),
-                        capabilities: capabilities(false),
+                        capabilities: capabilities(false, false),
                         metadata: json!({"node_class": "browser", "session_id": session_id}),
                     })
                     .await;
@@ -205,8 +206,9 @@ impl MorphzSdk {
         &self,
         node: ExecutionNodeRecord,
         program_available: bool,
+        web: bool,
     ) -> SdkResult<ExecutionNodeRecord> {
-        let capabilities = capabilities(program_available);
+        let capabilities = capabilities(program_available, web);
         let online = self
             .runtime
             .heartbeat_execution_node(

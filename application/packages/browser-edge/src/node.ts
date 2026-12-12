@@ -124,13 +124,14 @@ export class BrowserEdgeNode {
     );
   }
 
-  async announce() {
+  async announce(web = false) {
     const capabilities =
       typeof Worker === "function" &&
       typeof WebAssembly === "object" &&
       "FileReaderSync" in globalThis
         ? ["run_program"]
         : [];
+    if (web) capabilities.push("browser_use");
     await this.json(
       await this.authorized("/heartbeat", jsonPost({ capabilities })),
     );

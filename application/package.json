@@ -91,6 +91,8 @@
     "test:desktop-hmr": "node scripts/desktop-hmr-smoke.mjs",
     "test:browser": "tsx scripts/browser-smoke.ts",
     "test:browser-tasks": "electron scripts/browser-task-smoke.cjs && node scripts/browser-task-host-smoke.mjs",
+    "build:browser-extension": "node scripts/browser-extension-build.mjs",
+    "test:browser-extension": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs && node scripts/browser-extension-control.mjs",
     "test:native-input": "tsx scripts/native-input-smoke.ts",
     "test:desktop-speech": "tsx scripts/desktop-speech-smoke.ts",
     "test:runtime-tools": "tsx scripts/runtime-tools-smoke.ts",

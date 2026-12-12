@@ -3,6 +3,7 @@ import { browserIdentity } from "./identity.js";
 import { runBrowserJob } from "./jobs.js";
 import { BrowserEdgeHttpError, BrowserEdgeNode } from "./node.js";
 import { openBrowserWorkspace, type BrowserWorkspace } from "./workspace.js";
+import { extensionDispatch, type ExtensionDispatch } from "./extension.js";
 
 export type BrowserWorkerStart = {
   scope: string;
@@ -15,11 +16,21 @@ async function drainAnnouncements(
   node: BrowserEdgeNode,
   workspace: BrowserWorkspace,
   signal: AbortSignal,
+  handoff: AbortSignal,
+  dispatch?: ExtensionDispatch,
 ) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
+  const running = new Set<Promise<void>>();
+  const parallelism = Math.max(
+    2,
+    Math.min(12, navigator.hardwareConcurrency || 4),
+  );
+  let failed: unknown;
+  const stopReading = () => void reader.cancel().catch(() => {});
+  handoff.addEventListener("abort", stopReading, { once: true });
   try {
-    for (;;) {
+    while (!handoff.aborted && !failed) {
       const { done, value } = await reader.read();
       if (done) return;
       buffer += value;
@@ -30,16 +41,36 @@ async function drainAnnouncements(
         const event = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 2);
         if (!event.startsWith("event: ready\n")) continue;
-        for (;;) {
+        while (!handoff.aborted && !failed) {
+          if (running.size >= parallelism) {
+            await Promise.race(running);
+            continue;
+          }
           const job = await node.claim();
           if (!job) break;
-          await runBrowserJob(node, job, workspace, signal);
+          // Page input is serialized by its owner in the extension. Preserve
+          // order across ordinary workspace jobs, including file transfers.
+          if (!dispatch || job.tool_name !== "browser_use") {
+            await Promise.all(running);
+            await runBrowserJob(node, job, workspace, signal);
+          } else {
+            const active = runBrowserJob(node, job, workspace, signal, dispatch)
+              .catch((error) => {
+                failed = error;
+                stopReading();
+              })
+              .finally(() => running.delete(active));
+            running.add(active);
+          }
         }
       }
     }
   } finally {
+    handoff.removeEventListener("abort", stopReading);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
+    await Promise.all(running);
+    if (failed) throw failed;
   }
 }
 
@@ -65,15 +96,22 @@ function mountedDirectory(port: MessagePort, mountId: string) {
   });
 }
 
-type WorkerMessage = BrowserWorkerStart & { mounts: MessagePort };
+type WorkerMessage = BrowserWorkerStart & {
+  mounts: MessagePort;
+  extension?: MessagePort;
+};
 
 async function runBrowserWorker({
   scope,
   binding,
   csrfToken,
   mounts,
+  extension,
 }: WorkerMessage) {
   const name = `morphz-edge-worker:${binding.node_id}`;
+  const preferred = name + ":extension";
+  const dispatch = extension && extensionDispatch(extension);
+  let handoff = new AbortController();
   const tabs = new BroadcastChannel(name);
   let leader = false;
   let online = false;
@@ -82,19 +120,34 @@ async function runBrowserWorker({
     if (leader) tabs.postMessage(state);
   };
   tabs.onmessage = ({ data }: MessageEvent<unknown>) => {
+    if (!extension && leader && data === "extension-ready") {
+      void navigator.locks.request(preferred, { ifAvailable: true }, (lock) => {
+        if (!lock) handoff.abort();
+      });
+    }
     if (leader && data === "probe" && online) tabs.postMessage("ready");
     if (!leader && (data === "ready" || data === "offline")) setStatus(data);
   };
   tabs.postMessage("probe");
   try {
-    await navigator.locks.request(name, async () => {
+    const lead = async () => {
+      handoff = new AbortController();
       leader = true;
+      if (
+        !extension &&
+        !(await navigator.locks.request(
+          preferred,
+          { ifAvailable: true },
+          (lock) => !!lock,
+        ))
+      )
+        return;
       const identity = await browserIdentity(scope);
       const workspace = await openBrowserWorkspace(scope, (id) =>
         mountedDirectory(mounts, id),
       );
       let delay = 500;
-      for (;;) {
+      while (!handoff.signal.aborted) {
         const connection = new AbortController();
         const node = new BrowserEdgeNode(
           binding,
@@ -107,14 +160,14 @@ async function runBrowserWorker({
         const scheduleHeartbeat = () => {
           if (connection.signal.aborted) return;
           heartbeat = setTimeout(() => {
-            void node.announce().then(scheduleHeartbeat, (error) => {
+            void node.announce(!!extension).then(scheduleHeartbeat, (error) => {
               heartbeatFailed = error;
               connection.abort();
             });
           }, 15_000);
         };
         try {
-          await node.announce();
+          await node.announce(!!extension);
           const response = await node.authorized("/jobs/wakeups", {
             headers: { Accept: "text/event-stream" },
           });
@@ -135,6 +188,8 @@ async function runBrowserWorker({
             node,
             workspace,
             connection.signal,
+            handoff.signal,
+            dispatch,
           );
         } catch (error) {
           const failure = heartbeatFailed ?? error;
@@ -149,13 +204,40 @@ async function runBrowserWorker({
           clearTimeout(heartbeat);
           connection.abort();
         }
-        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (handoff.signal.aborted) return;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(finish, delay);
+          function finish() {
+            clearTimeout(timer);
+            handoff.signal.removeEventListener("abort", finish);
+            resolve();
+          }
+          handoff.signal.addEventListener("abort", finish, { once: true });
+        });
         delay = Math.min(delay * 2, 30_000);
       }
-    });
+    };
+    if (extension) {
+      await navigator.locks.request(
+        preferred,
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock) throw new Error("此工作区已连接浏览器扩展。");
+          tabs.postMessage("extension-ready");
+          await navigator.locks.request(name, lead);
+        },
+      );
+    } else
+      for (;;) {
+        await navigator.locks.request(name, lead);
+        leader = false;
+        tabs.postMessage("probe");
+        await navigator.locks.request(preferred, { mode: "shared" }, () => {});
+      }
   } finally {
     tabs.close();
     mounts.close();
+    extension?.close();
   }
 }
 

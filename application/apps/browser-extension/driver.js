@@ -1,0 +1,694 @@
+import { pageAction } from "../desktop/browser-page.cjs";
+import { extensionWork } from "../../packages/core/src/browser-extension.ts";
+import { protect, expectInput, streamLink, deliverFile } from "./page.js";
+import { observeDownload, fileInfo } from "./downloads.js";
+
+const db = chrome.storage.session;
+const docs = new Map(),
+  tabs = new Map(),
+  streams = new Map(),
+  running = new Map(),
+  attached = new Set();
+const rejected = (reason) => ({ rejected: true, reason });
+const uuid = () => crypto.randomUUID();
+export const pattern = (site) =>
+  new URL(site).protocol + "//" + new URL(site).hostname + "/*";
+export function origin(url) {
+  try {
+    const u = new URL(url);
+    if (["https:", "http:"].includes(u.protocol) && !u.username && !u.password)
+      return u.origin;
+  } catch {}
+  return "";
+}
+export const allowed = async (site) =>
+  !!site &&
+  (await chrome.permissions.contains({
+    origins: [pattern(site)],
+    permissions: ["cookies"],
+  }));
+const ownerOf = ({ owner, task }) =>
+  JSON.stringify([owner, task.site, task.purpose, task.account || ""]);
+const owned = (p, w) => p && p.owner === ownerOf(w);
+function keep(p) {
+  const { busy, children, ...data } = p;
+  return db.set({ ["page:" + p.pageId]: data, ["tab:" + p.tabId]: p.pageId });
+}
+function newPage(tabId, w, original, parent) {
+  const p = {
+    tabId,
+    pageId: uuid(),
+    owner: ownerOf(w),
+    target: w.owner.target,
+    site: w.task.site,
+    epoch: uuid(),
+    original,
+    parent,
+    controller: "agent",
+    dirty: false,
+    needsCheck: true,
+    frames: [],
+  };
+  docs.set(p.pageId, p);
+  tabs.set(tabId, p);
+  return p;
+}
+async function read(id) {
+  if (docs.has(id)) return docs.get(id);
+  const key = "page:" + id,
+    p = (await db.get(key))[key];
+  if (!p) return;
+  if (docs.has(id)) return docs.get(id);
+  docs.set(id, p);
+  tabs.set(p.tabId, p);
+  p.epoch = uuid();
+  p.needsCheck = true;
+  p.frames = [];
+  p.dispatching = false;
+  // A worker restart loses its account watchers and live control. Do not
+  // resume an unattended edit before the user has handed this page back.
+  if (p.controller === "agent") {
+    p.controller = "human";
+    p.reason = "driver_restarted";
+  }
+  await keep(p);
+  return p;
+}
+export async function forTab(tabId) {
+  if (tabs.has(tabId)) return tabs.get(tabId);
+  const key = "tab:" + tabId;
+  const pageId = (await db.get(key))[key];
+  return pageId ? read(pageId) : null;
+}
+async function groupId(owner) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(owner),
+  );
+  return (
+    "group:" +
+    Array.from(new Uint8Array(digest), (n) =>
+      n.toString(16).padStart(2, "0"),
+    ).join("")
+  );
+}
+async function add(p) {
+  const group = await groupId(p.owner);
+  await navigator.locks.request(group, async () => {
+    const prev = (await db.get(group))[group];
+    if (prev) {
+      const head = await read(prev);
+      if (head) {
+        p.next = head.pageId;
+        head.previous = p.pageId;
+        await keep(head);
+      }
+    }
+    await keep(p);
+    await db.set({ [group]: p.pageId });
+  });
+}
+async function remove(p) {
+  const group = await groupId(p.owner);
+  await navigator.locks.request(group, async () => {
+    if (docs.get(p.pageId) !== p) return;
+    if (p.previous) {
+      const before = await read(p.previous);
+      if (before) {
+        before.next = p.next;
+        await keep(before);
+      }
+    } else if (p.next) await db.set({ [group]: p.next });
+    else await db.remove(group);
+    if (p.next) {
+      const after = await read(p.next);
+      if (after) {
+        after.previous = p.previous;
+        await keep(after);
+      }
+    }
+    docs.delete(p.pageId);
+    tabs.delete(p.tabId);
+    await db.remove(["page:" + p.pageId, "tab:" + p.tabId]);
+  });
+}
+async function state(p) {
+  const tab = await chrome.tabs.get(p.tabId);
+  const agent = p.controller === "agent" && origin(tab.url) === p.site;
+  return {
+    pageId: p.pageId,
+    epoch: p.epoch,
+    parent: p.parent,
+    original: p.original,
+    controller: p.controller,
+    reason: p.reason,
+    loading: tab.status === "loading",
+    needsCheck: p.needsCheck,
+    dirty: p.dirty,
+    popup: p.popup,
+    ...(agent
+      ? {
+          title: tab.title?.slice(0, 300),
+          url: tab.url.length <= 4000 ? tab.url : undefined,
+        }
+      : {}),
+  };
+}
+async function pages(w) {
+  const cmd = w.task.command;
+  const group = await groupId(ownerOf(w));
+  const id = cmd.cursor ?? (await db.get(group))[group];
+  let p = id && (await read(id));
+  if (id && !owned(p, w)) return rejected("cursor_expired");
+  const rows = [];
+  let budget = 48000;
+  while (p && rows.length < (cmd.limit ?? 8)) {
+    const item = await state(p);
+    budget -= new TextEncoder().encode(JSON.stringify(item)).length;
+    if (budget < 0 && rows.length) break;
+    rows.push(item);
+    p = p.next && (await read(p.next));
+    if (p && !owned(p, w)) return rejected("cursor_expired");
+  }
+  const key = "offer:" + w.owner.target,
+    offer = (await db.get(key))[key];
+  return {
+    pages: rows,
+    nextCursor: p?.pageId ?? null,
+    ...(offer?.site === w.task.site && offer.expires > Date.now()
+      ? { handoff: offer.id }
+      : {}),
+  };
+}
+export async function offer(tabId, target, site) {
+  if (!(await allowed(site)) || (await forTab(tabId)))
+    throw new Error("此页未获得授权或正在协助中。");
+  const doc = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+  if (origin(doc?.url) !== site) throw new Error("页面已变化。");
+  await db.set({
+    ["offer:" + target]: {
+      id: uuid(),
+      tabId,
+      site,
+      documentId: doc.documentId,
+      expires: Date.now() + 120000,
+    },
+  });
+}
+async function surrender(p, reason, terminal = false) {
+  if (!p) return;
+  if (
+    p.controller === "stopped" ||
+    (!terminal &&
+      [
+        "account_changed",
+        "debugger_detached",
+        "authorization_revoked",
+      ].includes(p.reason))
+  )
+    return;
+  p.controller = terminal ? "stopped" : "human";
+  p.reason = reason;
+  p.epoch = uuid();
+  p.needsCheck = true;
+  if (p.busy) running.get(p.busy)?.abort();
+  if (attached.delete(p.tabId))
+    void chrome.debugger.detach({ tabId: p.tabId }).catch(() => {});
+  await keep(p);
+}
+export async function human(tabId, action) {
+  const p = await forTab(tabId);
+  if (!p) throw new Error("任务页已关闭。");
+  if (action === "take") {
+    await surrender(p, "human_input");
+    return;
+  }
+  if (action === "stop") {
+    await surrender(p, "human_stop", true);
+    await remove(p);
+    return;
+  }
+  if (
+    action !== "give" ||
+    p.busy ||
+    p.controller !== "human" ||
+    ["account_changed", "debugger_detached", "authorization_revoked"].includes(
+      p.reason,
+    ) ||
+    !(await allowed(p.site)) ||
+    origin((await chrome.tabs.get(tabId)).url) !== p.site
+  )
+    throw new Error("请核对账号和页面，结束本次协助后重新选择。");
+  p.epoch = uuid();
+  p.reason = undefined;
+  p.needsCheck = true;
+  p.controller = "agent";
+  p.handback = true;
+  await keep(p);
+}
+export function disconnect(target) {
+  for (const p of docs.values())
+    if (p.target === target && p.controller === "agent")
+      void surrender(p, "driver_offline");
+}
+function inject(p, documentId, func, ...args) {
+  return chrome.scripting
+    .executeScript({
+      target: { tabId: p.tabId, documentIds: [documentId] },
+      func,
+      args,
+      world: "ISOLATED",
+    })
+    .then(([out]) => {
+      if (
+        !out ||
+        out.documentId !== documentId ||
+        out.error ||
+        out.result == null
+      )
+        throw new Error("document_changed");
+      return out.result;
+    });
+}
+async function ready(tabId, signal) {
+  let finish;
+  const done = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const receive = (id, info) => {
+    if (id === tabId && info.status === "complete") finish();
+  };
+  chrome.tabs.onUpdated.addListener(receive);
+  const timer = setTimeout(finish, 8000);
+  signal.addEventListener("abort", finish, { once: true });
+  try {
+    if ((await chrome.tabs.get(tabId)).status === "loading") await done;
+    signal.throwIfAborted();
+  } finally {
+    clearTimeout(timer);
+    chrome.tabs.onUpdated.removeListener(receive);
+    signal.removeEventListener("abort", finish);
+  }
+}
+async function open(w, signal) {
+  const cmd = w.task.command;
+  let tab;
+  if (cmd.type === "claim") {
+    const key = "offer:" + w.owner.target;
+    tab = await navigator.locks.request(key, async () => {
+      const o = (await db.get(key))[key];
+      if (
+        o?.id !== cmd.handoff ||
+        o.site !== w.task.site ||
+        Date.now() > o.expires ||
+        (await forTab(o.tabId))
+      )
+        return;
+      await db.remove(key);
+      const doc = await chrome.webNavigation.getFrame({
+        tabId: o.tabId,
+        frameId: 0,
+      });
+      if (doc?.documentId === o.documentId && origin(doc.url) === o.site)
+        return chrome.tabs.get(o.tabId);
+    });
+    if (!tab) return rejected("handoff_expired");
+  } else {
+    signal.throwIfAborted();
+    tab = await chrome.tabs.create({ active: false, url: "about:blank" });
+  }
+  const p = newPage(tab.id, w, cmd.type === "claim");
+  await add(p);
+  try {
+    if (!p.original) {
+      const group = await chrome.tabs.group({ tabIds: [p.tabId] });
+      await chrome.tabGroups.update(group, {
+        title: "Morphz · " + w.task.purpose.slice(0, 36),
+        color: "cyan",
+      });
+      signal.throwIfAborted();
+      await chrome.tabs.update(p.tabId, { url: cmd.url });
+      await ready(p.tabId, signal);
+    }
+    const frame = await chrome.webNavigation.getFrame({
+      tabId: p.tabId,
+      frameId: 0,
+    });
+    if (!frame || origin(frame.url) !== p.site) throw new Error();
+    p.documentId = frame.documentId;
+    if (!(await inject(p, p.documentId, protect, p.epoch, p.site, false)))
+      throw new Error();
+    await keep(p);
+    return { opened: true, page: await state(p) };
+  } catch {
+    await surrender(p, "open_unconfirmed");
+    return { unknown: true, pageId: p.pageId, reason: p.reason };
+  }
+}
+function assertAgent(p, epoch, signal) {
+  signal.throwIfAborted();
+  if (p.controller !== "agent" || p.epoch !== epoch || docs.get(p.pageId) !== p)
+    throw new Error("control_changed");
+}
+async function precise(p, frame, cmd, point, signal) {
+  const tabId = p.tabId,
+    target = { tabId },
+    epoch = p.epoch;
+  if (!attached.has(tabId)) {
+    await chrome.debugger.attach(target, "1.3");
+    try {
+      assertAgent(p, epoch, signal);
+    } catch (error) {
+      await chrome.debugger.detach(target).catch(() => {});
+      throw error;
+    }
+    attached.add(tabId);
+  }
+  assertAgent(p, epoch, signal);
+  const send = (method, params) => {
+    assertAgent(p, epoch, signal);
+    return chrome.debugger.sendCommand(target, method, params);
+  };
+  const key = cmd.key === "Space" ? " " : cmd.key;
+  if (
+    !(await inject(
+      p,
+      frame,
+      expectInput,
+      epoch,
+      cmd.type === "click" ? point : { key },
+    ))
+  )
+    throw new Error();
+  if (cmd.type === "click") {
+    for (const type of ["mousePressed", "mouseReleased"])
+      await send("Input.dispatchMouseEvent", {
+        type,
+        x: point.x,
+        y: point.y,
+        button: "left",
+        clickCount: 1,
+      });
+  } else {
+    const virtual = {
+      Space: 32,
+      Tab: 9,
+      Enter: 13,
+      Escape: 27,
+      ArrowUp: 38,
+      ArrowDown: 40,
+      ArrowLeft: 37,
+      ArrowRight: 39,
+    };
+    for (const type of ["keyDown", "keyUp"])
+      await send("Input.dispatchKeyEvent", {
+        type,
+        key,
+        code: cmd.key,
+        windowsVirtualKeyCode: virtual[cmd.key],
+      });
+  }
+  return { dispatched: true, native: true };
+}
+async function act(w, signal, stream) {
+  const {
+    site,
+    command: c,
+    pageId: id,
+    epoch,
+    frame,
+    mode,
+    precise: trusted,
+  } = w.task;
+  if (c.type === "pages") return pages(w);
+  if (c.type === "open" || c.type === "claim") return open(w, signal);
+  const p = await read(id);
+  if (!owned(p, w)) return rejected("page_unavailable");
+  if (p.busy) return rejected("page_busy");
+  if (p.controller !== "agent" || p.epoch !== epoch)
+    return rejected("page_or_control_changed");
+  if (
+    p.needsCheck &&
+    ((c.type !== "snapshot" && c.type !== "file") || c.cursor)
+  )
+    return rejected("reconcile_first");
+  p.busy = w.job;
+  const check = () => assertAgent(p, epoch, signal);
+  try {
+    const f = await chrome.webNavigation.getFrame({
+      tabId: p.tabId,
+      frameId: 0,
+    });
+    if (!f || f.documentId !== p.documentId || origin(f.url) !== site)
+      return rejected("navigation_pending");
+    if (c.type === "frames") {
+      const start = c.cursor ? p.frames.indexOf(c.cursor) : 0;
+      if (start < 0) return rejected("cursor_expired");
+      return {
+        frames: p.frames.slice(start, start + 16),
+        nextCursor: p.frames[start + 16] ?? null,
+        complete: !p.frames[start + 16] && !p.frameOverflow,
+      };
+    }
+    const doc = frame ?? p.documentId;
+    if (frame && !p.frames.includes(frame))
+      return rejected("frame_unavailable");
+    if (!(await inject(p, doc, protect, epoch, site, !!p.handback)))
+      return rejected("human_input");
+    check();
+    p.handback = false;
+    if (c.type === "close") {
+      if (p.original || p.dirty) return rejected("preserve_tab");
+      await chrome.tabs.remove(p.tabId);
+      return { closed: true, pageId: id };
+    }
+    if (c.type === "file") return fileInfo(w, c.file);
+    if (c.type === "navigate") {
+      if (p.dirty || p.original) return rejected("preserve_tab");
+      await chrome.tabs.update(p.tabId, { url: c.url });
+      await ready(p.tabId, signal);
+      return { navigated: true, page: await state(p) };
+    }
+    const op = {
+      ...c,
+      site,
+      control: epoch,
+      mode,
+      precise: trusted,
+      frame,
+      filesAllowed: true,
+    };
+    const perform = (spec) => {
+      check();
+      return inject(p, doc, pageAction, spec, uuid());
+    };
+    let result;
+    if (c.type === "collect") {
+      const checked = await perform({ ...op, type: "source" });
+      if (!checked.source) return checked;
+      check();
+      const token = uuid();
+      streams.set(token, { stream, tabId: p.tabId, doc, signal });
+      try {
+        result = await inject(p, doc, streamLink, epoch, site, c.url, token);
+      } finally {
+        streams.delete(token);
+      }
+    } else if (c.type === "upload") {
+      if (!stream?.input) return rejected("no_read_access");
+      const token = uuid();
+      const ready = await perform({
+        ...op,
+        type: "prepareUpload",
+        filename: stream.input.name,
+        operation: token,
+      });
+      if (!ready.ready) return ready;
+      let offset = 0;
+      while (offset < stream.input.bytes) {
+        check();
+        const part = await stream.pull(offset);
+        check();
+        if (
+          part.sent <= offset ||
+          part.sent > stream.input.bytes ||
+          !(await inject(p, doc, deliverFile, epoch, token, part.part))
+        )
+          throw new Error();
+        offset = part.sent;
+      }
+      check();
+      if (!(await inject(p, doc, deliverFile, epoch, token, null)))
+        throw new Error();
+      result = { dispatched: true, file: c.file };
+    } else if (c.type === "download") {
+      const link = await perform({ ...op, type: "inspect" });
+      if (!link.source) return rejected("direct_download_link_required");
+      result = await observeDownload(w, link.source, signal, () =>
+        perform({ ...op, type: "click" }),
+      );
+    } else {
+      if (["click", "fill", "drag", "key"].includes(c.type))
+        p.dispatching = true;
+      result = await perform(op);
+      if (trusted && !result.rejected)
+        result = await precise(p, doc, c, result, signal);
+    }
+    if (p.controller !== "agent" || signal.aborted)
+      return { unknown: true, reason: "control_changed" };
+    if (result?.reason === "login_required")
+      await surrender(p, "login_required");
+    if (result?.rejected) return result;
+    if (c.type === "snapshot" && !c.cursor && epoch === p.epoch)
+      p.needsCheck = false;
+    if (["fill", "key", "upload", "drag"].includes(c.type)) p.dirty = true;
+    if (result?.unknown) p.needsCheck = true;
+    return { ...result, page: await state(p) };
+  } catch {
+    p.needsCheck = true;
+    return { unknown: true, reason: "observe_before_continuing", pageId: id };
+  } finally {
+    p.busy = undefined;
+    p.dispatching = false;
+    if (docs.has(id)) await keep(p);
+  }
+}
+
+export async function dispatch(value, profile, stream, controller) {
+  const w = extensionWork.parse(value);
+  if (w.task.profile && w.task.profile !== profile)
+    return rejected("profile_changed");
+  if (!(await allowed(w.task.site))) return rejected("grant_required");
+  if (running.has(w.job)) return rejected("job_busy");
+  // The Runtime owns durable receipts and does not reissue an accepted job.
+  // Also fence recent duplicate deliveries locally including across MV3 wakes.
+  const key = "recent-executions";
+  const receipt = await groupId(JSON.stringify([w.owner.target, w.job]));
+  if (running.has(w.job)) return rejected("job_busy");
+  running.set(w.job, controller);
+  try {
+    const fresh = await navigator.locks.request(key, async () => {
+      const recent = (await db.get(key))[key] ?? [];
+      if (recent.includes(receipt)) return false;
+      await db.set({ [key]: [receipt, ...recent.slice(0, 511)] });
+      return true;
+    });
+    if (!fresh) return { unknown: true, reason: "already_received_check_page" };
+    controller.signal.throwIfAborted();
+    return await act(w, controller.signal, stream);
+  } finally {
+    running.delete(w.job);
+  }
+}
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port.name.startsWith("collect-")) return;
+  const item = streams.get(port.name.slice(8));
+  if (
+    !item ||
+    port.sender.id !== chrome.runtime.id ||
+    port.sender.tab?.id !== item.tabId ||
+    port.sender.documentId !== item.doc ||
+    item.signal.aborted
+  )
+    return port.disconnect();
+  const cancel = () => port.disconnect();
+  item.signal.addEventListener("abort", cancel, { once: true });
+  port.onDisconnect.addListener(() =>
+    item.signal.removeEventListener("abort", cancel),
+  );
+  port.onMessage.addListener(
+    (data) =>
+      void item.stream
+        .write(data)
+        .then((out) => port.postMessage(out))
+        .catch(cancel),
+  );
+});
+chrome.tabs.onRemoved.addListener((id) => {
+  void forTab(id).then((p) => p && remove(p));
+});
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.type !== "take" || !sender.tab || sender.id !== chrome.runtime.id)
+    return;
+  void forTab(sender.tab.id).then((p) => {
+    if (p && p.controller === "agent" && msg.epoch === p.epoch) {
+      p.dirty = true;
+      return surrender(p, "human_input");
+    }
+  });
+});
+export async function detached({ tabId }) {
+  if (tabId && attached.delete(tabId))
+    await surrender(await forTab(tabId), "debugger_detached");
+}
+chrome.debugger.onDetach.addListener(detached);
+chrome.permissions.onRemoved.addListener(() => {
+  for (const p of docs.values())
+    void allowed(p.site).then((ok) => {
+      if (!ok) return surrender(p, "authorization_revoked");
+    });
+});
+function accountChanged({ cookie }) {
+  if (
+    !cookie.httpOnly &&
+    !/session|account|auth|login|user.?id|token/i.test(cookie.name)
+  )
+    return;
+  const domain = cookie.domain.replace(/^\./, "");
+  for (const p of docs.values()) {
+    const host = new URL(p.site).hostname;
+    if ((host === domain || host.endsWith("." + domain)) && p.documentId)
+      void surrender(p, "account_changed");
+  }
+}
+function watchAccounts() {
+  const events = chrome.cookies?.onChanged;
+  if (events && !events.hasListener(accountChanged))
+    events.addListener(accountChanged);
+}
+watchAccounts();
+chrome.permissions.onAdded.addListener(watchAccounts);
+function navigated(evt) {
+  const p = tabs.get(evt.tabId);
+  if (!p || evt.url === "about:blank") return;
+  if (evt.frameId !== 0) {
+    if (origin(evt.url) === p.site && !p.frames.includes(evt.documentId)) {
+      if (p.frames.length < 128) p.frames.push(evt.documentId);
+      else p.frameOverflow = true;
+      void keep(p);
+    }
+    return;
+  }
+  p.epoch = uuid();
+  p.documentId = evt.documentId;
+  p.needsCheck = true;
+  p.frames = [];
+  p.frameOverflow = false;
+  if (origin(evt.url) !== p.site) void surrender(p, "outside_site");
+  else void keep(p);
+}
+chrome.webNavigation.onCommitted.addListener(navigated);
+chrome.webNavigation.onHistoryStateUpdated.addListener(navigated);
+chrome.webNavigation.onCreatedNavigationTarget.addListener((evt) => {
+  const p = tabs.get(evt.sourceTabId);
+  if (!p?.dispatching || p.controller !== "agent" || origin(evt.url) !== p.site)
+    return;
+  const [owner, site, purpose, account] = JSON.parse(p.owner);
+  const child = newPage(
+    evt.tabId,
+    { owner, task: { site, purpose, account } },
+    false,
+    p.pageId,
+  );
+  p.popup = child.pageId;
+  void add(child)
+    .then(async () => {
+      const info = await chrome.tabs.get(p.tabId);
+      if (info.groupId >= 0)
+        await chrome.tabs.group({
+          groupId: info.groupId,
+          tabIds: [child.tabId],
+        });
+    })
+    .catch(() => surrender(child, "popup_failed"));
+});

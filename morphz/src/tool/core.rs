@@ -618,8 +618,10 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, entry)| entry.tool.execution_class() == ToolExecutionClass::PhysicalJob)
-            .filter(|(name, _)| {
-                name.as_str() != crate::computer_use::TOOL || crate::computer_use::installed()
+            .filter(|(name, _)| match name.as_str() {
+                crate::computer_use::TOOL => crate::computer_use::installed(),
+                crate::host_tools::BROWSER_USE => crate::browser_use::paired(),
+                _ => true,
             })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();

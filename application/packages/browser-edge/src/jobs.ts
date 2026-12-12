@@ -10,6 +10,7 @@ import {
 import { BrowserWorkspace, readBrowserText } from "./workspace.js";
 import { executeBrowserProgram } from "./program.js";
 import { readBrowserResource, resourceReadArgs } from "./resource-read.js";
+import type { ExtensionDispatch } from "./extension.js";
 
 const location = z
   .object({
@@ -371,6 +372,7 @@ export async function runBrowserJob(
   initialJob: ClaimedBrowserJob,
   workspace: BrowserWorkspace,
   closeSignal: AbortSignal,
+  dispatch?: ExtensionDispatch,
 ) {
   let job = initialJob;
   let heartbeat = Promise.resolve();
@@ -388,7 +390,9 @@ export async function runBrowserJob(
   }
   // Only active work renews a lease. A running program can otherwise reach its
   // entire compute deadline before the normal lease heartbeat observes cancel.
-  const renewalMs = job.tool_name === "run_program" ? 1_000 : 12_000;
+  const renewalMs = ["run_program", "browser_use"].includes(job.tool_name)
+    ? 1_000
+    : 12_000;
   let timer: ReturnType<typeof setTimeout>;
   let finished = false;
   function scheduleRenewal() {
@@ -404,7 +408,13 @@ export async function runBrowserJob(
   scheduleRenewal();
   let result: { output: string } | { error: string };
   try {
-    if (job.tool_name === "read") {
+    if (job.tool_name === "browser_use") {
+      if (!dispatch)
+        throw new Error("此浏览器未连接网页扩展，请从工具栏连接当前工作区。");
+      result = {
+        output: await dispatch(job, workspace, signal, () => renew(true)),
+      };
+    } else if (job.tool_name === "read") {
       const raw = JSON.parse(job.arguments) as Record<string, unknown>;
       const structured = ["ref", "view", "select", "cursor"].some((key) =>
         Object.hasOwn(raw, key),

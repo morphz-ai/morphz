@@ -1,0 +1,300 @@
+import { chromium, expect } from "@playwright/test";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { once } from "node:events";
+import { join, resolve } from "node:path";
+import assert from "node:assert/strict";
+const path = resolve("dist/browser-extension-qa");
+const root = mkdtempSync(join(tmpdir(), "browser-extension-qa-"));
+const engine = process.env.MZ_ENGINE === "edge" ? "msedge" : "chromium";
+const id = "pbnclfhggfiijhlpkcjpkkachoaenabd";
+const args = [
+  "--disable-extensions-except=" + path,
+  "--load-extension=" + path,
+  "--use-mock-keychain",
+  "--no-default-browser-check",
+];
+const context = await chromium.launchPersistentContext(root, {
+  channel: engine,
+  headless: true,
+  acceptDownloads: true,
+  args,
+  viewport: { width: 1080, height: 760 },
+});
+
+const { profileActualTransportFixture } =
+  await import("../tests/profile-actual-transport-fixture.ts");
+let exports = 0;
+const servers = [41, 42, 43].map((amount) =>
+  createServer((req, res) => {
+    if (req.url === "/favicon.ico") return res.writeHead(204).end();
+    if (req.url === "/quote.csv") {
+      res.writeHead(200, { "Content-Type": "text/csv" });
+      exports++;
+      res.end("name,total\nMorphz," + amount + "\n");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html;charset=UTF-8" });
+    res.end(
+      '<title>采购</title><input aria-label="品类"><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">查询</button><output></output><a href="/quote.csv">报价</a><input type="file" aria-label="上传" onchange="document.title=this.files[0].name">',
+    );
+  }),
+);
+for (const server of servers) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+}
+const sites = servers.map(
+  (server) => "http://127.0.0.1:" + server.address().port,
+);
+const site = sites[0];
+let computed = false;
+let fixture,
+  stage = 0,
+  front,
+  connector;
+const rows = () =>
+  fixture.sql(
+    "SELECT status, output, error, arguments FROM edge_execution_commands WHERE tool_name='browser_use' ORDER BY created_at,job_id",
+  );
+try {
+  const service =
+    context.serviceWorkers()[0] ??
+    (await context.waitForEvent("serviceworker", { timeout: 10000 }));
+  service.on("console", (m) => console.log(m.text().slice(0, 130)));
+  assert.ok(service.url().includes(id));
+  // Playwright is attached to every page. Count the extension's own API calls.
+  await service.evaluate(() => {
+    globalThis.debugAttempts = 0;
+    const attach = chrome.debugger.attach.bind(chrome.debugger);
+    chrome.debugger.attach = (...args) => {
+      globalThis.debugAttempts++;
+      return attach(...args);
+    };
+  });
+  fixture = await profileActualTransportFixture({
+    browserOnly: true,
+    deterministicTool(request) {
+      const wire = JSON.stringify(request.messages);
+      if (!wire.includes("MZ_EXTENSION_PURCHASE"))
+        return { text: "MZ_EXT_READY" };
+      if (!stage)
+        console.log(
+          "wire offers browser",
+          JSON.stringify(request.tools ?? "").includes("browser_use"),
+        );
+      const last = rows().at(-1);
+      const data = last?.output && JSON.parse(last.output);
+      console.log(
+        "step",
+        stage,
+        last?.status,
+        last?.error?.slice(0, 100),
+        JSON.stringify(data)?.slice(0, 160),
+      );
+      if (
+        stage > 0 &&
+        (last?.status !== "succeeded" || data?.unknown || data?.rejected)
+      )
+        return { text: "MZ_EXT_STOP" };
+      const ref = () => ({
+        snapshotId: data.snapshotId,
+        ref: data.elements[0].ref,
+      });
+      const commands = [
+        () => ({ type: "open", url: site + "/" }),
+        () => ({ type: "snapshot", name: "品类" }),
+        () => ({ type: "fill", ...ref(), value: "麦茶" }),
+        () => ({ type: "snapshot", name: "查询" }),
+        () => ({ type: "click", ...ref() }),
+        () => ({ type: "snapshot", name: "报价" }),
+        () => ({
+          type: "collect",
+          ...ref(),
+          name: "price.csv",
+          url: site + "/quote.csv",
+        }),
+        () => ({ type: "snapshot", name: "上传" }),
+        () => ({
+          type: "upload",
+          ...ref(),
+          file: JSON.parse(rows()[6].output).artifact.file,
+        }),
+        ...sites
+          .slice(1)
+          .flatMap((origin) => [
+            () => ({ type: "open", url: origin + "/" }),
+            () => ({ type: "snapshot", name: "报价" }),
+            () => ({
+              type: "collect",
+              ...ref(),
+              name: "quote.csv",
+              url: origin + "/quote.csv",
+            }),
+          ]),
+      ];
+      if (stage >= commands.length) {
+        if (computed) return { text: "MZ_EXTENSION_OK" };
+        const inputs = [6, 11, 14].map((index, i) => ({
+          name: "quote" + i,
+          path: JSON.parse(rows()[index].output).artifact.path,
+        }));
+        computed = true;
+        return {
+          name: "run_program",
+          arguments: {
+            language: "javascript",
+            inputs,
+            outputs: ["comparison.txt"],
+            source:
+              'const total=["quote0","quote1","quote2"].reduce((sum,f)=>sum+Number(new TextDecoder().decode(files.read(f,0,files.size(f))).trim().split(",").pop()),0);files.write("comparison.txt",String(total));({total})',
+          },
+        };
+      }
+      const command = commands[stage++]();
+      return {
+        name: "browser_use",
+        arguments: {
+          site: stage <= 9 ? site : stage <= 12 ? sites[1] : sites[2],
+          mode:
+            command.type === "collect"
+              ? "download"
+              : command.type === "upload"
+                ? "upload"
+                : "interact",
+          purpose: "查询试验报价",
+          command,
+          ...(command.type !== "open" && data?.page
+            ? { pageId: data.page.pageId, epoch: data.page.epoch }
+            : {}),
+        },
+      };
+    },
+  });
+  front = context.pages()[0] ?? (await context.newPage());
+  await front.goto(fixture.origin);
+  const input = front.getByLabel("AI 输入内容");
+  await expect(input).toBeVisible({ timeout: 15000 });
+  await input.fill("MZ_START_BROWSER");
+  await input.press("Enter");
+  await expect(
+    front.getByText("MZ_EXT_READY", { exact: true }).last(),
+  ).toBeVisible({ timeout: 28000 });
+  const binding = await front.evaluate(() =>
+    sessionStorage.getItem("morphz:active-browser-workspace"),
+  );
+  assert.ok(binding, "workspace missing");
+  const session = fixture.sql(
+    "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
+  )[0];
+  console.log("session yes", !!session);
+  const permission = await fixture.setSessionPermission(
+    session.id,
+    "full_access",
+  );
+  assert.ok(permission.ok);
+  await front.bringToFront();
+  const popupURL = "chrome-extension://" + id + "/popup.html";
+  const openPopup = async () => {
+    const next = context.waitForEvent("page");
+    await service.evaluate(
+      (url) => chrome.tabs.create({ active: false, url }),
+      popupURL,
+    );
+    const popup = await next;
+    await popup.waitForLoadState();
+    return popup;
+  };
+  const popup = await openPopup();
+  const pair = popup.getByRole("button", { name: "连接浏览器工作区" });
+  await expect(pair).toBeVisible();
+  if (process.env.MZ_EVIDENCE)
+    await popup
+      .locator("body")
+      .screenshot({
+        path: join(process.env.MZ_EVIDENCE, "popup-" + engine + ".png"),
+      });
+  const opened = context.waitForEvent("page", { timeout: 6000 });
+  context.on("page", (p) => {
+    p.on("pageerror", (e) => console.log("error", e.message.slice(0, 140)));
+    p.on("console", (m) => {
+      if (m.type() === "error")
+        console.log("console", m.text().split("#")[0].slice(0, 120));
+    });
+  });
+  await pair.click();
+  connector = await opened;
+  console.log("opened");
+  await expect(
+    connector.getByRole("heading", { name: "浏览器工作区已连接" }),
+  ).toBeVisible({ timeout: 13000 });
+  console.log("connected");
+  const nodes = fixture.sql(
+    "SELECT capabilities_json FROM execution_targets WHERE id LIKE 'browser-edge-%'",
+  );
+  assert.equal(nodes.length, 1);
+  assert.ok(JSON.stringify(nodes).includes("browser_use"));
+  await input.fill("MZ_EXTENSION_PURCHASE");
+  await input.press("Enter");
+  await expect.poll(() => rows().length, { timeout: 15000 }).toBeGreaterThan(0);
+  await front.close();
+  await expect.poll(() => rows().length, { timeout: 50000 }).toBe(15);
+  await expect
+    .poll(
+      () =>
+        fixture.sql(
+          "SELECT status,output,error FROM edge_execution_commands WHERE tool_name='run_program' LIMIT 1",
+        )[0]?.output,
+      { timeout: 18000 },
+    )
+    .toContain("126");
+  assert.equal(rows().filter((r) => r.status === "succeeded").length, 15);
+  const tab = context.pages().find((p) => p.url() === site + "/");
+  assert.equal(await tab.locator("output").innerText(), "麦茶");
+  assert.equal(await service.evaluate(() => globalThis.debugAttempts), 0);
+  const result = JSON.parse(rows().at(-1).output);
+  assert.equal(result.artifact.bytes, 21);
+  assert.equal(await tab.title(), "price.csv");
+  assert.equal(exports, 3);
+  console.log(
+    "PASS",
+    engine,
+    "real Runtime, 15 browser actions across 3 websites, Web closed, CSV upload, JS comparison total 126, no debugger",
+  );
+} catch (error) {
+  console.log("FAILED", String(error).slice(0, 420));
+  if (fixture) {
+    console.log("calls", fixture.requests.length);
+    console.log(
+      fixture.sql(
+        "SELECT tool_name,status FROM execution_jobs ORDER BY created_at DESC LIMIT 5",
+      ),
+    );
+    console.log(
+      rows()
+        .slice(-1)
+        .map((r) => [
+          r.status,
+          r.error?.slice(0, 140),
+          r.output?.slice(0, 140),
+        ]),
+    );
+  }
+  for (const p of context.pages().slice(-4))
+    console.log(
+      p.url().split("#")[0].slice(0, 83),
+      (
+        await p
+          .locator("body")
+          .innerText({ timeout: 1000 })
+          .catch(() => "")
+      ).slice(-176),
+    );
+  process.exitCode = 1;
+} finally {
+  await context.close();
+  await fixture?.close();
+  servers.forEach((server) => server.close());
+  rmSync(root, { recursive: true, force: true });
+}

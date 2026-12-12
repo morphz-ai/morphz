@@ -1,0 +1,74 @@
+import { build } from "esbuild";
+import { readFile, mkdir, writeFile, copyFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
+const source = "apps/browser-extension";
+const out = resolve("dist/browser-extension");
+await mkdir(out, { recursive: true });
+const test = process.argv.includes("--fixture");
+const centers = [
+  "https://morphz.ai/*",
+  "https://app.morphz.ai/*",
+  "http://localhost/*",
+  "http://127.0.0.1/*",
+];
+const key = (await readFile(join(source, "public-key.txt"), "utf8")).trim();
+const manifest = {
+  manifest_version: 3,
+  name: "Morphz",
+  version: "0.1.0",
+  description: "连接当前会话的浏览器工作区，在你授权的网站协助操作。",
+  minimum_chrome_version: "120",
+  key,
+  action: { default_title: "Morphz · 浏览器", default_popup: "popup.html" },
+  icons: { 128: "morphz.png" },
+  permissions: [
+    "storage",
+    "scripting",
+    "activeTab",
+    "tabGroups",
+    "webNavigation",
+    "debugger",
+    "nativeMessaging",
+  ],
+  optional_permissions: ["cookies", "downloads"],
+  optional_host_permissions: ["https://*/*", "http://*/*"],
+  externally_connectable: { matches: centers },
+  background: { service_worker: "background.js" },
+};
+if (test) {
+  manifest.name = "Morphz · Isolated QA";
+  manifest.permissions.push(...manifest.optional_permissions);
+  manifest.optional_permissions = [];
+  manifest.host_permissions = ["http://127.0.0.1/*", "http://localhost/*"];
+}
+const path = test ? out + "-qa" : out;
+await mkdir(path, { recursive: true });
+await build({
+  entryPoints: {
+    background: test
+      ? "scripts/browser-extension-fixture.mjs"
+      : join(source, "background.js"),
+    popup: join(source, "popup.js"),
+  },
+  bundle: true,
+  format: "iife",
+  platform: "browser",
+  target: "chrome120",
+  outdir: path,
+  legalComments: "inline",
+});
+for (const name of ["popup.html", "popup.css"])
+  await copyFile(join(source, name), join(path, name));
+await copyFile("apps/web/public/morphz.png", join(path, "morphz.png"));
+await copyFile("node_modules/zod/LICENSE", join(path, "ZOD-LICENSE.txt"));
+await writeFile(
+  join(path, "manifest.json"),
+  JSON.stringify(manifest, null, 2) + "\n",
+);
+const id = createHash("sha256")
+  .update(Buffer.from(key, "base64"))
+  .digest("hex")
+  .slice(0, 32)
+  .replace(/./g, (x) => String.fromCharCode(97 + parseInt(x, 16)));
+console.log(JSON.stringify({ id, path }));

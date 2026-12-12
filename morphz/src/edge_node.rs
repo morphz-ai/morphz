@@ -2465,7 +2465,12 @@ impl EdgeNodeWorker {
         &self,
         command: &EdgeCommandRecord,
     ) -> Result<(EdgeCommandRecord, bool, Option<PreparedEdgeArtifactChannel>), EdgeNodeError> {
-        if self.config.lock_workspace && command.tool_name == crate::computer_use::TOOL {
+        if self.config.lock_workspace
+            && matches!(
+                command.tool_name.as_str(),
+                crate::computer_use::TOOL | crate::host_tools::BROWSER_USE
+            )
+        {
             return Err("a workspace-locked Edge cannot access the desktop".into());
         }
         if command.tool_name == ARTIFACT_TRANSFER_TOOL_NAME {
@@ -2907,8 +2912,10 @@ pub(crate) fn cloud_authority_covers_requirement(
         ) => {
             granted_tool == tool
                 && (granted_operation == operation
-                    || (tool != crate::computer_use::TOOL
-                        && granted_operation == "execute_on_remote_target"))
+                    || (!matches!(
+                        tool.as_str(),
+                        crate::computer_use::TOOL | crate::host_tools::BROWSER_USE
+                    ) && granted_operation == "execute_on_remote_target"))
                 && (granted_target.is_none()
                     || granted_target == target
                     || granted_target

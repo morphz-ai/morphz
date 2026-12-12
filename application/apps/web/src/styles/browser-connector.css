@@ -1,0 +1,50 @@
+@layer components {
+  :root {
+    color-scheme: light dark;
+  }
+  body.connection-screen {
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--studio-canvas);
+    color: var(--studio-ink);
+    display: grid;
+    place-items: center;
+    font-family: system-ui, sans-serif;
+  }
+  main {
+    max-width: 25rem;
+    padding: 32px;
+    margin-block-end: 8vh;
+  }
+  h1 {
+    font-size: 1.45rem;
+    line-height: 1.4;
+    letter-spacing: -0.015em;
+    margin: 22px 0 12px;
+    font-weight: 600;
+  }
+  p {
+    color: var(--studio-ink-secondary);
+    font-size: 0.95rem;
+    line-height: 1.8;
+    margin: 0 0 28px;
+    text-wrap: pretty;
+  }
+  button {
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 9px 15px;
+    border: 1px solid var(--studio-border-strong);
+    border-radius: 9px;
+    color: var(--studio-ink);
+    background: var(--studio-surface);
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--studio-hover);
+  }
+  button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+  }
+}

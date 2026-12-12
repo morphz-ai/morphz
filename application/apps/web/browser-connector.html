@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/morphz.png" />
+    <title>Morphz · 浏览器工作区</title>
+  </head>
+  <body class="connection-screen">
+    <main>
+      <img src="/morphz.png" alt="Morphz" width="46" height="46" />
+      <section aria-live="polite">
+        <h1>正在连接浏览器工作区</h1>
+        <p>正在核对当前浏览器与会话。</p>
+      </section>
+      <button type="button">断开并关闭</button>
+    </main>
+    <script type="module" src="/src/browser-connector.ts"></script>
+  </body>
+</html>

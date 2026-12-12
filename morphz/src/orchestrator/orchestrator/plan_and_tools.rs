@@ -288,6 +288,7 @@ impl Orchestrator {
         }
         let requirement = if target.kind == crate::memory::ExecutionTargetKind::InProcessLocal
             || crate::browser_edge::is_browser_program(&target.id, tool.name())
+            || crate::browser_use::browser_edge_action(&target.id, tool.name())
         {
             tool.approval_requirement(&invocation.tool_arguments)?
         } else if self.durable_approvals.as_ref().is_some_and(|services| {
@@ -1370,6 +1371,7 @@ impl Orchestrator {
                 .full_access()
         });
         let requirement_result = if crate::browser_edge::is_browser_program(&target.id, tool.name())
+            || crate::browser_use::browser_edge_action(&target.id, tool.name())
         {
             tool.approval_requirement(&invocation.tool_arguments)
         } else if full_access {

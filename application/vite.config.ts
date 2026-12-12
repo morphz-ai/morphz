@@ -261,6 +261,7 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         app: resolve("apps/web/index.html"),
+        "browser-connector":resolve("apps/web/browser-connector.html"),
         ocr: resolve("apps/web/ocr.html"),
         "startup-preload": resolve("apps/web/src/startup-preload.ts"),
       },
