@@ -293,24 +293,68 @@ function inject(p, documentId, func, ...args) {
       return out.result;
     });
 }
-async function ready(tabId, signal) {
+// tabs.update can resolve while tabs.get still describes the previous
+// completed document (including about:blank). Subscribe before navigating.
+async function navigate(tabId, url, signal) {
+  signal.throwIfAborted();
+  const nav = chrome.webNavigation;
+  const root = (event) =>
+    event.tabId === tabId && event.frameId === 0 && event.url !== "about:blank";
+  let committed;
+  let interactive;
   let finish;
   const done = new Promise((resolve) => {
     finish = resolve;
   });
-  const receive = (id, info) => {
-    if (id === tabId && info.status === "complete") finish();
+  const commit = (event) => {
+    if (root(event)) committed = event.documentId;
   };
-  chrome.tabs.onUpdated.addListener(receive);
-  const timer = setTimeout(finish, 8000);
-  signal.addEventListener("abort", finish, { once: true });
+  const complete = (event) => {
+    if (root(event) && event.documentId === committed) finish(committed);
+  };
+  const domReady = (event) => {
+    if (root(event) && event.documentId === committed) interactive = committed;
+  };
+  const fragment = (event) => {
+    if (root(event) && event.url === new URL(url).href)
+      finish(event.documentId);
+  };
+  const cancel = () => finish(null);
+  const error = (event) => {
+    if (root(event)) cancel();
+  };
+  const removed = (id) => {
+    if (id === tabId) cancel();
+  };
+  const listeners = [
+    [nav.onCommitted, commit],
+    [nav.onDOMContentLoaded, domReady],
+    [nav.onCompleted, complete],
+    [nav.onReferenceFragmentUpdated, fragment],
+    [nav.onErrorOccurred, error],
+    [chrome.tabs.onRemoved, removed],
+  ];
+  // A slow image needn't prevent inspecting an already interactive document.
+  // Never fall back to whatever tab was previously visible.
+  const timer = setTimeout(
+    () => finish(interactive === committed ? interactive : null),
+    8000,
+  );
+  signal.addEventListener("abort", cancel, { once: true });
   try {
-    if ((await chrome.tabs.get(tabId)).status === "loading") await done;
+    for (const [event, handler] of listeners) event.addListener(handler);
+    await chrome.tabs.update(tabId, { url });
+    const documentId = await done;
     signal.throwIfAborted();
+    if (!documentId) throw new Error("navigation_unconfirmed");
+    const frame = await nav.getFrame({ tabId, frameId: 0 });
+    if (frame?.documentId !== documentId || frame.errorOccurred)
+      throw new Error("document_changed");
+    return frame;
   } finally {
     clearTimeout(timer);
-    chrome.tabs.onUpdated.removeListener(receive);
-    signal.removeEventListener("abort", finish);
+    for (const [event, handler] of listeners) event.removeListener(handler);
+    signal.removeEventListener("abort", cancel);
   }
 }
 async function open(w, signal) {
@@ -343,20 +387,21 @@ async function open(w, signal) {
   const p = newPage(tab.id, w, cmd.type === "claim");
   await add(p);
   try {
+    let frame;
     if (!p.original) {
       const group = await chrome.tabs.group({ tabIds: [p.tabId] });
       await chrome.tabGroups.update(group, {
         title: "Morphz · " + w.task.purpose.slice(0, 36),
         color: "cyan",
       });
-      signal.throwIfAborted();
-      await chrome.tabs.update(p.tabId, { url: cmd.url });
-      await ready(p.tabId, signal);
+      frame = await navigate(p.tabId, cmd.url, signal);
+    } else {
+      frame = await chrome.webNavigation.getFrame({
+        tabId: p.tabId,
+        frameId: 0,
+      });
     }
-    const frame = await chrome.webNavigation.getFrame({
-      tabId: p.tabId,
-      frameId: 0,
-    });
+    signal.throwIfAborted();
     if (!frame || origin(frame.url) !== p.site) throw new Error();
     p.documentId = frame.documentId;
     if (!(await inject(p, p.documentId, protect, p.epoch, p.site, false)))
@@ -484,8 +529,13 @@ async function act(w, signal, stream) {
     if (c.type === "file") return fileInfo(w, c.file);
     if (c.type === "navigate") {
       if (p.dirty || p.original) return rejected("preserve_tab");
-      await chrome.tabs.update(p.tabId, { url: c.url });
-      await ready(p.tabId, signal);
+      const current = await navigate(p.tabId, c.url, signal);
+      if (
+        current.documentId !== p.documentId ||
+        origin(current.url) !== site ||
+        p.controller !== "agent"
+      )
+        throw new Error("control_changed");
       return { navigated: true, page: await state(p) };
     }
     const op = {
@@ -706,6 +756,7 @@ function navigated(evt) {
 }
 chrome.webNavigation.onCommitted.addListener(navigated);
 chrome.webNavigation.onHistoryStateUpdated.addListener(navigated);
+chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigated);
 chrome.webNavigation.onCreatedNavigationTarget.addListener((evt) => {
   const p = tabs.get(evt.sourceTabId);
   if (!p?.dispatching || p.controller !== "agent" || origin(evt.url) !== p.site)

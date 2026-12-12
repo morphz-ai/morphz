@@ -22,6 +22,24 @@ const context = await chromium.launchPersistentContext(root, {
 });
 let downloads = 0;
 const server = createServer((req, res) => {
+  if (req.url === "/slow-image") {
+    res.writeHead(200, { "Content-Type": "image/png" });
+    res.flushHeaders();
+    return; // The tab intentionally closes while this resource is still pending.
+  }
+  if (req.url === "/interactive") {
+    res.writeHead(200, { "Content-Type": "text/html;charset=UTF-8" });
+    res.end('<button>Available</button><img src="/slow-image">');
+    return;
+  }
+  if (req.url === "/late") {
+    res.writeHead(200, { "Content-Type": "text/html;charset=UTF-8" });
+    setTimeout(
+      () => res.end("<title>Late</title><button>Confirm</button>"),
+      250,
+    );
+    return;
+  }
   if (req.url === "/file.csv") {
     downloads++;
     res.writeHead(200, {
@@ -91,6 +109,57 @@ try {
       addr.pageId,
     );
   };
+  // Simulate a completed about:blank while the real navigation is pending.
+  // All navigation events, script injection and subsequent snapshots are real.
+  const late = await worker.evaluate(
+    async (request) => {
+      const get = chrome.tabs.get;
+      chrome.tabs.get = async (id) => {
+        const info = await get.call(chrome.tabs, id);
+        return info.url && info.url !== "about:blank"
+          ? info
+          : { ...info, url: "about:blank", status: "complete" };
+      };
+      try {
+        return await qa.run(request);
+      } finally {
+        chrome.tabs.get = get;
+      }
+    },
+    {
+      job: crypto.randomUUID(),
+      owner,
+      task: {
+        site,
+        purpose: "test",
+        mode: "interact",
+        command: { type: "open", url: site + "/late" },
+      },
+    },
+  );
+  assert.ok(late.opened, JSON.stringify(late));
+  addr = { pageId: late.page.pageId, epoch: late.page.epoch };
+  await controls("Confirm");
+  const fragment = await run({ type: "navigate", url: site + "/late#part" });
+  assert.equal(
+    fragment.page?.url,
+    site + "/late#part",
+    JSON.stringify(fragment),
+  );
+  assert.notEqual(fragment.page.epoch, late.page.epoch);
+  await controls("Confirm");
+  const moved = await run({ type: "navigate", url: site + "/inside" });
+  assert.equal(moved.page?.url, site + "/inside", JSON.stringify(moved));
+  await controls("Detail");
+  const usable = await run({ type: "navigate", url: site + "/interactive" });
+  assert.equal(usable.page?.loading, true, JSON.stringify(usable));
+  await controls("Available");
+  assert.equal((await run({ type: "close" })).closed, true);
+  console.log(
+    "PASS",
+    engine,
+    "waited for new document, fragment and full navigation",
+  );
   let tab = await open();
   const held = crypto.randomUUID();
   const write = { type: "click", ...(await controls("Save")) };
