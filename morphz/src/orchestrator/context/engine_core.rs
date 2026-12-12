@@ -1,5 +1,54 @@
 use super::*;
 
+impl ModelTransactionScope<'_> {
+    /// Tool selection admits at most one context_tx per assistant call.
+    /// Match that immutable call's identity, including physical retries. Do
+    /// not key by transaction contents: substitutions must conflict, not
+    /// silently acquire another command ID. Embedded calls have no such key.
+    fn command_id(self) -> Result<Option<String>, DynError> {
+        let (Some(_), Some(activation)) = (
+            self.view_manifest,
+            self.attribution.activation_id.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        let attempt = self
+            .attribution
+            .model_attempt_id
+            .as_deref()
+            .unwrap_or(activation);
+        if activation.trim().is_empty() || attempt.trim().is_empty() {
+            return Err(
+                "context_tx requires a nonempty Activation and Model Attempt identity".into(),
+            );
+        }
+        Ok(Some(format!(
+            "ctx_tx_model_{:x}",
+            Sha256::digest(attempt.as_bytes())
+        )))
+    }
+
+    /// Keep a compact proof of the exact Runtime-owned authority without
+    /// copying the full request manifest into the transaction log.
+    fn command_scope_hash(self) -> Result<String, DynError> {
+        let source = self.attribution;
+        let scope = (
+            "context_tx.scope.v1",
+            &source.activation_id,
+            &source.model_attempt_id,
+            &source.thread_id,
+            &source.root_turn_id,
+            &source.trigger_event_id,
+            source.trigger_sequence,
+            self.view_manifest,
+        );
+        Ok(format!(
+            "sha256:{:x}",
+            Sha256::digest(serde_json::to_vec(&scope)?)
+        ))
+    }
+}
+
 impl ContextEngine {
     pub fn new(store: Arc<dyn EventStore>, config: OrchestratorConfig) -> Self {
         let context_state_cache_capacity = config.context_state_cache_capacity;
@@ -964,6 +1013,7 @@ impl ContextEngine {
         causally_protected_ids: &BTreeSet<String>,
         scope: ModelTransactionScope<'_>,
     ) -> Result<ContextCommit, DynError> {
+        let command_id = scope.command_id()?;
         self.apply_context_transaction_authorized(
             context_id,
             acting_session_id,
@@ -973,7 +1023,7 @@ impl ContextEngine {
                 allow_runtime_lifecycle_ops: false,
                 require_exact_base_version: false,
                 causally_protected_ids,
-                transaction_id: None,
+                transaction_id: command_id.as_deref(),
                 attribution: Some(scope),
             },
         )
@@ -1041,6 +1091,7 @@ impl ContextEngine {
             acting_session_id,
             acting_principal_id,
             false,
+            None,
             &parsed,
         )
     }
@@ -1118,6 +1169,7 @@ impl ContextEngine {
             self.store
                 .query(QueryFilter {
                     event_id: Some(transaction_id.to_string()),
+                    context_id: authority.attribution.map(|_| context_id.to_string()),
                     top_k: Some(1),
                     ..Default::default()
                 })
@@ -1145,6 +1197,11 @@ impl ContextEngine {
             );
         }
         reject_causally_protected_retirements(&parsed, authority.causally_protected_ids)?;
+        let model_scope_hash = authority
+            .attribution
+            .filter(|_| authority.transaction_id.is_some())
+            .map(ModelTransactionScope::command_scope_hash)
+            .transpose()?;
         if let Some(existing) = existing {
             return existing_context_commit(
                 &existing,
@@ -1152,6 +1209,7 @@ impl ContextEngine {
                 acting_session_id,
                 authority.acting_principal_id,
                 authority.require_exact_base_version,
+                model_scope_hash.as_deref(),
                 &parsed,
             );
         }
@@ -1296,6 +1354,9 @@ impl ContextEngine {
         if let Some(scope) = authority.attribution {
             let attribution = scope.attribution;
             payload.insert("attribution_schema_version".to_string(), json!(1));
+            if let Some(hash) = model_scope_hash {
+                payload.insert("model_command_scope_hash".to_string(), json!(hash));
+            }
             if let Some(model_attempt_id) = attribution.model_attempt_id.as_deref() {
                 payload.insert("model_attempt_id".to_string(), json!(model_attempt_id));
             }

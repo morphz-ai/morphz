@@ -642,6 +642,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn context_tx_replay_requires_the_original_model_command_and_view() {
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().join("model-command.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let engine = Arc::new(ContextEngine::new(store, OrchestratorConfig::default()));
+        let tool = ContextTxTool::new(engine.clone());
+        let route = crate::tool::ToolCausalRoute {
+            thread_id: "thread".into(),
+            activation_id: "activation".into(),
+            model_attempt_id: Some("attempt".into()),
+            root_turn_id: "root".into(),
+            trigger_event_id: "trigger".into(),
+            trigger_sequence: 1,
+        };
+        let view = ContextViewManifest::context_wide("shared", 0, 1, [], []);
+        let execute = |route, manifest, transaction| {
+            CURRENT_CAUSAL_ROUTE.scope(
+                Some(route),
+                execute_model_transaction(&tool, manifest, transaction),
+            )
+        };
+        let original = "(context-tx (base-version 0) (create first (fact one)))";
+        let other = "(context-tx (base-version 0) (create second (fact two)))";
+        let receipt = execute(route.clone(), view.clone(), original)
+            .await
+            .unwrap();
+        execute(route.clone(), view.clone(), other)
+            .await
+            .expect_err("disjoint content must not get another commit under the same request");
+        let mut crossed = route.clone();
+        crossed.thread_id = "other".into();
+        execute(crossed, view.clone(), original)
+            .await
+            .expect_err("the same attempt ID is not authority over another Thread");
+        let mut changed = view.clone();
+        changed.event_sequence_upper_bound += 1;
+        execute(route.clone(), changed, original)
+            .await
+            .expect_err("a broader View cannot claim a narrower View's receipt");
+        CURRENT_PRINCIPAL_ID
+            .scope(
+                Some("other".into()),
+                execute(route.clone(), view.clone(), original),
+            )
+            .await
+            .expect_err("a different Principal cannot claim a previous commit");
+        assert_eq!(engine.mind_version("shared").await.unwrap(), 1);
+
+        // A later physical request in the same Activation has its own
+        // command. Replaying either request returns the exact original
+        // receipt, including any automatic rebase, without advancing Mind.
+        let mut retry = route.clone();
+        retry.model_attempt_id = Some("attempt_response_retry_1".into());
+        let second = execute(retry.clone(), view.clone(), other).await.unwrap();
+        assert_eq!(execute(retry, view.clone(), other).await.unwrap(), second);
+        assert_eq!(execute(route, view, original).await.unwrap(), receipt);
+        assert_eq!(engine.mind_version("shared").await.unwrap(), 2);
+    }
+
+    #[tokio::test]
     async fn context_tx_tool_fences_unrouted_observations_at_the_physical_view() {
         let tmp = TempDir::new().unwrap();
         let store = Arc::new(

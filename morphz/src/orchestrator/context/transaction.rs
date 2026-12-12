@@ -245,6 +245,7 @@ pub(in crate::orchestrator::context) fn existing_context_commit(
     session_id: &str,
     acting_principal_id: Option<&str>,
     require_exact_base_version: bool,
+    model_scope_hash: Option<&str>,
     transaction: &ParsedTransaction,
 ) -> Result<ContextCommit, DynError> {
     let payload = &event.payload;
@@ -264,6 +265,12 @@ pub(in crate::orchestrator::context) fn existing_context_commit(
             Some(value) => value
                 .as_str()
                 .is_some_and(|id| Some(id) == acting_principal_id),
+        }
+        && match payload.get("model_command_scope_hash") {
+            None => model_scope_hash.is_none(),
+            Some(value) => value
+                .as_str()
+                .is_some_and(|hash| Some(hash) == model_scope_hash),
         }
         && payload
             .get("transaction_id")

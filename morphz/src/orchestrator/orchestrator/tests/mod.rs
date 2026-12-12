@@ -37,6 +37,7 @@ pub(super) use tempfile::TempDir;
 pub(super) use tokio::sync::{Barrier, Mutex};
 
 mod activation_fencing;
+mod context_tx_recovery;
 mod model_and_cache;
 mod prompts_and_controls;
 
