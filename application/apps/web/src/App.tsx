@@ -1289,6 +1289,10 @@ function WorkspaceApp({
   );
   const leftSidebar = useSidebarLayout(leftSidebarPreference);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [selectedInboxTask, setSelectedInboxTask] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
   const subjectView = subjectInspectorView(prefs);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const inputDictation = useExchangeDictationState();
@@ -3384,7 +3388,7 @@ function WorkspaceApp({
       </div>
     );
   const inboxCount = client.taskCounts.reduce(
-    (total, count) => total + count.mineOpen,
+    (total, count) => total + (count.actionableOpen ?? count.mineOpen),
     0,
   );
   const annotations = objectAnnotationItems(artifact, annotationResult);
@@ -4263,7 +4267,37 @@ function WorkspaceApp({
         client={client}
         onOpen={(id) => {
           setMobileNavOpen(false);
-          void openUser(id);
+          const knownNonTask =
+            state?.artifacts.some(
+              (a) => a.id === id && a.content.kind !== "task",
+            ) ||
+            client.contentCatalog.some(
+              (entry) => entry.id === id && entry.kind !== "task",
+            );
+          if (knownNonTask) {
+            void openUser(id);
+            return;
+          }
+          setSelectedInboxTask((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+          const currentTaskList = taskListOptions(prefs.taskList);
+          if (
+            currentTaskList.focus !== "overview" ||
+            currentTaskList.status !== "open" ||
+            currentTaskList.query ||
+            currentTaskList.projectId
+          ) {
+            prefer({
+              taskList: {
+                ...currentTaskList,
+                focus: "overview",
+                owner: "all",
+                status: "open",
+                query: "",
+                projectId: "",
+              },
+            });
+          }
+          navigate("inbox");
         }}
         onSettings={() => {
           setMobileNavOpen(false);
@@ -5079,8 +5113,12 @@ function WorkspaceApp({
                       options={taskListOptions(prefs.taskList)}
                       onOptions={(taskList) => prefer({ taskList })}
                       onOpen={openUser}
+                      onOpenConversation={(projectId, conversationId) =>
+                        void selectConversation(projectId, conversationId)
+                      }
                       onCreate={() => composeIntent("task")}
                       toolbarTarget={pageToolbarTarget}
+                      selectedTaskRequest={selectedInboxTask}
                     />
                   ) : prefs.view === "projects" && !prefs.projectOpen ? (
                     <ProjectDirectory

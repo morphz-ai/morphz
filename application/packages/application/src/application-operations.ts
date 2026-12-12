@@ -371,23 +371,35 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     const taskSchema = schema as z.ZodObject;
     const action = (taskSchema.shape.action as z.ZodLiteral<string>).value;
     const labels: Record<string, string> = {
-      list: "读取当前项目的事项",
+      list: "读取事项列表（主对话默认跨项目）",
       create: "创建事项，不自动执行",
       version: "读取事项的确切版本",
+      responses: "读取事项协作流记录",
       revise: "按版本修订事项",
+      cancel: "按版本取消事项（进行中的智能体事项需先停止）",
+      restore: "按版本恢复已取消的事项",
+      comment: "在事项协作流中留言",
+      deliver: "提交事项交付结果等待人类验收",
+      complete: "按用户明确指令完成/重开本人事项或确认通过智能体事项（后台任务禁用）",
+      review: "按用户明确指令验收通过或退回修改智能体事项（后台任务禁用）",
       order: "读取事项排序版本",
-      reorder: "按版本调整项目内事项顺序",
+      reorder: "按版本调整事项优先级顺序",
+      "reorder-batch": "按版本批量重排多个事项顺序",
       start: "请求执行已指派给 Agent 的事项",
       runs: "读取事项已提交的执行关联",
       "run-status": "向 Runtime 核对一次执行的当前状态",
       stop: "停止一次确切的事项执行",
+      pause: "暂停一次定时事项的后续触发",
+      resume: "恢复一次定时事项的后续触发",
     };
     add(
       `work-tasks.${action}`,
       labels[action]!,
-      action === "start" || action === "stop"
+      ["start", "stop", "pause", "resume"].includes(action)
         ? "execute"
-        : ["list", "version", "order", "runs", "run-status"].includes(action)
+        : ["list", "version", "responses", "order", "runs", "run-status"].includes(
+              action,
+            )
           ? "read"
           : "write",
       withoutAction(taskSchema),

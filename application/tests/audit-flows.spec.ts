@@ -396,7 +396,9 @@ test("标记通知已读失败不阻止打开，恢复后补记；失去权限�
     .locator(".notification-dialog")
     .getByRole("button", { name: /通知故障测试/ })
     .click();
-  await expect(page.locator(".object-paper > h1")).toHaveText("通知故障测试");
+  await expect(
+    page.locator(".task-inspector-panel").getByLabel("事项标题"),
+  ).toHaveValue("通知故障测试");
   expect(acknowledged).toBe(false);
   fail = false;
   await expect.poll(() => acknowledged, { timeout: 7000 }).toBe(true);

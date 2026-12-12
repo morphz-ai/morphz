@@ -26,6 +26,19 @@ import {
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/);
 const pageSize = z.number().int().min(1).max(100);
 const timestamp = z.string().datetime({ offset: false });
+const isoDateTimeInput = z.iso.datetime({ offset: true });
+const dueDateInput = z.union([
+  z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  isoDateTimeInput,
+]);
+
+function normalizeIsoTimestamp(value: string): string {
+  return new Date(value).toISOString();
+}
+
+function normalizeDueDate(value: string): string {
+  return value.includes("T") ? new Date(value).toISOString() : value;
+}
 
 const projectPage = z
   .object({
@@ -126,6 +139,19 @@ const taskPage = z
   .object({
     projectId: id.optional(),
     owner: z.enum(["mine", "human", "agent", "all"]).optional(),
+    view: z.enum(["actionable", "delegated", "all"]).optional(),
+    execution: z
+      .enum([
+        "open",
+        "planned",
+        "active",
+        "waiting",
+        "completed",
+        "cancelled",
+        "all",
+      ])
+      .optional(),
+    includeSnoozed: z.boolean().optional(),
     query: z.string().max(200).optional(),
     limit: pageSize.optional(),
     after: z
@@ -144,12 +170,19 @@ const taskCreate = z
     assigneeId: id,
     modelId: z.string().trim().min(1).max(100).nullable().optional(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),
-    notBefore: z.iso.datetime().nullable().optional(),
+    notBefore: isoDateTimeInput.nullable().optional(),
     everySeconds: z.number().int().min(60).max(31536000).nullable().optional(),
-    dueDate: z
+    dueDate: dueDateInput.optional(),
+    scheduledFor: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
       .optional(),
+    snoozeUntil: isoDateTimeInput.nullable().optional(),
+    originConversationId: id.nullable().optional(),
+    originProjectId: id.nullable().optional(),
+    originThreadId: id.nullable().optional(),
+    sourceBody: z.string().max(30_000).nullable().optional(),
     resultIds: z.array(id).max(100).optional(),
     dependsOnIds: z.array(id).max(100).optional(),
     watchSourceIds: z.array(id).max(100).optional(),
@@ -177,16 +210,18 @@ const taskRevise = z
     assignment: z.enum(["proposed", "accepted", "declined"]).optional(),
     modelId: z.string().trim().min(1).max(100).nullable().optional(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),
-    notBefore: z.iso.datetime().nullable().optional(),
+    notBefore: isoDateTimeInput.nullable().optional(),
     everySeconds: z.number().int().min(60).max(31536000).nullable().optional(),
     execution: z
       .enum(["planned", "active", "waiting", "completed", "cancelled"])
       .optional(),
-    dueDate: z
+    dueDate: dueDateInput.nullable().optional(),
+    scheduledFor: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .nullable()
       .optional(),
+    snoozeUntil: isoDateTimeInput.nullable().optional(),
     resultIds: z.array(id).max(100).optional(),
     dependsOnIds: z.array(id).max(100).optional(),
     watchSourceIds: z.array(id).max(100).optional(),
@@ -198,6 +233,35 @@ const taskRespond = z
     taskId: id,
     expectedRevision: z.number().int().positive(),
     body: z.string(),
+    mode: z.enum(["complete", "decline_redirect"]).optional(),
+    wakeupSessionId: id.optional(),
+  })
+  .strict();
+const taskComment = z
+  .object({
+    commandId: id,
+    taskId: id,
+    body: z.string(),
+    wakeupSessionId: id.optional(),
+  })
+  .strict();
+const taskDeliver = z
+  .object({
+    commandId: id,
+    taskId: id,
+    expectedRevision: z.number().int().positive(),
+    summary: z.string(),
+    resultIds: z.array(id).max(100).optional(),
+  })
+  .strict();
+const taskReview = z
+  .object({
+    commandId: id,
+    taskId: id,
+    expectedRevision: z.number().int().positive(),
+    action: z.enum(["accept", "request_changes"]),
+    body: z.string().optional(),
+    wakeupSessionId: id.optional(),
   })
   .strict();
 const taskResponsePage = z
@@ -269,6 +333,7 @@ const taskReorder = z
 const taskSelectionReorder = z
   .object({
     commandId: id,
+    projectId: id.optional(),
     taskIds: z.array(id).min(1).max(500),
     expectedOrderRevision: z.number().int().nonnegative(),
     move: z
@@ -425,14 +490,25 @@ function taskView(row: TaskListRow) {
     title: row.title,
     description: row.description,
     assigneeId: row.assignee_id,
+    assignment: row.assignment,
     execution: row.execution,
+    delivery: row.delivery,
     dueDate: row.due_date,
+    scheduledFor: row.scheduled_for,
+    snoozeUntil: row.snooze_until,
     orderRank: row.order_rank,
     revision: row.revision,
     updatedAt: row.updated_at,
     createdAt: row.created_at,
     createdByPrincipalId: row.created_by_principal_id,
     createdByActantId: row.created_by_actant_id,
+    originConversationId: row.origin_conversation_id,
+    originProjectId: row.origin_project_id,
+    originThreadId: row.origin_thread_id,
+    sourceBody: row.source_body,
+    latestRun: row.latest_run,
+    downstreamBlockingCount: row.downstream_blocking_count,
+    responseCount: row.response_count,
     headVersion: taskVersionView(row.head_version),
   };
 }
@@ -450,6 +526,8 @@ function taskVersionView(row: TaskVersionRow) {
       .nullable()
       .parse(row.reasoning_effort),
     dueDate: row.due_date,
+    scheduledFor: row.scheduled_for,
+    snoozeUntil: row.snooze_until,
     assignment: row.assignment,
     execution: row.execution,
     delivery: row.delivery,
@@ -470,6 +548,7 @@ function taskResponseView(row: TaskResponseRow) {
     id: row.response_id,
     taskId: row.task_id,
     taskRevision: row.task_revision,
+    kind: row.kind,
     body: row.body,
     authorPrincipalId: row.author_principal_id,
     authorActantId: row.author_actant_id,
@@ -740,7 +819,19 @@ export class PlatformWorkService {
   }
 
   createTask(actor: PlatformActor, raw: unknown) {
-    return this.platform.createTask(actor, taskCreate.parse(raw));
+    const parsed = taskCreate.parse(raw);
+    return this.platform.createTask(actor, {
+      ...parsed,
+      ...(parsed.dueDate !== undefined
+        ? { dueDate: normalizeDueDate(parsed.dueDate) }
+        : {}),
+      ...(parsed.notBefore !== undefined && parsed.notBefore !== null
+        ? { notBefore: normalizeIsoTimestamp(parsed.notBefore) }
+        : {}),
+      ...(parsed.snoozeUntil !== undefined && parsed.snoozeUntil !== null
+        ? { snoozeUntil: normalizeIsoTimestamp(parsed.snoozeUntil) }
+        : {}),
+    });
   }
 
   async taskVersion(actor: PlatformActor, raw: unknown) {
@@ -762,15 +853,66 @@ export class PlatformWorkService {
     raw: unknown,
     inspectRuntime?: Parameters<PlatformStore["reviseTask"]>[2],
   ) {
+    const parsed = taskRevise.parse(raw);
     return this.platform.reviseTask(
       actor,
-      taskRevise.parse(raw),
+      {
+        ...parsed,
+        ...(parsed.dueDate !== undefined && parsed.dueDate !== null
+          ? { dueDate: normalizeDueDate(parsed.dueDate) }
+          : {}),
+        ...(parsed.notBefore !== undefined && parsed.notBefore !== null
+          ? { notBefore: normalizeIsoTimestamp(parsed.notBefore) }
+          : {}),
+        ...(parsed.snoozeUntil !== undefined && parsed.snoozeUntil !== null
+          ? { snoozeUntil: normalizeIsoTimestamp(parsed.snoozeUntil) }
+          : {}),
+      },
       inspectRuntime,
     );
   }
 
-  respondTask(actor: PlatformActor, raw: unknown) {
-    return this.platform.respondTask(actor, taskRespond.parse(raw));
+  respondTask(
+    actor: PlatformActor,
+    raw: unknown,
+    priorRuntime?: PriorRuntimeObservation,
+  ) {
+    return this.platform.respondTask(
+      actor,
+      taskRespond.parse(raw),
+      priorRuntime,
+      this.readWatchSource,
+    );
+  }
+
+  commentTask(
+    actor: PlatformActor,
+    raw: unknown,
+    priorRuntime?: PriorRuntimeObservation,
+  ) {
+    return this.platform.commentTask(
+      actor,
+      taskComment.parse(raw),
+      priorRuntime,
+      this.readWatchSource,
+    );
+  }
+
+  deliverTask(actor: PlatformActor, raw: unknown) {
+    return this.platform.deliverTask(actor, taskDeliver.parse(raw));
+  }
+
+  reviewTask(
+    actor: PlatformActor,
+    raw: unknown,
+    priorRuntime?: PriorRuntimeObservation,
+  ) {
+    return this.platform.reviewTask(
+      actor,
+      taskReview.parse(raw),
+      priorRuntime,
+      this.readWatchSource,
+    );
   }
 
   async listTaskResponses(actor: PlatformActor, raw: unknown) {

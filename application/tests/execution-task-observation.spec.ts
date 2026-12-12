@@ -301,10 +301,12 @@ test("隐藏的事项仍消费事件更新状态筛选，清单健康时不轮�
   const state = await task(page);
   const row = page.locator(`[data-task-id="${state.taskId}"]`);
   await expect(row).toContainText("正在执行");
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("waiting");
+  await page.keyboard.press("Escape");
   await expect(row).toHaveCount(0);
   await page.waitForTimeout(400);
   const initial = state.reads;
@@ -312,16 +314,19 @@ test("隐藏的事项仍消费事件更新状态筛选，清单健康时不轮�
   expect(state.reads).toBe(initial);
   state.change("open", 1);
   await state.fixture.refresh();
-  await expect(row).toContainText("等待你的确认");
+  await expect(row).toContainText("正在执行");
+  await expect(row).not.toContainText("等待你的确认");
   expect(state.reads).toBe(initial + 1);
   state.change("completed");
   await state.fixture.refresh();
   await expect(row).toHaveCount(0);
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("all");
-  await expect(row).toContainText("执行结束 · 事项未完成");
+  await page.keyboard.press("Escape");
+  await expect(row).toContainText("已运行 · 待确认");
 });
 
 test("清单的全局taskRuns投影拒绝已失效的旧终态，不只守住局部组件", async ({
@@ -362,7 +367,7 @@ test("清单的全局taskRuns投影拒绝已失效的旧终态，不只守住局
     state.change("open", 1);
     await state.fixture.refresh();
     // A new hint aborts only the old snapshot query. No Runtime control is sent.
-    await expect(row).toContainText("等待你的确认");
+    await expect(row).toContainText("正在执行");
     release();
     await page.waitForTimeout(100);
     expect(reads).toBe(2);
@@ -372,7 +377,7 @@ test("清单的全局taskRuns投影拒绝已失效的旧终态，不只守住局
       )) as string[],
     ).not.toEqual(
       expect.arrayContaining([
-        expect.stringContaining("执行结束 · 事项未完成"),
+        expect.stringContaining("已运行 · 待确认"),
       ]),
     );
     expect((await state.fixture.client.taskHead(state.taskId)).revision).toBe(
@@ -393,6 +398,11 @@ test("事项详情独立观察相同版本的Runtime变化，不修改事项或�
   await page
     .getByRole("button", { name: `打开事项：${state.title}`, exact: true })
     .click();
+  const inspector = page.locator(".task-inspector-panel");
+  await expect(inspector).toContainText("正在执行");
+  await inspector
+    .getByRole("button", { name: `版本与历史：${state.title}`, exact: true })
+    .click();
   const panel = page.getByRole("region", {
     name: "实际执行与回应",
     exact: true,
@@ -404,7 +414,7 @@ test("事项详情独立观察相同版本的Runtime变化，不修改事项或�
   expect(state.reads).toBe(initial);
   state.change("completed");
   await state.fixture.refresh();
-  await expect(panel).toContainText("执行结束 · 事项未完成");
+  await expect(panel).toContainText("已运行 · 待确认");
   expect(state.reads).toBe(initial + 1);
   expect((await state.fixture.client.taskHead(state.taskId)).revision).toBe(1);
   expect(

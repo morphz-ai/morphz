@@ -225,14 +225,19 @@ CREATE TABLE tasks (
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 180),
   description TEXT NOT NULL DEFAULT '',
   assignee_id TEXT NOT NULL,
+  assignment TEXT NOT NULL DEFAULT 'proposed' CHECK (assignment IN ('proposed','accepted','declined')),
   execution TEXT NOT NULL CHECK (execution IN ('planned','active','waiting','completed','cancelled')),
+  delivery TEXT NOT NULL DEFAULT 'none' CHECK (delivery IN ('none','ready','accepted')),
   due_date TEXT,
+  scheduled_for TEXT,
+  snooze_until TEXT,
   order_rank BIGINT NOT NULL,
   revision BIGINT NOT NULL CHECK (revision > 0),
   created_by_principal_id TEXT NOT NULL,
   created_by_actant_id TEXT NOT NULL,
   origin_conversation_id TEXT,
   origin_project_id TEXT,
+  origin_thread_id TEXT,
   source_body TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -259,6 +264,8 @@ CREATE TABLE task_versions (
   reasoning_effort TEXT,
   legacy_priority TEXT NOT NULL CHECK (legacy_priority IN ('low','normal','high')),
   due_date TEXT,
+  scheduled_for TEXT,
+  snooze_until TEXT,
   assignment TEXT NOT NULL CHECK (assignment IN ('proposed','accepted','declined')),
   execution TEXT NOT NULL CHECK (execution IN ('planned','active','waiting','completed','cancelled')),
   delivery TEXT NOT NULL CHECK (delivery IN ('none','ready','accepted')),
@@ -289,6 +296,7 @@ CREATE TABLE task_responses (
   response_id TEXT NOT NULL,
   task_id TEXT NOT NULL,
   task_revision BIGINT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'result' CHECK (kind IN ('result','comment','decline_redirect','review_accept','review_reject','agent_update')),
   body TEXT NOT NULL,
   author_principal_id TEXT NOT NULL,
   author_actant_id TEXT NOT NULL,
@@ -891,3 +899,10 @@ CREATE TABLE web_search_settings (
   FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id)
 );
 -- END web-search-settings-v15
+
+-- BEGIN tasks-collaboration-v16
+CREATE INDEX tasks_active_by_delivery ON tasks(tenant_id, delivery, created_by_principal_id, order_rank, task_id) WHERE deleted_at IS NULL AND delivery = 'ready';
+CREATE INDEX tasks_active_by_assignee_state ON tasks(tenant_id, assignee_id, execution, snooze_until, order_rank, task_id) WHERE deleted_at IS NULL;
+CREATE INDEX task_responses_by_kind ON task_responses(tenant_id, task_id, kind, created_at DESC, response_id DESC);
+CREATE INDEX task_version_refs_by_target ON task_version_refs(tenant_id, ref_kind, ref_id, task_id, revision);
+-- END tasks-collaboration-v16

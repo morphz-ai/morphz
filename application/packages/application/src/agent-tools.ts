@@ -70,11 +70,27 @@ import {
 } from "../../core/src/web-search-settings.js";
 import type { WebSearch } from "./web-search.js";
 
+const isoDateTimeInput = z.iso.datetime({ offset: true });
+const taskDueDateInput = z.union([z.iso.date(), isoDateTimeInput]);
+
 const workTaskSchema = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("list"),
+      projectId: id.optional(),
       owner: z.enum(["human", "agent", "all"]).default("all"),
+      execution: z
+        .enum([
+          "open",
+          "planned",
+          "active",
+          "waiting",
+          "completed",
+          "cancelled",
+          "all",
+        ])
+        .optional(),
+      includeSnoozed: z.boolean().optional(),
       query: z.string().max(200).default(""),
       limit: z.number().int().min(1).max(50).default(20),
       after: z
@@ -90,10 +106,12 @@ const workTaskSchema = z.discriminatedUnion("action", [
       title: z.string().trim().min(1).max(180),
       description: z.string().max(30000).default(""),
       assignee: z.enum(["me", "agent"]),
-      dueDate: z.iso.date().optional(),
+      dueDate: taskDueDateInput.optional(),
+      scheduledFor: z.iso.date().optional(),
+      snoozeUntil: isoDateTimeInput.nullable().optional(),
       modelId: z.string().trim().min(1).max(100).nullable().optional(),
       reasoningEffort: reasoningEffortSchema.nullable().optional(),
-      notBefore: z.iso.datetime().nullable().optional(),
+      notBefore: isoDateTimeInput.nullable().optional(),
       everySeconds: z
         .number()
         .int()
@@ -132,13 +150,15 @@ const workTaskSchema = z.discriminatedUnion("action", [
       revision: z.number().int().positive(),
       title: z.string().trim().min(1).max(180).optional(),
       description: z.string().max(30000).optional(),
-      dueDate: z.iso.date().nullable().optional(),
+      dueDate: taskDueDateInput.nullable().optional(),
+      scheduledFor: z.iso.date().nullable().optional(),
+      snoozeUntil: isoDateTimeInput.nullable().optional(),
       assignee: z.enum(["me", "agent"]).optional(),
       assignment: z.enum(["proposed", "accepted", "declined"]).optional(),
       projectId: id.optional(),
       modelId: z.string().trim().min(1).max(100).nullable().optional(),
       reasoningEffort: reasoningEffortSchema.nullable().optional(),
-      notBefore: z.iso.datetime().nullable().optional(),
+      notBefore: isoDateTimeInput.nullable().optional(),
       everySeconds: z
         .number()
         .int()
@@ -151,12 +171,40 @@ const workTaskSchema = z.discriminatedUnion("action", [
       watchSourceIds: z.array(id).max(100).optional(),
     })
     .strict(),
-  z.object({ action: z.literal("order") }).strict(),
+  z
+    .object({
+      action: z.literal("cancel"),
+      taskId: id,
+      revision: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("restore"),
+      taskId: id,
+      revision: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("order"),
+      projectId: id.optional(),
+    })
+    .strict(),
   z
     .object({
       action: z.literal("reorder"),
+      projectId: id.optional(),
       taskId: id,
       beforeTaskId: id.nullable(),
+      orderRevision: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("reorder-batch"),
+      projectId: id.optional(),
+      taskIds: z.array(id).min(1).max(200),
       orderRevision: z.number().int().nonnegative(),
     })
     .strict(),
@@ -188,6 +236,56 @@ const workTaskSchema = z.discriminatedUnion("action", [
       taskId: id,
       runNumber: z.number().int().positive(),
       controlRevision: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("pause"),
+      taskId: id,
+      runNumber: z.number().int().positive(),
+      controlRevision: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("resume"),
+      taskId: id,
+      runNumber: z.number().int().positive(),
+      controlRevision: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("comment"),
+      taskId: id,
+      body: z.string().trim().min(1).max(30000),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("deliver"),
+      taskId: id,
+      revision: z.number().int().positive(),
+      summary: z.string().trim().min(1).max(30000),
+      resultIds: z.array(id).max(100).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("complete"),
+      taskId: id,
+      revision: z.number().int().positive(),
+      completed: z.boolean().default(true),
+      note: z.string().trim().max(30000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("review"),
+      taskId: id,
+      revision: z.number().int().positive(),
+      decision: z.enum(["accept", "request_changes"]),
+      note: z.string().trim().max(30000).optional(),
     })
     .strict(),
 ]);
@@ -312,7 +410,7 @@ const requestSchema = z
     changes: z
       .object({
         assigneeId: id.optional(),
-        dueDate: z.iso.date().nullable().optional(),
+        dueDate: taskDueDateInput.nullable().optional(),
         projectId: id.optional(),
       })
       .strict()
@@ -382,13 +480,23 @@ const platformOperationIds = new Set([
   "work-tasks.list",
   "work-tasks.create",
   "work-tasks.version",
+  "work-tasks.responses",
   "work-tasks.revise",
+  "work-tasks.cancel",
+  "work-tasks.restore",
+  "work-tasks.comment",
+  "work-tasks.deliver",
+  "work-tasks.complete",
+  "work-tasks.review",
   "work-tasks.order",
   "work-tasks.reorder",
+  "work-tasks.reorder-batch",
   "work-tasks.start",
   "work-tasks.runs",
   "work-tasks.run-status",
   "work-tasks.stop",
+  "work-tasks.pause",
+  "work-tasks.resume",
   "script.list",
   "script.read-production",
   "script.read-item",
@@ -677,7 +785,7 @@ workToolDefinition.description +=
 workToolDefinition.description +=
   " Object relations: relations(artifactId,relationCursor?,limit<=99) reads a bounded page of current-project links; link(artifactId,toId,relation:'references'|'uses'|'produces') writes one idempotent current-project relation. List or read exact object IDs first. A link never copies either app's original content.";
 workToolDefinition.description +=
-  " For Platform tasks use work-tasks.list/version before mutation. From personal dialogue, work-tasks.create may take the exact projectId returned by projects.list when the target has the same audience; otherwise it uses the current input project. It may set modelId, reasoningEffort, notBefore and everySeconds for an Agent assignee in its first version; these settings do not start execution. work-tasks.create/revise may set resultIds, dependsOnIds and watchSourceIds to authorized project object IDs; only tasks can be dependencies, and dependency cycles are rejected. work-tasks.revise(taskId,revision,title?,description?,dueDate?,assignee?:'me'|'agent',projectId?) writes one versioned task transaction; assignment and project changes do not start execution. Moving between projects requires current membership and the same audience; running work or project-bound links block a move. A move may make the task unreadable from the current input's project, so use the returned receipt, not a guessed follow-up read. Priority is the persisted task order: use work-tasks.order/reorder, never a high/normal/low field. work-tasks.start only requests Runtime execution; inspect work-tasks.runs/run-status for actual status. work-tasks.stop(taskId,runNumber,controlRevision) durably requests stop of the exact run; it does not claim completion until Runtime confirms. Do not fabricate a Human response or treat a saved arrangement as finished work. On revision conflict reread and reconsider; do not blindly overwrite.";
+  " Platform tasks: list/version/responses before mutation. In personal dialogue, omit projectId on list/order/reorder/reorder-batch to span active equal-audience projects (or pass projectId); project chats and task runs stay in their project. create/revise set dueDate, scheduledFor, snoozeUntil, assignee ('me'|'agent'), modelId, reasoningEffort, notBefore, everySeconds (>=60), resultIds, dependsOnIds (acyclic), watchSourceIds, or equal-audience project move without starting. dueDate (YYYY-MM-DD or ISO datetime with offset/Z) is deadline-only; to schedule automatic Agent runs set assignee='agent', notBefore (ISO datetime with offset/Z), optional everySeconds, then work-tasks.start when requested. cancel stops active runs and cancels; restore reopens to planned. Priority uses work-tasks.order/reorder/reorder-batch (1..200 IDs, orderRevision). Use comment for updates and deliver for deliverables (no main-chat duplicates). work-tasks.complete (complete/reopen Human tasks or accept delivered Agent tasks) and work-tasks.review (accept/request_changes) are allowed ONLY in foreground user conversations on explicit user request; background task-runs must NEVER call complete/review (only comment/deliver). start/stop/pause/resume control runs; check runs/run-status, never fabricate responses, reread on conflict.";
 workToolDefinition.description +=
   " directory(directory={grantId,operation:'list'|'read'|'write',path?,offset?,limit?,text?,expectedVersion?}) accesses only the read-write directories authorized in this invocation's persisted input; use read-input to obtain grants. Use relative paths. Read returns reference.version; write requires that exact expectedVersion, or null to create a new UTF-8 file. Writes replace the complete text, preserve human edits on conflict and return durable idempotent receipts. No delete, shell execution, indexing or synchronization. Grants apply to this conversation and workspace only, and revocation blocks further calls. Do not infer a request to modify from permission alone.";
 workToolDefinition.description +=

@@ -1373,6 +1373,9 @@ test("HTTP 客户端与 Desktop 调用同一 Platform 项目操作", async () =>
         total: 1,
         pending: 1,
         mineOpen: 1,
+        actionableOpen: 1,
+        reviewReady: 0,
+        delegatedOpen: 0,
         latestActivityAt: tasks[0]!.updatedAt,
       },
     ]);

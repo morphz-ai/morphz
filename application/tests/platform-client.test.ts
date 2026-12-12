@@ -1813,6 +1813,10 @@ test("事项列表使用页内当前版本，打开事项时才补齐版本历�
       taskListReads++;
       return [taskRow];
     },
+    tasks: async () => {
+      taskListReads++;
+      return { items: [taskRow], hasMore: false, nextCursor: null };
+    },
     taskCounts: async () => [
       {
         projectId: task.projectId,
@@ -1947,6 +1951,10 @@ test("导航只读取当前会话正文，切换项目不拉取其他会话", as
     allTasks: async () => {
       catalogCalls++;
       return [];
+    },
+    tasks: async () => {
+      catalogCalls++;
+      return { items: [], hasMore: false, nextCursor: null };
     },
     taskCounts: async () => {
       catalogCalls++;

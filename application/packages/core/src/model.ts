@@ -64,6 +64,8 @@ export const id = z
 const title = z.string().trim().min(1).max(180);
 const text = z.string().max(maxDocumentCharacters);
 const timestamp = z.iso.datetime();
+const isoTimestamp = z.iso.datetime({ offset: true });
+const taskDueDate = z.union([z.iso.date(), isoTimestamp]);
 /** Input dispatch is frozen on admission, not a mutable Session preference.
  * Keep it optional for historical saved inputs; schema reads never upgrade
  * their original parallel semantics to the new-input default. */
@@ -83,6 +85,37 @@ export const contentOrganizationChangesSchema = z
       ).length === 1,
     "一次只能修改名称或所属项目；如需两项，请分别操作。",
   );
+export const taskResponseKindSchema = z.enum([
+  "result",
+  "comment",
+  "decline_redirect",
+  "review_accept",
+  "review_reject",
+  "agent_update",
+]);
+export type TaskResponseKind = z.infer<typeof taskResponseKindSchema>;
+export const taskLatestRunSummarySchema = z
+  .object({
+    runNumber: z.number().int().positive(),
+    taskRevision: z.number().int().positive(),
+    scheduleStatus: z.enum([
+      "queued",
+      "paused",
+      "dispatched",
+      "completed",
+      "cancelled",
+    ]),
+    threadStatus: z
+      .enum(["open", "completed", "failed", "cancelled"])
+      .nullable(),
+    intervalSeconds: z.number().int().positive().nullable(),
+    paused: z.boolean(),
+    stopRequested: z.boolean(),
+    sourceStopped: z.boolean(),
+    controlPending: z.enum(["pause", "resume", "cancel"]).nullable(),
+    bridgeError: z.string(),
+  })
+  .strict();
 export const taskContentSchema = z
   .object({
     kind: z.literal("task"),
@@ -91,7 +124,9 @@ export const taskContentSchema = z
     model: z.string().trim().min(1).max(100).nullable(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),
     priority: z.enum(["low", "normal", "high"]).default("normal"),
-    dueDate: z.iso.date().nullable(),
+    dueDate: taskDueDate.nullable(),
+    scheduledFor: z.iso.date().nullable().optional(),
+    snoozeUntil: isoTimestamp.nullable().optional(),
     assignment: z.enum(["proposed", "accepted", "declined"]),
     execution: z.enum([
       "planned",
@@ -103,7 +138,7 @@ export const taskContentSchema = z
     delivery: z.enum(["none", "ready", "accepted"]),
     resultIds: z.array(id).max(100),
     runRequested: z.number().int().nonnegative().default(0),
-    notBefore: timestamp.nullable().default(null),
+    notBefore: isoTimestamp.nullable().default(null),
     everySeconds: z
       .number()
       .int()
@@ -113,6 +148,13 @@ export const taskContentSchema = z
       .default(null),
     dependsOnIds: z.array(id).max(100).default([]),
     watchSourceIds: z.array(id).max(100).default([]),
+    originConversationId: id.nullable().optional(),
+    originProjectId: id.nullable().optional(),
+    originThreadId: id.nullable().optional(),
+    sourceBody: z.string().max(30000).nullable().optional(),
+    latestRun: taskLatestRunSummarySchema.nullable().optional(),
+    downstreamBlockingCount: z.number().int().nonnegative().optional(),
+    responseCount: z.number().int().nonnegative().optional(),
   })
   .strict();
 export const contentSchema = z.discriminatedUnion("kind", [
@@ -467,6 +509,7 @@ export const stateSchema = z
             id,
             taskId: id,
             taskRevision: z.number().int().positive(),
+            kind: taskResponseKindSchema.optional(),
             body: z.string().trim().min(1).max(30000),
             author: authorSchema,
             createdAt: timestamp,
@@ -589,7 +632,17 @@ export const operationSchema = z.discriminatedUnion("type", [
         .object({
           projectId: id.optional(),
           assigneeId: id.optional(),
-          dueDate: z.iso.date().nullable().optional(),
+          dueDate: taskDueDate.nullable().optional(),
+          scheduledFor: z.iso.date().nullable().optional(),
+          snoozeUntil: isoTimestamp.nullable().optional(),
+          notBefore: isoTimestamp.nullable().optional(),
+          everySeconds: z
+            .number()
+            .int()
+            .min(60)
+            .max(31536000)
+            .nullable()
+            .optional(),
           priority: z.enum(["low", "normal", "high"]).optional(),
           execution: z
             .enum(["planned", "active", "waiting", "completed", "cancelled"])
@@ -612,6 +665,23 @@ export const operationSchema = z.discriminatedUnion("type", [
       taskId: id,
       expectedRevision: z.number().int().positive(),
       body: z.string().trim().min(1).max(30000),
+      mode: z.enum(["complete", "decline_redirect"]).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("comment-task"),
+      taskId: id,
+      body: z.string().trim().min(1).max(30000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("review-task"),
+      taskId: id,
+      expectedRevision: z.number().int().positive(),
+      action: z.enum(["accept", "request_changes"]),
+      body: z.string().trim().max(30000).optional(),
     })
     .strict(),
   z.object({ type: z.literal("create-project"), title }).strict(),

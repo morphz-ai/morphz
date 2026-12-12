@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { Pool } from "pg";
 import { Application } from "../packages/application/src/application.js";
@@ -13,7 +14,8 @@ import { WorkspaceStore } from "../packages/application/src/store.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { taskRuntimeSchema } from "../packages/core/src/task-runtime.js";
-import type { RuntimeBridge } from "../packages/application/src/runtime.js";
+import { taskRunTraceSchema } from "../packages/core/src/task-run-trace.js";
+import { RuntimeBridge } from "../packages/application/src/runtime.js";
 import { localAccess } from "../packages/core/src/model.js";
 import {
   PlatformStore,
@@ -821,3 +823,327 @@ for (const backend of ["sqlite", "postgres"] as const) {
     },
   );
 }
+
+test("task.run-trace 优先读取 Runtime 权威线程生命周期，绝不把陈旧 observed_thread_status=open 伪装成执行中", async () => {
+  const human = new HumanPlatformAuthority(
+    "trace-lifecycle-tenant",
+    (access) =>
+      access.principalId === localAccess.principalId &&
+      access.actantId === localAccess.actantId,
+  );
+  const platform = await PlatformStore.sqlite(
+    ":memory:",
+    human.verifier({
+      ...noOtherAuthority,
+      async resolveActant({ actantId }) {
+        if (actantId === localAccess.actantId)
+          return { principalId: localAccess.principalId, kind: "human" };
+        if (actantId === "morphz-agent")
+          return { principalId: "morphz-service", kind: "agent" };
+        return null;
+      },
+      async resolveProjectAgent() {
+        return { principalId: "morphz-service", actantId: "morphz-agent" };
+      },
+    }),
+  );
+  const workspace = new WorkspaceStore(":memory:", { mode: "transport" });
+  const namespace = randomUUID();
+  const contextId = `mw-context-${namespace}`;
+  const sessionId = "session-trace-1";
+  let mode: "batch-ok" | "batch-404" | "disconnected" = "batch-ok";
+  const scheduleIdByThread = new Map<string, string>();
+  const server = createHttpServer((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/api/session-io/capabilities") {
+      response.end(JSON.stringify({ enabled: false }));
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}`) {
+      response.end(
+        JSON.stringify({
+          id: sessionId,
+          context_id: contextId,
+          created_at: "2026-12-12T20:00:00Z",
+          updated_at: "2026-12-12T20:00:00Z",
+        }),
+      );
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/events`) {
+      response.end(
+        JSON.stringify({
+          events: [
+            {
+              id: "ev_1",
+              sequence: 10,
+              timestamp: "2026-12-12T20:05:00Z",
+              topic: "chat/no_reply",
+              payload: {},
+            },
+          ],
+          next_before_sequence: null,
+        }),
+      );
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/execution-records`) {
+      if (mode === "batch-404") {
+        response.statusCode = 404;
+        response.end(JSON.stringify({ error: "thread not found" }));
+        return;
+      }
+      const requestedIds = JSON.parse(
+        url.searchParams.get("thread_ids") ?? "[]",
+      ) as string[];
+      assert.equal(url.searchParams.get("metadata_only"), "true");
+      assert.equal(requestedIds.length, 3);
+      response.end(
+        JSON.stringify({
+          session_id: sessionId,
+          context_id: contextId,
+          selected_thread_id: null,
+          source_root_id: null,
+          threads_truncated: false,
+          has_more_jobs: false,
+          limit: 100,
+          threads: requestedIds.map((id) => ({
+            id,
+            generation: 1,
+            parent_thread_id: null,
+            context_id: contextId,
+            session_id: sessionId,
+            root_turn_id: `client-schedule-sched_${id}`,
+            lifecycle: id === "thread-run-3" ? "open" : "completed",
+            control_state: "active",
+            phase: id === "thread-run-3" ? "reasoning" : "idle",
+            revision: 3,
+            intent: null,
+            created_at: "2026-12-12T20:00:00Z",
+            updated_at: "2026-12-12T20:05:00Z",
+          })),
+          jobs: [],
+        }),
+      );
+      return;
+    }
+      const scheduleMatch = url.pathname.match(
+        new RegExp(`^/api/sessions/${sessionId}/schedules/([^/]+)$`),
+      );
+      if (scheduleMatch) {
+        const scheduleId = decodeURIComponent(scheduleMatch[1]!);
+        const threadId = scheduleIdByThread.get(scheduleId) ?? "thread-run-1";
+        response.end(
+          JSON.stringify({
+            id: scheduleId,
+            revision: 2,
+            thread_id: threadId,
+            status: threadId === "thread-run-3" ? "dispatched" : "completed",
+            not_before: null,
+            interval_seconds: null,
+          }),
+        );
+        return;
+      }
+      const turnThreadMatch = url.pathname.match(
+        new RegExp(`^/api/sessions/${sessionId}/turns/([^/]+)/thread$`),
+      );
+      if (turnThreadMatch) {
+        const rootTurnId = decodeURIComponent(turnThreadMatch[1]!);
+        const scheduleId = rootTurnId.replace(/^client-schedule-/, "");
+        const threadId = scheduleIdByThread.get(scheduleId) ?? "thread-run-1";
+        response.end(
+          JSON.stringify({
+            thread_id: threadId,
+            session_id: sessionId,
+            root_turn_id: rootTurnId,
+            revision: 3,
+            lifecycle: threadId === "thread-run-2" ? "completed" : "open",
+          }),
+        );
+        return;
+      }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: "not found" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    await platform.provisionTenant("trace-lifecycle-tenant");
+    const taskId = randomUUID();
+    await human.withSession(
+      localAccess,
+      () => {},
+      async (actor) => {
+        await platform.createProject(actor, {
+          commandId: randomUUID(),
+          projectId: "proj-trace",
+          title: "执行过程项目",
+        });
+        await platform.createTask(actor, {
+          commandId: randomUUID(),
+          taskId,
+          projectId: "proj-trace",
+          title: "多轮次测试",
+          assigneeId: "morphz-agent",
+          description: "验证真实生命周期",
+        });
+        const priorByRun: Array<{
+          runNumber: number;
+          sessionId: string;
+          scheduleId: string;
+          threadId: string;
+        }> = [];
+        for (const n of [1, 2, 3]) {
+          const prev = priorByRun[priorByRun.length - 1];
+          const admission = await platform.requestTaskRun(
+            actor,
+            {
+              commandId: randomUUID(),
+              taskId,
+              expectedRevision: n,
+              sessionId,
+              intent: `第 ${n} 次说明`,
+              notBefore: "2026-12-12T20:00:00.000Z",
+            },
+            prev
+              ? {
+                  source: "runtime",
+                  runtime: {
+                    sessionId: prev.sessionId,
+                    scheduleId: prev.scheduleId,
+                    threadId: prev.threadId,
+                  },
+                  schedule: {
+                    status: "dispatched",
+                    intervalSeconds: null,
+                  },
+                  thread: {
+                    lifecycle: "completed",
+                  },
+                }
+              : undefined,
+          );
+          const threadId = `thread-run-${n}`;
+          scheduleIdByThread.set(admission.request.id, threadId);
+          priorByRun.push({
+            runNumber: n,
+            sessionId,
+            scheduleId: admission.request.id,
+            threadId,
+          });
+          // Simulate Platform's initial link insertion where schedule is "queued" and thread is "open"
+          // (never updated back on natural completion).
+          await platform.confirmTaskRun("trace-lifecycle-tenant", admission.eventId, {
+            schedule: {
+              id: admission.request.id,
+              thread_id: threadId,
+              revision: 1,
+              status: "queued",
+              not_before: null,
+              interval_seconds: null,
+            },
+            thread: {
+              thread_id: threadId,
+              session_id: sessionId,
+              root_turn_id: `client-schedule-${admission.request.id}`,
+              lifecycle: "open",
+            },
+          });
+        }
+      },
+    );
+
+    workspace.saveRuntimeState({
+      namespace,
+      endpoint: origin,
+      connected: true,
+      model: "gpt-test",
+      error: "",
+      sessions: {},
+      deliveries: [],
+    });
+    const runtime = new RuntimeBridge(
+      workspace,
+      { url: origin, token: "test-runtime-token", namespace },
+      undefined,
+      false,
+    );
+    let runtimeConnected = true;
+    runtime.platformStatus = () => ({
+      configured: true,
+      connected: runtimeConnected,
+      harnesses: null,
+      retainedHarnesses: null,
+      model: "gpt-test",
+      error: "",
+      deliveries: [],
+      messages: [],
+    });
+    const local = new LocalApplicationConnection(
+      new Application(workspace, {
+        runtime,
+        platformTaskRuns: {
+          authority: human,
+          store: platform,
+          runtimeStatus: runtime.taskRunStatusReader(),
+        },
+      }),
+    );
+    try {
+      const boot = (await local.call("platform.bootstrap")) as {
+        csrfToken: string;
+      };
+      const callOpts = { identityGeneration: boot.csrfToken };
+
+      // 1) Batch execution-records returns true lifecycles: runs 1 & 2 are completed, run 3 is open.
+      const trace1 = taskRunTraceSchema.parse(
+        await local.call("tasks.run-trace", { taskId }, callOpts),
+      );
+      assert.deepEqual(
+        trace1.runs.map((r) => [r.runNumber, r.threadStatus, r.scheduleStatus]),
+        [
+          [3, "open", "queued"],
+          [2, "completed", "completed"],
+          [1, "completed", "completed"],
+        ],
+      );
+
+      // 2) If batch 404s, point fallback inspects selected + latest only and unknown runs become null (never stale "open").
+      mode = "batch-404";
+      const trace2 = taskRunTraceSchema.parse(
+        await local.call("tasks.run-trace", { taskId, runNumber: 2 }, callOpts),
+      );
+      assert.deepEqual(
+        trace2.runs.map((r) => [r.runNumber, r.threadStatus]),
+        [
+          [3, "open"],
+          [2, "completed"],
+          [1, null],
+        ],
+      );
+
+      // 3) If Runtime is disconnected, stale observed "open" must become null rather than masquerading as running.
+      mode = "disconnected";
+      runtimeConnected = false;
+      const trace3 = taskRunTraceSchema.parse(
+        await local.call("tasks.run-trace", { taskId }, callOpts),
+      );
+      assert.deepEqual(
+        trace3.runs.map((r) => [r.runNumber, r.threadStatus]),
+        [
+          [3, null],
+          [2, null],
+          [1, null],
+        ],
+      );
+    } finally {
+      local.close();
+    }
+  } finally {
+    await platform.close();
+    workspace.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

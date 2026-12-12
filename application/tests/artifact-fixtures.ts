@@ -124,8 +124,11 @@ export async function seedLibraryArtifact(
     if (await collapse.isVisible()) await collapse.click();
     await page
       .getByLabel("事项列表")
-      .getByRole("button")
-      .filter({ hasText: title })
+      .getByRole("button", { name: `打开事项：${title}`, exact: true })
+      .click();
+    await page
+      .locator(".task-inspector-panel")
+      .getByRole("button", { name: `版本与历史：${title}`, exact: true })
       .click();
   } else {
     await page

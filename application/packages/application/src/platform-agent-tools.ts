@@ -2391,10 +2391,50 @@ export class PlatformAgentTools {
     if (args.action === "work-task") {
       const request = args.workTask;
       if (!request) throw new DomainError("invalid", "需要事项操作。");
+      const normalizeTimestamp = (value: string) =>
+        new Date(value).toISOString();
+      const normalizeDue = (value: string) =>
+        value.includes("T") ? normalizeTimestamp(value) : value;
+      const inspectRuntime = this.domain.runtimeTaskStatus
+        ? (
+            runtime: Parameters<RuntimeTaskRunStatusReader["inspect"]>[0],
+          ) =>
+            this.domain.runtimeTaskStatus!.inspect(runtime, {
+              principalId: identity.principalId,
+              actantId: identity.humanActantId,
+            })
+        : undefined;
+      const resolveOrderProjectId = async (
+        requestedProjectId?: string,
+      ): Promise<string | undefined> => {
+        if (requestedProjectId !== undefined) return requestedProjectId;
+        if (platformSource === "task-run") return projectId;
+        if (typeof work.getProject !== "function") return projectId;
+        try {
+          const currentProject = await work.getProject(actor, { projectId });
+          if (
+            ["desk", "inbox", "dialogue"].includes(currentProject.kind) &&
+            !currentProject.archivedAt &&
+            !currentProject.deletedAt
+          )
+            return undefined;
+        } catch {
+          return projectId;
+        }
+        return projectId;
+      };
       if (request.action === "list") {
         const rows = await work.listTasks(actor, {
-          projectId,
+          ...(request.projectId !== undefined
+            ? { projectId: request.projectId }
+            : {}),
           owner: request.owner,
+          ...(request.execution !== undefined
+            ? { execution: request.execution }
+            : {}),
+          ...(request.includeSnoozed !== undefined
+            ? { includeSnoozed: request.includeSnoozed }
+            : {}),
           query: request.query,
           limit: request.limit + 1,
           ...(request.after ? { after: request.after } : {}),
@@ -2413,6 +2453,17 @@ export class PlatformAgentTools {
       if (request.action === "create") {
         const taskId = stableId("platform-agent-task", this.commandId(route));
         const targetProjectId = request.projectId ?? projectId;
+        const validId = (value: unknown): value is string =>
+          typeof value === "string" && /^[a-zA-Z0-9_-]{1,200}$/.test(value);
+        const originConversationId = validId(scope.conversationId)
+          ? scope.conversationId
+          : null;
+        const originProjectId = validId(scope.projectId)
+          ? scope.projectId
+          : null;
+        const originThreadId = validId(route.thread_id)
+          ? route.thread_id
+          : null;
         await work.createTask(actor, {
           commandId: this.commandId(route),
           taskId,
@@ -2423,7 +2474,23 @@ export class PlatformAgentTools {
             request.assignee === "agent"
               ? identity.agentActantId
               : identity.humanActantId,
-          ...(request.dueDate ? { dueDate: request.dueDate } : {}),
+          ...(request.dueDate !== undefined
+            ? { dueDate: normalizeDue(request.dueDate) }
+            : {}),
+          ...(request.scheduledFor
+            ? { scheduledFor: request.scheduledFor }
+            : {}),
+          ...(request.snoozeUntil !== undefined
+            ? {
+                snoozeUntil:
+                  request.snoozeUntil === null
+                    ? null
+                    : normalizeTimestamp(request.snoozeUntil),
+              }
+            : {}),
+          ...(originConversationId ? { originConversationId } : {}),
+          ...(originProjectId ? { originProjectId } : {}),
+          ...(originThreadId ? { originThreadId } : {}),
           ...(request.modelId !== undefined
             ? { modelId: request.modelId }
             : {}),
@@ -2431,7 +2498,12 @@ export class PlatformAgentTools {
             ? { reasoningEffort: request.reasoningEffort }
             : {}),
           ...(request.notBefore !== undefined
-            ? { notBefore: request.notBefore }
+            ? {
+                notBefore:
+                  request.notBefore === null
+                    ? null
+                    : normalizeTimestamp(request.notBefore),
+              }
             : {}),
           ...(request.everySeconds !== undefined
             ? { everySeconds: request.everySeconds }
@@ -2461,53 +2533,78 @@ export class PlatformAgentTools {
           }),
         };
       if (request.action === "revise") {
-        await work.reviseTask(actor, {
-          commandId: this.commandId(route),
-          taskId: request.taskId,
-          expectedRevision: request.revision,
-          ...(request.title !== undefined ? { title: request.title } : {}),
-          ...(request.description !== undefined
-            ? { description: request.description }
-            : {}),
-          ...(request.dueDate !== undefined
-            ? { dueDate: request.dueDate }
-            : {}),
-          ...(request.assignee !== undefined
-            ? {
-                assigneeId:
-                  request.assignee === "agent"
-                    ? identity.agentActantId
-                    : identity.humanActantId,
-              }
-            : {}),
-          ...(request.assignment !== undefined
-            ? { assignment: request.assignment }
-            : {}),
-          ...(request.projectId !== undefined
-            ? { projectId: request.projectId }
-            : {}),
-          ...(request.modelId !== undefined
-            ? { modelId: request.modelId }
-            : {}),
-          ...(request.reasoningEffort !== undefined
-            ? { reasoningEffort: request.reasoningEffort }
-            : {}),
-          ...(request.notBefore !== undefined
-            ? { notBefore: request.notBefore }
-            : {}),
-          ...(request.everySeconds !== undefined
-            ? { everySeconds: request.everySeconds }
-            : {}),
-          ...(request.resultIds !== undefined
-            ? { resultIds: request.resultIds }
-            : {}),
-          ...(request.dependsOnIds !== undefined
-            ? { dependsOnIds: request.dependsOnIds }
-            : {}),
-          ...(request.watchSourceIds !== undefined
-            ? { watchSourceIds: request.watchSourceIds }
-            : {}),
-        });
+        await work.reviseTask(
+          actor,
+          {
+            commandId: this.commandId(route),
+            taskId: request.taskId,
+            expectedRevision: request.revision,
+            ...(request.title !== undefined ? { title: request.title } : {}),
+            ...(request.description !== undefined
+              ? { description: request.description }
+              : {}),
+            ...(request.dueDate !== undefined
+              ? {
+                  dueDate:
+                    request.dueDate === null
+                      ? null
+                      : normalizeDue(request.dueDate),
+                }
+              : {}),
+            ...(request.scheduledFor !== undefined
+              ? { scheduledFor: request.scheduledFor }
+              : {}),
+            ...(request.snoozeUntil !== undefined
+              ? {
+                  snoozeUntil:
+                    request.snoozeUntil === null
+                      ? null
+                      : normalizeTimestamp(request.snoozeUntil),
+                }
+              : {}),
+            ...(request.assignee !== undefined
+              ? {
+                  assigneeId:
+                    request.assignee === "agent"
+                      ? identity.agentActantId
+                      : identity.humanActantId,
+                }
+              : {}),
+            ...(request.assignment !== undefined
+              ? { assignment: request.assignment }
+              : {}),
+            ...(request.projectId !== undefined
+              ? { projectId: request.projectId }
+              : {}),
+            ...(request.modelId !== undefined
+              ? { modelId: request.modelId }
+              : {}),
+            ...(request.reasoningEffort !== undefined
+              ? { reasoningEffort: request.reasoningEffort }
+              : {}),
+            ...(request.notBefore !== undefined
+              ? {
+                  notBefore:
+                    request.notBefore === null
+                      ? null
+                      : normalizeTimestamp(request.notBefore),
+                }
+              : {}),
+            ...(request.everySeconds !== undefined
+              ? { everySeconds: request.everySeconds }
+              : {}),
+            ...(request.resultIds !== undefined
+              ? { resultIds: request.resultIds }
+              : {}),
+            ...(request.dependsOnIds !== undefined
+              ? { dependsOnIds: request.dependsOnIds }
+              : {}),
+            ...(request.watchSourceIds !== undefined
+              ? { watchSourceIds: request.watchSourceIds }
+              : {}),
+          },
+          inspectRuntime,
+        );
         return {
           ok: true,
           ...(request.projectId && request.projectId !== projectId
@@ -2527,6 +2624,52 @@ export class PlatformAgentTools {
           },
         };
       }
+      if (request.action === "cancel") {
+        await work.reviseTask(
+          actor,
+          {
+            commandId: this.commandId(route),
+            taskId: request.taskId,
+            expectedRevision: request.revision,
+            execution: "cancelled",
+          },
+          inspectRuntime,
+        );
+        return {
+          ok: true,
+          task: await work.taskVersion(actor, { taskId: request.taskId }),
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.taskId,
+          },
+        };
+      }
+      if (request.action === "restore") {
+        const current = await work.taskVersion(actor, {
+          taskId: request.taskId,
+          revision: request.revision,
+        });
+        if (current.execution !== "cancelled")
+          throw new DomainError("invalid", "只有已取消的事项可以恢复。");
+        await work.reviseTask(
+          actor,
+          {
+            commandId: this.commandId(route),
+            taskId: request.taskId,
+            expectedRevision: request.revision,
+            execution: "planned",
+          },
+          inspectRuntime,
+        );
+        return {
+          ok: true,
+          task: await work.taskVersion(actor, { taskId: request.taskId }),
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.taskId,
+          },
+        };
+      }
       if (request.action === "responses")
         return {
           ok: true,
@@ -2537,8 +2680,158 @@ export class PlatformAgentTools {
             after: request.after,
           }),
         };
-      if (request.action === "order")
-        return { ok: true, order: await work.taskOrder(actor, { projectId }) };
+      if (request.action === "comment") {
+        await work.commentTask(actor, {
+          commandId: this.commandId(route),
+          taskId: request.taskId,
+          body: request.body,
+        });
+        return {
+          ok: true,
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.taskId,
+          },
+        };
+      }
+      if (request.action === "deliver") {
+        await work.deliverTask(actor, {
+          commandId: this.commandId(route),
+          taskId: request.taskId,
+          expectedRevision: request.revision,
+          summary: request.summary,
+          ...(request.resultIds !== undefined
+            ? { resultIds: request.resultIds }
+            : {}),
+        });
+        return {
+          ok: true,
+          task: await work.taskVersion(actor, { taskId: request.taskId }),
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.taskId,
+          },
+        };
+      }
+      if (request.action === "complete") {
+        if (platformSource === "task-run" || !inputId)
+          throw new DomainError(
+            "forbidden",
+            "后台自动执行不能自行确认完成或验收，请通过 work-tasks.deliver 提交交付等待用户确认。",
+          );
+        const current = await work.taskVersion(actor, {
+          taskId: request.taskId,
+          revision: request.revision,
+        });
+        if (current.assigneeId === identity.agentActantId) {
+          if (!request.completed)
+            throw new DomainError(
+              "invalid",
+              "智能体事项不能直接取消完成标记；如需继续处理请新建或补充事项。",
+            );
+          await work.reviewTask(actor, {
+            commandId: this.commandId(route),
+            taskId: request.taskId,
+            expectedRevision: request.revision,
+            action: "accept",
+            ...(request.note ? { body: request.note } : {}),
+          });
+        } else {
+          await work.completeTask(actor, {
+            commandId: this.commandId(route),
+            taskId: request.taskId,
+            expectedRevision: request.revision,
+            completed: request.completed,
+          });
+        }
+        return {
+          ok: true,
+          task: await work.taskVersion(actor, { taskId: request.taskId }),
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.taskId,
+          },
+        };
+      }
+      if (request.action === "review") {
+        if (platformSource === "task-run" || !inputId)
+          throw new DomainError(
+            "forbidden",
+            "后台自动执行不能自行验收事项，请通过 work-tasks.deliver 提交交付等待用户确认。",
+          );
+        if (request.decision === "accept") {
+          await work.reviewTask(actor, {
+            commandId: this.commandId(route),
+            taskId: request.taskId,
+            expectedRevision: request.revision,
+            action: "accept",
+            ...(request.note ? { body: request.note } : {}),
+          });
+        } else {
+          const note = request.note?.trim() ?? "";
+          if (!note)
+            throw new DomainError("invalid", "退回修改需要提供具体修改意见。");
+          const current = await work.taskVersion(actor, {
+            taskId: request.taskId,
+            revision: request.revision,
+          });
+          const wakeupSessionId = this.domain.prepareTaskSession
+            ? await this.domain.prepareTaskSession(
+                current.projectId ?? projectId,
+              )
+            : undefined;
+          let priorRuntime;
+          if (
+            wakeupSessionId &&
+            current.runRequested > 0 &&
+            !(await work.taskRunWasWithdrawn(
+              actor,
+              current.taskId,
+              current.runRequested,
+            )) &&
+            this.domain.runtimeTaskStatus
+          ) {
+            const prior = await work.taskRunRuntimeRef(actor, {
+              taskId: current.taskId,
+              runNumber: current.runRequested,
+            });
+            priorRuntime = await this.domain.runtimeTaskStatus.inspect(prior, {
+              principalId: identity.principalId,
+              actantId: identity.humanActantId,
+            });
+          }
+          await work.reviewTask(
+            actor,
+            {
+              commandId: this.commandId(route),
+              taskId: request.taskId,
+              expectedRevision: request.revision,
+              action: "request_changes",
+              body: note,
+              ...(wakeupSessionId ? { wakeupSessionId } : {}),
+            },
+            priorRuntime,
+          );
+        }
+        return {
+          ok: true,
+          task: await work.taskVersion(actor, { taskId: request.taskId }),
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.taskId,
+          },
+        };
+      }
+      if (request.action === "order") {
+        const orderProjectId = await resolveOrderProjectId(request.projectId);
+        return {
+          ok: true,
+          order: await work.taskOrder(
+            actor,
+            orderProjectId !== undefined ? { projectId: orderProjectId } : {},
+          ),
+        };
+      }
       if (request.action === "runs")
         return {
           ok: true,
@@ -2566,41 +2859,83 @@ export class PlatformAgentTools {
           throw new DomainError("conflict", "执行引用已变化，请重新读取。");
         return { ok: true, status };
       }
-      if (request.action === "stop") {
+      if (
+        request.action === "stop" ||
+        request.action === "pause" ||
+        request.action === "resume"
+      ) {
         const task = await work.taskVersion(actor, { taskId: request.taskId });
-        if (
-          task.projectId !== projectId ||
-          task.runRequested !== request.runNumber
-        )
+        if (task.runRequested !== request.runNumber)
           throw new DomainError("conflict", "事项执行已变化，请重新读取。");
         await work.controlTaskRun(actor, {
           taskId: request.taskId,
           runNumber: request.runNumber,
           controlRevision: request.controlRevision,
-          action: "stop",
+          action: request.action,
         });
+        const controlInfo = {
+          stop: {
+            state: "stopping",
+            note: "已请求停止；请核对 Runtime 结果，不能视为已经停止。",
+          },
+          pause: {
+            state: "pausing",
+            note: "已请求暂停定时触发；请核对 Runtime 结果。",
+          },
+          resume: {
+            state: "resuming",
+            note: "已请求恢复定时触发；请核对 Runtime 结果。",
+          },
+        }[request.action];
         return {
           ok: true,
           taskId: request.taskId,
           runNumber: request.runNumber,
-          state: "stopping",
-          note: "已请求停止；请核对 Runtime 结果，不能视为已经停止。",
+          ...controlInfo,
         };
       }
       if (request.action === "reorder") {
+        const orderProjectId = await resolveOrderProjectId(request.projectId);
         await work.reorderTask(actor, {
           commandId: this.commandId(route),
-          projectId,
+          ...(orderProjectId !== undefined
+            ? { projectId: orderProjectId }
+            : {}),
           taskId: request.taskId,
           beforeTaskId: request.beforeTaskId,
           expectedOrderRevision: request.orderRevision,
         });
         return {
           ok: true,
-          order: await work.taskOrder(actor, { projectId }),
+          order: await work.taskOrder(
+            actor,
+            orderProjectId !== undefined ? { projectId: orderProjectId } : {},
+          ),
           receipt: {
             commandId: this.commandId(route),
             entityId: request.taskId,
+          },
+        };
+      }
+      if (request.action === "reorder-batch") {
+        const orderProjectId = await resolveOrderProjectId(request.projectId);
+        await work.reorderTaskSelection(actor, {
+          commandId: this.commandId(route),
+          ...(orderProjectId !== undefined
+            ? { projectId: orderProjectId }
+            : {}),
+          taskIds: request.taskIds,
+          expectedOrderRevision: request.orderRevision,
+        });
+        return {
+          ok: true,
+          order: await work.taskOrder(
+            actor,
+            orderProjectId !== undefined ? { projectId: orderProjectId } : {},
+          ),
+          receipt: {
+            commandId: this.commandId(route),
+            entityId: request.taskIds[0]!,
           },
         };
       }
@@ -2608,8 +2943,6 @@ export class PlatformAgentTools {
         taskId: request.taskId,
         revision: request.revision,
       });
-      if (task.projectId !== projectId)
-        throw new DomainError("forbidden", "事项不属于本次输入的项目。");
       if (!this.domain.prepareTaskSession)
         throw new DomainError("invalid", "事项执行会话尚未接通 Runtime。");
       let priorRuntime;
@@ -2648,7 +2981,9 @@ export class PlatformAgentTools {
           task.modelId ?? undefined,
           (task.reasoningEffort ?? undefined) as ReasoningEffort | undefined,
         );
-      const sessionId = await this.domain.prepareTaskSession(projectId);
+      const sessionId = await this.domain.prepareTaskSession(
+        task.projectId ?? projectId,
+      );
       const admission = await work.requestTaskRun(
         actor,
         {

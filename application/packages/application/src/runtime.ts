@@ -111,6 +111,10 @@ import { runtimeStatusFrameBytes, runtimeStatusPageRows } from "../../core/src/r
 import { executionModelSchema } from "../../core/src/inference.js";
 import { executionTargetSummarySchema } from "../../core/src/execution.js";
 import {
+  projectTaskRunTraceEvents,
+  type TaskRunTraceStep,
+} from "../../core/src/task-run-trace.js";
+import {
   sessionContextBudgetReadSchema,
   sessionContextBudgetSnapshotSchema,
   sessionContextBudgetUpdateSchema,
@@ -3663,6 +3667,13 @@ export class RuntimeBridge {
       thread,
     });
   }
+
+  async deliverTaskFeedbackWakeup(
+    rawAdmission: TaskRunAdmission,
+    access: AccessContext,
+  ) {
+    return this.deliverTaskRun(rawAdmission, access);
+  }
   /** Resolve the actual Runtime route; the Platform observation is never a
    * substitute for current Schedule / Thread control and generation. */
   async inspectTaskSourceDestination(
@@ -4210,6 +4221,164 @@ export class RuntimeBridge {
         threadIds,
       }),
     );
+  }
+  async platformTaskRunTrace(
+    projectId: string,
+    ref: TaskRunLink["runtime"],
+    access: AccessContext,
+    options: {
+      beforeSequence?: number;
+      limit?: number;
+      fallbackIntent?: string;
+      runRefs?: readonly TaskRunLink["runtime"][];
+    } = {},
+  ): Promise<{
+    title: string | null;
+    steps: TaskRunTraceStep[];
+    nextBeforeSequence: number | null;
+    truncated: boolean;
+    lifecycles: Record<string, "open" | "completed" | "failed" | "cancelled">;
+  }> {
+    const contextId = this.contextId(projectId);
+    const session = sessionSchema.parse(
+      await this.request(
+        `/api/sessions/${encodeURIComponent(ref.sessionId)}`,
+        "GET",
+        undefined,
+        { principalId: "morphz-service", actantId: "morphz-agent" },
+        undefined,
+        "json",
+        true,
+      ),
+    );
+    if (session.id !== ref.sessionId || session.context_id !== contextId)
+      throw new DomainError("conflict", "执行会话与事项项目不一致。");
+    const limit = Math.min(Math.max(options.limit ?? 100, 1), 200);
+    const query = new URLSearchParams({
+      root_turn_id: `client-schedule-${ref.scheduleId}`,
+      limit: String(limit),
+    });
+    if (options.beforeSequence !== undefined) {
+      query.set("before_sequence", String(options.beforeSequence));
+    }
+
+    const sameSessionThreadIds: string[] = [];
+    const seenThreadIds = new Set<string>();
+    for (const candidate of [ref, ...(options.runRefs ?? [])]) {
+      if (candidate.sessionId !== ref.sessionId) continue;
+      if (seenThreadIds.has(candidate.threadId)) continue;
+      seenThreadIds.add(candidate.threadId);
+      sameSessionThreadIds.push(candidate.threadId);
+      if (sameSessionThreadIds.length >= 20) break;
+    }
+
+    const readLifecycles = async (): Promise<
+      Record<string, "open" | "completed" | "failed" | "cancelled">
+    > => {
+      const lifecycles: Record<
+        string,
+        "open" | "completed" | "failed" | "cancelled"
+      > = {};
+      if (!sameSessionThreadIds.length) return lifecycles;
+      try {
+        const records = await readExecutionRecords(
+          (path) =>
+            this.request(path, "GET", undefined, access, undefined, "json", true),
+          {
+            sessionId: ref.sessionId,
+            contextId,
+            threadIds: sameSessionThreadIds,
+            metadataOnly: true,
+          },
+        );
+        for (const thread of records.threads) {
+          if (
+            thread.lifecycle === "open" ||
+            thread.lifecycle === "completed" ||
+            thread.lifecycle === "failed" ||
+            thread.lifecycle === "cancelled"
+          ) {
+            lifecycles[thread.id] = thread.lifecycle;
+          }
+        }
+        return lifecycles;
+      } catch {
+        // If one historical thread is missing (404), fall back to inspecting
+        // the selected run and the latest run (at most 2 bounded point reads).
+        const candidates: TaskRunLink["runtime"][] = [ref];
+        const latestRef = options.runRefs?.[0];
+        if (latestRef && latestRef.threadId !== ref.threadId) {
+          candidates.push(latestRef);
+        }
+        const statusReader = this.taskRunStatusReader();
+        await Promise.all(
+          candidates.map(async (candidate) => {
+            try {
+              const observed = await statusReader.inspect(candidate, access);
+              lifecycles[candidate.threadId] = observed.thread.lifecycle;
+            } catch {
+              // Preserve the timeline view even if point lifecycle lookup fails.
+            }
+          }),
+        );
+        return lifecycles;
+      }
+    };
+
+    const readEvents = async (): Promise<unknown | null> => {
+      try {
+        return await this.request(
+          `/api/sessions/${encodeURIComponent(ref.sessionId)}/events?${query}`,
+          "GET",
+          undefined,
+          access,
+          undefined,
+          "json",
+          true,
+        );
+      } catch (error) {
+        if (error instanceof UpstreamError && error.status === 404) {
+          return null;
+        }
+        throw error;
+      }
+    };
+
+    const [raw, lifecycles] = await Promise.all([readEvents(), readLifecycles()]);
+    if (raw === null) {
+      const projected = projectTaskRunTraceEvents(
+        [],
+        options.beforeSequence === undefined ? options.fallbackIntent : undefined,
+      );
+      return {
+        title: projected.title,
+        steps: projected.steps,
+        nextBeforeSequence: null,
+        truncated: false,
+        lifecycles,
+      };
+    }
+    const page = z
+      .object({
+        events: z.array(eventSchema),
+        next_before_sequence: z.number().int().nullable().optional(),
+      })
+      .parse(raw);
+    const projected = projectTaskRunTraceEvents(
+      page.events,
+      options.beforeSequence === undefined ? options.fallbackIntent : undefined,
+    );
+    const nextBeforeSequence =
+      typeof page.next_before_sequence === "number"
+        ? page.next_before_sequence
+        : null;
+    return {
+      title: projected.title,
+      steps: projected.steps,
+      nextBeforeSequence,
+      truncated: nextBeforeSequence !== null,
+      lifecycles,
+    };
   }
   private contextId(projectId: string) {
     return (

@@ -8,9 +8,20 @@ import {
 } from "../packages/core/src/model.js";
 import {
   taskGroups,
+  taskOverviewModel,
+  taskProjectLabel,
+  isTaskSnoozed,
+  snoozePresetIso,
   defaultTaskList,
   localDay,
   taskListOptions,
+  composeDueDateValue,
+  dueDateDay,
+  dueDateTimePart,
+  isDueOverdue,
+  formatDueLabel,
+  formatScheduleTimeLabel,
+  formatEverySecondsLabel,
 } from "../apps/web/src/task-list.js";
 import { viewModelFixture } from "./view-model-fixture.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
@@ -240,4 +251,170 @@ test("本人勾选完成与重新打开保留版本、回应和幂等回执；�
   } finally {
     await fixture.close();
   }
+});
+
+test("单页四层流：待验收、我的事项、智能体及底部延后/已完成分区", () => {
+  const fixture = viewModelFixture();
+  const agent = fixture.state.actants.find((a) => a.kind === "agent")!;
+  const project = fixture.state.projects[0]!;
+  const create = (
+    id: string,
+    title: string,
+    extra: Partial<TaskContent> = {},
+  ) => {
+    fixture.state.artifacts.push({
+      id,
+      projectId: project.id,
+      title,
+      content: content(extra),
+      revision: 1,
+      createdBy: { principalId: localAccess.principalId, actantId: localAccess.actantId },
+      createdAt: "2026-12-13T00:00:00.000Z",
+      updatedAt: "2026-12-13T00:00:00.000Z",
+      versions: [],
+      source: null,
+    });
+  };
+  create("t-backlog", "一般待办", { dueDate: "2026-12-20" });
+  create("t-today", "今天确认", { dueDate: "2026-12-13" });
+  create("t-snoozed", "延后处理", {
+    snoozeUntil: "2026-12-14T09:00:00.000Z",
+  });
+  create("t-done", "完成归档", { execution: "completed" });
+  create("t-review", "待验收成果", {
+    assigneeId: agent.id,
+    delivery: "ready",
+  });
+  create("t-agent-idle", "智能体待启动", { assigneeId: agent.id });
+  create("t-agent-active", "智能体运行中", {
+    assigneeId: agent.id,
+    execution: "active",
+  });
+
+  const nowIso = "2026-12-13T10:00:00.000Z";
+  assert.equal(
+    isTaskSnoozed(
+      content({ snoozeUntil: "2026-12-14T09:00:00.000Z" }) as TaskContent,
+      nowIso,
+    ),
+    true,
+  );
+  assert.ok(snoozePresetIso("tomorrow").includes("T"));
+
+  const overview = taskOverviewModel(
+    fixture.state,
+    localAccess.principalId,
+    defaultTaskList,
+    "2026-12-13",
+    nowIso,
+  );
+  assert.deepEqual(
+    overview.activeSections.map((s) => [s.label, s.tasks.map((t) => t.id)]),
+    [
+      ["需要你", ["t-review"]],
+      ["我的事项", ["t-today", "t-backlog"]],
+      ["智能体", ["t-agent-active", "t-agent-idle"]],
+    ],
+  );
+  assert.deepEqual(
+    overview.snoozedTasks.map((t) => t.id),
+    ["t-snoozed"],
+  );
+  assert.deepEqual(
+    overview.completedTasks.map((t) => t.id),
+    ["t-done"],
+  );
+
+  const mineOnly = taskOverviewModel(
+    fixture.state,
+    localAccess.principalId,
+    { ...defaultTaskList, focus: "mine" },
+    "2026-12-13",
+    nowIso,
+  );
+  assert.deepEqual(
+    mineOnly.activeSections.map((s) => s.label),
+    ["需要你", "我的事项"],
+  );
+
+  const allStatus = taskOverviewModel(
+    fixture.state,
+    localAccess.principalId,
+    { ...defaultTaskList, owner: "all", status: "all", focus: "overview" },
+    "2026-12-13",
+    nowIso,
+  );
+  assert.deepEqual(
+    allStatus.activeSections.map((s) => s.label),
+    ["需要你", "我的事项", "智能体"],
+  );
+  assert.equal(allStatus.completedTasks.length, 1);
+  assert.equal(allStatus.snoozedTasks.length, 1);
+});
+
+test("事项项目显示标签把 inbox 与 desk 展示为无项目，并持久化 quickProjectId", () => {
+  assert.equal(taskProjectLabel({ kind: "inbox", title: "事项" }), "无项目");
+  assert.equal(taskProjectLabel({ kind: "desk", title: "未归项目" }), "无项目");
+  assert.equal(
+    taskProjectLabel({ kind: "project", title: "Morphz 产品" }),
+    "Morphz 产品",
+  );
+  assert.deepEqual(taskListOptions(), defaultTaskList);
+  assert.equal(
+    taskListOptions({ quickProjectId: "inbox-1" }).quickProjectId,
+    "inbox-1",
+  );
+});
+
+test("截止时间与定时触发辅助函数兼容纯日期和精确到分钟的 ISO 时间戳", () => {
+  const composed = composeDueDateValue("2026-12-13", "06:40");
+  assert.ok(composed && composed.includes("T"));
+  assert.equal(dueDateDay(composed!), "2026-12-13");
+  assert.equal(dueDateTimePart(composed!), "06:40");
+  assert.equal(composeDueDateValue("2026-12-13", ""), "2026-12-13");
+  assert.equal(composeDueDateValue("", "06:40"), null);
+
+  assert.equal(dueDateDay("2026-12-13"), "2026-12-13");
+  assert.equal(dueDateTimePart("2026-12-13"), "");
+
+  assert.equal(formatDueLabel("2026-12-13", "2026-12-13"), "今天");
+  assert.equal(formatDueLabel(composed!, "2026-12-13"), "今天 06:40");
+  assert.equal(formatScheduleTimeLabel(composed!, "2026-12-12"), "明天 06:40");
+  assert.equal(formatEverySecondsLabel(3600), "每小时");
+  assert.equal(formatEverySecondsLabel(86400), "每天");
+
+  const dueMs = Date.parse(composed!);
+  assert.equal(isDueOverdue(composed!, "2026-12-13", dueMs - 60_000), false);
+  assert.equal(isDueOverdue(composed!, "2026-12-13", dueMs + 60_000), true);
+
+  const fixture = viewModelFixture();
+  create(fixture, "今晚截止", { dueDate: composed! });
+  create(fixture, "纯日期今天", { dueDate: "2026-12-13" });
+  const beforeDueGroups = taskGroups(
+    fixture.state,
+    localAccess.principalId,
+    defaultTaskList,
+    "2026-12-13",
+    undefined,
+    dueMs - 60_000,
+  );
+  assert.deepEqual(
+    beforeDueGroups.map((g) => [g.label, g.tasks.map((t) => t.title)]),
+    [["今天到期", ["纯日期今天", "今晚截止"]]],
+  );
+  const afterDueGroups = taskGroups(
+    fixture.state,
+    localAccess.principalId,
+    defaultTaskList,
+    "2026-12-13",
+    undefined,
+    dueMs + 60_000,
+  );
+  assert.deepEqual(
+    afterDueGroups.map((g) => [g.label, g.tasks.map((t) => t.title)]),
+    [
+      ["已逾期", ["今晚截止"]],
+      ["今天到期", ["纯日期今天"]],
+    ],
+  );
 });

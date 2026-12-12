@@ -73,6 +73,10 @@ import {
   type InteractiveRowOperation,
 } from "../../../packages/core/src/interactive.js";
 import { understandingSourceSchema } from "../../../packages/core/src/understanding.js";
+import {
+  taskRunTraceSchema,
+  type TaskRunTrace,
+} from "../../../packages/core/src/task-run-trace.js";
 
 const id = z.string().min(1);
 const isoTime = z.string().datetime();
@@ -153,6 +157,8 @@ export const platformTaskVersionSchema = z.object({
   modelId: z.string().nullable(),
   reasoningEffort: z.string().nullable(),
   dueDate: z.string().nullable(),
+  scheduledFor: z.string().nullable().optional(),
+  snoozeUntil: z.string().nullable().optional(),
   assignment: z.string(),
   execution: z.string(),
   delivery: z.string(),
@@ -168,20 +174,50 @@ export const platformTaskVersionSchema = z.object({
 });
 export type PlatformTaskVersion = z.infer<typeof platformTaskVersionSchema>;
 
+export const platformTaskLatestRunSchema = z.object({
+  runNumber: z.number().int().positive(),
+  taskRevision: z.number().int().positive(),
+  scheduleStatus: z.enum([
+    "queued",
+    "paused",
+    "dispatched",
+    "completed",
+    "cancelled",
+  ]),
+  threadStatus: z.enum(["open", "completed", "failed", "cancelled"]).nullable(),
+  intervalSeconds: z.number().int().positive().nullable(),
+  paused: z.boolean(),
+  stopRequested: z.boolean(),
+  sourceStopped: z.boolean(),
+  controlPending: z.enum(["pause", "resume", "cancel"]).nullable(),
+  bridgeError: z.string(),
+});
+
 export const platformTaskSchema = z.object({
   id,
   projectId: id,
   title: z.string(),
   description: z.string(),
   assigneeId: id,
+  assignment: z.enum(["proposed", "accepted", "declined"]).optional(),
   execution: z.enum(["planned", "active", "waiting", "completed", "cancelled"]),
+  delivery: z.enum(["none", "ready", "accepted"]).optional(),
   dueDate: z.string().nullable(),
+  scheduledFor: z.string().nullable().optional(),
+  snoozeUntil: z.string().nullable().optional(),
   orderRank: z.number().int(),
   revision: z.number().int().positive(),
   updatedAt: isoTime,
   createdAt: isoTime,
   createdByPrincipalId: id,
   createdByActantId: id,
+  originConversationId: id.nullable().optional(),
+  originProjectId: id.nullable().optional(),
+  originThreadId: id.nullable().optional(),
+  sourceBody: z.string().nullable().optional(),
+  latestRun: platformTaskLatestRunSchema.nullable().optional(),
+  downstreamBlockingCount: z.number().int().nonnegative().optional(),
+  responseCount: z.number().int().nonnegative().optional(),
   headVersion: platformTaskVersionSchema,
 });
 export type PlatformTask = z.infer<typeof platformTaskSchema>;
@@ -191,6 +227,9 @@ const taskCountSchema = z.object({
   total: z.number().int().nonnegative(),
   pending: z.number().int().nonnegative(),
   mineOpen: z.number().int().nonnegative(),
+  actionableOpen: z.number().int().nonnegative().optional(),
+  reviewReady: z.number().int().nonnegative().optional(),
+  delegatedOpen: z.number().int().nonnegative().optional(),
   latestActivityAt: z.string().datetime(),
 });
 export type PlatformTaskCount = z.infer<typeof taskCountSchema>;
@@ -199,6 +238,16 @@ export const platformTaskResponseSchema = z.object({
   id,
   taskId: id,
   taskRevision: z.number().int().positive(),
+  kind: z
+    .enum([
+      "result",
+      "comment",
+      "decline_redirect",
+      "review_accept",
+      "review_reject",
+      "agent_update",
+    ])
+    .default("result"),
   body: z.string(),
   authorPrincipalId: id,
   authorActantId: id,
@@ -1040,6 +1089,16 @@ export class PlatformClient {
     options: {
       projectId?: string;
       owner?: "mine" | "human" | "agent" | "all";
+      view?: "actionable" | "delegated" | "all";
+      execution?:
+        | "open"
+        | "planned"
+        | "active"
+        | "waiting"
+        | "completed"
+        | "cancelled"
+        | "all";
+      includeSnoozed?: boolean;
       query?: string;
       limit?: number;
       after?: TaskCursor;
@@ -1100,6 +1159,8 @@ export class PlatformClient {
     notBefore?: string | null;
     everySeconds?: number | null;
     dueDate?: string;
+    scheduledFor?: string | null;
+    snoozeUntil?: string | null;
     resultIds?: string[];
     dependsOnIds?: string[];
     watchSourceIds?: string[];
@@ -1156,6 +1217,8 @@ export class PlatformClient {
     everySeconds?: number | null;
     execution?: "planned" | "active" | "waiting" | "completed" | "cancelled";
     dueDate?: string | null;
+    scheduledFor?: string | null;
+    snoozeUntil?: string | null;
     resultIds?: string[];
     dependsOnIds?: string[];
     watchSourceIds?: string[];
@@ -1176,8 +1239,27 @@ export class PlatformClient {
     taskId: string;
     expectedRevision: number;
     body: string;
+    mode?: "complete" | "decline_redirect";
   }) {
     return this.call("tasks.respond", input);
+  }
+
+  commentTask(input: {
+    commandId: string;
+    taskId: string;
+    body: string;
+  }) {
+    return this.call("tasks.comment", input);
+  }
+
+  reviewTask(input: {
+    commandId: string;
+    taskId: string;
+    expectedRevision: number;
+    action: "accept" | "request_changes";
+    body?: string;
+  }) {
+    return this.call("tasks.review", input);
   }
 
   async taskResponses(
@@ -1207,6 +1289,20 @@ export class PlatformClient {
       (after) => this.taskResponses(taskId, { limit: 100, after }, signal),
       (response) => response.id,
       10_000,
+    );
+  }
+
+  async taskRunTrace(
+    taskId: string,
+    options: { runNumber?: number; beforeSequence?: number; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<TaskRunTrace> {
+    return taskRunTraceSchema.parse(
+      await this.call(
+        "tasks.run-trace",
+        { taskId, ...options },
+        signal,
+      ),
     );
   }
 

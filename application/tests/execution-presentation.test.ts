@@ -270,6 +270,15 @@ test("操作发现、目录、导入和其他注册领域不再泄漏 operations
     "打开应用",
   );
   assert.equal(present("work-tasks.start").title, "请求执行事项");
+  assert.equal(present("work-tasks.reorder-batch").title, "批量排序 · 事项");
+  assert.equal(present("work-tasks.cancel").title, "取消事项");
+  assert.equal(present("work-tasks.restore").title, "恢复事项");
+  assert.equal(present("work-tasks.pause").title, "暂停定时 · 事项");
+  assert.equal(present("work-tasks.resume").title, "恢复定时 · 事项");
+  assert.equal(present("work-tasks.comment").title, "留言 · 事项");
+  assert.equal(present("work-tasks.deliver").title, "提交交付 · 事项");
+  assert.equal(present("work-tasks.complete").title, "标记完成 · 事项");
+  assert.equal(present("work-tasks.review").title, "验收 · 事项");
   assert.equal(present("projects.list").title, "查看项目");
   assert.deepEqual(
     present("future.unknown", {

@@ -681,7 +681,11 @@ test("等待仅表达前置条件或确认；失败、执行结束和连接异�
     ],
   });
   assert.equal(taskPresentation(task, false, runtime).state, "planned");
-  assert.match(taskPresentation(task, false, runtime).label, /事项未完成/);
+  assert.equal(
+    taskPresentation(task, false, runtime).label,
+    "已运行 · 待确认",
+  );
+  assert.match(taskPresentation(task, false, runtime).reason, /事项尚未完成/);
   runtime.runs[0]!.threadState = "open";
   runtime.approvalCount = 1;
   assert.equal(taskPresentation(task, false, runtime).label, "等待你的确认");
@@ -703,6 +707,29 @@ test("等待仅表达前置条件或确认；失败、执行结束和连接异�
   assert.match(
     taskPresentation(content({ execution: "waiting" }), false).label,
     /未说明原因/,
+  );
+  assert.deepEqual(
+    taskPresentation(
+      content({ execution: "waiting", runRequested: 1 }),
+      false,
+      taskRuntimeSchema.parse({
+        approvalCount: 0,
+        runs: [
+          {
+            run: 1,
+            artifactRevision: 1,
+            controlRevision: 1,
+            threadState: "open",
+            record: { revision: 1, status: "dispatched", interval_seconds: null },
+          },
+        ],
+      }),
+    ),
+    {
+      state: "active",
+      label: "正在执行",
+      reason: "",
+    },
   );
   const queued = taskRuntimeSchema.parse({
     approvalCount: 0,
@@ -975,5 +1002,108 @@ test("停止针对真实 Thread，丢回执后恢复核对；确认停止前不�
     await bridge.stop();
     await f.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("一次性智能体执行自然结束后允许直接改派人类并完成；周期或运行中仍拒绝改派", async () => {
+  const f = await arrangementFixture();
+  try {
+    const id = await f.create({ assigneeId: "morphz-agent" });
+    const admission = await f.start(id, 1);
+    const ref = await f.confirm(admission, "dispatched");
+    // Open thread: must still reject reassignment
+    await assert.rejects(
+      f.revise(
+        {
+          commandId: randomUUID(),
+          taskId: id,
+          expectedRevision: 2,
+          assigneeId: localAccess.actantId,
+        },
+        async (runtime) => ({
+          source: "runtime",
+          runtime,
+          schedule: { status: "dispatched", intervalSeconds: null },
+          thread: { lifecycle: "open" },
+        }),
+      ),
+      /事项执行尚未确认结束/,
+    );
+    // Periodic schedule even with completed turn: must still reject reassignment
+    await assert.rejects(
+      f.revise(
+        {
+          commandId: randomUUID(),
+          taskId: id,
+          expectedRevision: 2,
+          assigneeId: localAccess.actantId,
+        },
+        async (runtime) => ({
+          source: "runtime",
+          runtime,
+          schedule: { status: "dispatched", intervalSeconds: 300 },
+          thread: { lifecycle: "completed" },
+        }),
+      ),
+      /事项执行尚未确认结束/,
+    );
+    // One-shot completed run (`dispatched` + `intervalSeconds: null` + `completed`): allow reassigning to human & completing
+    await f.revise(
+      {
+        commandId: randomUUID(),
+        taskId: id,
+        expectedRevision: 2,
+        assigneeId: localAccess.actantId,
+      },
+      async (runtime) => {
+        assert.deepEqual(runtime, ref);
+        return {
+          source: "runtime",
+          runtime,
+          schedule: { status: "dispatched", intervalSeconds: null },
+          thread: { lifecycle: "completed" },
+        };
+      },
+    );
+    assert.equal((await f.version(id)).assigneeId, localAccess.actantId);
+    await f.revise({
+      commandId: randomUUID(),
+      taskId: id,
+      expectedRevision: 3,
+      execution: "completed",
+    });
+    assert.equal((await f.version(id)).execution, "completed");
+
+    // Natural one-shot completion (`dispatched` + `intervalSeconds: null` + `completed`, without stop)
+    // can also be directly accepted (`reviewTask accept`) OR re-run (`start`) / requested changes.
+    const acceptId = await f.create({ assigneeId: "morphz-agent" });
+    const acceptAdmission = await f.start(acceptId, 1);
+    await f.confirm(acceptAdmission, "dispatched");
+    await f.human((actor) =>
+      f.domains.work.service.reviewTask(actor, {
+        commandId: randomUUID(),
+        taskId: acceptId,
+        expectedRevision: 2,
+        action: "accept",
+      }),
+    );
+    const acceptedVer = await f.version(acceptId);
+    assert.equal(acceptedVer.execution, "completed");
+    assert.equal(acceptedVer.delivery, "accepted");
+
+    const rerunId = await f.create({ assigneeId: "morphz-agent" });
+    const rerunAdmission = await f.start(rerunId, 1);
+    const rerunRef = await f.confirm(rerunAdmission, "dispatched");
+    await f.start(rerunId, 2, {
+      source: "runtime",
+      runtime: rerunRef,
+      schedule: { status: "dispatched", intervalSeconds: null },
+      thread: { lifecycle: "completed" },
+    });
+    assert.equal((await f.version(rerunId)).runRequested, 2);
+
+    f.assertNoLegacyData();
+  } finally {
+    await f.close();
   }
 });

@@ -135,7 +135,7 @@ test("Platform SQLite 从 v9 增加头像关系，项目原件和空头像跨重
             )
             .get(),
         },
-        { version: 15, schema_sha256: schemaHash(platformSchemaSql) },
+        { version: 16, schema_sha256: schemaHash(platformSchemaSql) },
       );
       assert.deepEqual(
         {
@@ -231,7 +231,7 @@ test(
         )
       ).rows[0];
       assert.deepEqual(version, {
-        version: "15",
+        version: "16",
         schema_sha256: schemaHash(platformSchemaSql),
       });
       const project = (
@@ -334,7 +334,7 @@ test("Platform SQLite 从 v7 增加当前理解视图并保留项目", async () 
             version: number;
           }
         ).version,
-        15,
+        16,
       );
     } finally {
       migrated.close();
@@ -407,7 +407,7 @@ test(
       const result = await admin.query<{ version: string }>(
         `SELECT version FROM "${schema}".platform_schema_version`,
       );
-      assert.equal(Number(result.rows[0]?.version), 15);
+      assert.equal(Number(result.rows[0]?.version), 16);
     } finally {
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
@@ -467,7 +467,7 @@ test("Platform SQLite 从 v6 增加应用窗口关系并保留项目", async () 
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        15,
+        16,
       );
       assert.equal(
         (
@@ -749,7 +749,7 @@ test("Platform SQLite 从 v5 增加团队会话关系，不改已有项目", asy
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        15,
+        16,
       );
       assert.equal(
         (
@@ -1028,7 +1028,7 @@ test("Platform SQLite 从 v4 原位增加安装包索引，保留既有应用安
             version: number;
           }
         ).version,
-        15,
+        16,
       );
       assert.equal(
         (
@@ -1112,7 +1112,7 @@ test("Platform SQLite 从 v3 增加对象定位索引并保留目录数据", asy
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        15,
+        16,
       );
       assert.equal(
         (
@@ -1189,7 +1189,7 @@ test(
       const version = await admin.query(
         `SELECT version FROM "${schema}".platform_schema_version`,
       );
-      assert.equal(Number(version.rows[0].version), 15);
+      assert.equal(Number(version.rows[0].version), 16);
       const index = await admin.query(
         "SELECT count(*)::integer AS count FROM pg_indexes WHERE schemaname=$1 AND indexname='content_by_app_object'",
         [schema],
@@ -1262,7 +1262,7 @@ test("Platform SQLite 从已存在的 v1 库原位迁移栅栏表且保留项目
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        15,
+        16,
       );
       assert.equal(
         (
@@ -1338,7 +1338,7 @@ test("Platform SQLite 将已有目录迁入事务修订号", async () => {
             .prepare("SELECT version FROM platform_schema_version")
             .get() as { version: number }
         ).version,
-        15,
+        16,
       );
     } finally {
       upgraded.close();
@@ -4147,8 +4147,24 @@ async function exercise(store: PlatformStore) {
   assert.deepEqual(
     aliceTaskCounts.map(({ latestActivityAt: _, ...count }) => count),
     [
-      { projectId: "p1", total: 2, pending: 2, mineOpen: 2 },
-      { projectId: "p2", total: 1, pending: 1, mineOpen: 1 },
+      {
+        projectId: "p1",
+        total: 2,
+        pending: 2,
+        mineOpen: 2,
+        actionableOpen: 2,
+        reviewReady: 0,
+        delegatedOpen: 0,
+      },
+      {
+        projectId: "p2",
+        total: 1,
+        pending: 1,
+        mineOpen: 1,
+        actionableOpen: 1,
+        reviewReady: 0,
+        delegatedOpen: 0,
+      },
     ],
   );
   assert.equal(
@@ -4163,13 +4179,33 @@ async function exercise(store: PlatformStore) {
     (await store.taskCounts(other)).map(
       ({ latestActivityAt: _, ...count }) => count,
     ),
-    [{ projectId: "p1", total: 1, pending: 1, mineOpen: 1 }],
+    [
+      {
+        projectId: "p1",
+        total: 1,
+        pending: 1,
+        mineOpen: 1,
+        actionableOpen: 1,
+        reviewReady: 0,
+        delegatedOpen: 0,
+      },
+    ],
   );
   assert.deepEqual(
     (await store.taskCounts({ credential: "agent:input-one" })).map(
       ({ latestActivityAt: _, ...count }) => count,
     ),
-    [{ projectId: "p1", total: 2, pending: 2, mineOpen: 0 }],
+    [
+      {
+        projectId: "p1",
+        total: 2,
+        pending: 2,
+        mineOpen: 0,
+        actionableOpen: 0,
+        reviewReady: 0,
+        delegatedOpen: 2,
+      },
+    ],
   );
   assert.equal(
     (await store.taskHead(alice, "task-1")).head_version.revision,
@@ -5301,6 +5337,7 @@ async function exercise(store: PlatformStore) {
       response_id: response.commandId,
       task_id: "task-1",
       task_revision: 2,
+      kind: "result",
       body: "已完成大纲，请按正文继续。",
       author_principal_id: "alice",
       author_actant_id: "alice",
@@ -5334,8 +5371,9 @@ async function exercise(store: PlatformStore) {
     now: "2026-09-25T00:11:00.000Z",
   };
   await assert.rejects(
-    store.setTaskCompleted({ credential: "agent:input-one" }, reopen),
-    /只有当前负责人/,
+    store.setTaskCompleted({ credential: "agent:missing-input" }, reopen),
+    (error: unknown) =>
+      error instanceof PlatformStorageError && error.code === "forbidden",
   );
   assert.equal(await store.setTaskCompleted(alice, reopen), "task-1");
   assert.equal(await store.setTaskCompleted(alice, reopen), "task-1");
@@ -5374,6 +5412,61 @@ async function exercise(store: PlatformStore) {
     "completed",
   );
   assert.equal((await store.listTaskResponses(alice, "task-1")).length, 1);
+  // 前台用户输入中的 Agent 可代发起人完成/重开本人事项（保留真实 Agent 审计署名），但仍拒绝越界项目与非本人负责的 Agent 事项
+  await assert.rejects(
+    store.setTaskCompleted(
+      { credential: "agent:input-one" },
+      {
+        ...reopen,
+        commandId: "foreground-agent-reject-cross-project",
+        taskId: "agent-work-task",
+        expectedRevision: 1,
+      },
+    ),
+    (error: unknown) =>
+      error instanceof PlatformStorageError && error.code === "forbidden",
+  );
+  await store.createTask(alice, {
+    commandId: "create-p1-agent-check-task",
+    taskId: "p1-agent-check-task",
+    projectId: "p1",
+    title: "同项目智能体事项",
+    assigneeId: "agent-one",
+  });
+  await assert.rejects(
+    store.setTaskCompleted(
+      { credential: "agent:input-one" },
+      {
+        ...reopen,
+        commandId: "foreground-agent-reject-agent-task",
+        taskId: "p1-agent-check-task",
+        expectedRevision: 1,
+      },
+    ),
+    /只有当前负责人/,
+  );
+  await store.setTaskCompleted(
+    { credential: "agent:input-one" },
+    {
+      ...reopen,
+      commandId: "foreground-agent-reopen-task-1",
+      expectedRevision: 5,
+      completed: false,
+    },
+  );
+  const foregroundReopened = await store.taskVersion(alice, "task-1");
+  assert.equal(foregroundReopened.execution, "planned");
+  assert.equal(foregroundReopened.author_actant_id, "agent-one");
+  await store.setTaskCompleted(
+    { credential: "agent:input-one" },
+    {
+      ...reopen,
+      commandId: "foreground-agent-complete-task-1",
+      expectedRevision: foregroundReopened.revision,
+      completed: true,
+    },
+  );
+  assert.equal((await store.taskVersion(alice, "task-1")).execution, "completed");
   const taskTwoBeforeMove = await store.taskVersion(alice, "task-2");
   const dragBefore = (await store.listAccessibleTasks(alice)).map(
     (item) => item.task_id,

@@ -3,7 +3,14 @@ import { Folder, UserRound, CalendarDays, X } from "lucide-react";
 import type { Operation, Workspace } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
 import type { TaskArtifact } from "./task-list.js";
-import { localDay } from "./task-list.js";
+import {
+  composeDueDateValue,
+  dueDateDay,
+  dueDateTimePart,
+  formatDueLabel,
+  isDueOverdue,
+  localDay,
+} from "./task-list.js";
 import {
   taskRunBusy,
   taskPresentation,
@@ -241,8 +248,7 @@ export function TaskProperties({
       <div
         className="task-property task-date-property"
         data-overdue={
-          !!task.dueDate &&
-          task.dueDate < localDay() &&
+          isDueOverdue(task.dueDate, localDay()) &&
           !["completed", "cancelled"].includes(progress.state)
         }
       >
@@ -257,9 +263,7 @@ export function TaskProperties({
               <span>
                 {!task.dueDate
                   ? "截止日期"
-                  : task.dueDate === localDay()
-                    ? "今天"
-                    : `${task.dueDate.slice(0, 4) !== localDay().slice(0, 4) ? task.dueDate.slice(0, 4) + "年" : ""}${Number(task.dueDate.slice(5, 7))}月${Number(task.dueDate.slice(8))}日`}
+                  : formatDueLabel(task.dueDate, localDay())}
               </span>
             </>
           }
@@ -275,8 +279,11 @@ export function TaskProperties({
                     onClick={() => {
                       const date = new Date();
                       date.setDate(date.getDate() + offset);
-                      if (localDay(date) !== task.dueDate)
-                        change({ dueDate: localDay(date) });
+                      const nextVal = composeDueDateValue(
+                        localDay(date),
+                        task.dueDate ? dueDateTimePart(task.dueDate) : "",
+                      );
+                      if (nextVal !== task.dueDate) change({ dueDate: nextVal });
                     }}
                   >
                     {offset === 0 ? "今天" : "明天"}
@@ -288,12 +295,34 @@ export function TaskProperties({
                 <Input
                   aria-label="截止日期"
                   type="date"
-                  value={task.dueDate ?? ""}
+                  value={task.dueDate ? dueDateDay(task.dueDate) : ""}
                   disabled={locked}
                   onChange={(e) => {
                     const value = e.target.value;
                     if (!value || /^\d{4}-\d{2}-\d{2}$/.test(value))
-                      change({ dueDate: value || null });
+                      change({
+                        dueDate: composeDueDateValue(
+                          value,
+                          task.dueDate ? dueDateTimePart(task.dueDate) : "",
+                        ),
+                      });
+                  }}
+                />
+              </label>
+              <label>
+                截止时间
+                <Input
+                  aria-label="截止时间"
+                  type="time"
+                  value={task.dueDate ? dueDateTimePart(task.dueDate) : ""}
+                  disabled={locked}
+                  onChange={(e) => {
+                    const day = task.dueDate
+                      ? dueDateDay(task.dueDate)
+                      : localDay();
+                    change({
+                      dueDate: composeDueDateValue(day, e.target.value),
+                    });
                   }}
                 />
               </label>

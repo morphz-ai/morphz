@@ -147,7 +147,7 @@ test("v13 到 v15 增量迁移保留既有个人空间并建立通道四表与 c
       const row = upgraded
         .prepare("SELECT version,schema_sha256 FROM platform_schema_version")
         .get() as { version: number; schema_sha256: string };
-      assert.equal(row.version, 15);
+      assert.equal(row.version, 16);
       assert.equal(row.schema_sha256, schemaHash(platformSchemaSql));
     } finally {
       upgraded.close();

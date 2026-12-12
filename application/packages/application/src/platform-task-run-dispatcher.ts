@@ -11,7 +11,8 @@ import { TaskSourceRejectedError, type RuntimeBridge } from "./runtime.js";
 type Delivery = Pick<
   RuntimeBridge,
   "deliverTaskRun" | "stopPlatformTaskRun" | "controlPlatformTaskRunSchedule"
->;
+> &
+  Partial<Pick<RuntimeBridge, "deliverTaskFeedbackWakeup">>;
 type SourceDelivery = Pick<
   RuntimeBridge,
   | "inspectTaskSourceDestination"
@@ -47,6 +48,7 @@ export class PlatformTaskRunDispatcher {
   private draining?: Promise<void>;
   private stopped = false;
   private afterEventId: string | undefined;
+  private afterWakeupEventId: string | undefined;
   private afterStopSequence: number | undefined;
   private afterControlSequence: number | undefined;
   private afterSourceSequence: number | undefined;
@@ -189,6 +191,7 @@ export class PlatformTaskRunDispatcher {
     await this.drainStops();
     await this.drainScheduleControls();
     await this.drainSources();
+    await this.drainFeedbackWakeups();
     const admissions = await this.platform.pendingTaskRuns(
       this.tenantId,
       50,
@@ -226,6 +229,45 @@ export class PlatformTaskRunDispatcher {
     if (admissions.length < 50) {
       this.afterEventId = undefined;
       this.pruneRetries("admission");
+    } else this.pending = true;
+  }
+
+  private async drainFeedbackWakeups() {
+    if (typeof this.platform.pendingTaskFeedbackWakeups !== "function") return;
+    const wakeups = await this.platform.pendingTaskFeedbackWakeups(
+      this.tenantId,
+      50,
+      this.afterWakeupEventId,
+    );
+    if (!wakeups.length) {
+      this.pruneRetries("wakeup");
+      this.afterWakeupEventId = undefined;
+      return;
+    }
+    for (const wakeup of wakeups) {
+      this.afterWakeupEventId = wakeup.eventId;
+      const key = `wakeup:${wakeup.eventId}`;
+      this.markRetryKey("wakeup", key);
+      if (this.stopped) return;
+      if ((this.retry.get(key)?.at ?? 0) > this.now()) continue;
+      try {
+        const access = await this.authorize(wakeup);
+        const deliver =
+          this.runtime.deliverTaskFeedbackWakeup ?? this.runtime.deliverTaskRun;
+        await deliver.call(this.runtime, wakeup, access);
+        await this.platform.confirmTaskFeedbackWakeup(
+          this.tenantId,
+          wakeup.eventId,
+        );
+        this.forgetRetry(key);
+      } catch (error) {
+        this.failed("wakeup", key);
+        this.onError(error, key);
+      }
+    }
+    if (wakeups.length < 50) {
+      this.afterWakeupEventId = undefined;
+      this.pruneRetries("wakeup");
     } else this.pending = true;
   }
 

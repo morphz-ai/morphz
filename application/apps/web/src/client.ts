@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { interactiveRowEdits } from "../../../packages/core/src/interactive.js";
 import { migrateContentLocalState } from "./content-local-migration.js";
 import { z } from "zod";
@@ -54,6 +54,7 @@ import {
   scriptLibraryEntrySchema,
   type PlatformContentCount,
   type ScriptOverview,
+  type TaskCursor,
 } from "./platform-client.js";
 import type { LiveScriptDraft } from "../../../packages/script-studio/src/store.js";
 import type { ScriptDraft } from "../../../packages/core/src/script-studio.js";
@@ -92,6 +93,7 @@ import {
   reusableNavigationCatalog,
   navigationReadStillCurrent,
   readCachedScriptOverview,
+  taskArtifactFromHead,
   type PlatformNavigationCache,
   contentVersionTitle,
   scriptLibraryEntryFromContent,
@@ -464,6 +466,12 @@ export async function executePlatformOperation(
       dependsOnIds: op.content.dependsOnIds,
       watchSourceIds: op.content.watchSourceIds,
       ...(op.content.dueDate ? { dueDate: op.content.dueDate } : {}),
+      ...(op.content.scheduledFor !== undefined
+        ? { scheduledFor: op.content.scheduledFor }
+        : {}),
+      ...(op.content.snoozeUntil !== undefined
+        ? { snoozeUntil: op.content.snoozeUntil }
+        : {}),
     });
     return finishOther(taskId);
   }
@@ -534,6 +542,8 @@ export async function executePlatformOperation(
         : {}),
       priority: "normal",
       dueDate: previous.dueDate,
+      scheduledFor: previous.scheduledFor,
+      snoozeUntil: previous.snoozeUntil,
       assignment: previous.assignment,
       execution: previous.execution,
       delivery: previous.delivery,
@@ -551,6 +561,8 @@ export async function executePlatformOperation(
             ![
               "description",
               "dueDate",
+              "scheduledFor",
+              "snoozeUntil",
               "assigneeId",
               "assignment",
               "execution",
@@ -562,12 +574,21 @@ export async function executePlatformOperation(
               "dependsOnIds",
               "watchSourceIds",
               "runRequested",
+              "originConversationId",
+              "originProjectId",
+              "originThreadId",
+              "sourceBody",
+              "latestRun",
+              "downstreamBlockingCount",
+              "responseCount",
             ].includes(key),
         ),
       );
     const {
       description,
       dueDate,
+      scheduledFor,
+      snoozeUntil,
       assigneeId,
       execution,
       model,
@@ -593,6 +614,8 @@ export async function executePlatformOperation(
       title: op.title,
       description,
       dueDate,
+      ...(scheduledFor !== undefined ? { scheduledFor } : {}),
+      ...(snoozeUntil !== undefined ? { snoozeUntil } : {}),
       assigneeId,
       ...(assigneeChanged ||
       op.content.assignment !== previousContent.assignment
@@ -661,6 +684,25 @@ export async function executePlatformOperation(
       taskId: op.taskId,
       expectedRevision: op.expectedRevision,
       body: op.body,
+      ...(op.mode ? { mode: op.mode } : {}),
+    });
+    return finishOther(op.taskId);
+  }
+  if (op.type === "comment-task") {
+    await source.commentTask({
+      commandId,
+      taskId: op.taskId,
+      body: op.body,
+    });
+    return finishOther(op.taskId);
+  }
+  if (op.type === "review-task") {
+    await source.reviewTask({
+      commandId,
+      taskId: op.taskId,
+      expectedRevision: op.expectedRevision,
+      action: op.action,
+      ...(op.body !== undefined ? { body: op.body } : {}),
     });
     return finishOther(op.taskId);
   }
@@ -941,6 +983,9 @@ export function useWorkspace() {
       import("./platform-client.js").PlatformTaskCount[]
     >([]),
     [tasksLoaded, setTasksLoaded] = useState(false),
+    [tasksHasMore, setTasksHasMore] = useState(false),
+    tasksCursorRef = useRef<TaskCursor | null>(null),
+    loadingMoreTasksRef = useRef(false),
     [contentCatalogVersion, setContentCatalogVersion] = useState(0),
     [workspaceChangeRevision, setWorkspaceChangeRevision] = useState(0),
     [domainChangeRevisions, setDomainChangeRevisions] = useState({
@@ -1514,6 +1559,8 @@ export function useWorkspace() {
                 setCognitiveAppCatalog(shell.catalog.cognitiveApps);
                 setTaskCounts(shell.catalog.taskCounts);
                 setTasksLoaded(shell.catalog.tasksLoaded);
+                setTasksHasMore(Boolean(shell.catalog.tasksHasMore));
+                tasksCursorRef.current = shell.catalog.tasksCursor ?? null;
                 setContentCatalogVersion(navigation.catalogVersion);
                 setBoot(shellSnapshot);
                 setAuthenticationRequired(false);
@@ -1723,6 +1770,8 @@ export function useWorkspace() {
         setCognitiveAppCatalog(catalog.cognitiveApps);
         setTaskCounts(catalog.taskCounts);
         setTasksLoaded(catalog.tasksLoaded);
+        setTasksHasMore(Boolean(catalog.tasksHasMore));
+        tasksCursorRef.current = catalog.tasksCursor ?? null;
         setContentCatalogVersion(navigation.catalogVersion);
         if (readAppViewEpoch !== appViewReceiptEpoch.current) {
           void refresh();
@@ -2524,6 +2573,43 @@ export function useWorkspace() {
     synthesize,
     taskRuntime: taskInteractions.taskRuntime,
     taskResponses: taskInteractions.taskResponses,
+    taskRunTrace: useCallback(
+      async (
+        taskId: string,
+        options?: { runNumber?: number; beforeSequence?: number; limit?: number },
+        signal?: AbortSignal,
+      ) => {
+        const identity = current.current;
+        const source = platform.current;
+        if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
+          throw new Error("身份已变化，无法读取事项执行过程。");
+        return source.taskRunTrace(taskId, options, signal);
+      },
+      [],
+    ),
+    taskCollaborationResponses: useCallback(async (taskId: string) => {
+      const identity = current.current;
+      const source = platform.current;
+      if (!identity || !source || source.boot.csrfToken !== identity.csrfToken)
+        throw new Error("身份已变化，无法读取事项协作流。");
+      const page = await source.taskResponses(
+        taskId,
+        { limit: 100 },
+        AbortSignal.timeout(12000),
+      );
+      return page.items.map((response) => ({
+        id: response.id,
+        taskId: response.taskId,
+        taskRevision: response.taskRevision,
+        kind: response.kind,
+        body: response.body,
+        author: {
+          principalId: response.authorPrincipalId,
+          actantId: response.authorActantId,
+        },
+        createdAt: response.createdAt,
+      }));
+    }, []),
     boot,
     initialHistoryPending,
     contentCatalog,
@@ -2532,6 +2618,53 @@ export function useWorkspace() {
     cognitiveManagement: cognitiveManagement.operations,
     taskCounts,
     tasksLoaded,
+    tasksHasMore,
+    loadMoreTasks: useCallback(async () => {
+      const source = platform.current;
+      const cursor = tasksCursorRef.current;
+      if (!source || !cursor || loadingMoreTasksRef.current) return false;
+      loadingMoreTasksRef.current = true;
+      try {
+        const page = await source.tasks({
+          owner: "all",
+          limit: 100,
+          after: cursor,
+        });
+        const additions = page.items.map(taskArtifactFromHead);
+        const pageHasMore = page.nextCursor !== null;
+        setTasksHasMore(pageHasMore);
+        tasksCursorRef.current = page.nextCursor ?? null;
+        if (catalogCache.current) {
+          const seen = new Set(
+            catalogCache.current.value.tasks.map((t) => t.id),
+          );
+          catalogCache.current.value.tasks = [
+            ...catalogCache.current.value.tasks,
+            ...page.items.filter((t) => !seen.has(t.id)),
+          ];
+          catalogCache.current.value.tasksHasMore = pageHasMore;
+          catalogCache.current.value.tasksCursor = page.nextCursor ?? null;
+        }
+        if (current.current) {
+          const seenIds = new Set(
+            current.current.workspace.artifacts.map((a) => a.id),
+          );
+          const merged = [
+            ...current.current.workspace.artifacts,
+            ...additions.filter((a) => !seenIds.has(a.id)),
+          ];
+          const updated = {
+            ...current.current,
+            workspace: { ...current.current.workspace, artifacts: merged },
+          };
+          current.current = updated;
+          setBoot(updated);
+        }
+        return true;
+      } finally {
+        loadingMoreTasksRef.current = false;
+      }
+    }, []),
     contentCatalogVersion,
     contentAccessGeneration: protectedReadGeneration.current,
     contentVersionTitle: (contentId: string, revision?: number) =>

@@ -568,6 +568,9 @@ export class HttpApplicationClient {
           query({
             projectId: p.projectId,
             owner: p.owner,
+            view: p.view,
+            execution: p.execution,
+            includeSnoozed: p.includeSnoozed,
             search: p.query,
             limit: p.limit,
             afterOrderRank: after.orderRank,
@@ -609,6 +612,14 @@ export class HttpApplicationClient {
         path = "/api/platform/tasks/respond";
         post(params);
         break;
+      case "tasks.comment":
+        path = "/api/platform/tasks/comment";
+        post(params);
+        break;
+      case "tasks.review":
+        path = "/api/platform/tasks/review";
+        post(params);
+        break;
       case "tasks.responses": {
         const p = fields(params ?? {});
         const after = p.after ? fields(p.after) : {};
@@ -618,6 +629,17 @@ export class HttpApplicationClient {
             limit: p.limit,
             afterCreatedAt: after.createdAt,
             afterResponseId: after.responseId,
+          });
+        break;
+      }
+      case "tasks.run-trace": {
+        const p = fields(params ?? {});
+        path =
+          `/api/platform/tasks/${taskPathId(p.taskId)}/run-trace?` +
+          query({
+            runNumber: p.runNumber,
+            beforeSequence: p.beforeSequence,
+            limit: p.limit,
           });
         break;
       }

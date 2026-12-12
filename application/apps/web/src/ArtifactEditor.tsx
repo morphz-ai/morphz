@@ -36,6 +36,12 @@ import {
   formatArtifactComparable,
 } from "./conflict-diff.js";
 import { contentText } from "../../../packages/core/src/retrieval.js";
+import {
+  composeDueDateValue,
+  dueDateDay,
+  dueDateTimePart,
+  localDay,
+} from "./task-list.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 export { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 import {
@@ -1278,9 +1284,33 @@ export function TaskFields({
           type="date"
           aria-label="截止日期"
           disabled={!editable}
-          value={value.dueDate ?? ""}
+          value={value.dueDate ? dueDateDay(value.dueDate) : ""}
           onChange={(e) =>
-            onChange({ ...value, dueDate: e.target.value || null })
+            onChange({
+              ...value,
+              dueDate: composeDueDateValue(
+                e.target.value,
+                value.dueDate ? dueDateTimePart(value.dueDate) : "",
+              ),
+            })
+          }
+        />
+      </label>
+      <label className="field">
+        截止时间
+        <Input
+          type="time"
+          aria-label="截止时间"
+          disabled={!editable}
+          value={value.dueDate ? dueDateTimePart(value.dueDate) : ""}
+          onChange={(e) =>
+            onChange({
+              ...value,
+              dueDate: composeDueDateValue(
+                value.dueDate ? dueDateDay(value.dueDate) : localDay(),
+                e.target.value,
+              ),
+            })
           }
         />
       </label>

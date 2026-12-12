@@ -35,6 +35,7 @@ import type {
   PlatformTaskVersion,
   ScriptLibraryEntry,
   ScriptOverview,
+  TaskCursor,
   UiPackageSummary,
 } from "./platform-client.js";
 import {} from "../../../packages/core/src/script-studio.js";
@@ -88,6 +89,8 @@ export type PlatformWorkspaceCatalog = {
   conversations: PlatformConversation[];
   tasks: PlatformTask[];
   tasksLoaded: boolean;
+  tasksHasMore?: boolean;
+  tasksCursor?: TaskCursor | null;
   taskCounts: PlatformTaskCount[];
   headContents: PlatformContent[];
   contents: PlatformContent[];
@@ -179,11 +182,15 @@ export function reusableNavigationCatalog(
   if (cache.revisions.tasks === revisions.tasks) {
     value.tasks = cache.value.tasks;
     value.tasksLoaded = cache.value.tasksLoaded;
+    value.tasksHasMore = cache.value.tasksHasMore;
+    value.tasksCursor = cache.value.tasksCursor;
     value.taskCounts = cache.value.taskCounts;
     value.taskOrderRevision = cache.value.taskOrderRevision;
   } else {
     delete value.tasks;
     delete value.tasksLoaded;
+    delete value.tasksHasMore;
+    delete value.tasksCursor;
     delete value.taskCounts;
     delete value.taskOrderRevision;
   }
@@ -471,10 +478,8 @@ export async function readPlatformWorkspace(
     !cachedCatalog?.tasksLoaded && !cachedCatalog?.tasks?.length
       ? client.consumePrefilledTasks()
       : null;
-  const shouldFetchAllTasks =
-    wantsTaskList &&
-    !cachedCatalog?.tasksLoaded &&
-    (!prefilledTasks || prefilledTasks.length >= 100);
+  const shouldFetchInitialTasks =
+    wantsTaskList && !cachedCatalog?.tasksLoaded && !prefilledTasks;
   const baseCatalog: PlatformWorkspaceCatalog = await (async () => {
     const personal =
       cachedCatalog?.personal ??
@@ -483,7 +488,7 @@ export async function readPlatformWorkspace(
     const [
       projects,
       conversations,
-      tasks,
+      taskResult,
       taskCounts,
       contentPage,
       contentCounts,
@@ -494,10 +499,24 @@ export async function readPlatformWorkspace(
       cachedCatalog?.projects ?? client.allProjects(signal),
       cachedCatalog?.conversations ?? client.allNavigationConversations(signal),
       cachedCatalog?.tasksLoaded
-        ? cachedCatalog.tasks!
-        : shouldFetchAllTasks
-          ? client.allTasks({ owner: "all" }, signal)
-          : (prefilledTasks ?? cachedCatalog?.tasks ?? []),
+        ? Promise.resolve({
+            items: cachedCatalog.tasks!,
+            hasMore: Boolean(cachedCatalog.tasksHasMore),
+            nextCursor: cachedCatalog.tasksCursor ?? null,
+          })
+        : shouldFetchInitialTasks
+          ? client.tasks({ owner: "all", limit: 100 }, signal)
+          : Promise.resolve({
+              items: prefilledTasks ?? cachedCatalog?.tasks ?? [],
+              hasMore: prefilledTasks ? prefilledTasks.length >= 100 : false,
+              nextCursor:
+                prefilledTasks && prefilledTasks.length >= 100
+                  ? {
+                      orderRank: prefilledTasks.at(-1)!.orderRank,
+                      taskId: prefilledTasks.at(-1)!.id,
+                    }
+                  : null,
+            }),
       cachedCatalog?.taskCounts ?? client.taskCounts(signal),
       cachedCatalog?.headContents
         ? { items: cachedCatalog.headContents }
@@ -514,11 +533,13 @@ export async function readPlatformWorkspace(
       personal,
       projects,
       conversations,
-      tasks,
+      tasks: taskResult.items,
       tasksLoaded:
         !!cachedCatalog?.tasksLoaded ||
-        shouldFetchAllTasks ||
-        (prefilledTasks !== null && prefilledTasks.length < 100),
+        shouldFetchInitialTasks ||
+        prefilledTasks !== null,
+      tasksHasMore: taskResult.nextCursor !== null,
+      tasksCursor: taskResult.nextCursor ?? null,
       taskCounts,
       headContents: contentPage.items,
       contents: cachedCatalog?.contents ?? contentPage.items,
@@ -1228,7 +1249,7 @@ export async function readTaskArtifact(
     id: task.id,
     projectId: task.projectId,
     title: task.title,
-    content: taskContentFor(head),
+    content: taskContentFor(head, task),
     revision: task.revision,
     createdBy: {
       principalId: versions.at(-1)!.authorPrincipalId,
@@ -1240,7 +1261,10 @@ export async function readTaskArtifact(
       revision: version.revision,
       projectId: version.projectId ?? task.projectId,
       title: version.title,
-      content: taskContentFor(version),
+      content: taskContentFor(
+        version,
+        version.revision === task.revision ? task : undefined,
+      ),
       author: {
         principalId: version.authorPrincipalId,
         actantId: version.authorActantId,
@@ -1251,7 +1275,7 @@ export async function readTaskArtifact(
   };
 }
 
-function taskContentFor(version: PlatformTaskVersion) {
+function taskContentFor(version: PlatformTaskVersion, task?: PlatformTask) {
   return contentSchema.parse({
     kind: "task" as const,
     description: version.description,
@@ -1262,6 +1286,8 @@ function taskContentFor(version: PlatformTaskVersion) {
       : {}),
     priority: "normal" as const,
     dueDate: version.dueDate,
+    scheduledFor: version.scheduledFor ?? task?.scheduledFor ?? null,
+    snoozeUntil: version.snoozeUntil ?? task?.snoozeUntil ?? null,
     assignment: version.assignment,
     execution: version.execution,
     delivery: version.delivery,
@@ -1271,10 +1297,27 @@ function taskContentFor(version: PlatformTaskVersion) {
     everySeconds: version.everySeconds,
     dependsOnIds: version.dependsOnIds,
     watchSourceIds: version.watchSourceIds,
+    ...(task?.originConversationId !== undefined
+      ? { originConversationId: task.originConversationId }
+      : {}),
+    ...(task?.originProjectId !== undefined
+      ? { originProjectId: task.originProjectId }
+      : {}),
+    ...(task?.originThreadId !== undefined
+      ? { originThreadId: task.originThreadId }
+      : {}),
+    ...(task?.sourceBody !== undefined ? { sourceBody: task.sourceBody } : {}),
+    ...(task?.latestRun !== undefined ? { latestRun: task.latestRun } : {}),
+    ...(task?.downstreamBlockingCount !== undefined
+      ? { downstreamBlockingCount: task.downstreamBlockingCount }
+      : {}),
+    ...(task?.responseCount !== undefined
+      ? { responseCount: task.responseCount }
+      : {}),
   });
 }
 
-function taskArtifactFromHead(task: PlatformTask): Artifact {
+export function taskArtifactFromHead(task: PlatformTask): Artifact {
   const head = task.headVersion;
   if (
     head.taskId !== task.id ||
@@ -1283,7 +1326,7 @@ function taskArtifactFromHead(task: PlatformTask): Artifact {
     (head.projectId !== null && head.projectId !== task.projectId)
   )
     throw new Error("事项目录与当前版本不一致，请重试。");
-  const content = taskContentFor(head);
+  const content = taskContentFor(head, task);
   return {
     id: task.id,
     projectId: task.projectId,

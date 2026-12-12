@@ -102,13 +102,7 @@ export function taskPresentation(
   if (run?.threadState === "open" && runtime?.approvalCount)
     return result("waiting", "等待你的确认", "确认具体操作后才能继续执行。");
   if (run?.threadState === "open" && run.record?.status === "dispatched")
-    return task.execution === "waiting"
-      ? result(
-          "waiting",
-          "等待 · 未说明原因",
-          "事项被标为等待，但没有可核实的前置事项或待确认操作。请补充说明。",
-        )
-      : result("active", "正在执行");
+    return result("active", "正在执行");
   if (task.execution === "cancelled") return result("cancelled", "已取消");
   if (run?.threadState === "failed")
     return result(
@@ -119,11 +113,17 @@ export function taskPresentation(
   if (run?.threadState === "cancelled") return result("planned", "已停止");
   if (run?.sourceStopped && !run.record) return result("planned", "已停止");
   if (task.execution === "completed") return result("completed", "已完成");
+  if (!human && task.delivery === "ready")
+    return result(
+      "planned",
+      "待验收",
+      "智能体已提交结果，请查阅后决定通过或退回修改。",
+    );
   if (run?.threadState === "completed")
     return result(
       "planned",
-      "执行结束 · 事项未完成",
-      "本次执行已结束，但事项尚未完成。查看已有结果或执行记录，再决定是否补充要求。",
+      "已运行 · 待确认",
+      "本次执行已结束，但事项尚未完成。查看执行记录后，可直接确认完成或补充要求继续。",
     );
   const blockers = runtime?.blockers ?? [];
   // Dependencies describe an admitted/requested run, not an instruction to

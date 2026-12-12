@@ -1080,17 +1080,26 @@ export function createAppServer(
           const query = platformQuery(url, [
             "projectId",
             "owner",
+            "view",
+            "execution",
+            "includeSnoozed",
             "search",
             "limit",
             "afterOrderRank",
             "afterTaskId",
           ]);
+          const includeSnoozedRaw = query.value("includeSnoozed");
           json(
             res,
             200,
             await business.listPlatformTasks({
               projectId: query.value("projectId"),
               owner: query.value("owner"),
+              view: query.value("view"),
+              execution: query.value("execution"),
+              ...(includeSnoozedRaw !== undefined
+                ? { includeSnoozed: includeSnoozedRaw === "true" }
+                : {}),
               query: query.value("search"),
               limit: query.number("limit"),
               ...(query.value("afterOrderRank") || query.value("afterTaskId")
@@ -1173,6 +1182,34 @@ export function createAppServer(
                       responseId: query.value("afterResponseId"),
                     },
                   }
+                : {}),
+            }),
+          );
+          return;
+        }
+        const platformTaskRunTrace =
+          /^\/api\/platform\/tasks\/([a-zA-Z0-9_-]+)\/run-trace$/.exec(
+            url.pathname,
+          );
+        if (platformTaskRunTrace) {
+          const query = platformQuery(url, [
+            "runNumber",
+            "beforeSequence",
+            "limit",
+          ]);
+          json(
+            res,
+            200,
+            await business.platformTaskRunTrace({
+              taskId: platformTaskRunTrace[1],
+              ...(query.value("runNumber") !== undefined
+                ? { runNumber: query.number("runNumber") }
+                : {}),
+              ...(query.value("beforeSequence") !== undefined
+                ? { beforeSequence: query.number("beforeSequence") }
+                : {}),
+              ...(query.value("limit") !== undefined
+                ? { limit: query.number("limit") }
                 : {}),
             }),
           );
@@ -2938,6 +2975,8 @@ export function createAppServer(
           url.pathname === "/api/platform/tasks" ||
           url.pathname === "/api/platform/tasks/revise" ||
           url.pathname === "/api/platform/tasks/respond" ||
+          url.pathname === "/api/platform/tasks/comment" ||
+          url.pathname === "/api/platform/tasks/review" ||
           url.pathname === "/api/platform/tasks/complete" ||
           url.pathname === "/api/platform/tasks/run-request" ||
           url.pathname === "/api/platform/tasks/reorder" ||
@@ -2965,7 +3004,11 @@ export function createAppServer(
                 ? await business.revisePlatformTask(payload)
                 : url.pathname === "/api/platform/tasks/respond"
                   ? await business.respondPlatformTask(payload)
-                  : url.pathname === "/api/platform/tasks/complete"
+                  : url.pathname === "/api/platform/tasks/comment"
+                    ? await business.commentPlatformTask(payload)
+                    : url.pathname === "/api/platform/tasks/review"
+                      ? await business.reviewPlatformTask(payload)
+                      : url.pathname === "/api/platform/tasks/complete"
                     ? await business.completePlatformTask(payload)
                     : url.pathname === "/api/platform/tasks/run-request"
                       ? await business.requestPlatformTaskRun(payload)

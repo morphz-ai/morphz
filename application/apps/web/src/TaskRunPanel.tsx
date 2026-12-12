@@ -73,7 +73,7 @@ export function TaskRunPanel({
       {!human && !compact && (
         <p className="task-run-status" role="status">
           {status.label}
-          {run && <small> · 第 {run.run} 次执行</small>}
+          {run && <small> · 第 {run.run} 轮执行</small>}
         </p>
       )}
       {(!human || beforeMore) && (

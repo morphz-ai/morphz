@@ -44,7 +44,7 @@ async function openTaskList(
   return page.getByLabel("事项列表", { exact: true });
 }
 
-test("正式 Platform 事项按日期分组，完成、撤销及刷新使用同一持久版本", async ({
+test("正式 Platform 事项按单页分层展示，完成、撤销及刷新使用同一持久版本", async ({
   page,
 }) => {
   const { source, prefix, projectId, todayId } = await seedTasks();
@@ -52,14 +52,19 @@ test("正式 Platform 事项按日期分组，完成、撤销及刷新使用同�
   await expect(list.locator(".task-row")).toHaveCount(4, {
     timeout: 15_000,
   });
-  for (const group of ["已逾期", "今天到期", "之后到期", "未设截止日期"])
-    await expect(
-      list.getByRole("heading", { name: new RegExp(`^${group}`) }),
-    ).toBeVisible();
+  await expect(list.getByRole("heading", { name: /^我的事项/ })).toBeVisible();
+  // Urgent today/overdue tasks sort before undated tasks
+  const titles = await list.locator(".task-row h3").allTextContents();
+  expect(titles.indexOf(`${prefix} 逾期`)).toBeLessThan(
+    titles.indexOf(`${prefix} 无日期`),
+  );
+
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项项目筛选")
     .filter({ visible: true })
     .selectOption(projectId);
+  await page.keyboard.press("Escape");
   const checkbox = list.getByRole("checkbox", {
     name: `标记完成：${prefix} 今天`,
   });
@@ -72,10 +77,12 @@ test("正式 Platform 事项按日期分组，完成、撤销及刷新使用同�
   await expect(checkbox).toBeVisible();
   expect((await source.taskHead(todayId)).execution).toBe("planned");
   await checkbox.click();
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("completed");
+  await page.keyboard.press("Escape");
   await expect(
     list.getByRole("checkbox", { name: `重新打开：${prefix} 今天` }),
   ).toBeChecked();
@@ -83,9 +90,11 @@ test("正式 Platform 事项按日期分组，完成、撤销及刷新使用同�
   await expect(
     list.getByRole("checkbox", { name: `重新打开：${prefix} 今天` }),
   ).toBeChecked();
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await expect(
     page.getByLabel("事项状态筛选").filter({ visible: true }),
   ).toHaveValue("completed");
+  await page.keyboard.press("Escape");
   expect((await source.taskHead(todayId)).revision).toBe(4);
 });
 
@@ -110,35 +119,553 @@ test("正式事项写入失败不伪装完成，也不改变 Platform 原件", a
   expect((await source.taskHead(todayId)).execution).toBe("completed");
 });
 
-test("折叠到期组与搜索不丢快速添加的草稿，改筛选时重新露出命中项", async ({
+test("搜索与负责人切换不丢快速委派草稿，清除搜索重新露出命中项", async ({
   page,
 }) => {
   const { prefix } = await seedTasks();
   const list = await openTaskList(page, prefix);
-  const group = list.locator('[data-task-group="今天到期"]');
-  const toggle = group.getByRole("button", { name: /^今天到期/ });
   const draft = list.getByLabel("快速新建事项标题");
   await draft.fill("这一条还没写完");
   await draft.press("Escape");
   await expect(draft).toHaveValue("这一条还没写完");
-  await toggle.press("Enter");
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(group.locator(".task-row")).toBeHidden();
+  await list
+    .getByRole("group", { name: "快捷指派对象", exact: true })
+    .getByRole("button", { name: "智能体", exact: true })
+    .click();
   const search = page.getByRole("textbox", { name: "搜索事项" });
   await search.fill(prefix + " 今天");
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(group.locator(".task-row")).toHaveCount(1);
-  await expect(group.locator(".task-row-details")).not.toContainText("待处理");
-  await page.getByRole("button", { name: "看板视图" }).click();
-  await expect(
-    page
-      .getByLabel("事项状态筛选")
-      .filter({ visible: true })
-      .locator("option:checked"),
-  ).toHaveText("未取消");
-  await page.getByRole("button", { name: "清单视图" }).click();
+  await expect(list.locator(".task-row")).toHaveCount(1);
+  await expect(list.locator(".task-stream-meta")).not.toContainText("待处理");
+  await page
+    .getByRole("group", { name: "事项负责人", exact: true })
+    .getByRole("button", { name: "智能体", exact: true })
+    .click();
+  await expect(list.locator(".task-row")).toHaveCount(0);
+  await page
+    .getByRole("group", { name: "事项负责人", exact: true })
+    .getByRole("button", { name: "全部", exact: true })
+    .click();
   await page.getByRole("button", { name: "清除事项搜索" }).click();
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();
   await expect(draft).toHaveValue("这一条还没写完");
+});
+
+test("单页四层流、分栏详情、协作留言、完成回推、驳回改道、验收与底部折叠闭环", async ({
+  page,
+}) => {
+  const source = await PlatformClient.connect(
+    new HttpApplicationClient("http://127.0.0.1:65421"),
+  );
+  const suffix = randomUUID().slice(0, 8);
+  const prefix = `TEST 协同 ${suffix}`;
+  const projectId = randomUUID();
+  await source.createProject(`${prefix} 项目`, randomUUID(), projectId);
+
+  const humanTaskId = randomUUID();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: humanTaskId,
+    projectId,
+    title: `${prefix} 核对窗口`,
+    assigneeId: source.boot.actantId,
+  });
+  const redirectTaskId = randomUUID();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: redirectTaskId,
+    projectId,
+    title: `${prefix} 人工整理改道`,
+    assigneeId: source.boot.actantId,
+  });
+  const agentTaskId = randomUUID();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: agentTaskId,
+    projectId,
+    title: `${prefix} 自动巡检报告`,
+    assigneeId: "morphz-agent",
+    dependsOnIds: [humanTaskId],
+  });
+  const acceptReviewId = randomUUID();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: acceptReviewId,
+    projectId,
+    title: `${prefix} 待验收通过报告`,
+    assigneeId: "morphz-agent",
+  });
+  const rejectReviewId = randomUUID();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: rejectReviewId,
+    projectId,
+    title: `${prefix} 待打回修改报告`,
+    assigneeId: "morphz-agent",
+  });
+
+  const reviewedIds = new Set<string>();
+  await page.route("**/api/platform/tasks?*", async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as Array<{
+      id: string;
+      delivery?: string;
+      headVersion: {
+        delivery?: string;
+        runRequested?: number;
+        latestRun?: unknown;
+      };
+    }>;
+    for (const row of json) {
+      if (
+        (row.id === acceptReviewId || row.id === rejectReviewId) &&
+        !reviewedIds.has(row.id)
+      ) {
+        row.delivery = "ready";
+        row.headVersion.delivery = "ready";
+      }
+      if (row.id === agentTaskId) {
+        row.headVersion.runRequested = 1;
+        row.headVersion.latestRun = {
+          runNumber: 1,
+          taskRevision: 1,
+          threadId: "trace-mock-thread",
+          scheduleId: "sched-mock",
+          scheduleStatus: "dispatched",
+          threadStatus: "completed",
+          paused: false,
+          sourceStopped: false,
+          stopRequested: false,
+          controlPending: null,
+          bridgeError: "",
+          intervalSeconds: null,
+          hasSourceWatch: false,
+        };
+      }
+    }
+    await route.fulfill({ response, json });
+  });
+  await page.route(
+    `**/api/platform/tasks/${agentTaskId}/runtime`,
+    async (route) => {
+      await route.fulfill({
+        json: {
+          error: "",
+          approvalCount: 0,
+          blockers: [],
+          runs: [
+            {
+              run: 1,
+              artifactRevision: 1,
+              record: {
+                id: "sched-mock",
+                revision: 1,
+                thread_id: "trace-mock-thread",
+                status: "dispatched",
+                interval_seconds: null,
+              },
+              error: "",
+              paused: false,
+              sourceStopped: false,
+              controlRevision: 1,
+              hasSourceWatch: false,
+              controlPending: null,
+              stopRequested: false,
+              threadState: "completed",
+            },
+          ],
+        },
+      });
+    },
+  );
+  await page.route("**/api/executions?*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("artifactId") !== agentTaskId) {
+      await route.fulfill({
+        json: { jobs: [], approvals: [], limit: 100 },
+      });
+      return;
+    }
+    const threadId = url.searchParams.get("threadId") ?? "trace-mock-thread-8";
+    await route.fulfill({
+      json: {
+        jobs: [
+          {
+            id: `trace-job-${threadId}`,
+            revision: 1,
+            thread_id: threadId,
+            session_id: "test-session",
+            context_id: "test-context",
+            tool_name: "host_morphz",
+            target_id: "发送动态回复",
+            status: "succeeded",
+            created_at: "2026-12-13T03:35:08Z",
+            updated_at: "2026-12-13T03:35:09Z",
+          },
+        ],
+        approvals: [],
+        limit: 100,
+      },
+    });
+  });
+  page.on("response", (res) => {
+    if (res.url().endsWith("/api/platform/tasks/review") && res.ok()) {
+      const body = res.request().postDataJSON() as { taskId?: string };
+      if (body?.taskId) reviewedIds.add(body.taskId);
+    }
+  });
+
+  const list = await openTaskList(page, prefix);
+  // Workbench displays all 3 collaboration sections & permanent right-hand detail surface on ONE page
+  await expect(list.locator('[data-section-id="decision"]')).toContainText(
+    `${prefix} 待验收通过报告`,
+  );
+  await expect(list.locator('[data-section-id="decision"]')).toContainText(
+    `${prefix} 核对窗口`,
+  );
+  await expect(list.locator('[data-section-id="mine"]')).toContainText(
+    `${prefix} 人工整理改道`,
+  );
+  await expect(list.locator('[data-section-id="agent"]')).toContainText(
+    `${prefix} 自动巡检报告`,
+  );
+
+  // Desktop opens with right-pane detail already populated for the top decision task
+  const inspector = page.locator(".task-inspector-panel");
+  await expect(inspector).toBeVisible();
+  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+    `${prefix} 待验收通过报告`,
+  );
+
+  // Topbar focus switcher ("我的" vs "智能体" vs "全部") works cleanly
+  await page
+    .getByRole("group", { name: "事项负责人", exact: true })
+    .getByRole("button", { name: "我的", exact: true })
+    .click();
+  await expect(list.locator(`[data-task-id="${agentTaskId}"]`)).toHaveCount(0);
+  await page
+    .getByRole("group", { name: "事项负责人", exact: true })
+    .getByRole("button", { name: "全部", exact: true })
+    .click();
+  await expect(list.locator(`[data-task-id="${agentTaskId}"]`)).toBeVisible();
+
+  // Keyboard J / K moves active selection cleanly across items
+  await list.focus();
+  await list.press("j");
+  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+    `${prefix} 待打回修改报告`,
+  );
+  await list.press("k");
+  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+    `${prefix} 待验收通过报告`,
+  );
+
+  // 通过 -> moves out of review into bottom 已完成 drawer & persists delivery='accepted'
+  await list
+    .getByRole("button", {
+      name: `打开事项：${prefix} 待验收通过报告`,
+      exact: true,
+    })
+    .click();
+  await expect(inspector).toContainText("待验收");
+  await inspector.getByRole("button", { name: "通过", exact: true }).click();
+  const completedDrawer = list.locator(
+    'section[aria-label="已完成事项"]',
+  );
+  const completedToggle = list.getByRole("button", { name: /^已完成/ });
+  await expect(completedToggle).toBeVisible();
+  await completedToggle.click();
+  await expect(
+    completedDrawer.locator(`[data-task-id="${acceptReviewId}"]`),
+  ).toBeVisible();
+  const acceptedHead = await source.taskHead(acceptReviewId);
+  expect(acceptedHead.execution).toBe("completed");
+  expect(acceptedHead.headVersion.delivery).toBe("accepted");
+
+  // 退回修改 -> submits critique & commits review_reject in SQLite
+  await list
+    .getByRole("button", {
+      name: `打开事项：${prefix} 待打回修改报告`,
+      exact: true,
+    })
+    .click();
+  await inspector.getByRole("button", { name: "退回修改", exact: true }).click();
+  await inspector.getByLabel("修改意见").fill("请补充具体耗时数据");
+  await inspector.getByRole("button", { name: "确认退回", exact: true }).click();
+  await expect(inspector.locator(".task-detail-timeline")).toContainText(
+    "请补充具体耗时数据",
+  );
+  const rejectResponses = await source.allTaskResponses(rejectReviewId);
+  expect(rejectResponses.some((r) => r.kind === "review_reject")).toBe(true);
+
+  // Open humanTaskId in Detail Surface & ensure zero OS approval banners
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 核对窗口`, exact: true })
+    .click();
+  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+    `${prefix} 核对窗口`,
+  );
+  await expect(list.getByText(/处理确认/)).toHaveCount(0);
+
+  // Comment inside matter (ordinary comment must not display a milestone badge)
+  await inspector.getByLabel("事项留言输入").fill("先记录一条事项内补充留言");
+  await inspector.getByRole("button", { name: "发送事项留言" }).click();
+  await expect(inspector.locator(".task-detail-timeline")).toContainText(
+    "先记录一条事项内补充留言",
+  );
+  await expect(
+    inspector
+      .locator('.task-detail-event[data-response-kind="comment"]')
+      .locator(".task-detail-event-meta")
+      .getByText("留言", { exact: true }),
+  ).toHaveCount(0);
+
+  // Test snooze ("明天再处理") -> folds into bottom 已延后 drawer
+  await inspector.getByRole("button", { name: "明天再处理", exact: true }).click();
+  const snoozedDrawer = list.locator('section[aria-label="已延后事项"]');
+  const snoozedToggle = list.getByRole("button", { name: /^已延后/ });
+  await expect(snoozedToggle).toBeVisible();
+  await snoozedToggle.click();
+  await expect(
+    snoozedDrawer.locator(`[data-task-id="${humanTaskId}"]`),
+  ).toBeVisible();
+
+  // Complete with result ("提交结果")
+  await snoozedDrawer
+    .getByRole("button", { name: `打开事项：${prefix} 核对窗口`, exact: true })
+    .click();
+  await expect(inspector.getByRole("button", { name: "驳回", exact: true })).toBeVisible();
+  await inspector.getByRole("button", { name: "提交结果", exact: true }).click();
+  await inspector.getByLabel("结果说明").fill("确认今晚 22:00 发布");
+  await inspector.getByRole("button", { name: "确认提交", exact: true }).click();
+  await expect(inspector.locator(".task-detail-timeline")).toContainText(
+    "确认今晚 22:00 发布",
+  );
+
+  // Redirect human task to Agent ("转交智能体") -> moves from 我的事项 into 智能体 on the SAME page
+  // and shows "已转交" (NOT "已驳回") in the timeline!
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 人工整理改道`, exact: true })
+    .click();
+  await inspector.getByRole("button", { name: "转交智能体", exact: true }).click();
+  await inspector.getByLabel("转交说明").fill("改由智能体脚本自动生成");
+  await inspector.getByRole("button", { name: "确认转交", exact: true }).click();
+  await expect(
+    list.locator('[data-section-id="agent"]').locator(`[data-task-id="${redirectTaskId}"]`),
+  ).toBeVisible();
+  await expect(inspector.locator(".task-detail-timeline")).toContainText(
+    "已转交",
+  );
+  await expect(inspector.locator(".task-detail-timeline")).not.toContainText(
+    "已驳回",
+  );
+
+  // Switch between "详情" and "执行过程" (Mode B inline panel) inside inspector
+  const multiRuns = Array.from({ length: 8 }, (_, idx) => {
+    const runNumber = 8 - idx;
+    return {
+      runNumber,
+      taskRevision: 1,
+      threadId: `trace-mock-thread-${runNumber}`,
+      scheduleId: `sched-mock-${runNumber}`,
+      modelAlias: "gpt-test",
+      reasoningEffort: null,
+      scheduleStatus: runNumber === 8 ? "dispatched" : "completed",
+      threadStatus: (runNumber === 8 ? "open" : "completed") as
+        | "open"
+        | "completed",
+      notBefore: null,
+      intentPreview: `第 ${runNumber} 轮说明`,
+    };
+  });
+  await page.route(
+    `**/api/platform/tasks/${agentTaskId}/run-trace*`,
+    async (route) => {
+      const url = new URL(route.request().url());
+      const requestedRun = Number(url.searchParams.get("runNumber") ?? "8");
+      const activeRun =
+        multiRuns.find((r) => r.runNumber === requestedRun) ?? multiRuns[0]!;
+      await route.fulfill({
+        json: {
+          taskId: agentTaskId,
+          runNumber: activeRun.runNumber,
+          threadId: activeRun.threadId,
+          title: `脚本自动化生成 · 轮次 ${activeRun.runNumber}`,
+          runs: multiRuns,
+          steps: [
+            {
+              kind: "trigger",
+              id: `s1-${activeRun.runNumber}`,
+              sequence: 1,
+              createdAt: "2026-12-13T03:35:00Z",
+              label: "转交智能体",
+              summary: "改由智能体脚本自动生成",
+              detail: "改由智能体脚本自动生成",
+            },
+            {
+              kind: "observation",
+              id: `s2-${activeRun.runNumber}`,
+              sequence: 2,
+              createdAt: "2026-12-13T03:35:05Z",
+              text: "已确认事项说明与脚本入口。",
+            },
+            {
+              kind: "action",
+              id: `s3-${activeRun.runNumber}`,
+              sequence: 3,
+              createdAt: "2026-12-13T03:35:08Z",
+              text: "在事项动态中同步进展",
+              meta: "发送动态回复",
+            },
+            {
+              kind: "silent_end",
+              id: `s4-${activeRun.runNumber}`,
+              sequence: 4,
+              createdAt: "2026-12-13T03:35:10Z",
+              text: "已通过事项动态完成回复，本轮静默结束（不打扰主对话）",
+            },
+          ],
+          nextBeforeSequence: null,
+          truncated: false,
+        },
+      });
+    },
+  );
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 自动巡检报告`, exact: true })
+    .click();
+  await inspector.getByRole("button", { name: "查看执行记录", exact: true }).click();
+  const traceView = inspector.getByRole("region", { name: "事项执行过程" });
+  await expect(traceView).toContainText("第 8 轮执行");
+  await expect(traceView).toContainText("脚本自动化生成");
+  await expect(traceView).toContainText("已确认事项说明与脚本入口。");
+  await expect(traceView).toContainText("在事项动态中同步进展");
+  await expect(traceView).toContainText("发送动态回复");
+  // Unified waveform SVG renders for running state instead of old pulse dot
+  await expect(
+    traceView.locator(".task-trace-head .execution-running-signal"),
+  ).toBeVisible();
+  // Completed historical tabs do not falsely show "执行中"
+  for (let n = 1; n <= 7; n++) {
+    await expect(
+      traceView.getByRole("tab", { name: `第 ${n} 轮` }),
+    ).not.toContainText("执行中");
+  }
+  // Runs bar never overflows inspector panel width
+  const barOverflow = await inspector.evaluate((panelEl) => {
+    const bar = panelEl.querySelector(".task-trace-runs-bar");
+    if (!bar) return null;
+    return {
+      barRight: bar.getBoundingClientRect().right,
+      panelRight: panelEl.getBoundingClientRect().right,
+    };
+  });
+  expect(barOverflow).not.toBeNull();
+  expect(barOverflow!.barRight).toBeLessThanOrEqual(
+    barOverflow!.panelRight + 1,
+  );
+  // Quick-jump select switches cleanly to run 1
+  const quickSelect = traceView.getByLabel("快速跳转执行轮次");
+  await expect(quickSelect).toBeVisible();
+  await quickSelect.selectOption("1");
+  await expect(traceView).toContainText("第 1 轮执行");
+  await expect(traceView).toContainText("已结束");
+  await expect(traceView.locator(".task-trace-live-step")).toHaveCount(0);
+  // Raw tool execution details fold cleanly behind summary when narrative steps exist
+  const foldSummary = traceView.getByText(/原始工具调用明细/);
+  await expect(foldSummary).toBeVisible();
+  await expect(traceView.locator(".execution-job")).toBeHidden();
+  await foldSummary.click();
+  await expect(traceView.locator(".execution-job")).toBeVisible();
+
+  await expect(list.locator('[data-section-id="agent"]')).toBeVisible();
+  await inspector.getByRole("button", { name: "返回事项详情", exact: true }).click();
+  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+    `${prefix} 自动巡检报告`,
+  );
+
+  // Check Version & History entry opens full ArtifactEditor
+  await inspector
+    .getByRole("button", { name: `版本与历史：${prefix} 自动巡检报告` })
+    .click();
+  await expect(page.locator(".task-paper")).toBeVisible();
+});
+
+test("详情页支持设置精确到分钟的截止时间与智能体定时触发", async ({
+  page,
+}) => {
+  const source = await PlatformClient.connect(
+    new HttpApplicationClient("http://127.0.0.1:65421"),
+  );
+  const suffix = randomUUID().slice(0, 8);
+  const prefix = `TEST 定时截止 ${suffix}`;
+  const projectId = randomUUID();
+  await source.createProject(`${prefix} 项目`, randomUUID(), projectId);
+
+  const humanTaskId = randomUUID();
+  const agentTaskId = randomUUID();
+  const today = localDay();
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: humanTaskId,
+    projectId,
+    title: `${prefix} 人类精准截止`,
+    assigneeId: source.boot.actantId,
+    dueDate: today,
+  });
+  await source.createTask({
+    commandId: randomUUID(),
+    taskId: agentTaskId,
+    projectId,
+    title: `${prefix} 智能体定时执行`,
+    assigneeId: "morphz-agent",
+  });
+
+  const list = await openTaskList(page, prefix);
+  await expect(list.locator(".task-row")).toHaveCount(2, { timeout: 15_000 });
+
+  // 1. 人类事项设置精确截止时刻 06:40 并验证列表展示与刷新回显
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 人类精准截止`, exact: true })
+    .click();
+  const inspector = page.getByRole("complementary", { name: /^事项详情：/ });
+  const dueTimeInput = inspector.getByLabel("详情页截止时间");
+  await dueTimeInput.fill("06:40");
+  await expect(
+    list
+      .locator(`[data-task-id="${humanTaskId}"]`)
+      .getByText("今天 06:40"),
+  ).toBeVisible();
+
+  // 2. 智能体事项设置未来定时触发时间 + 重复周期，验证按钮切换为「安排定时执行」
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 智能体定时执行`, exact: true })
+    .click();
+  const scheduleInput = inspector.getByLabel("详情页定时触发时间");
+  const repeatSelect = inspector.getByLabel("详情页重复周期");
+  const futureDt = new Date(Date.now() + 2 * 3600_000);
+  const futureLocal = `${futureDt.getFullYear()}-${String(futureDt.getMonth() + 1).padStart(2, "0")}-${String(futureDt.getDate()).padStart(2, "0")}T${String(futureDt.getHours()).padStart(2, "0")}:${String(futureDt.getMinutes()).padStart(2, "0")}`;
+  await scheduleInput.fill(futureLocal);
+  await repeatSelect.selectOption("3600");
+  await expect(
+    inspector.getByRole("button", { name: "安排定时执行", exact: true }),
+  ).toBeVisible();
+  await expect(
+    list.locator(`[data-task-id="${agentTaskId}"]`).getByText(/每小时/),
+  ).toBeVisible();
+
+  await page.reload();
+  await page.getByLabel("搜索事项").filter({ visible: true }).fill(prefix);
+  await expect(
+    list
+      .locator(`[data-task-id="${humanTaskId}"]`)
+      .getByText("今天 06:40"),
+  ).toBeVisible();
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 智能体定时执行`, exact: true })
+    .click();
+  await expect(inspector.getByLabel("详情页定时触发时间")).toHaveValue(
+    futureLocal,
+  );
+  await expect(inspector.getByLabel("详情页重复周期")).toHaveValue("3600");
 });

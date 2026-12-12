@@ -544,14 +544,35 @@ function appView(row: AppViewRow): ApplicationInstance {
     updatedAt: row.updated_at,
   });
 }
+export type TaskRunSummary = {
+  runNumber: number;
+  taskRevision: number;
+  scheduleStatus:
+    | "queued"
+    | "paused"
+    | "dispatched"
+    | "completed"
+    | "cancelled";
+  threadStatus: "open" | "completed" | "failed" | "cancelled" | null;
+  intervalSeconds: number | null;
+  paused: boolean;
+  stopRequested: boolean;
+  sourceStopped: boolean;
+  controlPending: "pause" | "resume" | "cancel" | null;
+  bridgeError: string;
+};
 export type TaskRow = {
   task_id: string;
   project_id: string;
   title: string;
   description: string;
   assignee_id: string;
+  assignment: "proposed" | "accepted" | "declined";
   execution: string;
+  delivery: "none" | "ready" | "accepted";
   due_date: string | null;
+  scheduled_for: string | null;
+  snooze_until: string | null;
   order_rank: number;
   revision: number;
   updated_at: string;
@@ -561,19 +582,39 @@ export type TaskRow = {
 export type TaskListRow = TaskRow & {
   created_by_principal_id: string;
   created_by_actant_id: string;
+  origin_conversation_id: string | null;
+  origin_project_id: string | null;
+  origin_thread_id: string | null;
+  source_body: string | null;
   created_at: string;
   head_version: TaskVersionRow;
+  latest_run: TaskRunSummary | null;
+  downstream_blocking_count: number;
+  response_count: number;
 };
 export type TaskCountSummary = {
   projectId: string;
   total: number;
   pending: number;
   mineOpen: number;
+  actionableOpen: number;
+  reviewReady: number;
+  delegatedOpen: number;
   latestActivityAt: string;
 };
 export type TaskListFilter = {
   /** Resolved from the trusted actor, never a caller-supplied principal ID. */
   owner?: "mine" | "human" | "agent" | "all";
+  view?: "actionable" | "delegated" | "all";
+  execution?:
+    | "open"
+    | "planned"
+    | "active"
+    | "waiting"
+    | "completed"
+    | "cancelled"
+    | "all";
+  includeSnoozed?: boolean;
   query?: string;
 };
 export type ConversationRow = {
@@ -648,6 +689,8 @@ export type TaskVersionRow = {
   reasoning_effort: string | null;
   legacy_priority: "low" | "normal" | "high";
   due_date: string | null;
+  scheduled_for: string | null;
+  snooze_until: string | null;
   assignment: "proposed" | "accepted" | "declined";
   execution: "planned" | "active" | "waiting" | "completed" | "cancelled";
   delivery: "none" | "ready" | "accepted";
@@ -661,6 +704,13 @@ export type TaskVersionRow = {
   depends_on_ids: string[];
   watch_source_ids: string[];
 };
+export type TaskResponseKind =
+  | "result"
+  | "comment"
+  | "decline_redirect"
+  | "review_accept"
+  | "review_reject"
+  | "agent_update";
 export type NotificationCandidateRow = {
   task_id: string;
   title: string;
@@ -679,6 +729,7 @@ export type TaskResponseRow = {
   response_id: string;
   task_id: string;
   task_revision: number;
+  kind: TaskResponseKind;
   body: string;
   author_principal_id: string;
   author_actant_id: string;
@@ -866,6 +917,61 @@ function validTaskAgentSettings(request: {
         request.everySeconds <= 31536000))
   );
 }
+function validIsoDay(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m! - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+function validIsoTimestamp(value: string) {
+  return (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) &&
+    !Number.isNaN(Date.parse(value))
+  );
+}
+function validTaskScheduleDates(request: {
+  dueDate?: string | null;
+  scheduledFor?: string | null;
+  snoozeUntil?: string | null;
+}) {
+  return (
+    (request.dueDate == null ||
+      validIsoDay(request.dueDate) ||
+      validIsoTimestamp(request.dueDate)) &&
+    (request.scheduledFor == null || validIsoDay(request.scheduledFor)) &&
+    (request.snoozeUntil == null || validIsoTimestamp(request.snoozeUntil))
+  );
+}
+function taskSelectColumns(prefix = "") {
+  const p = prefix ? `${prefix}.` : "";
+  return [
+    `${p}task_id`,
+    `${p}project_id`,
+    `${p}title`,
+    `${p}description`,
+    `${p}assignee_id`,
+    `${p}assignment`,
+    `${p}execution`,
+    `${p}delivery`,
+    `${p}due_date`,
+    `${p}scheduled_for`,
+    `${p}snooze_until`,
+    `${p}order_rank`,
+    `${p}revision`,
+    `${p}updated_at`,
+    `${p}created_by_principal_id`,
+    `${p}created_by_actant_id`,
+    `${p}origin_conversation_id`,
+    `${p}origin_project_id`,
+    `${p}origin_thread_id`,
+    `${p}source_body`,
+    `${p}created_at`,
+  ].join(",");
+}
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -971,6 +1077,38 @@ export class PlatformStore {
         throw new PlatformStorageError("forbidden", "事项执行来源已变化。");
     }
     return actor;
+  }
+
+  /** Human decision operations (such as completion/reopen or accepting/reviewing
+   * delivered work) are permitted either directly by the Human or by an Agent
+   * acting on a verified foreground Human input (`runtimeInputId && !runtimeTaskRun`).
+   * Autonomous background runs (`runtimeTaskRun`) can never self-approve or
+   * self-complete. */
+  private async resolveForegroundHumanDecisionActant(
+    actor: ResolvedActor,
+  ): Promise<string> {
+    if (actor.kind === "human") {
+      await this.assertHumanTaskActor(actor);
+      return actor.actantId;
+    }
+    if (
+      actor.kind === "agent" &&
+      actor.runtimeInputId !== null &&
+      !actor.runtimeTaskRun &&
+      actor.initiatingHumanActantId
+    ) {
+      const human = await this.capabilities.resolveActant({
+        tenantId: actor.tenantId,
+        actantId: actor.initiatingHumanActantId,
+      });
+      if (!human || human.kind !== "human" || human.principalId !== actor.principalId)
+        throw new PlatformStorageError("forbidden", "当前发起人身份已失效。");
+      return actor.initiatingHumanActantId;
+    }
+    throw new PlatformStorageError(
+      "forbidden",
+      "后台自动执行不能自行确认完成或验收，需要用户在对话或界面中明确确认。",
+    );
   }
 
   private async assertHumanTaskActor(actor: ResolvedActor) {
@@ -3095,6 +3233,8 @@ export class PlatformStore {
         "56d23dce974a4ed831b424985a87014ad98113d4cc42262b808f4d9061ab269a";
       const v14SchemaSha256 =
         "69621c9d8c9478f2337f974146cc8e6ccfb86ecc31296d95b579ecf878f9cb02";
+      const v15SchemaSha256 =
+        "f5f66d000d44b700ec504d13421928d487d783170a0852e52224fae7f9aebba7";
       if (versions.length > 1)
         throw new PlatformStorageError(
           "conflict",
@@ -3129,7 +3269,8 @@ export class PlatformStore {
           version !== 12 &&
           version !== 13 &&
           version !== 14 &&
-          version !== 15
+          version !== 15 &&
+          version !== 16
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3164,7 +3305,8 @@ export class PlatformStore {
           (version === 12 && installedHash !== v12SchemaSha256) ||
           (version === 13 && installedHash !== v13SchemaSha256) ||
           (version === 14 && installedHash !== v14SchemaSha256) ||
-          (version === 15 && installedHash !== schemaSha256)
+          (version === 15 && installedHash !== v15SchemaSha256) ||
+          (version === 16 && installedHash !== schemaSha256)
         )
           throw new PlatformStorageError(
             "conflict",
@@ -3392,7 +3534,39 @@ export class PlatformStore {
           await q.exec(platformSchemaSql.slice(begin, end));
           await q.change(
             "UPDATE platform_schema_version SET version=15,schema_sha256=? WHERE version=14 AND schema_sha256=?",
-            [schemaSha256, v14SchemaSha256],
+            [v15SchemaSha256, v14SchemaSha256],
+          );
+        }
+        if (version < 16) {
+          const begin = platformSchemaSql.indexOf(
+            "-- BEGIN tasks-collaboration-v16",
+          );
+          const end = platformSchemaSql.indexOf(
+            "-- END tasks-collaboration-v16",
+            begin,
+          );
+          if (begin < 0 || end < begin)
+            throw new PlatformStorageError(
+              "conflict",
+              "事项协作存储迁移定义不完整。",
+            );
+          await q.exec(`
+            ALTER TABLE tasks ADD COLUMN assignment TEXT NOT NULL DEFAULT 'proposed' CHECK (assignment IN ('proposed','accepted','declined'));
+            ALTER TABLE tasks ADD COLUMN delivery TEXT NOT NULL DEFAULT 'none' CHECK (delivery IN ('none','ready','accepted'));
+            ALTER TABLE tasks ADD COLUMN scheduled_for TEXT;
+            ALTER TABLE tasks ADD COLUMN snooze_until TEXT;
+            ALTER TABLE tasks ADD COLUMN origin_thread_id TEXT;
+            ALTER TABLE task_versions ADD COLUMN scheduled_for TEXT;
+            ALTER TABLE task_versions ADD COLUMN snooze_until TEXT;
+            ALTER TABLE task_responses ADD COLUMN kind TEXT NOT NULL DEFAULT 'result' CHECK (kind IN ('result','comment','decline_redirect','review_accept','review_reject','agent_update'));
+          `);
+          await q.change(
+            "UPDATE tasks SET assignment=COALESCE((SELECT v.assignment FROM task_versions v WHERE v.tenant_id=tasks.tenant_id AND v.task_id=tasks.task_id AND v.revision=tasks.revision),'proposed'),delivery=COALESCE((SELECT v.delivery FROM task_versions v WHERE v.tenant_id=tasks.tenant_id AND v.task_id=tasks.task_id AND v.revision=tasks.revision),'none')",
+          );
+          await q.exec(platformSchemaSql.slice(begin, end));
+          await q.change(
+            "UPDATE platform_schema_version SET version=16,schema_sha256=? WHERE version=15 AND schema_sha256=?",
+            [schemaSha256, v15SchemaSha256],
           );
         }
         try {
@@ -3411,7 +3585,7 @@ export class PlatformStore {
         );
       await q.exec(platformSchemaSql);
       await q.change(
-        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(15,?)",
+        "INSERT INTO platform_schema_version(version,schema_sha256) VALUES(16,?)",
         [schemaSha256],
       );
     });
@@ -4899,7 +5073,7 @@ export class PlatformStore {
        FROM tasks t JOIN task_versions v ON v.tenant_id=t.tenant_id AND v.task_id=t.task_id AND v.revision=t.revision
        LEFT JOIN task_responses r ON r.tenant_id=t.tenant_id AND r.task_id=t.task_id AND r.response_id=(
          SELECT candidate.response_id FROM task_responses candidate JOIN task_versions source ON source.tenant_id=candidate.tenant_id AND source.task_id=candidate.task_id AND source.revision=candidate.task_revision
-         WHERE candidate.tenant_id=t.tenant_id AND candidate.task_id=t.task_id AND candidate.author_actant_id=t.assignee_id AND t.execution='completed' AND source.description=t.description
+         WHERE candidate.tenant_id=t.tenant_id AND candidate.task_id=t.task_id AND candidate.kind='result' AND candidate.author_actant_id=t.assignee_id AND t.execution='completed' AND source.description=t.description
            AND NOT EXISTS(SELECT 1 FROM task_versions changed WHERE changed.tenant_id=t.tenant_id AND changed.task_id=t.task_id AND changed.revision>candidate.task_revision AND changed.revision<=t.revision AND (changed.execution<>'completed' OR changed.assignee_id<>t.assignee_id OR changed.description<>source.description))
          ORDER BY candidate.created_at DESC,candidate.response_id DESC LIMIT 1)
        LEFT JOIN task_run_links l ON l.tenant_id=t.tenant_id AND l.task_id=t.task_id AND l.run_number=v.run_requested
@@ -5174,6 +5348,215 @@ export class PlatformStore {
     };
   }
 
+  private async assertPriorTaskRunSettledInTransaction(
+    q: Query,
+    tenantId: string,
+    taskId: string,
+    previousRunRequested: number,
+    priorRuntime?: PriorRuntimeObservation,
+  ) {
+    if (previousRunRequested === 0) {
+      if (priorRuntime)
+        throw new PlatformStorageError("invalid", "该事项没有上一轮执行。");
+      return;
+    }
+    const withdrawn = await q.all(
+      "SELECT 1 AS withdrawn FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='task.run_withdrawn'",
+      [
+        tenantId,
+        `task_stop_${fingerprint([tenantId, taskId, previousRunRequested]).slice(0, 40)}`,
+      ],
+    );
+    const prior = (
+      await q.all<{
+        runtime_session_id: string;
+        runtime_schedule_id: string;
+        runtime_thread_id: string;
+        request_interval_seconds: number | string | null;
+        bridge_source_stopped: number | string;
+        bridge_stop_requested: number | string;
+      }>(
+        "SELECT runtime_session_id,runtime_schedule_id,runtime_thread_id,request_interval_seconds,bridge_source_stopped,bridge_stop_requested FROM task_run_links WHERE tenant_id=? AND task_id=? AND run_number=?",
+        [tenantId, taskId, previousRunRequested],
+      )
+    )[0];
+    const observed = priorRuntime;
+    const sourceWatchOpen = prior
+      ? await this.taskRunSourceWatchOpen(
+          q,
+          tenantId,
+          taskId,
+          previousRunRequested,
+          Number(prior.bridge_source_stopped) === 1,
+        )
+      : false;
+    if (
+      !withdrawn.length &&
+      (!prior ||
+        sourceWatchOpen ||
+        observed?.source !== "runtime" ||
+        prior.runtime_session_id !== observed.runtime.sessionId ||
+        prior.runtime_schedule_id !== observed.runtime.scheduleId ||
+        prior.runtime_thread_id !== observed.runtime.threadId ||
+        Number(prior.bridge_stop_requested) === 1 ||
+        (!["completed", "cancelled"].includes(observed.schedule.status) &&
+          !(
+            observed.schedule.status === "dispatched" &&
+            prior.request_interval_seconds === null &&
+            observed.schedule.intervalSeconds === null
+          )) ||
+        !["completed", "failed", "cancelled"].includes(
+          observed.thread.lifecycle,
+        ))
+    )
+      throw new PlatformStorageError(
+        "conflict",
+        "上一轮执行尚未由 Runtime 确认结束。",
+      );
+  }
+
+  /** Shared atomic task-run admission writer used by requestTaskRun,
+   * decline_redirect, and review request_changes while holding the task lock. */
+  private async admitTaskRunInTransaction(
+    q: Query,
+    actor: ResolvedActor,
+    params: {
+      taskId: string;
+      projectId: string;
+      expectedRevision: number;
+      previous: TaskVersionRow;
+      humanActantId: string;
+      sessionId: string;
+      intent: string;
+      modelAlias: string | null;
+      reasoningEffort: string | null;
+      notBefore: string;
+      intervalSeconds: number | null;
+      watchSourceSignature: string;
+      now: string;
+      assigneeId?: string;
+      snoozeUntil?: string | null;
+      expectedAssigneeId?: string;
+    },
+  ): Promise<TaskRunAdmission> {
+    const historicalRun = (
+      await q.all<{ run_number: number | string | null }>(
+        "SELECT MAX(run_requested) AS run_number FROM task_versions WHERE tenant_id=? AND task_id=?",
+        [actor.tenantId, params.taskId],
+      )
+    )[0]?.run_number;
+    const runNumber =
+      Math.max(
+        params.previous.run_requested,
+        historicalRun === null || historicalRun === undefined
+          ? 0
+          : safeInteger(historicalRun, "历史执行序号"),
+      ) + 1;
+    const taskRevision = params.expectedRevision + 1;
+    const runKey = fingerprint([
+      actor.tenantId,
+      params.taskId,
+      runNumber,
+    ]).slice(0, 40);
+    const eventId = `task_run_${runKey}`;
+    const scheduleId = `task_${runKey}`;
+    const admission = taskRunAdmissionSchema.parse({
+      eventId,
+      tenantId: actor.tenantId,
+      taskId: params.taskId,
+      projectId: params.projectId,
+      runNumber,
+      taskRevision,
+      principalId: actor.principalId,
+      humanActantId: params.humanActantId,
+      sourceInputId: actor.runtimeInputId,
+      sessionId: params.sessionId,
+      request: {
+        id: scheduleId,
+        intent: params.intent,
+        model_alias: params.modelAlias ?? null,
+        reasoning_effort: params.reasoningEffort ?? null,
+        not_before: params.notBefore,
+        interval_seconds: params.intervalSeconds ?? null,
+        dependency_thread_ids: [],
+      },
+      sourceSignature: params.watchSourceSignature,
+      watchSourceIds: params.previous.watch_source_ids,
+    });
+    if (
+      new Set(admission.request.dependency_thread_ids).size !==
+      admission.request.dependency_thread_ids.length
+    )
+      throw new PlatformStorageError(
+        "invalid",
+        "执行依赖或关注来源基线无效。",
+      );
+    const nextAssigneeId = params.assigneeId ?? params.previous.assignee_id;
+    const nextSnoozeUntil =
+      params.snoozeUntil === undefined
+        ? params.previous.snooze_until
+        : params.snoozeUntil;
+    const assigneeClause = params.expectedAssigneeId
+      ? " AND assignee_id=?"
+      : "";
+    const changed = await q.change(
+      `UPDATE tasks SET assignee_id=?,assignment='accepted',execution='waiting',delivery='none',snooze_until=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND project_id=?${assigneeClause}`,
+      [
+        nextAssigneeId,
+        nextSnoozeUntil,
+        params.now,
+        actor.tenantId,
+        params.taskId,
+        params.expectedRevision,
+        params.projectId,
+        ...(params.expectedAssigneeId ? [params.expectedAssigneeId] : []),
+      ],
+    );
+    if (changed !== 1)
+      throw new PlatformStorageError("conflict", "事项已变化，请重新读取。");
+    await this.insertTaskVersion(q, actor.tenantId, {
+      ...params.previous,
+      assignee_id: nextAssigneeId,
+      revision: taskRevision,
+      assignment: "accepted",
+      execution: "waiting",
+      delivery: "none",
+      snooze_until: nextSnoozeUntil,
+      run_requested: runNumber,
+      model_id: admission.request.model_alias,
+      reasoning_effort: admission.request.reasoning_effort,
+      not_before: admission.request.not_before,
+      every_seconds: admission.request.interval_seconds,
+      author_principal_id: actor.principalId,
+      author_actant_id: actor.actantId,
+      created_at: params.now,
+    });
+    await q.change(
+      "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'task',?,?,'task.run_requested',?,?)",
+      [
+        actor.tenantId,
+        eventId,
+        params.taskId,
+        taskRevision,
+        JSON.stringify(admission),
+        params.now,
+      ],
+    );
+    if (!params.previous.depends_on_ids.length)
+      await q.change(
+        "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'task',?,?,'task.run_prepared',?,?)",
+        [
+          actor.tenantId,
+          taskPreparationEventId(eventId),
+          params.taskId,
+          taskRevision,
+          JSON.stringify({ admission, prerequisites: [] }),
+          params.now,
+        ],
+      );
+    return admission;
+  }
+
   /** A new Runtime Schedule cannot be POSTed before this transaction commits.
    * The outbox event is the durable admission, including the exact request to
    * retry after a lost acknowledgement. The trusted Host supplies a Session
@@ -5365,177 +5748,36 @@ export class PlatformStore {
         if (priorRuntime)
           throw new PlatformStorageError("invalid", "该事项没有上一轮执行。");
       } else {
-        const withdrawn = await q.all(
-          "SELECT 1 AS withdrawn FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='task.run_withdrawn'",
-          [
-            actor.tenantId,
-            `task_stop_${fingerprint([actor.tenantId, request.taskId, previous.run_requested]).slice(0, 40)}`,
-          ],
-        );
-        const prior = (
-          await q.all<{
-            runtime_session_id: string;
-            runtime_schedule_id: string;
-            runtime_thread_id: string;
-            request_interval_seconds: number | string | null;
-            bridge_source_stopped: number | string;
-            bridge_stop_requested: number | string;
-          }>(
-            "SELECT runtime_session_id,runtime_schedule_id,runtime_thread_id,request_interval_seconds,bridge_source_stopped,bridge_stop_requested FROM task_run_links WHERE tenant_id=? AND task_id=? AND run_number=?",
-            [actor.tenantId, request.taskId, previous.run_requested],
-          )
-        )[0];
-        const observed = priorRuntime;
-        const sourceWatchOpen = prior
-          ? await this.taskRunSourceWatchOpen(
-              q,
-              actor.tenantId,
-              request.taskId,
-              previous.run_requested,
-              Number(prior.bridge_source_stopped) === 1,
-            )
-          : false;
-        if (
-          !withdrawn.length &&
-          (!prior ||
-            sourceWatchOpen ||
-            observed?.source !== "runtime" ||
-            prior.runtime_session_id !== observed.runtime.sessionId ||
-            prior.runtime_schedule_id !== observed.runtime.scheduleId ||
-            prior.runtime_thread_id !== observed.runtime.threadId ||
-            Number(prior.bridge_stop_requested) === 1 ||
-            (!["completed", "cancelled"].includes(observed.schedule.status) &&
-              !(
-                observed.schedule.status === "dispatched" &&
-                prior.request_interval_seconds === null &&
-                Number(prior.bridge_source_stopped) === 1
-              )) ||
-            !["completed", "failed", "cancelled"].includes(
-              observed.thread.lifecycle,
-            ))
-        )
-          throw new PlatformStorageError(
-            "conflict",
-            "上一轮执行尚未由 Runtime 确认结束。",
-          );
-      }
-      // Reassignment clears the current execution selection, not its immutable
-      // history. Allocate while holding the task row lock so a new owner can
-      // never reuse an earlier admission/Schedule ID, even after withdrawal or
-      // a lost POST acknowledgement (which need not have a task_run_link yet).
-      const historicalRun = (
-        await q.all<{ run_number: number | string | null }>(
-          "SELECT MAX(run_requested) AS run_number FROM task_versions WHERE tenant_id=? AND task_id=?",
-          [actor.tenantId, request.taskId],
-        )
-      )[0]?.run_number;
-      const runNumber =
-        Math.max(
+        await this.assertPriorTaskRunSettledInTransaction(
+          q,
+          actor.tenantId,
+          request.taskId,
           previous.run_requested,
-          historicalRun === null || historicalRun === undefined
-            ? 0
-            : safeInteger(historicalRun, "历史执行序号"),
-        ) + 1;
-      const taskRevision = request.expectedRevision + 1;
-      // The Runtime Schedule root must resolve to this immutable admission
-      // even before the Host has received and confirmed its POST response.
-      // Both IDs derive from the same task/run identity but remain distinct.
-      const runKey = fingerprint([
-        actor.tenantId,
-        request.taskId,
-        runNumber,
-      ]).slice(0, 40);
-      const eventId = `task_run_${runKey}`;
-      const scheduleId = `task_${runKey}`;
-      const admission = taskRunAdmissionSchema.parse({
-        eventId,
-        tenantId: actor.tenantId,
+          priorRuntime,
+        );
+      }
+      const admission = await this.admitTaskRunInTransaction(q, actor, {
         taskId: request.taskId,
         projectId: current.project_id,
-        runNumber,
-        taskRevision,
-        principalId: actor.principalId,
+        expectedRevision: request.expectedRevision,
+        previous,
         humanActantId,
-        sourceInputId: actor.runtimeInputId,
         sessionId: request.sessionId,
-        request: {
-          id: scheduleId,
-          intent: request.intent,
-          model_alias: request.modelAlias ?? null,
-          reasoning_effort: request.reasoningEffort ?? null,
-          not_before: request.notBefore,
-          interval_seconds: request.intervalSeconds ?? null,
-          dependency_thread_ids: [],
-        },
-        sourceSignature: JSON.stringify(versions),
-        watchSourceIds: previous.watch_source_ids,
+        intent: request.intent,
+        modelAlias: request.modelAlias ?? null,
+        reasoningEffort: request.reasoningEffort ?? null,
+        notBefore: request.notBefore ?? previous.not_before ?? now,
+        intervalSeconds: request.intervalSeconds ?? null,
+        watchSourceSignature: JSON.stringify(versions),
+        now,
       });
-      if (
-        new Set(admission.request.dependency_thread_ids).size !==
-        admission.request.dependency_thread_ids.length
-      )
-        throw new PlatformStorageError(
-          "invalid",
-          "执行依赖或关注来源基线无效。",
-        );
-      const changed = await q.change(
-        "UPDATE tasks SET execution='waiting',revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND project_id=?",
-        [
-          now,
-          actor.tenantId,
-          request.taskId,
-          request.expectedRevision,
-          current.project_id,
-        ],
-      );
-      if (changed !== 1)
-        throw new PlatformStorageError("conflict", "事项已变化，请重新读取。");
-      await this.insertTaskVersion(q, actor.tenantId, {
-        ...previous,
-        revision: taskRevision,
-        assignment: "accepted",
-        execution: "waiting",
-        delivery: "none",
-        run_requested: runNumber,
-        model_id: admission.request.model_alias,
-        reasoning_effort: admission.request.reasoning_effort,
-        not_before: admission.request.not_before,
-        every_seconds: admission.request.interval_seconds,
-        author_principal_id: actor.principalId,
-        author_actant_id: actor.actantId,
-        created_at: now,
-      });
-      await q.change(
-        "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'task',?,?,'task.run_requested',?,?)",
-        [
-          actor.tenantId,
-          eventId,
-          request.taskId,
-          taskRevision,
-          JSON.stringify(admission),
-          now,
-        ],
-      );
-      // A dependency-free request is already final in the admission transaction.
-      if (!previous.depends_on_ids.length)
-        await q.change(
-          "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'task',?,?,'task.run_prepared',?,?)",
-          [
-            actor.tenantId,
-            taskPreparationEventId(eventId),
-            request.taskId,
-            taskRevision,
-            JSON.stringify({ admission, prerequisites: [] }),
-            now,
-          ],
-        );
       await this.receipt(
         q,
         actor,
         request.commandId,
         hash,
         "request-task-run",
-        eventId,
+        admission.eventId,
         now,
       );
       return admission;
@@ -5584,6 +5826,59 @@ export class PlatformStore {
     }, "read");
   }
 
+  async pendingTaskFeedbackWakeups(
+    tenantId: string,
+    limit = 50,
+    afterEventId?: string,
+  ): Promise<TaskRunAdmission[]> {
+    requireId(tenantId, "租户标识");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new PlatformStorageError("invalid", "唤醒队列分页大小无效。");
+    if (afterEventId !== undefined) requireId(afterEventId, "唤醒队列游标");
+    return this.transaction(async (q) => {
+      const cursor = afterEventId
+        ? (
+            await q.all<{ created_at: string }>(
+              "SELECT created_at FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='task.feedback_wakeup'",
+              [tenantId, afterEventId],
+            )
+          )[0]
+        : undefined;
+      if (afterEventId && !cursor)
+        throw new PlatformStorageError("invalid", "唤醒队列游标不存在。");
+      const rows = await q.all<{ payload: string }>(
+        `SELECT payload FROM outbox WHERE tenant_id=? AND event_kind='task.feedback_wakeup' AND delivered_at IS NULL${cursor ? " AND (created_at>? OR (created_at=? AND event_id>?))" : ""} ORDER BY created_at,event_id LIMIT ?`,
+        cursor
+          ? [
+              tenantId,
+              cursor.created_at,
+              cursor.created_at,
+              afterEventId!,
+              limit,
+            ]
+          : [tenantId, limit],
+      );
+      return rows.map((row) =>
+        taskRunAdmissionSchema.parse(JSON.parse(row.payload)),
+      );
+    }, "read");
+  }
+
+  async confirmTaskFeedbackWakeup(
+    tenantId: string,
+    eventId: string,
+    now = new Date().toISOString(),
+  ): Promise<void> {
+    requireId(tenantId, "租户标识");
+    requireId(eventId, "唤醒事件标识");
+    await this.transaction(async (q) => {
+      await q.change(
+        "UPDATE outbox SET delivered_at=? WHERE tenant_id=? AND event_id=? AND event_kind='task.feedback_wakeup' AND delivered_at IS NULL",
+        [now, tenantId, eventId],
+      );
+    });
+  }
+
   /** Host-only lookup for a Runtime-verified Schedule root. This also works
    * while the Schedule POST is in flight: the admission was committed first,
    * and no scan or second provenance table is needed. It grants no authority
@@ -5600,6 +5895,35 @@ export class PlatformStore {
       throw new PlatformStorageError("not_found", "事项执行请求不存在。");
     const eventId = `task_run_${scheduleId.slice(5)}`;
     return this.transaction(async (q) => {
+      const wakeupRow = (
+        await q.all<{
+          aggregate_kind: string;
+          aggregate_id: string;
+          aggregate_revision: number | string;
+          event_kind: string;
+          payload: string;
+        }>(
+          "SELECT aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload FROM outbox WHERE tenant_id=? AND event_id=? AND event_kind='task.feedback_wakeup'",
+          [tenantId, eventId],
+        )
+      )[0];
+      if (wakeupRow) {
+        const admission = taskRunAdmissionSchema.parse(
+          JSON.parse(wakeupRow.payload),
+        );
+        if (
+          wakeupRow.aggregate_kind !== "task" ||
+          admission.tenantId !== tenantId ||
+          admission.eventId !== eventId ||
+          admission.taskId !== wakeupRow.aggregate_id ||
+          admission.taskRevision !==
+            safeInteger(wakeupRow.aggregate_revision, "事项唤醒版本") ||
+          admission.sessionId !== sessionId ||
+          admission.request.id !== scheduleId
+        )
+          throw new PlatformStorageError("not_found", "事项执行请求不存在。");
+        return admission;
+      }
       const admission = await this.taskRunAdmission(q, tenantId, eventId);
       if (
         !(await this.preparedTaskRun(
@@ -6736,8 +7060,17 @@ export class PlatformStore {
     requireId(taskId, "事项标识");
     return this.transaction(async (q) => {
       const row = (
-        await q.all<Omit<TaskListRow, "head_version"> & Row>(
-          "SELECT task_id,project_id,title,description,assignee_id,execution,due_date,order_rank,revision,updated_at,created_by_principal_id,created_by_actant_id,created_at FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<
+          Omit<
+            TaskListRow,
+            | "head_version"
+            | "latest_run"
+            | "downstream_blocking_count"
+            | "response_count"
+          > &
+            Row
+        >(
+          `SELECT ${taskSelectColumns()} FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL`,
           [actor.tenantId, taskId],
         )
       )[0];
@@ -6828,6 +7161,53 @@ export class PlatformStore {
         sessionId: link.runtime_session_id,
         scheduleId: link.runtime_schedule_id,
         threadId: link.runtime_thread_id,
+      };
+    }, "read");
+  }
+
+  /** Authorize and return bounded task run links plus the selected run for trace reads. */
+  async taskRunTraceScope(
+    access: PlatformActor,
+    taskId: string,
+    runNumber?: number,
+  ): Promise<{
+    projectId: string;
+    taskRevision: number;
+    runs: TaskRunLink[];
+    selected: TaskRunLink | null;
+  }> {
+    const actor = await this.authorize(access);
+    requireId(taskId, "事项标识");
+    if (
+      runNumber !== undefined &&
+      (!Number.isSafeInteger(runNumber) || runNumber < 1)
+    )
+      throw new PlatformStorageError("invalid", "执行序号无效。");
+    return this.transaction(async (q) => {
+      const task = (
+        await q.all<{ project_id: string; revision: number | string }>(
+          "SELECT project_id,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+          [actor.tenantId, taskId],
+        )
+      )[0];
+      if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
+      await this.assertProjectReader(q, actor, task.project_id);
+      const runs = await this.listTaskRunLinksQuery(q, actor.tenantId, taskId, {
+        limit: 20,
+      });
+      let selected: TaskRunLink | null = null;
+      if (runNumber !== undefined) {
+        selected = runs.find((link) => link.runNumber === runNumber) ?? null;
+        if (!selected)
+          throw new PlatformStorageError("not_found", "事项执行记录不存在。");
+      } else {
+        selected = runs[0] ?? null;
+      }
+      return {
+        projectId: task.project_id,
+        taskRevision: safeInteger(task.revision, "事项修订"),
+        runs,
+        selected,
       };
     }, "read");
   }
@@ -7478,6 +7858,9 @@ export class PlatformStore {
       case "create-task":
       case "revise-task":
       case "respond-task":
+      case "comment-task":
+      case "deliver-task":
+      case "review-task":
       case "set-task-completed":
       case "reorder-task":
       case "reorder-task-selection":
@@ -7526,6 +7909,41 @@ export class PlatformStore {
         "租户目录修订缺失，操作未提交。",
       );
     if (effects.includes("access")) markSqlAccessChanged(q);
+  }
+
+  private async agentHasPersonalCrossProjectScope(
+    q: Query,
+    actor: ResolvedActor,
+  ): Promise<boolean> {
+    if (
+      actor.kind !== "agent" ||
+      actor.runtimeTaskRun ||
+      !actor.scopeProjectId
+    )
+      return false;
+    const source = (
+      await q.all<{
+        kind: string;
+        archived_at: string | null;
+        deleted_at: string | null;
+      }>(
+        "SELECT kind,archived_at,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
+        [actor.tenantId, actor.scopeProjectId],
+      )
+    )[0];
+    return Boolean(
+      source &&
+        ["desk", "inbox", "dialogue"].includes(source.kind) &&
+        !source.archived_at &&
+        !source.deleted_at,
+    );
+  }
+
+  private equalAudienceConditions(tableAlias: string): [string, string] {
+    return [
+      `NOT EXISTS (SELECT 1 FROM project_members sm WHERE sm.tenant_id=${tableAlias}.tenant_id AND sm.project_id=? AND NOT EXISTS (SELECT 1 FROM project_members tm WHERE tm.tenant_id=${tableAlias}.tenant_id AND tm.project_id=${tableAlias}.project_id AND tm.principal_id=sm.principal_id))`,
+      `NOT EXISTS (SELECT 1 FROM project_members tm WHERE tm.tenant_id=${tableAlias}.tenant_id AND tm.project_id=${tableAlias}.project_id AND NOT EXISTS (SELECT 1 FROM project_members sm WHERE sm.tenant_id=${tableAlias}.tenant_id AND sm.project_id=? AND sm.principal_id=tm.principal_id))`,
+    ];
   }
 
   /** A personal conversation may address another project only when it has
@@ -8343,29 +8761,10 @@ export class PlatformStore {
       const conditions = ["p.tenant_id=?", "m.principal_id=?"];
       if (actor.kind === "agent") {
         await this.assertProjectReader(q, actor, actor.scopeProjectId!);
-        const source = (
-          await q.all<{
-            kind: string;
-            archived_at: string | null;
-            deleted_at: string | null;
-          }>(
-            "SELECT kind,archived_at,deleted_at FROM projects WHERE tenant_id=? AND project_id=?",
-            [actor.tenantId, actor.scopeProjectId!],
-          )
-        )[0];
-        if (
-          !actor.runtimeTaskRun &&
-          source &&
-          ["desk", "inbox", "dialogue"].includes(source.kind) &&
-          !source.archived_at &&
-          !source.deleted_at
-        ) {
+        if (await this.agentHasPersonalCrossProjectScope(q, actor)) {
           // Both set differences must be empty. This filters before LIMIT so
           // pagination cannot hide a matching project behind other audiences.
-          conditions.push(
-            "NOT EXISTS (SELECT 1 FROM project_members sm WHERE sm.tenant_id=p.tenant_id AND sm.project_id=? AND NOT EXISTS (SELECT 1 FROM project_members tm WHERE tm.tenant_id=p.tenant_id AND tm.project_id=p.project_id AND tm.principal_id=sm.principal_id))",
-            "NOT EXISTS (SELECT 1 FROM project_members tm WHERE tm.tenant_id=p.tenant_id AND tm.project_id=p.project_id AND NOT EXISTS (SELECT 1 FROM project_members sm WHERE sm.tenant_id=p.tenant_id AND sm.project_id=? AND sm.principal_id=tm.principal_id))",
-          );
+          conditions.push(...this.equalAudienceConditions("p"));
           values.push(actor.scopeProjectId!, actor.scopeProjectId!);
         } else {
           conditions.push("p.project_id=?");
@@ -9566,7 +9965,7 @@ export class PlatformStore {
     },
   ) {
     await q.change(
-      "INSERT INTO task_versions(tenant_id,task_id,revision,project_id,title,description,assignee_id,model_id,reasoning_effort,legacy_priority,due_date,assignment,execution,delivery,run_requested,not_before,every_seconds,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO task_versions(tenant_id,task_id,revision,project_id,title,description,assignee_id,model_id,reasoning_effort,legacy_priority,due_date,scheduled_for,snooze_until,assignment,execution,delivery,run_requested,not_before,every_seconds,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       [
         tenantId,
         version.task_id,
@@ -9579,6 +9978,8 @@ export class PlatformStore {
         version.reasoning_effort,
         version.legacy_priority,
         version.due_date,
+        version.scheduled_for,
+        version.snooze_until,
         version.assignment,
         version.execution,
         version.delivery,
@@ -9858,12 +10259,20 @@ export class PlatformStore {
     };
   }
 
-  /** Read the exact heads selected by one task page in two bounded queries.
-   * The page and versions share one read snapshot on both backends. */
+  /** Read the exact heads selected by one task page in bounded queries.
+   * The page, versions, and summaries share one read snapshot on both backends. */
   private async attachTaskHeads(
     q: Query,
     tenantId: string,
-    rows: Array<Omit<TaskListRow, "head_version">>,
+    rows: Array<
+      Omit<
+        TaskListRow,
+        | "head_version"
+        | "latest_run"
+        | "downstream_blocking_count"
+        | "response_count"
+      >
+    >,
   ): Promise<TaskListRow[]> {
     if (!rows.length) return [];
     const selected = `WITH selected(task_id,revision) AS (VALUES ${rows.map(() => "(?,CAST(? AS BIGINT))").join(",")})`;
@@ -9892,6 +10301,20 @@ export class PlatformStore {
       `${selected} SELECT r.task_id,r.revision,r.ref_kind,r.ref_id FROM selected s JOIN task_version_refs r ON r.tenant_id=? AND r.task_id=s.task_id AND r.revision=s.revision ORDER BY r.task_id,r.revision,r.ref_kind,r.ordinal`,
       [...parameters, tenantId],
     );
+    const blockingRows = await q.all<{
+      task_id: string;
+      cnt: number | string;
+    }>(
+      `${selected} SELECT r.ref_id AS task_id,COUNT(*) AS cnt FROM selected s JOIN task_version_refs r ON r.tenant_id=? AND r.ref_kind='dependency' AND r.ref_id=s.task_id JOIN tasks dep ON dep.tenant_id=r.tenant_id AND dep.task_id=r.task_id AND dep.revision=r.revision WHERE dep.deleted_at IS NULL AND dep.execution NOT IN ('completed','cancelled') GROUP BY r.ref_id`,
+      [...parameters, tenantId],
+    );
+    const responseRows = await q.all<{
+      task_id: string;
+      cnt: number | string;
+    }>(
+      `${selected} SELECT tr.task_id,COUNT(*) AS cnt FROM selected s JOIN task_responses tr ON tr.tenant_id=? AND tr.task_id=s.task_id GROUP BY tr.task_id`,
+      [...parameters, tenantId],
+    );
     const key = (taskId: string, revision: number) =>
       `${taskId}\u0000${revision}`;
     const refs = new Map<
@@ -9913,14 +10336,18 @@ export class PlatformStore {
       else throw new Error("事项版本引用类型无效。");
     }
     const heads = new Map<string, TaskVersionRow>();
+    const activeRuns: Array<{ taskId: string; runNumber: number }> = [];
     for (const version of versions) {
       const revision = safeInteger(version.revision, "事项修订");
       const id = key(version.task_id, revision);
       if (heads.has(id)) throw new Error("事项目录包含重复版本。");
+      const runRequested = safeInteger(version.run_requested, "执行轮次");
+      if (runRequested > 0)
+        activeRuns.push({ taskId: version.task_id, runNumber: runRequested });
       heads.set(id, {
         ...version,
         revision,
-        run_requested: safeInteger(version.run_requested, "执行轮次"),
+        run_requested: runRequested,
         every_seconds:
           version.every_seconds === null
             ? null
@@ -9932,6 +10359,56 @@ export class PlatformStore {
         }),
       });
     }
+    const latestRunByTask = new Map<string, TaskRunSummary>();
+    if (activeRuns.length) {
+      const runValues = `WITH active_runs(task_id,run_number) AS (VALUES ${activeRuns.map(() => "(?,CAST(? AS BIGINT))").join(",")})`;
+      const runParams: Scalar[] = activeRuns.flatMap((r) => [
+        r.taskId,
+        r.runNumber,
+      ]);
+      const links = await q.all<{
+        task_id: string;
+        run_number: number | string;
+        task_revision: number | string;
+        observed_schedule_status: TaskRunSummary["scheduleStatus"];
+        observed_thread_status: TaskRunSummary["threadStatus"];
+        observed_schedule_interval_seconds: number | string | null;
+        bridge_paused: number | string;
+        bridge_stop_requested: number | string;
+        bridge_source_stopped: number | string;
+        bridge_control_pending: TaskRunSummary["controlPending"];
+        bridge_error: string;
+      }>(
+        `${runValues} SELECT l.task_id,l.run_number,l.task_revision,l.observed_schedule_status,l.observed_thread_status,l.observed_schedule_interval_seconds,l.bridge_paused,l.bridge_stop_requested,l.bridge_source_stopped,l.bridge_control_pending,l.bridge_error FROM active_runs a JOIN task_run_links l ON l.tenant_id=? AND l.task_id=a.task_id AND l.run_number=a.run_number`,
+        [...runParams, tenantId],
+      );
+      for (const link of links) {
+        latestRunByTask.set(link.task_id, {
+          runNumber: safeInteger(link.run_number, "执行轮次"),
+          taskRevision: safeInteger(link.task_revision, "执行修订"),
+          scheduleStatus: link.observed_schedule_status,
+          threadStatus: link.observed_thread_status,
+          intervalSeconds:
+            link.observed_schedule_interval_seconds === null
+              ? null
+              : safeInteger(
+                  link.observed_schedule_interval_seconds,
+                  "执行周期",
+                ),
+          paused: Number(link.bridge_paused) === 1,
+          stopRequested: Number(link.bridge_stop_requested) === 1,
+          sourceStopped: Number(link.bridge_source_stopped) === 1,
+          controlPending: link.bridge_control_pending,
+          bridgeError: link.bridge_error,
+        });
+      }
+    }
+    const blockingMap = new Map(
+      blockingRows.map((r) => [r.task_id, safeInteger(r.cnt, "阻塞下游数量")]),
+    );
+    const responseMap = new Map(
+      responseRows.map((r) => [r.task_id, safeInteger(r.cnt, "回应数量")]),
+    );
     return rows.map((row) => {
       const head = heads.get(key(row.task_id, row.revision));
       if (
@@ -9940,7 +10417,13 @@ export class PlatformStore {
         (head.project_id !== null && head.project_id !== row.project_id)
       )
         throw new Error("事项目录与当前版本不一致，请重试。");
-      return { ...row, head_version: head };
+      return {
+        ...row,
+        head_version: head,
+        latest_run: latestRunByTask.get(row.task_id) ?? null,
+        downstream_blocking_count: blockingMap.get(row.task_id) ?? 0,
+        response_count: responseMap.get(row.task_id) ?? 0,
+      };
     });
   }
 
@@ -10050,6 +10533,12 @@ export class PlatformStore {
       notBefore?: string | null;
       everySeconds?: number | null;
       dueDate?: string;
+      scheduledFor?: string | null;
+      snoozeUntil?: string | null;
+      originConversationId?: string | null;
+      originProjectId?: string | null;
+      originThreadId?: string | null;
+      sourceBody?: string | null;
       resultIds?: string[];
       dependsOnIds?: string[];
       watchSourceIds?: string[];
@@ -10066,11 +10555,18 @@ export class PlatformStore {
       request.assigneeId,
     ])
       requireId(value, "事项标识");
+    if (request.originConversationId != null)
+      requireId(request.originConversationId, "来源对话标识");
+    if (request.originProjectId != null)
+      requireId(request.originProjectId, "来源项目标识");
+    if (request.originThreadId != null)
+      requireId(request.originThreadId, "来源线程标识");
     requireTitle(request.title);
     if (
       (request.description?.length ?? 0) > 30_000 ||
+      (request.sourceBody?.length ?? 0) > 30_000 ||
       !validTaskAgentSettings(request) ||
-      (request.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(request.dueDate))
+      !validTaskScheduleDates(request)
     )
       throw new PlatformStorageError("invalid", "事项描述或日期无效。");
     const now = request.now ?? new Date().toISOString();
@@ -10133,8 +10629,10 @@ export class PlatformStore {
       const nextRank = Number(rank ?? 0) + 1024;
       if (!Number.isSafeInteger(nextRank))
         throw new PlatformStorageError("conflict", "事项顺序已达到范围上限。");
+      const scheduledFor = request.scheduledFor ?? null;
+      const snoozeUntil = request.snoozeUntil ?? null;
       await q.change(
-        "INSERT INTO tasks(tenant_id,task_id,project_id,title,description,assignee_id,execution,due_date,order_rank,revision,created_by_principal_id,created_by_actant_id,origin_conversation_id,origin_project_id,source_body,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO tasks(tenant_id,task_id,project_id,title,description,assignee_id,assignment,execution,delivery,due_date,scheduled_for,snooze_until,order_rank,revision,created_by_principal_id,created_by_actant_id,origin_conversation_id,origin_project_id,origin_thread_id,source_body,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [
           actor.tenantId,
           request.taskId,
@@ -10142,15 +10640,20 @@ export class PlatformStore {
           request.title,
           request.description ?? "",
           request.assigneeId,
+          "proposed",
           "planned",
+          "none",
           request.dueDate ?? null,
+          scheduledFor,
+          snoozeUntil,
           nextRank,
           1,
           actor.principalId,
           actor.actantId,
-          null,
-          null,
-          null,
+          request.originConversationId ?? null,
+          request.originProjectId ?? null,
+          request.originThreadId ?? null,
+          request.sourceBody ?? null,
           now,
           now,
         ],
@@ -10166,6 +10669,8 @@ export class PlatformStore {
         reasoning_effort: request.reasoningEffort ?? null,
         legacy_priority: "normal",
         due_date: request.dueDate ?? null,
+        scheduled_for: scheduledFor,
+        snooze_until: snoozeUntil,
         assignment: "proposed",
         execution: "planned",
         delivery: "none",
@@ -10555,6 +11060,19 @@ export class PlatformStore {
           );
         await this.assertMember(q, actor, actor.scopeProjectId, false);
       }
+      const now = new Date().toISOString();
+      const agent =
+        actor.kind === "human"
+          ? await this.capabilities.resolveProjectAgent({
+              tenantId: actor.tenantId,
+            })
+          : null;
+      const reviewCreatorSql = agent
+        ? "t.created_by_principal_id IN (?,?)"
+        : "t.created_by_principal_id=?";
+      const reviewCreatorParams: Scalar[] = agent
+        ? [actor.principalId, agent.principalId]
+        : [actor.principalId];
       const scoped = actor.kind === "agent" ? " AND t.project_id=?" : "";
       const rows = await q.all<
         {
@@ -10562,12 +11080,18 @@ export class PlatformStore {
           total_count: number | string;
           pending_count: number | string;
           mine_open_count: number | string;
+          actionable_open_count: number | string;
+          review_ready_count: number | string;
+          delegated_open_count: number | string;
           latest_activity_at: string;
         } & Row
       >(
         `SELECT t.project_id,COUNT(*) AS total_count,
           SUM(CASE WHEN t.execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END) AS pending_count,
           SUM(CASE WHEN t.assignee_id=? AND t.execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END) AS mine_open_count,
+          SUM(CASE WHEN t.execution NOT IN ('completed','cancelled') AND ((t.assignee_id=? AND (t.snooze_until IS NULL OR t.snooze_until<=?)) OR (t.delivery='ready' AND t.assignee_id<>? AND ${reviewCreatorSql})) THEN 1 ELSE 0 END) AS actionable_open_count,
+          SUM(CASE WHEN t.execution NOT IN ('completed','cancelled') AND t.delivery='ready' AND t.assignee_id<>? AND ${reviewCreatorSql} THEN 1 ELSE 0 END) AS review_ready_count,
+          SUM(CASE WHEN t.assignee_id<>? AND t.execution NOT IN ('completed','cancelled') THEN 1 ELSE 0 END) AS delegated_open_count,
           MAX(t.updated_at) AS latest_activity_at
         FROM tasks t JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id
           JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id
@@ -10575,6 +11099,13 @@ export class PlatformStore {
           AND p.archived_at IS NULL AND p.deleted_at IS NULL${scoped}
         GROUP BY t.project_id ORDER BY t.project_id`,
         [
+          actor.actantId,
+          actor.actantId,
+          now,
+          actor.actantId,
+          ...reviewCreatorParams,
+          actor.actantId,
+          ...reviewCreatorParams,
           actor.actantId,
           actor.tenantId,
           actor.principalId,
@@ -10586,6 +11117,9 @@ export class PlatformStore {
         total: safeInteger(row.total_count, "事项总数"),
         pending: safeInteger(row.pending_count, "待推进事项数"),
         mineOpen: safeInteger(row.mine_open_count, "本人未完成事项数"),
+        actionableOpen: safeInteger(row.actionable_open_count, "待我处理事项数"),
+        reviewReady: safeInteger(row.review_ready_count, "待验收事项数"),
+        delegatedOpen: safeInteger(row.delegated_open_count, "交办进行中事项数"),
         latestActivityAt: row.latest_activity_at,
       }));
     }, "read");
@@ -10598,8 +11132,17 @@ export class PlatformStore {
     requireId(taskId, "事项标识");
     return this.transaction(async (q) => {
       const row = (
-        await q.all<Omit<TaskListRow, "head_version"> & Row>(
-          "SELECT task_id,project_id,title,description,assignee_id,execution,due_date,order_rank,revision,updated_at,created_by_principal_id,created_by_actant_id,created_at FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+        await q.all<
+          Omit<
+            TaskListRow,
+            | "head_version"
+            | "latest_run"
+            | "downstream_blocking_count"
+            | "response_count"
+          > &
+            Row
+        >(
+          `SELECT ${taskSelectColumns()} FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL`,
           [actor.tenantId, taskId],
         )
       )[0];
@@ -10647,8 +11190,17 @@ export class PlatformStore {
         );
       }
       values.push(limit);
-      const rows = await q.all<Omit<TaskListRow, "head_version"> & Row>(
-        `SELECT t.task_id,t.project_id,t.title,t.description,t.assignee_id,t.execution,t.due_date,t.order_rank,t.revision,t.updated_at,t.created_by_principal_id,t.created_by_actant_id,t.created_at FROM tasks t JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL${filter.sql}${cursor} ORDER BY t.order_rank,t.task_id LIMIT ?`,
+      const rows = await q.all<
+        Omit<
+          TaskListRow,
+          | "head_version"
+          | "latest_run"
+          | "downstream_blocking_count"
+          | "response_count"
+        > &
+          Row
+      >(
+        `SELECT ${taskSelectColumns("t")} FROM tasks t JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND t.project_id=? AND t.deleted_at IS NULL${filter.sql}${cursor} ORDER BY t.order_rank,t.task_id LIMIT ?`,
         values,
       );
       const page = rows.map((row) => ({
@@ -10660,8 +11212,9 @@ export class PlatformStore {
     }, "read");
   }
 
-  /** The daily task view spans every active project the Human can currently
-   * access. Agent reads stay bound to the persisted input's one project.
+  /** The daily task view spans every active project the Human or a personal-
+   * space Agent (with equal audience) can currently access. Project-scoped and
+   * scheduled Agent reads stay bound to the persisted input's one project.
    * This uses the same tenant-wide order as project-scoped task views rather
    * than grouping results by project or loading a workspace snapshot.
    */
@@ -10676,6 +11229,11 @@ export class PlatformStore {
     const limit = options.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
       throw new PlatformStorageError("invalid", "分页大小无效。");
+    if (options.after) {
+      requireId(options.after.taskId, "游标标识");
+      if (!Number.isSafeInteger(options.after.orderRank))
+        throw new PlatformStorageError("invalid", "游标顺序无效。");
+    }
     const filter = await this.taskListFilter(actor, options);
     const values: Scalar[] = [
       actor.tenantId,
@@ -10690,32 +11248,42 @@ export class PlatformStore {
       "p.deleted_at IS NULL",
       ...filter.conditions,
     ];
-    if (actor.kind === "agent") {
-      if (!actor.scopeProjectId)
-        throw new PlatformStorageError(
-          "forbidden",
-          "Agent 缺少原始输入的项目范围。",
-        );
-      conditions.push("t.project_id=?");
-      values.push(actor.scopeProjectId);
-    }
-    if (options.after) {
-      requireId(options.after.taskId, "游标标识");
-      if (!Number.isSafeInteger(options.after.orderRank))
-        throw new PlatformStorageError("invalid", "游标顺序无效。");
-      conditions.push("(t.order_rank>? OR (t.order_rank=? AND t.task_id>?))");
-      values.push(
-        options.after.orderRank,
-        options.after.orderRank,
-        options.after.taskId,
-      );
-    }
-    values.push(limit);
     return this.transaction(async (q) => {
-      if (actor.kind === "agent")
-        await this.assertMember(q, actor, actor.scopeProjectId!, false);
-      const rows = await q.all<Omit<TaskListRow, "head_version"> & Row>(
-        `SELECT t.task_id,t.project_id,t.title,t.description,t.assignee_id,t.execution,t.due_date,t.order_rank,t.revision,t.updated_at,t.created_by_principal_id,t.created_by_actant_id,t.created_at FROM tasks t JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE ${conditions.join(" AND ")} ORDER BY t.order_rank,t.task_id LIMIT ?`,
+      if (actor.kind === "agent") {
+        if (!actor.scopeProjectId)
+          throw new PlatformStorageError(
+            "forbidden",
+            "Agent 缺少原始输入的项目范围。",
+          );
+        await this.assertMember(q, actor, actor.scopeProjectId, false);
+        if (await this.agentHasPersonalCrossProjectScope(q, actor)) {
+          conditions.push(...this.equalAudienceConditions("p"));
+          values.push(actor.scopeProjectId, actor.scopeProjectId);
+        } else {
+          conditions.push("t.project_id=?");
+          values.push(actor.scopeProjectId);
+        }
+      }
+      if (options.after) {
+        conditions.push("(t.order_rank>? OR (t.order_rank=? AND t.task_id>?))");
+        values.push(
+          options.after.orderRank,
+          options.after.orderRank,
+          options.after.taskId,
+        );
+      }
+      values.push(limit);
+      const rows = await q.all<
+        Omit<
+          TaskListRow,
+          | "head_version"
+          | "latest_run"
+          | "downstream_blocking_count"
+          | "response_count"
+        > &
+          Row
+      >(
+        `SELECT ${taskSelectColumns("t")} FROM tasks t JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE ${conditions.join(" AND ")} ORDER BY t.order_rank,t.task_id LIMIT ?`,
         values,
       );
       const page = rows.map((row) => ({
@@ -10735,12 +11303,78 @@ export class PlatformStore {
     if (!["mine", "human", "agent", "all"].includes(owner))
       throw new PlatformStorageError("invalid", "负责人筛选无效。");
     if (
+      options.view !== undefined &&
+      !["actionable", "delegated", "all"].includes(options.view)
+    )
+      throw new PlatformStorageError("invalid", "事项视角无效。");
+    if (
+      options.execution !== undefined &&
+      ![
+        "open",
+        "planned",
+        "active",
+        "waiting",
+        "completed",
+        "cancelled",
+        "all",
+      ].includes(options.execution)
+    )
+      throw new PlatformStorageError("invalid", "事项执行状态筛选无效。");
+    if (
       options.query !== undefined &&
       (typeof options.query !== "string" || options.query.length > 200)
     )
       throw new PlatformStorageError("invalid", "事项搜索词无效。");
     const conditions: string[] = [];
     const values: Scalar[] = [];
+    const now = new Date().toISOString();
+    if (options.view === "actionable") {
+      if (actor.kind === "human") {
+        const agent = await this.capabilities.resolveProjectAgent({
+          tenantId: actor.tenantId,
+        });
+        const snoozeCond = options.includeSnoozed
+          ? ""
+          : " AND (t.snooze_until IS NULL OR t.snooze_until<=?)";
+        const creatorCond = agent
+          ? "t.created_by_principal_id IN (?,?)"
+          : "t.created_by_principal_id=?";
+        conditions.push(
+          `t.execution NOT IN ('completed','cancelled') AND ((t.assignee_id=?${snoozeCond}) OR (t.delivery='ready' AND t.assignee_id<>? AND ${creatorCond}))`,
+        );
+        values.push(actor.actantId);
+        if (!options.includeSnoozed) values.push(now);
+        values.push(actor.actantId, actor.principalId);
+        if (agent) values.push(agent.principalId);
+      } else {
+        conditions.push(
+          "t.assignee_id=? AND t.execution NOT IN ('completed','cancelled')",
+        );
+        values.push(actor.actantId);
+      }
+    } else if (options.view === "delegated") {
+      const humanActantId =
+        actor.kind === "agent"
+          ? actor.initiatingHumanActantId ?? actor.actantId
+          : actor.actantId;
+      conditions.push("t.assignee_id<>?");
+      values.push(humanActantId);
+      if (options.execution === undefined) {
+        conditions.push("t.execution NOT IN ('completed','cancelled')");
+      }
+    }
+    if (options.view === undefined && options.includeSnoozed === false) {
+      conditions.push("(t.snooze_until IS NULL OR t.snooze_until<=?)");
+      values.push(now);
+    }
+    if (options.execution && options.execution !== "all") {
+      if (options.execution === "open") {
+        conditions.push("t.execution NOT IN ('completed','cancelled')");
+      } else {
+        conditions.push("t.execution=?");
+        values.push(options.execution);
+      }
+    }
     if (owner === "mine") {
       conditions.push("t.assignee_id=?");
       values.push(actor.actantId);
@@ -10909,6 +11543,45 @@ export class PlatformStore {
     }, "read");
   }
 
+  private async resolveWatchSourceVersions(
+    access: PlatformActor,
+    actor: ResolvedActor,
+    projectId: string,
+    watchSourceIds: string[],
+    readWatchSource?: TaskWatchSourceReader,
+  ): Promise<{
+    sources: TaskWatchSource[];
+    versions: Array<TaskWatchSource & { versionRef: string }>;
+  }> {
+    if (!watchSourceIds.length) return { sources: [], versions: [] };
+    const sources = await this.transaction(async (q) => {
+      await this.assertProjectReader(q, actor, projectId);
+      return this.taskWatchSources(q, actor, projectId, watchSourceIds);
+    }, "read");
+    const versions: Array<TaskWatchSource & { versionRef: string }> = [];
+    for (const source of sources) {
+      const versionRef =
+        source.kind === "task"
+          ? String(source.revision)
+          : readWatchSource
+            ? await readWatchSource(access, source)
+            : null;
+      if (!versionRef || versionRef.length > 200)
+        throw new PlatformStorageError(
+          "invalid",
+          "关注来源的应用精确版本尚不可读取。",
+        );
+      versions.push({ ...source, versionRef });
+    }
+    const currentActor = await this.authorize(access);
+    if (fingerprint(currentActor) !== fingerprint(actor))
+      throw new PlatformStorageError(
+        "forbidden",
+        "读取期间执行请求的身份已变化。",
+      );
+    return { sources, versions };
+  }
+
   async reviseTask(
     access: PlatformActor,
     request: {
@@ -10918,6 +11591,8 @@ export class PlatformStore {
       title?: string;
       description?: string;
       dueDate?: string | null;
+      scheduledFor?: string | null;
+      snoozeUntil?: string | null;
       projectId?: string;
       assigneeId?: string;
       assignment?: "proposed" | "accepted" | "declined";
@@ -10944,6 +11619,8 @@ export class PlatformStore {
       (request.title === undefined &&
         request.description === undefined &&
         request.dueDate === undefined &&
+        request.scheduledFor === undefined &&
+        request.snoozeUntil === undefined &&
         request.projectId === undefined &&
         request.assigneeId === undefined &&
         request.assignment === undefined &&
@@ -10961,7 +11638,7 @@ export class PlatformStore {
     if (
       (request.description?.length ?? 0) > 30_000 ||
       !validTaskAgentSettings(request) ||
-      (request.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(request.dueDate)) ||
+      !validTaskScheduleDates(request) ||
       (request.assignment !== undefined &&
         !["proposed", "accepted", "declined"].includes(request.assignment)) ||
       (request.execution !== undefined &&
@@ -11020,6 +11697,14 @@ export class PlatformStore {
                 "conflict",
                 "事项已变化，请查看最新版本。",
               );
+            const currentAssignee =
+              request.execution === "cancelled" &&
+              task.execution !== "cancelled"
+                ? await this.capabilities.resolveActant({
+                    tenantId: actor.tenantId,
+                    actantId: task.assignee_id,
+                  })
+                : null;
             return {
               earlier: null,
               execution:
@@ -11029,7 +11714,7 @@ export class PlatformStore {
                   request.projectId !== task.project_id) ||
                 (request.execution === "cancelled" &&
                   task.execution !== "cancelled" &&
-                  task.assignee_id !== actor.actantId)
+                  currentAssignee?.kind === "agent")
                   ? await this.taskReassignmentExecution(
                       q,
                       actor,
@@ -11060,7 +11745,7 @@ export class PlatformStore {
       if (earlier) return earlier;
       const current = (
         await q.all<TaskRow & Row>(
-          `SELECT task_id,project_id,title,description,assignee_id,execution,due_date,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+          `SELECT task_id,project_id,title,description,assignee_id,assignment,execution,delivery,due_date,scheduled_for,snooze_until,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
           [actor.tenantId, request.taskId],
         )
       )[0];
@@ -11152,10 +11837,16 @@ export class PlatformStore {
         }));
       if (!nextAssignee)
         throw new PlatformStorageError("forbidden", "负责人身份未获确认。");
+      const currentAssignee = assigneeChanged
+        ? await this.capabilities.resolveActant({
+            tenantId: actor.tenantId,
+            actantId: current.assignee_id,
+          })
+        : nextAssignee;
       const cancellingAgentTask =
         request.execution === "cancelled" &&
         previous.execution !== "cancelled" &&
-        current.assignee_id !== actor.actantId;
+        currentAssignee?.kind === "agent";
       if (
         assigneeChanged ||
         targetProjectId !== current.project_id ||
@@ -11180,8 +11871,7 @@ export class PlatformStore {
             observed.thread.lifecycle,
           ) &&
           (["completed", "cancelled"].includes(observed.schedule.status) ||
-            (cancellingAgentTask &&
-              observed.schedule.status === "dispatched" &&
+            (observed.schedule.status === "dispatched" &&
               observed.schedule.intervalSeconds === null));
         if (
           execution.pendingControl ||
@@ -11252,8 +11942,6 @@ export class PlatformStore {
           request.taskId,
           refs,
         );
-      if (previous.delivery !== "none" && refs.resultIds.length === 0)
-        throw new PlatformStorageError("invalid", "交付事项需要保留关联产物。");
       if (
         nextAssignee.kind !== "agent" &&
         (nextModelId !== null ||
@@ -11316,15 +12004,31 @@ export class PlatformStore {
           "invalid",
           "进行中或已完成的事项必须是已接受状态。",
         );
+      const nextScheduledFor =
+        request.scheduledFor === undefined
+          ? current.scheduled_for
+          : request.scheduledFor;
+      const nextSnoozeUntil =
+        request.snoozeUntil === undefined
+          ? current.snooze_until
+          : request.snoozeUntil;
+      const nextDelivery =
+        assigneeChanged || nextExecution === "cancelled"
+          ? "none"
+          : previous.delivery;
       const changed = await q.change(
-        "UPDATE tasks SET project_id=?,title=?,description=?,assignee_id=?,execution=?,due_date=?,origin_project_id=CASE WHEN project_id<>? THEN COALESCE(origin_project_id,project_id) ELSE origin_project_id END,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=?",
+        "UPDATE tasks SET project_id=?,title=?,description=?,assignee_id=?,assignment=?,execution=?,delivery=?,due_date=?,scheduled_for=?,snooze_until=?,origin_project_id=CASE WHEN project_id<>? THEN COALESCE(origin_project_id,project_id) ELSE origin_project_id END,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=?",
         [
           targetProjectId,
           request.title ?? current.title,
           request.description ?? current.description,
           nextAssigneeId,
+          nextAssignment,
           nextExecution,
+          nextDelivery,
           request.dueDate === undefined ? current.due_date : request.dueDate,
+          nextScheduledFor,
+          nextSnoozeUntil,
           targetProjectId,
           now,
           actor.tenantId,
@@ -11348,8 +12052,17 @@ export class PlatformStore {
         reasoning_effort: nextReasoningEffort,
         due_date:
           request.dueDate === undefined ? previous.due_date : request.dueDate,
+        scheduled_for:
+          request.scheduledFor === undefined
+            ? previous.scheduled_for
+            : request.scheduledFor,
+        snooze_until:
+          request.snoozeUntil === undefined
+            ? previous.snooze_until
+            : request.snoozeUntil,
         assignment: nextAssignment,
         execution: nextExecution,
+        delivery: nextDelivery,
         run_requested: assigneeChanged ? 0 : previous.run_requested,
         not_before: nextNotBefore,
         every_seconds: nextEverySeconds,
@@ -11484,6 +12197,33 @@ export class PlatformStore {
     );
   }
 
+  private async assertAgentTaskCancellationSettled(
+    q: Query,
+    actor: ResolvedActor,
+    previous: TaskVersionRow,
+  ) {
+    // Board moves and direct status checks use an already committed
+    // stop/withdrawal receipt when no asynchronous Runtime observation ran.
+    const boundary = await this.taskReassignmentExecution(
+      q,
+      actor,
+      previous.task_id,
+      previous.revision,
+      true,
+    );
+    if (
+      boundary.pendingAdmission ||
+      boundary.pendingControl ||
+      boundary.sourceWatchOpen ||
+      (!boundary.confirmedStopped &&
+        !(boundary.withdrawn && !boundary.runtime))
+    )
+      throw new PlatformStorageError(
+        "conflict",
+        "事项执行尚未确认结束，不能取消；请查看执行记录，或先停止执行。",
+      );
+  }
+
   private async assertTaskExecutionTransition(
     q: Query,
     actor: ResolvedActor,
@@ -11492,6 +12232,42 @@ export class PlatformStore {
     execution: string,
     executionEnded = false,
   ) {
+    if (actor.kind === "agent") {
+      if (actor.runtimeTaskRun)
+        throw new PlatformStorageError(
+          "forbidden",
+          "只能直接移动自己的事项；Morphz 的进度由实际执行更新。",
+        );
+      if (
+        execution !== "cancelled" &&
+        !(previous.execution === "cancelled" && execution === "planned")
+      )
+        throw new PlatformStorageError(
+          "forbidden",
+          "只能直接移动自己的事项；Morphz 的进度由实际执行更新。",
+        );
+      if (
+        assigneeId !== actor.actantId &&
+        assigneeId !== actor.initiatingHumanActantId
+      )
+        throw new PlatformStorageError(
+          "forbidden",
+          "只能取消或恢复本人或 Morphz 的事项。",
+        );
+      if (execution === "cancelled") {
+        const assigned = await this.capabilities.resolveActant({
+          tenantId: actor.tenantId,
+          actantId: assigneeId,
+        });
+        if (
+          assigned?.kind === "agent" &&
+          !executionEnded &&
+          (previous.execution !== "planned" || previous.run_requested !== 0)
+        )
+          await this.assertAgentTaskCancellationSettled(q, actor, previous);
+      }
+      return;
+    }
     if (actor.kind !== "human")
       throw new PlatformStorageError(
         "forbidden",
@@ -11515,28 +12291,8 @@ export class PlatformStore {
       if (
         !executionEnded &&
         (previous.execution !== "planned" || previous.run_requested !== 0)
-      ) {
-        // Board moves have no asynchronous Runtime observation. They may use
-        // an already committed stop/withdrawal receipt, never a cached label.
-        const boundary = await this.taskReassignmentExecution(
-          q,
-          actor,
-          previous.task_id,
-          previous.revision,
-          true,
-        );
-        if (
-          boundary.pendingAdmission ||
-          boundary.pendingControl ||
-          boundary.sourceWatchOpen ||
-          (!boundary.confirmedStopped &&
-            !(boundary.withdrawn && !boundary.runtime))
-        )
-          throw new PlatformStorageError(
-            "conflict",
-            "事项执行尚未确认结束，不能取消；请查看执行记录，或先停止执行。",
-          );
-      }
+      )
+        await this.assertAgentTaskCancellationSettled(q, actor, previous);
     }
     if (execution === "completed") {
       const downstream = await q.all(
@@ -11551,9 +12307,9 @@ export class PlatformStore {
     }
   }
 
-  /** A Human assignee's response completes this exact task revision. It is
-   * neither an Agent execution result nor a free-standing chat message.
-   */
+  /** A Human assignee's response either completes this task revision (and
+   * notifies an initiating Agent when no downstream work supersedes it) or
+   * declines & redirects it back to the Agent with adaptation instructions. */
   async respondTask(
     access: PlatformActor,
     request: {
@@ -11561,12 +12317,21 @@ export class PlatformStore {
       taskId: string;
       expectedRevision: number;
       body: string;
+      mode?: "complete" | "decline_redirect";
+      wakeupSessionId?: string;
       now?: string;
     },
+    priorRuntime?: PriorRuntimeObservation,
+    readWatchSource?: TaskWatchSourceReader,
   ): Promise<string> {
     const actor = await this.authorize(access);
     requireId(request.commandId, "操作标识");
     requireId(request.taskId, "事项标识");
+    const mode = request.mode ?? "complete";
+    if (!["complete", "decline_redirect"].includes(mode))
+      throw new PlatformStorageError("invalid", "事项回应方式无效。");
+    if (request.wakeupSessionId !== undefined)
+      requireId(request.wakeupSessionId, "执行会话标识");
     if (
       !Number.isSafeInteger(request.expectedRevision) ||
       request.expectedRevision < 1 ||
@@ -11583,6 +12348,616 @@ export class PlatformStore {
       taskId: request.taskId,
       expectedRevision: request.expectedRevision,
       body,
+      mode,
+      wakeupSessionId: request.wakeupSessionId,
+    });
+    const now = request.now ?? new Date().toISOString();
+    const watchBaseline =
+      mode === "decline_redirect" && request.wakeupSessionId
+        ? await (async () => {
+            const pre = await this.transaction(async (q) => {
+              const earlier = await this.replay(
+                q,
+                actor,
+                request.commandId,
+                hash,
+              );
+              if (earlier) return { earlier, task: null };
+              const head = (
+                await q.all<{ project_id: string; revision: number | string }>(
+                  "SELECT project_id,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+                  [actor.tenantId, request.taskId],
+                )
+              )[0];
+              if (!head)
+                throw new PlatformStorageError("not_found", "事项不存在。");
+              await this.assertProjectReader(q, actor, head.project_id);
+              const ver = await this.loadTaskVersion(
+                q,
+                actor.tenantId,
+                request.taskId,
+                request.expectedRevision,
+              );
+              return { earlier: null, task: ver };
+            }, "read");
+            if (pre.earlier || !pre.task || !pre.task.watch_source_ids.length)
+              return null;
+            if (!pre.task.project_id)
+              throw new PlatformStorageError("invalid", "事项没有有效项目。");
+            return {
+              projectId: pre.task.project_id,
+              ...(await this.resolveWatchSourceVersions(
+                access,
+                actor,
+                pre.task.project_id,
+                pre.task.watch_source_ids,
+                readWatchSource,
+              )),
+            };
+          })()
+        : null;
+    return this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      if (earlier) return earlier;
+      const scope = (
+        await q.all<{ project_id: string }>(
+          "SELECT project_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+          [actor.tenantId, request.taskId],
+        )
+      )[0];
+      if (!scope) throw new PlatformStorageError("not_found", "事项不存在。");
+      await this.assertMember(q, actor, scope.project_id);
+      const current = (
+        await q.all<{
+          project_id: string;
+          assignee_id: string;
+          execution: string;
+          revision: number | string;
+          created_by_actant_id: string;
+        }>(
+          `SELECT project_id,assignee_id,execution,revision,created_by_actant_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+          [actor.tenantId, request.taskId],
+        )
+      )[0];
+      if (!current) throw new PlatformStorageError("not_found", "事项不存在。");
+      if (current.project_id !== scope.project_id)
+        throw new PlatformStorageError("conflict", "事项所属项目已变化。");
+      if (current.assignee_id !== actor.actantId)
+        throw new PlatformStorageError(
+          "forbidden",
+          "只有当前负责人可以回应这件事项。",
+        );
+      if (
+        safeInteger(current.revision, "事项修订") !== request.expectedRevision
+      )
+        throw new PlatformStorageError(
+          "conflict",
+          "事项已变化，请查看当前版本后操作。",
+        );
+      if (["completed", "cancelled"].includes(current.execution))
+        throw new PlatformStorageError("conflict", "该事项已结束。");
+      const previous = await this.loadTaskVersion(
+        q,
+        actor.tenantId,
+        request.taskId,
+        request.expectedRevision,
+      );
+      if (!previous) throw new Error("事项当前版本缺失，拒绝回应。");
+      const nextRevision = request.expectedRevision + 1;
+      if (mode === "decline_redirect") {
+        const agent = await this.capabilities.resolveProjectAgent({
+          tenantId: actor.tenantId,
+        });
+        if (!agent)
+          throw new PlatformStorageError(
+            "forbidden",
+            "当前工作空间尚未连接智能体，无法改道回推。",
+          );
+        const agentMember = await q.all(
+          "SELECT 1 AS allowed FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
+          [actor.tenantId, current.project_id, agent.principalId],
+        );
+        if (!agentMember.length)
+          throw new PlatformStorageError(
+            "forbidden",
+            "智能体不在当前事项所属项目中。",
+          );
+        if (request.wakeupSessionId) {
+          if (previous.run_requested > 0) {
+            await this.assertPriorTaskRunSettledInTransaction(
+              q,
+              actor.tenantId,
+              request.taskId,
+              previous.run_requested,
+              priorRuntime,
+            );
+          }
+          if (previous.watch_source_ids.length) {
+            const liveSources = await this.taskWatchSources(
+              q,
+              actor,
+              current.project_id,
+              previous.watch_source_ids,
+              true,
+            );
+            if (
+              !watchBaseline ||
+              watchBaseline.projectId !== current.project_id ||
+              JSON.stringify(liveSources) !==
+                JSON.stringify(watchBaseline.sources)
+            )
+              throw new PlatformStorageError(
+                "conflict",
+                "读取期间关注来源的身份、权限或目录版本已变化。",
+              );
+          }
+          const isSelfCreated = current.created_by_actant_id === actor.actantId;
+          const intent = (
+            isSelfCreated
+              ? [
+                  `【人类转交智能体】人类将以下事项转交给智能体推进，并给出了补充要求：`,
+                  `事项标题：${previous.title}`,
+                  previous.description ? `原说明：${previous.description}` : "",
+                  `转交说明：${body}`,
+                  `请根据以上要求推进处理，并在事项动态中用 work-tasks.comment 同步进展或提问；完成后用 work-tasks.deliver 提交交付。请勿向主对话发送重复通知。`,
+                ]
+              : [
+                  `【人类驳回并改道】人类未接受此前指派，并给出了新的方向要求：`,
+                  `事项标题：${previous.title}`,
+                  previous.description ? `原说明：${previous.description}` : "",
+                  `改道指令：${body}`,
+                  `请根据以上要求调整方案、修改或拆分事项并在事项动态中用 work-tasks.comment 同步进展或提问；完成后用 work-tasks.deliver 提交交付。请勿向主对话发送重复通知。`,
+                ]
+          )
+            .filter(Boolean)
+            .join("\n\n");
+          await this.admitTaskRunInTransaction(q, actor, {
+            taskId: request.taskId,
+            projectId: current.project_id,
+            expectedRevision: request.expectedRevision,
+            previous,
+            humanActantId: actor.actantId,
+            sessionId: request.wakeupSessionId,
+            intent,
+            modelAlias: previous.model_id,
+            reasoningEffort: previous.reasoning_effort,
+            notBefore: now,
+            intervalSeconds: previous.every_seconds,
+            watchSourceSignature: JSON.stringify(
+              watchBaseline?.versions ?? [],
+            ),
+            now,
+            assigneeId: agent.actantId,
+            snoozeUntil: null,
+            expectedAssigneeId: actor.actantId,
+          });
+        } else {
+          const changed = await q.change(
+            "UPDATE tasks SET assignee_id=?,assignment='accepted',execution='planned',delivery='none',snooze_until=NULL,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=? AND execution NOT IN ('completed','cancelled')",
+            [
+              agent.actantId,
+              now,
+              actor.tenantId,
+              request.taskId,
+              request.expectedRevision,
+              actor.actantId,
+            ],
+          );
+          if (changed !== 1)
+            throw new PlatformStorageError(
+              "conflict",
+              "事项已变化，请查看当前版本后操作。",
+            );
+          await this.insertTaskVersion(q, actor.tenantId, {
+            ...previous,
+            revision: nextRevision,
+            assignee_id: agent.actantId,
+            assignment: "accepted",
+            execution: "planned",
+            delivery: "none",
+            snooze_until: null,
+            author_principal_id: actor.principalId,
+            author_actant_id: actor.actantId,
+            created_at: now,
+          });
+        }
+        await q.change(
+          "INSERT INTO task_responses(tenant_id,response_id,task_id,task_revision,kind,body,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,'decline_redirect',?,?,?,?)",
+          [
+            actor.tenantId,
+            request.commandId,
+            request.taskId,
+            nextRevision,
+            body,
+            actor.principalId,
+            actor.actantId,
+            now,
+          ],
+        );
+      } else {
+        const changed = await q.change(
+          "UPDATE tasks SET assignment='accepted',execution='completed',delivery='none',snooze_until=NULL,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=? AND execution NOT IN ('completed','cancelled')",
+          [
+            now,
+            actor.tenantId,
+            request.taskId,
+            request.expectedRevision,
+            actor.actantId,
+          ],
+        );
+        if (changed !== 1)
+          throw new PlatformStorageError(
+            "conflict",
+            "事项已变化，请查看当前版本后操作。",
+          );
+        await this.insertTaskVersion(q, actor.tenantId, {
+          ...previous,
+          revision: nextRevision,
+          assignment: "accepted",
+          execution: "completed",
+          delivery: "none",
+          snooze_until: null,
+          author_principal_id: actor.principalId,
+          author_actant_id: actor.actantId,
+          created_at: now,
+        });
+        await q.change(
+          "INSERT INTO task_responses(tenant_id,response_id,task_id,task_revision,kind,body,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,'result',?,?,?,?)",
+          [
+            actor.tenantId,
+            request.commandId,
+            request.taskId,
+            request.expectedRevision,
+            body,
+            actor.principalId,
+            actor.actantId,
+            now,
+          ],
+        );
+        if (
+          request.wakeupSessionId &&
+          current.created_by_actant_id !== actor.actantId
+        ) {
+          const agent = await this.capabilities.resolveProjectAgent({
+            tenantId: actor.tenantId,
+          });
+          const agentMember = agent
+            ? await q.all(
+                "SELECT 1 AS allowed FROM project_members WHERE tenant_id=? AND project_id=? AND principal_id=?",
+                [actor.tenantId, current.project_id, agent.principalId],
+              )
+            : [];
+          const activeDownstream = await q.all(
+            "SELECT 1 AS waiting FROM tasks t JOIN task_version_refs r ON r.tenant_id=t.tenant_id AND r.task_id=t.task_id AND r.revision=t.revision JOIN task_versions v ON v.tenant_id=t.tenant_id AND v.task_id=t.task_id AND v.revision=t.revision WHERE t.tenant_id=? AND t.deleted_at IS NULL AND t.execution NOT IN ('completed','cancelled') AND r.ref_kind='dependency' AND r.ref_id=? AND v.run_requested>0 LIMIT 1",
+            [actor.tenantId, request.taskId],
+          );
+          if (agentMember.length && !activeDownstream.length) {
+            const wakeKey = fingerprint([
+              actor.tenantId,
+              "feedback-wakeup",
+              request.taskId,
+              nextRevision,
+            ]).slice(0, 40);
+            const wakeEventId = `task_run_${wakeKey}`;
+            const wakeScheduleId = `task_${wakeKey}`;
+            const intent = [
+              `【事项协作回推】人类已完成你发起的协同事项并提交结果：`,
+              `事项标题：${previous.title}`,
+              `事项ID：${request.taskId}（当前修订 v${nextRevision}）`,
+              `人类回传内容：${body}`,
+              `请评估下一步：若需给人类补充说明、总结或开启后续任务，请优先使用 work-tasks.comment / work-tasks.create 在事项内推进；无需向主对话重复发送信息。`,
+            ].join("\n\n");
+            const wakeupAdmission = taskRunAdmissionSchema.parse({
+              eventId: wakeEventId,
+              tenantId: actor.tenantId,
+              taskId: request.taskId,
+              projectId: current.project_id,
+              runNumber: nextRevision,
+              taskRevision: nextRevision,
+              principalId: actor.principalId,
+              humanActantId: actor.actantId,
+              sourceInputId: null,
+              sessionId: request.wakeupSessionId,
+              request: {
+                id: wakeScheduleId,
+                intent,
+                model_alias: null,
+                reasoning_effort: null,
+                not_before: now,
+                interval_seconds: null,
+                dependency_thread_ids: [],
+              },
+              sourceSignature: "[]",
+              watchSourceIds: [],
+            });
+            await q.change(
+              "INSERT INTO outbox(tenant_id,event_id,aggregate_kind,aggregate_id,aggregate_revision,event_kind,payload,created_at) VALUES(?,?,'task',?,?,'task.feedback_wakeup',?,?) ON CONFLICT(tenant_id,event_id) DO NOTHING",
+              [
+                actor.tenantId,
+                wakeEventId,
+                request.taskId,
+                nextRevision,
+                JSON.stringify(wakeupAdmission),
+                now,
+              ],
+            );
+          }
+        }
+      }
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "respond-task",
+        request.taskId,
+        now,
+      );
+      return request.taskId;
+    });
+  }
+
+  /** Appends a non-terminal comment into the matter's own stream without
+   * polluting main chat, and optionally wakes the assigned Agent to continue. */
+  async commentTask(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      taskId: string;
+      body: string;
+      wakeupSessionId?: string;
+      now?: string;
+    },
+    priorRuntime?: PriorRuntimeObservation,
+    readWatchSource?: TaskWatchSourceReader,
+  ): Promise<string> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "资源提供方不能评论事项。");
+    requireId(request.commandId, "操作标识");
+    requireId(request.taskId, "事项标识");
+    if (request.wakeupSessionId !== undefined)
+      requireId(request.wakeupSessionId, "执行会话标识");
+    if (
+      typeof request.body !== "string" ||
+      !request.body.trim() ||
+      request.body.trim().length > 30_000
+    )
+      throw new PlatformStorageError("invalid", "事项留言内容无效。");
+    const body = request.body.trim();
+    const kind: TaskResponseKind = "comment";
+    const hash = fingerprint({
+      actor,
+      commandId: request.commandId,
+      taskId: request.taskId,
+      body,
+      kind,
+      ...(request.wakeupSessionId
+        ? { wakeupSessionId: request.wakeupSessionId }
+        : {}),
+    });
+    const now = request.now ?? new Date().toISOString();
+    const watchBaseline =
+      actor.kind === "human" && request.wakeupSessionId
+        ? await (async () => {
+            const pre = await this.transaction(async (q) => {
+              const earlier = await this.replay(
+                q,
+                actor,
+                request.commandId,
+                hash,
+              );
+              if (earlier) return { earlier, task: null };
+              const head = (
+                await q.all<{
+                  project_id: string;
+                  assignee_id: string;
+                  execution: string;
+                  revision: number | string;
+                }>(
+                  "SELECT project_id,assignee_id,execution,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+                  [actor.tenantId, request.taskId],
+                )
+              )[0];
+              if (!head)
+                throw new PlatformStorageError("not_found", "事项不存在。");
+              await this.assertMember(q, actor, head.project_id);
+              if (["completed", "cancelled"].includes(head.execution))
+                return { earlier: null, task: null };
+              const assignee = await this.capabilities.resolveActant({
+                tenantId: actor.tenantId,
+                actantId: head.assignee_id,
+              });
+              if (!assignee || assignee.kind !== "agent")
+                return { earlier: null, task: null };
+              const ver = await this.loadTaskVersion(
+                q,
+                actor.tenantId,
+                request.taskId,
+                safeInteger(head.revision, "事项修订"),
+              );
+              return { earlier: null, task: ver };
+            }, "read");
+            if (pre.earlier || !pre.task || !pre.task.watch_source_ids.length)
+              return null;
+            if (!pre.task.project_id)
+              throw new PlatformStorageError("invalid", "事项没有有效项目。");
+            return {
+              projectId: pre.task.project_id,
+              ...(await this.resolveWatchSourceVersions(
+                access,
+                actor,
+                pre.task.project_id,
+                pre.task.watch_source_ids,
+                readWatchSource,
+              )),
+            };
+          })()
+        : null;
+    return this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      if (earlier) return earlier;
+      const task = (
+        await q.all<{
+          project_id: string;
+          assignee_id: string;
+          execution: string;
+          revision: number | string;
+        }>(
+          `SELECT project_id,assignee_id,execution,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+          [actor.tenantId, request.taskId],
+        )
+      )[0];
+      if (!task) throw new PlatformStorageError("not_found", "事项不存在。");
+      await this.assertMember(q, actor, task.project_id);
+      const taskRevision = safeInteger(task.revision, "事项修订");
+      let responseRevision = taskRevision;
+      let admittedWakeup = false;
+
+      if (
+        actor.kind === "human" &&
+        request.wakeupSessionId &&
+        !["completed", "cancelled"].includes(task.execution)
+      ) {
+        const assignee = await this.capabilities.resolveActant({
+          tenantId: actor.tenantId,
+          actantId: task.assignee_id,
+        });
+        if (assignee?.kind === "agent") {
+          const previous = await this.loadTaskVersion(
+            q,
+            actor.tenantId,
+            request.taskId,
+            taskRevision,
+          );
+          if (!previous) throw new Error("事项当前版本缺失，拒绝留言。");
+          if (previous.run_requested > 0) {
+            await this.assertPriorTaskRunSettledInTransaction(
+              q,
+              actor.tenantId,
+              request.taskId,
+              previous.run_requested,
+              priorRuntime,
+            );
+          }
+          if (previous.watch_source_ids.length) {
+            const liveSources = await this.taskWatchSources(
+              q,
+              actor,
+              task.project_id,
+              previous.watch_source_ids,
+              true,
+            );
+            if (
+              !watchBaseline ||
+              watchBaseline.projectId !== task.project_id ||
+              JSON.stringify(liveSources) !==
+                JSON.stringify(watchBaseline.sources)
+            )
+              throw new PlatformStorageError(
+                "conflict",
+                "读取期间关注来源的身份、权限或目录版本已变化。",
+              );
+          }
+          const intent = [
+            `【人类在事项动态中回复】人类针对以下事项发来了新消息：`,
+            `事项标题：${previous.title}`,
+            previous.description ? `事项说明：${previous.description}` : "",
+            `最新消息：${body}`,
+            `请结合事项动态上下文响应人类的消息：如需继续推进或回复，请用 work-tasks.comment 回复；如已完成交付，请用 work-tasks.deliver 提交交付；如果人类明确表示取消或不再需要该事项，请在动态中确认回复或按需更新事项状态。请勿向主对话发送重复通知。`,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          await this.admitTaskRunInTransaction(q, actor, {
+            taskId: request.taskId,
+            projectId: task.project_id,
+            expectedRevision: taskRevision,
+            previous,
+            humanActantId: actor.actantId,
+            sessionId: request.wakeupSessionId,
+            intent,
+            modelAlias: previous.model_id,
+            reasoningEffort: previous.reasoning_effort,
+            notBefore: now,
+            intervalSeconds: previous.every_seconds,
+            watchSourceSignature: JSON.stringify(
+              watchBaseline?.versions ?? [],
+            ),
+            now,
+            snoozeUntil: null,
+          });
+          responseRevision = taskRevision + 1;
+          admittedWakeup = true;
+        }
+      }
+
+      await q.change(
+        "INSERT INTO task_responses(tenant_id,response_id,task_id,task_revision,kind,body,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        [
+          actor.tenantId,
+          request.commandId,
+          request.taskId,
+          responseRevision,
+          kind,
+          body,
+          actor.principalId,
+          actor.actantId,
+          now,
+        ],
+      );
+      if (!admittedWakeup) {
+        await q.change(
+          "UPDATE tasks SET updated_at=? WHERE tenant_id=? AND task_id=?",
+          [now, actor.tenantId, request.taskId],
+        );
+      }
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "comment-task",
+        request.commandId,
+        now,
+      );
+      return request.commandId;
+    });
+  }
+
+  /** Marks an Agent (or delegated) task as delivered & awaiting Human review,
+   * recording an update in the matter stream without polluting main chat. */
+  async deliverTask(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      taskId: string;
+      expectedRevision: number;
+      summary: string;
+      resultIds?: string[];
+      now?: string;
+    },
+  ): Promise<string> {
+    const actor = await this.authorize(access);
+    if (actor.kind === "provider")
+      throw new PlatformStorageError("forbidden", "资源提供方不能交付事项。");
+    requireId(request.commandId, "操作标识");
+    requireId(request.taskId, "事项标识");
+    if (
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 1 ||
+      typeof request.summary !== "string" ||
+      !request.summary.trim() ||
+      request.summary.trim().length > 30_000
+    )
+      throw new PlatformStorageError("invalid", "事项交付说明无效。");
+    const summary = request.summary.trim();
+    const hash = fingerprint({
+      actor,
+      commandId: request.commandId,
+      taskId: request.taskId,
+      expectedRevision: request.expectedRevision,
+      summary,
+      resultIds: request.resultIds,
     });
     const now = request.now ?? new Date().toISOString();
     return this.transaction(async (q) => {
@@ -11613,7 +12988,7 @@ export class PlatformStore {
       if (current.assignee_id !== actor.actantId)
         throw new PlatformStorageError(
           "forbidden",
-          "只有当前负责人可以回应这件事项。",
+          "只有当前负责人可以提交该事项交付。",
         );
       if (
         safeInteger(current.revision, "事项修订") !== request.expectedRevision
@@ -11630,9 +13005,24 @@ export class PlatformStore {
         request.taskId,
         request.expectedRevision,
       );
-      if (!previous) throw new Error("事项当前版本缺失，拒绝回应。");
+      if (!previous) throw new Error("事项当前版本缺失，拒绝交付。");
+      const resultIds = request.resultIds ?? previous.result_ids;
+      if (request.resultIds !== undefined) {
+        await this.validateTaskReferences(
+          q,
+          actor.tenantId,
+          current.project_id,
+          request.taskId,
+          {
+            resultIds,
+            dependsOnIds: previous.depends_on_ids,
+            watchSourceIds: previous.watch_source_ids,
+          },
+        );
+      }
+      const nextRevision = request.expectedRevision + 1;
       const changed = await q.change(
-        "UPDATE tasks SET execution='completed',revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=? AND execution NOT IN ('completed','cancelled')",
+        "UPDATE tasks SET assignment='accepted',execution='planned',delivery='ready',revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=?",
         [
           now,
           actor.tenantId,
@@ -11648,21 +13038,24 @@ export class PlatformStore {
         );
       await this.insertTaskVersion(q, actor.tenantId, {
         ...previous,
-        revision: request.expectedRevision + 1,
+        revision: nextRevision,
         assignment: "accepted",
-        execution: "completed",
+        execution: "planned",
+        delivery: "ready",
+        result_ids: resultIds,
         author_principal_id: actor.principalId,
         author_actant_id: actor.actantId,
         created_at: now,
       });
       await q.change(
-        "INSERT INTO task_responses(tenant_id,response_id,task_id,task_revision,body,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO task_responses(tenant_id,response_id,task_id,task_revision,kind,body,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         [
           actor.tenantId,
           request.commandId,
           request.taskId,
-          request.expectedRevision,
-          body,
+          nextRevision,
+          actor.kind === "agent" ? "agent_update" : "result",
+          summary,
           actor.principalId,
           actor.actantId,
           now,
@@ -11673,7 +13066,305 @@ export class PlatformStore {
         actor,
         request.commandId,
         hash,
-        "respond-task",
+        "deliver-task",
+        request.taskId,
+        now,
+      );
+      return request.taskId;
+    });
+  }
+
+  /** Human review of a delegated/delivered task: accept completes it;
+   * request_changes records critique and optionally schedules Agent rework. */
+  async reviewTask(
+    access: PlatformActor,
+    request: {
+      commandId: string;
+      taskId: string;
+      expectedRevision: number;
+      action: "accept" | "request_changes";
+      body?: string;
+      wakeupSessionId?: string;
+      now?: string;
+    },
+    priorRuntime?: PriorRuntimeObservation,
+    readWatchSource?: TaskWatchSourceReader,
+  ): Promise<string> {
+    const actor = await this.authorize(access);
+    const decisionHumanActantId =
+      await this.resolveForegroundHumanDecisionActant(actor);
+    requireId(request.commandId, "操作标识");
+    requireId(request.taskId, "事项标识");
+    if (
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 1 ||
+      !["accept", "request_changes"].includes(request.action)
+    )
+      throw new PlatformStorageError("invalid", "事项验收参数无效。");
+    if (request.wakeupSessionId !== undefined)
+      requireId(request.wakeupSessionId, "执行会话标识");
+    const body = typeof request.body === "string" ? request.body.trim() : "";
+    if (
+      (request.action === "request_changes" && !body) ||
+      body.length > 30_000
+    )
+      throw new PlatformStorageError("invalid", "请填写具体修改意见。");
+    const hash = fingerprint({
+      actor,
+      commandId: request.commandId,
+      taskId: request.taskId,
+      expectedRevision: request.expectedRevision,
+      action: request.action,
+      body,
+      wakeupSessionId: request.wakeupSessionId,
+    });
+    const now = request.now ?? new Date().toISOString();
+    const watchBaseline =
+      request.action === "request_changes" && request.wakeupSessionId
+        ? await (async () => {
+            const pre = await this.transaction(async (q) => {
+              const earlier = await this.replay(
+                q,
+                actor,
+                request.commandId,
+                hash,
+              );
+              if (earlier) return { earlier, task: null };
+              const head = (
+                await q.all<{ project_id: string }>(
+                  "SELECT project_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+                  [actor.tenantId, request.taskId],
+                )
+              )[0];
+              if (!head)
+                throw new PlatformStorageError("not_found", "事项不存在。");
+              await this.assertProjectReader(q, actor, head.project_id);
+              const ver = await this.loadTaskVersion(
+                q,
+                actor.tenantId,
+                request.taskId,
+                request.expectedRevision,
+              );
+              return { earlier: null, task: ver };
+            }, "read");
+            if (pre.earlier || !pre.task || !pre.task.watch_source_ids.length)
+              return null;
+            if (!pre.task.project_id)
+              throw new PlatformStorageError("invalid", "事项没有有效项目。");
+            return {
+              projectId: pre.task.project_id,
+              ...(await this.resolveWatchSourceVersions(
+                access,
+                actor,
+                pre.task.project_id,
+                pre.task.watch_source_ids,
+                readWatchSource,
+              )),
+            };
+          })()
+        : null;
+    return this.transaction(async (q) => {
+      const earlier = await this.replay(q, actor, request.commandId, hash);
+      if (earlier) return earlier;
+      const scope = (
+        await q.all<{ project_id: string }>(
+          "SELECT project_id FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL",
+          [actor.tenantId, request.taskId],
+        )
+      )[0];
+      if (!scope) throw new PlatformStorageError("not_found", "事项不存在。");
+      await this.assertMember(q, actor, scope.project_id);
+      const current = (
+        await q.all<{
+          project_id: string;
+          assignee_id: string;
+          execution: string;
+          revision: number | string;
+        }>(
+          `SELECT project_id,assignee_id,execution,revision FROM tasks WHERE tenant_id=? AND task_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+          [actor.tenantId, request.taskId],
+        )
+      )[0];
+      if (!current) throw new PlatformStorageError("not_found", "事项不存在。");
+      if (current.project_id !== scope.project_id)
+        throw new PlatformStorageError("conflict", "事项所属项目已变化。");
+      if (current.assignee_id === decisionHumanActantId)
+        throw new PlatformStorageError(
+          "forbidden",
+          "自己负责的事项无需验收，可直接标记完成。",
+        );
+      if (actor.kind === "agent" && request.action === "accept") {
+        const assignee = await this.capabilities.resolveActant({
+          tenantId: actor.tenantId,
+          actantId: current.assignee_id,
+        });
+        if (!assignee || assignee.kind !== "agent")
+          throw new PlatformStorageError(
+            "forbidden",
+            "前台对话中的智能体只能验收智能体负责的事项。",
+          );
+      }
+      if (
+        safeInteger(current.revision, "事项修订") !== request.expectedRevision
+      )
+        throw new PlatformStorageError(
+          "conflict",
+          "事项已变化，请查看当前版本后操作。",
+        );
+      if (["completed", "cancelled"].includes(current.execution))
+        throw new PlatformStorageError("conflict", "该事项已结束。");
+      const previous = await this.loadTaskVersion(
+        q,
+        actor.tenantId,
+        request.taskId,
+        request.expectedRevision,
+      );
+      if (!previous) throw new Error("事项当前版本缺失，拒绝验收。");
+      const nextRevision = request.expectedRevision + 1;
+      if (request.action === "accept") {
+        const changed = await q.change(
+          "UPDATE tasks SET assignment='accepted',execution='completed',delivery='accepted',snooze_until=NULL,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=?",
+          [now, actor.tenantId, request.taskId, request.expectedRevision],
+        );
+        if (changed !== 1)
+          throw new PlatformStorageError(
+            "conflict",
+            "事项已变化，请查看当前版本后操作。",
+          );
+        await this.insertTaskVersion(q, actor.tenantId, {
+          ...previous,
+          revision: nextRevision,
+          assignment: "accepted",
+          execution: "completed",
+          delivery: "accepted",
+          snooze_until: null,
+          author_principal_id: actor.principalId,
+          author_actant_id: actor.actantId,
+          created_at: now,
+        });
+        if (body) {
+          await q.change(
+            "INSERT INTO task_responses(tenant_id,response_id,task_id,task_revision,kind,body,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,'review_accept',?,?,?,?)",
+            [
+              actor.tenantId,
+              request.commandId,
+              request.taskId,
+              nextRevision,
+              body,
+              actor.principalId,
+              actor.actantId,
+              now,
+            ],
+          );
+        }
+      } else {
+        const assignee = await this.capabilities.resolveActant({
+          tenantId: actor.tenantId,
+          actantId: current.assignee_id,
+        });
+        if (!assignee || assignee.kind !== "agent")
+          throw new PlatformStorageError(
+            "forbidden",
+            "只能向智能体负责的事项发起打回重做。",
+          );
+        if (request.wakeupSessionId) {
+          if (previous.run_requested > 0) {
+            await this.assertPriorTaskRunSettledInTransaction(
+              q,
+              actor.tenantId,
+              request.taskId,
+              previous.run_requested,
+              priorRuntime,
+            );
+          }
+          if (previous.watch_source_ids.length) {
+            const liveSources = await this.taskWatchSources(
+              q,
+              actor,
+              current.project_id,
+              previous.watch_source_ids,
+              true,
+            );
+            if (
+              !watchBaseline ||
+              watchBaseline.projectId !== current.project_id ||
+              JSON.stringify(liveSources) !==
+                JSON.stringify(watchBaseline.sources)
+            )
+              throw new PlatformStorageError(
+                "conflict",
+                "读取期间关注来源的身份、权限或目录版本已变化。",
+              );
+          }
+          const intent = [
+            `【人类打回修改】人类审阅了你的交付并要求调整修改：`,
+            `事项标题：${previous.title}`,
+            previous.description ? `原要求：${previous.description}` : "",
+            `修改意见：${body}`,
+            `请按修改意见调整产出；完成后用 work-tasks.deliver 更新交付总结和结果产物（或用 work-tasks.comment 回复说明）。请勿向主对话发送重复通知。`,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          await this.admitTaskRunInTransaction(q, actor, {
+            taskId: request.taskId,
+            projectId: current.project_id,
+            expectedRevision: request.expectedRevision,
+            previous,
+            humanActantId: decisionHumanActantId,
+            sessionId: request.wakeupSessionId,
+            intent,
+            modelAlias: previous.model_id,
+            reasoningEffort: previous.reasoning_effort,
+            notBefore: now,
+            intervalSeconds: previous.every_seconds,
+            watchSourceSignature: JSON.stringify(
+              watchBaseline?.versions ?? [],
+            ),
+            now,
+            snoozeUntil: null,
+          });
+        } else {
+          const changed = await q.change(
+            "UPDATE tasks SET assignment='accepted',execution='planned',delivery='none',snooze_until=NULL,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=?",
+            [now, actor.tenantId, request.taskId, request.expectedRevision],
+          );
+          if (changed !== 1)
+            throw new PlatformStorageError(
+              "conflict",
+              "事项已变化，请查看当前版本后操作。",
+            );
+          await this.insertTaskVersion(q, actor.tenantId, {
+            ...previous,
+            revision: nextRevision,
+            assignment: "accepted",
+            execution: "planned",
+            delivery: "none",
+            snooze_until: null,
+            author_principal_id: actor.principalId,
+            author_actant_id: actor.actantId,
+            created_at: now,
+          });
+        }
+        await q.change(
+          "INSERT INTO task_responses(tenant_id,response_id,task_id,task_revision,kind,body,author_principal_id,author_actant_id,created_at) VALUES(?,?,?,?,'review_reject',?,?,?,?)",
+          [
+            actor.tenantId,
+            request.commandId,
+            request.taskId,
+            nextRevision,
+            body,
+            actor.principalId,
+            actor.actantId,
+            now,
+          ],
+        );
+      }
+      await this.receipt(
+        q,
+        actor,
+        request.commandId,
+        hash,
+        "review-task",
         request.taskId,
         now,
       );
@@ -11703,7 +13394,8 @@ export class PlatformStore {
       typeof request.completed !== "boolean"
     )
       throw new PlatformStorageError("invalid", "事项完成状态无效。");
-    await this.assertHumanTaskActor(actor);
+    const decisionHumanActantId =
+      await this.resolveForegroundHumanDecisionActant(actor);
     const hash = fingerprint({ actor, ...request, now: undefined });
     const now = request.now ?? new Date().toISOString();
     return this.transaction(async (q) => {
@@ -11731,7 +13423,7 @@ export class PlatformStore {
       if (!current) throw new PlatformStorageError("not_found", "事项不存在。");
       if (current.project_id !== scope.project_id)
         throw new PlatformStorageError("conflict", "事项所属项目已变化。");
-      if (current.assignee_id !== actor.actantId)
+      if (current.assignee_id !== decisionHumanActantId)
         throw new PlatformStorageError(
           "forbidden",
           "只有当前负责人可以操作这件事项。",
@@ -11772,15 +13464,19 @@ export class PlatformStore {
       );
       if (!previous) throw new Error("事项当前版本缺失，拒绝更改状态。");
       const nextExecution = request.completed ? "completed" : "planned";
+      const nextAssignment = request.completed ? "accepted" : previous.assignment;
+      const nextSnoozeUntil = request.completed ? null : previous.snooze_until;
       const changed = await q.change(
-        "UPDATE tasks SET execution=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=?",
+        "UPDATE tasks SET assignment=?,execution=?,snooze_until=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=? AND assignee_id=?",
         [
+          nextAssignment,
           nextExecution,
+          nextSnoozeUntil,
           now,
           actor.tenantId,
           request.taskId,
           request.expectedRevision,
-          actor.actantId,
+          decisionHumanActantId,
         ],
       );
       if (changed !== 1)
@@ -11791,8 +13487,9 @@ export class PlatformStore {
       await this.insertTaskVersion(q, actor.tenantId, {
         ...previous,
         revision: request.expectedRevision + 1,
-        assignment: request.completed ? "accepted" : previous.assignment,
+        assignment: nextAssignment,
         execution: nextExecution,
+        snooze_until: nextSnoozeUntil,
         author_principal_id: actor.principalId,
         author_actant_id: actor.actantId,
         created_at: now,
@@ -11862,7 +13559,7 @@ export class PlatformStore {
       }
       values.push(limit);
       const rows = await q.all<TaskResponseRow & Row>(
-        `SELECT response_id,task_id,task_revision,body,author_principal_id,author_actant_id,created_at FROM task_responses WHERE tenant_id=? AND task_id=?${exact}${cursor} ORDER BY created_at,response_id LIMIT ?`,
+        `SELECT response_id,task_id,task_revision,kind,body,author_principal_id,author_actant_id,created_at FROM task_responses WHERE tenant_id=? AND task_id=?${exact}${cursor} ORDER BY created_at,response_id LIMIT ?`,
         values,
       );
       return rows.map((row) => ({
@@ -11878,14 +13575,21 @@ export class PlatformStore {
   ): Promise<number> {
     const actor = await this.authorize(access);
     if (projectId !== undefined) requireId(projectId, "项目标识");
-    else if (actor.kind !== "human")
-      throw new PlatformStorageError(
-        "forbidden",
-        "全局事项顺序只供当前用户读取。",
-      );
     return this.transaction(async (q) => {
       if (projectId !== undefined) {
         await this.assertProjectReader(q, actor, projectId);
+      } else if (actor.kind === "agent") {
+        if (!(await this.agentHasPersonalCrossProjectScope(q, actor)))
+          throw new PlatformStorageError(
+            "forbidden",
+            "全局事项顺序只供当前用户读取。",
+          );
+        await this.assertProjectReader(q, actor, actor.scopeProjectId!);
+      } else if (actor.kind !== "human") {
+        throw new PlatformStorageError(
+          "forbidden",
+          "全局事项顺序只供当前用户读取。",
+        );
       } else {
         const membership = await q.all(
           "SELECT 1 AS allowed FROM project_members m JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id WHERE m.tenant_id=? AND m.principal_id=? AND p.archived_at IS NULL AND p.deleted_at IS NULL LIMIT 1",
@@ -11905,12 +13609,68 @@ export class PlatformStore {
     }, "read");
   }
 
+  private async assertTaskOrderWriteScope(
+    q: Query,
+    actor: ResolvedActor,
+    projectId?: string,
+  ): Promise<"project" | "agent-global" | "human-global"> {
+    if (projectId !== undefined) {
+      await this.assertMember(q, actor, projectId);
+      return "project";
+    }
+    if (actor.kind === "agent") {
+      if (!(await this.agentHasPersonalCrossProjectScope(q, actor)))
+        throw new PlatformStorageError(
+          "forbidden",
+          "Agent 只能调整原始输入所属项目的事项。",
+        );
+      await this.assertMember(q, actor, actor.scopeProjectId!, true);
+      return "agent-global";
+    }
+    if (actor.kind !== "human")
+      throw new PlatformStorageError(
+        "forbidden",
+        "Agent 只能调整原始输入所属项目的事项。",
+      );
+    return "human-global";
+  }
+
+  private async loadVisibleOrderSlots(
+    q: Query,
+    actor: ResolvedActor,
+    mode: "project" | "agent-global" | "human-global",
+    projectId?: string,
+  ) {
+    if (mode === "project") {
+      return q.all<{ task_id: string; order_rank: number | string }>(
+        "SELECT task_id,order_rank FROM tasks WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL ORDER BY order_rank,task_id",
+        [actor.tenantId, projectId!],
+      );
+    }
+    if (mode === "agent-global") {
+      const audience = this.equalAudienceConditions("p").join(" AND ");
+      return q.all<{ task_id: string; order_rank: number | string }>(
+        `SELECT t.task_id,t.order_rank FROM tasks t JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND m.principal_id=? AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL AND ${audience} ORDER BY t.order_rank,t.task_id`,
+        [
+          actor.tenantId,
+          actor.principalId,
+          actor.scopeProjectId!,
+          actor.scopeProjectId!,
+        ],
+      );
+    }
+    return q.all<{ task_id: string; order_rank: number | string }>(
+      "SELECT t.task_id,t.order_rank FROM tasks t JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND m.principal_id=? AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL ORDER BY t.order_rank,t.task_id",
+      [actor.tenantId, actor.principalId],
+    );
+  }
+
   /** Changes priority order only. It never starts or reschedules a task. */
   async reorderTask(
     access: PlatformActor,
     request: {
       commandId: string;
-      /** Omit for the Human's cross-project task view. Agents remain scoped. */
+      /** Omit for cross-project task views (Human or personal-space Agent). */
       projectId?: string;
       taskId: string;
       beforeTaskId: string | null;
@@ -11928,11 +13688,6 @@ export class PlatformStore {
       requireId(value, "事项顺序标识");
     if (request.projectId !== undefined)
       requireId(request.projectId, "项目标识");
-    else if (actor.kind !== "human")
-      throw new PlatformStorageError(
-        "forbidden",
-        "Agent 只能调整原始输入所属项目的事项。",
-      );
     if (request.beforeTaskId) requireId(request.beforeTaskId, "目标事项标识");
     if (request.beforeTaskId === request.taskId)
       throw new PlatformStorageError("invalid", "不能将事项移动到自身之前。");
@@ -11946,8 +13701,11 @@ export class PlatformStore {
     return this.transaction(async (q) => {
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
-      if (request.projectId !== undefined)
-        await this.assertMember(q, actor, request.projectId);
+      const mode = await this.assertTaskOrderWriteScope(
+        q,
+        actor,
+        request.projectId,
+      );
       const head = (
         await q.all<{ revision: number | string }>(
           `SELECT revision FROM task_order_heads WHERE tenant_id=?${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
@@ -11959,14 +13717,11 @@ export class PlatformStore {
           "conflict",
           "事项顺序已变化，请刷新后重试。",
         );
-      const tasks = await q.all<{
-        task_id: string;
-        order_rank: number | string;
-      }>(
-        request.projectId !== undefined
-          ? "SELECT task_id,order_rank FROM tasks WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL ORDER BY order_rank,task_id"
-          : "SELECT t.task_id,t.order_rank FROM tasks t JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND m.principal_id=? AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL ORDER BY t.order_rank,t.task_id",
-        [actor.tenantId, request.projectId ?? actor.principalId],
+      const tasks = await this.loadVisibleOrderSlots(
+        q,
+        actor,
+        mode,
+        request.projectId,
       );
       const item = tasks.find((task) => task.task_id === request.taskId);
       if (
@@ -12052,11 +13807,6 @@ export class PlatformStore {
     requireId(request.commandId, "事项顺序命令");
     if (request.projectId !== undefined)
       requireId(request.projectId, "项目标识");
-    else if (actor.kind !== "human")
-      throw new PlatformStorageError(
-        "forbidden",
-        "Agent 只能调整原始输入所属项目的事项。",
-      );
     if (
       request.taskIds.length < 1 ||
       request.taskIds.length > 500 ||
@@ -12087,8 +13837,11 @@ export class PlatformStore {
     return this.transaction(async (q) => {
       const earlier = await this.replay(q, actor, request.commandId, hash);
       if (earlier) return earlier;
-      if (request.projectId !== undefined)
-        await this.assertMember(q, actor, request.projectId);
+      const mode = await this.assertTaskOrderWriteScope(
+        q,
+        actor,
+        request.projectId,
+      );
       const head = (
         await q.all<{ revision: number | string }>(
           `SELECT revision FROM task_order_heads WHERE tenant_id=?${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
@@ -12100,14 +13853,11 @@ export class PlatformStore {
           "conflict",
           "事项顺序已变化，请刷新后重试。",
         );
-      const tasks = await q.all<{
-        task_id: string;
-        order_rank: number | string;
-      }>(
-        request.projectId !== undefined
-          ? "SELECT task_id,order_rank FROM tasks WHERE tenant_id=? AND project_id=? AND deleted_at IS NULL ORDER BY order_rank,task_id"
-          : "SELECT t.task_id,t.order_rank FROM tasks t JOIN project_members m ON m.tenant_id=t.tenant_id AND m.project_id=t.project_id JOIN projects p ON p.tenant_id=t.tenant_id AND p.project_id=t.project_id WHERE t.tenant_id=? AND m.principal_id=? AND t.deleted_at IS NULL AND p.archived_at IS NULL AND p.deleted_at IS NULL ORDER BY t.order_rank,t.task_id",
-        [actor.tenantId, request.projectId ?? actor.principalId],
+      const tasks = await this.loadVisibleOrderSlots(
+        q,
+        actor,
+        mode,
+        request.projectId,
       );
       const visible = new Map(tasks.map((task) => [task.task_id, task]));
       if (request.taskIds.some((taskId) => !visible.has(taskId)))
@@ -12158,7 +13908,7 @@ export class PlatformStore {
             move.execution,
           );
           const changed = await q.change(
-            "UPDATE tasks SET execution=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=?",
+            "UPDATE tasks SET assignment='accepted',execution=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND task_id=? AND revision=?",
             [
               move.execution,
               now,

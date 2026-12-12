@@ -130,7 +130,11 @@ test("旧事项仍标等待时，一次性执行的真实终态允许取消但�
   assert.equal(taskRunBusy(waiting, ended), false);
   assert.equal(
     taskPresentation(waiting, false, ended).label,
-    "执行结束 · 事项未完成",
+    "已运行 · 待确认",
+  );
+  assert.equal(
+    taskPresentation({ ...waiting, delivery: "ready" }, false, ended).label,
+    "待验收",
   );
   assert.equal(taskRunBusy(waiting, view), true);
   assert.equal(taskRunBusy(waiting, undefined), true);

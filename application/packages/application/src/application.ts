@@ -187,6 +187,10 @@ import {
   type RuntimeTaskRunStatusReader,
 } from "./runtime-task-run-status.js";
 import { taskRuntimeSchema } from "../../core/src/task-runtime.js";
+import {
+  summarizeTaskRunIntent,
+  taskRunTraceSchema,
+} from "../../core/src/task-run-trace.js";
 import { sourceContainsSelection } from "./platform-message-source.js";
 import { sameIsoTimeMicros } from "./iso-time.js";
 import type { ReaderService } from "./reader-service.js";
@@ -1712,11 +1716,303 @@ export class ApplicationSession {
       ),
     );
   }
+  private isRuntimeConnected() {
+    const runtime = this.options.runtime;
+    if (!runtime) return false;
+    return typeof runtime.platformStatus === "function"
+      ? runtime.platformStatus().connected
+      : Boolean((runtime as { isConnected?: boolean }).isConnected);
+  }
+  private async prepareTaskWakeupRuntime(
+    service: PlatformWorkService,
+    actor: PlatformActor,
+    task: {
+      id: string;
+      projectId: string | null;
+      headVersion: { runRequested: number };
+    },
+    inspectPriorRun: boolean,
+  ) {
+    const runtime = this.options.runtime;
+    if (!runtime || !this.isRuntimeConnected() || !task.projectId) {
+      return { wakeupSessionId: undefined, priorRuntime: undefined };
+    }
+    let priorRuntime;
+    if (
+      inspectPriorRun &&
+      task.headVersion.runRequested > 0 &&
+      !(await service.taskRunWasWithdrawn(
+        actor,
+        task.id,
+        task.headVersion.runRequested,
+      ))
+    ) {
+      const statusReader = this.options.platformTaskRuns?.runtimeStatus;
+      if (!statusReader)
+        throw new ApplicationUnavailable(
+          "无法核对上一轮执行状态，未提交新执行。",
+        );
+      const previous = await service.taskRunRuntimeRef(actor, {
+        taskId: task.id,
+        runNumber: task.headVersion.runRequested,
+      });
+      priorRuntime = await statusReader.inspect(previous, this.access);
+    }
+    const wakeupSessionId = await runtime.preparePlatformTaskSession(
+      task.projectId,
+    );
+    return { wakeupSessionId, priorRuntime };
+  }
   respondPlatformTask(raw: unknown) {
-    return this.work((service, actor) => service.respondTask(actor, raw));
+    const request = z
+      .object({
+        commandId: identifier,
+        taskId: identifier,
+        expectedRevision: z.number().int().positive(),
+        body: z.string(),
+        mode: z.enum(["complete", "decline_redirect"]).optional(),
+      })
+      .strict()
+      .parse(raw);
+    return this.work(async (service, actor) => {
+      let wakeupSessionId: string | undefined;
+      let priorRuntime;
+      if (this.isRuntimeConnected()) {
+        const task = await service.taskHead(actor, { taskId: request.taskId });
+        if (request.mode === "decline_redirect") {
+          const prepared = await this.prepareTaskWakeupRuntime(
+            service,
+            actor,
+            task,
+            true,
+          );
+          wakeupSessionId = prepared.wakeupSessionId;
+          priorRuntime = prepared.priorRuntime;
+        } else if (
+          task.createdByActantId !== this.access.actantId &&
+          task.projectId
+        ) {
+          try {
+            wakeupSessionId = await this.options.runtime!.preparePlatformTaskSession(
+              task.projectId,
+            );
+          } catch {
+            // Optional agent wakeup failure must not block human completion.
+          }
+        }
+      }
+      return service.respondTask(
+        actor,
+        {
+          ...request,
+          ...(wakeupSessionId ? { wakeupSessionId } : {}),
+        },
+        priorRuntime,
+      );
+    });
+  }
+  commentPlatformTask(raw: unknown) {
+    const request = z
+      .object({
+        commandId: identifier,
+        taskId: identifier,
+        body: z.string(),
+      })
+      .strict()
+      .parse(raw);
+    return this.work(async (service, actor) => {
+      let wakeupSessionId: string | undefined;
+      let priorRuntime;
+      if (this.isRuntimeConnected()) {
+        const task = await service.taskHead(actor, { taskId: request.taskId });
+        if (
+          task.assigneeId !== this.access.actantId &&
+          !["completed", "cancelled"].includes(task.execution) &&
+          task.projectId
+        ) {
+          try {
+            const prepared = await this.prepareTaskWakeupRuntime(
+              service,
+              actor,
+              task,
+              true,
+            );
+            const prior = prepared.priorRuntime;
+            const priorSettled =
+              !prior ||
+              (["completed", "failed", "cancelled"].includes(
+                prior.thread.lifecycle,
+              ) &&
+                (["completed", "cancelled"].includes(prior.schedule.status) ||
+                  (prior.schedule.status === "dispatched" &&
+                    prior.schedule.intervalSeconds === null)));
+            if (priorSettled) {
+              wakeupSessionId = prepared.wakeupSessionId;
+              priorRuntime = prepared.priorRuntime;
+            }
+          } catch {
+            // Optional agent wakeup failure must not block saving the comment.
+          }
+        }
+      }
+      return service.commentTask(
+        actor,
+        {
+          ...request,
+          ...(wakeupSessionId ? { wakeupSessionId } : {}),
+        },
+        priorRuntime,
+      );
+    });
+  }
+  reviewPlatformTask(raw: unknown) {
+    const request = z
+      .object({
+        commandId: identifier,
+        taskId: identifier,
+        expectedRevision: z.number().int().positive(),
+        action: z.enum(["accept", "request_changes"]),
+        body: z.string().optional(),
+      })
+      .strict()
+      .parse(raw);
+    return this.work(async (service, actor) => {
+      let wakeupSessionId: string | undefined;
+      let priorRuntime;
+      if (request.action === "request_changes" && this.isRuntimeConnected()) {
+        const task = await service.taskHead(actor, { taskId: request.taskId });
+        const prepared = await this.prepareTaskWakeupRuntime(
+          service,
+          actor,
+          task,
+          true,
+        );
+        wakeupSessionId = prepared.wakeupSessionId;
+        priorRuntime = prepared.priorRuntime;
+      }
+      return service.reviewTask(
+        actor,
+        {
+          ...request,
+          ...(wakeupSessionId ? { wakeupSessionId } : {}),
+        },
+        priorRuntime,
+      );
+    });
   }
   listPlatformTaskResponses(raw: unknown) {
     return this.work((service, actor) => service.listTaskResponses(actor, raw));
+  }
+  async platformTaskRunTrace(raw: unknown) {
+    const request = z
+      .object({
+        taskId: identifier,
+        runNumber: z.number().int().positive().optional(),
+        beforeSequence: z.number().int().nonnegative().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      })
+      .strict()
+      .parse(raw);
+    const domain = this.options.platformTaskRuns;
+    if (!domain)
+      throw new ApplicationUnavailable("事项执行过程读取尚未接入存储。");
+    const scope = await domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      (actor) =>
+        domain.store.taskRunTraceScope(
+          actor,
+          request.taskId,
+          request.runNumber,
+        ),
+    );
+    const selected = scope.selected;
+    if (!selected) {
+      this.active();
+      return taskRunTraceSchema.parse({
+        taskId: request.taskId,
+        runNumber: 0,
+        threadId: "",
+        title: null,
+        runs: [],
+        steps: [],
+        nextBeforeSequence: null,
+        truncated: false,
+      });
+    }
+    const trace = this.isRuntimeConnected()
+      ? await this.runtime().platformTaskRunTrace(
+          scope.projectId,
+          selected.runtime,
+          this.access,
+          {
+            beforeSequence: request.beforeSequence,
+            limit: request.limit,
+            fallbackIntent: selected.request.intent,
+            runRefs: scope.runs.map((link) => link.runtime),
+          },
+        )
+      : {
+          title: null,
+          steps: [],
+          nextBeforeSequence: null,
+          truncated: false,
+          lifecycles: {} as Record<
+            string,
+            "open" | "completed" | "failed" | "cancelled"
+          >,
+        };
+    const runs = scope.runs.map((link) => {
+      const liveLifecycle = trace.lifecycles[link.runtime.threadId];
+      const threadStatus =
+        liveLifecycle ??
+        (link.observed.threadStatus === "completed" ||
+        link.observed.threadStatus === "failed" ||
+        link.observed.threadStatus === "cancelled"
+          ? link.observed.threadStatus
+          : null);
+      let scheduleStatus = link.observed.scheduleStatus;
+      if (
+        scheduleStatus === "queued" &&
+        link.request.intervalSeconds === null
+      ) {
+        if (threadStatus === "completed" || threadStatus === "failed") {
+          scheduleStatus = "completed";
+        } else if (threadStatus === "cancelled") {
+          scheduleStatus = "cancelled";
+        }
+      }
+      return {
+        runNumber: link.runNumber,
+        taskRevision: link.taskRevision,
+        threadId: link.runtime.threadId,
+        scheduleId: link.runtime.scheduleId,
+        modelAlias: link.request.modelAlias,
+        reasoningEffort: link.request.reasoningEffort,
+        scheduleStatus,
+        threadStatus,
+        notBefore: link.request.notBefore,
+        intentPreview: summarizeTaskRunIntent(link.request.intent).summary,
+      };
+    });
+    await domain.authority.withSession(
+      this.access,
+      () => this.active(),
+      async (actor) => {
+        await domain.store.taskHead(actor, request.taskId);
+      },
+    );
+    this.active();
+    return taskRunTraceSchema.parse({
+      taskId: request.taskId,
+      runNumber: selected.runNumber,
+      threadId: selected.runtime.threadId,
+      title: trace.title,
+      runs,
+      steps: trace.steps,
+      nextBeforeSequence: trace.nextBeforeSequence,
+      truncated: trace.truncated,
+    });
   }
   completePlatformTask(raw: unknown) {
     return this.work((service, actor) => service.completeTask(actor, raw));
@@ -5705,8 +6001,14 @@ export function invokeApplication(
       return session.revisePlatformTask(params);
     case "tasks.respond":
       return session.respondPlatformTask(params);
+    case "tasks.comment":
+      return session.commentPlatformTask(params);
+    case "tasks.review":
+      return session.reviewPlatformTask(params);
     case "tasks.responses":
       return session.listPlatformTaskResponses(params);
+    case "tasks.run-trace":
+      return session.platformTaskRunTrace(params);
     case "tasks.complete":
       return session.completePlatformTask(params);
     case "tasks.run-request":

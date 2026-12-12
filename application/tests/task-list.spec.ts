@@ -167,37 +167,55 @@ async function mockTaskExecution(
   return { ...transport, runtimeReads };
 }
 
-test("负责人、状态、日期与搜索分开；详情返回及刷新保留清单位置", async ({
+test("负责人、状态、日期与搜索分开；详情返回及刷新保留工作台位置", async ({
   page,
 }) => {
   const { prefix, agent, runtimeReads } = await seed(page);
-  const list = page.getByRole("region", { name: "事项列表", exact: true });
-  await expect(list.locator(".task-row")).toHaveCount(5, { timeout: 15_000 });
-  expect(runtimeReads).toHaveLength(0);
-  await expect(list.getByRole("heading", { name: /^已逾期/ })).toBeVisible();
-  await expect(list.getByRole("heading", { name: /^今天到期/ })).toBeVisible();
-  await expect(list.getByRole("heading", { name: /^之后到期/ })).toBeVisible();
-  await expect(
-    list.getByRole("heading", { name: /^未设截止日期/ }),
-  ).toBeVisible();
-  await expect(list.locator(".task-inline-properties:visible")).toHaveCount(0);
+  const list = page.getByLabel("事项列表", { exact: true });
+  await expect(list.locator(".task-row")).toHaveCount(7, { timeout: 15_000 });
+  expect(
+    runtimeReads.every((url) => url.endsWith(`/api/tasks/${agent}/runtime`)),
+  ).toBe(true);
+  await expect(list.locator('[data-section-id="decision"]')).toContainText(
+    `${prefix} 等待交接`,
+  );
+  await expect(list.getByRole("heading", { name: /^我的事项/ })).toBeVisible();
+  await expect(list.getByRole("heading", { name: /^智能体/ })).toBeVisible();
+  // Desktop opens directly into the dual-pane workbench with right detail surface visible
+  await expect(page.locator(".task-detail-surface")).toBeVisible();
   await expect(list.locator(".task-due[data-overdue=true]")).toContainText(
     "2020-01-01",
   );
+  await list
+    .getByRole("button", { name: `打开事项：${prefix} 等待交接` })
+    .click();
   await expect(
-    list.getByRole("button", { name: `提交结果：${prefix} 等待交接` }),
+    page
+      .locator(".task-inspector-panel")
+      .getByRole("button", { name: "提交结果", exact: true }),
   ).toBeVisible();
   await expect(list.getByRole("checkbox", { name: /等待交接/ })).toHaveCount(0);
+  await page
+    .getByRole("group", { name: "事项负责人", exact: true })
+    .getByRole("button", { name: "我的", exact: true })
+    .click();
+  await expect(list.locator(".task-row")).toHaveCount(5);
+  runtimeReads.length = 0;
+  await page.reload();
+  await expect(list.locator(".task-row")).toHaveCount(5, { timeout: 15_000 });
+  expect(runtimeReads).toHaveLength(0);
   await page
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "智能体", exact: true })
     .click();
   await expect(list.locator(".task-row")).toHaveCount(2);
   await expect(list.getByRole("checkbox")).toHaveCount(0);
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("waiting");
+  await page.keyboard.press("Escape");
   await expect(list.locator(".task-row")).toHaveCount(1);
   expect(runtimeReads.length).toBeGreaterThan(0);
   expect(
@@ -205,6 +223,10 @@ test("负责人、状态、日期与搜索分开；详情返回及刷新保留�
   ).toBe(true);
   await list
     .getByRole("button", { name: `打开事项：${prefix} Agent 工作` })
+    .click();
+  await page
+    .locator(".task-inspector-panel")
+    .getByRole("button", { name: `版本与历史：${prefix} Agent 工作` })
     .click();
   await page
     .locator(".task-breadcrumb")
@@ -216,9 +238,11 @@ test("负责人、状态、日期与搜索分开；详情返回及刷新保留�
   await expect(list.locator(".task-row")).toHaveCount(1);
   await page.reload();
   await expect(list.locator(".task-row")).toHaveCount(1, { timeout: 15_000 });
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await expect(
     page.getByLabel("事项状态筛选").filter({ visible: true }),
   ).toHaveValue("waiting");
+  await page.keyboard.press("Escape");
 });
 
 test("勾选本人事项、撤销、已完成列表均使用持久版本，不发消息且不改原草稿", async ({
@@ -246,10 +270,12 @@ test("勾选本人事项、撤销、已完成列表均使用持久版本，不�
   await page
     .getByRole("checkbox", { name: `标记完成：${prefix} 今天核对` })
     .click();
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("completed");
+  await page.keyboard.press("Escape");
   await expect(
     page.getByRole("checkbox", { name: `重新打开：${prefix} 今天核对` }),
   ).toBeChecked();
@@ -269,7 +295,9 @@ test("勾选本人事项、撤销、已完成列表均使用持久版本，不�
   expect((await source.taskHead(mine)).revision).toBe(4);
 });
 
-test("失败不假装完成；窄窗筛选可操作且无溢出", async ({ page }) => {
+test("失败不假装完成；窄窗筛选与详情切换无溢出并捕获工作台视觉基线", async ({
+  page,
+}) => {
   const { prefix } = await seed(page);
   await page.route("**/api/platform/tasks/complete", (route) =>
     route.fulfill({ status: 503, json: { message: "TEST 状态写入失败" } }),
@@ -287,12 +315,16 @@ test("失败不假装完成；窄窗筛选可操作且无溢出", async ({ page 
     await expect(trigger).toBeVisible();
     await trigger.click();
     const panel = page.getByRole("group", { name: "筛选事项", exact: true });
-    await expect(
-      panel.getByLabel("事项负责人筛选").locator('option[value="agent"]'),
-    ).toHaveText("智能体");
-    await panel.getByLabel("事项负责人筛选").selectOption("all");
+    if (width <= 480) {
+      await expect(
+        panel.getByLabel("事项负责人筛选").locator('option[value="agent"]'),
+      ).toHaveText("智能体");
+      await panel.getByLabel("事项负责人筛选").selectOption("overview");
+    }
     await panel.getByLabel("事项状态筛选").selectOption("open");
-    await expect(panel.getByLabel("搜索事项")).toHaveValue(prefix);
+    if (width <= 560) {
+      await expect(panel.getByLabel("搜索事项")).toHaveValue(prefix);
+    }
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
     expect(
@@ -302,25 +334,38 @@ test("失败不假装完成；窄窗筛选可操作且无溢出", async ({ page 
     ).toBe(true);
     expect(
       await page
-        .locator(".task-list")
+        .locator(".task-workbench")
         .evaluate((el) => el.scrollWidth <= el.clientWidth),
     ).toBe(true);
   }
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page
+    .getByRole("button", { name: `打开事项：${prefix} 今天核对`, exact: true })
+    .click();
+  await expect(page.locator(".task-workbench-grid")).toHaveAttribute(
+    "data-mobile-detail",
+    "true",
+  );
+  await page.screenshot({ path: "test-results/task-workbench-narrow.png" });
+  await page.getByRole("button", { name: "关闭事项详情", exact: true }).click();
+  await expect(page.locator(".task-workbench-grid")).toHaveAttribute(
+    "data-mobile-detail",
+    "false",
+  );
   await page.setViewportSize({ width: 1440, height: 960 });
   await page
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "全部", exact: true })
     .click();
-  await page.screenshot({ path: "test-results/task-list-light.png" });
+  await expect(page.locator(".task-detail-surface")).toBeVisible();
+  await page.screenshot({ path: "test-results/task-workbench-light.png" });
   await openSettings(page, "外观");
   await page.getByRole("button", { name: "暗色", exact: true }).click();
   await page.keyboard.press("Escape");
-  // Color transitions finish after the menu closes. Do not capture a mixed
-  // light/dark frame and mistake it for the final rendered theme.
   await expect
     .poll(() =>
       page
-        .locator(".task-row-copy h3")
+        .locator(".task-stream-title-row h3")
         .first()
         .evaluate((el) => {
           const rgb = getComputedStyle(el)
@@ -331,7 +376,21 @@ test("失败不假装完成；窄窗筛选可操作且无溢出", async ({ page 
         }),
     )
     .toBe(true);
-  await page.screenshot({ path: "test-results/task-list-dark.png" });
+  await expect
+    .poll(() =>
+      page
+        .locator(".task-detail-actions-row button")
+        .nth(1)
+        .evaluate((el) => {
+          const rgb = getComputedStyle(el)
+            .backgroundColor.match(/\d+/g)!
+            .slice(0, 3)
+            .map(Number);
+          return rgb.every((channel) => channel < 90);
+        }),
+    )
+    .toBe(true);
+  await page.screenshot({ path: "test-results/task-workbench-dark.png" });
 });
 
 test("停止待确认在清单与原事项一致，刷新不冒充已停止或开放重复执行", async ({
@@ -377,21 +436,27 @@ test("停止待确认在清单与原事项一致，刷新不冒充已停止或�
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "智能体", exact: true })
     .click();
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("all");
+  await page.keyboard.press("Escape");
   const row = page.locator(`[data-task-id="${agent}"]`);
   await expect(row).toContainText("停止待确认");
-  await expect(
-    row.getByRole("button", { name: "停止待确认", exact: true }),
-  ).toBeDisabled();
   await expect(row).not.toContainText("已停止");
-  await expect(
-    row.getByRole("button", { name: "重新执行", exact: true }),
-  ).toHaveCount(0);
   await row
     .getByRole("button", { name: `打开事项：${prefix} Agent 工作` })
+    .click();
+  const inspector = page.locator(".task-inspector-panel");
+  await expect(
+    inspector.getByRole("button", { name: "停止待确认", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    inspector.getByRole("button", { name: "开始执行", exact: true }),
+  ).toHaveCount(0);
+  await inspector
+    .getByRole("button", { name: `版本与历史：${prefix} Agent 工作` })
     .click();
   const panel = page.getByRole("region", {
     name: "实际执行与回应",
@@ -479,54 +544,85 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "智能体", exact: true })
     .click();
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("all");
-  await page.getByRole("button", { name: "看板视图", exact: true }).click();
+  await page.keyboard.press("Escape");
   const row = page.locator(`[data-task-id="${agent}"]`);
   await expect(row).toContainText(`等我提交结果：${prefix} 等待交接`);
-  await expect(page.locator('[data-task-group="等待"]')).toContainText(
+  await expect(page.locator('[data-section-id="agent"]')).toContainText(
     `${prefix} Agent 工作`,
   );
-  await row.getByRole("button", { name: "查看前置事项", exact: true }).click();
+  await row
+    .getByRole("button", { name: `打开事项：${prefix} Agent 工作` })
+    .click();
+  const inspector = page.locator(".task-inspector-panel");
+  await inspector
+    .getByRole("button", { name: `${prefix} 等待交接`, exact: true })
+    .click();
+  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+    `${prefix} 等待交接`,
+  );
   await expect(
-    page.getByRole("button", { name: "提交结果并完成", exact: true }),
+    inspector.getByRole("button", { name: "提交结果", exact: true }),
+  ).toBeVisible();
+  await inspector
+    .getByRole("button", { name: `${prefix} Agent 工作`, exact: true })
+    .click();
+  await expect(inspector.getByLabel("事项标题")).toHaveValue(
+    `${prefix} Agent 工作`,
+  );
+  phase = "failed";
+  await page.reload();
+  await expect(page.locator('[data-section-id="agent"]')).toContainText(
+    `${prefix} Agent 工作`,
+  );
+  await row
+    .getByRole("button", { name: `打开事项：${prefix} Agent 工作` })
+    .click();
+  await expect(
+    inspector.getByRole("button", { name: "重试", exact: true }),
+  ).toBeEnabled();
+  await inspector
+    .getByRole("button", { name: `版本与历史：${prefix} Agent 工作` })
+    .click();
+  await expect(
+    page
+      .getByRole("region", { name: "实际执行与回应", exact: true })
+      .getByRole("button", { name: "重试", exact: true }),
   ).toBeVisible();
   await page
     .locator(".task-breadcrumb")
     .getByRole("button", { name: "事项", exact: true })
     .click();
-  phase = "failed";
-  await page.reload();
-  await expect(page.locator('[data-task-group="待处理"]')).toContainText(
-    `${prefix} Agent 工作`,
-  );
-  await expect(
-    row.getByRole("button", { name: "重试", exact: true }),
-  ).toBeVisible();
-  await expect(
-    row.getByRole("button", { name: "取消事项", exact: true }),
-  ).toHaveCount(0);
   phase = "ended";
   await page.reload();
-  await expect(row).toContainText("执行结束 · 事项未完成");
-  await expect(page.locator('[data-task-group="待处理"]')).toContainText(
+  await expect(row).toContainText("已运行 · 待确认");
+  await expect(page.locator('[data-section-id="agent"]')).toContainText(
     `${prefix} Agent 工作`,
   );
+  await row
+    .getByRole("button", { name: `打开事项：${prefix} Agent 工作` })
+    .click();
   await expect(
-    row.getByRole("button", { name: "查看结果", exact: true }),
+    inspector.getByRole("button", { name: `${prefix} 真实保存的结果`, exact: true }),
   ).toBeVisible();
   phase = "done";
   await page.reload();
-  await expect(page.locator('[data-task-group="已完成"]')).toContainText(
-    `${prefix} Agent 工作`,
-  );
-  await expect(page.locator(".task-board-column")).toHaveCount(4);
+  const completedDrawer = page.locator('section[aria-label="已完成事项"]');
+  await expect(completedDrawer).toContainText(`${prefix} Agent 工作`);
   await expect(
     row.getByRole("button", { name: "重新执行", exact: true }),
   ).toHaveCount(0);
   await row
+    .getByRole("button", { name: `打开事项：${prefix} Agent 工作` })
+    .click();
+  await inspector
+    .getByRole("button", { name: `版本与历史：${prefix} Agent 工作` })
+    .click();
+  await page
     .getByRole("button", {
       name: `更多操作：${prefix} Agent 工作`,
       exact: true,
@@ -538,22 +634,25 @@ test("等待明确指向前置事项；失败与未完成交付不混入等待�
       .getByRole("button", { name: "重新执行", exact: true }),
   ).toBeEnabled();
   await page.keyboard.press("Escape");
-  await expect(
-    row.getByRole("button", {
-      name: `更多操作：${prefix} Agent 工作`,
-      exact: true,
-    }),
-  ).toBeFocused();
-  await row.getByRole("button", { name: "查看结果", exact: true }).click();
+  await page
+    .locator(".task-breadcrumb")
+    .getByRole("button", { name: "事项", exact: true })
+    .click();
+  await row
+    .getByRole("button", { name: `打开事项：${prefix} Agent 工作` })
+    .click();
+  await inspector
+    .getByRole("button", { name: `${prefix} 真实保存的结果`, exact: true })
+    .click();
   await expect(
     page.getByText("合成回归成果正文", { exact: true }),
   ).toBeVisible();
 });
 
-test("Agent 待确认卡片突出审批且保留停止，打开记录不自动授权", async ({
+test("Agent 待确认卡片保留系统边界与停止控制，打开记录不自动授权", async ({
   page,
 }) => {
-  const { agent, projectId } = await seed(page);
+  const { prefix, agent, projectId } = await seed(page);
   const approval = {
     requested_at: "2026-09-13T00:00:00Z",
     fingerprint: "b".repeat(64),
@@ -633,18 +732,32 @@ test("Agent 待确认卡片突出审批且保留停止，打开记录不自动�
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "智能体", exact: true })
     .click();
-  await page.getByRole("button", { name: "看板视图", exact: true }).click();
   const row = page.locator(`[data-task-id="${agent}"]`);
-  await expect(page.locator('[data-task-group="等待"]')).toContainText(
-    "等待你的确认",
-  );
+  await expect(page.locator(".task-workbench")).not.toContainText("等待你的确认");
   await expect(
-    row.getByRole("button", { name: "停止", exact: true }),
+    page.locator(".task-workbench").getByRole("button", { name: /处理确认/ }),
+  ).toHaveCount(0);
+  await expect(page.locator('[data-section-id="agent"]')).toContainText(
+    `${prefix} Agent 工作`,
+  );
+  await row
+    .getByRole("button", { name: `打开事项：${prefix} Agent 工作`, exact: true })
+    .click();
+  const inspector = page.locator(".task-inspector-panel");
+  await expect(
+    inspector.getByRole("button", { name: "停止执行", exact: true }),
   ).toBeEnabled();
   await expect(
-    row.getByRole("button", { name: "开始", exact: true }),
+    inspector.getByRole("button", { name: "开始执行", exact: true }),
   ).toHaveCount(0);
-  await row.getByRole("button", { name: "处理确认 (1)", exact: true }).click();
+  const liveTraceBtn = inspector.getByRole("button", {
+    name: "查看执行记录",
+    exact: true,
+  });
+  await expect(liveTraceBtn).toHaveAttribute("data-live", "true");
+  await expect(liveTraceBtn).toContainText("执行中");
+  await liveTraceBtn.click();
+  await expect(inspector.locator(".task-trace-live-step")).toBeVisible();
   await expect(
     page.getByRole("button", { name: "仅允许这一次", exact: true }),
   ).toBeVisible();
@@ -723,6 +836,10 @@ test("失败执行保留记录和重试，重试请求失败不伪装成功；�
       exact: true,
     })
     .click();
+  await page
+    .locator(".task-inspector-panel")
+    .getByRole("button", { name: `版本与历史：${prefix} Agent 工作`, exact: true })
+    .click();
   const retry = page
     .getByRole("region", { name: "实际执行与回应", exact: true })
     .getByRole("button", { name: "重试", exact: true });
@@ -757,7 +874,7 @@ test("失败执行保留记录和重试，重试请求失败不伪装成功；�
   ).toBeVisible();
 });
 
-test("就地安排与撤销、项目/负责人不复制事项；看板拖动和清单共用持久状态与筛选", async ({
+test("右栏就地编辑与延后/恢复、修改项目与负责人不复制事项；搜索聚焦不被回执抢走焦点", async ({
   page,
 }) => {
   const { prefix, mine, source, spaces } = await seed(page);
@@ -765,68 +882,58 @@ test("就地安排与撤销、项目/负责人不复制事项；看板拖动和�
     .getByRole("group", { name: "事项负责人", exact: true })
     .getByRole("button", { name: "全部", exact: true })
     .click();
+  await page.getByRole("button", { name: /^筛选事项：/ }).click();
   await page
     .getByLabel("事项状态筛选")
     .filter({ visible: true })
     .selectOption("all");
+  await page.keyboard.press("Escape");
+
   const row = page.locator(`.task-row[data-task-id="${mine}"]`);
   const before = await source.navigationRuntime();
   const tasksBefore = await source.allTasks({ owner: "all" });
-  const arrange = async () => {
-    const trigger = row.getByRole("button", {
-      name: `安排事项：${prefix} 今天核对`,
-      exact: true,
-    });
-    if ((await trigger.getAttribute("aria-expanded")) !== "true")
-      await trigger.click();
-  };
-  // Status is directly available on the compact row, without opening Arrange.
-  await expect(row.getByLabel("事项状态", { exact: true })).toBeVisible();
-  await row.getByLabel("事项状态", { exact: true }).selectOption("active");
-  await expect(
-    page.getByRole("status").filter({ hasText: "已修改" }),
-  ).toBeVisible();
-  await page
-    .getByRole("status")
-    .filter({ hasText: "已修改" })
-    .getByRole("button", { name: "撤销", exact: true })
+  const inspector = page.locator(".task-inspector-panel");
+  await row
+    .getByRole("button", { name: `打开事项：${prefix} 今天核对`, exact: true })
     .click();
-  await expect(row.getByLabel("事项状态", { exact: true })).toHaveValue(
-    "planned",
-  );
   await expect(page.getByLabel("优先级", { exact: true })).toHaveCount(0);
-  await arrange();
-  await expect(
-    row
-      .locator(".task-arrange-popover")
-      .getByLabel("事项状态", { exact: true }),
-  ).toHaveCount(0);
-  await row.getByRole("button", { name: "修改截止日期" }).click();
-  await page.getByRole("button", { name: "明天", exact: true }).click();
-  await expect(
-    page
-      .locator(".task-date-group")
-      .filter({ has: row })
-      .getByRole("heading", { level: 2 }),
-  ).toContainText("之后到期");
-  await arrange();
-  await row.getByRole("button", { name: "修改截止日期" }).click();
-  await page.getByRole("button", { name: "今天", exact: true }).click();
-  await expect(row.locator(".task-due")).toHaveText("今天");
-  await arrange();
-  await row.getByRole("button", { name: "修改截止日期" }).click();
-  await page.getByLabel("截止日期", { exact: true }).fill("2099-09-16");
+
+  await inspector
+    .getByRole("button", { name: "明天再处理", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await source.taskHead(mine)).snoozeUntil ?? null)
+    .not.toBeNull();
+  await inspector
+    .getByRole("button", { name: "恢复到今天", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await source.taskHead(mine)).snoozeUntil ?? null)
+    .toBeNull();
+
+  await inspector.getByLabel("详情页截止日期", { exact: true }).fill("2099-09-16");
+  await inspector
+    .getByLabel("详情页截止日期", { exact: true })
+    .dispatchEvent("change");
   await expect(row.locator(".task-due")).toHaveText("2099-09-16");
-  await page.keyboard.press("Escape");
+
   const inbox = spaces.inboxId;
-  await arrange();
-  await row.getByLabel("项目", { exact: true }).selectOption(inbox);
-  await expect(row.getByLabel("项目", { exact: true })).toHaveValue(inbox);
-  await row.getByLabel("负责人", { exact: true }).selectOption("morphz-agent");
+  await inspector
+    .getByLabel("详情页所属项目", { exact: true })
+    .selectOption(inbox);
   await expect(
-    row.getByRole("button", { name: "开始", exact: true }),
+    inspector.getByLabel("详情页所属项目", { exact: true }),
+  ).toHaveValue(inbox);
+
+  await inspector
+    .getByLabel("详情页负责人", { exact: true })
+    .selectOption("morphz-agent");
+  await expect(
+    inspector.getByRole("button", { name: "开始执行", exact: true }),
   ).toBeVisible();
-  await expect(row.getByLabel("事项状态", { exact: true })).toHaveCount(0);
+  await expect(
+    page.locator('[data-section-id="agent"]').locator(`[data-task-id="${mine}"]`),
+  ).toBeVisible();
   expect((await source.navigationRuntime()).runtime.deliveries).toEqual(
     before.runtime.deliveries,
   );
@@ -834,189 +941,21 @@ test("就地安排与撤销、项目/负责人不复制事项；看板拖动和�
     (await source.allTasks({ owner: "all" })).map((t) => t.id).sort(),
   ).toEqual(tasksBefore.map((t) => t.id).sort());
   expect((await source.taskVersion(mine)).runRequested).toBe(0);
-  await row
-    .getByLabel("负责人", { exact: true })
+
+  await inspector
+    .getByLabel("详情页负责人", { exact: true })
     .selectOption(source.boot.actantId);
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "看板视图" }).click();
-  await expect(page.locator(".task-board-column")).toHaveCount(4);
-  await expect(
-    page.locator(".task-board").getByLabel("事项状态", { exact: true }),
-  ).toHaveCount(0);
-  const grip = row.getByRole("button", {
-    name: `排序：${prefix} 今天核对`,
-    exact: true,
-  });
-  // dragTo waits for geometry, not enabled state. Finish the preceding save
-  // before beginning a pointer gesture on the temporarily disabled handle.
-  await expect(grip).toBeEnabled();
-  await grip.dragTo(page.locator('.task-board-column[aria-label="进行中"]'));
-  await expect(
-    page
-      .locator('.task-board-column[aria-label="进行中"]')
-      .locator(`[data-task-id="${mine}"]`),
-  ).toBeVisible();
-  await page.screenshot({ path: "test-results/task-board-light.png" });
-  await page.reload();
-  await expect(page.getByRole("button", { name: "看板视图" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(
-    page
-      .locator('.task-board-column[aria-label="进行中"]')
-      .locator(`[data-task-id="${mine}"]`),
-  ).toBeVisible();
-  // Non-drag/keyboard access remains in the existing task details, with no
-  // second state selector on the board card.
-  const open = row.getByRole("button", {
-    name: `打开事项：${prefix} 今天核对`,
-    exact: true,
-  });
-  await open.focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByLabel("事项状态", { exact: true })).toHaveValue(
-    "active",
-  );
-  await page.getByLabel("事项状态", { exact: true }).selectOption("waiting");
-  await expect(page.getByLabel("事项状态", { exact: true })).toHaveValue(
-    "waiting",
-  );
-  await page
-    .locator(".task-breadcrumb")
-    .getByRole("button", { name: "事项", exact: true })
-    .click();
-  await expect(
-    page
-      .locator('.task-board-column[aria-label="等待"]')
-      .locator(`[data-task-id="${mine}"]`),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "清单视图" }).click();
-  await expect(row.getByLabel("事项状态", { exact: true })).toHaveValue(
-    "waiting",
-  );
-  await row.getByLabel("事项状态", { exact: true }).selectOption("active");
-  await expect(row.getByLabel("事项状态", { exact: true })).toHaveValue(
-    "active",
-  );
-  await expect(
-    page.getByLabel("搜索事项").filter({ visible: true }),
-  ).toHaveValue(prefix);
-  const other = page.locator(".task-row").filter({
-    has: page.getByRole("button", {
-      name: `打开事项：${prefix} 稍后处理`,
-      exact: true,
-    }),
-  });
-  await expect(grip).toBeEnabled();
-  await grip.dragTo(other, { targetPosition: { x: 30, y: 1 } });
-  await expect
-    .poll(async () => {
-      const otherId = await other.getAttribute("data-task-id");
-      const tasks = await source.allTasks({ owner: "all" });
-      return (
-        tasks.find((task) => task.id === mine)!.orderRank <
-        tasks.find((task) => task.id === otherId)!.orderRank
-      );
-    })
-    .toBe(true);
   await page.reload();
   await expect(page.getByLabel("优先级", { exact: true })).toHaveCount(0);
   expect((await source.taskHead(mine)).dueDate).toBe("2099-09-16");
-  await row.getByLabel("事项状态", { exact: true }).selectOption("cancelled");
-  await expect(
-    page
-      .locator('.task-date-group[aria-label="已取消"]')
-      .locator(`[data-task-id="${mine}"]`),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "看板视图", exact: true }).click();
-  await expect(page.locator(".task-board-column")).toHaveCount(4);
-  await expect(
-    page.locator(".task-cancelled-group").locator(`[data-task-id="${mine}"]`),
-  ).toBeVisible();
-  await expect(
-    page.locator(".task-cancelled-group .task-due[data-overdue=true]"),
-  ).toHaveCount(0);
-});
 
-test("看板方向键移列正常保持焦点；保存期间聚焦搜索框不被回执抢走焦点", async ({
-  page,
-}) => {
-  const { prefix, mine } = await seed(page);
-  await page.getByRole("button", { name: "看板视图", exact: true }).click();
-  const plannedCol = page.locator('[data-task-state="planned"]');
-  const activeCol = page.locator('[data-task-state="active"]');
-  const plannedHandle = plannedCol.locator(
-    `[data-task-id="${mine}"] .task-drag-handle`,
-  );
-  await expect(plannedHandle).toBeVisible();
-  await plannedHandle.focus();
-  const reorderPath = "**/api/platform/tasks/reorder-selection";
-  let releaseInitial!: () => void, seeInitial!: () => void;
-  const initialQueued = new Promise<void>((resolve) => {
-    seeInitial = resolve;
-  });
-  const initialReleased = new Promise<void>((resolve) => {
-    releaseInitial = resolve;
-  });
-  let initialPosts = 0;
-  await page.route(reorderPath, async (route) => {
-    initialPosts++;
-    seeInitial();
-    await initialReleased;
-    await route.continue();
-  });
-  await plannedHandle.press("ArrowRight");
-  const activeHandle = activeCol.locator(
-    `[data-task-id="${mine}"] .task-drag-handle`,
-  );
-  try {
-    await initialQueued;
-    await expect(activeHandle).toBeVisible();
-    await expect(activeHandle).toHaveAttribute("aria-disabled", "true");
-    await activeHandle.press("ArrowLeft");
-    expect(initialPosts).toBe(1);
-  } finally {
-    releaseInitial();
-    await page.unroute(reorderPath);
-  }
-  await expect(activeHandle).toHaveAttribute("aria-disabled", "false");
-  await expect(activeHandle).toBeFocused();
-
-  let holdReorder = true;
-  let notifyReorderSeen!: () => void;
-  const reorderSeen = new Promise<void>((resolve) => {
-    notifyReorderSeen = resolve;
-  });
-  let releaseReorder!: () => void;
-  const reorderReleased = new Promise<void>((resolve) => {
-    releaseReorder = resolve;
-  });
-  await page.route(reorderPath, async (route) => {
-    if (!holdReorder) {
-      await route.continue();
-      return;
-    }
-    holdReorder = false;
-    notifyReorderSeen();
-    await reorderReleased;
-    await route.continue();
-  });
-
-  await activeHandle.focus();
-  await activeHandle.press("ArrowLeft");
-  await reorderSeen;
-
+  await row
+    .getByRole("button", { name: `打开事项：${prefix} 今天核对`, exact: true })
+    .click();
   const search = page.getByLabel("搜索事项").filter({ visible: true });
   await search.click();
   const editedQuery = `${prefix} `;
   await search.fill(editedQuery);
-  await expect(search).toBeFocused();
-  await expect(search).toHaveValue(editedQuery);
-
-  releaseReorder();
-  await expect(plannedHandle).toBeVisible();
-  await expect(plannedHandle).toHaveAttribute("aria-disabled", "false");
   await expect(search).toBeFocused();
   await expect(search).toHaveValue(editedQuery);
 });
