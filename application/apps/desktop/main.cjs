@@ -560,7 +560,7 @@ else {
             },
           },
         );
-        return openEmbeddedApplication(
+        const opened = await openEmbeddedApplication(
           directory,
           app.getPath("userData"),
           async (name) => {
@@ -582,6 +582,16 @@ else {
             session.fromPartition("morphz-runtime-network", { cache: false }),
           ),
         );
+        const { BrowserTasks } = require("./browser-tasks.cjs");
+        opened.browserTasks.bind(
+          new BrowserTasks(
+            () => opened.connection.call("platform.bootstrap", undefined, {
+              signal: AbortSignal.timeout(4000),
+            }),
+            uiURL,
+          ),
+        );
+        return opened;
       };
 
       const openLocalRuntimeHost = async (
@@ -988,6 +998,26 @@ else {
           return browser[name](...args);
         });
       }
+      ipcMain.handle("browser:tasks", async (event, projectId) => {
+        requireMain(event);
+        const active = host;
+        if (projectId === null)
+          return Boolean(active && connection?.mode === "local" && active.browserTasks.current());
+        if (!active || connection?.mode !== "local" || !projectId ||
+            typeof projectId !== "string" || projectId.length > 100)
+          throw new Error("请在本机工作区打开对应项目。");
+        const authorize = async () => {
+          requireMain(event);
+          const boot = await active.connection.call("platform.bootstrap");
+          const project = await active.connection.call("projects.get",
+            { projectId }, { identityGeneration: boot.csrfToken });
+          requireMain(event);
+          if (host !== active || project?.id !== projectId || project.deletedAt)
+            throw new Error("该项目已不可用。");
+          return boot;
+        };
+        await active.browserTasks.current()?.menu(projectId, authorize, window);
+      });
       function localFileTarget() {
         if (connection?.mode === "local" && host)
           return { id: "target-default", root: null };

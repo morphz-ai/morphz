@@ -194,6 +194,8 @@ declare global {
         cancelMicrophone(): Promise<void>;
       };
       browser: {
+        hasTasksDriver?(): Promise<boolean>;
+        tasks?(projectId: string): Promise<void>;
         open(
           target: string | { projectId: string; url: string },
         ): Promise<BrowserView>;

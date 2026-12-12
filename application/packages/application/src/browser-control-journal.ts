@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { BrowserTaskJournal } from "./browser-task-journal.js";
 import { z } from "zod";
 import {
   browserReceiptSchema,
@@ -27,10 +28,12 @@ export type StoredBrowserReceipt = {
 /** Local Host delivery journal, not a second Browser-app or Platform store.
  * A live page/grant is intentionally never persisted here. */
 export class BrowserControlJournal {
+  readonly tasks: BrowserTaskJournal;
   constructor(
     private readonly db: DatabaseSync,
     oldVersion: number,
   ) {
+    this.tasks = new BrowserTaskJournal(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS browser_control_receipts (
         ordinal INTEGER PRIMARY KEY AUTOINCREMENT,

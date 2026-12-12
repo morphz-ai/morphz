@@ -1,6 +1,19 @@
 // Runs in an isolated world on Desktop and in the extension. It is serialized
 // as one fixed function. No selector or JavaScript comes from the caller.
 function pageAction(action, snapshotId) {
+  if (
+    action.site &&
+    (location.origin !== action.site ||
+      (window !== window.top && !action.frame))
+  )
+    return { rejected: true, reason: "site_changed" };
+  if (
+    action.site &&
+    document
+      .querySelector('input[type="password"]:not([hidden]):not([disabled])')
+      ?.getClientRects().length
+  )
+    return { rejected: true, reason: "login_required" };
   const previous = globalThis.__morphzBrowserSnapshot;
   function visible(el) {
     if (
@@ -118,6 +131,51 @@ function pageAction(action, snapshotId) {
           : node.parentNode;
     }
     return null;
+  }
+  if (action.type === "wait") {
+    // One bounded observation per relevant change, no synchronous spin or
+    // background page polling. A partial miss is never a proof of absence.
+    return new Promise((resolve) => {
+      let scheduled = false,
+        closed = false;
+      const stop = (value) => {
+        closed = true;
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const check = () => {
+        scheduled = false;
+        if (closed) return;
+        try {
+          const page = pageAction(
+            { ...action, type: "snapshot", limit: 1, content: "controls" },
+            snapshotId,
+          );
+          if (page.rejected || page.elements?.length || !page.complete)
+            stop({ ...page, matched: !!page.elements?.length });
+        } catch {
+          stop({ rejected: true, reason: "document_changed" });
+        }
+      };
+      const observer = new MutationObserver(() => {
+        if (!scheduled) {
+          scheduled = true;
+          setTimeout(check, 32);
+        }
+      });
+      observer.observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      });
+      const timer = setTimeout(
+        () => stop({ matched: false, reason: "timed_out" }),
+        action.timeoutMs ?? 5000,
+      );
+      check();
+    });
   }
   if (action.type === "snapshot") {
     let state;
@@ -281,8 +339,99 @@ function pageAction(action, snapshotId) {
     throw new Error("目标已变化，请重新读取页面。");
   const summary = { label: sig.label, tag: el.localName, url: location.href };
   if (action.type === "inspect") return summary;
+  const submits =
+    el.form &&
+    (el.type === "submit" || el.type === "image" || action.key === "Enter");
+  if (action.site) {
+    if (
+      sig.url &&
+      typeof sig.url === "string" &&
+      new URL(sig.url, location.href).origin !== action.site
+    )
+      return { rejected: true, reason: "outside_site" };
+    if (
+      submits &&
+      new URL(el.getAttribute("formaction") || el.form.action, location.href)
+        .origin !== action.site
+    )
+      return { rejected: true, reason: "outside_site" };
+    if (
+      submits &&
+      !["submit", "publish"].includes(action.mode) &&
+      action.type !== "scroll"
+    )
+      return { rejected: true, reason: "submit_requires_authorization" };
+    if (
+      el.matches("input[type=file]") &&
+      !["upload", "resolveFile"].includes(action.type)
+    )
+      return { rejected: true, reason: "file_requires_authorization" };
+  }
   previous.observer.disconnect();
   delete globalThis.__morphzBrowserSnapshot;
+  if (action.type === "scroll") {
+    el.scrollIntoView({
+      block: "center",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    return { ...summary, scrolled: true };
+  }
+  if (action.type === "key") {
+    el.focus({ preventScroll: true });
+    if (el.getRootNode().activeElement !== el)
+      return { rejected: true, reason: "focus_changed" };
+    const key = action.key === "Space" ? " " : action.key;
+    const event = { key, bubbles: true, cancelable: true, composed: true };
+    const accepted = el.dispatchEvent(new KeyboardEvent("keydown", event));
+    if (accepted && el.isConnected && el.getRootNode().activeElement === el) {
+      if (
+        (action.key === "Enter" || action.key === "Space") &&
+        el.matches("a[href],button,input[type=checkbox],input[type=radio]")
+      )
+        el.click();
+      else if (
+        action.key === "Enter" &&
+        el.form &&
+        el instanceof HTMLInputElement
+      )
+        el.form.requestSubmit();
+    }
+    el.dispatchEvent(new KeyboardEvent("keyup", event));
+    return { ...summary, dispatched: true, native: false };
+  }
+  if (action.type === "drag") {
+    const other = previous.entries[Number(action.toRef.slice(1))];
+    if (!other || !allowed(other.el) || other.el.matches("input[type=file]"))
+      return { rejected: true, reason: "endpoint_changed" };
+    const end = signature(other.el);
+    if (Object.keys(end).some((k) => end[k] !== other.sig[k]))
+      return { rejected: true, reason: "endpoint_changed" };
+    const dataTransfer = new DataTransfer();
+    const send = (node, name) =>
+      node.dispatchEvent(
+        new DragEvent(name, {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          dataTransfer,
+        }),
+      );
+    let dropped = false;
+    if (send(el, "dragstart")) {
+      send(other.el, "dragenter");
+      if (!send(other.el, "dragover") && allowed(other.el)) {
+        send(other.el, "drop");
+        dropped = true;
+      }
+      send(el, "dragend");
+    }
+    return { ...summary, dropped };
+  }
+  if (action.type === "resolveFile") {
+    if (!el.matches("input[type=file]")) throw new Error("需要文件输入框。");
+    return el;
+  }
   if (action.type === "fill") {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (

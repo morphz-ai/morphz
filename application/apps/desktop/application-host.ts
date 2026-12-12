@@ -314,6 +314,7 @@ export async function openEmbeddedApplication(
     let stopping: Promise<void> | undefined;
     return {
       connection,
+      browserTasks:store.browserControlJournal().tasks,
       localFiles,
       localFileExecutionNode: (access: {
         principalId: string;
@@ -341,6 +342,7 @@ export async function openEmbeddedApplication(
       },
       close() {
         return (stopping ??= (async () => {
+          store.browserControlJournal().tasks.stop();
           connection.close();
           readerOcr.close();
           application.speechStreams.close();

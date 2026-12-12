@@ -411,7 +411,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
   );
   simple(
     "browser.control",
-    "读取或操作已授权网页，点击仍须用户确认",
+    "在授权范围内打开任务页、查找控件与操作网页，也可协助当前页",
     "execute",
     "browser",
     "browser",

@@ -1,6 +1,5 @@
-const { session, app } = require("electron");
-const { persistentPartition } = require("./configuration.cjs");
-const { randomBytes, randomUUID, createHash } = require("node:crypto");
+const { profileFor } = require("./browser-profile.cjs");
+const { randomBytes, randomUUID } = require("node:crypto");
 const {
   webPreferences,
   trustedAppURL,
@@ -295,30 +294,7 @@ class DesktopBrowser {
     if (generation !== this.generation)
       throw new Error("页面打开已取消或被替换。");
     const url = browserURL(artifact?.content.url ?? target.url, this.centerURL);
-    const partition = persistentPartition(
-      app.getPath("userData"),
-      "browser-" +
-        createHash("sha256")
-          .update(boot.centerId + ":" + boot.principalId)
-          .digest("hex"),
-    );
-    const browserSession = session.fromPartition(partition);
-    browserSession.setPermissionRequestHandler((_web, _permission, callback) =>
-      callback(false),
-    );
-    browserSession.setPermissionCheckHandler(() => false);
-    if (!browserSession.__morphzSecured) {
-      browserSession.__morphzSecured = true;
-      browserSession.on("will-download", (e) => e.preventDefault());
-      // Third-party documents must not navigate to or request the trusted app.
-      browserSession.webRequest.onBeforeRequest((details, callback) =>
-        callback({
-          cancel:
-            trustedAppURL(details.url) ||
-            trustedAppURL(details.url, this.centerURL),
-        }),
-      );
-    }
+    const { partition } = profileFor(boot, this.centerURL);
     const c = {
       view: null,
       partition,

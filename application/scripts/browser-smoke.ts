@@ -33,6 +33,9 @@ const center = createAppServer(store, {
   platformReader: domains.reader,
   messageAttachments: domains.messageAttachments,
   images: domains.images,
+  profiles: domains.profiles,
+  workspaceChanges: domains.workspaceChanges,
+  cognitiveApps: domains.cognitiveApps,
   uiPackages: domains.uiPackages,
   notifications: domains.notifications,
   platformTaskRuns: domains.taskRuns(),
@@ -68,10 +71,13 @@ try {
   });
   const ui = await app.firstWindow();
   ui.setDefaultTimeout(20_000);
+  const launch = ui.getByRole("button", { name: "打开浏览器", exact: true });
+  await expect(launch).toBeVisible();
+  await launch.click();
+  // A remote center with no local task driver must not advertise local control.
   await expect(
-    ui.getByRole("heading", { name: "工作台", exact: true }),
-  ).toBeVisible();
-  await ui.getByRole("button", { name: "浏览器 1.0.0", exact: true }).click();
+    ui.getByRole("button", { name: "任务页", exact: true }),
+  ).toHaveCount(0);
   await ui.evaluate(() => {
     (window as any).__browserFrames = [];
     window.morphzDesktop!.browser.onState!((frame) =>

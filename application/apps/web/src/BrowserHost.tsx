@@ -9,6 +9,7 @@ import {
   RotateCw,
   Hand,
   Globe,
+  PanelsTopLeft,
   ShieldCheck,
   MessageCircle,
   X,
@@ -48,6 +49,16 @@ export function BrowserHost({
   autoOpen?: boolean;
 }) {
   const desktop = window.morphzDesktop?.browser;
+  const [taskDriver, setTaskDriver] = useState(false);
+  useEffect(() => {
+    if (!activeView || !desktop?.hasTasksDriver) return;
+    let current = true;
+    void desktop.hasTasksDriver().then(
+      (ready) => { if (current) setTaskDriver(ready); },
+      () => { if (current) setTaskDriver(false); },
+    );
+    return () => { current = false; };
+  }, [desktop, activeView]);
   const quotes = useTextQuotes();
   const latestQuotes = useRef(quotes);
   latestQuotes.current = quotes;
@@ -814,6 +825,18 @@ export function BrowserHost({
             <ExternalLink />
           </Button>
         )}
+        {taskDriver && desktop?.tasks && projectId && (
+          <Button
+            unstyled
+            aria-label="任务页"
+            title="查看和接管本机任务页"
+            onClick={() => void desktop.tasks?.(projectId).catch((e) =>
+              setError(e instanceof Error ? e.message : "暂时无法查看任务页。"),
+            )}
+          >
+            <PanelsTopLeft />
+          </Button>
+        )}
         {desktop && (
           <Button
             unstyled
@@ -825,7 +848,7 @@ export function BrowserHost({
             title={
               page?.granted
                 ? "Morphz 协助已开启 · 点击切回手动接管"
-                : "开启后允许读取、填写；点击操作仍需逐次确认"
+                : "仅协助当前页。允许读取和填写，点击前询问你"
             }
             onClick={() => void control(page?.granted ? "takeover" : "grant")}
           >
@@ -856,8 +879,7 @@ export function BrowserHost({
           </p>
           {desktop && (
             <p className="muted">
-              网站使用独立的浏览器配置。登录由你完成；开启协助后，Agent
-              可读取和填写页面，点击需逐次确认。
+              登录网站后，Morphz 可在授权范围内用任务页工作。也可以打开网页，让它协助当前页。
             </p>
           )}
           {artifact &&

@@ -120,6 +120,8 @@ contextBridge.exposeInMainWorld(
       cancelMicrophone: () => ipcRenderer.invoke("voice:cancel-microphone"),
     }),
     browser: Object.freeze({
+      hasTasksDriver: () => ipcRenderer.invoke("browser:tasks", null),
+      tasks: (projectId) => ipcRenderer.invoke("browser:tasks", projectId),
       open: (artifactId) => ipcRenderer.invoke("browser:open", artifactId),
       state: () => ipcRenderer.invoke("browser:state"),
       onState: (callback) => {

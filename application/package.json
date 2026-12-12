@@ -90,6 +90,7 @@
     "test:platform-embedded-desktop": "node scripts/platform-desktop-smoke.mjs --embedded",
     "test:desktop-hmr": "node scripts/desktop-hmr-smoke.mjs",
     "test:browser": "tsx scripts/browser-smoke.ts",
+    "test:browser-tasks": "electron scripts/browser-task-smoke.cjs && node scripts/browser-task-host-smoke.mjs",
     "test:native-input": "tsx scripts/native-input-smoke.ts",
     "test:desktop-speech": "tsx scripts/desktop-speech-smoke.ts",
     "test:runtime-tools": "tsx scripts/runtime-tools-smoke.ts",

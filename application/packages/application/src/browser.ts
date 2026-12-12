@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { browserTaskSchema } from "../../core/src/browser-task.js";
 import {
   DomainError,
   type AccessContext,
@@ -102,6 +103,12 @@ const updateSchema = z
   .strict();
 export const browserToolSchema = z
   .object({
+    task: browserTaskSchema
+      .describe(
+        "Open with site (exact origin without path), stable purpose, mode and command {type:'open',url}. Reuse the same purpose/site/account. Then pass pageId+epoch from the latest result. Use pages to resume after navigation. browse reads, interact includes field edits and possible auto-save. download returns a task file. Upload binds a specific file. Use submit/publish only with explicit authorization for that effect. No automatic retries.",
+      )
+      .optional(),
+    taskReceipt: z.uuid().optional(),
     pageId: z.uuid().optional(),
     epoch: z.uuid().optional(),
     requestId: z.uuid().optional(),
@@ -353,6 +360,17 @@ export class BrowserBroker {
   ) {
     this.expire();
     const args = browserToolSchema.parse(raw);
+    if (args.task || args.taskReceipt) {
+      if (args.pageId || args.epoch || args.action || args.requestId)
+        throw new DomainError("invalid", "任务浏览器与当前页协助不能混用。");
+      return this.journal.tasks.dispatch(
+        args.task,
+        args.taskReceipt,
+        route,
+        projectId,
+        ownerPrincipalId,
+      );
+    }
     if (args.requestId) {
       const stored = this.journal.read(args.requestId);
       if (
