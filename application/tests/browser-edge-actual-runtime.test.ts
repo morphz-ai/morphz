@@ -893,7 +893,13 @@ test(
       await follower
         .getByRole("button", { name: "打开浏览器报告", exact: true })
         .click({ timeout: 20_000 });
-      const iframe = follower.frameLocator("iframe.html-preview-frame");
+      const reportDialog = follower.getByRole("dialog", {
+        name: "browser-report.html",
+        exact: true,
+      });
+      // The local file read finishes asynchronously, before the frame mounts.
+      await expect(reportDialog).toBeVisible({ timeout: 12_000 });
+      const iframe = reportDialog.frameLocator("iframe.html-preview-frame");
       await expect(
         iframe.getByRole("heading", { name: "浏览器工作区输出" }),
       ).toBeVisible();
@@ -902,16 +908,14 @@ test(
       ).toHaveCount(0);
       assert.equal(workspaceTarget, reference!.targetId);
       await follower.keyboard.press("Escape");
+      await expect(reportDialog).toBeHidden();
       await selectBrowser(follower);
       await followerInput.fill(editText);
       await followerInput.press("Enter");
       await follower
+        .locator("article[data-message-id]:not([data-streaming])")
         .getByRole("button", { name: "打开修改后的报告", exact: true })
         .click({ timeout: 20_000 });
-      await expect(
-        iframe.getByRole("heading", { name: "浏览器工作区修改后" }),
-      ).toBeVisible();
-      await follower.keyboard.press("Escape");
       const fileOperations = fixture.sql<{
         tool_name: string;
         status: string;
@@ -921,9 +925,31 @@ test(
         workspaceTarget,
       );
       assert.equal(fileOperations.length, 3);
-      assert(
-        fileOperations.every((operation) => operation.status === "succeeded"),
+      assert.deepEqual(
+        fileOperations
+          .map(({ tool_name, status }) => [tool_name, status])
+          .sort(),
+        [
+          ["edit", "succeeded"],
+          ["list_files", "succeeded"],
+          ["read", "succeeded"],
+        ],
       );
+      const edited = fileOperations.find(
+        (entry) => entry.tool_name === "edit",
+      )!;
+      assert.equal(
+        JSON.parse(edited.output).sha256,
+        createHash("sha256")
+          .update(htmlSource.replace("浏览器工作区输出", "浏览器工作区修改后"))
+          .digest("hex"),
+      );
+      await expect(reportDialog).toBeVisible({ timeout: 12_000 });
+      await expect(
+        iframe.getByRole("heading", { name: "浏览器工作区修改后" }),
+      ).toBeVisible();
+      await follower.keyboard.press("Escape");
+      await expect(reportDialog).toBeHidden();
       assert.deepEqual(
         JSON.parse(
           fileOperations.find(
@@ -1093,7 +1119,13 @@ test(
         contexts.map((context) => context.newPage()),
       );
       const openDialogue = async (page: (typeof pages)[number]) => {
-        await page.goto(fixture.origin);
+        const [bootstrap] = await Promise.all([
+          page.waitForResponse(fixture.origin + "/api/platform/bootstrap", {
+            timeout: 20_000,
+          }),
+          page.goto(fixture.origin),
+        ]);
+        assert.equal(bootstrap.status(), 200);
         const input = page.getByLabel("AI 输入内容");
         const dialogue = page
           .getByRole("navigation", { name: "主导航" })
