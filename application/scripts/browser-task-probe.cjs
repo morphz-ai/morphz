@@ -36,8 +36,9 @@ globalThis.startTaskProbe = async (boot, site) => {
         !result.rejected &&
         !result.unknown
       ) {
-        await shell.loadURL("data:text/html,<title>Other view</title>");
+        // Concurrent fills must only change the independent shell once.
         switched = true;
+        await shell.loadURL("data:text/html,<title>Other view</title>");
       }
       if (task.command.type === "download" && result.state === "completed") {
         const local = tasks.files.get(
@@ -48,6 +49,16 @@ globalThis.startTaskProbe = async (boot, site) => {
       }
       return result;
     },
+    values: () =>
+      Promise.all(
+        [...tasks.pages.values()]
+          .sort((a, b) => a.web.getURL().localeCompare(b.web.getURL()))
+          .map((page) =>
+            page.web.executeJavaScript(
+              "document.querySelector('input')?.value",
+            ),
+          ),
+      ),
     summary: () => ({ switched, views: tasks.pages.size, exports }),
     close: () => {
       tasks.shutdown();
