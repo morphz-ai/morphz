@@ -49,6 +49,37 @@ impl ContextEngine {
             .await
     }
 
+    /// Exact references in Recall and context_tx share one physical View.
+    /// A routed observation can postdate the base snapshot; that exception
+    /// belongs to its immutable ID alone, never to a sequence range.
+    pub(crate) async fn find_event_in_view(
+        &self,
+        context_id: &str,
+        event_id: &str,
+        manifest: &ContextViewManifest,
+    ) -> Result<Option<Event>, DynError> {
+        manifest.validate_for_context(context_id)?;
+        if manifest.resident_event_ids.iter().any(|id| id == event_id) {
+            return self.find_event(context_id, event_id).await;
+        }
+        let event = self
+            .find_event_through_sequence(
+                context_id,
+                event_id,
+                Some(manifest.event_sequence_upper_bound),
+                manifest.event_visibility_snapshot.clone(),
+            )
+            .await?;
+        if event.is_none()
+            && event_id.starts_with(EVENT_REFERENCE_PREFIX)
+            && !manifest.resident_event_ids.is_empty()
+        {
+            let candidate = self.find_event(context_id, event_id).await?;
+            return Ok(candidate.filter(|event| manifest.resident_event_ids.contains(&event.id)));
+        }
+        Ok(event)
+    }
+
     pub(crate) async fn find_event_through_sequence(
         &self,
         context_id: &str,

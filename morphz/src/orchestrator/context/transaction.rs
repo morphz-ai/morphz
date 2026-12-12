@@ -243,6 +243,8 @@ pub(in crate::orchestrator::context) fn existing_context_commit(
     event: &Event,
     context_id: &str,
     session_id: &str,
+    acting_principal_id: Option<&str>,
+    require_exact_base_version: bool,
     transaction: &ParsedTransaction,
 ) -> Result<ContextCommit, DynError> {
     let payload = &event.payload;
@@ -257,6 +259,12 @@ pub(in crate::orchestrator::context) fn existing_context_commit(
             .get("session_id")
             .and_then(serde_json::Value::as_str)
             == Some(session_id)
+        && match payload.get("principal_id") {
+            None | Some(serde_json::Value::Null) => acting_principal_id.is_none(),
+            Some(value) => value
+                .as_str()
+                .is_some_and(|id| Some(id) == acting_principal_id),
+        }
         && payload
             .get("transaction_id")
             .and_then(serde_json::Value::as_str)
@@ -285,6 +293,14 @@ pub(in crate::orchestrator::context) fn existing_context_commit(
                 event.id
             )
         })?;
+    // A durable ID can also be supplied through the auto-rebasing Host
+    // authority. Its receipt does not certify a different exact parent.
+    if require_exact_base_version && before_version != transaction.base_version {
+        return Err(Box::new(RuntimeContextVersionConflict {
+            requested: transaction.base_version,
+            current: before_version,
+        }));
+    }
     let mut expected = transaction.clone();
     expected.base_version = before_version;
     let expected_transaction = render_parsed_transaction(&expected);
@@ -933,6 +949,17 @@ pub(in crate::orchestrator::context) fn ensure_lifecycle_write_is_current(
         return Ok(());
     }
     ensure_tracking_covers(current, requested_base, "Context lifecycle")?;
+    // Creation does not set the lifecycle clock. A stale protection request
+    // cannot attach itself to an identity introduced by another transaction.
+    if current
+        .frames
+        .iter()
+        .any(|frame| frame.id == id && frame.created_version > requested_base)
+    {
+        return Err(format!(
+            "Context lifecycle MVCC conflict: '{id}' was created after the transaction read version {requested_base}"
+        ));
+    }
     if current
         .mutation_clocks
         .lifecycle_versions

@@ -218,6 +218,18 @@ async fn identified_auto_rebased_context_commit_replays_from_its_original_reques
     assert_eq!(replay.transaction_id, committed.transaction_id);
     assert_eq!(replay.before_version, 1);
     assert_eq!(replay.after_version, 2);
+    let strict = engine
+        .apply_context_transaction_strict_with_id(
+            "identified-rebase-context",
+            "session-b",
+            transaction,
+            "durable-effect-1",
+        )
+        .await
+        .expect_err("a rebased receipt cannot certify an exact parent version");
+    assert!(strict
+        .downcast_ref::<RuntimeContextVersionConflict>()
+        .is_some());
     assert_eq!(
         engine
             .load_current_mind("identified-rebase-context", None)
@@ -226,6 +238,106 @@ async fn identified_auto_rebased_context_commit_replays_from_its_original_reques
             .version,
         2
     );
+}
+
+#[tokio::test]
+async fn identified_context_commit_replay_binds_the_original_principal() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("identified-principal.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    store
+        .create_test_context(NewCognitiveContext {
+            id: "shared".into(),
+            agent_id: "agent".into(),
+            title: "Shared".into(),
+        })
+        .await
+        .unwrap();
+    let engine = ContextEngine::new(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&store) as Arc<dyn ContextStore>);
+    let protected = BTreeSet::new();
+    let apply = |principal| {
+        engine.apply_context_transaction_protecting_as_principal_with_id(
+            "shared",
+            "same-session",
+            principal,
+            "(context-tx (base-version 0) (create shared-frame (fact first)))",
+            &protected,
+            "shared-effect-1",
+        )
+    };
+    let committed = apply(Some("first")).await.unwrap();
+    for other in [Some("second"), None] {
+        apply(other)
+            .await
+            .expect_err("a different principal cannot claim the original receipt");
+    }
+    let replay = apply(Some("first")).await.unwrap();
+    assert_eq!(replay.transaction_id, committed.transaction_id);
+    let state = engine.load_current_mind("shared", None).await.unwrap();
+    assert_eq!(state.version, 1);
+    assert_eq!(
+        state.frames[0].provenance.formed_principal_id.as_deref(),
+        Some("first")
+    );
+}
+
+#[tokio::test]
+async fn protected_root_cannot_be_retired_indirectly_by_checkpoint_rollback() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("protected-rollback.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    store
+        .append(Event::new(
+            "request".into(),
+            "User".into(),
+            TYPE_USER_MESSAGE.into(),
+            "chat/user_message".into(),
+            serde_json::from_value(json!({
+                "context_id": "shared", "session_id": "active", "text": "request"
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let engine = ContextEngine::new(store, OrchestratorConfig::default());
+    engine
+        .apply_context_transaction(
+            "shared",
+            "other",
+            "(context-tx (base-version 0) (reason earlier) (retire request)
+             (checkpoint without-root) (restore request) (checkpoint with-root))",
+        )
+        .await
+        .unwrap();
+    let protected = BTreeSet::from(["request".to_string()]);
+    let rollback = "(context-tx (base-version 1) (reason recover) (rollback without-root))";
+    let error = engine
+        .apply_context_transaction_protecting("shared", "active", rollback, &protected)
+        .await
+        .expect_err("a checkpoint must not retire an undelivered root");
+    assert!(error.to_string().contains("causally protected"));
+    assert_eq!(engine.mind_version("shared").await.unwrap(), 1);
+    engine
+        .apply_context_transaction_protecting(
+            "shared",
+            "active",
+            "(context-tx (base-version 1) (reason recover) (rollback with-root))",
+            &protected,
+        )
+        .await
+        .unwrap();
+    let state = engine.load_current_mind("shared", None).await.unwrap();
+    assert!(!state.retired.contains("request"));
 }
 
 #[tokio::test]

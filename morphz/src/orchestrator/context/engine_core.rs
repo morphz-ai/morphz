@@ -686,7 +686,9 @@ impl ContextEngine {
                     event.id
                 )
             })?;
-            let observations = self.transaction_observations(context_id, &parsed).await?;
+            let observations = self
+                .transaction_observations(context_id, &parsed, None)
+                .await?;
             let transaction_sequence = event.sequence.ok_or_else(|| {
                 format!(
                     "Context transaction '{}' has no persisted Event sequence",
@@ -939,6 +941,29 @@ impl ContextEngine {
         causally_protected_ids: &BTreeSet<String>,
         attribution: &ContextTransactionAttribution,
     ) -> Result<ContextCommit, DynError> {
+        self.apply_model_context_transaction(
+            context_id,
+            acting_session_id,
+            acting_principal_id,
+            transaction,
+            causally_protected_ids,
+            ModelTransactionScope {
+                attribution,
+                view_manifest: None,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn apply_model_context_transaction(
+        &self,
+        context_id: &str,
+        acting_session_id: &str,
+        acting_principal_id: Option<&str>,
+        transaction: &str,
+        causally_protected_ids: &BTreeSet<String>,
+        scope: ModelTransactionScope<'_>,
+    ) -> Result<ContextCommit, DynError> {
         self.apply_context_transaction_authorized(
             context_id,
             acting_session_id,
@@ -949,7 +974,7 @@ impl ContextEngine {
                 require_exact_base_version: false,
                 causally_protected_ids,
                 transaction_id: None,
-                attribution: Some(attribution),
+                attribution: Some(scope),
             },
         )
         .await
@@ -984,6 +1009,40 @@ impl ContextEngine {
             },
         )
         .await
+    }
+
+    /// Yao may have a Context commit but no outer Host receipt after a crash.
+    /// Verify the original request against that immutable commit without
+    /// trying to submit it again or consulting the current Mind revision.
+    pub(crate) async fn recover_context_commit(
+        &self,
+        existing: &Event,
+        context_id: &str,
+        acting_session_id: &str,
+        acting_principal_id: Option<&str>,
+        transaction: &str,
+    ) -> Result<ContextCommit, DynError> {
+        let mut parsed = parse_transaction(transaction)?;
+        if transaction_reference_candidates(&parsed)?
+            .iter()
+            .any(|reference| reference.starts_with(EVENT_REFERENCE_PREFIX))
+        {
+            let observations = self
+                .transaction_observations(context_id, &parsed, None)
+                .await?;
+            resolve_transaction_references(
+                &mut parsed,
+                &ContextReferences::from_events(&observations),
+            )?;
+        }
+        existing_context_commit(
+            existing,
+            context_id,
+            acting_session_id,
+            acting_principal_id,
+            false,
+            &parsed,
+        )
     }
 
     pub(in crate::orchestrator::context) async fn apply_context_transaction_authorized(
@@ -1032,6 +1091,16 @@ impl ContextEngine {
     ) -> Result<ContextCommit, DynError> {
         let transaction_started = std::time::Instant::now();
         let mut parsed = parse_transaction(transaction)?;
+        let view_manifest = authority.attribution.and_then(|scope| scope.view_manifest);
+        if let Some(manifest) = view_manifest {
+            manifest.validate_for_context(context_id)?;
+            if parsed.base_version > manifest.mind_version {
+                return Err(Box::new(RuntimeContextVersionConflict {
+                    requested: parsed.base_version,
+                    current: manifest.mind_version,
+                }));
+            }
+        }
         if !authority.allow_runtime_lifecycle_ops
             && parsed.operations.iter().any(|operation| {
                 as_list(operation, "context operation")
@@ -1059,7 +1128,9 @@ impl ContextEngine {
             None
         };
 
-        let referenced_observations = self.transaction_observations(context_id, &parsed).await?;
+        let referenced_observations = self
+            .transaction_observations(context_id, &parsed, view_manifest)
+            .await?;
         let references = ContextReferences::from_events(&referenced_observations);
         resolve_transaction_references(&mut parsed, &references)?;
         if let Some(unresolved) = transaction_reference_candidates(&parsed)?
@@ -1075,7 +1146,14 @@ impl ContextEngine {
         }
         reject_causally_protected_retirements(&parsed, authority.causally_protected_ids)?;
         if let Some(existing) = existing {
-            return existing_context_commit(&existing, context_id, acting_session_id, &parsed);
+            return existing_context_commit(
+                &existing,
+                context_id,
+                acting_session_id,
+                authority.acting_principal_id,
+                authority.require_exact_base_version,
+                &parsed,
+            );
         }
         let current = self.load_current_mind(context_id, None).await?;
         let requested_base_version = parsed.base_version;
@@ -1123,6 +1201,18 @@ impl ContextEngine {
             true,
         )?;
         let next = applied.next;
+        // A rollback can restore a retired set without an explicit retire
+        // operation. Fence the effective transition as well as the syntax.
+        if let Some(id) = authority
+            .causally_protected_ids
+            .iter()
+            .find(|id| next.retired.contains(*id) && !current.retired.contains(*id))
+        {
+            return Err(format!(
+                "'{id}' is causally protected by the Runtime until the current delivery completes"
+            )
+            .into());
+        }
         let mut changes = applied.changes;
         attach_context_change_token_effects(
             &mut changes,
@@ -1203,7 +1293,8 @@ impl ContextEngine {
         ]
         .into_iter()
         .collect::<serde_json::Map<_, _>>();
-        if let Some(attribution) = authority.attribution {
+        if let Some(scope) = authority.attribution {
+            let attribution = scope.attribution;
             payload.insert("attribution_schema_version".to_string(), json!(1));
             if let Some(model_attempt_id) = attribution.model_attempt_id.as_deref() {
                 payload.insert("model_attempt_id".to_string(), json!(model_attempt_id));
@@ -1499,13 +1590,35 @@ impl ContextEngine {
         &self,
         context_id: &str,
         transaction: &ParsedTransaction,
+        view_manifest: Option<&ContextViewManifest>,
     ) -> Result<Vec<Event>, DynError> {
+        // New names must still be checked against the current namespace.
+        // Hiding a later Event here would allow a Frame with the same ID.
+        let mut new_ids = BTreeSet::new();
+        if view_manifest.is_some() {
+            for operation in &transaction.operations {
+                let items = as_list(operation, "context operation")?;
+                if matches!(
+                    atom_at(items, 0, "operation")?,
+                    "create" | "derive" | "checkpoint"
+                ) {
+                    new_ids.insert(atom_at(items, 1, "Context ID")?);
+                }
+            }
+        }
         let mut events = Vec::new();
         for reference in transaction_reference_candidates(transaction)? {
             if events.iter().any(|event: &Event| event.id == reference) {
                 continue;
             }
-            if let Some(event) = self.find_event(context_id, &reference).await? {
+            let event = match view_manifest {
+                Some(manifest) if !new_ids.contains(reference.as_str()) => {
+                    self.find_event_in_view(context_id, &reference, manifest)
+                        .await?
+                }
+                _ => self.find_event(context_id, &reference).await?,
+            };
+            if let Some(event) = event {
                 if is_observation(&event) {
                     events.push(event);
                 }

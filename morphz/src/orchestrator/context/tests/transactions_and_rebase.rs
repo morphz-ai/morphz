@@ -90,6 +90,26 @@ fn stale_lifecycle_operation_rebases_when_its_target_is_unchanged() {
 }
 
 #[test]
+fn stale_protect_cannot_acquire_a_frame_created_after_its_read_version() {
+    let created = planned_test_transaction(
+        &MindState::default(),
+        "(context-tx (base-version 0) (create concurrent (fact 1)))",
+        &HashSet::new(),
+    );
+    let mut stale =
+        parse_transaction("(context-tx (base-version 0) (protect concurrent))").unwrap();
+    rebase_stale_context_transaction(&created.next, &mut stale)
+        .expect_err("another transaction created the target after the initiating View");
+    assert_eq!(stale.base_version, 0);
+    let mut local =
+        parse_transaction("(context-tx (base-version 0) (create local (fact 2)) (protect local))")
+            .unwrap();
+    rebase_stale_context_transaction(&created.next, &mut local).unwrap();
+    let (next, _) = apply_parsed_transaction(&created.next, &local, &HashSet::new()).unwrap();
+    assert!(next.protected.contains("local"));
+}
+
+#[test]
 fn stale_lifecycle_operation_conflicts_when_its_target_changed() {
     let state = MindState {
         version: 7,
@@ -1175,6 +1195,22 @@ async fn build_context_encoding_for_activation_with_model_projects_bound_model_w
     assert_eq!(
         parsed.get_path(&["evaluation-environment", "model-selection", "active-route"]),
         Some(&SExpr::Atom("deepseek-flash".to_string()))
+    );
+
+    store
+        .create_test_context(NewCognitiveContext {
+            id: "different-context".into(),
+            agent_id: "other-agent".into(),
+            title: "Different Context".into(),
+        })
+        .await
+        .unwrap();
+    let crossed = engine
+        .build_context_encoding_for_activation("different-context", &activation, &HashSet::new())
+        .await;
+    assert!(
+        crossed.is_err(),
+        "a real Activation must not be projected into another Context"
     );
 }
 
