@@ -20,6 +20,19 @@ pub(crate) fn nonce() -> Result<String> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Control {
+    Offer {
+        epoch: String,
+        key: Option<String>,
+        offer: String,
+    },
+    Renew {
+        peer: String,
+        #[serde(default)]
+        input: bool,
+    },
+    Hangup {
+        peer: String,
+    },
     View {
         #[serde(default)]
         thumbnail: bool,
@@ -247,6 +260,8 @@ type Native = fn(Value) -> Result<Value>;
 
 pub(crate) struct Computer {
     pub(crate) relay: super::relay::Relay,
+    #[cfg(target_os = "macos")]
+    peers: super::stream::Peers,
     // This lock only protects the bounded set of live windows. No OS or
     // network call holds it. Independent windows run on independent lanes.
     live: Mutex<HashMap<String, Lane>>,
@@ -258,6 +273,8 @@ impl Default for Computer {
     fn default() -> Self {
         Self {
             relay: Default::default(),
+            #[cfg(target_os = "macos")]
+            peers: Default::default(),
             live: Mutex::default(),
             front: Arc::default(),
             perform: native::perform,
@@ -274,6 +291,8 @@ impl Computer {
         }
     }
     pub(crate) async fn disconnect(&self) {
+        #[cfg(target_os = "macos")]
+        self.peers.disconnect();
         let lanes = self
             .live
             .lock()
@@ -533,11 +552,66 @@ impl Computer {
         }
     }
 
+    // Only the authenticated Runtime/Edge path can negotiate or renew a
+    // transport. A direct channel can neither create a peer nor take control.
+    pub(crate) async fn dispatch(
+        self: &Arc<Self>,
+        work: &Work,
+        window: &str,
+        command: Control,
+    ) -> Result<Value> {
+        #[cfg(target_os = "macos")]
+        match command {
+            Control::Offer { epoch, key, offer } => {
+                let mut state = self.lane(window, None)?.lock_owned().await;
+                state.expire()?;
+                if state.owner != work.owner
+                    || !state.jobs.contains(&work.job)
+                    || state.epoch != epoch
+                    || !matches!(
+                        (&state.driver, &key),
+                        (Driver::Agent, None) | (Driver::Human { .. }, Some(_))
+                    )
+                {
+                    return Err("window or controller changed".into());
+                }
+                if let Some(ref key) = key {
+                    state.human(key)?;
+                }
+                let change = state.transition.subscribe();
+                let peer = self.peers.attach(self, work, window, epoch, key, change)?;
+                drop(state);
+                return peer.answer(offer).await;
+            }
+            Control::Renew { ref peer, input } => {
+                return self.peers.renew(work, window, peer, input)
+            }
+            Control::Hangup { ref peer } => return self.peers.hangup(work, window, peer),
+            _ => {}
+        }
+        let view = matches!(&command, Control::View { .. });
+        let mut receipt = self.control(work, window, command).await?;
+        if cfg!(target_os = "macos") && view && receipt["jpeg"].is_string() {
+            receipt["rtc_available"] = json!(true);
+        }
+        Ok(receipt)
+    }
+
     pub(crate) async fn control(
         &self,
         work: &Work,
         window: &str,
         command: Control,
+    ) -> Result<Value> {
+        self.control_bound(work, window, command, None).await
+    }
+
+    pub(super) async fn control_bound(
+        &self,
+        work: &Work,
+        window: &str,
+        command: Control,
+        epoch: Option<&str>,
     ) -> Result<Value> {
         let mut state = self.lane(window, None)?.lock_owned().await;
         if work.owner != state.owner {
@@ -555,11 +629,17 @@ impl Computer {
             state.jobs.push_back(work.job.clone());
         }
         state.expire()?;
+        if epoch.is_some_and(|expected| expected != state.epoch) {
+            return Err("stream controller has changed".into());
+        }
         if matches!(state.driver, Driver::Stopped) {
             return Err("window operation stopped".into());
         }
         let mut result = json!({});
         match command {
+            Control::Offer { .. } | Control::Renew { .. } | Control::Hangup { .. } => {
+                return Err("signalling requires the authenticated control route".into())
+            }
             Control::View {
                 thumbnail,
                 key,

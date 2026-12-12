@@ -1513,7 +1513,7 @@ impl MorphzSdk {
             ExecutionTargetKind::InProcessLocal
                 if self.runtime.config().execution_targets.local_enabled =>
             {
-                viewer.control(&work, window, command).await
+                viewer.dispatch(&work, window, command).await
             }
             ExecutionTargetKind::EdgeNode => {
                 let node = target.provider_node_id.as_deref().ok_or_else(deny)?;

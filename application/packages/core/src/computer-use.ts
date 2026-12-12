@@ -105,6 +105,18 @@ export const computerInput = z.discriminatedUnion("action", [
 export const computerCommand = z.discriminatedUnion("action", [
   z
     .object({
+      action: z.literal("offer"),
+      epoch: token,
+      key: token.optional(),
+      offer: z.string().min(1).max(32768),
+    })
+    .strict(),
+  z
+    .object({ action: z.literal("renew"), peer: token, input: z.boolean() })
+    .strict(),
+  z.object({ action: z.literal("hangup"), peer: token }).strict(),
+  z
+    .object({
       action: z.literal("view"),
       thumbnail: z.boolean(),
       menu_offset: coordinateIndex.optional(),
@@ -144,6 +156,10 @@ export const computerRequest = z.union([
 ]);
 export const computerReceipt = z.object({
   viewer: token.optional(),
+  rtc_available: z.boolean().optional(),
+  peer: token.optional(),
+  answer: z.string().min(1).max(32768).optional(),
+  ticket: token.optional(),
   controller: z.enum(["human", "agent", "stopped", "paused"]).optional(),
   epoch: token.optional(),
   frame: token.optional(),

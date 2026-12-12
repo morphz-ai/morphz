@@ -20,7 +20,10 @@ pub(crate) async fn run(
         let stream = gateway.serve_computer(&runtime, &credentials, &target);
         let result = tokio::select! {
             result=stream=>result,
-            _=shutdown.changed()=>return Ok(()),
+            _=shutdown.changed()=>{
+                runtime.computer().disconnect().await;
+                return Ok(());
+            },
         };
         runtime.computer().disconnect().await;
         match result {
@@ -53,7 +56,17 @@ impl EdgeGatewayClient {
         }
         let mut stream = response.error_for_status()?.bytes_stream();
         let mut line = Vec::new();
-        while let Some(chunk) = stream.next().await {
+        // Gathering TURN candidates may take seconds. It must not hold the
+        // input queue for unrelated windows. Keep ordinary inputs ordered.
+        let mut offers = futures_util::stream::FuturesUnordered::new();
+        loop {
+            let chunk = tokio::select! {
+                Some(done) = offers.next(), if !offers.is_empty() => {
+                    done?;
+                    continue;
+                }
+                chunk = stream.next() => match chunk { Some(chunk) => chunk, None => break },
+            };
             let chunk = chunk?;
             for part in chunk.split_inclusive(|b| *b == b'\n') {
                 if line.len() + part.len() > 131_072 {
@@ -71,26 +84,57 @@ impl EdgeGatewayClient {
                 if packet.work.owner.target != target {
                     return Err("incorrect computer target".into());
                 }
-                let result = runtime
-                    .computer()
-                    .control(&packet.work, &packet.window, packet.command)
-                    .await
-                    .map_err(|e| e.to_string());
-                let reply = Reply {
-                    id: packet.id,
-                    result,
+                let offer = matches!(&packet.command, crate::computer_use::Control::Offer { .. });
+                if offer && offers.len() >= 8 {
+                    self.reply_computer(
+                        &url,
+                        credentials,
+                        Reply {
+                            id: packet.id,
+                            result: Err("window signalling busy".into()),
+                        },
+                    )
+                    .await?;
+                    continue;
+                }
+                let url = &url;
+                let respond = async move {
+                    let result = runtime
+                        .computer()
+                        .dispatch(&packet.work, &packet.window, packet.command)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let reply = Reply {
+                        id: packet.id,
+                        result,
+                    };
+                    self.reply_computer(url, credentials, reply).await
                 };
-                // The control may already have been delivered. Never re-send
-                // the request or substitute a fresh claim for this receipt.
-                self.authorized(self.http.post(&url), credentials)
-                    .await?
-                    .json(&reply)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await?
-                    .error_for_status()?;
+                if offer {
+                    offers.push(respond);
+                } else {
+                    respond.await?;
+                }
             }
         }
+        Ok(())
+    }
+
+    async fn reply_computer(
+        &self,
+        url: &str,
+        credentials: &EdgeNodeCredentials,
+        reply: Reply,
+    ) -> Result<(), EdgeNodeError> {
+        // The control may already have been delivered. Never re-send
+        // the request or substitute a fresh claim for this receipt.
+        self.authorized(self.http.post(url), credentials)
+            .await?
+            .json(&reply)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 }

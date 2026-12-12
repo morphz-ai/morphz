@@ -10,6 +10,7 @@ import type {
   ExecutionSnapshot,
 } from "../../../../../packages/core/src/execution.js";
 import { applicationCall } from "../../application-transport.js";
+import { ComputerPeer } from "./computer-peer.js";
 
 export type ComputerSource = {
   jobId: string;
@@ -75,6 +76,8 @@ export const connectViewer =
 /** A live view owns one request at a time. Stop pulling pixels when hidden.
  * Never retry input, infer delivery, or resume the Agent on window close. */
 export class ComputerViewer {
+  private direct?: ComputerPeer;
+  private attempted?: string;
   private viewer?: string;
   private key?: string;
   private sequence = 0;
@@ -109,6 +112,9 @@ export class ComputerViewer {
     await this.call({ action: "close", viewer }).catch(() => {});
   }
   private clear() {
+    this.direct?.close();
+    this.direct = undefined;
+    this.attempted = undefined;
     clearTimeout(this.timer);
     this.version++;
     const { viewer, key } = this;
@@ -160,6 +166,36 @@ export class ComputerViewer {
       if (version === this.version) this.fail(e);
     }
   }
+  private tryDirect(viewer: string, receipt: ComputerReceipt) {
+    const { epoch, rtc_available } = receipt;
+    if (
+      !rtc_available ||
+      !epoch ||
+      this.attempted === epoch ||
+      typeof RTCPeerConnection === "undefined"
+    )
+      return;
+    this.attempted = epoch;
+    this.direct?.close();
+    this.direct = undefined;
+    try {
+      const direct: ComputerPeer = new ComputerPeer(
+        (command) => this.call({ action: "send", viewer, command }),
+        (active) => {
+          if (this.direct !== direct) return;
+          this.direct = undefined;
+          // A failed negotiation keeps the existing authenticated path.
+          // After delivery begins a broken channel stops control immediately.
+          if (active)
+            this.fail(new Error("实时连接已断开，请重新连接并核对画面。"));
+        },
+      );
+      this.direct = direct;
+      void direct.connect(epoch, this.key);
+    } catch {
+      /* The host may disallow WebRTC. No input was issued. */
+    }
+  }
   private async paint() {
     if (
       !this.viewer ||
@@ -173,18 +209,18 @@ export class ComputerViewer {
     const version = this.version;
     this.painting = true;
     try {
-      const receipt = await this.call({
-        action: "send",
-        viewer: this.viewer,
-        command: {
-          action: "view",
-          key: this.key,
-          thumbnail: this.thumbnail && !this.key,
-          ...(this.key && this.menuOffset
-            ? { menu_offset: this.menuOffset }
-            : {}),
-        },
-      });
+      const command: Extract<ComputerCommand, { action: "view" }> = {
+        action: "view",
+        key: this.key,
+        thumbnail: this.thumbnail && !this.key,
+        ...(this.key && this.menuOffset
+          ? { menu_offset: this.menuOffset }
+          : {}),
+      };
+      const direct = this.direct?.connected ? this.direct : undefined;
+      const receipt = direct
+        ? await direct.send(command)
+        : await this.call({ action: "send", viewer: this.viewer, command });
       if (version !== this.version) return;
       if (
         !receipt.epoch ||
@@ -197,7 +233,8 @@ export class ComputerViewer {
       if (!receipt.menu) this.menuOffset = 0;
       this.emit({ receipt });
       if (receipt.jpeg) {
-        const delay = this.thumbnail && !this.key ? 450 : 145;
+        if (!direct) this.tryDirect(this.viewer, receipt);
+        const delay = this.thumbnail && !this.key ? 450 : direct ? 66 : 145;
         this.timer = setTimeout(
           () => void this.paint(),
           Math.max(0, delay - (performance.now() - start)),
@@ -238,11 +275,18 @@ export class ComputerViewer {
     }
     this.menuOffset = 0;
     clearTimeout(this.timer);
+    if (command.action !== "input") {
+      this.direct?.close();
+      this.direct = undefined;
+    }
     const version = ++this.version;
     this.painting = false;
     this.emit({ busy: true });
     try {
-      const reply = await this.call({ action: "send", viewer, command });
+      const reply =
+        command.action === "input" && this.direct?.connected
+          ? await this.direct.send(command)
+          : await this.call({ action: "send", viewer, command });
       if (version !== this.version) {
         if (reply.key) void this.release(viewer, reply.key);
         return false;

@@ -117,6 +117,11 @@ quote = "1"
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", features = ["signal", "process", "poll", "fs", "dir"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Window peers live on the Mac execution node. A remote Runtime only relays
+# authenticated signalling and needs no media stack.
+webrtc = "=0.21.3"
+
 [target.'cfg(windows)'.dependencies]
 # Pinned to one audited upstream revision. Only the Windows target resolves
 # this dependency; macOS/Linux builds do not carry the Windows subsystem.

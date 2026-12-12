@@ -1,7 +1,7 @@
 use super::*;
 
 impl MorphzRuntime {
-    pub(crate) fn computer(&self) -> &crate::computer_use::Computer {
+    pub(crate) fn computer(&self) -> &std::sync::Arc<crate::computer_use::Computer> {
         &self.inner.computer
     }
 

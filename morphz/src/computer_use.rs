@@ -17,6 +17,8 @@ use input::Input;
 mod native;
 mod ownership;
 pub(crate) mod relay;
+#[cfg(target_os = "macos")]
+mod stream;
 pub(crate) use control::{Computer, Control};
 pub(crate) use native::installed;
 #[cfg(test)]
