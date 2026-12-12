@@ -3749,6 +3749,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rate_limit_after_partial_tool_never_replays_the_bound_attempt() {
+        use crate::llm::ModelStreamEvent;
+        use axum::{routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        let app = Router::new().route(
+            "/responses",
+            post(move || {
+                let observed = observed.clone();
+                async move {
+                    let wire = if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                        concat!(
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+                            "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"read\"}}\n\n",
+                            "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\"}\n\n",
+                            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}}}\n\n"
+                        )
+                    } else {
+                        concat!(
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"next\"}\n\n",
+                            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+                        )
+                    };
+                    ([("content-type", "text/event-stream")], wire)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = routed_config();
+        config.llm.max_retries = 4;
+        config.llm.initial_backoff_secs = 0;
+        config
+            .provider_instances
+            .get_mut("direct")
+            .unwrap()
+            .base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let client = RoutedClient::new(&config, "coding".into()).unwrap();
+        client.attach_provider_account_state_store(store);
+        let request = ModelRequestContext {
+            context_id: "context-stream".into(),
+            session_id: "session-stream".into(),
+            attempt_id: "first".into(),
+            objective_id: None,
+            required_capabilities: vec![],
+        };
+        let binding = client.bind_model_attempt(&request).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let failure = client
+            .create_completion_bound_stream(&binding, vec![], vec![], None, tx)
+            .await
+            .unwrap_err();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(matches!(
+            events.last(),
+            Some(ModelStreamEvent::Failed { .. })
+        ));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, ModelStreamEvent::ToolArgumentsDelta { .. })));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            ModelStreamEvent::ToolCallCompleted { .. } | ModelStreamEvent::Completed
+        )));
+        assert_eq!(
+            failure.downcast_ref::<ModelFailure>().unwrap().kind,
+            ModelFailureKind::RateLimited
+        );
+
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "next".into(),
+                ..request
+            })
+            .await
+            .unwrap();
+        assert_ne!(binding.auth_account_id, next.auth_account_id);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let response = client
+            .create_completion_bound_stream(&next, vec![], vec![], None, tx)
+            .await
+            .unwrap();
+        assert_eq!(response.content, "next");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn route_retry_after_fences_late_success_and_shorter_throttles() {
         let tmp_file = TempSqliteDb::new().unwrap();
         let store = Arc::new(
