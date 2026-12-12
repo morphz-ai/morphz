@@ -5,6 +5,7 @@ import {
   type Page,
   type Locator,
 } from "@playwright/test";
+import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -2047,22 +2048,21 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
     env,
   });
   try {
-    // Production preference recovery can open a hidden reader briefly. Its
-    // legacy origin is not the real application or an HTTP fallback.
+    // The real window can already have its URL while the startup splash
+    // is still mounted. Share one startup budget for navigation and boot;
+    // the temporary preferences reader is not the workspace.
+    const workspace = () =>
+      desktop.windows().find((page) => page.url() === "morphz://app/");
     await expect
-      .poll(
-        () => desktop.windows().some((page) => page.url() === "morphz://app/"),
-        {
-          timeout: 20000,
-        },
-      )
+      .poll(() => workspace()?.locator(".app").isVisible() ?? false, {
+        message: "Embedded workspace is visible after startup",
+        timeout: 20000,
+      })
       .toBe(true);
-    const page = desktop
-      .windows()
-      .find((page) => page.url() === "morphz://app/")!;
+    const page = workspace()!;
     await expect(page.locator(".app")).toBeVisible();
-    await desktop.evaluate(({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0]!;
+    const nativeWindow = await desktop.browserWindow(page);
+    await nativeWindow.evaluate((window: BrowserWindow) => {
       window.setSize(1440, 960);
       window.webContents.setZoomFactor(1);
     });
@@ -2247,8 +2247,8 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
       await expect(editor(page)).toHaveValue(savedText);
     }
     const widthBefore = await page.evaluate(() => window.innerWidth);
-    await desktop.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(2);
+    await nativeWindow.evaluate((window: BrowserWindow) => {
+      window.webContents.setZoomFactor(2);
     });
     await expect
       .poll(() => page.evaluate(() => window.innerWidth))
@@ -2277,7 +2277,9 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
     expect(bounds.y).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width + 1);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1);
-    await settings.getByRole("button", { name: "保存规范", exact: true }).focus();
+    await settings
+      .getByRole("button", { name: "保存规范", exact: true })
+      .focus();
     await page.keyboard.press("Tab");
     await expect(
       settings.getByRole("button", { name: "关闭", exact: true }),
@@ -2300,12 +2302,13 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
     await expect(
       zoomDialog.getByRole("button", { name: "取消", exact: true }),
     ).toBeInViewport();
-    const dialogCapture = await desktop.evaluate(async ({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0]!;
-      return (await window.webContents.capturePage())
-        .toPNG()
-        .toString("base64");
-    });
+    const captureWindow = () =>
+      nativeWindow.evaluate(async (window: BrowserWindow) => {
+        return (await window.webContents.capturePage())
+          .toPNG()
+          .toString("base64");
+      });
+    const dialogCapture = await captureWindow();
     await writeFile(
       testInfo.outputPath("script-studio-dialog-200-percent-native.png"),
       Buffer.from(dialogCapture, "base64"),
@@ -2334,12 +2337,7 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         }),
     );
-    const libraryCapture = await desktop.evaluate(async ({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0]!;
-      return (await window.webContents.capturePage())
-        .toPNG()
-        .toString("base64");
-    });
+    const libraryCapture = await captureWindow();
     await writeFile(
       testInfo.outputPath("script-library-200-percent-native.png"),
       Buffer.from(libraryCapture, "base64"),
@@ -2400,16 +2398,17 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
     expect(captureState.text).toBe(dirtyText);
     // Playwright's page capture can crop Electron at non-default native zoom.
     // Capture the full webContents surface without changing the zoom or data.
-    const nativeCapture = await desktop.evaluate(async ({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0]!;
-      const image = await window.webContents.capturePage();
-      return {
-        png: image.toPNG().toString("base64"),
-        size: image.getSize(),
-        content: window.getContentBounds(),
-        zoom: window.webContents.getZoomFactor(),
-      };
-    });
+    const nativeCapture = await nativeWindow.evaluate(
+      async (window: BrowserWindow) => {
+        const image = await window.webContents.capturePage();
+        return {
+          png: image.toPNG().toString("base64"),
+          size: image.getSize(),
+          content: window.getContentBounds(),
+          zoom: window.webContents.getZoomFactor(),
+        };
+      },
+    );
     await writeFile(
       testInfo.outputPath("script-studio-200-percent-native.png"),
       Buffer.from(nativeCapture.png, "base64"),
