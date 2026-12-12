@@ -1019,7 +1019,12 @@ impl SessionHandle {
                         }
                         .await
                         {
-                            tracing::warn!(event_id = reply_id, %error, "Cannot dispatch the durable interrupted reply");
+                            tracing::warn!(
+                                event_id = reply_id,
+                                %error,
+                                event_code = "runtime.interrupted_reply_dispatch_failed",
+                                "Cannot dispatch the durable interrupted reply"
+                            );
                         }
                     }
                     self.runtime

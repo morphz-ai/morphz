@@ -3383,14 +3383,14 @@ async fn shared_worker_mind_and_frame_recall_fence_hits_cache_and_refreshes_afte
         .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>)
         .with_worker_coordination_mode(mode);
 
-        // 冷加载：读取完整状态一次并放入缓存
+        // A cold load reads the full state once and caches it.
         let first = reader
             .load_current_mind_arc("shared-head-context", None)
             .await
             .unwrap();
         assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
 
-        // 热命中：仅做单行 Head 围栏校验且返回同一份 Arc（零拷贝）
+        // A warm hit checks only the head row and returns the same Arc.
         let second = reader
             .load_current_mind_arc("shared-head-context", None)
             .await
@@ -3399,7 +3399,7 @@ async fn shared_worker_mind_and_frame_recall_fence_hits_cache_and_refreshes_afte
         assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
         assert_eq!(counting_store.head_reads.load(Ordering::SeqCst), 1);
 
-        // 热召回：同样走 Head 围栏零拷贝命中，不读完整状态也不读 frame_graph
+        // Warm recall also reuses the Arc without reading the full state or frame graph.
         let page = reader
             .recall_frame_graph(FrameRecallRequest {
                 context_id: "shared-head-context".to_string(),
@@ -3421,7 +3421,7 @@ async fn shared_worker_mind_and_frame_recall_fence_hits_cache_and_refreshes_afte
         assert_eq!(counting_store.head_reads.load(Ordering::SeqCst), 2);
     }
 
-    // 验证另一工作进程提交后，围栏立即失效并感知最新 Frame
+    // A commit by another worker must invalidate the cached head and expose the latest frame.
     let counting_store = Arc::new(CountingContextStore::new(Arc::clone(&store)));
     let reader = ContextEngine::new(
         Arc::clone(&store) as Arc<dyn EventStore>,
@@ -3449,7 +3449,7 @@ async fn shared_worker_mind_and_frame_recall_fence_hits_cache_and_refreshes_afte
         .await
         .unwrap();
 
-    // 围栏发现 hash/revision 变化，冷走 get_context_frame_graph（跳过 full_state_reads）
+    // A changed hash or revision triggers get_context_frame_graph without a full state read.
     let recalled = reader
         .recall_frame_graph(FrameRecallRequest {
             context_id: "shared-head-context".to_string(),
@@ -3470,13 +3470,16 @@ async fn shared_worker_mind_and_frame_recall_fence_hits_cache_and_refreshes_afte
     assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
     assert_eq!(counting_store.frame_graph_reads.load(Ordering::SeqCst), 1);
 
-    // load_current_mind_arc 同样感知版本变更并刷新 Arc 缓存
+    // load_current_mind_arc must also detect the new version and refresh the cached Arc.
     let refreshed = reader
         .load_current_mind_arc("shared-head-context", None)
         .await
         .unwrap();
     assert_eq!(refreshed.version, peer_base + 1);
-    assert!(refreshed.frames.iter().any(|frame| frame.id == peer_frame_id));
+    assert!(refreshed
+        .frames
+        .iter()
+        .any(|frame| frame.id == peer_frame_id));
     assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 2);
 }
 
@@ -3499,7 +3502,10 @@ async fn compact_frame_graph_matches_full_mind_and_fails_closed_on_tampering() {
         crate::event::TYPE_USER_MESSAGE.to_string(),
         "chat/user_message".to_string(),
         serde_json::Map::from_iter([
-            ("context_id".to_string(), serde_json::json!("compact-graph-ctx")),
+            (
+                "context_id".to_string(),
+                serde_json::json!("compact-graph-ctx"),
+            ),
             ("session_id".to_string(), serde_json::json!("sess-1")),
             ("text".to_string(), serde_json::json!("observation source")),
         ]),
@@ -3576,7 +3582,7 @@ async fn compact_frame_graph_matches_full_mind_and_fails_closed_on_tampering() {
         .await
         .unwrap();
 
-    // f-retired 与 obs-retired-1 同为 retired，但 get_context_frame_graph 只标记 Frame ID，不把 Event ID 混入 retired_frame_ids
+    // Both IDs are retired, but retired_frame_ids must include only the frame, not the event.
     let graph = store
         .get_context_frame_graph("compact-graph-ctx")
         .await
@@ -3587,7 +3593,7 @@ async fn compact_frame_graph_matches_full_mind_and_fails_closed_on_tampering() {
     assert!(!graph.retired_frame_ids.contains("obs-retired-1"));
     assert!(graph.retiring.contains_key("f-retiring"));
 
-    // 冷引擎走 Compact 路径，热引擎走 Mind 路径，二者结果必须完全一致
+    // The cold Compact and warm Mind paths must produce identical results.
     let cold_engine = ContextEngine::new(
         Arc::clone(&store) as Arc<dyn EventStore>,
         OrchestratorConfig::default(),
@@ -3607,7 +3613,10 @@ async fn compact_frame_graph_matches_full_mind_and_fails_closed_on_tampering() {
         cursor: None,
         view_manifest: None,
     };
-    let cold_page = cold_engine.recall_frame_graph(request.clone()).await.unwrap();
+    let cold_page = cold_engine
+        .recall_frame_graph(request.clone())
+        .await
+        .unwrap();
     let _warm_mind = writer
         .load_current_mind_arc("compact-graph-ctx", None)
         .await
@@ -3615,7 +3624,7 @@ async fn compact_frame_graph_matches_full_mind_and_fails_closed_on_tampering() {
     let hot_page = writer.recall_frame_graph(request).await.unwrap();
     assert_eq!(cold_page, hot_page);
 
-    // 篡改 contextdb_nodes 中任意 frame 的 body_sexpr 而不更新 content_hash，Compact 读取必须 fail-closed
+    // Compact reads must fail closed if a frame body changes without a matching content hash.
     let pool = sqlx::SqlitePool::connect(db_path.to_str().unwrap())
         .await
         .unwrap();
@@ -3658,9 +3667,15 @@ async fn frame_recall_frames_only_skips_event_queries_and_batches_events() {
                 crate::event::TYPE_USER_MESSAGE.to_string(),
                 "chat/user_message".to_string(),
                 serde_json::Map::from_iter([
-                    ("context_id".to_string(), serde_json::json!("frames-only-ctx")),
+                    (
+                        "context_id".to_string(),
+                        serde_json::json!("frames-only-ctx"),
+                    ),
                     ("session_id".to_string(), serde_json::json!("sess-1")),
-                    ("text".to_string(), serde_json::json!(format!("text for {id}"))),
+                    (
+                        "text".to_string(),
+                        serde_json::json!(format!("text for {id}")),
+                    ),
                 ]),
             ))
             .await
@@ -3694,7 +3709,7 @@ async fn frame_recall_frames_only_skips_event_queries_and_batches_events() {
     .with_context_store(Arc::clone(&inner) as Arc<dyn crate::memory::ContextStore>)
     .with_recall_projection_store(Arc::clone(&inner) as Arc<dyn RecallProjectionStore>);
 
-    // frames_only=true: 0 次 EventStore 查询，不让 ev-1..ev-3 挤占 max_nodes=3，且保留 sources 列表
+    // Frame-only reads preserve sources without querying EventStore or spending the node budget on events.
     spy_store.queries.store(0, Ordering::SeqCst);
     let frames_only_page = engine
         .recall_frame_graph(FrameRecallRequest {
@@ -3722,13 +3737,15 @@ async fn frame_recall_frames_only_skips_event_queries_and_batches_events() {
         .nodes
         .iter()
         .find_map(|node| match node {
-            FrameRecallNode::Frame { id, sources, .. } if id == "root-frame" => Some(sources.clone()),
+            FrameRecallNode::Frame { id, sources, .. } if id == "root-frame" => {
+                Some(sources.clone())
+            }
             _ => None,
         })
         .unwrap();
     assert_eq!(root_sources, vec!["p-frame", "ev-1", "ev-2", "ev-3"]);
 
-    // 游标校验：frames_only=true 的游标不能传给 frames_only=false
+    // A frame-only cursor cannot be reused for a mixed graph.
     let paged = engine
         .recall_frame_graph(FrameRecallRequest {
             context_id: "frames-only-ctx".to_string(),
@@ -3762,7 +3779,7 @@ async fn frame_recall_frames_only_skips_event_queries_and_batches_events() {
         .to_string();
     assert!(mismatch.contains("Recall cursor does not match"));
 
-    // frames_only=false: 3 个 Event source 通过 1 次批量 query 拉回（非 N 次串行）
+    // A mixed graph loads all three source events in one batched query.
     spy_store.queries.store(0, Ordering::SeqCst);
     let with_events = engine
         .recall_frame_graph(FrameRecallRequest {
@@ -3830,9 +3847,8 @@ async fn sqlite_frame_graph_queries_use_primary_and_parent_indexes() {
     .map(|row| row.get::<String, _>("detail"))
     .collect::<Vec<_>>();
     assert!(
-        nodes_plan
-            .iter()
-            .any(|detail| detail.contains("SEARCH contextdb_nodes USING INDEX idx_contextdb_nodes_parent")),
+        nodes_plan.iter().any(|detail| detail
+            .contains("SEARCH contextdb_nodes USING INDEX idx_contextdb_nodes_parent")),
         "frame graph query must use idx_contextdb_nodes_parent: {nodes_plan:?}"
     );
 

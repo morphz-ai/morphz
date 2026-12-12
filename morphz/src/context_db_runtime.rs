@@ -689,7 +689,8 @@ impl ContextDbRuntimeAdapter {
         .fetch_all(&mut **transaction)
         .await?;
 
-        let (frames, relations, retiring) = decode_frame_graph_collections(context_id, collection_rows)?;
+        let (frames, relations, retiring) =
+            decode_frame_graph_collections(context_id, collection_rows)?;
         let mut retired_frame_ids = BTreeSet::new();
         if !frames.is_empty() {
             let mut retired_node_ids = Vec::with_capacity(frames.len());
@@ -708,7 +709,11 @@ impl ContextDbRuntimeAdapter {
                 .bind(serde_json::to_string(chunk)?)
                 .fetch_all(&mut **transaction)
                 .await?;
-                collect_verified_retired_frame_ids(context_id, retired_rows, &mut retired_frame_ids)?;
+                collect_verified_retired_frame_ids(
+                    context_id,
+                    retired_rows,
+                    &mut retired_frame_ids,
+                )?;
             }
         }
 
@@ -3094,8 +3099,8 @@ pub(crate) fn decode_frame_graph_collections(
             .into_par_iter()
             .map(|(node_id, body_sexpr, content_hash)| {
                 verify_frame_graph_content_hash(context_id, &node_id, &body_sexpr, &content_hash)?;
-                let value =
-                    decode_context_value(&body_sexpr, collection).map_err(ContextDbError::Corrupt)?;
+                let value = decode_context_value(&body_sexpr, collection)
+                    .map_err(ContextDbError::Corrupt)?;
                 let expected = runtime_node_id(collection, &value.logical_id())?;
                 if node_id != expected {
                     return Err(ContextDbError::Corrupt(format!(

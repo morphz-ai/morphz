@@ -18,8 +18,10 @@ impl ContextStore for SqliteStore {
     async fn get_context_state_head(
         &self,
         context_id: &str,
-    ) -> Result<Option<crate::context_store::ContextStateHead>, Box<dyn std::error::Error + Send + Sync>>
-    {
+    ) -> Result<
+        Option<crate::context_store::ContextStateHead>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
         Ok(self.context_db.load_context_state_head(context_id).await?)
     }
 

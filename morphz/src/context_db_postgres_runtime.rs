@@ -496,7 +496,8 @@ impl PostgresContextDbRuntimeAdapter {
         .fetch_all(&mut *transaction)
         .await?;
 
-        let (frames, relations, retiring) = decode_frame_graph_collections(context_id, collection_rows)?;
+        let (frames, relations, retiring) =
+            decode_frame_graph_collections(context_id, collection_rows)?;
         let mut retired_frame_ids = BTreeSet::new();
         if !frames.is_empty() {
             let mut retired_node_ids = Vec::with_capacity(frames.len());
@@ -514,7 +515,11 @@ impl PostgresContextDbRuntimeAdapter {
                 .bind(chunk)
                 .fetch_all(&mut *transaction)
                 .await?;
-                collect_verified_retired_frame_ids(context_id, retired_rows, &mut retired_frame_ids)?;
+                collect_verified_retired_frame_ids(
+                    context_id,
+                    retired_rows,
+                    &mut retired_frame_ids,
+                )?;
             }
         }
         transaction.commit().await?;

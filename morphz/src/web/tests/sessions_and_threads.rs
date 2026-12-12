@@ -280,7 +280,10 @@ account = "dev-acc"
     )
     .unwrap();
     assert_eq!(overridden_json["model"], json!("gpt-6.3-astra"));
-    assert_eq!(overridden_json["physical_prompt_token_limit"], json!(262144));
+    assert_eq!(
+        overridden_json["physical_prompt_token_limit"],
+        json!(262144)
+    );
 }
 
 #[cfg(feature = "experimental-cognitive-coordination")]

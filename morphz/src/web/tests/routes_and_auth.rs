@@ -4184,8 +4184,8 @@ async fn session_io_stream_recovers_in_place_after_broadcast_lag() {
 }
 
 #[tokio::test]
-async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_for_asserted_principal()
-{
+async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_for_asserted_principal(
+) {
     let (_database, default_state, runtime) = test_state().await;
     let state = Arc::new(AppState {
         runtime: runtime.clone(),
@@ -4267,9 +4267,15 @@ async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_fo
 
     // 3. Invalid gateway Bearer + valid X-Morphz-Operator-Token -> 401 Unauthorized
     let mut bad_bearer = HeaderMap::new();
-    bad_bearer.insert(header::AUTHORIZATION, "Bearer wrong-gateway".parse().unwrap());
+    bad_bearer.insert(
+        header::AUTHORIZATION,
+        "Bearer wrong-gateway".parse().unwrap(),
+    );
     bad_bearer.insert("x-morphz-principal", "owner-principal".parse().unwrap());
-    bad_bearer.insert("x-morphz-operator-token", "dashboard-secret".parse().unwrap());
+    bad_bearer.insert(
+        "x-morphz-operator-token",
+        "dashboard-secret".parse().unwrap(),
+    );
     let bad_bearer_resp = session_io_http::send(
         State(Arc::clone(&state)),
         Path("gw-delegated-io".to_string()),
@@ -4282,7 +4288,10 @@ async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_fo
     // 4. Valid gateway Bearer + asserted principal + X-Morphz-Operator-Token -> 200 OK
     //    and request_principal remains owner-principal (never downgraded to principal-default).
     let mut delegated_headers = gateway_headers(Some("owner-principal"));
-    delegated_headers.insert("x-morphz-operator-token", "dashboard-secret".parse().unwrap());
+    delegated_headers.insert(
+        "x-morphz-operator-token",
+        "dashboard-secret".parse().unwrap(),
+    );
     let ok_resp = session_io_http::send(
         State(Arc::clone(&state)),
         Path("gw-delegated-io".to_string()),
@@ -4316,7 +4325,9 @@ async fn trusted_gateway_delegated_operator_allows_session_io_permission_mode_fo
         .unwrap();
     assert!(bindings.iter().any(|b| b.principal_id == "owner-principal"));
     assert!(
-        !bindings.iter().any(|b| b.principal_id == "principal-default"),
+        !bindings
+            .iter()
+            .any(|b| b.principal_id == "principal-default"),
         "delegated operator header must not bind principal-default"
     );
 }
