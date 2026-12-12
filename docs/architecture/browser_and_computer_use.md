@@ -1,10 +1,19 @@
 # Morphz 的本地与远程操作设计
 
-2026-12-12 · 设计提案 · Browser Use、Computer Use 与 Browser Edge
+2026-12-12 · 方案已确认，驱动选型待实测 · Browser Use、Computer Use 与 Browser Edge
 
 **用户说要做什么，Morphz 沿用选定的执行节点，自己选择操作方式。** 同一件事从网页进入桌面应用，再回到网页，进度、画面和接管入口始终跟着这件事。用户无需在 Browser Use 和 Computer Use 之间切换。
 
-建议先打通 **macOS 执行节点上的 Computer Use、画中画和接管**，同时用内置浏览器验证任务授权。外置 Chrome 和 Edge 共用一个扩展，负责操作真实网页、增强浏览器工作区。复用开源浏览器驱动，保留 Morphz 自己的任务调度、权限、操作记录和人机交接。
+## 已确认的设计
+
+| 决策 | 对用户和开发的含义 |
+| --- | --- |
+| 复用浏览器自动化库，Morphz 负责整项工作 | 库负责定位、等待和输入。Morphz 管理任务、授权、并发、文件、操作结果与人机交接。具体复用哪些组件由适配测试决定 |
+| 内外置浏览器共用操作接口 | 保留内置浏览器。为外置 Chrome 和 Edge 开发同一个 Morphz 扩展，网页操作和工作区增强可以分别启用 |
+| 已授权的工作连续推进 | Agent 自己开任务页，在授权范围内跨页操作。看进度、收起画中画、切换驱动都不会重新申请同一项授权 |
+| 优先打通 Computer Use | 从 Mac 执行节点开始，先让用户能在本机和远端看见操作、接管并交还，再验证网页和原生应用之间的连续操作 |
+
+第 2 节记录现状。第 3 至 5 节说明用户体验与执行规则。开发前可直接查阅[浏览器驱动与开源选型](#6-浏览器驱动与开源选型)和[实施顺序与通过条件](#7-实施顺序与通过条件)。
 
 ## 1. 先看一件完整的工作
 
@@ -132,25 +141,36 @@
 
 一次独立的 Playwright 实验在无头 Chromium 153 的同一个浏览器上下文中建立 100 个简单离线标签，并发输入各自的编号并点击，100 个结果均写入各自标签。同一页交错切换焦点时，A 的输入却落进了 B 的输入框。实验只验证标签隔离和焦点竞争，没有验证 Morphz 扩展、真实网站、100 个 Agent 或整机吞吐量。画面中可展示多个任务指针，调度仍以实际资源为准。
 
-## 6. 哪些自己做，哪些接入开源实现
+## 6. 浏览器驱动与开源选型
 
-**保留内置浏览器，替换薄弱的自动化部分。** 内置浏览器适合拥有独立现场、用户不想动日常浏览器的任务。外置浏览器适合使用已有账号、工作环境和打开的页面。两者应让 Agent 看到相同的网页操作和结果。
+### 谁负责什么
 
-| 方案 | 建议 | 主要取舍 |
+| 层次 | 负责的工作 | 选型 |
 | --- | --- | --- |
-| 继续扩展现有页面脚本 | 保留轻量读取和已有页面交接 | 全靠页面脚本持续补键盘、跨框架、弹窗、下载和页面稳定性，维护成本高 |
-| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | 作为第一组复用试验，重点测现有浏览器连接、后台标签组、定位与等待 | 已有外置 Chrome / Edge 模式。需验证对指定页面的精确绑定、断线恢复和动作回执，以及无原生宿主的场景。通过的部分由 Morphz 驱动适配层复用 |
-| [Puppeteer 的扩展接入](https://pptr.dev/guides/running-puppeteer-in-extensions) | 试验单标签驱动，优先复用成熟定位与输入能力 | 官方仍标为实验支持。先验证扩展打包、跨框架和工作者重建，再决定依赖范围 |
-| [Browser Use](https://docs.browser-use.com/open-source/introduction) 完整 Agent | 做任务成功率和步骤数的对照，按需评估底层组件 | 整体接入会引入独立规划、模型调用和执行环境。Morphz 已有任务、记忆和恢复机制，两套规划器很难共同判断一次提交是否完成 |
-| 原生桌面 | macOS 先用系统公开接口验证窗口取景、辅助功能和输入归属，按系统做适配 | 不同应用的辅助功能覆盖率是首要风险。对只能前台操作的应用如实标明，Windows 和 Linux 各自验收 |
+| 任务与决策 | 理解目标、记忆、选择执行节点、授权、调度、核对结果和故障恢复 | 沿用 Morphz Runtime，不引入第二套 Agent 循环 |
+| 浏览器操作 | 元素定位、可交互性检查、等待、输入、滚动、拖放、跨框架、弹窗及上传下载事件 | 优先复用成熟组件，缺失的能力由驱动适配。库只接触本次绑定的页面和获准的动作 |
+| 执行节点与宿主 | 浏览器配置、任务标签归属、文件引用、跨节点移交、窗口观察和输入控制权 | Morphz 自研扩展及原生适配，保留 Electron 宿主隔离。各端共用操作和回执语义 |
+| 用户交互 | 画中画、任务进度、接管、交还和停止 | Morphz 管理。驱动切换时继续展示同一任务 |
+
+例如上传文稿，自动化库负责找到文件控件并等待控件就绪。Morphz 核对文稿版本、目标账号和允许的去向，再交给驱动执行。完成后仍由 Morphz 验证草稿里出现了正确附件。库可以重试定位，发出提交后丢失结果则按第 4 节核对，不能自行再发一次。
+
+### 内置浏览器和外置扩展分别怎样接入
+
+**内置浏览器。** 保留 Electron 的页面、登录分区和[宿主隔离](../../application/docs/15-cognitive-application-host.md)。主进程用 [webContents.debugger](https://www.electronjs.org/docs/latest/api/debugger) 连接指定页面。优先验证 `puppeteer-core` 能否通过适配层在这个连接上复用定位、等待和输入，尤其要验证它是否需要整个浏览器的调试会话。无法限定到指定页面时，保留 Electron 连接，单独适配所需的 Chrome DevTools Protocol（CDP）操作。用户打开开发者工具导致断连时，废弃旧引用，核对执行结果后再继续。
+
+**外置 Chrome 和 Edge。** 自研一个 Morphz 扩展，操作日常浏览器的同时衔接 Browser Edge。普通任务优先使用已获站点授权的[内容脚本](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)读取网页结构、定位元素和处理普通表单。只处理工作区文件无需连接网页调试器。需要更精确的浏览器输入或观察时，按第 4 节核验范围后再连接指定标签。无需用户为日常配置开放[远程调试端口](https://developer.chrome.com/blog/remote-debugging-port)。
+
+扩展通过 [chrome.debugger](https://developer.chrome.com/docs/extensions/reference/api/debugger) 连接标签后，Chrome 会在同一配置的所有窗口显示提示条。一次连续操作复用同一连接，结束后释放。用户点「取消」就停止该页的自动控制，不能自动重连或改用桌面点击继续执行。浏览器自身的提示和 Morphz 的审批分开记录。Microsoft Edge 的实际表现单独验收。
+
+### 候选库如何取舍
+
+- **Puppeteer** 优先验证内置端适配。外置端仅在确需调试连接时试验 [ExtensionTransport](https://pptr.dev/guides/running-puppeteer-in-extensions)。官方仍将该接入标为实验性支持，必须实测扩展打包、断连及工作者重建。
+- **Playwright** 用于回归测试和[独立托管的浏览器](https://playwright.dev/docs/browser-contexts)。[Electron 自动化](https://playwright.dev/docs/api/class-electron)仍属实验能力。[Playwright MCP](https://github.com/microsoft/playwright-mcp) 和[官方扩展](https://github.com/microsoft/playwright/blob/main/packages/extension/README.md)用于对照已有登录态、标签组归属和后台控制。产品不要求用户另装该扩展或运行 MCP 服务。
+- **[Browser Use](https://docs.browser-use.com/open-source/introduction)** 用于比较整项任务的成功率和操作步数。Morphz 自己决定下一步、调用模型和恢复任务，不嵌入完整的 Browser Use Agent。
 
 ### 两个浏览器共用的接口
 
-内置端由 Electron 主进程连接指定 guest 的 [webContents.debugger](https://www.electronjs.org/docs/latest/api/debugger)，扩展端通过 [chrome.debugger](https://developer.chrome.com/docs/extensions/reference/api/debugger) 绑定指定标签。两边都能使用 Chrome DevTools Protocol（CDP），可用命令和生命周期有差异。将差异收在驱动内部。优先复用满足要求的开源调用，缺失部分再用少量 CDP 适配。调试连接被断开后先核对页面，再恢复观察。
-
-外置浏览器复用用户日常配置时优先选扩展。独立托管的浏览器可由 [Playwright](https://playwright.dev/docs/browser-contexts) 直接启动，适合隔离账号与回归测试，无需强制安装扩展。避免依赖用户为日常 Chrome 开启调试端口，[Chrome 已收紧默认配置的远程调试](https://developer.chrome.com/blog/remote-debugging-port)。[Playwright 的 Electron 自动化](https://playwright.dev/docs/api/class-electron)用于验收，产品内保留[当前宿主隔离](../../application/docs/15-cognitive-application-host.md)。
-
-建议给模型保留一套精简的操作语义，以下为拟议能力，不代表已发布 API。
+模型只需表达要对哪个对象做什么。驱动将能力、结果和失败原因交回 Morphz。以下为设计语义，接口名和依赖版本待验证。
 
 | 意图 | 驱动需要提供的结果 |
 | --- | --- |
@@ -160,15 +180,29 @@
 | 等待与交接 | 等待指定的页面变化、新标签、原生对话框、下载或应用事件。结果含原对象、新对象、文件引用或明确的等待原因 |
 | 结束 | 核验结果，释放控制权。只清理任务自建且无待保存内容的临时页面，保留原标签、用户编辑和交付物 |
 
+### 开源许可与打包
+
+[Morphz 的默认许可](../../LICENSE_SCOPE.zh-CN.md)与候选包 [puppeteer-core](https://raw.githubusercontent.com/puppeteer/puppeteer/main/packages/puppeteer-core/package.json)、[playwright-core](https://raw.githubusercontent.com/microsoft/playwright/main/packages/playwright-core/package.json)、[@playwright/mcp](https://raw.githubusercontent.com/microsoft/playwright-mcp/main/package.json)、[@playwright/extension](https://raw.githubusercontent.com/microsoft/playwright/main/packages/extension/package.json) 声明的主许可证均为 Apache-2.0。按[许可原文第 2 至 6 条](https://www.apache.org/licenses/LICENSE-2.0)，可以商用、修改并随闭源产品分发。使用这些库不会要求公开 Morphz 其他代码，也不自动取得上游品牌授权。
+
+当前 [Application 清单](../../application/package.json)中的 `@playwright/test` 是开发依赖。候选库进入产品时按实际交付物检查。
+
+1. 锁定版本，逐项核对复制或打包的代码、间接依赖及内嵌组件。单纯用于测试或对照的工具与实际分发的库分开列。
+2. 分发时附许可证，保留适用的版权、署名和 `NOTICE` 内容。在改过的上游文件中醒目标明修改。另查包内第三方声明和单独的许可文件。
+3. 按[仓库第三方声明](../../THIRD_PARTY_NOTICES.md)更新 [Application 许可清单](../../application/THIRD_PARTY_LICENSES.md)，分别检验 Desktop 安装包与扩展包。扩展的权限申报及商店审核单独验证。
+
 ## 7. 实施顺序与通过条件
 
-先跑通一条完整路径再扩平台。以下是开发门槛，均需在产品中实际验证。
+先从 Mac 执行节点跑通一条完整路径。浏览器驱动可同步做隔离试验，选定库之前就能推进画中画与接管。以下各项均需在产品中实际验收。Windows 和 Linux 的桌面控制，以及 Safari、Firefox 的扩展能力，需要分别适配和验证。
 
-| 顺序 | 交付内容 | 通过条件 |
+| 优先级 | 交付内容 | 通过条件 |
 | --- | --- | --- |
-| 1 | Mac 原生 Edge、任务画中画、观看与接管 | 用另一台设备打开同一任务，完成窗口取景、编辑测试文稿、接管改标题、交还并保存。收起预览任务继续；接管生效后旧输入执行数为零；锁屏、撤权和断线均停止输入 |
-| 2 | 内置浏览器自主执行与统一授权 | 登录和预授权完成后，连续十步含导航、筛选、跨页、导出，中途切走 Desktop 视图，重复确认零次。能找到第 151 个控件。切换账号、自动保存和超范围提交分别验证 |
-| 3 | 外置浏览器扩展的两项能力 | Chrome、Edge 分别测试仅扩展与原生配对。三站报价可在工作区生成结果，不依赖云附件。停用其中一项不误授另一项。工作者重建、关闭 Web、下载无读取权限均能明确恢复或提示 |
-| 4 | 网页与桌面切换、远程协作 | 实跑第 1 节销售表流程，验证原标签、文件版本、人的修改和草稿。模拟保存后丢回执，重复保存和误发布均为零。四台真实设备并行，单独接管、停止或断开一路不影响其余三路 |
+| P0 | Mac 原生 Edge、任务画中画、观看与接管 | 在本机和另一台设备上分别完成窗口取景、编辑测试文稿、接管改标题、交还并保存。收起预览任务继续。接管生效后旧输入执行数为零。锁屏、撤权和断线均停止相应输入 |
+| P1 | 内置浏览器自主执行与统一授权 | 登录和预授权完成后，Agent 自行打开任务页，连续十步含导航、筛选、跨页、导出，中途切走 Desktop 视图，重复确认零次。能找到第 151 个控件。切换账号、自动保存和超范围提交分别验证 |
+| P2 | 外置浏览器扩展的两项能力 | Chrome、Edge 分别测试仅扩展与原生配对。三站报价可在工作区生成结果，不依赖云附件。普通页面测试全程不连接调试器。需要调试时验证用户取消后不重连。工作者重建、关闭 Web、撤销单项权限和下载无读取权限均有明确结果 |
+| P3 | 网页与桌面切换、远程协作 | 实跑第 1 节销售表流程，验证原标签、文件版本、人的修改和草稿。模拟保存后丢回执，重复保存和误发布均为零。四台真实设备并行，单独接管、停止或断开一路不影响其余三路 |
 
-开工时用同一组任务比较开源驱动和薄适配方案，覆盖动态列表、跨来源框架、弹窗、文件上传下载、中文输入、页面抢焦点和断线恢复。分别记录无人干预完成率、必要与重复确认次数、误操作、前台占用时间、画面延迟、控制交接延迟和模型用量。**只要发生串账号、串设备、接管后继续输入或重复提交，就不能用平均成功率抵消。**
+### 怎样决定引入哪个库
+
+把同一组任务交给候选库和直接使用宿主接口的驱动，覆盖动态列表、跨来源框架、弹窗、文件上传下载、中文输入、焦点争用和断线恢复。分别记录无人干预完成率、平台提示与重复审批次数、前台占用时间、操作延迟、模型用量、包体增量和维护成本。画中画另测画面延迟与控制交接延迟。
+
+**串账号、串设备、接管后继续输入、重复提交，任一项都足以淘汰该接入方式。** 通过后优先选择任务完成率高、打扰少的方案。效果相当时选依赖更轻、维护成本更低的方案。两端可以选用不同的实现。

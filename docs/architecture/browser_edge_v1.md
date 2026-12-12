@@ -235,7 +235,7 @@ WebAssembly 发起请求或安排读取后，从 `run()` 或 `resume()` 返回�
 | `morphz/src/execution_target/dispatcher_and_tools.rs` | 按实际执行节点的能力与当前会话授权分发工具，复用原执行节点任务、审批与回执。 |
 | `morphz/src/memory/contract/execution_and_edge.rs` & 存储层 | 为浏览器节点约定标准化 `metadata` 字段（`node_class = "browser"`、`storage_mode`、`local_root_name`、`capability_packs`），并补充离线过期临时浏览器节点与 Target 的**有界定期清理（GC）**机制，防止用户长期使用积累大量僵尸浏览器节点记录。 |
 | `morphz/src/web.rs` / 会话事件流广播 | 在有新的 `EdgeCommand` 入队且目标 Node `node_class == "browser"` 时，向对应会话/用户事件流发出轻量 `edge_command_pending` 通知，避免前端做空轮询。 |
-| `morphz/src/execution_target/`（Phase 3 预留） | 在 `ExecutionTargetRegistration` / 心跳协议中预留可选自定义工具 Schema 宣告位，便于未来浏览器或扩展端动态注册 `browser_dom_*` 等专属工具。 |
+| `morphz/src/execution_target/`（Phase 3 预留） | 在节点注册和能力更新时分别声明网页操作与工作区能力。内外置浏览器沿用同一套操作和回执语义。 |
 
 ### 6.2 Morphz Web App（`/Users/shafreeck/Codes/Morphz/application/`）
 
@@ -291,16 +291,13 @@ WebAssembly 发起请求或安排读取后，从 `run()` 或 `resume()` 返回�
   1. 懒加载能力包首次调用前，Web App 首屏 JS 增量可控且不下载 WASM 引擎；二次调用命中 Cache Storage 秒开；
   2. 多文件 HTML+CSS+JS 应用可直接读取 OPFS 内本地数据并增量刷新渲染，恶意脚本无法触及主站任何凭据或发起未授权外连。
 
-### Phase 3：协议泛化与 Chrome 扩展版（衔接方向 B）
+### Phase 3 浏览器扩展与原生执行节点协作（方向 B）
 
-> 后续设计见 [Morphz 的本地与远程操作设计](browser_and_computer_use.md)。新提案将扩展的网页操作和工作区增强分别授权，并说明如何与同机原生执行节点配对、复用任务授权及交接控制权。以下保留 v1 的原始设想。
+本节为后续规划。具体选型、操作授权与验收以[《Morphz 的本地与远程操作设计》](browser_and_computer_use.md)为准。
 
-- **交付范围**：
-  - 扩展 Edge 注册/心跳支持节点动态宣告自定义工具 Schema；
-  - 复用 `edge-client` 打包为 Chrome Extension Manifest V3 Service Worker 宿主，注册 `browser_tab_list` / `browser_snapshot` / `browser_click` 等 Browser Use 工具，复用 Morphz 既有审批确认流保护高风险页面操作（提交/删除/支付）。
-- **验收门槛**：
-  1. 未装扩展时 Web App 正常提供方向 A 能力；安装扩展配对后，扩展节点与网页沙盒节点职责清晰并存、多设备不串台；
-  2. 高风险浏览器操作触发既有 `WaitingApproval` 挂起与用户显式授权后方可执行。
+- 零安装工作区继续独立可用。为 Chrome 和 Edge 开发一个 Morphz 扩展，网页操作和工作区增强分别启用、授权和撤销。同一浏览器配置不因安装扩展而在选择器里重复出现。
+- 扩展与内置浏览器共用操作接口，沿用 Runtime 审批、能力租约和操作回执。授权范围内连续执行，新增范围按现有策略评审，确需人工批准时才进入 `WaitingApproval`。
+- 与同机原生执行节点配对后，任务可在授权范围内切换网页和系统窗口。设备、工作区及文件的归属保持不变。
 
 ---
 
