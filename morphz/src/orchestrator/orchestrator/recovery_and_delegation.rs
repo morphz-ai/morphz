@@ -553,11 +553,10 @@ impl Orchestrator {
     /// parent can occupy the last EventBus permit even after it releases its
     /// Activation admission slot. Event payload flags and approval state do
     /// not determine this lane: only the owning durable Thread does.
-    pub(in crate::orchestrator::orchestrator) async fn dispatch_recovered_activation(
+    async fn recovery_uses_child_handoff(
         &self,
         activation: &ThreadActivationRecord,
-        trigger: Event,
-    ) -> Result<(), DynError> {
+    ) -> Result<bool, DynError> {
         let thread = self
             .context_engine
             .session_store()
@@ -565,7 +564,15 @@ impl Orchestrator {
             .get_thread_by_root(&activation.root_turn_id)
             .await?
             .ok_or("Activation recovery is missing its durable Thread")?;
-        let child = plan_children::recovery_uses_child_handoff(activation, &thread)?;
+        plan_children::recovery_uses_child_handoff(activation, &thread)
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn dispatch_recovered_activation(
+        &self,
+        activation: &ThreadActivationRecord,
+        trigger: Event,
+    ) -> Result<(), DynError> {
+        let child = self.recovery_uses_child_handoff(activation).await?;
         dispatch_persisted_tool_handoff(self.bus.as_ref(), trigger, child).await
     }
 
@@ -613,17 +620,21 @@ impl Orchestrator {
                 );
                 continue;
             };
+            // A restored row is skipped on every subsequent refill. Finish
+            // the fallible reads before reserving a local position: there is
+            // no handler yet whose cancellation could release it on error.
+            let resuming_approval = session_store
+                .get_thread_activation_approval_wait(&activation.id)
+                .await?
+                .is_some();
+            let child = self.recovery_uses_child_handoff(&activation).await?;
             match self
                 .activation_admission
                 .restore_queued(activation_admission_key_for_class(&activation, class))?
             {
                 RestoreQueuedOutcome::Restored => {
                     let mut trigger = trigger;
-                    if session_store
-                        .get_thread_activation_approval_wait(&activation.id)
-                        .await?
-                        .is_some()
-                    {
+                    if resuming_approval {
                         trigger
                             .payload
                             .insert("runtime_force_evaluation".to_string(), json!(true));
@@ -632,8 +643,7 @@ impl Orchestrator {
                             json!(&activation.id),
                         );
                     }
-                    self.dispatch_recovered_activation(&activation, trigger)
-                        .await?;
+                    dispatch_persisted_tool_handoff(self.bus.as_ref(), trigger, child).await?;
                     dispatched = dispatched.saturating_add(1);
                 }
                 RestoreQueuedOutcome::AlreadyTracked | RestoreQueuedOutcome::DeferredWindowFull => {
@@ -780,7 +790,9 @@ impl Orchestrator {
                                         .await?
                                     {
                                         ThreadActivationMutation::Updated(queued) => {
-                                            self.cancel_activation_lease(&activation.id).await?;
+                                            // A peer may already have claimed this row and armed
+                                            // its newer lease under the same timer ID. The old
+                                            // timer checks status and revision on dispatch.
                                             if self.activation_admission.restore_queued(
                                                 activation_admission_key(&queued, &trigger),
                                             )? == RestoreQueuedOutcome::Restored
@@ -2239,5 +2251,158 @@ impl Orchestrator {
             self.bus.dispatch_persisted(result_event).await?;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod activation_recovery_tests {
+    use super::super::tests::*;
+
+    fn worker(store: &Arc<SqliteStore>, timers: Arc<SqliteStore>) -> Arc<Orchestrator> {
+        let config = OrchestratorConfig::default();
+        let context = ContextEngine::new(store.clone(), config.clone())
+            .with_session_store(store.clone())
+            .with_worker_coordination_mode(WorkerCoordinationMode::SharedLeases);
+        Orchestrator::new_test_with_context_engine(
+            Arc::new(InMemoryEventBus::new()),
+            store.clone(),
+            Some(store.clone()),
+            store.clone(),
+            Arc::new(NeverCalledClient),
+            Arc::new(Registry::new()),
+            config,
+            Arc::new(context),
+            Arc::new(TimerEngine::new(timers)),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn startup_requeue_cannot_cancel_the_replacement_lease() {
+        let (directory, store, _, row) =
+            group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        // Pause only the recovering worker's timer I/O. Its Activation CAS
+        // and a peer's claim and new timer use the same file via another pool.
+        let timers = Arc::new(
+            SqliteStore::new_with_config(
+                directory.path().join("group-scope.db").to_str().unwrap(),
+                &crate::config::SqliteStorageConfig {
+                    max_connections: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let blocked = timers.pool().acquire().await.unwrap();
+        let recovering = worker(&store, timers.clone());
+        let peer = worker(&store, store.clone());
+        assert!(matches!(
+            store
+                .update_thread_activation(
+                    &row.id,
+                    row.revision,
+                    ThreadActivationStatus::Running,
+                    Some("exited"),
+                    Some(Utc::now() - chrono::Duration::seconds(1)),
+                    None,
+                )
+                .await
+                .unwrap(),
+            ThreadActivationMutation::Updated(_)
+        ));
+        let startup = tokio::spawn(async move { recovering.recover_thread_activations().await });
+        let queued = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let current = store.get_thread_activation(&row.id).await.unwrap().unwrap();
+                if current.status == ThreadActivationStatus::Queued {
+                    break current;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("startup did not requeue expired work");
+        let ThreadActivationMutation::Updated(owner) = store
+            .update_thread_activation(
+                &row.id,
+                queued.revision,
+                ThreadActivationStatus::Running,
+                Some(&peer.runtime_claimant_id),
+                Some(Utc::now() + chrono::Duration::minutes(1)),
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("peer lost the queued claim");
+        };
+        peer.arm_activation_lease(&owner).await.unwrap();
+        drop(blocked);
+        startup.await.unwrap().unwrap();
+        let timer = store
+            .get_runtime_timer(&activation_lease_timer_id(&row.id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(timer.generation, owner.revision);
+        assert_eq!(timer.status, RuntimeTimerStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn refill_retries_after_an_approval_read_fails() {
+        // SQLite rewrites the candidate view to the temporary table name.
+        // Only the subsequent exact checkpoint read loses its source.
+        assert_refill_retries(
+            "ALTER TABLE activation_approval_infer_waits RENAME TO hidden_infer_waits",
+            "activation_approval_infer_waits",
+            "ALTER TABLE hidden_infer_waits RENAME TO activation_approval_infer_waits",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn refill_retries_after_the_durable_handoff_route_is_repaired() {
+        assert_refill_retries(
+            "UPDATE threads SET executor_kind='plan_infer' WHERE id='group-owner'",
+            "missing its parent Plan identity",
+            "UPDATE threads SET executor_kind='self' WHERE id='group-owner'",
+        )
+        .await;
+    }
+
+    async fn assert_refill_retries(fault: &str, expected: &str, repair: &str) {
+        let (_dir, store, _, row) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        let recovery = worker(&store, store.clone());
+        let dispatched = Arc::new(AtomicUsize::new(0));
+        recovery.bus.subscribe("*".into(), {
+            let dispatched = dispatched.clone();
+            Arc::new(move |event| {
+                if event.id == "group-trigger" {
+                    dispatched.fetch_add(1, Ordering::SeqCst);
+                }
+                Box::pin(async { Ok(()) })
+            })
+        });
+        sqlx::query(fault).execute(store.pool()).await.unwrap();
+        let error = recovery
+            .refill_activation_admission_queue()
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        sqlx::query(repair).execute(store.pool()).await.unwrap();
+        assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            1,
+            "a failed refill stranded {} in the local window",
+            row.id
+        );
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            0
+        );
+        assert_eq!(dispatched.load(Ordering::SeqCst), 1);
     }
 }
