@@ -428,7 +428,15 @@ test("real collapsed button keeps keyboard/expand action, escaped text, unread s
   assert.match(html, /有新回复/);
   assert.match(html, /新回复/);
   assert.match(html, /&lt;script&gt;/);
-  assert.doesNotMatch(html, /<script|data-animated|textarea|input type/);
+  assert.doesNotMatch(html, /<script|textarea|input type/);
+  // The entry omits its animation flag; the shared butterfly explicitly
+  // opts out, so it must be the only animation marker in this subtree.
+  assert.doesNotMatch(html, /<button[^>]*data-animated/);
+  assert.match(
+    html,
+    /class="thinking-butterfly composer-entry-pulse"[^>]*data-animated="false"/,
+  );
+  assert.equal(html.match(/data-animated/g)?.length, 1);
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /⌘J/);
 });

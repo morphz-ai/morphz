@@ -807,6 +807,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           rename.expectedRevision,
           rename.commandId,
         );
+        assert.deepEqual(host.titleSyncs.projects, [rename.projectId]);
         let after = await client.navigationRuntime();
         changed(before.revisions, after.revisions, ["projects"]);
         const renamed = await refresh();
@@ -881,6 +882,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           title: "改名",
           archived: true,
         });
+        assert.deepEqual(host.titleSyncs.conversations, [conversationId]);
         after = await client.navigationRuntime();
         changed(before.revisions, after.revisions, ["conversations"]);
         await refresh();

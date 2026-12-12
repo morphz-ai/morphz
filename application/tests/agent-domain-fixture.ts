@@ -127,12 +127,22 @@ export async function agentDomainFixture(
     else values[inputId] = { state, cancelRequested };
     transport.saveServiceState("fixture-input-execution", values);
   };
+  const titleSyncs = {
+    projects: [] as string[],
+    conversations: [] as string[],
+  };
   const runtime = {
     teamIdentity: false,
     bindPlatformInputAuthority() {},
     bindPlatformReadAuthority() {},
     bindMessageAttachments() {},
     bindSessionTitleResolver() {},
+    async syncProjectSessionTitles(id: string) {
+      titleSyncs.projects.push(id);
+    },
+    async syncConversationSessionTitle(id: string) {
+      titleSyncs.conversations.push(id);
+    },
     async assertPlatformInputActive(inputId: string) {
       // The lifecycle is controlled, but use the production delivery gate.
       // Persistence here tests Host reopen, not a real Runtime cancel RPC.
@@ -367,6 +377,7 @@ export async function agentDomainFixture(
     },
     projectId,
     route,
+    titleSyncs,
     input,
     readAcceptedInput,
     setInputExecution(
