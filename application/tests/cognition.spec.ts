@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
+import { PlatformClient } from "../apps/web/src/platform-client.js";
+import { httpFixtureClient } from "./http-fixture-client.js";
 import type {
   CognitionFrameDetail,
   CognitionGraphSnapshot,
@@ -415,6 +418,19 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
     });
   });
 
+  // Closing the last app returns to Dialogue. Other specs can leave open
+  // tabs on the shared test desk, which would correctly take focus instead.
+  const platform = await PlatformClient.connect(httpFixtureClient());
+  const { deskId } = await platform.ensurePersonalSpaces();
+  for (const tab of await platform.appViews()) {
+    if (tab.workspaceId !== deskId || tab.status !== "open") continue;
+    await platform.closeAppView({
+      commandId: randomUUID(),
+      viewId: tab.id,
+      expectedRevision: tab.revision,
+    });
+  }
+
   // 1. 打开主界面时严禁发起任何 cognition 读取
   await page.goto("/");
   await page.waitForTimeout(150);
@@ -433,6 +449,9 @@ test("认知内置应用严格按需读取、星图渲染、沉淀搜索、单�
 
   const view = page.getByTestId("cognition-view");
   await expect(view).toBeVisible();
+  await expect(
+    page.getByRole("tablist", { name: "已打开的应用" }).getByRole("tab"),
+  ).toHaveCount(1);
   await expect(view.locator(".cognition-stage canvas")).toBeVisible();
   await expect(view.getByText("v104", { exact: true })).toBeVisible();
   await expect(view.getByText("520", { exact: true })).toBeVisible();
