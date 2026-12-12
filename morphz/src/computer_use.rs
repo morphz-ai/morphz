@@ -12,6 +12,8 @@ use std::sync::Arc;
 mod control;
 #[cfg(target_os = "macos")]
 mod helper;
+mod input;
+use input::Input;
 mod native;
 mod ownership;
 pub(crate) mod relay;
@@ -119,55 +121,7 @@ fn window_key(s: &str) -> bool {
     digits(s, '-', 4) && s.split('-').count() == 4 && !s.starts_with('0')
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Input {
-    Press { element: String },
-    SetValue { element: String, text: String },
-    Click { x: f64, y: f64 },
-    Scroll { x: f64, y: f64, delta: i32 },
-    Type { text: String },
-    Key { key: String },
-}
-impl Input {
-    fn validate(&self) -> Result<()> {
-        let valid = match self {
-            Self::Press { element } => digits(element, '.', 24),
-            Self::SetValue { element, text } => {
-                digits(element, '.', 24) && text.len() <= 16_384 && !text.contains('\0')
-            }
-            Self::Click { x, y } | Self::Scroll { x, y, .. } => {
-                (0.0..1.0).contains(x)
-                    && (0.0..1.0).contains(y)
-                    && !matches!(self,Self::Scroll{delta,..} if *delta==0 || delta.unsigned_abs()>4_096)
-            }
-            Self::Type { text } => {
-                !text.is_empty() && text.encode_utf16().count() <= 256 && !text.contains('\0')
-            }
-            Self::Key { key } => matches!(
-                key.as_str(),
-                "enter"
-                    | "tab"
-                    | "escape"
-                    | "backspace"
-                    | "left"
-                    | "right"
-                    | "up"
-                    | "down"
-                    | "save"
-                    | "select_all"
-                    | "undo"
-            ),
-        };
-        if !valid {
-            return Err("invalid computer input".into());
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Args {
     action: String,
     #[serde(default)]
@@ -179,17 +133,9 @@ struct Args {
     #[serde(default)]
     after: Option<String>,
     #[serde(default)]
-    element: Option<String>,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    key: Option<String>,
-    #[serde(default)]
-    x: Option<f64>,
-    #[serde(default)]
-    y: Option<f64>,
-    #[serde(default)]
-    delta: Option<i32>,
+    bundle_id: Option<String>,
+    #[serde(flatten)]
+    fields: serde_json::Map<String, Value>,
     #[serde(default)]
     justification: String,
     #[serde(default)]
@@ -198,6 +144,8 @@ struct Args {
 
 enum Action {
     Status,
+    Launch(String),
+    Displays,
     Windows(Option<String>),
     Observe(String, Option<String>),
     Input(String, String, Input),
@@ -213,34 +161,49 @@ impl Args {
         if a.justification.len() > 1024
             || a.window.as_deref().is_some_and(|s| !window_key(s))
             || a.after.as_deref().is_some_and(|s| !window_key(s))
-            || a.cursor.as_deref().is_some_and(|s| !digits(s, '.', 24))
+            || a.cursor.as_deref().is_some_and(|s| {
+                !digits(s, '.', 24)
+                    && !s
+                        .strip_prefix("menu.")
+                        .is_some_and(|n| digits(n, '.', 1) && n.parse::<u32>().is_ok())
+            })
         {
             return Err("invalid window, cursor or justification".into());
         }
         let window = || a.window.clone().ok_or("window required");
-        let mut fields = json!({"action":a.action, "element":a.element,"text":a.text,"key":a.key,
-            "x":a.x,"y":a.y,"delta":a.delta});
-        fields
-            .as_object_mut()
-            .unwrap()
-            .retain(|_, value| !value.is_null());
-        let has_input = fields.as_object().unwrap().len() > 1;
         if (a.action != "windows" && a.after.is_some())
             || (a.action != "observe" && a.cursor.is_some())
+            || (a.action != "launch" && a.bundle_id.is_some())
             || (matches!(
                 a.action.as_str(),
-                "status" | "windows" | "observe" | "release"
-            ) && (a.frame.is_some() || has_input))
+                "status" | "windows" | "observe" | "release" | "launch" | "displays"
+            ) && (a.frame.is_some() || !a.fields.is_empty()))
         {
             return Err("unexpected computer action fields".into());
         }
         let act = match a.action.as_str() {
             "status" if a.window.is_none() => Action::Status,
+            "displays" if a.window.is_none() => Action::Displays,
+            "launch" if a.window.is_none() => {
+                let id = a.bundle_id.as_deref().ok_or("bundle_id required")?;
+                if id.len() > 255
+                    || !id.contains('.')
+                    || !id.split('.').all(|part| {
+                        !part.is_empty()
+                            && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                    })
+                {
+                    return Err("expected an installed macOS bundle identifier".into());
+                }
+                Action::Launch(id.to_owned())
+            }
             "windows" if a.window.is_none() => Action::Windows(a.after.clone()),
             "observe" => Action::Observe(window()?, a.cursor.clone()),
             "release" => Action::Release(window()?),
             _ => {
-                let input: Input = serde_json::from_value(fields)?;
+                let mut fields = a.fields.clone();
+                fields.insert("action".into(), json!(a.action));
+                let input: Input = serde_json::from_value(Value::Object(fields))?;
                 input.validate()?;
                 let frame = a
                     .frame
@@ -257,7 +220,21 @@ impl Args {
         let operation = match action {
             Action::Status | Action::Release(_) => return None,
             Action::Windows(_) => "list_windows".to_string(),
+            Action::Launch(id) => format!("launch:{id}"),
+            Action::Displays => "displays".to_string(),
             Action::Observe(win, _) => format!("observe:{win}"),
+            Action::Input(win, _, Input::Shortcut { key, modifiers }) => {
+                let mut names = modifiers
+                    .iter()
+                    .map(|m| format!("{m:?}"))
+                    .collect::<Vec<_>>();
+                names.sort();
+                format!("shortcut:{win}:{}+{key}", names.join("+"))
+            }
+            Action::Input(win, _, Input::Key { key }) => format!("key:{win}:{key}"),
+            Action::Input(win, _, Input::MenuPick { menu_path }) => {
+                format!("menu_pick:{win}:{}", json!(menu_path))
+            }
             Action::Input(win, _, _) => format!("{}:{win}", self.action),
         };
         let why = format!("computer_use {operation} — {}", self.justification);
@@ -287,20 +264,26 @@ impl Tool for ComputerTool {
         ToolDefinition {
             name:TOOL.into(),
             description:concat!(
-                "Use a Mac execution node's application windows. status checks OS permissions without prompting. ",
-                "windows lists visible windows (pass after to continue). observe a window for an image and controls ",
-                "(pass cursor for the next controls). Prefer press or set_value with the observed element path, ",
-                "without taking focus. Foreground only: click or scroll with x,y fractions in [0,1), delta in pixels, ",
-                "type up to 256 UTF-16 units, or key. Each input needs window and a fresh observe frame. ",
-                "A delivered input is not a verified result. Observe before continuing. Never retry uncertain input, ",
-                "bypass a denial or act while a human has control. release the window when done."
+                "Use a Mac execution node. status checks permissions. windows lists visible windows (after to continue); displays lists display bounds. ",
+                "launch an installed app by bundle_id without forcing focus. observe returns an image and controls (cursor for more). ",
+                "Prefer press, show_menu or set_value by element path. focus only on explicit need. move_window (left,top), resize_window (width,height) use global points. ",
+                "Foreground pointer x,y and drag end_x,end_y are window fractions in [0,1). Scroll delta in pixels. After right_click observe again; use menu_item with the observed index for visible menus (menu_next resumes via observe cursor menu.N), or menu_pick by exact application menu_path titles. ",
+                "type up to 256 UTF-16 units. shortcut takes a physical key (lowercase US layout, f1-f12 or navigation) and modifiers. ",
+                "cut/copy/paste use the node clipboard. clipboard_read returns plain text; continue with next offset and revision. clipboard_write replaces its contents. Only use clipboard when needed. ",
+                "Each window input needs window and a fresh observe frame. Verify results by observing. Never retry uncertain input, bypass denial or act during takeover. release when done."
             ).into(),
             parameters:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-                "action":{"type":"string","enum":["status","windows","observe","press","set_value","click","scroll","type","key","release"]},
+                "action":{"type":"string","enum":["status","windows","displays","launch","observe","press","show_menu","set_value","click","double_click","right_click","long_press","hover","drag","scroll","horizontal_scroll","type","key","shortcut","focus","move_window","resize_window","minimize","zoom","menu_pick","menu_item","clipboard_read","clipboard_write","release"]},
                 "window":{"type":"string"},"frame":{"type":"string"},"element":{"type":"string"},
                 "after":{"type":"string"},"cursor":{"type":"string"},"text":{"type":"string"},
-                "key":{"type":"string","enum":["enter","escape","tab","backspace","left","right","up","down","save","select_all","undo"]},
+                "bundle_id":{"type":"string"},
+                "key":{"type":"string","description":format!("For key: {}. For shortcut use a single physical key.",input::KEYS.join(", "))},
+                "modifiers":{"type":"array","items":{"type":"string","enum":["command","option","control","shift"]}},
                 "x":{"type":"number"},"y":{"type":"number"},"delta":{"type":"integer"},
+                "end_x":{"type":"number"},"end_y":{"type":"number"},
+                "left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"},
+                "menu_path":{"type":"array","items":{"type":"string"}},"index":{"type":"integer"},
+                "offset":{"type":"integer"},"revision":{"type":"integer"},
                 "justification":{"type":"string"},"approval_scope":{"type":"string","enum":["once","thread","objective","session"]}
             }}),
         }

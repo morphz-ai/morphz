@@ -1,5 +1,5 @@
 // Isolated Cocoa bridge. All service calls arrive on a blocking worker thread.
-// No activation, system prompt, pasteboard access, global event tap or recording.
+// Only explicit operations can focus an app or access a plain text clipboard.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -234,63 +234,40 @@ static BOOL front(id app, id root, pid_t pid) {
         && !secure(attribute(app,@"AXFocusedUIElement"));
 }
 
+#import "mac_events.h"
+#import "mac_operations.h"
+
 static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id app, id root) {
-    pid_t pid = [win[@"pid"] intValue];
+    pid_t pid=[win[@"pid"] intValue];
     if (!front(app,root,pid)) return failure(@"foreground_required");
-    NSString *action = request[@"action"];
-    CGEventRef down = NULL, up = NULL;
-    if ([action isEqual:@"click"] || [action isEqual:@"scroll"]) {
-        NSArray *b = win[@"bounds"];
-        CGPoint point = CGPointMake([b[0] doubleValue]+[b[2] doubleValue]*[request[@"x"] doubleValue],
-            [b[1] doubleValue]+[b[3] doubleValue]*[request[@"y"] doubleValue]);
-        AXUIElementRef element = NULL;
-        id system = CFBridgingRelease(AXUIElementCreateSystemWide());
-        if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)system,point.x,point.y,&element)
-                != kAXErrorSuccess) return failure(@"point_unavailable");
-        id hit = CFBridgingRelease(element);
-        if (!belongs(hit,root) || secure(hit)) return failure(@"point_occluded");
-        if ([action isEqual:@"click"]) {
-            down = CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,point,kCGMouseButtonLeft);
-            up = CGEventCreateMouseEvent(NULL,kCGEventLeftMouseUp,point,kCGMouseButtonLeft);
-        } else {
-            down = CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,1,[request[@"delta"] intValue]);
-            if (down) CGEventSetLocation(down,point);
-        }
+    NSString *action=request[@"action"];
+    if ([action isEqual:@"menu_pick"] || [action isEqual:@"menu_item"])
+        return menuAction(request,app,root,pid);
+    if ([action isEqual:@"clipboard_read"] || [action isEqual:@"clipboard_write"])
+        return clipboard(request,NSPasteboard.generalPasteboard);
+    MZPost post=^(CGEventRef event) { CGEventPostToPid(pid,event); };
+    NSString *error=nil;
+    if (request[@"x"]) {
+        id system=CFBridgingRelease(AXUIElementCreateSystemWide());
+        AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)system,0.15);
+        MZCheck check=^BOOL(CGPoint point) {
+            if (!unlocked() || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() ||
+                !front(app,root,pid) || ![lookup(win[@"window"]) isEqual:win]) return NO;
+            AXUIElementRef element=NULL;
+            if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)system,point.x,point.y,&element)
+                    != kAXErrorSuccess) return NO;
+            id hit=CFBridgingRelease(element);
+            return belongs(hit,root) && !secure(hit);
+        };
+        error=sendPointer(request,win[@"bounds"],check,post,^(NSTimeInterval duration) {
+            [NSThread sleepForTimeInterval:duration];
+        });
     } else {
-        NSDictionary *keys = @{@"enter":@36,@"escape":@53,@"tab":@48,@"backspace":@51,@"left":@123,
-            @"right":@124,@"down":@125,@"up":@126,@"save":@1,@"select_all":@0,@"undo":@6};
-        NSNumber *key = keys[request[@"key"] ?: @""];
-        BOOL text = [action isEqual:@"type"];
-        if (!text && !key) return failure(@"unknown_key");
-        down = CGEventCreateKeyboardEvent(NULL,key.unsignedShortValue,true);
-        up = CGEventCreateKeyboardEvent(NULL,key.unsignedShortValue,false);
-        CGEventFlags flags = [@[@"save",@"select_all",@"undo"] containsObject:request[@"key"] ?: @""]
-            ? kCGEventFlagMaskCommand : 0;
-        if (down && up) {
-            CGEventSetFlags(down,flags);
-            CGEventSetFlags(up,flags);
-            if (text) {
-                NSString *s = request[@"text"];
-                UniChar chars[256];
-                if (!s.length || s.length>256) {
-                    CFRelease(down); CFRelease(up);
-                    return failure(@"invalid_text");
-                }
-                [s getCharacters:chars range:NSMakeRange(0,s.length)];
-                CGEventKeyboardSetUnicodeString(down,s.length,chars);
-                CGEventKeyboardSetUnicodeString(up,s.length,chars);
-            }
-        }
+        if (![lookup(win[@"window"]) isEqual:win] || !front(app,root,pid))
+            return failure(@"input_precondition_changed");
+        error=sendKeys(request,post);
     }
-    BOOL ok = down && (up || [action isEqual:@"scroll"]) && CGPreflightScreenCaptureAccess() && unlocked() && AXIsProcessTrusted()
-        && [lookup(win[@"window"]) isEqual:win] && front(app,root,pid);
-    if (ok) {
-        CGEventPostToPid(pid,down);
-        if (up) CGEventPostToPid(pid,up);
-    }
-    if (down) CFRelease(down);
-    if (up) CFRelease(up);
-    return ok ? @{@"delivered":@YES} : failure(@"input_precondition_changed");
+    return error ? failure(error) : delivered();
 }
 
 static NSDictionary *run(NSDictionary *request) {
@@ -298,12 +275,17 @@ static NSDictionary *run(NSDictionary *request) {
     BOOL available = NO;
     if (@available(macOS 14.0,*)) available = YES;
     if ([action isEqual:@"status"]) {
-        return @{@"platform":@"macos",@"supported":@(available),@"locked":@((BOOL)!unlocked()),
+        return @{@"protocol":@2,@"platform":@"macos",@"supported":@(available),@"locked":@((BOOL)!unlocked()),
             @"screen_capture":@(CGPreflightScreenCaptureAccess()),@"accessibility":@((BOOL)AXIsProcessTrusted())};
     }
     if (!unlocked()) return failure(@"screen_locked");
     if (!CGPreflightScreenCaptureAccess()) return failure(@"screen_recording_permission_required");
     if ([action isEqual:@"windows"]) return windows(request);
+    if ([action isEqual:@"displays"]) return displayList();
+    if ([action isEqual:@"launch"]) {
+        if (!AXIsProcessTrusted()) return failure(@"accessibility_permission_required");
+        return launchApp(request[@"bundle_id"]);
+    }
     NSDictionary *win = lookup(request[@"window"]);
     if (!win) return failure(@"window_unavailable");
     if (request[@"expected"] && ![win isEqual:request[@"expected"]]) return failure(@"window_changed");
@@ -315,12 +297,17 @@ static NSDictionary *run(NSDictionary *request) {
             if (image[@"error"]) return image;
             NSMutableDictionary *out = [image mutableCopy];
             out[@"source"] = win;
-            if (observe && AXIsProcessTrusted()) {
+            if ((observe || [request[@"operator"] boolValue]) && AXIsProcessTrusted()) {
                 id app = CFBridgingRelease(AXUIElementCreateApplication([win[@"pid"] intValue]));
                 AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app,0.25);
                 id root = windowElement(app,win);
-                if (root) [out addEntriesFromDictionary:controls(root,request[@"cursor"])];
-                else out[@"accessibility"] = @"window_not_identified";
+                if (root) {
+                    if (observe) [out addEntriesFromDictionary:controls(root,request[@"cursor"])];
+                    BOOL foreground=front(app,root,[win[@"pid"] intValue]);
+                    out[@"foreground"]=@(foreground);
+                    id menu=foreground ? shownMenu(app,root) : nil;
+                    if (menu) menuPage(out,menu,[request[@"menu_offset"] unsignedIntegerValue]);
+                } else out[@"accessibility"] = @"window_not_identified";
             }
             if (!unlocked() || !CGPreflightScreenCaptureAccess() || ![lookup(win[@"window"]) isEqual:win])
                 return failure(@"window_changed");
@@ -334,7 +321,11 @@ static NSDictionary *run(NSDictionary *request) {
     AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app,0.35);
     id root = windowElement(app,win);
     if (!root) return failure(@"window_not_identified");
-    if ([action isEqual:@"press"] || [action isEqual:@"set_value"]) {
+    if (![lookup(win[@"window"]) isEqual:win] || !unlocked() || !AXIsProcessTrusted()
+        || !CGPreflightScreenCaptureAccess()) return failure(@"input_precondition_changed");
+    if ([@[@"focus",@"move_window",@"resize_window",@"minimize",@"zoom"] containsObject:action])
+        return manageWindow(request,root,[win[@"pid"] intValue]);
+    if ([action isEqual:@"press"] || [action isEqual:@"show_menu"] || [action isEqual:@"set_value"]) {
         NSString *path = request[@"element"];
         id el = resolvePath(root,path);
         if (!el || secure(el) || ![describeElement(el,path) isEqual:request[@"expected_element"]]
@@ -346,6 +337,8 @@ static NSDictionary *run(NSDictionary *request) {
         AXError result;
         if ([action isEqual:@"press"]) {
             result=AXUIElementPerformAction((__bridge AXUIElementRef)el,kAXPressAction);
+        } else if ([action isEqual:@"show_menu"]) {
+            result=AXUIElementPerformAction((__bridge AXUIElementRef)el,kAXShowMenuAction);
         } else {
             result=AXUIElementSetAttributeValue((__bridge AXUIElementRef)el,kAXValueAttribute,
                 (__bridge CFTypeRef)request[@"text"]);

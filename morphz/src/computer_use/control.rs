@@ -23,6 +23,8 @@ pub(crate) enum Control {
     View {
         #[serde(default)]
         thumbnail: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        menu_offset: Option<u32>,
         #[serde(default)]
         key: Option<String>,
     },
@@ -51,6 +53,7 @@ struct Frame {
     at: Instant,
     source: Value,
     elements: Value,
+    menu: Value,
 }
 
 impl Frame {
@@ -62,6 +65,7 @@ impl Frame {
             at: Instant::now(),
             source: info["source"].clone(),
             elements: info["elements"].clone(),
+            menu: info["menu"].clone(),
         })
     }
 
@@ -70,12 +74,26 @@ impl Frame {
         let mut args = serde_json::to_value(input)?;
         args["window"] = json!(window);
         args["expected"] = self.source.clone();
-        if let Input::Press { element } | Input::SetValue { element, .. } = input {
+        if let Input::Press { element }
+        | Input::ShowMenu { element }
+        | Input::SetValue { element, .. } = input
+        {
             args["expected_element"] = self
                 .elements
                 .as_array()
                 .and_then(|rows| rows.iter().find(|row| row["element"] == *element))
                 .ok_or("control not in current observation")?
+                .clone();
+        }
+        if let Input::MenuItem { index } = input {
+            args["expected_menu_item"] = self
+                .menu
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row["index"] == *index && row["enabled"] == true)
+                })
+                .ok_or("menu item not in current observation")?
                 .clone();
         }
         Ok(args)
@@ -276,7 +294,10 @@ impl Computer {
         request: Value,
         agent: bool,
     ) -> Result<Value> {
-        let foreground = !matches!(request["action"].as_str(), Some("press" | "set_value"));
+        let foreground = !matches!(
+            request["action"].as_str(),
+            Some("press" | "set_value" | "move_window" | "resize_window" | "zoom" | "minimize")
+        );
         let front = if foreground {
             Some(
                 self.front
@@ -287,7 +308,7 @@ impl Computer {
         } else {
             None
         };
-        if agent {
+        if agent && request["action"] != "clipboard_read" {
             crate::tool::mark_physical_side_effect().await?;
         }
         let perform = self.perform;
@@ -348,6 +369,13 @@ impl Computer {
     pub(super) async fn agent(&self, work: Work, action: Action) -> Result<Value> {
         let (window, create) = match &action {
             Action::Status => return self.call(json!({"action":"status"})).await,
+            Action::Displays => return self.call(json!({"action":"displays"})).await,
+            Action::Launch(bundle_id) => {
+                crate::tool::mark_physical_side_effect().await?;
+                return self
+                    .call(json!({"action":"launch","bundle_id":bundle_id}))
+                    .await;
+            }
             Action::Windows(after) => {
                 let mut request = json!({"action":"windows"});
                 if let Some(after) = after {
@@ -372,7 +400,11 @@ impl Computer {
                 state.agent_frame = None;
                 let mut request = json!({"action":"observe","window":window,"max_side":1280});
                 if let Some(cursor) = cursor {
-                    request["cursor"] = json!(cursor);
+                    if let Some(menu) = cursor.strip_prefix("menu.") {
+                        request["menu_offset"] = json!(menu.parse::<u32>()?);
+                    } else {
+                        request["cursor"] = json!(cursor);
+                    }
                 }
                 let claim = if state.claim.is_none() {
                     let resource = window.clone();
@@ -448,7 +480,11 @@ impl Computer {
         }
         let mut result = json!({});
         match command {
-            Control::View { thumbnail, key } => {
+            Control::View {
+                thumbnail,
+                key,
+                menu_offset,
+            } => {
                 let human = key.is_some();
                 if let Some(token) = key {
                     state.human(&token)?;
@@ -456,7 +492,8 @@ impl Computer {
                     state.stamp(&mut result);
                     return Ok(result);
                 }
-                let request = json!({"action":"preview","window":window,"max_side":if thumbnail{480}else{1280}});
+                let request = json!({"action":"preview","window":window,"max_side":if thumbnail{480}else{1280},
+                    "operator":human,"menu_offset":if human{menu_offset.unwrap_or_default()}else{0}});
                 result = match self.call(request).await {
                     Ok(info) => info,
                     Err(error) => {
@@ -501,6 +538,9 @@ impl Computer {
                 sequence,
                 input,
             } => {
+                if !input.controller_input() {
+                    return Err("not a viewer input".into());
+                }
                 let previous = state.human(&key)?;
                 if previous.checked_add(1) != Some(sequence) {
                     return Err("out of order input".into());

@@ -94,7 +94,10 @@ fn connect(app: &Path) -> Result<BufReader<UnixStream>> {
     let mut stream = BufReader::new(socket);
     // Pairing may take time. Only ask for non-sensitive status before the
     // user approves the connection. Stale input must never cross this wait.
-    exchange(&mut stream, &serde_json::json!({"action":"status"}))?;
+    let status = exchange(&mut stream, &serde_json::json!({"action":"status"}))?;
+    if status["protocol"] != 2 {
+        return Err("update Morphz Computer Use on this Mac before controlling windows".into());
+    }
     stream
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(6)))?;
@@ -127,7 +130,7 @@ pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
     };
     if !matches!(
         request["action"].as_str(),
-        Some("preview" | "observe" | "status" | "windows")
+        Some("preview" | "observe" | "status" | "windows" | "displays" | "launch")
     ) && started.elapsed() > Duration::from_millis(500)
     {
         return Err("input expired waiting for helper".into());

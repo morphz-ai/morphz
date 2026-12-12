@@ -122,6 +122,7 @@ async fn same_window_one_owner_single_use_and_scoped_view() {
             &other,
             WINDOW,
             Control::View {
+                menu_offset: None,
                 thumbnail: true,
                 key: None
             }
@@ -135,6 +136,7 @@ async fn same_window_one_owner_single_use_and_scoped_view() {
             &other,
             WINDOW,
             Control::View {
+                menu_offset: None,
                 thumbnail: false,
                 key: None
             }
@@ -199,6 +201,7 @@ async fn takeover_fences_agent_view_input_and_replay_until_fresh_observation() {
             &who,
             WINDOW,
             Control::View {
+                menu_offset: None,
                 thumbnail: false,
                 key: None,
             },
@@ -211,6 +214,7 @@ async fn takeover_fences_agent_view_input_and_replay_until_fresh_observation() {
             &who,
             WINDOW,
             Control::View {
+                menu_offset: None,
                 thumbnail: false,
                 key: Some(key.clone()),
             },
@@ -289,6 +293,7 @@ async fn live_observation_waits_for_explicit_handback_even_after_disconnect() {
     host.disconnect().await;
     assert!(futures_util::poll!(&mut waiter).is_pending());
     let view = || Control::View {
+        menu_offset: None,
         thumbnail: true,
         key: None,
     };
@@ -331,6 +336,7 @@ async fn live_viewer_retains_its_job_without_unbounded_history() {
     let viewer = owner();
     host.agent(viewer.clone(), observe()).await.unwrap();
     let view = || Control::View {
+        menu_offset: None,
         key: None,
         thumbnail: true,
     };
@@ -372,6 +378,7 @@ async fn lost_window_or_screen_permission_invalidates_both_control_and_agent_fra
             &who,
             WINDOW,
             Control::View {
+                menu_offset: None,
                 key: Some(key.clone()),
                 thumbnail: false,
             },
@@ -391,6 +398,7 @@ async fn lost_window_or_screen_permission_invalidates_both_control_and_agent_fra
             &who,
             WINDOW,
             Control::View {
+                menu_offset: None,
                 key: None,
                 thumbnail: false,
             },
@@ -418,4 +426,244 @@ async fn revoked_input_privilege_consumes_the_frame_and_rejects_replay() {
         .contains("accessibility_permission_required"));
     let replay = host.agent(who, input(frame)).await.unwrap_err();
     assert!(replay.to_string().contains("stale frame"));
+}
+
+fn operation(mut body: Value) -> String {
+    body["window"] = json!(WINDOW);
+    body["frame"] = json!("c".repeat(32));
+    body.to_string()
+}
+
+#[test]
+fn extended_actions_have_closed_shapes_and_scoped_approvals() {
+    let actions = [
+        json!({"action":"double_click","x":0.3,"y":0.8}),
+        json!({"action":"right_click","x":0.0,"y":0.8}),
+        json!({"action":"hover","x":0.9,"y":0.01}),
+        json!({"action":"long_press","x":0.5,"y":0.5}),
+        json!({"action":"drag","x":0.5,"y":0.5,"end_x":0.95,"end_y":0.0}),
+        json!({"action":"horizontal_scroll","x":0.1,"y":0.2,"delta":-45}),
+        json!({"action":"show_menu","element":"1.2"}),
+        json!({"action":"shortcut","key":"z","modifiers":["shift","command"]}),
+        json!({"action":"key","key":"paste"}),
+        json!({"action":"focus"}),
+        json!({"action":"move_window","left":-901,"top":10}),
+        json!({"action":"resize_window","width":800,"height":500}),
+        json!({"action":"zoom"}),
+        json!({"action":"minimize"}),
+        json!({"action":"menu_pick","menu_path":["文件","导出"]}),
+        json!({"action":"menu_item","index":2}),
+        json!({"action":"clipboard_write","text":"你好"}),
+        json!({"action":"clipboard_read","offset":2048,"revision":7}),
+    ];
+    let mut scopes = std::collections::HashSet::new();
+    for mut body in actions {
+        let (args, act) = Args::parse(&operation(body.clone())).unwrap();
+        let (approval, _) = args.approval(&act).unwrap();
+        let key = approval.lease_capability();
+        assert!(key.contains(WINDOW) && scopes.insert(key));
+        body["malformed"] = json!(true);
+        assert!(Args::parse(&operation(body)).is_err());
+    }
+    for bad in [
+        json!({"action":"focus","x":0.2}),
+        json!({"action":"double_click","x":-0.01,"y":0.8}),
+        json!({"action":"drag","x":0.5,"y":0.5,"end_x":1.0,"end_y":0.0}),
+        json!({"action":"drag","x":0.5,"y":0.5,"end_x":0.5,"end_y":0.5}),
+        json!({"action":"horizontal_scroll","x":0.1,"y":0.2,"delta":0}),
+        json!({"action":"shortcut","key":"z","modifiers":["command","command"]}),
+        json!({"action":"shortcut","key":"paste","modifiers":["command"]}),
+        json!({"action":"shortcut","key":"z","modifiers":["fake"]}),
+        json!({"action":"clipboard_read","offset":5}),
+        json!({"action":"menu_pick","menu_path":[""]}),
+        json!({"action":"resize_window","width":0,"height":500}),
+        json!({"action":"observe","admin":true}),
+    ] {
+        assert!(Args::parse(&operation(bad.clone())).is_err(), "{bad}");
+    }
+    for id in [
+        "file:///tmp/app",
+        "/Applications/Foo.app",
+        "a..b",
+        "remote://example.com",
+    ] {
+        assert!(Args::parse(&json!({"action":"launch","bundle_id":id}).to_string()).is_err());
+    }
+    let (args, act) =
+        Args::parse(r#"{"action":"launch","bundle_id":"com.apple.TextEdit"}"#).unwrap();
+    assert_eq!(
+        args.approval(&act).unwrap().0.lease_capability(),
+        "computer_use:launch:com.apple.TextEdit"
+    );
+    assert!(Args::parse(r#"{"action":"windows","bundle_id":"com.apple.TextEdit"}"#).is_err());
+}
+
+#[tokio::test]
+async fn gesture_uses_one_frame_and_menu_selection_is_observation_bound() {
+    let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
+        "observe" | "preview" => Ok(
+            json!({"source":{"window":WINDOW},"menu":[{"index":2,"title":"拷贝","enabled":true},{"index":3,"title":"粘贴","enabled":false}]}),
+        ),
+        "menu_item" => {
+            assert_eq!(args["expected_menu_item"]["title"], "拷贝");
+            Ok(json!({"delivered":true}))
+        }
+        "double_click" | "right_click" | "drag" => {
+            assert_eq!(args["expected"]["window"], WINDOW);
+            Ok(json!({"delivered":true}))
+        }
+        _ => panic!("unexpected input {args}"),
+    });
+    let who = owner();
+    let obs = host.agent(who.clone(), observe()).await.unwrap();
+    let op = |index| {
+        Action::Input(
+            WINDOW.into(),
+            obs["frame"].as_str().unwrap().into(),
+            Input::MenuItem { index },
+        )
+    };
+    assert!(host.agent(who.clone(), op(0)).await.is_err());
+    assert!(host.agent(who.clone(), op(3)).await.is_err());
+    host.agent(who.clone(), op(2)).await.unwrap();
+    assert!(host.agent(who.clone(), op(2)).await.is_err());
+    let take = host
+        .control(
+            &who,
+            WINDOW,
+            Control::Take {
+                epoch: obs["epoch"].as_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+    let key = take["key"].as_str().unwrap().to_string();
+    let frame = host
+        .control(
+            &who,
+            WINDOW,
+            Control::View {
+                menu_offset: None,
+                thumbnail: false,
+                key: Some(key.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    let send = |sequence, input| Control::Input {
+        key: key.clone(),
+        frame: frame["frame"].as_str().unwrap().to_string(),
+        sequence,
+        input,
+    };
+    assert!(host
+        .control(
+            &who,
+            WINDOW,
+            send(
+                1,
+                Input::ClipboardRead {
+                    offset: None,
+                    revision: None
+                }
+            )
+        )
+        .await
+        .is_err());
+    for (index, input) in [
+        Input::DoubleClick { x: 0.1, y: 0.2 },
+        Input::RightClick { x: 0.1, y: 0.2 },
+        Input::Drag {
+            x: 0.1,
+            y: 0.2,
+            end_x: 0.3,
+            end_y: 0.4,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sequence = index as u64 + 1;
+        host.control(&who, WINDOW, send(sequence, input.clone()))
+            .await
+            .unwrap();
+        assert!(host
+            .control(&who, WINDOW, send(sequence, input))
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn menu_continuation_is_separate_from_control_cursor_and_blanket_grants() {
+    let host = Computer::testing(|req| {
+        assert_eq!(req["action"], "observe");
+        assert_eq!(req["menu_offset"], 24);
+        assert!(req.get("cursor").is_none());
+        Ok(json!({"source":{"window":WINDOW},"menu":[{"index":24,"title":"拷贝","enabled":true}]}))
+    });
+    let (_, action) =
+        Args::parse(&json!({"action":"observe","window":WINDOW,"cursor":"menu.24"}).to_string())
+            .unwrap();
+    host.agent(owner(), action).await.unwrap();
+    for cursor in ["menu.123.4", "menu.-1", "menu.4294967296"] {
+        assert!(Args::parse(
+            &json!({"action":"observe","window":WINDOW,"cursor":cursor}).to_string()
+        )
+        .is_err());
+    }
+    let cap = |op| {
+        let (args, action) = Args::parse(&operation(op)).unwrap();
+        args.approval(&action).unwrap().0.lease_capability()
+    };
+    assert_ne!(
+        cap(json!({"action":"key","key":"copy"})),
+        cap(json!({"action":"key","key":"paste"}))
+    );
+    assert_ne!(
+        cap(json!({"action":"shortcut","key":"c","modifiers":["command"]})),
+        cap(json!({"action":"shortcut","key":"v","modifiers":["command"]}))
+    );
+    assert_ne!(
+        cap(json!({"action":"menu_pick","menu_path":["文件","导出"]})),
+        cap(json!({"action":"menu_pick","menu_path":["文件","关闭"]}))
+    );
+}
+
+#[tokio::test]
+async fn eight_windows_can_be_watched_and_only_one_is_taken_over() {
+    let computer = Computer::testing(fixture);
+    let ops = (1..=8).map(|i| {
+        let host = &computer;
+        async move {
+            let mut work = owner();
+            work.owner.thread = format!("t-{i}");
+            let window = format!("{}-41-67-1", 100 + i);
+            let obs = host
+                .agent(work.clone(), Action::Observe(window.clone(), None))
+                .await
+                .unwrap();
+            let epoch = obs["epoch"].as_str().unwrap().to_string();
+            if i == 1 {
+                host.control(&work, &window, Control::Take { epoch })
+                    .await
+                    .unwrap();
+            }
+            let view = host
+                .control(
+                    &work,
+                    &window,
+                    Control::View {
+                        thumbnail: true,
+                        key: None,
+                        menu_offset: None,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(view["controller"], if i == 1 { "human" } else { "agent" });
+            assert_eq!(view["jpeg"].is_string(), i != 1);
+        }
+    });
+    futures_util::future::join_all(ops).await;
 }
