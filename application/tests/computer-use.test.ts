@@ -214,6 +214,15 @@ test("tab and window previews follow a single authenticated task without changin
   );
   assert.equal(activeWindowJob([window, tab]), tab);
   assert.equal(nextSurface(initial, [tab])?.jobId, "tab");
+  const submillisecond = {
+    ...tab,
+    created_at: "2026-12-13T08:00:00.000000001+08:00",
+  };
+  const moved = nextSurface(initial, [submillisecond]);
+  assert.equal(moved?.jobId, "tab");
+  assert.equal(nextSurface(moved!, [window]), undefined);
+  for (const created_at of [window.created_at, "invalid"])
+    assert.equal(nextSurface(initial, [{ ...tab, created_at }]), undefined);
   const watching = nextSurface(initial, [tab])!;
   const fresh = { ...tab, id: "fresh", created_at: "2026-12-13T00:00:02Z" };
   assert.equal(nextSurface(watching, [fresh]), undefined);

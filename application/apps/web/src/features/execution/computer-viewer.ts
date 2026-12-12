@@ -11,7 +11,10 @@ import type {
 } from "../../../../../packages/core/src/execution.js";
 import { applicationCall } from "../../application-transport.js";
 import { ComputerPeer } from "./computer-peer.js";
-import { executionJobsInReadingOrder } from "../../execution-presentation.js";
+import {
+  executionJobsInReadingOrder,
+  isNewerObservation,
+} from "../../execution-presentation.js";
 
 export type ComputerSource = {
   jobId: string;
@@ -157,7 +160,7 @@ export function nextSurface(
     job.id === source.jobId ||
     (job.computer_surface === prev.computer_surface &&
       !(lost && job.tool_name === "browser_use")) ||
-    !(Date.parse(job.created_at) > Date.parse(prev.created_at))
+    !isNewerObservation(job.created_at, prev.created_at)
   )
     return;
   return { ...source, jobId: job.id, observed: observedSurface(job) };

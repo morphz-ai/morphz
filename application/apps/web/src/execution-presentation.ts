@@ -202,27 +202,37 @@ function readerPresentation(args: Record<string, unknown>, state: Workspace) {
   return { title, detail: short(scope.filter(Boolean).join(" · ")) };
 }
 
+// Date.parse normalizes the timezone but drops the sub-millisecond
+// precision the Runtime uses to order closely spaced observations.
+function creationTime(timestamp: string) {
+  const milliseconds = Date.parse(timestamp);
+  if (!Number.isFinite(milliseconds))
+    return { milliseconds: Number.NEGATIVE_INFINITY, nanoseconds: 0 };
+  const fraction =
+    /\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i.exec(timestamp)?.[1] ?? "";
+  return {
+    milliseconds,
+    nanoseconds: Number(fraction.slice(3).padEnd(6, "0").slice(0, 6)),
+  };
+}
+
+export function isNewerObservation(next: string, current: string) {
+  const a = creationTime(next);
+  const b = creationTime(current);
+  return (
+    Number.isFinite(b.milliseconds) &&
+    (a.milliseconds > b.milliseconds ||
+      (a.milliseconds === b.milliseconds && a.nanoseconds > b.nanoseconds))
+  );
+}
+
 /** Present the bounded Job window in the Runtime's newest-first page order.
  * Updates and completion times do not change the order of earlier steps. */
 export function executionJobsInReadingOrder(
   jobs: readonly ExecutionSnapshot["jobs"][number][],
 ): ExecutionSnapshot["jobs"] {
   return jobs
-    .map((job) => {
-      const milliseconds = Date.parse(job.created_at);
-      const valid = Number.isFinite(milliseconds);
-      // Runtime timestamps can distinguish two creations inside one millisecond.
-      // Date.parse normalizes timezones but drops these remaining nanoseconds.
-      const fraction =
-        /\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i.exec(job.created_at)?.[1] ?? "";
-      return {
-        job,
-        milliseconds: valid ? milliseconds : Number.NEGATIVE_INFINITY,
-        nanoseconds: valid
-          ? Number(fraction.slice(3).padEnd(6, "0").slice(0, 6))
-          : 0,
-      };
-    })
+    .map((job) => ({ job, ...creationTime(job.created_at) }))
     .sort(
       (a, b) =>
         b.milliseconds - a.milliseconds ||
