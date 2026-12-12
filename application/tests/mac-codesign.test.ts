@@ -8,8 +8,61 @@ const {
   buildCodesignArgs,
   LOCAL_DEV_CERT_NAME,
   parseCodeSigningIdentities,
-  resolveMacSigningConfig,
+  resolveMacSigningConfig: resolveSigning,
 } = require("../scripts/mac-codesign.mjs");
+
+// Tests must not inherit the developer's Keychain or signing pin.
+function resolveMacSigningConfig(options: {
+  env: Record<string, string>;
+  listIdentities: () => string[];
+  readPin?: () => string | undefined;
+}) {
+  return resolveSigning({ readPin: () => undefined, ...options });
+}
+
+test("a pinned development leaf survives builds and never silently becomes ad hoc", () => {
+  const pin = "0123456789abcdef0123456789abcdef01234567";
+  const listIdentities = (): string[] =>
+    assert.fail("must not auto-select another certificate");
+  for (const setting of ["", "auto", "AUTO"]) {
+    const env = { MORPHZ_CODESIGN_IDENTITY: setting };
+    assert.deepEqual(
+      resolveMacSigningConfig({
+        env,
+        listIdentities,
+        readPin: () => pin + "\n",
+      }),
+      {
+        identity: pin.toUpperCase(),
+        mode: "local-cert",
+        timestampFlags: ["--timestamp=none"],
+        source: "local-pin",
+      },
+    );
+    for (const bad of [
+      "",
+      "-",
+      "Morphz Local Dev",
+      pin.slice(1),
+      pin + "\n" + pin,
+    ]) {
+      assert.throws(
+        () =>
+          resolveMacSigningConfig({ env, listIdentities, readPin: () => bad }),
+        /Invalid Morphz local-codesign/,
+      );
+    }
+  }
+  const identity = "Developer ID Application: Morphz Inc (BBB222)";
+  const release = resolveMacSigningConfig({
+    env: { MORPHZ_CODESIGN_IDENTITY: identity },
+    listIdentities,
+    readPin: () =>
+      assert.fail("explicit distribution signing must not use the local pin"),
+  });
+  assert.equal(release.identity, identity);
+  assert.equal(release.mode, "developer-id");
+});
 
 test("parseCodeSigningIdentities extracts valid identity display names", () => {
   const sample = `
@@ -21,7 +74,10 @@ test("parseCodeSigningIdentities extracts valid identity display names", () => {
     "Morphz Local Dev",
     "Developer ID Application: Example Corp (TEAM123456)",
   ]);
-  assert.deepEqual(parseCodeSigningIdentities("     0 valid identities found\n"), []);
+  assert.deepEqual(
+    parseCodeSigningIdentities("     0 valid identities found\n"),
+    [],
+  );
 });
 
 test("resolveMacSigningConfig selects Morphz Local Dev by default only when exact cert exists and respects auto/explicit env", () => {
@@ -104,7 +160,10 @@ test("resolveMacSigningConfig selects Morphz Local Dev by default only when exac
 
   assert.deepEqual(
     resolveMacSigningConfig({
-      env: { MORPHZ_CODESIGN_IDENTITY: "Developer ID Application: Morphz Inc (BBB222)" },
+      env: {
+        MORPHZ_CODESIGN_IDENTITY:
+          "Developer ID Application: Morphz Inc (BBB222)",
+      },
       listIdentities: () => [],
     }),
     {

@@ -16,6 +16,8 @@ static int sendWindowEvents(NSInteger number,CGFloat x,CGFloat y) {
         NSString *err=sendPointer(op,win[@"bounds"],^BOOL(CGPoint p){return YES;},^(CGEventRef raw) {
             CGEventRef event=pointerForWindow(raw,win);
             assert(event);
+            CGPoint global=CGEventGetLocation(raw), offset=CGEventGetLocation(event);
+            assert(fabs(offset.x-(global.x-x))<0.01 && fabs(offset.y-(global.y-y))<0.01);
             [events addObject:CFBridgingRelease(CGEventCreateData(NULL,event))];
             CFRelease(event);
         },^(NSTimeInterval time){});
@@ -87,6 +89,12 @@ int main(int argc,const char **argv) {
         assert(batch.count==21);
         for (NSData *packet in batch) {
             CGEventRef raw=CGEventCreateFromData(NULL,(__bridge CFDataRef)packet);
+            // CGEventPostToPid delivers a top-left window offset. In this
+            // pipe fixture eventWithCGEvent: expects a screen point for an
+            // NSWindow owned by the receiving process. Apply its origin once.
+            CGPoint local=CGEventGetLocation(raw);
+            assert(CGRectContainsPoint(win.contentView.bounds,local));
+            CGEventSetLocation(raw,CGPointMake(r.origin.x+local.x,top+local.y));
             NSEvent *event=[NSEvent eventWithCGEvent:raw];
             assert(event.window==win && event.timestamp>0);
             assert(CGRectContainsPoint(win.contentView.bounds,event.locationInWindow));

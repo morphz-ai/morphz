@@ -2,23 +2,25 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 src="$root/morphz/src/computer_use"
-app="${1:-$root/target/Morphz Computer Use.app}"
-if [[ -e "$app" ]]; then echo "Output exists. Choose an empty destination." >&2; exit 1; fi
-mkdir -p "$app/Contents/MacOS"
-cp "$src/Info.plist" "$app/Contents/Info.plist"
-xcrun clang -fobjc-arc -fblocks -O2 -mmacosx-version-min=14.0 -Wall -Werror \
-  -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -framework Security -framework ImageIO \
-  "$src/helper.m" "$src/macos.m" -o "$app/Contents/MacOS/MorphzComputer"
+output="${1:-$root/target/Morphz Computer Use.app}"
+if [[ -e "$output" || -L "$output" ]]; then echo "Output exists. Choose an empty destination." >&2; exit 1; fi
 # Standalone builds follow Desktop's signing policy. A bundled build already
 # supplies the resolved identity. Keep the native-only development path.
 identity="${MORPHZ_CODESIGN_IDENTITY:-}"
-if [[ -z "$identity" || "$identity" == auto ]]; then
+if [[ -z "$identity" || "$identity" == [Aa][Uu][Tt][Oo] ]]; then
+  pin="$HOME/Library/Application Support/Morphz/Development/local-codesign.sha1"
   if command -v node >/dev/null 2>&1; then
     identity="$(cd "$root" && node --input-type=module -e '
       import {resolveMacSigningConfig} from "./application/scripts/mac-codesign.mjs";
       process.stdout.write(resolveMacSigningConfig().identity);
     ')"
-  elif [[ "$identity" == auto ]]; then
+  elif [[ -e "$pin" || -L "$pin" ]]; then
+    identity="$(cat "$pin")"
+    if [[ ! "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+      echo "Invalid Morphz local-codesign.sha1. Expected one certificate fingerprint." >&2
+      exit 1
+    fi
+  elif [[ -n "$identity" ]]; then
     echo "Specify MORPHZ_CODESIGN_IDENTITY when building without Node." >&2
     exit 1
   elif /usr/bin/security find-identity -v -p codesigning | grep -E '"Morphz Local Dev"$' >/dev/null; then
@@ -32,5 +34,21 @@ if [[ "$identity" == "Developer ID Application:"* ]]; then flags=(--options runt
 if [[ "$identity" == "-" ]]; then
   echo "Ad-hoc signature. macOS may require screen and accessibility approval again after a rebuild." >&2
 fi
+# A missing or locked signing key must not leave a linker-signed executable
+# at the path used for the user's next connection.
+parent="$(dirname "$output")"
+mkdir -p "$parent"
+stage="$(mktemp -d "$parent/.morphz-cu.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Morphz Computer Use.app"
+mkdir -p "$app/Contents/MacOS"
+cp "$src/Info.plist" "$app/Contents/Info.plist"
+xcrun clang -fobjc-arc -fblocks -O2 -mmacosx-version-min=14.0 -Wall -Werror \
+  -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -framework Security -framework ImageIO \
+  "$src/helper.m" "$src/macos.m" -o "$app/Contents/MacOS/MorphzComputer"
 /usr/bin/codesign --sign "$identity" "${flags[@]}" "$app"
 /usr/bin/codesign --verify --strict "$app"
+if [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+  /usr/bin/codesign --verify --strict -R="identifier \"ai.morphz.computer-use\" and certificate leaf = H\"$identity\"" "$app"
+fi
+[[ ! -e "$output" && ! -L "$output" ]] && mv "$app" "$output"

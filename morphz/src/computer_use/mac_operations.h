@@ -115,9 +115,21 @@ static id shownMenu(id app,id root) {
     id focused=attribute(app,@"AXFocusedUIElement");
     id menu=attribute(focused,@"AXShownMenuUIElement") ?: attribute(root,@"AXShownMenuUIElement")
         ?: attribute(app,@"AXShownMenuUIElement");
-    if (!menu && [attribute(focused,@"AXRole") isEqual:@"AXMenuItem"])
-        menu=attribute(focused,@"AXParent");
-    if (!menu) menu=focused;
+    if (!menu) {
+        id role=attribute(focused,@"AXRole");
+        if ([role isEqual:@"AXMenuItem"]) menu=attribute(focused,@"AXParent");
+        else if ([role isEqual:@"AXMenu"]) menu=focused;
+        // AppKit text views can expose the open context menu as the first
+        // child of the focused editor without setting AXShownMenuUIElement.
+        // Keep this bound to the observed window, including on selection.
+        else if (([role isEqual:@"AXTextArea"] || [role isEqual:@"AXTextField"]) &&
+                 belongs(focused,root) && !secure(focused)) {
+            id child=children(focused,@"AXChildren",0,1).firstObject;
+            if ([attribute(child,@"AXRole") isEqual:@"AXMenu"] &&
+                [attribute(child,@"AXParent") isEqual:focused] && elementBounds(child))
+                menu=child;
+        }
+    }
     if (![attribute(menu,@"AXRole") isEqual:@"AXMenu"]) return nil;
     pid_t owner=0,target=0;
     if (AXUIElementGetPid((__bridge AXUIElementRef)menu,&owner)!=kAXErrorSuccess ||
@@ -126,11 +138,15 @@ static id shownMenu(id app,id root) {
     return menu;
 }
 
-static NSDictionary *menuEntry(id item, NSUInteger index) {
-    NSString *title=shortText(attribute(item,@"AXTitle"));
+static NSDictionary *menuRecord(NSUInteger index,NSString *title,id enabled,NSArray *bounds) {
     if (!title.length) return nil;
-    return @{@"index":@(index),@"title":title,@"enabled":@(![attribute(item,@"AXEnabled") isEqual:@NO]),
-        @"bounds":elementBounds(item) ?: @[]};
+    // The Runtime requires a JSON boolean. Boxing the int from unary !
+    // produces a number and makes enabled items impossible to select.
+    return @{@"index":@(index),@"title":title,@"enabled":[enabled isEqual:@NO] ? @NO : @YES,
+        @"bounds":bounds ?: @[]};
+}
+static NSDictionary *menuEntry(id item, NSUInteger index) {
+    return menuRecord(index,shortText(attribute(item,@"AXTitle")),attribute(item,@"AXEnabled"),elementBounds(item));
 }
 static void menuPage(NSMutableDictionary *result,id menu,NSUInteger start) {
     NSArray *items=children(menu,@"AXChildren",start,25);

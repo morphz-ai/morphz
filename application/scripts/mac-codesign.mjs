@@ -1,6 +1,26 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export const LOCAL_DEV_CERT_NAME = "Morphz Local Dev";
+
+// A self-signed development leaf need not be a system trust root. It may
+// be absent from 'security find-identity -v'. Give codesign the exact
+// Keychain fingerprint and let signing fail if that key is unavailable.
+function localSigningPin() {
+  if (process.platform !== "darwin") return undefined;
+  const file = join(
+    homedir(),
+    "Library/Application Support/Morphz/Development/local-codesign.sha1",
+  );
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
 
 /**
  * Parses `security find-identity -v -p codesigning` output into display names.
@@ -34,7 +54,9 @@ export function listLocalCodeSigningIdentities() {
 /**
  * Resolves the macOS codesigning identity, mode, and timestamp flags.
  *
- * - Default (no `MORPHZ_CODESIGN_IDENTITY`): uses exact `"Morphz Local Dev"`
+ * - A pinned local development identity takes precedence over automatic
+ *   selection. An explicit identity still overrides it for distribution.
+ * - Default without a pin or override: uses exact `"Morphz Local Dev"`
  *   self-signed certificate if installed in Keychain (`--timestamp=none`),
  *   otherwise ad-hoc `"-"`. Never auto-picks third-party company certs.
  * - `MORPHZ_CODESIGN_IDENTITY=auto`: prefers `Developer ID Application:` >
@@ -46,8 +68,25 @@ export function listLocalCodeSigningIdentities() {
 export function resolveMacSigningConfig({
   env = process.env,
   listIdentities = listLocalCodeSigningIdentities,
+  readPin = localSigningPin,
 } = {}) {
   const configured = env?.MORPHZ_CODESIGN_IDENTITY?.trim();
+  if (!configured || configured.toLowerCase() === "auto") {
+    const pin = readPin()?.trim();
+    if (pin !== undefined) {
+      if (!/^[0-9A-Fa-f]{40}$/.test(pin)) {
+        throw new Error(
+          "Invalid Morphz local-codesign.sha1. Expected one certificate fingerprint.",
+        );
+      }
+      return {
+        identity: pin.toUpperCase(),
+        mode: "local-cert",
+        timestampFlags: ["--timestamp=none"],
+        source: "local-pin",
+      };
+    }
+  }
   if (configured) {
     if (configured === "-") {
       return {

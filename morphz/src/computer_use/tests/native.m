@@ -20,6 +20,15 @@ static CGEventRef at(NSArray *events,NSUInteger index) {
 
 int main(void) {
     @autoreleasepool {
+        // Exercise the actual helper-to-Runtime JSON wire type, including
+        // disabled entries and the original indices across separators.
+        assert(!menuRecord(1,@"",@YES,nil));
+        NSArray *menu=@[menuRecord(0,@"One",@YES,nil),menuRecord(2,@"Two",@NO,nil)];
+        NSData *encoded=[NSJSONSerialization dataWithJSONObject:menu options:0 error:nil];
+        NSArray *decoded=[NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil];
+        assert(decoded.count==2 && [decoded[1][@"index"] intValue]==2);
+        assert(decoded[0][@"enabled"]==(__bridge id)kCFBooleanTrue);
+        assert(decoded[1][@"enabled"]==(__bridge id)kCFBooleanFalse);
         MZCheck all=^BOOL(CGPoint p){return YES;};
         NSArray *events=record(@{@"action":@"double_click",@"x":@0.5,@"y":@0.25},all,YES);
         assert(events.count==4);

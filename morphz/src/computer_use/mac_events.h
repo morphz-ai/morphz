@@ -18,10 +18,11 @@ static BOOL validPoint(NSNumber *x, NSNumber *y) {
 // A raw CGEvent sent to a PID reaches the application with windowNumber=0.
 // AppKit then has no recipient for the click. Bind the event *after* global
 // hit testing and keep dispatch scoped to this PID, even when focus changes.
-// The target NSWindow belongs to another process. Pass an unflipped screen
-// point and real uptime so AppKit can resolve it into window coordinates on
-// receipt. Zero timestamps or changing the location after conversion can
-// make the down/up pair resolve in different coordinate systems.
+// CGEventPostToPid delivers the location in the target window's coordinate
+// space for events carrying a window number. NSEvent's factory for a foreign
+// window flips Y about the main display. Encode the top-left window offset,
+// not the global point used by AX. Otherwise the receiver adds the window
+// origin again, even though the process and window numbers are correct.
 static CGEventRef pointerForWindow(CGEventRef raw, NSDictionary *window) CF_RETURNS_RETAINED {
     NSInteger number=[window[@"number"] integerValue];
     NSArray *bounds=window[@"bounds"];
@@ -30,7 +31,7 @@ static CGEventRef pointerForWindow(CGEventRef raw, NSDictionary *window) CF_RETU
     CGPoint offset=CGPointMake(global.x-[bounds[0] doubleValue],global.y-[bounds[1] doubleValue]);
     if (offset.x<0 || offset.y<0 || offset.x>=[bounds[2] doubleValue] || offset.y>=[bounds[3] doubleValue])
         return NULL;
-    NSPoint location=CGEventGetUnflippedLocation(raw);
+    NSPoint location=NSMakePoint(offset.x,CGRectGetHeight(CGDisplayBounds(CGMainDisplayID()))-offset.y);
     CGEventType type=CGEventGetType(raw);
     BOOL wheel=type==kCGEventScrollWheel;
     NSEventType mouse=wheel?NSEventTypeMouseMoved:(NSEventType)type;
