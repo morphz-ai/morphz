@@ -7,6 +7,17 @@ runs:
       shell: bash
       run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/morphz-ci-playwright\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
     - name: Restore the lockfile's browsers for this runner architecture
+      id: browsers
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      with:
+        path: ${{ runner.temp }}/morphz-ci-playwright
+        key: morphz-ci-playwright-macos-26-${{ runner.arch }}-${{ hashFiles('application/package-lock.json') }}
+    # The cache action reports an interrupted segment as a miss. Retry only
+    # the same archive once, and let this step save a genuinely cold install.
+    - name: Recover an incomplete browser cache or populate a cold one
+      if: ${{ !steps.browsers.outputs.cache-matched-key || steps.browsers.outputs.cache-matched-key != steps.browsers.outputs.cache-primary-key }}
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"

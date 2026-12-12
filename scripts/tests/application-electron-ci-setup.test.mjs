@@ -484,6 +484,33 @@ test("Intel mounted resource and view regression keeps five complete passes and 
     assert.throws(() => verify(source.replace(gate, changed)));
 });
 
+test("Chromium only retries the same cache on a miss and always runs the locked installer", () => {
+  const source = readFileSync(new URL("../../.github/actions/setup-macos-test-chromium/action.yml", import.meta.url), "utf8");
+  const verify = (action) => {
+    const [, select, restore, recover, install, ...extra] = action.split(/^    - name: /m);
+    assert.deepEqual(extra, []);
+    assert.match(select, /PLAYWRIGHT_BROWSERS_PATH=%s\/morphz-ci-playwright/);
+    assert.match(restore, /id: browsers\n      uses: actions\/cache\/restore@[0-9a-f]{40}/);
+    assert.match(recover, /uses: actions\/cache@[0-9a-f]{40}/);
+    assert.equal(restore.match(/@([0-9a-f]{40})/)[1], recover.match(/@([0-9a-f]{40})/)[1]);
+    assert.ok(recover.includes("if: ${{ !steps.browsers.outputs.cache-matched-key || steps.browsers.outputs.cache-matched-key != steps.browsers.outputs.cache-primary-key }}"));
+    for (const step of [restore, recover]) {
+      assert.ok(step.includes('SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"'));
+      assert.ok(step.includes("path: ${{ runner.temp }}/morphz-ci-playwright"));
+      assert.ok(step.includes("key: morphz-ci-playwright-macos-26-${{ runner.arch }}-${{ hashFiles('application/package-lock.json') }}\n"));
+    }
+    assert.doesNotMatch(restore + install, /\bif:/);
+    assert.match(install, /^      run: npx --no-install playwright install chromium$/m);
+  };
+  verify(source);
+  for (const change of [
+    source.replace("actions/cache/restore@", "actions/cache@"),
+    source.replace("!steps.browsers.outputs.cache-matched-key", "true"),
+    source.replace("runner.arch", "runner.os"),
+    source.replace("run: npx", "if: false\n      run: npx"),
+  ]) assert.throws(() => verify(change));
+});
+
 test("Intel setup installs the pinned dependencies, never a broad or unchecked fallback", () => {
   const browser = readFileSync(new URL("../../.github/actions/setup-macos-test-chromium/action.yml", import.meta.url), "utf8");
   const postgres = readFileSync(new URL("../../.github/actions/setup-macos-test-postgres/action.yml", import.meta.url), "utf8");
