@@ -2339,6 +2339,62 @@ impl ActivationStore for SqliteStore {
         })
     }
 
+    async fn append_activation_boundary(
+        &self,
+        event: &Event,
+        claimant: &str,
+        wait: Option<&crate::memory::NewRuntimeTimer>,
+    ) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+        let field = |key: &str| {
+            event
+                .payload
+                .get(key)
+                .and_then(|v| v.as_str())
+                .ok_or("missing Activation boundary route")
+        };
+        let generation = event
+            .payload
+            .get("thread_generation")
+            .and_then(|v| v.as_u64())
+            .ok_or("missing Activation boundary generation")?;
+        let mut tx = begin_immediate_sqlite_transaction(&self.pool).await?;
+        let owner = sqlx::query(
+            r#"SELECT a.id FROM thread_activations a
+               JOIN threads t ON t.root_turn_id=a.root_turn_id AND t.generation=a.generation
+               WHERE a.id=? AND a.claimed_by=? AND a.status='running' AND t.status='open'
+                 AND t.id=? AND t.context_id=? AND t.session_id=? AND t.generation=?"#,
+        )
+        .bind(field("activation_id")?)
+        .bind(claimant)
+        .bind(field("thread_id")?)
+        .bind(field("context_id")?)
+        .bind(field("session_id")?)
+        .bind(i64::try_from(generation)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owner.is_none() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let inserted = append_event_idempotent_in_transaction(&mut tx, event).await?;
+        if let Some(timer) = wait {
+            timer.validate_wait_boundary(event)?;
+            // An exact replay returns its original receipt, even if a later
+            // signal already cancelled or replaced this fallback clock.
+            if inserted && !Self::write_timer(&mut *tx, timer).await? {
+                tx.rollback().await?;
+                return Err("Another wait already owns the timer generation".into());
+            }
+        }
+        let sequence = sqlx::query_scalar::<_, i64>("SELECT rowid FROM events WHERE id=?")
+            .bind(&event.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        self.committed_event_hint();
+        Ok(Some(u64::try_from(sequence)?))
+    }
+
     async fn commit_activation_outcome(
         &self,
         activation_id: &str,

@@ -1,11 +1,10 @@
 use super::*;
 
-#[async_trait::async_trait]
-impl TimerStore for SqliteStore {
-    async fn upsert_runtime_timer(
-        &self,
-        timer: NewRuntimeTimer,
-    ) -> Result<RuntimeTimerRecord, Box<dyn std::error::Error + Send + Sync>> {
+impl SqliteStore {
+    pub(super) async fn write_timer<'e>(
+        executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+        timer: &NewRuntimeTimer,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         if timer.id.trim().is_empty() || timer.owner_id.trim().is_empty() {
             return Err("Runtime Timer id/owner_id 不能为空".into());
         }
@@ -16,7 +15,7 @@ impl TimerStore for SqliteStore {
             .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let payload_json = serde_json::to_string(&timer.payload)?;
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        sqlx::query(
+        let written = sqlx::query(
             r#"INSERT INTO runtime_timers
                (id, generation, kind, owner_id, due_at, status, payload_json,
                 created_at, updated_at)
@@ -45,8 +44,19 @@ impl TimerStore for SqliteStore {
         .bind(payload_json)
         .bind(&now)
         .bind(&now)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
+        Ok(written.rows_affected() == 1)
+    }
+}
+
+#[async_trait::async_trait]
+impl TimerStore for SqliteStore {
+    async fn upsert_runtime_timer(
+        &self,
+        timer: NewRuntimeTimer,
+    ) -> Result<RuntimeTimerRecord, Box<dyn std::error::Error + Send + Sync>> {
+        Self::write_timer(&self.pool, &timer).await?;
         self.get_runtime_timer(&timer.id)
             .await?
             .ok_or_else(|| format!("Runtime Timer '{}' upsert 后不存在", timer.id).into())

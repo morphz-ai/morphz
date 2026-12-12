@@ -2578,6 +2578,7 @@ async fn postgres_thread_family_read_satisfies_bounded_scoped_conformance_when_c
 async fn assert_activation_store_conformance<S>(store: Arc<S>)
 where
     S: ActivationStore
+        + TimerStore
         + CognitiveClockStore
         + EventStore
         + ThreadGroupStore
@@ -3253,6 +3254,98 @@ where
             .unwrap(),
         ThreadActivationMutation::Updated(_)
     ));
+    let boundary = Event::new(
+        "conformance-joined-call".into(), "Agent-Morphz".into(), "agent_call".into(), "chat/assistant_call".into(),
+        json!({"context_id":child.context_id,"session_id":child.session_id,"thread_id":child.id,
+               "thread_generation":child.generation,"root_turn_id":child.root_turn_id,"activation_id":activation.id,
+               "text":"committed before the next claim"}).as_object().unwrap().clone());
+    assert!(store
+        .append_activation_boundary(&boundary, "prior-worker", None)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .query(QueryFilter {
+            event_id: Some(boundary.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty());
+    let committed_sequence = store
+        .append_activation_boundary(&boundary, "joined-worker", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .query(QueryFilter {
+                event_id: Some(boundary.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()[0]
+            .sequence,
+        Some(committed_sequence)
+    );
+    let timer = NewRuntimeTimer {
+        id: format!("thread-wait:{}", child.id),
+        generation: 12,
+        owner_id: child.id.clone(),
+        kind: RuntimeTimerKind::ThreadWait,
+        due_at: chrono::Utc::now() + chrono::Duration::hours(1),
+        payload: json!({"thread_id":child.id, "context_id":child.context_id,
+            "session_id":child.session_id, "activation_id":activation.id}),
+    };
+    let mut wait = boundary.clone();
+    wait.id = "conformance-joined-wait".into();
+    wait.topic = "runtime/thread_waiting".into();
+    wait.payload.insert("wait_timer_id".into(), json!(timer.id));
+    wait.payload
+        .insert("wait_timer_generation".into(), json!(timer.generation));
+    assert!(store
+        .append_activation_boundary(&wait, "prior-worker", Some(&timer))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store.get_runtime_timer(&timer.id).await.unwrap().is_none());
+    let mut conflict = wait.clone();
+    conflict.id = boundary.id.clone();
+    assert!(store
+        .append_activation_boundary(&conflict, "joined-worker", Some(&timer))
+        .await
+        .is_err());
+    assert!(
+        store.get_runtime_timer(&timer.id).await.unwrap().is_none(),
+        "conflicting wait must roll its timer back"
+    );
+    let first_wait = store
+        .append_activation_boundary(&wait, "joined-worker", Some(&timer))
+        .await
+        .unwrap();
+    assert!(first_wait.is_some());
+    let live = store.get_runtime_timer(&timer.id).await.unwrap().unwrap();
+    assert_eq!(live.generation, timer.generation);
+    assert_eq!(live.status, RuntimeTimerStatus::Pending);
+    let replay = store
+        .append_activation_boundary(&wait, "joined-worker", Some(&timer))
+        .await
+        .unwrap();
+    assert!(store.cancel_runtime_timer(&timer.id).await.unwrap());
+    let cancelled_replay = store
+        .append_activation_boundary(&wait, "joined-worker", Some(&timer))
+        .await
+        .unwrap();
+    let status = store
+        .get_runtime_timer(&timer.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .status;
+    assert_eq!(
+        (replay, cancelled_replay, status),
+        (first_wait, first_wait, RuntimeTimerStatus::Cancelled)
+    );
     let mut result = outcome_event.clone();
     result.id = "conformance-joined-result".into();
     result.payload.insert("thread_id".into(), json!(child.id));
@@ -3270,6 +3363,13 @@ where
         panic!("joined child must commit")
     };
     assert_eq!(ready_signal_event_ids.len(), 1);
+    let mut late = boundary.clone();
+    late.id = "conformance-joined-after-completion".into();
+    assert!(store
+        .append_activation_boundary(&late, "joined-worker", None)
+        .await
+        .unwrap()
+        .is_none());
     let signal = store
         .thread_signal_for_event(&child.context_id, &ready_signal_event_ids[0])
         .await

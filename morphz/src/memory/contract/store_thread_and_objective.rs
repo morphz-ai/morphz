@@ -422,6 +422,16 @@ pub trait ActivationStore: Send + Sync {
         &self,
         activation_id: &str,
     ) -> Result<Option<ActivationApprovalWaitCheckpoint>, Box<dyn std::error::Error + Send + Sync>>;
+    /// Persist a recoverable model step only while its worker still owns
+    /// this Activation. A later owner may replay an already committed step.
+    async fn append_activation_boundary(
+        &self,
+        _event: &crate::event::Event,
+        _claimant: &str,
+        _wait: Option<&crate::memory::NewRuntimeTimer>,
+    ) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+        Err("Store does not support claimant-fenced Activation boundaries".into())
+    }
     /// Commit the one authoritative outcome boundary for a Thread Activation.
     ///
     /// A terminal outcome marks both Activation and Thread terminal. A

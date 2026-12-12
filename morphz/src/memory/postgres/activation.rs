@@ -2815,6 +2815,57 @@ impl ActivationStore for PostgresStore {
         }
     }
 
+    async fn append_activation_boundary(
+        &self,
+        event: &Event,
+        claimant: &str,
+        wait: Option<&crate::memory::NewRuntimeTimer>,
+    ) -> Result<Option<u64>, StoreError> {
+        let field = |key: &str| {
+            event
+                .payload
+                .get(key)
+                .and_then(|v| v.as_str())
+                .ok_or("missing Activation boundary route")
+        };
+        let generation = event
+            .payload
+            .get("thread_generation")
+            .and_then(|v| v.as_u64())
+            .ok_or("missing Activation boundary generation")?;
+        let mut tx = self.pool.begin().await?;
+        let owner = sqlx::query(
+            r#"SELECT a.id FROM thread_activations a
+               JOIN threads t ON t.root_turn_id=a.root_turn_id AND t.generation=a.generation
+               WHERE a.id=$1 AND a.claimed_by=$2 AND a.status='running' AND t.status='open'
+                 AND t.id=$3 AND t.context_id=$4 AND t.session_id=$5 AND t.generation=$6 FOR UPDATE OF t, a"#,
+        )
+        .bind(field("activation_id")?)
+        .bind(claimant)
+        .bind(field("thread_id")?)
+        .bind(field("context_id")?)
+        .bind(field("session_id")?)
+        .bind(i64::try_from(generation)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owner.is_none() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let result = super::append_event_with_sequence_in_tx(&mut tx, event).await?;
+        if let Some(timer) = wait {
+            timer.validate_wait_boundary(event)?;
+            // An exact replay returns its original receipt, even if a later
+            // signal already cancelled or replaced this fallback clock.
+            if result.inserted && !Self::write_timer(&mut *tx, timer).await? {
+                tx.rollback().await?;
+                return Err("Another wait already owns the timer generation".into());
+            }
+        }
+        tx.commit().await?;
+        Ok(Some(u64::try_from(result.sequence)?))
+    }
+
     async fn commit_activation_outcome(
         &self,
         activation_id: &str,
