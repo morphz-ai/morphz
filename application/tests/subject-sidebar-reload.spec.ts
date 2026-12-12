@@ -151,6 +151,9 @@ test("旧执行固定记录不强开信息栏，非法分类安全回到活动�
   page,
   messageHost,
 }) => {
+  // One continuous draft across seven real reloads. Each boot can take
+  // four seconds on CI; keep the individual assertion deadlines intact.
+  test.setTimeout(60_000);
   const { key } = await start(page);
   const writes = watchExecutionRequests(page);
   const draft = "TEST 非法偏好和旧固定记录不丢失的草稿";
@@ -280,6 +283,8 @@ test("页签默认Logo随分类图标同色，四主题明暗均保持静态及�
   page,
   messageHost,
 }, testInfo) => {
+  // Initial boot plus eight reloads must share the same draft and host.
+  test.setTimeout(60_000);
   const { key } = await start(page);
   const writes = watchExecutionRequests(page);
   const draft = "TEST 页签配色刷新保留的原草稿";
@@ -294,6 +299,11 @@ test("页签默认Logo随分类图标同色，四主题明暗均保持静态及�
       });
       await page.reload();
       await expect(subject(page)).toBeVisible();
+      await expect(page.locator(".app")).toHaveAttribute(
+        "data-appearance",
+        appearance,
+      );
+      await expect(page.locator(".app")).toHaveAttribute("data-accent", accent);
       const settings = tab(page, "设定");
       const logo = settings.locator("svg.brand-mark");
       await expect(logo).toHaveCount(1);
