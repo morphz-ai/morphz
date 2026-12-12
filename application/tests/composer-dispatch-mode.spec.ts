@@ -14,12 +14,14 @@ test("普通发送默认打断，Option/Alt 手势显式并发且不改变下一
   const input = await openInput(page);
   const send = page.getByRole("button", { name: "发送消息", exact: true });
   const expected: string[] = [];
-  for (const [gesture, mode] of [
-    ["Enter", "interrupt"],
-    ["Alt+Enter", "parallel"],
-    ["Enter", "interrupt"],
-    ["alt-click", "parallel"],
-    ["click", "interrupt"],
+  for (const [gesture, mode, interruptPrevious] of [
+    ["Enter", "interrupt", false],
+    ["Enter", "interrupt", true],
+    ["Alt+Enter", "parallel", false],
+    ["Enter", "interrupt", false],
+    ["alt-click", "parallel", false],
+    ["click", "interrupt", false],
+    ["click", "interrupt", true],
   ] as const) {
     const body = `TEST ${gesture} ${expected.length} 只记录输入不执行外部工作`;
     await input.fill(body);
@@ -43,8 +45,17 @@ test("普通发送默认打断，Option/Alt 手势显式并发且不改变下一
       .toBe(expected.length);
     const admitted = messageHost.deliveries();
     expect(
-      admitted.map((item) => item.request.activation.dispatch_mode),
+      admitted.map((item) => item.requestedDispatchMode),
     ).toEqual(expected);
+    const current = admitted.at(-1)!.request.activation;
+    expect(current.dispatch_mode).toBe(interruptPrevious ? "interrupt" : "parallel");
+    if (interruptPrevious) {
+      expect(current).toHaveProperty("interrupt_if_pending", {
+        client_message_id: admitted.at(-2)!.inputId,
+      });
+    } else {
+      expect(current).not.toHaveProperty("interrupt_if_pending");
+    }
     expect(admitted.at(-1)!.platformSource.body).toBe(body);
   }
   const before = structuredClone(messageHost.deliveries());
@@ -83,9 +94,17 @@ test("发送偏好保留 Enter 换行；Alt Enter 并发和 Mod Enter 打断都�
   await input.press("ControlOrMeta+Enter");
   await expect(input).toBeEmpty();
   await expect.poll(() => messageHost.deliveries().length).toBe(2);
-  expect(messageHost.deliveries()[1]!.request.activation.dispatch_mode).toBe(
-    "interrupt",
-  );
+  const next = messageHost.deliveries()[1]!;
+  expect(next.requestedDispatchMode).toBe("interrupt");
+  expect(next.request.activation.dispatch_mode).toBe("parallel");
+  expect(next.request.activation).not.toHaveProperty("interrupt_if_pending");
+  await input.fill("TEST 连续 Mod Enter 只打断前一条普通输入");
+  await input.press("ControlOrMeta+Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(3);
+  expect(messageHost.deliveries()[2]!.request.activation).toMatchObject({
+    dispatch_mode: "interrupt",
+    interrupt_if_pending: { client_message_id: next.inputId },
+  });
 });
 
 test("并发手势也保留输入法、重复键及多修饰键守门，断线不发送", async ({
@@ -189,9 +208,10 @@ test("评论框 Option Enter 通过原 Host 并发发送，前一条输入与投
   await input.fill("TEST 下一条普通发送不继承并发");
   await input.press("Enter");
   await expect.poll(() => messageHost.deliveries().length).toBe(3);
-  expect(messageHost.deliveries()[2]!.request.activation.dispatch_mode).toBe(
-    "interrupt",
-  );
+  const next = messageHost.deliveries()[2]!;
+  expect(next.requestedDispatchMode).toBe("interrupt");
+  expect(next.request.activation.dispatch_mode).toBe("parallel");
+  expect(next.request.activation).not.toHaveProperty("interrupt_if_pending");
 });
 
 test("评论 Enter 保留换行，Option Enter 不误发输入法、重复键或混合修饰键", async ({

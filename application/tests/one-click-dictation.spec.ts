@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import {openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 
-async function syntheticMicrophone(page: Page) {
+async function syntheticMicrophone(page: Page, speechSessions = Infinity) {
   await page.addInitScript(() => {
     Reflect.set(window, "micCalls", 0);
     navigator.mediaDevices.getUserMedia = async () => {
@@ -40,8 +40,10 @@ async function syntheticMicrophone(page: Page) {
     }
     if (command.action === "push" && !state.text) {
       expect(command.data.length).toBeLessThanOrEqual(6400);
-      state.text = "合成听";
-      state.revision++;
+      if (streams.size <= speechSessions) {
+        state.text = "合成听";
+        state.revision++;
+      }
     }
     if (command.action === "finish") {
       state.text = "合成听写";
@@ -73,7 +75,9 @@ async function stopped(page: Page) {
 test("首次许可明确服务，之后单击即听写；同一按钮停止、重新打开和刷新保留许可", async ({
   page,
 }) => {
-  await syntheticMicrophone(page);
+  // Subsequent opens test permission and shutdown with a silent microphone.
+  // Only the first recording contains speech, regardless of PCM scheduling.
+  await syntheticMicrophone(page, 1);
   await page.route("**/api/speech/status", (route) =>
     route.fulfill({
       json: {

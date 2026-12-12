@@ -166,7 +166,9 @@ test("并发交付按时间追加，运行入口打开精确线程详情，调�
   await expect(
     panel.getByRole("button", { name: "停止", exact: true }),
   ).toBeDisabled();
-  await expect(panel.getByRole("status")).toHaveText("停止请求已发送");
+  await expect(panel.getByRole("status", { name: "", exact: true })).toHaveText(
+    "停止请求已发送",
+  );
   expect(controls[0]).toMatchObject({
     scope: { threadId: "background-thread" },
     action: {

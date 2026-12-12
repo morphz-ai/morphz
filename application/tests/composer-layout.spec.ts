@@ -339,7 +339,7 @@ test("应用悬浮 Dock 在入口悬停或键盘聚焦时显示，不增加占�
   const finish = await preserveReadOnlyState(page);
   const composer = page.locator(".composer");
   const tools = page.locator(".application-dock-slot");
-  const title = page.getByRole("heading", { name: "工作台", exact: true });
+  const title = page.getByRole("heading", { name: "应用", exact: true });
   const canvas = page.getByRole("main", { name: "主工作区", exact: true });
   const composerBounds = (await composer.boundingBox())!;
   const canvasBounds = (await canvas.boundingBox())!;

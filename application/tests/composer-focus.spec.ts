@@ -222,10 +222,12 @@ test("按钮和弹窗不误收起；键盘离开会收起，工作区动作一�
   await expect(page.getByLabel("更多输入选项")).toHaveCount(0);
   await input.click();
   await expect(input).toBeFocused();
-  const composerBounds = (await page.locator(".composer").boundingBox())!;
-  await page.mouse.click(composerBounds.x - 20, composerBounds.y + 20);
+  // A populated launcher can have a real application at any fixed offset
+  // from the composer. Blur on the non-interactive heading without navigating.
+  await page.getByRole("heading", { name: "应用", exact: true }).click();
   await expect(input).toHaveCount(0);
   await openInput(page);
+  await expect(input).toHaveValue("在控件与弹窗之间保留输入");
   await page.getByRole("button", { name: "新建或添加", exact: true }).click();
   await page.getByRole("button", { name: "截图输入", exact: true }).focus();
   await page.keyboard.press("Enter");

@@ -36,6 +36,7 @@ test("fixture Session IO recognition does not permit unknown paths or write oper
       ["GET", "/api/sessions/TEST-unexecuted-session/io/stream/nested"],
       ["GET", "/api/sessions//io/stream"],
       ["POST", "/api/sessions/TEST-unexecuted-session/io/stream"],
+      ["PATCH", "/api/sessions/mw-unrelated-session"],
       ["GET", "/api/unknown-fixture-operation"],
     ]) {
       const response = await fetch(fixture.runtimeOrigin + path, { method });

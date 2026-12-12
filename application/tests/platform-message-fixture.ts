@@ -56,7 +56,7 @@ export async function platformMessageFixture(
             enabled: true,
           })),
         };
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     response.setHeader("Content-Type", "application/json");
     if (request.method === "GET" && request.url === "/api/admin/status") {
       response.end(JSON.stringify({ model: options.model ?? "" }));
@@ -83,6 +83,33 @@ export async function platformMessageFixture(
       sourceReads.push(request.url!);
       response.writeHead(404);
       response.end(JSON.stringify({ error: "Unknown Runtime input" }));
+    } else if (
+      request.method === "PATCH" &&
+      /^\/api\/sessions\/mw-[\w-]+$/.test(request.url ?? "")
+    ) {
+      // A title update may race the first dispatch. Only admit a title
+      // patch for a Session already named by this Host's durable outbox.
+      const sessionId = request.url!.split("/").at(-1);
+      try {
+        let body = "";
+        request.setEncoding("utf8");
+        for await (const chunk of request) {
+          body += chunk;
+          if (body.length > 2048) throw new Error("Oversized session title");
+        }
+        const patch = JSON.parse(body);
+        assert.deepEqual(Object.keys(patch), ["title"]);
+        assert.equal(typeof patch.title, "string");
+        assert.ok(patch.title.trim() && patch.title.length <= 180);
+        assert.ok(deliveries().some((entry) => entry.sessionId === sessionId));
+      } catch {
+        unexpectedRequests.push(`${request.method} ${request.url}`);
+        response.writeHead(500);
+        response.end(JSON.stringify({ error: "Unexpected Runtime request" }));
+        return;
+      }
+      response.writeHead(404);
+      response.end(JSON.stringify({ error: "No Runtime session has been executed" }));
     } else if (
       request.method === "GET" &&
       /^\/api\/sessions\/[^/?]+$/.test(request.url ?? "")
@@ -201,6 +228,7 @@ export async function platformMessageFixture(
   }
   type Delivery = {
     inputId: string;
+    requestedDispatchMode?: "interrupt" | "parallel";
     sessionId: string;
     platformSource: Omit<RecordedInput, "id" | "status">;
     request: ReturnType<typeof workInputRequest>;
