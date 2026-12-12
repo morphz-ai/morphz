@@ -63,7 +63,8 @@ function sidebar() { return <IconButton
   iconId={side === "left" ? "panel-left" : "panel-right"}
   className={\`icon-button sidebar-visibility-toggle \$\{className\}\`}
   aria-label={label} title={title ?? label} aria-expanded={expanded}
-  aria-controls={controls} onClick={onClick} />; }
+  aria-controls={controls} onClick={onClick}
+  onContextMenu={onContextMenu} onKeyDown={onKeyDown} />; }
 function tools() { return <IconButton key={option.id ?? option.label}
   controlRole="exchange-operation" iconId={option.iconId}
   className={"icon-button composer-tool" + (option.groupStart ? " composer-tool-group-start" : "") + (option.reserveOnly ? " composer-tool-reserved" : "")}
@@ -252,7 +253,7 @@ function ownership(contents: Record<keyof typeof paths, string>): string[] {
   const typeAllowed = {
     registry: new Set<string>(),
     primitive: new Set(["react", "../design/control-icons.js"]),
-    sidebar: new Set<string>(),
+    sidebar: new Set(["react"]),
     tools: new Set(["./design/control-icons.js", "./ui/IconButton.js"]),
     exchange: new Set([...allowed.exchange, "./interaction.js"]),
   };
@@ -609,6 +610,15 @@ test("primitive gate rejects extra DOM/defaults, ref wrappers, arbitrary icons a
     reject("primitive", source);
 });
 test("consumer gate rejects bypasses, roles, key/props drift and compact menu rewrites", () => {
+  for (const handler of ["onKeyDown", "onContextMenu"])
+    reject(
+      "sidebar",
+      changed(
+        contents.sidebar,
+        `${handler}={${handler}}`,
+        `${handler}={onClick}`,
+      ),
+    );
   reject(
     "sidebar",
     contents.sidebar + '\nimport { PanelLeft } from "lucide-react";',

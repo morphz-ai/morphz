@@ -239,7 +239,11 @@ const expected = parse({
           )
           .join("\n") +
         "\n" +
-        (key === "ObjectCollection" ? `const ${fixed.knownKind};` : ""),
+        (key === "ObjectCollection"
+          ? `const ${fixed.knownKind};
+             const libraryKinds = ["all","document","publication","pdf","image","interactive","script"] as const;
+             const libraryMap = libraryKinds.map;`
+          : ""),
     ]),
   ),
 });
@@ -414,10 +418,34 @@ function validate(values: Sources) {
         ),
         "original-kind-label-presence:" + key + ":" + i,
       );
+      // 1bf02441 moved the tab list to a shared constant and added books.
+      // Pin both the complete list and the actual binding used by the map.
+      const libraryFilter = key === "ObjectCollection" && i === 0;
+      if (libraryFilter) {
+        const kinds = page.source.statements
+          .filter(ts.isVariableStatement)
+          .flatMap((s) => [...s.declarationList.declarations])
+          .filter((d) => d.name.getText() === "libraryKinds");
+        assert.equal(kinds.length, 1);
+        const list = kinds[0]!;
+        assert.ok(list.parent.flags & ts.NodeFlags.Const);
+        assert.deepEqual(
+          recipe(list, page),
+          recipe(expression(old, "libraryKinds").parent, old),
+          "approved-library-filter-kinds",
+        );
+        const map = actualContext.maps[0];
+        assert.ok(map && ts.isPropertyAccessExpression(map));
+        assert.notEqual(page.ids.get(list.name), undefined);
+        assert.equal(page.ids.get(map.expression), page.ids.get(list.name));
+      }
       assert.deepEqual(
         actualContext.maps.map((node) => recipe(node, page)),
         archivedContext.maps.map((_, j) =>
-          recipe(expression(old, `labelMap${i}_${j}`), old),
+          recipe(
+            expression(old, libraryFilter ? "libraryMap" : `labelMap${i}_${j}`),
+            old,
+          ),
         ),
         "original-kind-label-map-scope:" + key + ":" + i,
       );
@@ -611,6 +639,10 @@ test("rejects actual foreign or type-only consumers even with unused correct imp
   );
 });
 test("rejects caller presence, known-kind, script and fallback drift", () => {
+  rejected(
+    changed("ObjectCollection", '  "publication",', ""),
+    "approved-library-filter-kinds",
+  );
   rejected(
     changed(
       "ArtifactEditor",

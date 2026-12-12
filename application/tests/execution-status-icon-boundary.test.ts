@@ -7,6 +7,7 @@ import { createVirtualFileSystem } from "typescript/unstable/fs";
 import {
   SyntaxKind,
   isArrayLiteralExpression,
+  isBinaryExpression,
   isArrowFunction,
   isCallExpression,
   isConditionalExpression,
@@ -19,6 +20,7 @@ import {
   isJsxSelfClosingElement,
   isNamedImports,
   isObjectLiteralExpression,
+  isParenthesizedExpression,
   isStringLiteral,
   isVariableDeclaration,
   isVariableStatement,
@@ -210,6 +212,21 @@ function syntax(node: Node, normalized = false): unknown {
   return [node.kind, children.length ? children : node.getText()];
 }
 const templates = parse({
+  SidebarCompact: `
+    const [fallbackCompactRecent, setFallbackCompactRecent] = useState(false);
+    const isCompactRecent = compactRecent ?? fallbackCompactRecent;
+    const toggleCompactRecent = onToggleCompactRecent ?? (() => setFallbackCompactRecent((prev) => !prev));
+    const row = (t: ActivityThread, options?: { compact?: boolean }) => {
+      const compact = options?.compact === true;
+      return <button data-compact={compact ? "true" : undefined}>
+        {compact && (
+          <time className="execution-activity-compact-time"
+            dateTime={t.outcome?.terminalKind === t.lifecycle ? t.outcome.createdAt : t.updatedAt}
+            title={metadata}>{executionActivityClock(t)}</time>
+        )}
+      </button>;
+    };
+    group.threads.map((threadItem) => row(threadItem, { compact: isCompactRecent }));`,
   Expected: expectedIcon,
   Original: originalFragments,
   SidebarCall:
@@ -308,7 +325,7 @@ const templates = parse({
     "const glyph = <ExecutionStatusIcon kind={status?.kind} size={18} />;",
   SidebarTargetFact:
     'const target = t.executionTarget ? executionTargetLabel(t.executionTarget) : "";',
-  SidebarTargetRow: `const view = <>{t.executionTarget && (
+  SidebarTargetRow: `const view = <>{!compact && t.executionTarget && (
     <span className="execution-activity-target" title={executionTargetDescription(t.executionTarget)}>
       <ExecutionTargetIcon target={t.executionTarget} />
       <span className="execution-target-meta">{target}</span>
@@ -533,7 +550,29 @@ function withoutReviewedTarget(parsed: Parsed, owner: "Sidebar" | "Dialog") {
     assert.notEqual(targetSymbol, undefined);
     const row = content("execution-activity-target", "SidebarTargetRow");
     assert.equal(row.parent, element("execution-activity-body"));
-    assert.equal(element("execution-activity-meta").parent, row.parent);
+    const meta = element("execution-activity-meta");
+    let wrapper: Node = meta;
+    while (wrapper.parent && !isJsxExpression(wrapper))
+      wrapper = wrapper.parent;
+    assert.equal(wrapper.parent, row.parent);
+    assert.ok(isJsxExpression(wrapper) && wrapper.expression);
+    const guard = wrapper.expression;
+    assert.ok(isBinaryExpression(guard));
+    assert.equal(guard.operatorToken.kind, SyntaxKind.AmpersandAmpersandToken);
+    assert.equal(guard.left.getText(), "!compact");
+    assert.ok(isParenthesizedExpression(guard.right));
+    assert.equal(guard.right.expression, meta);
+    edits.push(
+      { start: wrapper.getStart(), end: meta.getStart() },
+      { start: meta.end, end: wrapper.end },
+    );
+    // Reverse only the additional nesting of the original metadata. JSX
+    // text tokens in the original row digest retain trailing indentation.
+    for (const match of meta.getText().matchAll(/\n  /g))
+      edits.push({
+        start: meta.getStart() + match.index + 1,
+        end: meta.getStart() + match.index + 3,
+      });
     const metadata = declaration("metadata");
     assert.ok(!metadata.getText().includes("target"));
     const detail = content("execution-target", "SidebarTargetDetail");
@@ -603,9 +642,12 @@ function withoutReviewedHandoff(parsed: Parsed): string {
   const handoff = templates.get("SidebarHandoff")!;
   const prior = templates.get("SidebarPriorHandoff")!;
   const declaration = (file: Parsed, name: string) => {
-    const matches = file.nodes
-      .filter(isVariableDeclaration)
-      .filter((node) => node.name.getText() === name);
+    const matches =
+      file === parsed
+        ? sidebarDeclarations(file, name)
+        : file.nodes
+            .filter(isVariableDeclaration)
+            .filter((node) => node.name.getText() === name);
     assert.equal(matches.length, 1);
     return matches[0]!;
   };
@@ -706,9 +748,7 @@ function withoutReviewedApprovals(parsed: Parsed): string {
     ["status", "SidebarRowFacts"],
     ["summary", "SidebarQuestionFacts"],
   ]) {
-    const actual = parsed.nodes
-      .filter(isVariableDeclaration)
-      .filter((node) => node.name.getText() === name);
+    const actual = sidebarDeclarations(parsed, name!);
     const expected = facts.nodes
       .filter(isVariableDeclaration)
       .find((node) => node.name.getText() === name)!;
@@ -821,9 +861,7 @@ function withoutReviewedQuestions(parsed: Parsed): string {
   // never accept a new digest of arbitrary current production source.
   const facts = templates.get("SidebarQuestionFacts")!;
   for (const name of ["needsInput", "threadNeedsInput", "summary"]) {
-    const actual = parsed.nodes
-      .filter(isVariableDeclaration)
-      .filter((node) => node.name.getText() === name);
+    const actual = sidebarDeclarations(parsed, name!);
     const expected = facts.nodes
       .filter(isVariableDeclaration)
       .find((node) => node.name.getText() === name)!;
@@ -954,6 +992,95 @@ function withoutReviewedThreadControls(parsed: Parsed): string {
     )
     .replace(noticeState[0]!.getText(), "");
 }
+// 2c2eb1f0: verify the new, optional recent-row density seam before
+// reconstructing the original full-density row for the historical digests.
+function withoutCompactMode(parsed: Parsed) {
+  const expected = templates.get("SidebarCompact")!;
+  const declaration = (name: string) => {
+    const actual = sidebarDeclarations(parsed, name);
+    assert.equal(actual.length, 1);
+    return actual[0]!;
+  };
+  const sample = (name: string) =>
+    expected.nodes
+      .filter(isVariableDeclaration)
+      .find((d) => d.name.getText() === name)!;
+  const row = declaration("row").initializer;
+  assert.ok(row && isArrowFunction(row));
+  const oldRow = sample("row").initializer;
+  assert.ok(oldRow && isArrowFunction(oldRow));
+  assert.deepEqual(
+    row.parameters.map((p) => syntax(p)),
+    oldRow.parameters.map((p) => syntax(p)),
+  );
+  const edits: { start: number; end: number }[] = [
+    { start: row.parameters[0]!.end, end: row.parameters[1]!.end },
+  ];
+  for (const name of [
+    "[fallbackCompactRecent, setFallbackCompactRecent]",
+    "isCompactRecent",
+    "toggleCompactRecent",
+    "compact",
+  ]) {
+    const actual = declaration(name).parent.parent;
+    assert.deepEqual(syntax(actual), syntax(sample(name).parent.parent));
+    edits.push({ start: actual.getStart(), end: actual.end });
+  }
+  const compact = parsed.nodes
+    .filter(isJsxAttribute)
+    .filter((a) => a.name.getText() === "data-compact");
+  assert.equal(compact.length, 1);
+  assert.deepEqual(
+    syntax(compact[0]!),
+    syntax(expected.nodes.find(isJsxAttribute)!),
+  );
+  const clock = parsed.nodes
+    .filter(isJsxExpression)
+    .filter((e) => e.expression?.getText().startsWith("compact &&"));
+  assert.equal(clock.length, 1);
+  assert.deepEqual(
+    syntax(clock[0]!),
+    syntax(
+      expected.nodes
+        .filter(isJsxExpression)
+        .find((e) => e.expression?.getText().startsWith("compact &&"))!,
+    ),
+  );
+  for (const node of [compact[0]!, clock[0]!]) {
+    assert.ok(node.pos > row.pos && node.end <= row.end);
+    edits.push({ start: node.getStart(), end: node.end });
+  }
+  const recent = parsed.nodes
+    .filter(isCallExpression)
+    .filter((c) => c.expression.getText() === "group.threads.map");
+  assert.equal(recent.length, 1);
+  const map = expected.nodes
+    .filter(isCallExpression)
+    .find((c) => c.expression.getText() === "group.threads.map")!;
+  assert.deepEqual(syntax(recent[0]!), syntax(map));
+  return edits
+    .sort((a, b) => b.start - a.start)
+    .reduce(
+      (s, { start, end }) => s.slice(0, start) + s.slice(end),
+      parsed.source.getText(),
+    );
+}
+// The separate live-tool renderer has its own summary and local hooks. Thread
+// declaration checks must use the actual Sidebar function's lexical region.
+function sidebarDeclarations(parsed: Parsed, name: string) {
+  const owner = parsed.nodes
+    .filter(isFunctionDeclaration)
+    .find((node) => node.name?.text === "ExecutionSidebar");
+  assert.ok(owner?.body);
+  return parsed.nodes
+    .filter(isVariableDeclaration)
+    .filter(
+      (node) =>
+        node.pos >= owner.body!.pos &&
+        node.end <= owner.body!.end &&
+        node.name.getText() === name,
+    );
+}
 function inspect(sources: Sources) {
   const failures: string[] = [],
     parsed = parse(sources);
@@ -970,6 +1097,14 @@ function inspect(sources: Sources) {
       const before = withoutReviewedTarget(parsed.get(owner)!, owner);
       parsed.set(owner, parse({ [owner]: before }).get(owner)!);
     });
+  rule("Sidebar-exact-compact-mode", () => {
+    parsed.set(
+      "Sidebar",
+      parse({ Sidebar: withoutCompactMode(parsed.get("Sidebar")!) }).get(
+        "Sidebar",
+      )!,
+    );
+  });
   rule("Sidebar-exact-unstyled-native-button-migration", () => {
     const sidebar = parsed.get("Sidebar")!;
     const button = imported(sidebar, "./components/ui/index.js", "Button");
@@ -978,7 +1113,8 @@ function inspect(sources: Sources) {
       .filter(
         (node) => sidebar.symbols.get(node.openingElement.tagName) === button,
       );
-    assert.equal(tags.length, 9);
+    // Two live-tool copy controls and the recent-activity density toggle.
+    assert.equal(tags.length, 12);
     const edits: { from: number; to: number; value: string }[] = [];
     for (const node of tags) {
       const options = node.openingElement.attributes.properties.find(
@@ -1154,9 +1290,7 @@ function inspect(sources: Sources) {
           ["summary", "SidebarRowFacts"],
         ];
         for (const [name, template] of declarations) {
-          const actual = consumer.nodes
-            .filter(isVariableDeclaration)
-            .filter((node) => node.name.getText() === name);
+          const actual = sidebarDeclarations(consumer, name!);
           const expected = templates
             .get(template!)!
             .nodes.filter(isVariableDeclaration)
@@ -1182,18 +1316,56 @@ function inspect(sources: Sources) {
         );
       });
     rule(`${owner}-sole-shared-glyph-consumption`, () => {
+      // The independent live phase indicator is not a Thread glyph.
+      if (owner === "Sidebar") {
+        const running = imported(
+          consumer,
+          "./RunningActivityIcon.js",
+          "RunningActivityIcon",
+        );
+        const uses = consumer.nodes
+          .filter(isIdentifier)
+          .filter((n) => consumer.symbols.get(n) === running);
+        assert.equal(
+          uses.length,
+          2,
+          "one import and exactly one live phase indicator",
+        );
+        const phase = uses[1]!.parent;
+        assert.ok(isJsxSelfClosingElement(phase) && isJsxElement(phase.parent));
+        assert.equal(phase.attributes.properties.length, 0);
+        assert.equal(
+          attribute(
+            phase.parent.openingElement,
+            "className",
+          )?.initializer?.getText(),
+          '"execution-live-phase"',
+        );
+      }
       for (const declaration of consumer.nodes.filter(isImportDeclaration)) {
         if (
           !declaration.importClause?.namedBindings ||
           !isNamedImports(declaration.importClause.namedBindings)
         )
           continue;
-        for (const item of declaration.importClause.namedBindings.elements)
+        for (const item of declaration.importClause.namedBindings.elements) {
+          if (
+            owner === "Sidebar" &&
+            item.name.text === "RunningActivityIcon" &&
+            consumer.symbols.get(item.name) ===
+              imported(
+                consumer,
+                "./RunningActivityIcon.js",
+                "RunningActivityIcon",
+              )
+          )
+            continue;
           assert.ok(
             ![...glyphs, "Activity", "RunningActivityIcon"].includes(
               (item.propertyName ?? item.name).text,
             ),
           );
+        }
       }
       for (const node of consumer.nodes.filter(isObjectLiteralExpression))
         assert.notEqual(JSON.stringify(syntax(node)), oldMap);
@@ -1396,6 +1568,23 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
     }
   }
   reject(
+    "Sidebar",
+    "Sidebar-exact-compact-mode",
+    ["compact: isCompactRecent", "compact: true"],
+    ["options?.compact === true", "options?.compact !== false"],
+    ['data-compact={compact ? "true" : undefined}', 'data-compact="true"'],
+  );
+  reject(
+    "Sidebar",
+    "Sidebar-exact-execution-target-facts",
+    ["!compact && t.executionTarget", "t.executionTarget"],
+    ["{!compact && (", "{compact && ("],
+  );
+  reject("Sidebar", "Sidebar-sole-shared-glyph-consumption", [
+    "<RunningActivityIcon />",
+    "<RunningActivityIcon /><RunningActivityIcon />",
+  ]);
+  reject(
     "Icon",
     "pure-original-glyph-owner",
     ["return <RunningActivityIcon />", "return <Clock3 size={size} />"],
@@ -1413,8 +1602,8 @@ test("bounded counterfactuals fail their named contract without claiming arbitra
     "Sidebar-actual-import-kind-size",
     ['from "./ExecutionStatusIcon.js"', 'from "./OtherIcon.js"'],
     [
-      "const row = (t: ActivityThread) => {",
-      "const row = (t: ActivityThread) => { const ExecutionStatusIcon = (_: unknown) => null;",
+      "const row = (t: ActivityThread, options?: { compact?: boolean }) => {",
+      "const row = (t: ActivityThread, options?: { compact?: boolean }) => { const ExecutionStatusIcon = (_: unknown) => null;",
     ],
     ["kind={status.kind} size={19}", "kind={status.kind} size={18}"],
   );

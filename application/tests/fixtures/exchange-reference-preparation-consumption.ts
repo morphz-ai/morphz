@@ -403,7 +403,12 @@ const discussionFactory = replace(
       },`,
   "reviewed discussion quote continuations",
 );
-const discussionRegistration = `const commentDiscussions = useCommentDiscussions({
+const discussionRegistration = `const composerPreferences = useComposerPreferences(client.boot ?? undefined, client.online);
+  const inference = composerPreferences.values.inference;
+  const modelPreference = inference ? inference.model ?? undefined : draft.model;
+  const chosenModel = modelPreference ?? client.boot?.runtime.model ?? undefined;
+  const chosenReasoning = inference ? inference.reasoningEffort ?? undefined : draft.reasoningEffort;
+  const commentDiscussions = useCommentDiscussions({
     projectId: conversationProjectId,
     conversationId,
     identity: client.boot!.csrfToken,
@@ -413,12 +418,8 @@ const discussionRegistration = `const commentDiscussions = useCommentDiscussions
       !!client.boot!.capabilities.commentDiscussions &&
       !selectedDraft &&
       !selectedConversation?.archivedAt,
-    model: sessionEvaluation.enabled
-      ? sessionEvaluation.defaults.model
-      : draft.model,
-    reasoningEffort: sessionEvaluation.enabled
-      ? sessionEvaluation.defaults.reasoningEffort
-      : draft.reasoningEffort,
+    model: chosenModel,
+    reasoningEffort: chosenReasoning,
   });`;
 const appImport = `import {
   createExchangeReferenceCommands,
@@ -2123,15 +2124,33 @@ export function verifyExchangeReferencePreparationConsumption(
   );
   if (discussionRevisit) {
     const registration = localVariable(main, "commentDiscussions");
-    directStatement(registration, "unconditional discussion quote owner");
     const expectedRegistration = parsed.get("DiscussionRegistration")!;
-    currentSame(
-      statement(registration),
-      app,
-      expectedRegistration.source.statements[0]!,
-      expectedRegistration,
-      "exact discussion quote owner scope and live model controls",
-      names,
+    for (const expected of expectedRegistration.source.statements) {
+      assert(isVariableStatement(expected));
+      const name = expected.declarationList.declarations[0]!.name.getText();
+      currentSame(
+        directStatement(
+          localVariable(main, name),
+          "unconditional discussion quote owner",
+        ),
+        app,
+        expected,
+        expectedRegistration,
+        "exact discussion quote owner scope and live model controls: " + name,
+        names,
+      );
+    }
+    assert.equal(
+      localVariable(main, "composerPreferences").initializer,
+      actualCall(
+        "useComposerPreferences",
+        currentImport(
+          app,
+          "./useComposerPreferences.js",
+          "useComposerPreferences",
+        ),
+        "actual discussion inference preferences",
+      ),
     );
     const imported = currentImport(
       app,

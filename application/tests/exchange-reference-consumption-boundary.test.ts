@@ -522,6 +522,21 @@ test("discussion quote revisit preserves exact quote guards and the actual scope
       "true &&",
     ],
     [
+      "live inference preferences",
+      "const inference = composerPreferences.values.inference;",
+      "const inference = stalePreferences.values.inference;",
+    ],
+    [
+      "selected model with runtime fallback",
+      "const chosenModel = modelPreference ?? client.boot?.runtime.model ?? undefined;",
+      "const chosenModel = draft.model;",
+    ],
+    [
+      "selected reasoning on quote replies",
+      "    reasoningEffort: chosenReasoning,\n  });",
+      "    reasoningEffort: draft.reasoningEffort,\n  });",
+    ],
+    [
       "real discussion module",
       'from "./CommentDiscussions.js"',
       'from "./foreign-discussions.js"',
