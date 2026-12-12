@@ -92,6 +92,15 @@ test("阅读导入的读物在内容库中显示格式和章节，避免被误�
   await expect(card).toContainText("第一章");
   await expect(card).toContainText("导入副本");
   await expect(card).not.toContainText("空白文档");
+  const types = page.getByRole("group", { name: "内容类型" });
+  const publications = types.getByRole("button", { name: "读物", exact: true });
+  await types.getByRole("button", { name: "文档", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await publications.click();
+  await expect(card).toContainText("第一章");
+  await page.reload();
+  await expect(publications).toHaveAttribute("aria-pressed", "true");
+  await expect(card).toContainText("第一章");
 });
 
 test("本机偏好保存失败提示不遮挡阅读工具，也不挤动原文画布", async ({
