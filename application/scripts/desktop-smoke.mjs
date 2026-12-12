@@ -1,4 +1,11 @@
-import { openSettings } from "./settings-test-helpers.mjs";
+import { openSettings } from "../tests/settings-helpers.ts";
+import {
+  openInput,
+  openWorkspaceDesk,
+  composerAction,
+  openExchangeReading,
+  settleTransitions,
+} from "../tests/interaction-helpers.ts";
 import {
   platformRead,
   contentOwnershipAudit,
@@ -78,6 +85,10 @@ try {
       );
   });
   try {
+    await expect(
+      window.getByRole("region", { name: "当前对话", exact: true }),
+    ).toBeVisible();
+    await openWorkspaceDesk(window);
     await window
       .getByRole("heading", { name: "工作台", exact: true })
       .waitFor();
@@ -89,6 +100,20 @@ try {
   }
   await expect(window.locator(".wordmark")).toHaveText("Morphz");
   await expect(window).toHaveTitle("工作台 — Morphz");
+  const appSearch = window.getByRole("textbox", { name: "查找应用" });
+  const tiles = window
+    .getByRole("list", { name: "应用列表" })
+    .getByRole("listitem");
+  await expect(tiles.first()).toBeVisible();
+  const initialTiles = await tiles.allTextContents();
+  await appSearch.fill("剧本工作室");
+  await expect(tiles).toHaveCount(1);
+  await expect(tiles).toContainText("剧本工作室");
+  await appSearch.press("Escape");
+  await expect(appSearch).toBeFocused();
+  await expect(tiles).toHaveText(initialTiles);
+  await settleTransitions(window);
+  await window.screenshot({ path: "test-results/desktop-launcher.png" });
   const identity = await app.evaluate(({ app }) => ({
     name: app.getName(),
     userData: app.getPath("userData"),
@@ -143,10 +168,8 @@ try {
     .click();
   // Content is a native destination, not a closable Cognitive App tab.
   await expect(window.locator(".collection")).toBeVisible();
-  await window
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(window);
+  await openInput(window);
   await expect(window.getByLabel("AI 输入内容")).toBeVisible();
   await expect(window.locator(".statusbar")).toHaveCount(0);
   await window.getByLabel("AI 输入内容").fill("桌面快捷键检查");
@@ -171,20 +194,23 @@ try {
   assert.equal(desktop.actantId, web.actantId);
   const originalOwnership = await contentOwnershipAudit(origin, dataDirectory);
   const desktopInput = window.getByLabel("AI 输入内容");
+  await expect(window.locator(".application-launcher")).toBeVisible();
   await desktopInput.fill("原生输入区验收，不发送");
+  await expect(window.locator(".exchange-panel > .conversation")).toHaveCount(
+    0,
+  );
+  await openExchangeReading(window);
   await expect(window.locator(".conversation")).toBeVisible();
-  await window
-    .getByRole("main", { name: "主工作区" })
-    .click({ position: { x: 640, y: 160 } });
+  await composerAction(window, "收起交流记录");
+  await settleTransitions(window);
+  await window.getByRole("heading", { name: "继续工作", exact: true }).click();
+  await expect(window.locator(".application-launcher")).toBeVisible();
   await expect(desktopInput).toHaveCount(0);
   await window.getByRole("button", { name: /向 Morphz 输入/ }).click();
   await expect(desktopInput).toBeFocused();
   await expect(desktopInput).toHaveValue("原生输入区验收，不发送");
-  await window.locator(".composer-media-tools").hover();
-  await window.getByLabel("固定输入框", { exact: true }).click();
-  await window
-    .getByRole("main", { name: "主工作区" })
-    .click({ position: { x: 640, y: 160 } });
+  await composerAction(window, "固定输入框");
+  await window.getByRole("heading", { name: "继续工作", exact: true }).click();
   await expect(desktopInput).toBeVisible();
   await expect(window.getByLabel("取消固定输入框")).toHaveAttribute(
     "aria-pressed",
@@ -192,7 +218,7 @@ try {
   );
   await desktopInput.fill("");
   console.log(
-    "PASS: native composer focus expands history, outside clicks collapse, pin keeps it open, and drafts survive.",
+    "PASS: native composer opens history explicitly, outside clicks collapse, pin keeps it open, and drafts survive.",
   );
   await openSettings(window, "外观");
   await window.getByRole("button", { name: "亮色", exact: true }).click();
@@ -254,7 +280,10 @@ try {
 
   // Remote centers must not gain local file access or restart retired sync.
   // The embedded production test covers authorized original-file access.
-  await window.getByLabel("工作空间选项").click();
+  await window.getByRole("button", { name: "用户菜单", exact: true }).click();
+  await expect(
+    window.getByRole("button", { name: "设置", exact: true }),
+  ).toBeVisible();
   await expect(
     window.getByRole("button", { name: "资料导入与来源", exact: true }),
   ).toHaveCount(0);
@@ -324,9 +353,15 @@ try {
   await expect(
     window.locator(".topbar").getByRole("tab", { name: "工作便笺" }),
   ).toBeVisible();
+  const userMenu = window.getByRole("button", {
+    name: "用户菜单",
+    exact: true,
+  });
+  await userMenu.click();
   await expect(
     window.getByRole("button", { name: "设置", exact: true }),
   ).toBeVisible();
+  await window.keyboard.press("Escape");
   await expect(
     window.locator(".sidebar-header .notification-trigger"),
   ).toBeVisible();
@@ -394,12 +429,7 @@ try {
         regions.length > 0 && regions.every((region) => region === "no-drag"),
       );
     }
-    await navigation
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
-    await window
-      .getByRole("button", { name: "应用启动台", exact: true })
-      .click();
+    await openWorkspaceDesk(window);
     console.log(
       "PASS: native upper-edge drag regions preserve clickable controls and draggable page-header whitespace.",
     );
@@ -609,15 +639,15 @@ try {
   await expect(window.getByLabel("AI 输入内容")).toHaveValue(
     "原生全局对话草稿，不发送",
   );
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(window);
   console.log(
     "PASS: native fixed global dialogue, project-local unsent drafts, preserved application, discard/restore and independent drafts.",
   );
   // The global content view reuses actual objects without launching a library
   // application or moving their workspace/conversation ownership.
   const beforeContent = await contentOwnershipAudit(origin, dataDirectory);
-  await nav.getByRole("button", { name: "内容", exact: true }).click();
-  await expect(window).toHaveTitle("内容 — Morphz");
+  await nav.getByRole("button", { name: "内容库", exact: true }).click();
+  await expect(window).toHaveTitle("内容库 — Morphz");
   await expect(window.getByLabel("内容范围", { exact: true })).toHaveValue(
     "all",
   );
@@ -659,7 +689,7 @@ try {
   await expect(window.locator(".object-paper")).toBeVisible();
   await window
     .locator(".breadcrumb")
-    .getByRole("button", { name: "内容", exact: true })
+    .getByRole("button", { name: "内容库", exact: true })
     .click();
   await expect(catalog.locator(".artifact-card").first()).toBeVisible();
   const afterContent = await contentOwnershipAudit(origin, dataDirectory);
@@ -667,7 +697,7 @@ try {
   assert.deepEqual(afterContent.content, beforeContent.content);
   assert.deepEqual(afterContent.delivery, beforeContent.delivery);
   assert.deepEqual(afterContent.conversations, beforeContent.conversations);
-  await nav.getByRole("button", { name: "工作台", exact: true }).click();
+  await openWorkspaceDesk(window);
   console.log(
     "PASS: native global content catalog, narrow layout, object opening/return and unchanged ownership, inputs and Sessions.",
   );
@@ -688,9 +718,20 @@ try {
       app.emit("second-instance");
     });
     const restored = await reopened;
-    await restored
-      .getByRole("heading", { name: "工作台", exact: true })
-      .waitFor();
+    // A restored desk with open tabs uses the tab strip in place of the
+    // empty desk's title. Verify both the active launcher and the saved tab.
+    await expect(
+      restored.getByRole("button", { name: "应用启动台", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      restored.getByRole("tab", { name: "工作便笺", exact: true }),
+    ).toBeVisible();
+    await expect(
+      restored.getByRole("list", { name: "应用列表", exact: true }),
+    ).toBeVisible();
+    await expect(
+      restored.getByRole("button", { name: "继续打开：工作便笺", exact: true }),
+    ).toBeVisible();
     assert.equal(
       await app.evaluate(
         ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
