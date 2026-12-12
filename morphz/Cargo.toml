@@ -15,11 +15,6 @@ experimental-cognitive-coordination = ["dep:morphz-cognitive-coordination"]
 # feature name as a no-op alias for downstream build scripts.
 context-db = []
 remote-store = ["context-db", "reqwest/blocking", "dep:http-body"]
-# Keep one canonical Structured Context seed and append ordered, structured
-# ContextDelta blocks inside one User message. Provider adapters preserve the
-# same block boundaries in their native content representation. The experiment
-# remains compile-time opt-in so default Context semantics stay untouched.
-experimental-structured-context-delta-cache = []
 
 [[bin]]
 name = "morphz-runtime-host"

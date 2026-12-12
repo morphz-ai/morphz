@@ -1141,6 +1141,12 @@ async fn account_model_hot_reload_case(scenario: &str) {
         let reopened = runtime.provider_control_snapshot().await.unwrap();
         let persisted: AppConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(persisted.providers.is_empty());
+        for providers in [&reopened.provider_instances, &persisted.provider_instances] {
+            assert_eq!(
+                providers["model-service"].models["new-model"].prompt_cache_strategy,
+                crate::config::PromptCacheStrategy::Auto
+            );
+        }
         assert_eq!(
             reopened.model_routes, persisted.model_routes,
             "reopening model management must reflect every persisted route"

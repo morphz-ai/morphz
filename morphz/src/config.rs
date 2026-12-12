@@ -1044,11 +1044,8 @@ pub enum ModelProtocol {
 
 /// Prompt-cache behavior declared for one physical Provider/model pair.
 ///
-/// This is deliberately endpoint capability, not a task preference. `Auto`
-/// preserves the canonical single-text request and lets the endpoint discover
-/// token prefixes implicitly. Capabilities such as explicit breakpoints must
-/// be declared by the operator because a model name cannot identify the
-/// physical endpoint behind an OpenAI-compatible gateway.
+/// Auto prefers Delta for direct Codex OAuth routes and the native full
+/// projection otherwise. A model name cannot identify a gateway's upstream.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PromptCacheStrategy {
@@ -1058,10 +1055,11 @@ pub enum PromptCacheStrategy {
     ImplicitPrefix,
     ImplicitContentBoundaries,
     ImplicitMessageBoundaries,
-    /// Compile-time gated ChatGPT/Codex compatibility experiment. The
-    /// Provider receives one User message containing a canonical Context seed
-    /// followed by ordered ContextDelta input_text blocks.
-    ExperimentalStructuredDeltas,
+    /// Always use the canonical projection with endpoint-native caching.
+    Full,
+    /// Prefer bounded structured continuation when the current view permits it.
+    #[serde(alias = "experimental-structured-deltas")]
+    Delta,
     ExplicitContentBoundaries,
 }
 
@@ -5354,8 +5352,23 @@ max_input_attachment_total_bytes = 201326592
             toml::from_str(r#"prompt_cache_strategy = "experimental-structured-deltas""#).unwrap();
         assert_eq!(
             structured_deltas.prompt_cache_strategy,
-            PromptCacheStrategy::ExperimentalStructuredDeltas
+            PromptCacheStrategy::Delta
         );
+        assert_eq!(
+            serde_json::to_value(structured_deltas.prompt_cache_strategy).unwrap(),
+            "delta"
+        );
+        for strategy in [
+            PromptCacheStrategy::Auto,
+            PromptCacheStrategy::Full,
+            PromptCacheStrategy::Delta,
+        ] {
+            let encoded = serde_json::to_string(&strategy).unwrap();
+            assert_eq!(
+                serde_json::from_str::<PromptCacheStrategy>(&encoded).unwrap(),
+                strategy
+            );
+        }
     }
 
     #[test]

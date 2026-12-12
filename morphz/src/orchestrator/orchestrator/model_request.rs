@@ -1676,13 +1676,26 @@ impl Orchestrator {
         baseline: Option<&PromptTokenCount>,
     ) -> Option<PromptTokenCount> {
         let baseline = baseline?;
+        let count = self
+            .count_encoding_tokens(context, messages, tools, requested_model)
+            .await?;
+        receipt_delta_candidate_measurement(Some(baseline), count, &context.pressure)
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn count_encoding_tokens(
+        &self,
+        context: &ContextView,
+        messages: &[Message],
+        tools: &[crate::llm::ToolDefinition],
+        requested_model: &str,
+    ) -> Option<PromptTokenCount> {
         let deadline = std::time::Duration::from_secs(
             self.orchestrator_config
                 .model_provider_queue_timeout_secs
                 .clamp(1, 15),
         );
         let token_scope = format!("{}:{}", context.context_id, context.active_session_id);
-        let count = tokio::time::timeout(
+        tokio::time::timeout(
             deadline,
             self.client.count_prompt_tokens_for_requested_model(
                 &token_scope,
@@ -1693,8 +1706,7 @@ impl Orchestrator {
         )
         .await
         .ok()?
-        .ok()??;
-        receipt_delta_candidate_measurement(Some(baseline), count, &context.pressure)
+        .ok()?
     }
 
     /// Count the physical request produced by a bounded recovery projection

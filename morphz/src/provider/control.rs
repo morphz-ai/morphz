@@ -21,11 +21,9 @@ pub struct ProviderControlSnapshot {
     /// Older binaries omit this field; consumers must not assume zero counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_refresh: Option<OAuthRefreshDiagnostics>,
-    /// Compile-time experimental capabilities which the control plane may
-    /// explicitly configure. Absence means Dashboard must not offer the
-    /// corresponding setting.
+    /// Model-level context encodings supported by this Runtime.
     #[serde(default)]
-    pub experimental_features: Vec<String>,
+    pub context_encodings: Vec<crate::config::PromptCacheStrategy>,
     pub selected_model_alias: String,
     /// Additional logical routes the Agent may explicitly select for infer or
     /// scheduled child Evaluations. The selected primary route is authorized

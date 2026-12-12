@@ -4,7 +4,8 @@ export type PromptCacheStrategy =
   | 'implicit-prefix'
   | 'implicit-content-boundaries'
   | 'implicit-message-boundaries'
-  | 'experimental-structured-deltas'
+  | 'full'
+  | 'delta'
   | 'explicit-content-boundaries'
 
 export interface ProviderModelProfile {

@@ -703,14 +703,6 @@ pub(super) async fn handle_put_provider_account_models(
             .and_then(|alias| (!alias.trim().is_empty()).then_some(alias));
         display_aliases.insert(id.clone(), display_alias);
         let prompt_cache_strategy = selection.prompt_cache_strategy.unwrap_or_default();
-        if prompt_cache_strategy == crate::config::PromptCacheStrategy::ExperimentalStructuredDeltas
-            && !cfg!(feature = "experimental-structured-context-delta-cache")
-        {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "experimental-structured-deltas requires a Morphz build with feature experimental-structured-context-delta-cache",
-            );
-        }
         models.insert(
             id,
             ProviderModelConfig {
@@ -931,7 +923,7 @@ pub(super) fn oauth_provider_setup(
             provider_id: "codex-subscription".to_string(),
             provider_adapter: "openai-codex".to_string(),
             protocol: ModelProtocol::OpenaiResponses,
-            base_url: "https://chatgpt.com/backend-api/codex".to_string(),
+            base_url: crate::provider::auth::CODEX_SUBSCRIPTION_ENDPOINT.to_string(),
             account_id,
             auth_adapter: "codex-oauth".to_string(),
             login_adapter: Some(if service.trim() == "codex-device" {

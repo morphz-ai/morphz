@@ -134,6 +134,7 @@ struct MixedIncompleteContinuationClient {
 }
 
 struct SessionModelSwitchContinuationClient {
+    with_delta_tool: bool,
     calls: AtomicUsize,
     bindings: Mutex<Vec<String>>,
     options_seen: Mutex<Vec<morphz::llm::ModelRequestOptions>>,
@@ -1033,6 +1034,33 @@ impl Client for MixedIncompleteContinuationClient {
 
 #[async_trait::async_trait]
 impl Client for SessionModelSwitchContinuationClient {
+    fn prefers_structured_delta_cache_transport(&self, requested: Option<&str>) -> bool {
+        self.with_delta_tool && requested == Some("route-a")
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        _scope: &str,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<Option<PromptTokenCount>, Box<dyn std::error::Error + Send + Sync>> {
+        let chars: usize = messages
+            .iter()
+            .map(|message| model_visible_message_text(message).len())
+            .sum::<usize>()
+            + serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
+        let tokens = (chars / 4).max(1);
+        Ok(Some(PromptTokenCount {
+            tokens,
+            source: "scripted-counter".into(),
+            model: "route-a".into(),
+            accuracy: PromptTokenAccuracy::LocalTokenizerEstimate,
+            base_estimate_tokens: tokens,
+            calibration_key: None,
+            calibration_shape: None,
+        }))
+    }
+
     fn model(&self) -> Option<String> {
         Some("route-a".to_string())
     }
@@ -1100,7 +1128,30 @@ impl Client for SessionModelSwitchContinuationClient {
         self.messages_seen.lock().unwrap().push(messages);
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         let _ = stream.send(ModelStreamEvent::Started);
-        if call == 0 {
+        if self.with_delta_tool && call == 0 {
+            let tool_call = ToolCallRepr {
+                id: "switch-tool".into(),
+                r#type: "function".into(),
+                func_name: "route_probe".into(),
+                arguments: json!({"value":"once"}).to_string(),
+            };
+            let _ = stream.send(ModelStreamEvent::ToolCallStarted {
+                index: 0,
+                id: tool_call.id.clone(),
+                name: tool_call.func_name.clone(),
+            });
+            let _ = stream.send(ModelStreamEvent::ToolArgumentsDelta {
+                index: 0,
+                delta: tool_call.arguments.clone(),
+            });
+            let _ = stream.send(ModelStreamEvent::ToolCallCompleted { index: 0 });
+            let _ = stream.send(ModelStreamEvent::Completed);
+            return Ok(Response {
+                content: String::new(),
+                tool_calls: vec![tool_call],
+            });
+        }
+        if call == usize::from(self.with_delta_tool) {
             self.store
                 .update_session(
                     &self.session_id,
@@ -3543,12 +3594,32 @@ async fn run_session_model_switch_continuation(
     session_effort: Option<&str>,
     fail_after_switch: bool,
 ) -> (Vec<String>, Vec<Vec<Message>>) {
+    run_switch_probe(
+        session_id,
+        explicit_trigger_model,
+        thread_selection,
+        session_effort,
+        fail_after_switch,
+        false,
+    )
+    .await
+}
+
+async fn run_switch_probe(
+    session_id: &str,
+    explicit_trigger_model: bool,
+    thread_selection: Option<morphz::model_selection::ModelSelection>,
+    session_effort: Option<&str>,
+    fail_after_switch: bool,
+    with_delta_tool: bool,
+) -> (Vec<String>, Vec<Vec<Message>>) {
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("session-model-switch.db");
     let bus = Arc::new(InMemoryEventBus::new());
     let store = Arc::new(SqliteStore::new(db_path.to_str().unwrap()).await.unwrap());
     install_test_session_registry(&bus, &store);
     let client = Arc::new(SessionModelSwitchContinuationClient {
+        with_delta_tool,
         calls: AtomicUsize::new(0),
         bindings: Mutex::new(Vec::new()),
         options_seen: Mutex::new(Vec::new()),
@@ -3559,10 +3630,21 @@ async fn run_session_model_switch_continuation(
         session_effort: session_effort.map(ToOwned::to_owned),
         fail_after_switch,
     });
-    let config = morphz::config::OrchestratorConfig {
+    let mut config = morphz::config::OrchestratorConfig {
         reasoning_continuation_safety_limit: None,
         ..Default::default()
     };
+    let registry = Arc::new(Registry::new());
+    let executions = Arc::new(Mutex::new(Vec::new()));
+    if with_delta_tool {
+        config.session_posture.enabled = false;
+        registry.register(Arc::new(RoutingProbeTool {
+            arguments: Arc::clone(&executions),
+            delay_ms: 0,
+            completion_gate: None,
+            entered: None,
+        }));
+    }
     let engine = Arc::new(
         ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
             .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>),
@@ -3576,7 +3658,7 @@ async fn run_session_model_switch_continuation(
         Arc::clone(&bus),
         Arc::clone(&store),
         Arc::clone(&client) as Arc<dyn Client>,
-        Arc::new(Registry::new()),
+        registry,
         config,
         engine,
     );
@@ -3596,6 +3678,14 @@ async fn run_session_model_switch_continuation(
     let bindings = client.bindings.lock().unwrap().clone();
     let messages = client.messages_seen.lock().unwrap().clone();
     let options = client.options_seen.lock().unwrap().clone();
+    if with_delta_tool {
+        assert_eq!(options.len(), 3);
+        assert_eq!(
+            executions.lock().unwrap().as_slice(),
+            &[json!({"value":"once"})]
+        );
+        return (bindings, messages);
+    }
     assert_eq!(options.len(), 2);
     if fail_after_switch {
         let events = store
@@ -3671,6 +3761,36 @@ async fn run_session_model_switch_continuation(
         );
     }
     (bindings, messages)
+}
+
+#[tokio::test]
+async fn delta_tool_step_switches_to_full_at_physical_retry_without_rerunning_tool() {
+    let (bindings, requests) =
+        run_switch_probe("delta-to-full", false, None, Some("low"), false, true).await;
+    assert_eq!(bindings, ["route-a", "route-a", "route-b"]);
+    assert_eq!(requests.len(), 3);
+    let delta = morphz::llm::segmented_model_text(&requests[1][1]).unwrap();
+    assert_eq!(delta.parts.len(), 3);
+    assert!(delta.parts[1].text.contains("switch-tool"));
+    assert!(delta.parts[2].text.contains("set-active-evaluation"));
+
+    let full = &requests[2];
+    assert!(model_visible_message_text(&full[1]).contains("(active-route route-b)"));
+    assert!(!model_visible_message_text(&full[1]).contains("(context-delta "));
+    assert_eq!(
+        full.iter()
+            .filter(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("switch-tool"))
+            .count(),
+        1
+    );
+    assert!(full.iter().any(|m| m.role == "assistant"
+        && m.tool_calls
+            .as_ref()
+            .is_some_and(|calls| calls.iter().any(|c| c.id == "switch-tool"))));
+    assert!(full
+        .iter()
+        .any(|m| m.content.contains("portable progress from route a")));
+    assert!(full.iter().all(|m| provider_continuation(m).is_none()));
 }
 
 #[tokio::test]

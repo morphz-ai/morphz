@@ -94,7 +94,7 @@ fn presets() -> Vec<ProviderPreset> {
             id: "codex-subscription",
             adapter: "openai-codex",
             protocol: ModelProtocol::OpenaiResponses,
-            base_url: "https://chatgpt.com/backend-api/codex".to_string(),
+            base_url: crate::provider::auth::CODEX_SUBSCRIPTION_ENDPOINT.to_string(),
             env_name: "",
             oauth_adapter: Some("codex-oauth"),
         },

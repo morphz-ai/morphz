@@ -514,6 +514,7 @@ pub(super) struct InterruptibleDialogueClient {
 }
 
 pub(super) struct PhysicalBatchClient {
+    pub(super) delta: bool,
     pub(super) calls: AtomicU64,
     pub(super) observed_complete_batch: Arc<AtomicBool>,
     pub(super) requests: Arc<std::sync::Mutex<Vec<Vec<Message>>>>,
@@ -1026,7 +1027,31 @@ impl Client for InterruptibleDialogueClient {
 #[async_trait::async_trait]
 impl Client for PhysicalBatchClient {
     fn prefers_structured_delta_cache_transport(&self, _requested_model: Option<&str>) -> bool {
-        cfg!(feature = "experimental-structured-context-delta-cache")
+        self.delta
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        _scope: &str,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<Option<crate::llm::PromptTokenCount>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let chars: usize = messages
+            .iter()
+            .map(|message| crate::llm::model_visible_message_text(message).len())
+            .sum::<usize>()
+            + serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
+        let tokens = (chars / 4).max(1);
+        Ok(Some(crate::llm::PromptTokenCount {
+            tokens,
+            source: "scripted-counter".into(),
+            model: "mock".into(),
+            accuracy: crate::llm::PromptTokenAccuracy::LocalTokenizerEstimate,
+            base_estimate_tokens: tokens,
+            calibration_key: None,
+            calibration_shape: None,
+        }))
     }
 
     async fn create_completion(
@@ -1070,7 +1095,7 @@ impl Client for PhysicalBatchClient {
             });
         }
         if call == 1 {
-            let complete = if cfg!(feature = "experimental-structured-context-delta-cache") {
+            let complete = if self.delta {
                 let deltas = messages
                     .get(1)
                     .and_then(crate::llm::segmented_model_text)
@@ -1084,7 +1109,7 @@ impl Client for PhysicalBatchClient {
                     })
                     .unwrap_or_default();
                 messages.len() == 2
-                    && deltas.len() == 2
+                    && deltas.len() == 3
                     && deltas.iter().any(|delta| delta.contains("probe-a"))
                     && deltas.iter().any(|delta| delta.contains("probe-b"))
                     && deltas.iter().all(|delta| delta.contains("context-delta"))
@@ -1119,7 +1144,7 @@ impl Client for PhysicalBatchClient {
             });
         }
         if call == 2 {
-            let complete = if cfg!(feature = "experimental-structured-context-delta-cache") {
+            let complete = if self.delta {
                 let deltas = messages
                     .get(1)
                     .and_then(crate::llm::segmented_model_text)
@@ -1133,7 +1158,7 @@ impl Client for PhysicalBatchClient {
                     })
                     .unwrap_or_default();
                 messages.len() == 2
-                    && deltas.len() == 3
+                    && deltas.len() == 5
                     && ["probe-a", "probe-b", "probe-c"]
                         .iter()
                         .all(|id| deltas.iter().any(|delta| delta.contains(id)))

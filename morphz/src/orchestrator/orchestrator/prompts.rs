@@ -966,6 +966,57 @@ pub(in crate::orchestrator::orchestrator) fn stable_prompt_cache_seed(
     format!("morphz-prefix-v2-{}", &digest[..47])
 }
 
+/// Update the dynamic tail without reserializing the canonical Inbox.
+fn update_full_tail(
+    last: &mut ModelTextPart,
+    update: impl FnOnce(&mut SExpr) -> Result<(), DynError>,
+) -> Result<bool, DynError> {
+    let lead_tail = last
+        .text
+        .strip_prefix(") ")
+        .map(|tail| (") ", tail))
+        .or_else(|| last.text.strip_prefix(' ').map(|tail| (" ", tail)))
+        .and_then(|(lead, tail)| tail.strip_suffix(')').map(|body| (lead, body)));
+    if let Some((lead, tail)) = lead_tail {
+        let mut tree = crate::sexpr::parse(&format!("(dynamic {tail})"))?;
+        update(&mut tree)?;
+        let SExpr::List(items) = tree else {
+            unreachable!()
+        };
+        last.text = format!(
+            "{lead}{})",
+            items
+                .iter()
+                .skip(1)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) fn rebind_full_route(message: &Message, alias: &str) -> Result<Message, DynError> {
+    let Some(mut segmented) = segmented_model_text(message) else {
+        return Ok(message.clone());
+    };
+    let last = segmented
+        .parts
+        .last_mut()
+        .ok_or("Missing Full context tail")?;
+    update_full_tail(last, |tree| {
+        if let Some(selection) = tree.get_path_mut(&["evaluation-environment", "model-selection"]) {
+            selection.set_path(&["active-route"], SExpr::Atom(alias.to_owned()))?;
+        }
+        if let Some(activation) = tree.get_path_mut(&["kernel", "current-activation"]) {
+            activation.set_path(&["model"], SExpr::Atom(alias.to_owned()))?;
+        }
+        Ok(())
+    })?;
+    Ok(segmented_text_message("user", segmented)?)
+}
+
 /// Replace only Runtime-owned return data in an already compiled Context.
 /// Native receipts may be outside canonical Observations; their exact refs
 /// become known after the actual request residency has been selected. Preserve
@@ -981,30 +1032,15 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
         .parts
         .last_mut()
         .ok_or("Runtime Context has no parts")?;
-    let lead_tail = last
-        .text
-        .strip_prefix(") ")
-        .map(|tail| (") ", tail))
-        .or_else(|| last.text.strip_prefix(' ').map(|tail| (" ", tail)))
-        .and_then(|(lead, tail)| tail.strip_suffix(')').map(|body| (lead, body)));
-    if let Some((lead, tail)) = lead_tail {
-        let mut tree = crate::sexpr::parse(&format!("(dynamic {tail})"))?;
+    if update_full_tail(last, |tree| {
         *tree
             .get_path_mut(&["evaluation-environment", "session-io-return"])
             .ok_or("Runtime Context has no return slot")? = binding.expression();
-        let SExpr::List(items) = tree else {
-            unreachable!()
-        };
-        last.text = format!(
-            "{lead}{})",
-            items
-                .iter()
-                .skip(1)
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-    } else if last.text.trim_start().starts_with("(context-delta ") {
+        Ok(())
+    })? {
+        return Ok(segmented_text_message("user", segmented)?);
+    }
+    if last.text.trim_start().starts_with("(context-delta ") {
         let trimmed = last.text.trim_start();
         let mut tree = crate::sexpr::parse(trimmed)?;
         if let Some(slot) = tree.get_path_mut(&["evaluation-environment", "session-io-return"]) {
@@ -1603,7 +1639,7 @@ pub(in crate::orchestrator::orchestrator) struct ToolExecutionOptions {
     /// Provider response.
     pub(in crate::orchestrator::orchestrator) model_attempt_id: Option<String>,
     pub(in crate::orchestrator::orchestrator) provider_continuation: Option<ProviderContinuation>,
-    /// New experimental Structured ContextDelta generations persist one
+    /// Structured ContextDelta generations persist one
     /// canonical Context seed on their first assistant tool-call Event. Later
     /// Activations reuse that Event-backed seed and persist only incremental lineage steps.
     pub(in crate::orchestrator::orchestrator) prompt_cache_transport_seed:

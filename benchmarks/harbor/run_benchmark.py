@@ -49,7 +49,8 @@ PROMPT_CACHE_STRATEGIES = {
     "implicit-prefix",
     "implicit-content-boundaries",
     "implicit-message-boundaries",
-    "experimental-structured-deltas",
+    "full",
+    "delta",
     "explicit-content-boundaries",
 }
 
