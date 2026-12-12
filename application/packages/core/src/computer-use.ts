@@ -4,43 +4,110 @@ import { id } from "./model.js";
 
 const token = z.string().regex(/^[a-f0-9]{32}$/);
 const unit = z.number().finite().gte(0).lt(1);
+const point = { x: unit, y: unit };
+export const computerKeys = [
+  "enter",
+  "tab",
+  "escape",
+  "backspace",
+  "left",
+  "right",
+  "up",
+  "down",
+  "home",
+  "end",
+  "page_up",
+  "page_down",
+  "delete",
+  "space",
+  "save",
+  "select_all",
+  "undo",
+  "redo",
+  "copy",
+  "cut",
+  "paste",
+] as const;
+const coordinateIndex = z.number().int().min(0).max(0xffffffff);
+const shortcutKey = z.union([
+  z.enum([
+    "enter",
+    "tab",
+    "escape",
+    "backspace",
+    "left",
+    "right",
+    "up",
+    "down",
+    "home",
+    "end",
+    "page_up",
+    "page_down",
+    "delete",
+    "space",
+  ]),
+  z.string().regex(/^(?:[a-z0-9]|f(?:[1-9]|1[0-2])|[-=\[\]\\;',.\/`])$/),
+]);
 export const computerInput = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("click"), x: unit, y: unit }).strict(),
   z
     .object({
-      action: z.literal("scroll"),
-      x: unit,
-      y: unit,
-      delta: z.number().int().min(-4096).max(4096),
-    })
-    .strict(),
-  z
-    .object({ action: z.literal("type"), text: z.string().min(1).max(256) })
-    .strict(),
-  z
-    .object({
-      action: z.literal("key"),
-      key: z.enum([
-        "enter",
-        "tab",
-        "escape",
-        "backspace",
-        "left",
-        "right",
-        "up",
-        "down",
-        "select_all",
-        "save",
-        "undo",
+      action: z.enum([
+        "click",
+        "right_click",
+        "double_click",
+        "hover",
+        "long_press",
       ]),
+      ...point,
     })
     .strict(),
+  z
+    .object({ action: z.literal("drag"), ...point, end_x: unit, end_y: unit })
+    .strict()
+    .refine((p) => p.x !== p.end_x || p.y !== p.end_y),
+  z
+    .object({
+      action: z.enum(["scroll", "horizontal_scroll"]),
+      ...point,
+      delta: z
+        .number()
+        .int()
+        .min(-4096)
+        .max(4096)
+        .refine((n) => n !== 0),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("type"),
+      text: z
+        .string()
+        .min(1)
+        .max(256)
+        .refine((s) => !s.includes("\0")),
+    })
+    .strict(),
+  z.object({ action: z.literal("key"), key: z.enum(computerKeys) }).strict(),
+  z
+    .object({
+      action: z.literal("shortcut"),
+      key: shortcutKey,
+      modifiers: z
+        .array(z.enum(["command", "shift", "option", "control"]))
+        .min(1)
+        .max(4)
+        .refine((mods) => new Set(mods).size === mods.length),
+    })
+    .strict(),
+  z.object({ action: z.literal("focus") }).strict(),
+  z.object({ action: z.literal("menu_item"), index: coordinateIndex }).strict(),
 ]);
 export const computerCommand = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("view"),
       thumbnail: z.boolean(),
+      menu_offset: coordinateIndex.optional(),
       key: token.optional(),
     })
     .strict(),
@@ -91,6 +158,19 @@ export const computerReceipt = z.object({
     .optional(),
   width: z.number().int().positive().max(2560).optional(),
   height: z.number().int().positive().max(2560).optional(),
+  foreground: z.boolean().optional(),
+  menu: z
+    .array(
+      z.object({
+        index: coordinateIndex,
+        title: z.string().max(512),
+        enabled: z.boolean(),
+      }),
+    )
+    .max(24)
+    .optional(),
+  menu_offset: coordinateIndex.optional(),
+  menu_next: coordinateIndex.optional(),
   delivered: z.boolean().optional(),
 });
 export type ComputerCommand = z.infer<typeof computerCommand>;

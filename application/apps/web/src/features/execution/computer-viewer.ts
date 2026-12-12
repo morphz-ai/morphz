@@ -85,6 +85,10 @@ export class ComputerViewer {
   private painting = false;
   private state: ViewerState = { mine: false, busy: false };
   thumbnail = false;
+  private menuOffset = 0;
+  menuPage(offset: number) {
+    if (this.key && this.visible && !this.state.busy) this.menuOffset = offset;
+  }
   constructor(
     private readonly source: ComputerSource,
     private readonly call: Call,
@@ -111,6 +115,7 @@ export class ComputerViewer {
     this.viewer = undefined;
     this.key = undefined;
     this.sequence = 0;
+    this.menuOffset = 0;
     this.painting = false;
     if (viewer) void this.release(viewer, key);
   }
@@ -175,6 +180,9 @@ export class ComputerViewer {
           action: "view",
           key: this.key,
           thumbnail: this.thumbnail && !this.key,
+          ...(this.key && this.menuOffset
+            ? { menu_offset: this.menuOffset }
+            : {}),
         },
       });
       if (version !== this.version) return;
@@ -186,6 +194,7 @@ export class ComputerViewer {
         throw new Error("控制状态已变化，请重新连接。");
       if (!receipt.jpeg && receipt.controller === "agent")
         throw new Error("未收到窗口画面。");
+      if (!receipt.menu) this.menuOffset = 0;
       this.emit({ receipt });
       if (receipt.jpeg) {
         const delay = this.thumbnail && !this.key ? 450 : 145;
@@ -227,6 +236,7 @@ export class ComputerViewer {
         input: action,
       };
     }
+    this.menuOffset = 0;
     clearTimeout(this.timer);
     const version = ++this.version;
     this.painting = false;

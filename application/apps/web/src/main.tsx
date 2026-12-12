@@ -4,7 +4,6 @@ import { App } from "./App.js";
 import { installFocusModality } from "./ui/focus-modality.js";
 import "./styles/app.css";
 import "./styles/views.css";
-import "./styles/computer-view.css";
 import "./styles/markdown.css";
 import "./styles/reader.css";
 import "./styles/script-studio.css";

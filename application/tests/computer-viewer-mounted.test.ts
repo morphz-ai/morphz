@@ -1,35 +1,37 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { chromium } from "@playwright/test";
 import { build } from "esbuild";
 import type { ComputerRequest } from "../packages/core/src/computer-use.js";
 
 const executablePath = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
-test(
-  "the live execution entry mounts on demand, moves clear of content, and pauses on close",
-  {
-    skip: existsSync(executablePath || chromium.executablePath())
-      ? false
-      : "set MORPHZ_TEST_BROWSER_EXECUTABLE or install Playwright Chromium",
-  },
-  async (t) => {
-    const bundle = await build({
-      stdin: {
-        contents: `
+const browserGate = {
+  skip: existsSync(executablePath || chromium.executablePath())
+    ? false
+    : "set MORPHZ_TEST_BROWSER_EXECUTABLE or install Playwright Chromium",
+};
+async function mount(t: TestContext) {
+  const bundle = await build({
+    stdin: {
+      contents: `
       import { createRoot } from "react-dom/client";
-      import { ComputerStage } from "./apps/web/src/ComputerView.tsx";
+      import { ComputerStage, showComputer } from "./apps/web/src/ComputerView.tsx";
       import { ComputerViewButton } from "./apps/web/src/features/execution/ComputerViewButton.tsx";
       import "./apps/web/src/styles/tokens.css";
       import "./apps/web/src/styles/computer-view.css";
       const canvas=document.createElement("canvas");
       canvas.width=160;canvas.height=100;
+      window.showSource=(n)=>showComputer({jobId:"job"+n,target:"Mac · "+n,thread:"thread"+n,
+        scope:{projectId:"p",artifactId:null,threadId:"thread"+n}});
       const jpeg=canvas.toDataURL("image/jpeg").split(",")[1];
       Object.defineProperty(window,"documentPictureInPicture",{value:undefined});
       window.morphzDesktop={application:{async invoke(r){
         if(r.method!=="execution.computer"||r.identityGeneration!=="fixture") throw Error("unexpected operation");
         const reply=await window.invoke(r.params);
+        if(reply.delivered)document.body.dataset.delivered=r.params.command.input.action;
+        if(reply.live)document.body.dataset["views"+r.params.viewer]=String(Number(document.body.dataset["views"+r.params.viewer]??0)+1);
         return {ok:true,value:reply.live ? {...reply,jpeg} : reply};
       }}};
       const group={id:"t",depth:0,thread:{id:"t",lifecycle:"open",
@@ -45,59 +47,117 @@ test(
         </>
       );
     `,
-        resolveDir: resolve("."),
-        loader: "tsx",
-      },
-      bundle: true,
-      jsx: "automatic",
-      write: false,
-      outfile: "computer-test.js",
-    });
-    const browser = await chromium.launch({
-      headless: true,
-      executablePath: executablePath || undefined,
-    });
-    t.after(() => browser.close());
-    const page = await browser.newPage({
-      viewport: { width: 1030, height: 800 },
-    });
-    const calls: ComputerRequest[] = [];
-    const key = "a".repeat(32),
-      epoch = "b".repeat(32),
-      viewer = "c".repeat(32);
-    await page.exposeFunction("invoke", (r: ComputerRequest) => {
-      calls.push(r);
-      if (r.action === "open") return { viewer };
-      if (r.action === "close") return {};
-      const c = r.command;
-      if (c.action === "take") return { epoch, key, controller: "human" };
-      if (c.action === "pause") return { epoch, controller: "paused" };
-      if (c.action === "view")
-        return {
-          controller: c.key === key ? "human" : "agent",
-          epoch,
-          live: true,
-          width: 160,
-          height: 100,
-          frame: c.key ? "d".repeat(32) : undefined,
-          source: { app: "TextEdit", window: "mac", title: "测试文档" },
-        };
-      throw Error("unexpected delivery");
-    });
-    await page.route("https://workspace.invalid/", (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: '<!doctype html><meta charset="utf-8"><body></body>',
-      }),
+      resolveDir: resolve("."),
+      loader: "tsx",
+    },
+    bundle: true,
+    jsx: "automatic",
+    write: false,
+    outfile: "computer-test.js",
+  });
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: executablePath || undefined,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1030, height: 800 },
+  });
+  const calls: ComputerRequest[] = [];
+  const key = "a".repeat(32),
+    epoch = "b".repeat(32),
+    viewer = "c".repeat(32);
+  page.setDefaultTimeout(6000);
+  let frameId = 0;
+  let menu = false;
+  let active = true;
+  await page.exposeFunction("invoke", (r: ComputerRequest) => {
+    calls.push(r);
+    if (r.action === "open")
+      return {
+        viewer: r.jobId === "j" ? viewer : r.jobId.slice(3).padStart(32, "0"),
+      };
+    if (r.action === "close") return {};
+    const c = r.command;
+    if (c.action === "take") return { epoch, key, controller: "human" };
+    if (c.action === "pause") return { epoch, controller: "paused" };
+    if (c.action === "hand_back") return { epoch, controller: "agent" };
+    if (c.action === "input") {
+      menu = c.input.action === "right_click";
+      if (c.input.action === "focus") active = true;
+      return { delivered: true };
+    }
+    if (c.action === "view")
+      return {
+        controller: c.key === key ? "human" : "agent",
+        epoch,
+        live: true,
+        foreground: c.key ? active : undefined,
+        menu:
+          menu && c.key
+            ? [
+                { index: 0, title: "拷贝", enabled: true },
+                { index: 1, title: "粘贴", enabled: false },
+              ]
+            : undefined,
+        width: 160,
+        height: 100,
+        frame: c.key ? (++frameId).toString(16).padStart(32, "0") : undefined,
+        source: {
+          app: "TextEdit",
+          window: "mac",
+          title:
+            r.viewer === viewer ? "测试文档" : "工作文稿 " + Number(r.viewer),
+        },
+      };
+    throw Error("unexpected delivery");
+  });
+  await page.route("https://workspace.invalid/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<!doctype html><meta charset="utf-8"><body></body>',
+    }),
+  );
+  await page.goto("https://workspace.invalid/");
+  await page.addStyleTag({
+    content: bundle.outputFiles.find((f) => f.path.endsWith(".css"))!.text,
+  });
+  await page.addScriptTag({
+    content: bundle.outputFiles.find((f) => f.path.endsWith(".js"))!.text,
+  });
+  const button = page.getByRole("button", { name: "查看电脑画面" });
+  await button.waitFor();
+  const stage = page.getByRole("complementary", { name: "电脑画面" });
+  const inputs = () =>
+    calls.flatMap((r) =>
+      r.action === "send" && r.command.action === "input"
+        ? [r.command.input]
+        : [],
     );
-    await page.goto("https://workspace.invalid/");
-    await page.addStyleTag({
-      content: bundle.outputFiles.find((f) => f.path.endsWith(".css"))!.text,
-    });
-    await page.addScriptTag({
-      content: bundle.outputFiles.find((f) => f.path.endsWith(".js"))!.text,
-    });
-    const button = page.getByRole("button", { name: "查看电脑画面" });
+  return {
+    page,
+    stage,
+    button,
+    calls,
+    inputs,
+    blur: () => {
+      active = false;
+    },
+    open: (n: number) =>
+      page.evaluate(
+        (n) =>
+          (window as unknown as { showSource: (n: number) => void }).showSource(
+            n,
+          ),
+        n,
+      ),
+  };
+}
+test(
+  "the live execution entry mounts on demand, moves clear of content, and pauses on close",
+  browserGate,
+  async (t) => {
+    const { button, page, calls } = await mount(t);
     await button.waitFor();
     assert.equal(await button.count(), 1);
     assert.equal(calls.length, 0);
@@ -136,5 +196,149 @@ test(
     assert.deepEqual(events.slice(-2), ["pause", "close"]);
     assert.equal(events.includes("hand_back"), false);
     assert.equal(events.includes("input"), false);
+  },
+);
+
+test(
+  "native gestures dispatch once to the acknowledged controller, and never from watch mode",
+  browserGate,
+  async (t) => {
+    const { stage, page, button, inputs, blur } = await mount(t);
+    const delivered = (action: string) =>
+      page.waitForFunction(
+        (action) => document.body.dataset.delivered === action,
+        action,
+      );
+    await button.click();
+    const image = stage.locator("img");
+    await image.dblclick();
+    assert.equal(inputs().length, 0);
+    blur();
+    await stage.getByRole("button", { name: "接管" }).click();
+    await stage.getByRole("button", { name: "切到前台" }).click();
+    await stage.getByRole("textbox").waitFor();
+    await image.evaluate((el: HTMLImageElement) => el.decode());
+    await image.dblclick();
+    await delivered("double_click");
+    await image.click({ button: "right" });
+    const menu = stage.getByRole("group", { name: "窗口菜单" });
+    await menu.waitFor();
+    assert.equal(
+      await menu.getByRole("button", { name: "粘贴" }).isDisabled(),
+      true,
+    );
+    await menu.getByRole("button", { name: "拷贝" }).click();
+    await menu.waitFor({ state: "detached" });
+    const box = (await image.boundingBox())!;
+    const x = box.x + box.width / 2,
+      y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y + 35, { steps: 5 });
+    await page.mouse.up();
+    await delivered("drag");
+    await image.focus();
+    await page.keyboard.press("Meta+Shift+z");
+    await delivered("shortcut");
+    await page.mouse.move(x + 10, y + 10);
+    await page.mouse.wheel(80, 0);
+    await delivered("horizontal_scroll");
+    await page.mouse.click(x, y, { delay: 600 });
+    await delivered("long_press");
+    await page.mouse.click(x, y);
+    await delivered("click");
+    await page.mouse.move(x + 20, y + 20);
+    await delivered("hover");
+    assert.deepEqual(
+      inputs().map((i) => i.action),
+      [
+        "focus",
+        "double_click",
+        "right_click",
+        "menu_item",
+        "drag",
+        "shortcut",
+        "horizontal_scroll",
+        "long_press",
+        "click",
+        "hover",
+      ],
+    );
+    assert.deepEqual(inputs()[3], { action: "menu_item", index: 0 });
+    assert.deepEqual(inputs()[5], {
+      action: "shortcut",
+      key: "z",
+      modifiers: ["command", "shift"],
+    });
+    const drag = inputs()[4];
+    assert.ok(
+      drag?.action === "drag" && drag.end_x > drag.x && drag.end_y > drag.y,
+    );
+    await page.mouse.down();
+    await page.mouse.move(box.x - 2, box.y - 2);
+    await page.mouse.up();
+    await page.mouse.click(x, y);
+    await stage.getByRole("button", { name: "交还" }).click();
+    await stage.getByText("由 Agent 控制").waitFor();
+    await page.waitForTimeout(380);
+    assert.equal(
+      inputs().length,
+      10,
+      "outside drag and pending click must not reach the node",
+    );
+  },
+);
+
+test(
+  "eight tasks share the stage, hidden views are silent, and reopening a task brings it into view",
+  browserGate,
+  async (t) => {
+    const { page, stage, calls, open } = await mount(t);
+    await page.setViewportSize({ width: 1540, height: 900 });
+    await page.waitForFunction(
+      () =>
+        typeof (window as { showSource?: unknown }).showSource === "function",
+    );
+    for (let n = 1; n <= 8; n++) await open(n);
+    await stage.getByText("工作文稿 8", { exact: true }).waitFor();
+    const tiles = stage.locator(".computer-tile");
+    assert.equal(await tiles.count(), 8);
+    assert.equal(await stage.getByText(/请先关闭一个/).count(), 0);
+    await page.setViewportSize({ width: 380, height: 580 });
+    await open(8);
+    await tiles.last().locator("img").waitFor();
+    await page.waitForFunction(
+      () => !document.querySelector(".computer-tile:first-child img"),
+    );
+    const views = (n: number) =>
+      calls.filter(
+        (r) =>
+          r.action === "send" &&
+          Number(r.viewer) === n &&
+          r.command.action === "view",
+      ).length;
+    const first = views(1),
+      last = views(8);
+    await page.waitForFunction(
+      (last) =>
+        Number(document.body.dataset["views" + "8".padStart(32, "0")]) > last,
+      last,
+    );
+    assert.equal(views(1), first);
+    assert.ok(views(8) > last);
+    await open(1);
+    await tiles.first().locator("img").waitFor();
+    await page.waitForFunction(
+      () => !document.querySelector(".computer-tile:last-child img"),
+    );
+    assert.equal(await tiles.count(), 8);
+    assert.ok(views(1) > first);
+    await tiles.first().getByRole("button", { name: "放大画面" }).click();
+    await page.waitForFunction(
+      () => document.querySelectorAll(".computer-stage img").length === 1,
+    );
+    assert.equal(await stage.locator("img").count(), 1);
+    await tiles.first().getByRole("button", { name: "缩小画面" }).click();
+    await tiles.first().locator("img").waitFor();
   },
 );

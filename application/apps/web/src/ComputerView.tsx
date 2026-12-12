@@ -1,10 +1,5 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-  type WheelEvent as ReactWheelEvent,
-} from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
+import { Button, Input } from "./components/ui/index.js";
 import { createPortal } from "react-dom";
 import {
   ArrowUp,
@@ -20,10 +15,11 @@ import type { ComputerInput } from "../../../packages/core/src/computer-use.js";
 import {
   ComputerViewer,
   connectViewer,
-  windowPoint,
   type ComputerSource,
   type ViewerState,
 } from "./features/execution/computer-viewer.js";
+
+import { listenComputerGestures } from "./features/execution/computer-gestures.js";
 
 const pictures = new EventTarget();
 export function showComputer(source: ComputerSource) {
@@ -138,7 +134,7 @@ export function ComputerStage({ identity }: { identity: string }) {
   const [sources, setSources] = useState<ComputerSource[]>([]);
   const [external, setExternal] = useState<Window | null>(null);
   const [solo, setSolo] = useState<string>();
-  const [notice, setNotice] = useState("");
+  const [reveal, setReveal] = useState<ComputerSource>();
   const popup = useRef<Promise<Window | null> | null>(null);
   useEffect(() => {
     let live = true;
@@ -160,20 +156,20 @@ export function ComputerStage({ identity }: { identity: string }) {
             setSources([]);
             setExternal(null);
             setSolo(undefined);
-            setNotice("");
+            setReveal(undefined);
           },
           { once: true },
         );
       } else await popup.current;
       if (!live) return;
       setSolo(undefined);
+      setReveal(source);
       setSources((prev) => {
         const existing = prev.find((s) => s.thread === source.thread);
         if (existing) {
           if (existing.jobId === source.jobId) return prev;
           return prev.map((item) => (item === existing ? source : item));
         }
-        if (prev.length >= 4) return prev;
         return [...prev, source];
       });
     };
@@ -185,21 +181,24 @@ export function ComputerStage({ identity }: { identity: string }) {
       popup.current = null;
     };
   }, []);
-  useEffect(() => {
-    if (sources.length < 4) return;
-    const overflow = (event: Event) => {
-      if (
-        !sources.some(
-          (s) =>
-            s.thread === (event as CustomEvent<ComputerSource>).detail.thread,
-        )
-      )
-        setNotice("已打开四个画面，请先关闭一个。");
-    };
-    pictures.addEventListener("view", overflow);
-    return () => pictures.removeEventListener("view", overflow);
-  }, [sources]);
   const position = useInlinePosition(!external && sources.length > 0);
+  // Opening another task is an explicit request to see it. Scroll within
+  // the picture only and let IntersectionObserver suspend off-screen tiles.
+  useLayoutEffect(() => {
+    const stage = position.current;
+    if (!stage || !reveal || solo) return;
+    const target = stage.children[
+      sources.findIndex((s) => s.thread === reveal.thread)
+    ] as HTMLElement | undefined;
+    if (!target) return;
+    if (target.offsetTop < stage.scrollTop) stage.scrollTop = target.offsetTop;
+    else if (
+      target.offsetTop + target.offsetHeight >
+      stage.scrollTop + stage.clientHeight
+    )
+      stage.scrollTop =
+        target.offsetTop + target.offsetHeight - stage.clientHeight;
+  }, [reveal, solo, external]);
   if (!sources.length) return null;
   const host = external ?? window;
   const surface = (
@@ -212,7 +211,6 @@ export function ComputerStage({ identity }: { identity: string }) {
       data-multiple={sources.length > 1 && !solo}
       data-expanded={!!solo}
     >
-      {notice && <div role="status">{notice}</div>}
       {sources.map((source) => (
         <ComputerTile
           key={source.jobId}
@@ -232,7 +230,7 @@ export function ComputerStage({ identity }: { identity: string }) {
               items.filter((item) => item.thread !== source.thread),
             );
             setSolo(undefined);
-            setNotice("");
+            setReveal(undefined);
             if (sources.length === 1) {
               popup.current = null;
               setExternal(null);
@@ -268,7 +266,9 @@ function ComputerTile({
   const [state, setState] = useState<ViewerState>({ mine: false, busy: false });
   const [text, setText] = useState("");
   const connection = useRef<ComputerViewer | null>(null);
-  const tile = useRef<HTMLElement>(null);
+  const pixels = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const anchor = useRef<{ x: number; y: number } | undefined>(undefined);
   const image = useRef<HTMLImageElement>(null);
   const decoded = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -289,17 +289,21 @@ function ComputerTile({
   useEffect(() => {
     const stream = connection.current!;
     const doc = host.document;
-    let visible = !hidden;
+    let visible = false;
     const update = () => stream.setVisible(!doc.hidden && !hidden && visible);
     const pause = () => stream.setVisible(false);
     const Observer = (host as Window & typeof globalThis).IntersectionObserver;
     const intersection = Observer
-      ? new Observer(([entry]) => {
-          visible = !!entry?.isIntersecting;
-          update();
-        })
+      ? new Observer(
+          ([entry]) => {
+            visible = !!entry?.isIntersecting && entry.intersectionRatio > 0;
+            update();
+          },
+          { threshold: [0, 0.001] },
+        )
       : null;
-    if (tile.current) intersection?.observe(tile.current);
+    if (!intersection) visible = true;
+    if (pixels.current) intersection?.observe(pixels.current);
     doc.addEventListener("visibilitychange", update);
     host.addEventListener("pagehide", pause);
     update();
@@ -313,8 +317,12 @@ function ComputerTile({
   const url = frame?.jpeg ? "data:image/jpeg;base64," + frame.jpeg : undefined;
   useEffect(() => {
     const img = image.current;
-    decoded.current = undefined;
-    if (!img || !url || !frame?.frame) return;
+    // The prior decoded image is still on screen while its replacement
+    // decodes. A lock change, hidden tile or lost frame clears it immediately.
+    if (!img || !url || !frame?.frame || !mine || hidden) {
+      decoded.current = undefined;
+      return;
+    }
     let active = true;
     void img
       .decode()
@@ -325,7 +333,7 @@ function ComputerTile({
     return () => {
       active = false;
     };
-  }, [url, frame?.frame]);
+  }, [url, frame?.frame, mine, hidden]);
   const status = frame?.controller;
   const stopped = status === "stopped";
   const available = !!frame?.frame && mine && !busy;
@@ -333,25 +341,69 @@ function ComputerTile({
     input: ComputerInput | "take" | "hand_back" | "stop",
     token?: string,
   ) => connection.current?.control(input, token);
-  const pointer = (
-    event:
-      ReactMouseEvent<HTMLImageElement> | ReactWheelEvent<HTMLImageElement>,
-  ) => {
-    if (!available || !decoded.current || !frame?.width || !frame.height)
-      return;
-    const point = windowPoint(
-      event.currentTarget.getBoundingClientRect(),
-      { width: frame.width, height: frame.height },
-      event.clientX,
-      event.clientY,
+  const foreground = frame?.foreground !== false;
+  const interactive = mine && !hidden && foreground && !!url;
+  const hasMenu = !!(
+    frame?.menu?.length ||
+    frame?.menu_offset ||
+    frame?.menu_next
+  );
+  useEffect(() => {
+    const img = image.current;
+    if (!interactive || !img || hasMenu) return;
+    return listenComputerGestures(
+      img,
+      () => decoded.current,
+      (input, token) => {
+        if (input.action === "right_click" || input.action === "long_press")
+          anchor.current = { x: input.x, y: input.y };
+        return (
+          connection.current?.control(input, token) ?? Promise.resolve(false)
+        );
+      },
     );
-    if (!point) return;
-    if ("deltaY" in event) {
-      const delta = Math.max(-4096, Math.min(4096, Math.round(-event.deltaY)));
-      if (delta)
-        void control({ action: "scroll", ...point, delta }, decoded.current);
-    } else void control({ action: "click", ...point }, decoded.current);
-  };
+  }, [interactive, hasMenu, identity, source]);
+  useLayoutEffect(() => {
+    const panel = menu.current,
+      area = pixels.current;
+    if (!hasMenu || !panel || !area) return;
+    const place = () => {
+      const w = area.clientWidth,
+        h = area.clientHeight;
+      const aspect = (frame?.width || w) / (frame?.height || h || 1);
+      const dx = Math.min(w, h * aspect),
+        dy = Math.min(h, w / aspect);
+      const origin = anchor.current;
+      const x = origin ? (w - dx) / 2 + dx * origin.x : w / 2;
+      const y = origin ? (h - dy) / 2 + dy * origin.y : h / 2;
+      const align = (pos: number, span: number, menuSize: number) => {
+        const ahead = pos + 4,
+          behind = pos - menuSize - 4;
+        return Math.max(
+          4,
+          Math.min(
+            span - menuSize - 4,
+            ahead + menuSize + 4 <= span
+              ? ahead
+              : behind >= 4
+                ? behind
+                : pos - menuSize / 2,
+          ),
+        );
+      };
+      panel.style.left = align(x, w, panel.offsetWidth) + "px";
+      panel.style.top = align(y, h, panel.offsetHeight) + "px";
+    };
+    place();
+    panel.scrollTop = 0;
+    panel
+      .querySelector<HTMLButtonElement>("button:enabled")
+      ?.focus({ preventScroll: true });
+    const resize = new ResizeObserver(place);
+    resize.observe(panel);
+    resize.observe(area);
+    return () => resize.disconnect();
+  }, [hasMenu, frame?.menu_offset, frame?.width, frame?.height]);
   const title = frame?.source?.title || frame?.source?.app || source.target;
   const label = error
     ? "已断开"
@@ -371,7 +423,6 @@ function ComputerTile({
   return (
     <section
       hidden={hidden}
-      ref={tile}
       className="computer-tile"
       aria-label={source.target}
       data-mine={mine}
@@ -383,50 +434,128 @@ function ComputerTile({
           <small title={source.target}>{source.target}</small>
         )}
         {expand && (
-          <button
+          <Button
+            variant="ghost"
+            size="icon-sm"
             type="button"
             aria-label={expanded ? "缩小画面" : "放大画面"}
             onClick={expand}
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
-          </button>
+          </Button>
         )}
-        <button
+        <Button
+          variant="ghost"
+          size="icon-sm"
           type="button"
           title={mine ? "关闭并暂停控制" : "关闭画面"}
           aria-label={mine ? "关闭并暂停控制" : "关闭画面"}
           onClick={close}
         >
           <X />
-        </button>
+        </Button>
       </header>
-      <div className="computer-pixels">
+      <div ref={pixels} className="computer-pixels">
         {url ? (
           <img
             ref={image}
             src={url}
             alt={title}
             draggable={false}
-            onClick={pointer}
-            onWheel={pointer}
+            onClick={mine && hasMenu ? () => key("escape") : undefined}
+            tabIndex={interactive && !hasMenu ? 0 : undefined}
+            aria-description={
+              interactive
+                ? "单击、双击、右键或拖动，聚焦后可使用快捷键"
+                : undefined
+            }
           />
         ) : (
           <div role="status">
             {error ?? (status === "paused" ? "接管后可继续操作" : label)}
             {(error || status === "human") && (
-              <button
+              <Button
+                variant="ghost"
+                size="sm"
                 type="button"
                 onClick={() => void connection.current?.open()}
               >
                 <RotateCcw />
                 重新连接
-              </button>
+              </Button>
             )}
           </div>
         )}
+        {mine && foreground && hasMenu && (
+          <div
+            ref={menu}
+            className="computer-context"
+            role="group"
+            aria-label="窗口菜单"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                key("escape");
+              }
+            }}
+          >
+            {!!frame?.menu_offset && (
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                onClick={() =>
+                  connection.current?.menuPage(
+                    Math.max(0, (frame.menu_offset ?? 0) - 24),
+                  )
+                }
+              >
+                上一页
+              </Button>
+            )}
+            {frame?.menu?.map((item) => (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-auto justify-start whitespace-normal"
+                key={item.index}
+                type="button"
+                disabled={!item.enabled || !available}
+                onClick={() =>
+                  void control(
+                    { action: "menu_item", index: item.index },
+                    frame.frame,
+                  )
+                }
+              >
+                {item.title}
+              </Button>
+            ))}
+            {frame?.menu_next !== undefined && (
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                onClick={() => connection.current?.menuPage(frame.menu_next!)}
+              >
+                下一页
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              disabled={!available}
+              onClick={() => key("escape")}
+            >
+              收起菜单
+            </Button>
+          </div>
+        )}
       </div>
-      {mine && (
+      {mine && foreground && (
         <form
+          inert={hasMenu}
           onSubmit={async (event) => {
             event.preventDefault();
             if (!text || !available) return;
@@ -435,7 +564,7 @@ function ComputerTile({
               setText((t) => (t === value ? "" : t));
           }}
         >
-          <input
+          <Input
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={256}
@@ -456,27 +585,33 @@ function ComputerTile({
               }
             }}
           />
-          <button
+          <Button
+            variant="ghost"
+            size="icon-sm"
             type="submit"
             aria-label="输入文字"
             disabled={!text || !available}
           >
             <ArrowUp />
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
             type="button"
             onClick={() => key("select_all")}
             disabled={!available}
           >
             全选
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
             type="button"
             onClick={() => key("save")}
             disabled={!available}
           >
             保存
-          </button>
+          </Button>
         </form>
       )}
       <footer>
@@ -484,9 +619,23 @@ function ComputerTile({
           <i />
           {label}
         </span>
+        {mine && !foreground && (
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            className="computer-activate"
+            disabled={!available}
+            onClick={() => void control({ action: "focus" })}
+          >
+            切到前台
+          </Button>
+        )}
         {frame?.epoch && !stopped && (
           <>
-            <button
+            <Button
+              variant="ghost"
+              size="icon-sm"
               type="button"
               className="computer-stop"
               aria-label="停止窗口控制"
@@ -495,9 +644,10 @@ function ComputerTile({
               onClick={() => void control("stop")}
             >
               <Square />
-            </button>
+            </Button>
             {status !== "human" || mine ? (
-              <button
+              <Button
+                unstyled
                 type="button"
                 className="computer-handoff"
                 disabled={busy}
@@ -505,7 +655,7 @@ function ComputerTile({
               >
                 {mine ? <RotateCcw /> : <Hand />}
                 {mine ? "交还" : "接管"}
-              </button>
+              </Button>
             ) : null}
           </>
         )}

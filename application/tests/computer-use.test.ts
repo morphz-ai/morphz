@@ -385,3 +385,37 @@ test("the native floating picture accepts exactly one armed, blank child from it
   );
   assert.equal(options().action, "deny");
 });
+
+test("takeover gestures stay inside the displayed image, and cannot read the OS clipboard", () => {
+  const valid = (input: unknown) =>
+    computerRequest.safeParse({
+      action: "send",
+      viewer,
+      command: { action: "input", frame, key, sequence: 1, input },
+    }).success;
+  for (const action of ["double_click", "right_click", "hover", "long_press"]) {
+    assert.equal(valid({ action, x: 0.4, y: 0.5 }), true);
+    assert.equal(valid({ action, x: 0.4, y: 1 }), false);
+  }
+  const drag = { action: "drag", x: 0, y: 0, end_x: 0.2, end_y: 0.3 };
+  assert.equal(valid(drag), true);
+  assert.equal(valid({ ...drag, end_x: -0.1 }), false);
+  assert.equal(valid({ ...drag, end_x: 0, end_y: 0 }), false);
+  assert.equal(valid({ action: "menu_item", index: 0 }), true);
+  assert.equal(valid({ action: "menu_item", index: -1 }), false);
+  assert.equal(
+    valid({ action: "shortcut", key: "z", modifiers: ["command", "shift"] }),
+    true,
+  );
+  for (const input of [
+    { action: "horizontal_scroll", x: 0.4, y: 0.3, delta: 0 },
+    { action: "shortcut", key: "z", modifiers: ["command", "command"] },
+    { action: "shortcut", key: "z", modifiers: ["unknown"] },
+    { action: "shortcut", key: "delete_all", modifiers: ["command"] },
+    { action: "clipboard_read" },
+    { action: "clipboard_write", text: "s" },
+    { action: "launch", bundle_id: "com.apple.TextEdit" },
+    { action: "focus", window: "other" },
+  ])
+    assert.equal(valid(input), false, JSON.stringify(input));
+});

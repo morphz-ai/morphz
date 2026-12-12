@@ -1,3 +1,5 @@
+@import "./computer-view.css";
+
 @layer components {
   /* =========================================================================
      macOS Studio Shell: Neutral Shell + Inset Floating Center Canvas
