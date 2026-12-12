@@ -108,7 +108,10 @@ import {
 } from "../../core/src/session-target-files.js";
 import { workInputRequest } from "./session-io.js";
 import { executionFilesSchema } from "../../core/src/execution-files.js";
-import { channelOriginSchema } from "../../core/src/channels.js";
+import {
+  channelOriginSchema,
+  type ChannelKind,
+} from "../../core/src/channels.js";
 import { scriptGenerationSchema } from "../../core/src/script-studio.js";
 import { internalModelOutput } from "../../core/src/model-publication.js";
 import {
@@ -2764,6 +2767,8 @@ export class RuntimeBridge {
     scope: {
       projectId: string;
       conversationId: string;
+      accountId: string;
+      channel: ChannelKind;
       initialCursor?: number;
     },
     access: AccessContext,
@@ -2772,6 +2777,7 @@ export class RuntimeBridge {
         sessionId: string;
         rootId: string;
         inputId: string | null;
+        origin: "im" | "morphz_ui";
         text: string;
       }) => void | Promise<void>;
       onFinalOutput: (output: {
@@ -2790,6 +2796,7 @@ export class RuntimeBridge {
         sequence: number;
         rootId: string;
         inputId: string | null;
+        origin: "im" | "morphz_ui";
       }) => void | Promise<void>;
     },
     onError?: (error: unknown) => void,
@@ -2812,7 +2819,11 @@ export class RuntimeBridge {
     const seenSequences = new Set<number>();
     let serialQueue = Promise.resolve();
 
-    type RootMeta = { inputId: string | null; origin: "im" | "morphz_ui" };
+    type RootMeta = {
+      inputId: string | null;
+      origin: "im" | "morphz_ui";
+    } | null;
+    const sessionOutput: RootMeta = { inputId: null, origin: "morphz_ui" };
     const roots = new Map<string, Promise<RootMeta>>();
     const cacheRoot = (rootId: string, promise: Promise<RootMeta>) => {
       roots.delete(rootId);
@@ -2822,7 +2833,7 @@ export class RuntimeBridge {
         roots.delete(oldest);
       }
     };
-    const parseRootMeta = (event: RuntimeEvent): RootMeta | null => {
+    const parseRootMeta = (event: RuntimeEvent): RootMeta => {
       const inputId = payloadString(event, "client_message_id");
       if (!inputId) return null;
       const source = platformSourceFromRuntimeRoot(
@@ -2831,22 +2842,92 @@ export class RuntimeBridge {
         inputId,
         (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
       );
-      if (!source) return null;
+      if (
+        !source ||
+        source.projectId !== scope.projectId ||
+        source.conversationId !== scope.conversationId ||
+        source.author.principalId !== access.principalId ||
+        (source.channelOrigin &&
+          (source.channelOrigin.accountId !== scope.accountId ||
+            source.channelOrigin.channel !== scope.channel))
+      )
+        return null;
       return {
         inputId,
         origin: source.channelOrigin ? "im" : "morphz_ui",
       };
     };
-    const resolveRootMeta = (rootId: string): Promise<RootMeta> => {
+    // A delivery root is synthetic. Only classify it as an IM response if
+    // every covered result has an authenticated input on this account.
+    const deliveryMeta = async (root: RuntimeEvent): Promise<RootMeta> => {
+      const ids = root.payload.result_event_ids;
+      const covers = root.payload.covers ?? root.payload.completed_thread_ids;
+      // Bound point reads to Runtime's default delivery snapshot size.
+      if (
+        !Array.isArray(ids) ||
+        !Array.isArray(covers) ||
+        !ids.length ||
+        ids.length !== covers.length ||
+        ids.length > 64
+      )
+        return sessionOutput;
+      let first: RootMeta = null;
+      for (const [index, id] of ids.entries()) {
+        if (typeof id !== "string" || !id || id.length > 256) return null;
+        const { event, input_event } = z
+          .object({ event: eventSchema, input_event: eventSchema.nullable() })
+          .parse(
+            await this.request(
+              `/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(id)}`,
+              "GET",
+              undefined,
+              access,
+              undefined,
+            ),
+          );
+        if (
+          event.id !== id ||
+          event.payload.session_id !== sessionId ||
+          typeof covers[index] !== "string" ||
+          !covers[index] ||
+          event.payload.thread_id !== covers[index]
+        )
+          return null;
+        if (!input_event) return sessionOutput;
+        const meta = parseRootMeta(input_event);
+        if (!meta) return null;
+        if (meta.origin !== "im") return sessionOutput;
+        first ??= meta;
+      }
+      return ids.length === 1 ? first : { inputId: null, origin: "im" };
+    };
+    const resolveRootMeta = (
+      rootId: string,
+      terminal = false,
+    ): Promise<RootMeta> => {
       const cached = roots.get(rootId);
       if (cached) {
         cacheRoot(rootId, cached);
+        // A stream may have raced the durable input. Retry a miss once for
+        // the final event, not on every delta.
+        if (terminal)
+          return cached.then((meta) => {
+            if (meta && meta !== sessionOutput) return meta;
+            if (roots.get(rootId) === cached) roots.delete(rootId);
+            return resolveRootMeta(rootId);
+          });
         return cached;
       }
       const lookup = this.platformOutputRoot(sessionId, rootId, access)
         .then(async (root): Promise<RootMeta> => {
-          const direct = root && parseRootMeta(root);
-          if (direct) return direct;
+          if (root) {
+            if (root.id !== rootId || root.payload.session_id !== sessionId)
+              return null;
+            if (root.payload.thread_kind === "delivery")
+              return deliveryMeta(root);
+            if (["chat/user_message", "chat/steering"].includes(root.topic))
+              return parseRootMeta(root);
+          }
           const raw = await this.request(
             `/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(rootId)}/source`,
             "GET",
@@ -2857,10 +2938,12 @@ export class RuntimeBridge {
           const { input_event } = z
             .object({ input_event: eventSchema.nullable() })
             .parse(raw);
-          const resolved = input_event ? parseRootMeta(input_event) : null;
-          return resolved ?? { inputId: null, origin: "im" };
+          return input_event ? parseRootMeta(input_event) : sessionOutput;
         })
-        .catch((): RootMeta => ({ inputId: null, origin: "im" }));
+        .catch((error) => {
+          if (!closed) onError?.(error);
+          return null;
+        });
       cacheRoot(rootId, lookup);
       return lookup;
     };
@@ -2897,10 +2980,9 @@ export class RuntimeBridge {
           ? "error"
           : null;
       const visibility = raw.payload.model_output_visibility;
+      if (visibility !== undefined && visibility !== "public") return;
       const isRelevantChannelEvent =
-        event.topic === "runtime/approval_requested" ||
-        (kind !== null &&
-          !(typeof visibility === "string" && visibility !== "public"));
+        event.topic === "runtime/approval_requested" || kind !== null;
       if (typeof raw.sequence !== "number" || !Number.isFinite(raw.sequence)) {
         // Real Runtime process-local EventBus pushes live WS frames with `sequence`
         // omitted before/around SQL sequence assignment. Pull durable sequenced events
@@ -2926,9 +3008,10 @@ export class RuntimeBridge {
         serialQueue = serialQueue
           .then(async () => {
             if (closed) return;
-            const meta = await resolveRootMeta(rootId);
-            if (closed) return;
+            const meta = await resolveRootMeta(rootId, true);
+            if (closed || !meta) return;
             await handlers.onApprovalRequired?.({
+              origin: meta.origin,
               sessionId,
               eventId: event.id,
               sequence: seq,
@@ -2941,7 +3024,6 @@ export class RuntimeBridge {
       }
 
       if (!kind) return;
-      if (typeof visibility === "string" && visibility !== "public") return;
 
       const text = strVal(
         raw.payload.text ??
@@ -2960,8 +3042,8 @@ export class RuntimeBridge {
       serialQueue = serialQueue
         .then(async () => {
           if (closed) return;
-          const meta = await resolveRootMeta(rootId);
-          if (closed) return;
+          const meta = await resolveRootMeta(rootId, true);
+          if (closed || !meta) return;
           lastHandledSequence = Math.max(lastHandledSequence, seq);
           await handlers.onFinalOutput({
             sessionId,
@@ -3013,25 +3095,18 @@ export class RuntimeBridge {
                 continue;
               const rootId = msg.rootId;
               if (!rootId) continue;
-              const cachedPromise = roots.get(rootId);
-              if (cachedPromise) {
-                void cachedPromise.then((meta) => {
-                  if (!closed)
-                    void handlers.onStreamDelta?.({
-                      sessionId,
-                      rootId,
-                      inputId: meta.inputId,
-                      text: msg.text,
-                    });
-                });
-              } else {
-                void handlers.onStreamDelta({
-                  sessionId,
-                  rootId,
-                  inputId: msg.inputId,
-                  text: msg.text,
-                });
-              }
+              void resolveRootMeta(rootId)
+                .then((meta) => {
+                  if (closed || !meta) return;
+                  return handlers.onStreamDelta?.({
+                    sessionId,
+                    rootId,
+                    inputId: meta.inputId,
+                    origin: meta.origin,
+                    text: msg.text,
+                  });
+                })
+                .catch((error) => onError?.(error));
             }
           },
           url: this.config.url,
@@ -3145,7 +3220,7 @@ export class RuntimeBridge {
         .object({ events: z.array(eventSchema) })
         .parse(
           await this.request(
-            `/api/sessions/${encodeURIComponent(sessionId)}/events?after_sequence=${afterSequence}&limit=10`,
+            `/api/sessions/${encodeURIComponent(sessionId)}/events?after_sequence=${afterSequence}&limit=1`,
             "GET",
             undefined,
             access,
@@ -3153,7 +3228,9 @@ export class RuntimeBridge {
           ),
         );
       const match = data.events.find((e) => e.sequence === sequence);
-      if (!match) return null;
+      if (!match || match.payload.session_id !== sessionId) return null;
+      const visibility = match.payload.model_output_visibility;
+      if (visibility !== undefined && visibility !== "public") return null;
       const kind: "reply" | "error" | null = [
         "chat/reply",
         "chat/outbound_message",

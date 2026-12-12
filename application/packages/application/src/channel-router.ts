@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { constants, realpathSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { basename, sep } from "node:path";
 import { ApplicationUnavailable } from "../../core/src/application-api.js";
 import {
@@ -49,7 +50,49 @@ const MAX_INBOUND_ATTACHMENTS = 8;
 const MAX_INBOUND_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const DEFAULT_RETRY_DELAYS_MS = [2000, 6000, 15000] as const;
 
-const STREAMING_CHANNELS = new Set<ChannelKind>(["feishu", "wecom", "dingtalk"]);
+// The gateway's size hint can be absent or stale. Even if a staged file
+// grows while being read, never allocate or read beyond the verified size.
+async function readStagedAttachment(path: string): Promise<Buffer | null> {
+  const file = await open(
+    path,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const before = await file.stat();
+    if (
+      !before.isFile() ||
+      !before.size ||
+      before.size > MAX_INBOUND_ATTACHMENT_BYTES
+    )
+      return null;
+    const bytes = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (!bytesRead) return null;
+      offset += bytesRead;
+    }
+    const after = await file.stat();
+    return before.size === after.size && before.mtimeMs === after.mtimeMs
+      ? bytes
+      : null;
+  } finally {
+    await file.close();
+  }
+}
+
+const STREAMING_CHANNELS = new Set<ChannelKind>([
+  "feishu",
+  "wecom",
+  "dingtalk",
+]);
 const TYPING_CHANNELS = new Set<ChannelKind>(["wechat", "telegram", "discord"]);
 
 const CHANNEL_DISPLAY_TITLES: Record<ChannelKind, string> = {
@@ -70,8 +113,6 @@ type ActiveLoginEntry = {
   snapshot: ChannelLoginSnapshot;
   finalizing?: Promise<void>;
   accountId?: string;
-  claimCode?: string | null;
-  claimExpiresAt?: string | null;
   createdAt: number;
 };
 
@@ -83,6 +124,7 @@ type ClaimCacheEntry = {
 };
 
 type StreamThrottleEntry = {
+  origin: ChannelDeliveryView["origin"];
   lastSentAt: number;
   lastLen: number;
   latestText: string;
@@ -184,9 +226,10 @@ export class ChannelRouter {
       return;
     }
     this.stayRunning = true;
+    const recoveryCutoff = new Date().toISOString();
     await this.ensureGatewayAndEvents();
     await this.startRunnableAccountsAndListeners();
-    await this.recoverPendingDeliveries();
+    await this.recoverPendingDeliveries(recoveryCutoff);
   }
 
   async handleSupervisorReady(): Promise<void> {
@@ -316,13 +359,13 @@ export class ChannelRouter {
     assertActive: () => void = () => {},
   ): Promise<ChannelAccountView> {
     const req = channelAccountUpdateRequestSchema.parse(raw);
-    const updated = await this.options.human.withSession(
+    const { replayed, ...updated } = await this.options.human.withSession(
       access,
       assertActive,
       (actor) =>
         this.options.platform.updateChannelAccountSettings(actor, req),
     );
-    if (req.paused !== undefined) {
+    if (!replayed && req.paused !== undefined) {
       if (req.paused) {
         this.disposeRuntimeListener(updated.accountId);
         if (this.options.supervisor.isRunning()) {
@@ -365,11 +408,12 @@ export class ChannelRouter {
     assertActive: () => void = () => {},
   ) {
     const req = channelAccountDeleteRequestSchema.parse(raw);
-    const result = await this.options.human.withSession(
+    const { replayed, ...result } = await this.options.human.withSession(
       access,
       assertActive,
       (actor) => this.options.platform.deleteChannelAccount(actor, req),
     );
+    if (replayed) return result;
     this.pendingClaimCodes.delete(result.accountId);
     this.clearClaimHintsForAccount(result.accountId);
     this.disposeRuntimeListener(result.accountId);
@@ -431,7 +475,7 @@ export class ChannelRouter {
     const code = String(randomInt(100000, 1000000));
     const expiresAtMs = Date.now() + CLAIM_TTL_MS;
     const expiresAtIso = new Date(expiresAtMs).toISOString();
-    const updated = await this.options.human.withSession(
+    const { account: updated, rotated } = await this.options.human.withSession(
       access,
       assertActive,
       (actor) =>
@@ -441,6 +485,7 @@ export class ChannelRouter {
           claimExpiresAt: expiresAtIso,
         }),
     );
+    if (!rotated) return this.enrichClaimCode(updated);
     this.pendingClaimCodes.set(updated.accountId, {
       ownerPrincipalId: access.principalId,
       code,
@@ -511,7 +556,7 @@ export class ChannelRouter {
         ) &&
         (!entry.finalizing || entry.accountId)
       ) {
-        return entry.snapshot;
+        return this.mergeConfirmedFields(entry.snapshot, entry);
       }
       const rawSnap = await this.options.supervisor.getLogin(req.loginId);
       entry.snapshot = this.mergeConfirmedFields(
@@ -625,7 +670,10 @@ export class ChannelRouter {
         throw new DomainError("not_found", "投递记录不存在。");
       if (delivery.direction !== "outbound")
         throw new DomainError("invalid", "仅支持重推出站消息。");
-      if (delivery.state === "delivered") return delivery;
+      if (!this.belongsToSession(account, delivery))
+        throw new DomainError("not_found", "投递记录不存在。");
+      if (delivery.state !== "failed" && delivery.state !== "quarantined")
+        return delivery;
 
       let text: string | null =
         this.deliveryTextCache.get(delivery.deliveryId)?.text ?? null;
@@ -643,13 +691,12 @@ export class ChannelRouter {
           "未能从 Runtime 读取原回复内容。",
         );
 
-      await this.options.platform.updateChannelDeliveryStateInternal(
+      const claimed = await this.options.platform.claimChannelRetryInternal(
         this.options.tenantId,
-        delivery.deliveryId,
-        { state: "pending", errorClass: null },
+        delivery,
+        { actor, commandId: req.commandId },
       );
-
-      await this.dispatchOutboundToGateway(
+      if (claimed) await this.dispatchOutboundToGateway(
         account,
         delivery.deliveryId,
         account.ownerPeerId,
@@ -699,10 +746,12 @@ export class ChannelRouter {
   private enrichClaimCode(account: ChannelAccountView): ChannelAccountView {
     if (account.ownerPeerId) return { ...account, claimCode: null };
     const cached = this.pendingClaimCodes.get(account.accountId);
-    if (!cached || Date.now() > cached.expiresAtMs) {
+    if (!cached || Date.now() >= cached.expiresAtMs) {
       if (cached) this.pendingClaimCodes.delete(account.accountId);
       return { ...account, claimCode: null };
     }
+    if (cached.expiresAtIso !== account.claimExpiresAt)
+      return { ...account, claimCode: null };
     return {
       ...account,
       claimCode: cached.code,
@@ -784,13 +833,20 @@ export class ChannelRouter {
     entry: ActiveLoginEntry,
   ): ChannelLoginSnapshot {
     if (next.status !== "confirmed" || !entry.accountId) return next;
+    const pending = this.pendingClaimCodes.get(entry.accountId);
+    const current =
+      pending &&
+      pending.ownerPrincipalId === entry.ownerPrincipalId &&
+      pending.expiresAtMs > Date.now()
+        ? pending
+        : null;
     return {
       ...next,
       accountId: entry.accountId,
       conversationId: entry.snapshot.conversationId,
       projectId: entry.snapshot.projectId,
-      claimCode: entry.claimCode ?? null,
-      claimExpiresAt: entry.claimExpiresAt ?? null,
+      claimCode: current?.code ?? null,
+      claimExpiresAt: current?.expiresAtIso ?? null,
     };
   }
 
@@ -856,8 +912,7 @@ export class ChannelRouter {
 
   private async startRunnableAccountsAndListeners(): Promise<void> {
     let cursor: string | undefined;
-    for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
-      if (this.stopped) return;
+    while (!this.stopped) {
       const page = await this.options.platform.listRunnableChannelAccounts(
         this.options.tenantId,
         { limit: 50, afterAccountId: cursor },
@@ -884,13 +939,12 @@ export class ChannelRouter {
     }
   }
 
-  private async recoverPendingDeliveries(): Promise<void> {
+  private async recoverPendingDeliveries(startedAt: string): Promise<void> {
     let after: { updatedAt: string; deliveryId: string } | undefined;
-    for (let pageIndex = 0; pageIndex < 10; pageIndex++) {
-      if (this.stopped) return;
+    while (!this.stopped) {
       const page = await this.options.platform.listPendingChannelDeliveries(
         this.options.tenantId,
-        { limit: 50, after },
+        { limit: 50, after, through: startedAt },
       );
       for (const item of page.deliveries) {
         if (this.stopped) return;
@@ -905,9 +959,8 @@ export class ChannelRouter {
         const accounts = await this.findAccountByIdInternal(item.accountId);
         if (
           !accounts ||
-          accounts.status === "paused" ||
-          !accounts.ownerPeerId ||
-          !accounts.autoReply
+          !this.belongsToSession(accounts, item) ||
+          !this.canAutoSend(accounts, item.origin)
         ) {
           continue;
         }
@@ -942,6 +995,8 @@ export class ChannelRouter {
             item.replyToMessageId,
             null,
             false,
+            item.origin,
+            item,
           );
         } catch (err) {
           this.options.onError?.(err, `recoverPendingDeliveries:${item.deliveryId}`);
@@ -956,6 +1011,51 @@ export class ChannelRouter {
     return this.options.platform.getChannelAccountInternal(
       this.options.tenantId,
       accountId,
+    );
+  }
+
+  private belongsToSession(
+    account: ChannelAccountView,
+    delivery: ChannelDeliveryView,
+  ) {
+    return (
+      delivery.accountId === account.accountId &&
+      delivery.peerId === account.ownerPeerId &&
+      delivery.runtimeSessionId ===
+        this.options.runtime.channelSessionId(
+          account.projectId,
+          account.conversationId,
+        )
+    );
+  }
+
+  private canAutoSend(
+    account: ChannelAccountView,
+    origin: ChannelDeliveryView["origin"],
+  ): boolean {
+    return (
+      !this.stopped &&
+      account.status !== "paused" &&
+      !!account.ownerPeerId &&
+      account.autoReply &&
+      (origin === "im" || account.syncUiReplies)
+    );
+  }
+
+  private async stillAllowed(
+    account: ChannelAccountView,
+    origin: ChannelDeliveryView["origin"],
+  ) {
+    const live = await this.findAccountByIdInternal(account.accountId);
+    if (
+      !live ||
+      live.ownerPeerId !== account.ownerPeerId ||
+      !this.canAutoSend(live, origin)
+    )
+      return false;
+    const access = this.options.resolveOwnerAccess(live.ownerPrincipalId);
+    return (
+      !!access && (await this.options.humanIsCurrent(access)) && !this.stopped
     );
   }
 
@@ -1098,6 +1198,11 @@ export class ChannelRouter {
         },
       );
 
+      if (account.ownerPeerId) {
+        ownerPeerId = account.ownerPeerId;
+        claimCode = null;
+        claimExpiresAt = null;
+      }
       if (claimCode && claimExpiresAt) {
         this.pendingClaimCodes.set(account.accountId, {
           ownerPrincipalId: entry.ownerPrincipalId,
@@ -1110,8 +1215,6 @@ export class ChannelRouter {
       }
 
       entry.accountId = account.accountId;
-      entry.claimCode = claimCode;
-      entry.claimExpiresAt = claimExpiresAt;
       entry.snapshot = {
         ...entry.snapshot,
         status: "confirmed",
@@ -1345,11 +1448,8 @@ export class ChannelRouter {
             this.diagnostics.rejectedAttachments += 1;
             continue;
           }
-          const bytes = readFileSync(resolvedAttPath);
-          if (
-            bytes.byteLength === 0 ||
-            bytes.byteLength > MAX_INBOUND_ATTACHMENT_BYTES
-          ) {
+          const bytes = await readStagedAttachment(resolvedAttPath);
+          if (!bytes) {
             this.diagnostics.rejectedAttachments += 1;
             continue;
           }
@@ -1486,38 +1586,29 @@ export class ChannelRouter {
 
       const dispose = await this.options.runtime.observeChannelSession(
         {
+          accountId: account.accountId,
+          channel: account.channel,
           projectId: account.projectId,
           conversationId: account.conversationId,
           ...(latestSeq !== null ? { initialCursor: latestSeq } : {}),
         },
         ownerAccess,
         {
-          onStreamDelta: async (delta) => {
-            if (this.stopped) return;
-            if (!STREAMING_CHANNELS.has(account.channel)) return;
-            const liveAccount =
-              await this.options.platform.findActiveChannelAccountByConversationInternal(
-                this.options.tenantId,
-                account.conversationId,
-              );
-            if (
-              !liveAccount ||
-              liveAccount.status === "paused" ||
-              !liveAccount.autoReply ||
-              !liveAccount.ownerPeerId
-            ) {
-              return;
-            }
-            const meta = delta.inputId
-              ? this.inputReplyMeta.get(delta.inputId)
-              : undefined;
-            this.scheduleStreamProgressChunk(
-              liveAccount,
-              delta.rootId,
-              delta.text,
-              meta?.replyTurnId ?? null,
-            );
-          },
+          onStreamDelta: STREAMING_CHANNELS.has(account.channel)
+            ? (delta) => {
+                if (this.stopped) return;
+                const meta = delta.inputId
+                  ? this.inputReplyMeta.get(delta.inputId)
+                  : undefined;
+                this.scheduleStreamProgressChunk(
+                  account,
+                  delta.origin,
+                  delta.rootId,
+                  delta.text,
+                  meta?.replyTurnId ?? null,
+                );
+              }
+            : undefined,
           onFinalOutput: async (output) => {
             if (this.stopped) return;
             await this.finishStreamThrottle(account.accountId, output.rootId);
@@ -1528,13 +1619,10 @@ export class ChannelRouter {
               );
             if (
               !liveAccount ||
-              liveAccount.status === "paused" ||
+              liveAccount.accountId !== account.accountId ||
               !liveAccount.ownerPeerId ||
-              !liveAccount.autoReply
+              !this.canAutoSend(liveAccount, output.origin)
             ) {
-              return;
-            }
-            if (output.origin === "morphz_ui" && !liveAccount.syncUiReplies) {
               return;
             }
             let replyToMessageId: string | null = null;
@@ -1581,6 +1669,7 @@ export class ChannelRouter {
               replyToMessageId,
               STREAMING_CHANNELS.has(liveAccount.channel) ? output.rootId : null,
               false,
+              output.origin,
             );
           },
           onApprovalRequired: async (approval) => {
@@ -1594,9 +1683,10 @@ export class ChannelRouter {
               );
             if (
               !liveAccount ||
-              liveAccount.status === "paused" ||
+              liveAccount.accountId !== account.accountId ||
               !liveAccount.ownerPeerId ||
-              !liveAccount.autoReply
+              !this.canAutoSend(liveAccount, approval.origin) ||
+              !(await this.options.humanIsCurrent(ownerAccess))
             ) {
               return;
             }
@@ -1684,6 +1774,7 @@ export class ChannelRouter {
 
   private scheduleStreamProgressChunk(
     account: ChannelAccountView,
+    origin: ChannelDeliveryView["origin"],
     rootId: string,
     text: string,
     replyToMessageId: string | null,
@@ -1700,6 +1791,7 @@ export class ChannelRouter {
         this.streamThrottles.delete(oldestKey);
       }
       entry = {
+        origin,
         lastSentAt: 0,
         lastLen: 0,
         latestText: text,
@@ -1719,7 +1811,7 @@ export class ChannelRouter {
       const cur = this.streamThrottles.get(key);
       if (!cur || this.stopped || this.completedStreamRoots.has(key)) return;
       cur.timer = null;
-      if (!cur.account.ownerPeerId || cur.latestText.length === cur.lastLen) {
+      if (cur.latestText.length === cur.lastLen) {
         return;
       }
       cur.lastSentAt = Date.now();
@@ -1731,12 +1823,23 @@ export class ChannelRouter {
       cur.inFlight = cur.inFlight
         .catch(() => {})
         .then(async () => {
-          if (this.stopped || this.completedStreamRoots.has(key)) return;
+          const live = await this.findAccountByIdInternal(
+            accountSnapshot.accountId,
+          );
+          if (!live?.ownerPeerId || !this.canAutoSend(live, cur.origin)) return;
+          const access = this.options.resolveOwnerAccess(live.ownerPrincipalId);
+          if (
+            !access ||
+            !(await this.options.humanIsCurrent(access)) ||
+            this.stopped ||
+            this.streamThrottles.get(key) !== cur
+          )
+            return;
           await this.options.supervisor.deliverOutbound({
             delivery_id: `prog_${randomUUID().slice(0, 12)}`,
             channel: accountSnapshot.channel,
             external_account_id: accountSnapshot.externalAccountId,
-            peer_id: accountSnapshot.ownerPeerId!,
+            peer_id: live.ownerPeerId,
             chat_kind: "dm",
             mode: "progress_chunk",
             text: chunkText,
@@ -1776,7 +1879,26 @@ export class ChannelRouter {
     replyToMessageId: string | null,
     threadKey: string | null,
     rethrowOnFailure: boolean,
+    autoOrigin?: ChannelDeliveryView["origin"],
+    recovery?: ChannelDeliveryView,
   ): Promise<void> {
+    if (this.stopped) return;
+    if (autoOrigin && !(await this.stillAllowed(account, autoOrigin))) return;
+    if (recovery) {
+      // Runtime may have been slow enough for an earlier send to settle.
+      const live = await this.options.platform.findChannelDeliveryInternal(
+        this.options.tenantId,
+        deliveryId,
+      );
+      if (
+        this.stopped ||
+        !live ||
+        live.state !== recovery.state ||
+        live.attemptCount !== recovery.attemptCount ||
+        live.updatedAt !== recovery.updatedAt
+      )
+        return;
+    }
     this.deliveryTextCache.set(deliveryId, {
       text,
       account,
@@ -1894,6 +2016,13 @@ export class ChannelRouter {
   private async handleDeliveryReceipt(
     receipt: Extract<GatewaySseEvent, { type: "delivery_receipt" }>,
   ): Promise<void> {
+    if (
+      !receipt.delivery_id ||
+      !receipt.external_account_id ||
+      !channelKindSchema.safeParse(receipt.channel).success ||
+      !["delivered", "quarantined", "retryable_failed"].includes(receipt.status)
+    )
+      return;
     const state =
       receipt.status === "delivered"
         ? "delivered"
@@ -1906,16 +2035,17 @@ export class ChannelRouter {
         receipt.delivery_id,
         {
           state,
+          gateway: {
+            channel: receipt.channel,
+            externalAccountId: receipt.external_account_id,
+          },
           errorClass: receipt.reason_class ?? null,
           incrementAttempt: receipt.status === "retryable_failed",
         },
       );
     if (!updated) return;
 
-    const ownerPrincipalId =
-      this.deliveryTextCache.get(receipt.delivery_id)?.account
-        ? await this.ownerOfAccount(updated.accountId)
-        : await this.ownerOfAccount(updated.accountId);
+    const ownerPrincipalId = await this.ownerOfAccount(updated.accountId);
 
     if (ownerPrincipalId) {
       this.broadcastToOwner(ownerPrincipalId, {
@@ -1964,13 +2094,21 @@ export class ChannelRouter {
               this.options.tenantId,
               receipt.delivery_id,
             );
-          if (!delivery || delivery.state !== "failed") return;
-          const account = await this.findAccountByIdInternal(delivery.accountId);
+          if (
+            !delivery ||
+            delivery.state !== "failed" ||
+            delivery.attemptCount !== updated.attemptCount
+          )
+            return;
+          const account = await this.findAccountByIdInternal(
+            delivery.accountId,
+          );
           if (
             !account ||
             account.status === "paused" ||
             !account.ownerPeerId ||
-            !account.autoReply
+            !this.belongsToSession(account, delivery) ||
+            !this.canAutoSend(account, delivery.origin)
           ) {
             return;
           }
@@ -1991,6 +2129,14 @@ export class ChannelRouter {
             }
           }
           if (!text) return;
+          if (
+            this.stopped ||
+            !(await this.options.platform.claimChannelRetryInternal(
+              this.options.tenantId,
+              delivery,
+            ))
+          )
+            return;
           await this.dispatchOutboundToGateway(
             account,
             delivery.deliveryId,
@@ -2000,6 +2146,7 @@ export class ChannelRouter {
             delivery.replyToMessageId,
             null,
             false,
+            delivery.origin,
           );
         } catch (err) {
           this.options.onError?.(err, `retryTimer:${receipt.delivery_id}`);

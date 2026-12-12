@@ -15110,9 +15110,18 @@ export class PlatformStore {
       if (this.backend.kind === "postgres")
         await q.all(
           "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) AS locked",
-          [
-            `${actor.tenantId}:channel:${actor.principalId}:${channel}:${request.externalAccountId}`,
-          ],
+          [`${actor.tenantId}:channel:${channel}:${request.externalAccountId}`],
+        );
+      // Inbound gateway frames carry no Platform owner. A shared external
+      // account must not resolve to an arbitrary conversation in this tenant.
+      const owners = await q.all<{ owner_principal_id: string }>(
+        `SELECT owner_principal_id FROM channel_accounts WHERE tenant_id=? AND channel=? AND external_account_id=? AND deleted_at IS NULL LIMIT 2${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+        [actor.tenantId, channel, request.externalAccountId],
+      );
+      if (owners.some((row) => row.owner_principal_id !== actor.principalId))
+        throw new PlatformStorageError(
+          "conflict",
+          "该外部通道账号已经绑定到其他用户。",
         );
       let ownerIdentityId: string | null = null;
       if (request.ownerPeerId) {
@@ -15386,7 +15395,7 @@ export class PlatformStore {
           created_at: string;
           updated_at: string;
         }>(
-          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE OF a" : ""}`,
           [tenantId, request.accountId],
         )
       )[0];
@@ -15546,7 +15555,7 @@ export class PlatformStore {
           created_at: string;
           updated_at: string;
         }>(
-          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE OF a" : ""}`,
           [actor.tenantId, request.accountId],
         )
       )[0];
@@ -15654,7 +15663,7 @@ export class PlatformStore {
       claimExpiresAt: string;
       now?: string;
     },
-  ): Promise<ChannelAccountView> {
+  ): Promise<{ account: ChannelAccountView; rotated: boolean }> {
     const actor = await this.authorize(access);
     if (actor.kind !== "human")
       throw new PlatformStorageError("forbidden", "只有用户可以刷新认领码。");
@@ -15701,15 +15710,19 @@ export class PlatformStore {
           created_at: string;
           updated_at: string;
         }>(
-          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE OF a" : ""}`,
           [actor.tenantId, request.accountId],
         )
       )[0];
       if (!row || row.owner_principal_id !== actor.principalId)
         throw new PlatformStorageError("forbidden", "无权操作这个消息通道。");
-      if (earlier) return this.formatChannelAccountRow(row);
+      if (earlier)
+        return { account: this.formatChannelAccountRow(row), rotated: false };
       if (row.owner_peer_id)
-        throw new PlatformStorageError("conflict", "该通道账号已完成本人认领。");
+        throw new PlatformStorageError(
+          "conflict",
+          "该通道账号已完成本人认领。",
+        );
       const currentRevision = safeInteger(row.revision, "通道修订");
       if (currentRevision !== request.expectedRevision)
         throw new PlatformStorageError(
@@ -15738,13 +15751,16 @@ export class PlatformStore {
         row.account_id,
         now,
       );
-      return this.formatChannelAccountRow({
-        ...row,
-        claim_code_hash: claimCodeHash,
-        claim_expires_at: request.claimExpiresAt,
-        revision: nextRevision,
-        updated_at: now,
-      });
+      return {
+        account: this.formatChannelAccountRow({
+          ...row,
+          claim_code_hash: claimCodeHash,
+          claim_expires_at: request.claimExpiresAt,
+          revision: nextRevision,
+          updated_at: now,
+        }),
+        rotated: true,
+      };
     });
   }
 
@@ -15864,7 +15880,7 @@ export class PlatformStore {
       paused?: boolean;
       now?: string;
     },
-  ): Promise<ChannelAccountView> {
+  ): Promise<ChannelAccountView & { replayed: boolean }> {
     const actor = await this.authorize(access);
     if (actor.kind !== "human")
       throw new PlatformStorageError("forbidden", "只有用户可以修改通道设置。");
@@ -15901,13 +15917,14 @@ export class PlatformStore {
             owner_principal_id: string;
           }
         >(
-          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL",
+          `SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.account_id=? AND a.deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE OF a" : ""}`,
           [actor.tenantId, request.accountId],
         )
       )[0];
       if (!row || row.owner_principal_id !== actor.principalId)
         throw new PlatformStorageError("forbidden", "无权修改这个消息通道。");
-      if (earlier) return this.formatChannelAccountRow(row);
+      if (earlier)
+        return { ...this.formatChannelAccountRow(row), replayed: true };
       const currentRevision = safeInteger(row.revision, "通道修订");
       if (currentRevision !== request.expectedRevision)
         throw new PlatformStorageError(
@@ -15966,15 +15983,18 @@ export class PlatformStore {
         row.account_id,
         now,
       );
-      return this.formatChannelAccountRow({
-        ...row,
-        display_name: nextDisplayName,
-        auto_reply: nextAutoReply,
-        sync_ui_replies: nextSyncUi,
-        status: nextStatus,
-        revision: nextRevision,
-        updated_at: now,
-      });
+      return {
+        ...this.formatChannelAccountRow({
+          ...row,
+          display_name: nextDisplayName,
+          auto_reply: nextAutoReply,
+          sync_ui_replies: nextSyncUi,
+          status: nextStatus,
+          revision: nextRevision,
+          updated_at: now,
+        }),
+        replayed: false,
+      };
     });
   }
 
@@ -15992,6 +16012,7 @@ export class PlatformStore {
     channel: ChannelKind;
     externalAccountId: string;
     deleted: boolean;
+    replayed: boolean;
   }> {
     const actor = await this.authorize(access);
     if (actor.kind !== "human")
@@ -16024,7 +16045,7 @@ export class PlatformStore {
           revision: number | string;
           deleted_at: string | null;
         }>(
-          "SELECT account_id,owner_principal_id,channel,external_account_id,conversation_id,revision,deleted_at FROM channel_accounts WHERE tenant_id=? AND account_id=?",
+          `SELECT account_id,owner_principal_id,channel,external_account_id,conversation_id,revision,deleted_at FROM channel_accounts WHERE tenant_id=? AND account_id=?${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
           [actor.tenantId, request.accountId],
         )
       )[0];
@@ -16036,6 +16057,7 @@ export class PlatformStore {
           channel: row.channel as ChannelKind,
           externalAccountId: row.external_account_id,
           deleted: true,
+          replayed: true,
         };
       }
       if (row.deleted_at !== null)
@@ -16059,8 +16081,15 @@ export class PlatformStore {
         [now, actor.tenantId, row.account_id],
       );
       await q.change(
-        "UPDATE principal_identities SET revoked_at=?,updated_at=? WHERE tenant_id=? AND provider_kind=? AND provider_account_id=? AND revoked_at IS NULL",
-        [now, now, actor.tenantId, row.channel, row.external_account_id],
+        "UPDATE principal_identities SET revoked_at=?,updated_at=? WHERE tenant_id=? AND platform_principal_id=? AND provider_kind=? AND provider_account_id=? AND revoked_at IS NULL",
+        [
+          now,
+          now,
+          actor.tenantId,
+          actor.principalId,
+          row.channel,
+          row.external_account_id,
+        ],
       );
       await this.receipt(
         q,
@@ -16076,6 +16105,7 @@ export class PlatformStore {
         channel: row.channel as ChannelKind,
         externalAccountId: row.external_account_id,
         deleted: true,
+        replayed: false,
       };
     });
   }
@@ -16381,16 +16411,20 @@ export class PlatformStore {
     channelKindSchema.parse(channel);
     requireBoundedText(externalAccountId, "外部通道账号标识");
     return this.transaction(async (q) => {
-      const row = (
-        await q.all<
-          Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
-            owner_principal_id: string;
-          }
-        >(
-          "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.channel=? AND a.external_account_id=? AND a.deleted_at IS NULL LIMIT 1",
-          [tenantId, channel, externalAccountId],
-        )
-      )[0];
+      const rows = await q.all<
+        Parameters<PlatformStore["formatChannelAccountRow"]>[0] & {
+          owner_principal_id: string;
+        }
+      >(
+        "SELECT a.*, c.project_id FROM channel_accounts a JOIN conversations c ON c.tenant_id=a.tenant_id AND c.conversation_id=a.conversation_id WHERE a.tenant_id=? AND a.channel=? AND a.external_account_id=? AND a.deleted_at IS NULL LIMIT 2",
+        [tenantId, channel, externalAccountId],
+      );
+      if (rows.length > 1)
+        throw new PlatformStorageError(
+          "conflict",
+          "该外部通道账号已经绑定到其他用户。",
+        );
+      const row = rows[0];
       if (!row) return null;
       return {
         ...this.formatChannelAccountRow(row),
@@ -16480,7 +16514,7 @@ export class PlatformStore {
           status: string;
           last_error: string | null;
         }>(
-          "SELECT owner_principal_id,channel,status,last_error FROM channel_accounts WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL",
+          `SELECT owner_principal_id,channel,status,last_error FROM channel_accounts WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
           [tenantId, accountId],
         )
       )[0];
@@ -16723,12 +16757,81 @@ export class PlatformStore {
     });
   }
 
-  /** Host-only: update outbound delivery settlement from gateway receipts or retry scheduling. */
+  /** Claim one failed delivery before dispatch so the timer and a manual retry
+   * cannot both send it. A replayed Human command never starts another attempt. */
+  async claimChannelRetryInternal(
+    tenantId: string,
+    delivery: ChannelDeliveryView,
+    manual?: { actor: PlatformActor; commandId: string },
+  ): Promise<boolean> {
+    const actor = manual ? await this.authorize(manual.actor) : null;
+    if (manual && (actor?.kind !== "human" || actor.tenantId !== tenantId))
+      throw new PlatformStorageError("forbidden", "无权操作这个消息通道。");
+    const { accountId, deliveryId, peerId, attemptCount } = delivery;
+    const op = "retry-channel-delivery";
+    const hash = fingerprint({
+      actor: actor?.principalId ?? null,
+      op,
+      accountId,
+      deliveryId,
+    });
+    return this.transaction(async (q) => {
+      if (
+        manual &&
+        actor &&
+        (await this.replay(q, actor, manual.commandId, hash))
+      )
+        return false;
+      const current = (
+        await q.all<{
+          owner_principal_id: string;
+          owner_peer_id: string | null;
+          auto_reply: number | string;
+          sync_ui_replies: number | string;
+        }>(
+          `SELECT owner_principal_id,owner_peer_id,auto_reply,sync_ui_replies FROM channel_accounts WHERE tenant_id=? AND account_id=? AND deleted_at IS NULL AND status<>'paused'${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
+          [tenantId, accountId],
+        )
+      )[0];
+      if (
+        !current ||
+        !peerId ||
+        current.owner_peer_id !== peerId ||
+        (actor && current.owner_principal_id !== actor.principalId) ||
+        (!manual &&
+          (!Number(current.auto_reply) ||
+            (delivery.origin !== "im" && !Number(current.sync_ui_replies))))
+      )
+        return false;
+      const now = new Date().toISOString();
+      const changed = await q.change(
+        `UPDATE channel_deliveries SET state='pending',error_class=NULL,updated_at=? WHERE tenant_id=? AND account_id=? AND delivery_id=? AND direction='outbound' AND peer_id=? AND attempt_count=? AND state ${manual ? "IN ('failed','quarantined')" : "='failed'"}`,
+        [now, tenantId, accountId, deliveryId, peerId, attemptCount],
+      );
+      if (changed !== 1) return false;
+      if (manual && actor)
+        await this.receipt(
+          q,
+          actor,
+          manual.commandId,
+          hash,
+          op,
+          deliveryId,
+          now,
+          null,
+          false,
+        );
+      return true;
+    });
+  }
+
+  /** Host-only: update outbound delivery settlement from gateway receipts. */
   async updateChannelDeliveryStateInternal(
     tenantId: string,
     deliveryId: string,
     update: {
       state: ChannelDeliveryState;
+      gateway?: { channel: ChannelKind; externalAccountId: string };
       errorClass?: string | null;
       incrementAttempt?: boolean;
       now?: string;
@@ -16760,12 +16863,29 @@ export class PlatformStore {
           runtime_event_seq: number | string | null;
           attempt_count: number | string;
           error_class: string | null;
+          state: ChannelDeliveryState;
         }>(
-          "SELECT account_id,runtime_input_id,runtime_event_seq,attempt_count,error_class FROM channel_deliveries WHERE tenant_id=? AND delivery_id=?",
-          [tenantId, deliveryId],
+          `SELECT d.account_id,d.runtime_input_id,d.runtime_event_seq,d.attempt_count,d.error_class,d.state
+           FROM channel_deliveries d WHERE d.tenant_id=? AND d.delivery_id=? AND d.direction='outbound'
+           ${update.gateway ? "AND EXISTS (SELECT 1 FROM channel_accounts a WHERE a.tenant_id=d.tenant_id AND a.account_id=d.account_id AND a.channel=? AND a.external_account_id=?)" : ""}
+           ${this.backend.kind === "postgres" ? "FOR UPDATE OF d" : ""}`,
+          [
+            tenantId,
+            deliveryId,
+            ...(update.gateway
+              ? [update.gateway.channel, update.gateway.externalAccountId]
+              : []),
+          ],
         )
       )[0];
-      if (!current) return null;
+      if (
+        !current ||
+        current.state === "delivered" ||
+        current.state === update.state ||
+        update.state === "pending" ||
+        (current.state === "quarantined" && update.state !== "delivered")
+      )
+        return null;
       const nextAttempts =
         safeInteger(current.attempt_count, "投递次数") +
         (update.incrementAttempt ? 1 : 0);
@@ -16835,6 +16955,7 @@ export class PlatformStore {
     options: {
       limit?: number;
       after?: { updatedAt: string; deliveryId: string };
+      through?: string;
     } = {},
   ): Promise<{
     deliveries: ChannelDeliveryView[];
@@ -16850,12 +16971,13 @@ export class PlatformStore {
     if (options.after) {
       requireIsoTimestamp(options.after.updatedAt, "游标时间");
       requireBoundedText(options.after.deliveryId, "游标投递标识", 128);
-      cursor = " AND (updated_at>? OR (updated_at=? AND delivery_id>?))";
-      values.push(
-        options.after.updatedAt,
-        options.after.updatedAt,
-        options.after.deliveryId,
-      );
+      cursor = " AND (updated_at,delivery_id)>(?,?)";
+      values.push(options.after.updatedAt, options.after.deliveryId);
+    }
+    if (options.through) {
+      requireIsoTimestamp(options.through, "时间戳");
+      cursor += " AND updated_at<=?";
+      values.push(options.through);
     }
     values.push(limit + 1);
     return this.transaction(async (q) => {

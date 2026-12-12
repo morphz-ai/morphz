@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
@@ -626,7 +627,22 @@ class MockMorphzRuntime {
         return;
       }
 
-      const eventIdMatch = /^\/api\/sessions\/([^/]+)\/events\/([^/]+)$/.exec(path);
+      const sourceMatch =
+        /^\/api\/sessions\/([^/]+)\/turns\/([^/]+)\/source$/.exec(path);
+      if (method === "GET" && sourceMatch) {
+        const sess = this.sessions.get(decodeURIComponent(sourceMatch[1]!));
+        const input = sess?.events.find(
+          (e) =>
+            e.id === decodeURIComponent(sourceMatch[2]!) &&
+            e.topic === "chat/user_message",
+        );
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ input_event: input ?? null }));
+        return;
+      }
+      const eventIdMatch = /^\/api\/sessions\/([^/]+)\/events\/([^/]+)$/.exec(
+        path,
+      );
       if (method === "GET" && eventIdMatch) {
         const sess = this.sessions.get(decodeURIComponent(eventIdMatch[1]!));
         const evId = decodeURIComponent(eventIdMatch[2]!);
@@ -637,7 +653,12 @@ class MockMorphzRuntime {
           return;
         }
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ event: found }));
+        const root =
+          (found.payload as Record<string, unknown>).root_turn_id ?? found.id;
+        const input = sess?.events.find(
+          (e) => e.id === root && e.topic === "chat/user_message",
+        );
+        res.end(JSON.stringify({ event: found, input_event: input ?? null }));
         return;
       }
 
@@ -649,10 +670,15 @@ class MockMorphzRuntime {
           res.end(JSON.stringify({ error: "not_found" }));
           return;
         }
-        const afterSeq = Number(reqUrl.searchParams.get("after_sequence") ?? "NaN");
+        const afterSeq = Number(
+          reqUrl.searchParams.get("after_sequence") ?? "NaN",
+        );
         if (Number.isFinite(afterSeq)) {
           this.eventsAfterSeqRequests += 1;
-          const events = sess.events.filter((e) => Number(e.sequence) > afterSeq);
+          const limit = Number(reqUrl.searchParams.get("limit") ?? 100);
+          const events = sess.events
+            .filter((e) => Number(e.sequence) > afterSeq)
+            .slice(0, limit);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ events }));
           return;
@@ -752,6 +778,42 @@ class MockMorphzRuntime {
     for (const res of sess.ioClients) {
       res.write(`event: output.delta\ndata: ${JSON.stringify(draft)}\n\n`);
     }
+  }
+
+  emitFastDelivery(
+    sessionId: string,
+    inputEventId: string,
+    text: string,
+    resultThreadId = "thread_1",
+  ) {
+    const sess = this.sessions.get(sessionId)!;
+    const resultId = randomUUID();
+    const deliveryId = randomUUID();
+    this.emitSessionEvent(sess, {
+      id: resultId,
+      timestamp: new Date().toISOString(),
+      sequence: ++sess.seq,
+      topic: "runtime/thread_result",
+      payload: {
+        session_id: sessionId,
+        thread_id: resultThreadId,
+        root_turn_id: inputEventId,
+      },
+    });
+    this.emitSessionEvent(sess, {
+      id: deliveryId,
+      timestamp: new Date().toISOString(),
+      sequence: ++sess.seq,
+      topic: "chat/reply",
+      payload: {
+        session_id: sessionId,
+        root_turn_id: deliveryId,
+        thread_kind: "delivery",
+        covers: ["thread_1"],
+        result_event_ids: [resultId],
+        text,
+      },
+    });
   }
 
   emitFinalReply(sessionId: string, rootTurnId: string, text: string): number {
@@ -1145,6 +1207,28 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
     );
 
     // Owner sends `/bind <code>` -> claimed atomically, acked to IM, NOT sent to Runtime!
+    const beforeRotate = await agentBinding.channels.getAccount(localAccess, {
+      accountId: tgLogin.accountId,
+    });
+    const rotate = {
+      commandId: randomUUID(),
+      accountId: tgLogin.accountId,
+      expectedRevision: beforeRotate!.revision,
+    };
+    const fresh = await agentBinding.channels.regenerateClaimCode(
+      localAccess,
+      rotate,
+    );
+    const replay = await agentBinding.channels.regenerateClaimCode(
+      localAccess,
+      rotate,
+    );
+    assert.ok(fresh.claimCode);
+    assert.equal(replay.claimCode, fresh.claimCode);
+    assert.equal(replay.claimExpiresAt, fresh.claimExpiresAt);
+    const loginStatus = () =>
+      agentBinding.channels.getLogin(localAccess, { loginId: tgLogin.loginId });
+    assert.equal((await loginStatus()).claimCode, fresh.claimCode);
     gateway.pushEvent("inbound_message", {
       type: "inbound_message",
       channel: "telegram",
@@ -1154,7 +1238,7 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
       peer_id: "777777",
       peer_name: "OwnerTG",
       channel_principal: "chan:telegram:tg_123456:dm:777777",
-      text: `/bind ${tgLogin.claimCode}`,
+      text: `/bind ${replay.claimCode}`,
       attachments: [],
       can_stream: false,
       reply_turn_id: "turn_bind",
@@ -1167,6 +1251,7 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
           e.ownerPeerId === "777777",
       ),
     );
+    assert.equal((await loginStatus()).claimCode, null);
     assert.equal(runtimeMock.receivedMessages.length, 0);
     assert.ok(
       gateway.outbounds.some(
@@ -1215,6 +1300,9 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
     mkdirSync(attStageDir, { recursive: true });
     const attFile = join(attStageDir, "hello.txt");
     writeFileSync(attFile, "hello from IM attachment");
+    const oversizedFile = join(attStageDir, "oversized.txt");
+    writeFileSync(oversizedFile, "");
+    truncateSync(oversizedFile, 21 * 1024 * 1024);
 
     const tgAccount = channelAccountViewSchema.parse(
       await client.call(
@@ -1252,13 +1340,19 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
           size_bytes: 10,
           path: outsideSecretFile,
         },
+        {
+          filename: "oversized.txt",
+          mime: "text/plain",
+          size_bytes: 1,
+          path: oversizedFile,
+        },
       ],
       can_stream: false,
       reply_turn_id: "turn_real_1",
     };
     gateway.pushEvent("inbound_message", inboundPayload);
     await waitFor(() => runtimeMock.receivedMessages.length === 1);
-    assert.equal(agentBinding.channels.diagnostics.rejectedAttachments, 1);
+    assert.equal(agentBinding.channels.diagnostics.rejectedAttachments, 2);
     assert.equal(runtimeMock.stagedAttachments.size, 1);
 
     // Trusted Gateway X-Morphz-Principal asserted cleanly
@@ -1414,6 +1508,69 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
     );
     assert.ok(feishuOutbounds[1]!.thread_key);
 
+    const privateChannel = channelAccountViewSchema.parse(
+      await client.call(
+        "channels.update",
+        {
+          commandId: randomUUID(),
+          accountId: feishuAcc.accountId,
+          expectedRevision: feishuAcc.revision,
+          syncUiReplies: false,
+        },
+        { identityGeneration: csrfToken },
+      ),
+    );
+    assert.equal(privateChannel.syncUiReplies, false);
+    const privateStart = gateway.outbounds.length;
+    await client.call(
+      "platform.message",
+      {
+        commandId: randomUUID(),
+        operation: {
+          type: "record-input",
+          projectId: privateChannel.projectId,
+          conversationId: privateChannel.conversationId,
+          artifactId: null,
+          artifactRevision: null,
+          targetActantId: "morphz-agent",
+          selection: "",
+          body: "仅保存在端内",
+        },
+      },
+      { identityGeneration: csrfToken },
+    );
+    await waitFor(() => runtimeMock.receivedMessages.length === 3);
+    const privateRoot = runtimeMock.receivedMessages[2]!.eventId;
+    runtimeMock.emitStreamDraft(feishuSessId, privateRoot, "private-draft");
+    runtimeMock.emitApprovalRequested(feishuSessId, privateRoot);
+    runtimeMock.emitFinalReply(feishuSessId, fsInputId, "after-draft");
+    await waitFor(() =>
+      gateway.outbounds.some((o) => o.text === "after-draft"),
+    );
+    runtimeMock.emitFinalReply(feishuSessId, privateRoot, "private-final");
+    runtimeMock.emitFinalReply(
+      feishuSessId,
+      "missing-origin",
+      "unknown-origin",
+    );
+    runtimeMock.emitFastDelivery(feishuSessId, privateRoot, "private-delivery");
+    runtimeMock.emitFastDelivery(
+      feishuSessId,
+      fsInputId,
+      "unrelated-delivery",
+      "unrelated-thread",
+    );
+    runtimeMock.emitFastDelivery(feishuSessId, fsInputId, "im-delivery");
+    // A subsequent IM reply is a processing barrier on the same feed.
+    runtimeMock.emitFinalReply(feishuSessId, fsInputId, "im-still-works");
+    await waitFor(() =>
+      gateway.outbounds.some((o) => o.text === "im-still-works"),
+    );
+    assert.deepEqual(
+      gateway.outbounds.slice(privateStart).map((o) => o.text),
+      ["after-draft", "im-delivery", "im-still-works"],
+    );
+
     // 8. Manual takeover (`autoReply = false`) suppresses outbound IM reply
     const pausedReplyAcc = channelAccountViewSchema.parse(
       await client.call(
@@ -1468,8 +1625,8 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
       },
       { identityGeneration: csrfToken },
     );
-    await waitFor(() => runtimeMock.receivedMessages.length === 3);
-    const uiInputId1 = runtimeMock.receivedMessages[2]!.eventId;
+    await waitFor(() => runtimeMock.receivedMessages.length === 4);
+    const uiInputId1 = runtimeMock.receivedMessages[3]!.eventId;
     runtimeMock.emitFinalReply(
       tgRuntimeSessionId,
       uiInputId1,
@@ -1512,8 +1669,8 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
       },
       { identityGeneration: csrfToken },
     );
-    await waitFor(() => runtimeMock.receivedMessages.length === 4);
-    const uiInputId2 = runtimeMock.receivedMessages[3]!.eventId;
+    await waitFor(() => runtimeMock.receivedMessages.length === 5);
+    const uiInputId2 = runtimeMock.receivedMessages[4]!.eventId;
     const countBeforeSilentUi = gateway.outbounds.length;
     runtimeMock.emitFinalReply(
       tgRuntimeSessionId,
@@ -1564,17 +1721,18 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
     );
 
     gateway.autoEmitDeliveryReceipt = true;
-    const retried = channelDeliveryViewSchema.parse(
-      await client.call(
-        "channels.deliveries.retry",
-        {
-          commandId: randomUUID(),
-          accountId: tgAccount.accountId,
-          deliveryId: deliveryIdQ,
-        },
-        { identityGeneration: csrfToken },
-      ),
-    );
+    const retryRequest = {
+      commandId: randomUUID(),
+      accountId: tgAccount.accountId,
+      deliveryId: deliveryIdQ,
+    };
+    const retry = () =>
+      client.call("channels.deliveries.retry", retryRequest, {
+        identityGeneration: csrfToken,
+      });
+    const results = await Promise.all([retry(), retry()]);
+    const retried = channelDeliveryViewSchema.parse(results[0]);
+    assert.equal(gateway.outbounds.length, outCountBeforeQuarantine + 1);
     assert.ok(["pending", "delivered"].includes(retried.state));
     await waitFor(() =>
       receivedSseEvents.some(
@@ -1591,6 +1749,41 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
       { identityGeneration: csrfToken },
     )) as { deliveries: unknown[]; hasMore: boolean };
     assert.ok(delivPage.deliveries.length >= 2);
+
+    const getAccount = () =>
+      agentBinding.channels.getAccount(localAccess, {
+        accountId: tgAccount.accountId,
+      });
+    const pause = {
+      accountId: tgAccount.accountId,
+      expectedRevision: (await getAccount())!.revision,
+      commandId: randomUUID(),
+      paused: true,
+    };
+    const paused = await agentBinding.channels.updateAccount(
+      localAccess,
+      pause,
+    );
+    await agentBinding.channels.updateAccount(localAccess, {
+      ...pause,
+      expectedRevision: paused.revision,
+      commandId: randomUUID(),
+      paused: false,
+    });
+    const stops = gateway.stoppedAccounts.length;
+    const starts = gateway.startedAccounts.length;
+    await agentBinding.channels.updateAccount(localAccess, pause);
+    assert.equal(gateway.stoppedAccounts.length, stops);
+    assert.equal(gateway.startedAccounts.length, starts);
+    await waitFor(async () => (await getAccount())?.status === "online");
+    const remove = {
+      accountId: tgAccount.accountId,
+      commandId: randomUUID(),
+      expectedRevision: (await getAccount())!.revision,
+    };
+    await agentBinding.channels.deleteAccount(localAccess, remove);
+    await agentBinding.channels.deleteAccount(localAccess, remove);
+    assert.equal(gateway.deletedAccounts.length, 1);
 
     sseAbort.abort();
     await sseTask;
@@ -1711,6 +1904,21 @@ test("Host 启动恢复：pending 出站交付在重启后重放且不重复投�
       deliveredRec.deliveryId,
       { state: "delivered" },
     );
+    // An eligible pending reply can sit behind ten full pages of older
+    // UI-origin records that can no longer be sent. All timestamps tie.
+    for (let i = 0; i < 500; i++) {
+      await domains1.content.platform.beginOutboundChannelDelivery(store.identity(), {
+        accountId: acc.accountId,
+        runtimeSessionId: "mw-older-session",
+        runtimeInputId: null,
+        runtimeEventSeq: i + 1,
+        origin: "morphz_ui",
+        peerId: "ou_rec_owner",
+        deliveryMode: "final_reply",
+        replyToMessageId: null,
+        now: "2024-01-01T00:00:00.000Z",
+      });
+    }
     const pendingRec = await domains1.content.platform.beginOutboundChannelDelivery(
       store.identity(),
       {
@@ -1724,6 +1932,53 @@ test("Host 启动恢复：pending 出站交付在重启后重放且不重复投�
         replyToMessageId: null,
       },
     );
+
+    const privateSeq = runtimeMock.emitFinalReply(runtimeSessionId, "root3", "private");
+    // A sequence number only identifies an event within its recorded Session.
+    await domains1.content.platform.beginOutboundChannelDelivery(store.identity(), {
+      accountId: acc.accountId,
+      runtimeSessionId: "mw-replaced-session",
+      runtimeInputId: null,
+      runtimeEventSeq: privateSeq,
+      origin: "im",
+      peerId: "ou_rec_owner",
+      deliveryMode: "final_reply",
+      replyToMessageId: null,
+    });
+    const privateRec = await domains1.content.platform.beginOutboundChannelDelivery(
+      store.identity(),
+      {
+        accountId: acc.accountId,
+        runtimeSessionId,
+        runtimeInputId: "private",
+        runtimeEventSeq: privateSeq,
+        origin: "morphz_ui",
+        peerId: "ou_rec_owner",
+        deliveryMode: "final_reply",
+        replyToMessageId: null,
+      },
+    );
+    const lateSeq = runtimeMock.emitFinalReply(runtimeSessionId, "root4", "late-ack");
+    const lateRec = await domains1.content.platform.beginOutboundChannelDelivery(
+      store.identity(),
+      {
+        accountId: acc.accountId,
+        runtimeSessionId,
+        runtimeInputId: null,
+        runtimeEventSeq: lateSeq,
+        origin: "im",
+        peerId: "ou_rec_owner",
+        deliveryMode: "final_reply",
+        replyToMessageId: null,
+      },
+    );
+    const currentAccount = (await session.listChannelAccounts({})).accounts[0]!;
+    await binding1.channels.updateAccount(localAccess, {
+      commandId: randomUUID(),
+      accountId: acc.accountId,
+      expectedRevision: currentAccount.revision,
+      syncUiReplies: false,
+    });
 
     // Simulate clean restart of Host Platform
     await binding1.channels.stop();
@@ -1759,20 +2014,39 @@ test("Host 启动恢复：pending 出站交付在重启后重放且不重复投�
     });
     const binding2 = domains2.bindRuntime(runtime2);
     try {
+      // A delayed gateway receipt arrives after the pending page was read,
+      // but before Runtime returns the text used for replay.
+      const readEvent = runtime2.readChannelEventForRetry.bind(runtime2);
+      let settledDuringRead = false;
+      runtime2.readChannelEventForRetry = async (...args) => {
+        if (args[2] === lateSeq) {
+          await domains2.content.platform.updateChannelDeliveryStateInternal(
+            store2.identity(),
+            lateRec.deliveryId,
+            { state: "delivered" },
+          );
+          settledDuringRead = true;
+        }
+        return readEvent(...args);
+      };
       runtime2.start();
       await binding2.channels.start();
 
-      await waitFor(() =>
-        gateway.outbounds.some(
-          (o) =>
-            o.delivery_id === pendingRec.deliveryId &&
-            o.text === "待恢复消息2",
-        ),
+      assert.equal(settledDuringRead, true);
+      assert.deepEqual(
+        gateway.outbounds.map((o) => [o.delivery_id, o.text]),
+        [[pendingRec.deliveryId, "待恢复消息2"]],
       );
       assert.equal(
-        gateway.outbounds.some((o) => o.delivery_id === deliveredRec.deliveryId),
+        gateway.outbounds.some(
+          (o) => o.delivery_id === deliveredRec.deliveryId,
+        ),
         false,
         "已 delivered 的序号绝不能在重启时重复投递",
+      );
+      assert.equal(
+        gateway.outbounds.some((o) => o.delivery_id === privateRec.deliveryId),
+        false,
       );
     } finally {
       await binding2.channels.stop();

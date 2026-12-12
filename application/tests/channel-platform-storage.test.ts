@@ -207,6 +207,19 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(feishuUpdated.accountId, feishu.accountId);
         assert.equal(feishuUpdated.conversationId, feishu.conversationId);
         assert.equal(feishuUpdated.revision, 2);
+        // The gateway can only address a (channel, external account) pair.
+        await assert.rejects(
+          store.ensureChannelAccount(bob, {
+            channel: "feishu",
+            externalAccountId: "cli_feishu_01",
+            displayName: "Bob",
+            credentialRef: "feishu/cli_feishu_01.json",
+            runtimePrincipalId: "mw-bob",
+            ownerPeerId: "ou_bob",
+          }),
+          (err: unknown) =>
+            err instanceof PlatformStorageError && err.code === "conflict",
+        );
 
         // ensurePersonalSpaces stays completely healthy alongside named channel conversations!
         const spacesAfter = await store.ensurePersonalSpaces(alice);
@@ -354,6 +367,29 @@ for (const backend of ["sqlite", "postgres"] as const) {
 
         const navAfter = await store.conversationNavigation(alice);
         assert.ok(navAfter.revisions.channels! > navBefore.revisions.channels!);
+        const concurrent = await Promise.allSettled(
+          [true, false].map((syncUiReplies) =>
+            store.updateChannelAccountSettings(alice, {
+              commandId: randomUUID(),
+              accountId: feishu.accountId,
+              expectedRevision: feishuUpdated.revision,
+              syncUiReplies,
+            }),
+          ),
+        );
+        assert.equal(
+          concurrent.filter((item) => item.status === "fulfilled").length,
+          1,
+        );
+        assert.equal(
+          concurrent.filter(
+            (item) =>
+              item.status === "rejected" &&
+              item.reason instanceof PlatformStorageError &&
+              item.reason.code === "conflict",
+          ).length,
+          1,
+        );
       } finally {
         await store.close();
         await fx.close();
@@ -424,6 +460,74 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(out1.inserted, true);
         assert.equal(outDup.inserted, false);
         assert.equal(outDup.deliveryId, out1.deliveryId);
+
+        const settle = (state: "delivered" | "failed" | "pending") =>
+          store.updateChannelDeliveryStateInternal(
+            "tenant-a",
+            out1.deliveryId,
+            {
+              state,
+              incrementAttempt: state === "failed",
+            },
+          );
+        assert.equal(
+          await store.updateChannelDeliveryStateInternal(
+            "tenant-a",
+            out1.deliveryId,
+            {
+              state: "delivered",
+              gateway: { channel: "feishu", externalAccountId: "other" },
+            },
+          ),
+          null,
+        );
+        await settle("failed");
+        assert.equal(await settle("failed"), null);
+        const failed = (await store.findChannelDeliveryInternal(
+          "tenant-a",
+          out1.deliveryId,
+        ))!;
+        assert.equal(failed.attemptCount, 1);
+        const claims = await Promise.all([
+          store.claimChannelRetryInternal("tenant-a", failed),
+          store.claimChannelRetryInternal("tenant-a", failed, {
+            actor: alice,
+            commandId: randomUUID(),
+          }),
+        ]);
+        assert.equal(claims.filter(Boolean).length, 1);
+        assert.equal((await settle("failed"))?.attemptCount, 2);
+        const manual = { actor: alice, commandId: randomUUID() };
+        const retryManual = async () =>
+          store.claimChannelRetryInternal(
+            "tenant-a",
+            (await store.findChannelDeliveryInternal(
+              "tenant-a",
+              out1.deliveryId,
+            ))!,
+            manual,
+          );
+        assert.equal(await retryManual(), true);
+        await settle("failed");
+        assert.equal(await retryManual(), false);
+        assert.equal((await settle("delivered"))?.state, "delivered");
+        assert.equal(await settle("failed"), null);
+        assert.equal(await settle("pending"), null);
+        assert.equal(
+          (await store.findChannelDeliveryInternal("tenant-a", out1.deliveryId))
+            ?.state,
+          "delivered",
+        );
+        assert.equal(
+          await store.updateChannelDeliveryStateInternal(
+            "tenant-a",
+            in1.deliveryId,
+            {
+              state: "failed",
+            },
+          ),
+          null,
+        );
 
         // Seed multi-tenant noise (1024 rows) + tenant-a history for adversarial query plan verification
         const originalTx = Reflect.get(store, "transaction") as Function;
@@ -632,7 +736,21 @@ for (const backend of ["sqlite", "postgres"] as const) {
             primary.accountId,
             "mw-sess-1",
           );
-          await store.listPendingChannelDeliveries("tenant-a", { limit: 50 });
+          const pendingPage = await store.listPendingChannelDeliveries(
+            "tenant-a",
+            { limit: 50 },
+          );
+          assert.ok(pendingPage.nextCursor);
+          const next = await store.listPendingChannelDeliveries("tenant-a", {
+            limit: 50,
+            after: pendingPage.nextCursor,
+            through: "2099-01-01T00:00:00.000Z",
+          });
+          const prior = new Set(
+            pendingPage.deliveries.map((d) => d.deliveryId),
+          );
+          assert.ok(next.deliveries.length > 0);
+          assert.ok(next.deliveries.every((d) => !prior.has(d.deliveryId)));
           const synced = await store.syncOwnerRuntimePrincipalInternal(
             "tenant-a",
             "alice",
