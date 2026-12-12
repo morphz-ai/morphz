@@ -1,5 +1,5 @@
-const { realpath, stat } = require("node:fs/promises");
-const { isAbsolute, extname, sep } = require("node:path");
+const { realpath, stat, open } = require("node:fs/promises");
+const { isAbsolute, extname, sep, resolve } = require("node:path");
 
 const launchable = new Set([
   ".app",
@@ -51,6 +51,7 @@ function createLocalFileOpener({
   shell,
   isLocal,
   allowedRoots = null,
+  receipt = null,
 }) {
   return async (event, value) => {
     requireMain(event);
@@ -101,6 +102,20 @@ function createLocalFileOpener({
     if (!info.isFile() && !info.isDirectory())
       throw new Error("此路径不是普通文件或文件夹，不能打开。");
     if (/^[\\/]{2}/.test(path)) throw new Error("不支持远程共享文件地址。");
+    if (receipt) {
+      // The embedded Runtime returns a canonical path. Never resolve a
+      // replacement link at the same name into a second, different path.
+      if (!roots && path !== value)
+        throw new Error("文件在读取后已变化，请重新打开。");
+      try {
+        await verifyOriginalFile(path, info, receipt);
+      } catch (error) {
+        if (error.code) throw new Error("文件在读取后已变化，请重新打开。");
+        throw error;
+      }
+    }
+    requireMain(event);
+    if (!isLocal()) throw new Error("工作空间连接已变化，文件未打开。");
     if (
       launchable.has(extname(path).toLowerCase()) ||
       launchable.has(extname(value).toLowerCase()) ||
@@ -308,4 +323,90 @@ function createRemoteFileOpener({
   };
 }
 
-module.exports = { createLocalFileOpener, createRemoteFileOpener };
+// A path can be replaced after Runtime authorized the read. Verify against
+// the receipt in bounded chunks and never follow a replacement symlink.
+async function verifyOriginalFile(path, info, file) {
+  const changed = () => new Error("文件在读取后已变化，请重新打开。");
+  if (
+    !info.isFile() ||
+    info.size !== file.sizeBytes ||
+    info.size > MAX_REMOTE_FILE_BYTES
+  )
+    throw changed();
+  const { constants } = require("node:fs");
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const current = await handle.stat();
+    if (
+      !current.isFile() ||
+      current.ino !== info.ino ||
+      current.dev !== info.dev
+    )
+      throw changed();
+    const digest = require("node:crypto").createHash("sha256");
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let size = 0;
+    while (size < info.size) {
+      const { bytesRead } = await handle.read(
+        chunk,
+        0,
+        Math.min(chunk.length, info.size - size),
+      );
+      if (!bytesRead) throw changed();
+      digest.update(chunk.subarray(0, bytesRead));
+      size += bytesRead;
+    }
+    const after = await stat(path);
+    if (
+      digest.digest("hex") !== file.sha256 ||
+      after.ino !== info.ino ||
+      after.dev !== info.dev ||
+      after.size !== info.size ||
+      after.ctimeMs !== info.ctimeMs ||
+      (await realpath(path)) !== path
+    )
+      throw changed();
+  } finally {
+    await handle.close();
+  }
+}
+
+// target-default is local only for the embedded center. In cloud mode the
+// connected Edge must be this machine and its real workspace is the boundary.
+function createSessionFileOpener({ shell, tempDir, localTarget }) {
+  return async (event, file, check) => {
+    check();
+    const local = localTarget();
+    if (local && file.targetId === local.id) {
+      let path = file.resolvedPath;
+      if (local.root && !isAbsolute(path)) path = resolve(local.root, path);
+      const openOriginal = createLocalFileOpener({
+        requireMain: check,
+        shell,
+        isLocal: () => {
+          const now = localTarget();
+          return now?.id === local.id && now.root === local.root;
+        },
+        allowedRoots: () => (local.root === null ? null : [local.root]),
+        receipt: file,
+      });
+      return openOriginal(event, path);
+    }
+    const openCopy = createRemoteFileOpener({
+      requireMain: check,
+      shell,
+      tempDir,
+    });
+    const result = await openCopy(event, file);
+    return result.action === "preview" ? { ...result, file } : result;
+  };
+}
+
+module.exports = {
+  createLocalFileOpener,
+  createRemoteFileOpener,
+  createSessionFileOpener,
+};

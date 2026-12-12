@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
@@ -45,7 +45,15 @@ window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(
  reads.push(structuredClone(envelope.params));
  if(mode==='forbidden')return {ok:false,error:{status:403,code:'forbidden',message:'TEST 无权读取原会话'}};
  return {ok:true,value:{scope:{...scope,kind:'conversation',...(mode==='wrong-scope'?{conversationId:'TEST-other'}:{})},runtimeSessionId:'TEST-session',permissionMode:'request_approval',sandboxMode:'workspace-write',reviewer:'user',source:'runtime',canUpdate:false,readOnlyReason:null,fingerprint:'a'.repeat(64),workspace:{targetId:mode==='remote'?'target-ssh':'target-default',targetName:'TEST node',workspaceRoot:'/tmp/TEST execution workspace',ready:true,reason:null}}};
-}},async openLocalFile(path){opened.push(path);return {action:'opened'};},async openRemoteFile(file){received.push({name:file.name,bytes:[...file.bytes]});return {action:'opened'};}};
+},async openSessionFile(envelope){
+ const result=await window.morphzDesktop.application.invoke(envelope);
+ if(!result.ok)return result;
+ if(envelope.params.path==='artifacts/cinema.html'){
+  const bytes=new TextEncoder().encode('<!doctype html><title>海风放映室</title><script>throw Error("must not execute")</script>');
+  return {ok:true,value:{action:'preview',file:{...result.value,name:'cinema.html',mediaType:'text/html',resolvedPath:'/TEST/Long workspace path/screens/cinema.html',targetName:'Default local execution environment',bytes,sizeBytes:bytes.length}}};
+ }
+ const file=result.value;received.push({name:file.name,bytes:[...file.bytes]});return {ok:true,value:{action:'opened'}};
+}},async openLocalFile(path){opened.push(path);return {action:'opened'};}};
 window.linkFixture={opened,reads,fileReads,received,pickerReads,cancelled,finishTargets:()=>pendingTargets(),mode:value=>mode=value};
 function Picker(){
  const [conversationId,setConversationId]=useState('TEST-old');
@@ -55,6 +63,7 @@ function Picker(){
 createRoot(document.getElementById('root')).render(<main className="app" style={{display:'block',padding:24}}><textarea aria-label="普通草稿" defaultValue="TEST 普通草稿不应改变"/><section className="reply-content" aria-label="原消息"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{throw Error('not a content link')}} resourceScope={scope}>{${JSON.stringify(markdown)}}</SafeMarkdown></section><section aria-label="无执行来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}}>{'[未绑定文件](artifacts/test.jpg)'}</SafeMarkdown></section><section aria-label="历史来源"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}} resourceScope={{...scope,threadId:'TEST-original-thread',rootTurnId:'TEST-original-root'}}>{${JSON.stringify(
       [
         "[历史文件](artifacts/original.jpg)",
+        "[远端网页](artifacts/cinema.html)",
         "[历史指定原节点](morphz://file/TEST-original-node?path=artifacts%2Foriginal.jpg)",
         "[历史指定其他节点](morphz://file/target-default?path=artifacts%2Foriginal.jpg)",
       ].join("\n\n"),
@@ -291,6 +300,27 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
         ["TEST-original-thread", "TEST-original-root", "target-default"],
       ],
     );
+    await page.getByRole("button", { name: "远端网页", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: "cinema.html" });
+    await expect(preview).toContainText("海风放映室");
+    for (const width of [1000, 390]) {
+      await page.setViewportSize({ width, height: 720 });
+      const title = preview.getByText("cinema.html", { exact: true });
+      await expect(title).toBeVisible();
+      assert.ok(
+        await title.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      );
+    }
+    const download = page.waitForEvent("download");
+    await preview.getByRole("button", { name: "下载文件" }).click();
+    const saved = await download;
+    assert.equal(saved.suggestedFilename(), "cinema.html");
+    assert.equal(
+      await readFile(await saved.path(), "utf8"),
+      '<!doctype html><title>海风放映室</title><script>throw Error("must not execute")</script>',
+    );
+    await preview.getByRole("button", { name: "关闭" }).first().click();
+    await page.setViewportSize({ width: 1000, height: 700 });
     await page.getByRole("button", { name: "未绑定文件", exact: true }).click();
     await expect(
       page.getByRole("region", { name: "无执行来源" }).getByRole("alert"),
@@ -376,9 +406,12 @@ window.morphzDesktop={
    return {ok:true,value:{name:'hello-from-morphz.txt',resolvedPath:'/workspace/hello-from-morphz.txt',targetId:'target-sandbox',targetName:'Cloud Sandbox',sha256:'abc123',sizeBytes:5,mediaType:'text/plain',bytes:new Uint8Array([104,101,108,108,111])}};
   }
   throw Error('Unexpected method '+envelope.method);
+ },async openSessionFile(envelope){
+   const result=await window.morphzDesktop.application.invoke(envelope);
+   if(!result.ok)return result;
+   const payload=result.value;remoteOpened.push({name:payload.name,mediaType:payload.mediaType});return {ok:true,value:{action:'opened'}};
  }},
- async openLocalFile(path){localOpened.push(path);return {action:'opened'};},
- async openRemoteFile(payload){remoteOpened.push({name:payload.name,mediaType:payload.mediaType});return {action:'opened'};}
+ async openLocalFile(path){localOpened.push(path);return {action:'opened'};}
 };
 window.cloudFixture={localOpened,remoteOpened,fileReads,setScenario:(edge,status)=>{edgeState=edge;permStatus=status;}};
 createRoot(document.getElementById('root')).render(<main className="app" style={{display:'block',padding:24}}><section className="reply-content" aria-label="云端消息"><SafeMarkdown state={initialWorkspace()} onOpen={()=>{}} resourceScope={scope}>{${JSON.stringify(markdown)}}</SafeMarkdown></section></main>);

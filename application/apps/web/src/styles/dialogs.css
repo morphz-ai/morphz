@@ -995,6 +995,12 @@
     gap: var(--ui-space-3);
   }
 
+  .app .file-preview-header > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
   .app .file-preview-icon {
     display: grid;
     place-items: center;

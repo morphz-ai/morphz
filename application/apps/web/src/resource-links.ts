@@ -12,7 +12,7 @@ const targetIdPattern = /^[A-Za-z0-9._-]{1,200}$/;
 export function resourceLinkError(cause: unknown): string {
   return cause instanceof Error
     ? cause.message.replace(
-        /^Error invoking remote method '(?:open-local-file|open-external)': (?:Error: )?/,
+        /^Error invoking remote method '(?:open-local-file|application:open-session-file|open-external)': (?:Error: )?/,
         "",
       )
     : "链接未打开，请重试。";

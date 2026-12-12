@@ -52,8 +52,9 @@ const { createScriptExportSaver } = require("./script-export.cjs");
 const { createMessageImageOutput } = require("./message-images.cjs");
 const {
   createLocalFileOpener,
-  createRemoteFileOpener,
+  createSessionFileOpener,
 } = require("./local-file-links.cjs");
+const { registerFileDownloads } = require("./file-downloads.cjs");
 const { registerDesktopShutdown } = require("./shutdown.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
 const { CloudSessionManager } = require("./cloud-session.cjs");
@@ -299,7 +300,6 @@ else {
     );
     // Always go through the one-use request gate, including after a previous recording.
     appSession.setPermissionCheckHandler(() => false);
-    appSession.on("will-download", (event) => event.preventDefault());
     windowStartup = (async () => {
       let phase = "preferences";
       try {
@@ -456,6 +456,8 @@ else {
         );
       }
       microphone = new MicrophoneGate(uiURL);
+      // Register once per partition, including after closing and reopening the window.
+      registerFileDownloads(appSession, () => window, uiURL, dialog);
 
       const pushCloudState = (snapshot) => {
         if (!window || window.isDestroyed()) return;
@@ -805,14 +807,20 @@ else {
           // A logged-out team center must not restore another identity's storage.
         }
       }
-      registerApplicationBridge(ipcMain, application, requireMain, () => {
-        // A confirmed login/logout changes the owner of persistent guest
-        // storage. Disconnecting a stream alone must not discard a form, but
-        // an identity transition must never retain another Principal's page.
-        browser?.close();
-        messageImages?.invalidate();
-        host?.persistAuthentication();
-      });
+      registerApplicationBridge(
+        ipcMain,
+        application,
+        requireMain,
+        () => {
+          // A confirmed login/logout changes the owner of persistent guest
+          // storage. Disconnecting a stream alone must not discard a form, but
+          // an identity transition must never retain another Principal's page.
+          browser?.close();
+          messageImages?.invalidate();
+          host?.persistAuthentication();
+        },
+        createSessionFileOpener({ shell, tempDir: tmpdir(), localTarget: localFileTarget }),
+      );
       const { messageAttachmentSizeIssue } =
         await import("../../dist/service/packages/core/src/message-attachment-policy.js");
       const { composerFileLimit } =
@@ -933,32 +941,29 @@ else {
           return browser[name](...args);
         });
       }
+      function localFileTarget() {
+        if (connection?.mode === "local" && host)
+          return { id: "target-default", root: null };
+        if (connection?.mode !== "cloud" || !cloudEdgeManager?.isConnectedLocal())
+          return null;
+        const edge = cloudEdgeManager.getEdgeState();
+        const root = edge.state === "attached_external"
+          ? edge.holderWorkspace
+          : edge.workspaceDir;
+        if (!edge.targetId || typeof root !== "string" || !isAbsolute(root.trim()))
+          return null;
+        return { id: edge.targetId, root: root.trim() };
+      }
       ipcMain.handle(
         "open-local-file",
         createLocalFileOpener({
           requireMain,
           shell,
-          isLocal: () =>
-            (!!host && connection?.mode === "local") ||
-            (connection?.mode === "cloud" &&
-              Boolean(cloudEdgeManager?.isConnectedLocal())),
+          isLocal: () => Boolean(localFileTarget()),
           allowedRoots: () => {
-            if (connection?.mode !== "cloud") return null;
-            const edge = cloudEdgeManager?.getEdgeState();
-            const ws =
-              edge?.state === "attached_external"
-                ? edge.holderWorkspace
-                : edge?.workspaceDir;
-            return typeof ws === "string" && ws.trim() ? [ws.trim()] : [];
+            const target = localFileTarget();
+            return !target ? [] : target.root === null ? null : [target.root];
           },
-        }),
-      );
-      ipcMain.handle(
-        "open-remote-file",
-        createRemoteFileOpener({
-          requireMain,
-          shell,
-          tempDir: tmpdir(),
         }),
       );
       ipcMain.handle("cloud:state", (event) => {

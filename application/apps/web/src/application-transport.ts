@@ -1,3 +1,7 @@
+import type {
+  SessionTargetFileReadRequest,
+  SessionTargetFileResult,
+} from "../../../packages/core/src/session-target-files.js";
 import {
   terminalChangeSchema,
   terminalChangeScopeSchema,
@@ -5,7 +9,9 @@ import {
 } from "../../../packages/core/src/terminal.js";
 import {
   cognitiveAppApplicationRoute,
+  type ApplicationInvocation,
   type ApplicationMethod,
+  type ApplicationReply,
 } from "../../../packages/core/src/application-api.js";
 import { parseCognitiveAppRequest } from "../../../packages/core/src/cognitive-app-api.js";
 import {
@@ -85,10 +91,43 @@ function observeIdentity(value: unknown) {
 }
 
 /** No URL is sent across the desktop bridge: only allowlisted logical operations. */
-export async function applicationCall(
+export function applicationCall(
   method: ApplicationMethod,
   params?: unknown,
   options: CallOptions = {},
+): Promise<unknown> {
+  return transportCall(method, params, options);
+}
+
+type SessionFileOpenResult =
+  | { action: "opened" | "revealed" }
+  | { action: "preview"; file: SessionTargetFileResult };
+
+export async function openSessionFile(
+  request: SessionTargetFileReadRequest,
+  signal: AbortSignal,
+): Promise<SessionFileOpenResult> {
+  const native =
+    typeof window !== "undefined" &&
+    window.morphzDesktop?.application?.openSessionFile;
+  if (native)
+    return (await transportCall(
+      "session-files.read",
+      request,
+      { signal },
+      native,
+    )) as SessionFileOpenResult;
+  const file = (await applicationCall("session-files.read", request, {
+    signal,
+  })) as SessionTargetFileResult;
+  return { action: "preview", file };
+}
+
+async function transportCall(
+  method: ApplicationMethod,
+  params: unknown,
+  options: CallOptions,
+  openFile?: (request: ApplicationInvocation) => Promise<ApplicationReply>,
 ): Promise<unknown> {
   const cognitive = cognitiveAppApplicationRoute(method);
   const view = cognitiveAppViewApplicationRoute(method);
@@ -161,7 +200,9 @@ export async function applicationCall(
     let value: unknown;
     if (!bridge) {
       const preload =
-        method === "platform.bootstrap" ? clearStartupPreload(false) : undefined;
+        method === "platform.bootstrap"
+          ? clearStartupPreload(false)
+          : undefined;
       const bootstrapParams =
         method === "platform.bootstrap" && params && typeof params === "object"
           ? (params as {
@@ -213,9 +254,7 @@ export async function applicationCall(
       }
     } else {
       const id = crypto.randomUUID();
-      const reply = await new Promise<
-        import("../../../packages/core/src/application-api.js").ApplicationReply
-      >((resolve, reject) => {
+      const reply = await new Promise<ApplicationReply>((resolve, reject) => {
         const abort = () => {
           if (guarded) {
             try {
@@ -234,14 +273,15 @@ export async function applicationCall(
           );
         };
         options.signal?.addEventListener("abort", abort, { once: true });
-        const pending = bridge.invoke({
+        const request = {
           id,
           method,
           params,
           ...(method !== "platform.bootstrap" && method !== "login"
             ? { identityGeneration: requestOptions.identityGeneration }
             : {}),
-        });
+        };
+        const pending = openFile ? openFile(request) : bridge.invoke(request);
         pending
           .then(resolve, reject)
           .finally(() => options.signal?.removeEventListener("abort", abort));

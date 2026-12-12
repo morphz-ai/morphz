@@ -34,6 +34,7 @@ import {
 import {
   applicationCall,
   applicationIdentity,
+  openSessionFile,
 } from "./application-transport.js";
 import {
   sessionPermissionsSnapshotSchema,
@@ -54,6 +55,12 @@ type MarkdownResourceScope = SessionPermissionsRead & {
   rootTurnId?: string;
   browserWorkspace?: { centerId: string; principalId: string };
 };
+type OpenLinkedFile = (request: {
+  path: string;
+  targetId?: string;
+}) => Promise<"revealed" | void>;
+const revealNotice =
+  "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。";
 const noPreviewTargets: readonly SessionExecutionTarget[] = [];
 
 const MarkdownScope = createContext<{
@@ -62,10 +69,7 @@ const MarkdownScope = createContext<{
   onOpen: (id: string, revision?: number) => void;
   copyable: boolean;
   resourceScope?: MarkdownResourceScope;
-  openRemoteFile?: (request: {
-    path: string;
-    targetId?: string;
-  }) => Promise<void>;
+  openRemoteFile?: OpenLinkedFile;
 } | null>(null);
 const markdownComponents = {
   pre: function MarkdownPre({ children }: { children?: ReactNode }) {
@@ -222,10 +226,7 @@ function Link({
   catalog?: readonly PlatformContent[];
   onOpen: (id: string, revision?: number) => void;
   resourceScope?: MarkdownResourceScope;
-  openRemoteFile?: (request: {
-    path: string;
-    targetId?: string;
-  }) => Promise<void>;
+  openRemoteFile?: OpenLinkedFile;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -270,10 +271,11 @@ function Link({
                     throw new Error("无法验证原始线程的执行节点。");
                   // An explicit link can name the source, not override it.
                   // Runtime accepts the target only if it agrees with the thread.
-                  await openRemoteFile({
+                  const action = await openRemoteFile({
                     path: requestedPath,
                     targetId: explicitTargetId,
                   });
+                  if (action === "revealed") setError(revealNotice);
                   return;
                 }
                 const targetRelative = targetFile
@@ -409,19 +411,15 @@ function Link({
                     // instead of silently reading the same path on another node.
                     const result =
                       await window.morphzDesktop.openLocalFile(localPath);
-                    if (result.action === "revealed")
-                      setError(
-                        "此类型可能启动程序，已在文件管理器中定位，请自行确认后打开。",
-                      );
+                    if (result.action === "revealed") setError(revealNotice);
                     return;
                   }
                   if (resourceScope && openRemoteFile) {
-                    await openRemoteFile({
+                    const action = await openRemoteFile({
                       path: requestedPath,
-                      ...(explicitTargetId
-                        ? { targetId: explicitTargetId }
-                        : {}),
+                      targetId: explicitTargetId,
                     });
+                    if (action === "revealed") setError(revealNotice);
                     return;
                   }
                   throw new Error(
@@ -616,7 +614,7 @@ export function SafeMarkdown({
     };
   }, [previewScope, closePreview, cancelPreviewRequests]);
 
-  const openRemoteFile = useCallback(
+  const openRemoteFile = useCallback<OpenLinkedFile>(
     async ({ path, targetId }: { path: string; targetId?: string }) => {
       if (!resourceScope) {
         throw new Error("缺少原会话来源，无法打开该文件。");
@@ -632,9 +630,17 @@ export function SafeMarkdown({
       setPreviewFile(null);
       setPreviewError(null);
       setActiveRequest({ path, ...(targetId ? { targetId } : {}) });
-      setLoadingPath(path);
-
       const browserTarget = browserNodeId.safeParse(targetId).data;
+      // Native opens usually finish before a dialog can be useful. Keep
+      // the link busy immediately and show progress only on slower reads.
+      const native =
+        !browserTarget && window.morphzDesktop?.application?.openSessionFile;
+      const loadingTimer = native
+        ? window.setTimeout(() => {
+            if (!controller.signal.aborted) setLoadingPath(path);
+          }, 200)
+        : undefined;
+      if (!native) setLoadingPath(path);
       if (
         !browserTarget &&
         !resourceScope.threadId &&
@@ -673,20 +679,21 @@ export function SafeMarkdown({
       try {
         if (browserTarget && !resourceScope.browserWorkspace)
           throw new Error("请在保存文件的原浏览器打开。");
-        const file = browserTarget
-          ? await browserFilePreview(
+        const result = browserTarget
+          ? {
+              action: "preview" as const,
+              file: await browserFilePreview(
+                {
+                  ...resourceScope.browserWorkspace!,
+                  projectId: resourceScope.projectId,
+                  conversationId: resourceScope.conversationId,
+                },
+                { path, targetId: browserTarget },
+              ),
+            }
+          : await openSessionFile(
               {
-                ...resourceScope.browserWorkspace!,
-                projectId: resourceScope.projectId,
-                conversationId: resourceScope.conversationId,
-              },
-              { path, targetId: browserTarget },
-            )
-          : ((await applicationCall(
-              "session-files.read",
-              {
-                projectId: resourceScope.projectId,
-                conversationId: resourceScope.conversationId,
+                ...sessionPermissionsReadScope(resourceScope),
                 path,
                 ...(targetId ? { targetId } : {}),
                 ...(resourceScope.threadId
@@ -696,29 +703,17 @@ export function SafeMarkdown({
                   ? { rootTurnId: resourceScope.rootTurnId }
                   : {}),
               },
-              { signal: controller.signal },
-            )) as SessionTargetFileResult);
+              controller.signal,
+            );
         if (controller.signal.aborted || applicationIdentity() !== identity)
           return;
-        if ("bytes" in file && window.morphzDesktop?.openRemoteFile) {
-          const desktopResult = await window.morphzDesktop.openRemoteFile({
-            name: file.name,
-            sha256: file.sha256,
-            mediaType: file.mediaType,
-            bytes: file.bytes,
-          });
-          if (controller.signal.aborted || applicationIdentity() !== identity)
-            return;
-          if (
-            desktopResult.action === "opened" ||
-            desktopResult.action === "revealed"
-          ) {
-            closePreview();
-            return;
-          }
+        if (result.action !== "preview") {
+          closePreview();
+          if (result.action === "revealed") return "revealed";
+          return;
         }
         setLoadingPath(null);
-        setPreviewFile(file);
+        setPreviewFile(result.file);
       } catch (cause) {
         if (controller.signal.aborted || applicationIdentity() !== identity)
           return;
@@ -729,6 +724,7 @@ export function SafeMarkdown({
           message: resourceLinkError(cause),
         });
       } finally {
+        window.clearTimeout(loadingTimer);
         if (abortRef.current === controller) {
           abortRef.current = null;
         }

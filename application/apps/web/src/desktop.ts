@@ -37,6 +37,11 @@ declare global {
         ): Promise<
           import("../../../packages/core/src/application-api.js").ApplicationReply
         >;
+        openSessionFile?(
+          request: import("../../../packages/core/src/application-api.js").ApplicationInvocation,
+        ): Promise<
+          import("../../../packages/core/src/application-api.js").ApplicationReply
+        >;
         cancel(id: string): void;
         subscribe(
           id: string,
@@ -138,12 +143,6 @@ declare global {
           source: string,
         ): Promise<import("../../../packages/core/src/model.js").InputAttachment>;
       };
-      openRemoteFile?(payload: {
-        name: string;
-        sha256: string;
-        mediaType: string;
-        bytes: Uint8Array;
-      }): Promise<{ action: "opened" | "revealed" | "preview" }>;
       signalStartupReady?: () => void;
       directories?: {
         choose(

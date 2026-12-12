@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld(
       ? Object.freeze({
           invoke: (request) =>
             ipcRenderer.invoke("application:invoke", request),
+          openSessionFile: (request) =>
+            ipcRenderer.invoke("application:open-session-file", request),
           cancel: (id) => ipcRenderer.send("application:cancel", id),
           subscribe: (id, scope, generation) =>
             ipcRenderer.invoke("application:subscribe", id, scope, generation),
@@ -105,8 +107,6 @@ contextBridge.exposeInMainWorld(
             ),
         })
       : undefined,
-    openRemoteFile: (payload) =>
-      ipcRenderer.invoke("open-remote-file", payload),
     capture: Object.freeze({
       select: (options) => ipcRenderer.invoke("capture:select", options),
       cancel: () => ipcRenderer.invoke("capture:cancel"),
