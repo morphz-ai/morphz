@@ -118,6 +118,16 @@ try {
   assert.equal(file.readable, false, JSON.stringify(file));
   assert.equal(file.reason, "select_file_to_read");
   assert.equal(downloads, 1);
+  const reviewed = { type: "click", ...(await controls("Save")) };
+  const effect = await run(reviewed, { mode: "submit" });
+  assert.equal(effect.page.pendingVerification.status, "dispatched");
+  assert.equal(
+    (await run(reviewed, { mode: "submit" })).reason,
+    "reconcile_first",
+  );
+  const verified = await run({ type: "snapshot" });
+  assert.deepEqual(verified.checking, effect.page.pendingVerification);
+  assert.ok(!verified.page.needsCheck);
   const stale = await controls("Save");
   await worker.evaluate((t) => qa.human(t, "take"), tab);
   assert.equal(

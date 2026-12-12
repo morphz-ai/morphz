@@ -1,9 +1,8 @@
 // macOS only. Use a fresh OS home, browser user data, files and isolated Runtime.
+import { salesFixture } from "./browser-sales-fixture.mjs";
 import { chromium, expect } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
-  writeFileSync,
   mkdtempSync,
   rmSync,
   mkdirSync,
@@ -25,15 +24,16 @@ const root = mkdtempSync("/tmp/morphz-b-");
 const browserHome = join(root, "ipc"),
   userData = join(root, "browser");
 const approved = join(root, "workspace", "preview.txt");
-const preview = Buffer.from("December forecast · 126");
-const version = createHash("sha256").update(preview).digest("hex");
 const engine = process.env.MZ_ENGINE === "edge" ? "msedge" : "chromium";
 const env = { ...process.env, HOME: root, MORPHZ_BROWSER_HOME: browserHome };
 const cli = (...args) =>
   execFileSync(binary, ["browser", ...args], { encoding: "utf8", env }).trim();
 const content = Buffer.from("month,total\n12,126\n" + "23,445\n".repeat(16032));
+const remote = process.env.MZ_REMOTE === "1";
+const sales = remote ? salesFixture(content, approved) : null;
 let hits = 0;
 const server = createServer((req, res) => {
+  if (sales) return sales.respond(req, res);
   if (req.url === "/report.csv") {
     hits++;
     res.setHeader("content-type", "text/csv");
@@ -48,7 +48,6 @@ const server = createServer((req, res) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 const site = "http://127.0.0.1:" + server.address().port;
-const remote = process.env.MZ_REMOTE === "1";
 let context,
   fixture,
   edge,
@@ -91,14 +90,12 @@ try {
   await popup.goto(new URL("popup.html", worker.url()).href);
   const capture = async (name) => {
     if (process.env.MZ_EVIDENCE)
-      await popup
-        .locator("body")
-        .screenshot({
-          path: join(
-            process.env.MZ_EVIDENCE,
-            "pair-" + engine + "-" + name + ".png",
-          ),
-        });
+      await popup.locator("body").screenshot({
+        path: join(
+          process.env.MZ_EVIDENCE,
+          "pair-" + engine + "-" + name + ".png",
+        ),
+      });
   };
   let stage = 0,
     artifact;
@@ -129,12 +126,16 @@ try {
         console.log("step", stage, JSON.stringify(r)?.slice(0, 157));
         if (stage > 0 && (!r || r.unknown || r.rejected))
           return { text: "MZ_MAC_STOP" };
-        if (stage === 3) {
-          artifact = r.artifact;
-          if (remote) writeFileSync(approved, preview);
+        if (sales) {
+          stage++;
+          try {
+            return sales.command(site, r);
+          } catch (err) {
+            console.error(err.message.slice(0, 200));
+            return { text: "MZ_MAC_STOP" };
+          }
         }
-        if (stage === 5 && remote && r.uploaded?.version !== version)
-          return { text: "MZ_MAC_STOP" };
+        if (stage === 3) artifact = r.artifact;
         const ref = () => ({
           ref: r.elements[0].ref,
           snapshotId: r.snapshotId,
@@ -151,7 +152,7 @@ try {
           () => ({ type: "snapshot", name: "导入" }),
           () => ({
             type: "upload",
-            ...(remote ? { file: approved, version } : { file: artifact.file }),
+            file: artifact.file,
             ...ref(),
           }),
         ];
@@ -282,7 +283,7 @@ try {
   await input.fill("MZ_EXTENSION_MAC");
   await input.press("Enter");
   await expect(front.getByText(/MZ_MAC_(STOP|DONE)/).last())
-    .toBeVisible({ timeout: 16000 })
+    .toBeVisible({ timeout: sales ? 90000 : 16000 })
     .catch(async (e) => {
       console.log(
         "blocked",
@@ -299,17 +300,22 @@ try {
     "rows",
     rows().map((r) => [r.status, r.target_id, r.error?.slice(0, 150)]),
   );
-  assert.equal(rows().filter((r) => r.status === "succeeded").length, 5);
-  if (remote) assert.ok(rows().every((row) => row.target_id === targetId));
-  assert.deepEqual(readFileSync(artifact.path), content);
   assert.equal(
-    await context
-      .pages()
-      .find((t) => t.url() === site + "/")
-      .title(),
-    (remote ? preview : content).length + " bytes",
+    rows().filter((r) => r.status === "succeeded").length,
+    sales ? sales.verify() : 5,
   );
-  assert.equal(hits, 1);
+  if (remote) assert.ok(rows().every((row) => row.target_id === targetId));
+  if (!sales) {
+    assert.deepEqual(readFileSync(artifact.path), content);
+    assert.equal(
+      await context
+        .pages()
+        .find((t) => t.url() === site + "/")
+        .title(),
+      content.length + " bytes",
+    );
+    assert.equal(hits, 1);
+  }
   assert.equal(await worker.evaluate(() => qa.calls()), 0);
   await popup.bringToFront();
   await popup.locator("summary").click();

@@ -5,6 +5,11 @@ const { randomUUID } = require("node:crypto");
 const { browserURL } = require("./browser.cjs");
 const { profileFor } = require("./browser-profile.cjs");
 const { pageAction } = require("./browser-page.cjs");
+const {
+  beginEffect,
+  canObserve,
+  finishEffect,
+} = require("./browser-effect.cjs");
 const { webPreferences } = require("./security.cjs");
 const { TaskFiles } = require("./browser-files.cjs");
 
@@ -268,6 +273,7 @@ class TaskPage {
       reason: this.reason,
       popup: this.popup,
       needsCheck: this.needsCheck,
+      pendingVerification: this.pendingVerification,
       dirty: this.dirty,
     };
   }
@@ -301,7 +307,7 @@ class TaskPage {
     if (exceptionDetails) throw new Error("page_operation_failed");
     return returnByValue ? result.value : result;
   }
-  async run(task) {
+  async run(task, requestId) {
     const command = task.command,
       type = command.type;
     if (this.busy) return rejection("page_busy");
@@ -312,11 +318,7 @@ class TaskPage {
       this.web.isLoadingMainFrame()
     )
       return rejection("navigation_pending");
-    if (
-      this.needsCheck &&
-      (command.cursor || !["snapshot", "file"].includes(type))
-    )
-      return rejection("reconcile_first");
+    if (!canObserve(this, command)) return rejection("reconcile_first");
     if (type === "close") {
       if (this.dirty || this.export)
         return rejection("unsaved_changes_or_download");
@@ -358,6 +360,7 @@ class TaskPage {
         JSON.stringify(randomUUID()) +
         ")";
       this.dispatching = !["snapshot", "wait"].includes(type);
+      beginEffect(this, task, requestId);
       let result;
       if (type === "download")
         result = await this.manager.files.start(this, () =>
@@ -373,6 +376,8 @@ class TaskPage {
       )
         return { unknown: true, reason: "control_changed" };
       if (result?.reason === "login_required") this.pause(result.reason);
+      if (this.authorized() && task.epoch === this.epoch)
+        finishEffect(this, task, result);
       if (result?.rejected) return result;
       if (type === "snapshot" && !command.cursor) this.needsCheck = false;
       if (["fill", "upload", "drag", "key"].includes(type)) this.dirty = true;
@@ -436,7 +441,7 @@ class BrowserTasks {
     }
     page.next = page.prev = undefined;
   }
-  async perform(owner, task) {
+  async perform(owner, task, requestId = randomUUID()) {
     if (!this.live) return rejection("disconnected");
     const boot = await this.boot();
     if (!this.live || boot.principalId !== owner.principalId)
@@ -485,7 +490,7 @@ class BrowserTasks {
     } else {
       if (!page || page.owner !== key) return rejection("page_unavailable");
       try {
-        result = await deadline(page.run(task), 11000);
+        result = await deadline(page.run(task, requestId), 11000);
       } catch {
         page.pause("timeout");
         return { unknown: true, reason: "timeout" };

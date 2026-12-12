@@ -169,6 +169,13 @@ const run = async () => {
     const commit = await go({ type: "click", ...(await get("发布")) });
     assert.equal(commit.reason, "submit_requires_authorization");
     assert.equal(published, 0);
+    const reviewed = { type: "click", ...(await get("列表就绪")) };
+    const effect = await go(reviewed, "submit");
+    assert.equal(effect.page.pendingVerification.status, "dispatched");
+    assert.equal((await go(reviewed, "submit")).reason, "reconcile_first");
+    const verified = await go({ type: "snapshot" });
+    assert.deepEqual(verified.checking, effect.page.pendingVerification);
+    assert.ok(!verified.page.needsCheck);
     check(await go({ type: "click", ...(await get("新标签")) }));
     const tabs = await go({ type: "pages", limit: 1 });
     assert.ok(tabs.nextCursor);

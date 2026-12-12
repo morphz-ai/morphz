@@ -1,4 +1,9 @@
 import { pageAction } from "../desktop/browser-page.cjs";
+import {
+  beginEffect,
+  canObserve,
+  finishEffect,
+} from "../desktop/browser-effect.cjs";
 import { extensionWork } from "../../packages/core/src/browser-extension.ts";
 import { protect, expectInput, streamLink, deliverFile } from "./page.js";
 import { observeDownload, fileInfo } from "./downloads.js";
@@ -144,6 +149,7 @@ async function state(p) {
     reason: p.reason,
     loading: tab.status === "loading",
     needsCheck: p.needsCheck,
+    pendingVerification: p.pendingVerification,
     dirty: p.dirty,
     popup: p.popup,
     ...(agent
@@ -427,11 +433,7 @@ async function act(w, signal, stream) {
   if (p.busy) return rejected("page_busy");
   if (p.controller !== "agent" || p.epoch !== epoch)
     return rejected("page_or_control_changed");
-  if (
-    p.needsCheck &&
-    ((c.type !== "snapshot" && c.type !== "file") || c.cursor)
-  )
-    return rejected("reconcile_first");
+  if (!canObserve(p, c)) return rejected("reconcile_first");
   p.busy = w.job;
   const check = () => assertAgent(p, epoch, signal);
   try {
@@ -530,6 +532,11 @@ async function act(w, signal, stream) {
     } else {
       if (["click", "fill", "drag", "key"].includes(c.type))
         p.dispatching = true;
+      beginEffect(p, w.task, w.job);
+      if (p.pendingVerification && (mode === "submit" || mode === "publish")) {
+        await keep(p);
+        check();
+      }
       result = await perform(op);
       if (trusted && !result.rejected)
         result = await precise(p, doc, c, result, signal);
@@ -538,6 +545,8 @@ async function act(w, signal, stream) {
       return { unknown: true, reason: "control_changed" };
     if (result?.reason === "login_required")
       await surrender(p, "login_required");
+    if (epoch === p.epoch && p.controller === "agent")
+      finishEffect(p, w.task, result);
     if (result?.rejected) return result;
     if (c.type === "snapshot" && !c.cursor && epoch === p.epoch)
       p.needsCheck = false;
