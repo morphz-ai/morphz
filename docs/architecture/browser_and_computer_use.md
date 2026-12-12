@@ -530,6 +530,8 @@ Web 和 Desktop 从活动里的「查看」打开任务窗口。扩展提供任�
 
 在 `application` 下运行 `npm run test:browser-standalone-view`，再运行 `MZ_ENGINE=edge npm run test:browser-standalone-view`。隔离的 Chrome for Testing 和 Microsoft Edge 都完成了以下流程。三个本地站点必须全部收到请求才返回页面。通过 Web 的画中画接管报价 42 的标签页并输入中文，同时让原线程向另外两页分别写入 41 和 43。核对三页内容、画面更新和控制者，交还后再次读取原页并核对版本变化。使用真实浏览器、扩展、Web 服务和 Runtime，工具顺序由测试程序控制。此项不覆盖公网代理和浏览器商店安装。
 
+另用 `npm run test:browser-extension-package` 和 `MZ_ENGINE=edge npm run test:browser-extension-package` 单独核验非测试构建。脚本只在临时配置中通过浏览器调试管道触发[扩展工具栏操作](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)，再通过扩展弹窗页面连接本机测试会话。直接访问弹窗地址不能代替用户触发工具栏操作。两种浏览器均未加载测试入口或预授可选站点、下载和 Cookie 权限。按连接、断开、再连接、关闭连接页的顺序，Web 服务收到的活动控制连接数分别为 1、0、1、0。该测试只检查工作区连接，实际操作其他网站仍需对应的权限。
+
 ### 用实际模型核验多个标签页
 
 不同任务页之间可以并发，同一线程就能完成。内置 `browser.task` 的 open、pages 和外置 `browser_use` 的 open、pages、claim 都不带上一页的 pageId、epoch 或 frame。其余操作各自使用该页的 pageId、最新 epoch 和对应快照。跨页操作同一份草稿时仍应按顺序执行。

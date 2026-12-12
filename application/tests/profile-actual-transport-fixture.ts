@@ -952,6 +952,18 @@ export async function profileActualTransportFixture(
       runtimeUrl,
       runtimeRoot,
       cloudProxyToken,
+      trackBrowserViewSockets() {
+        // A closed tab's Playwright socket can outlive the tab's CDP session.
+        // Count actual live transport connections at the application host.
+        let active = 0;
+        server!.prependListener("upgrade", (req, socket) => {
+          if (!req.url?.startsWith("/api/platform/browser-edge/nodes/") ||
+              !req.url.endsWith("/computer")) return;
+          active++;
+          socket.once("close", () => { active--; });
+        });
+        return () => active;
+      },
       disconnectWorkspaceStreams() {
         const connected = workspaceStreams.size;
         for (const stream of workspaceStreams) stream.destroy();

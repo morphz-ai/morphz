@@ -11,9 +11,16 @@ import {
 } from "./browser-model-probe.mjs";
 const model = process.argv.includes("--model") && liveBrowserProvider();
 const standalone = process.argv.includes("--standalone-view");
+const releaseConnection = process.argv.includes("--release-connection");
+assert.ok(
+  !releaseConnection ||
+    (!model && !standalone && !process.argv.includes("--parallel")),
+);
 assert.ok(!standalone || !model);
 let viewAt;
-const path = resolve("dist/browser-extension-qa");
+const path = resolve(
+  releaseConnection ? "dist/browser-extension" : "dist/browser-extension-qa",
+);
 const root = mkdtempSync(join(tmpdir(), "browser-extension-qa-"));
 const engine = process.env.MZ_ENGINE === "edge" ? "msedge" : "chromium";
 const id = "pbnclfhggfiijhlpkcjpkkachoaenabd";
@@ -22,6 +29,9 @@ const args = [
   "--load-extension=" + path,
   "--use-mock-keychain",
   "--no-default-browser-check",
+  // Only in a disposable profile on our loopback fixture. Drive the browser
+  // toolbar over Playwright's pipe so Chromium applies activeTab itself.
+  ...(releaseConnection ? ["--enable-unsafe-extension-debugging"] : []),
 ];
 const context = await chromium.launchPersistentContext(root, {
   channel: engine,
@@ -104,14 +114,20 @@ try {
   service.on("console", (m) => console.log(m.text().slice(0, 130)));
   assert.ok(service.url().includes(id));
   // Playwright is attached to every page. Count the extension's own API calls.
-  await service.evaluate(() => {
-    globalThis.debugAttempts = 0;
-    const attach = chrome.debugger.attach.bind(chrome.debugger);
-    chrome.debugger.attach = (...args) => {
-      globalThis.debugAttempts++;
-      return attach(...args);
-    };
-  });
+  if (releaseConnection)
+    assert.equal(
+      await service.evaluate(() => typeof globalThis.qa),
+      "undefined",
+    );
+  else
+    await service.evaluate(() => {
+      globalThis.debugAttempts = 0;
+      const attach = chrome.debugger.attach.bind(chrome.debugger);
+      chrome.debugger.attach = (...args) => {
+        globalThis.debugAttempts++;
+        return attach(...args);
+      };
+    });
   fixture = await profileActualTransportFixture({
     browserOnly: true,
     ...(model
@@ -335,14 +351,34 @@ try {
     "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
   )[0];
   console.log("session yes", !!session);
-  const permission = await fixture.setSessionPermission(
-    session.id,
-    "full_access",
-  );
-  assert.ok(permission.ok);
+  if (!releaseConnection) {
+    const permission = await fixture.setSessionPermission(
+      session.id,
+      "full_access",
+    );
+    assert.ok(permission.ok);
+  }
   await front.bringToFront();
+  const activeSockets = releaseConnection
+    ? fixture.trackBrowserViewSockets()
+    : undefined;
+  const toolbar = releaseConnection
+    ? await context.browser().newBrowserCDPSession()
+    : undefined;
   const popupURL = "chrome-extension://" + id + "/popup.html";
   const openPopup = async () => {
+    if (toolbar) {
+      assert.equal(new URL(front.url()).origin, fixture.origin);
+      const { targetInfos } = await toolbar.send("Target.getTargets", {
+        filter: [{ type: "tab" }],
+      });
+      const candidates = targetInfos.filter((t) => t.url === front.url());
+      assert.equal(candidates.length, 1);
+      await toolbar.send("Extensions.triggerAction", {
+        id,
+        targetId: candidates[0].targetId,
+      });
+    }
     const next = context.waitForEvent("page");
     await service.evaluate(
       (url) => chrome.tabs.create({ active: false, url }),
@@ -374,6 +410,7 @@ try {
     connector.getByRole("heading", { name: "浏览器工作区已连接" }),
   ).toBeVisible({ timeout: 13000 });
   console.log("connected");
+  if (activeSockets) await expect.poll(activeSockets).toBe(1);
   if (!model && !parallel) {
     // An explicit popup disconnect only notifies the connector end. Reopen
     // immediately, without allowing MV3 to restart and hide stale registrations.
@@ -382,6 +419,7 @@ try {
     const closed = connector.waitForEvent("close", { timeout: 6000 });
     await toggle.getByRole("button", { name: "断开工作区" }).click();
     await closed;
+    if (activeSockets) await expect.poll(activeSockets).toBe(0);
     const reconnect = toggle.getByRole("button", { name: "连接浏览器工作区" });
     await expect(reconnect).toBeVisible({ timeout: 6000 });
     const replacement = context.waitForEvent("page", { timeout: 6000 });
@@ -402,7 +440,7 @@ try {
   );
   assert.equal(nodes.length, 1);
   assert.ok(JSON.stringify(nodes).includes("browser_use"));
-  if (!model) {
+  if (!model && !releaseConnection) {
     await input.fill("MZ_EXTENSION_PURCHASE");
     await input.press("Enter");
     await expect
@@ -410,7 +448,17 @@ try {
       .toBeGreaterThan(0);
     if (!standalone) await front.close();
   }
-  if (model) {
+  if (releaseConnection) {
+    await expect.poll(activeSockets).toBe(1);
+    await connector.close();
+    await expect.poll(activeSockets).toBe(0);
+    assert.equal(rows().length, 0);
+    console.log(
+      "PASS",
+      engine,
+      "production toolbar, activeTab, host sockets 1/0/1/0 without QA permissions",
+    );
+  } else if (model) {
     await verifyParallelQuotes({
       input,
       front,

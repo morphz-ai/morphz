@@ -101,6 +101,7 @@
     "test:browser-extension-mac": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-mac.mjs",
     "test:browser-extension-viewer": "node scripts/browser-extension-build.mjs --fixture && node scripts/browser-extension-viewer.mjs && node scripts/browser-extension-operator.mjs",
     "test:browser-standalone-view": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs --standalone-view",
+    "test:browser-extension-package": "node scripts/browser-extension-build.mjs && node --import tsx scripts/browser-extension-smoke.mjs --release-connection",
     "test:native-input": "tsx scripts/native-input-smoke.ts",
     "test:desktop-speech": "tsx scripts/desktop-speech-smoke.ts",
     "test:runtime-tools": "tsx scripts/runtime-tools-smoke.ts",
