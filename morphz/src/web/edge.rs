@@ -1099,9 +1099,10 @@ pub(super) async fn handle_upload_edge_artifact(
             }
         };
         size_bytes = size_bytes.saturating_add(chunk.len() as u64);
-        if channel
-            .size_bytes
-            .is_some_and(|expected| size_bytes > expected)
+        if size_bytes > claimed_total
+            || channel
+                .size_bytes
+                .is_some_and(|expected| size_bytes > expected)
             || channel
                 .max_size_bytes
                 .is_some_and(|max_size| size_bytes > max_size)
@@ -1410,21 +1411,30 @@ pub(super) async fn handle_read_session_target_file(
         Ok(principal) => principal,
         Err(error) => return sdk_error_response(error),
     };
-    use crate::runtime::SessionTargetFileDelivery;
+    use crate::runtime::{FileDeliveryMode, SessionTargetFileDelivery};
     let local_open_target_id = headers
         .get("x-morphz-local-open-target")
         .and_then(|h| h.to_str().ok());
     let file = match state
         .sdk
-        .prepare_session_target_file(
+        .deliver_session_target_file(
             &principal.principal_id,
             &session_id,
             command,
             local_open_target_id,
+            match headers.get("x-morphz-file-delivery") {
+                None => FileDeliveryMode::Buffered,
+                Some(value) if value == "stream" => FileDeliveryMode::Stream,
+                Some(value) if value == "location" => FileDeliveryMode::LocationOnly,
+                _ => return error_response(StatusCode::BAD_REQUEST, "Unknown file delivery mode"),
+            },
         )
         .await
     {
-        Ok(SessionTargetFileDelivery::Bytes(file)) => file,
+        Ok(SessionTargetFileDelivery::Bytes(file)) => file.map_body(axum::body::Body::from),
+        Ok(SessionTargetFileDelivery::Stream(file)) => {
+            file.into_chunks().map_body(axum::body::Body::from_stream)
+        }
         Ok(SessionTargetFileDelivery::Location(location)) => {
             return (
                 [
@@ -1466,6 +1476,10 @@ pub(super) async fn handle_read_session_target_file(
         .into_response();
 
     let headers_mut = response.headers_mut();
+    headers_mut.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(file.size_bytes as u64),
+    );
     if let Ok(v) = HeaderValue::from_str(&content_disposition) {
         headers_mut.insert(header::CONTENT_DISPOSITION, v);
     }

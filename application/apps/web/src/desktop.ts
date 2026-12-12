@@ -39,6 +39,7 @@ declare global {
         >;
         openSessionFile?(
           request: import("../../../packages/core/src/application-api.js").ApplicationInvocation,
+          reveal?: boolean,
         ): Promise<
           import("../../../packages/core/src/application-api.js").ApplicationReply
         >;
@@ -124,7 +125,9 @@ declare global {
         onChange(callback: (state: DesktopAppearanceState) => void): () => void;
       };
       openExternal?(url: string): Promise<void>;
-      openLocalFile?(path: string): Promise<{ action: "opened" | "revealed" }>;
+      macOS?: boolean;
+      fileLinkMenu?(targetId?: string): Promise<"open" | "reveal" | null>;
+      openLocalFile?(path: string, reveal?: boolean): Promise<{ action: "opened" | "revealed" }>;
       composerFiles?: {
         stage(
           scope: { projectId: string; conversationId: string },

@@ -819,7 +819,17 @@ else {
           messageImages?.invalidate();
           host?.persistAuthentication();
         },
-        createSessionFileOpener({ shell, tempDir: tmpdir(), localTarget: localFileTarget }),
+        createSessionFileOpener({
+          shell,
+          tempDir: tmpdir(),
+          localTarget: localFileTarget,
+          chooseDestination: (name) =>
+            dialog.showSaveDialog(window, {
+              title: "保存文件",
+              defaultPath: join(app.getPath("downloads"), name),
+              properties: ["showOverwriteConfirmation"],
+            }),
+        }),
         localFileTarget,
       );
       const { messageAttachmentSizeIssue } =
@@ -955,6 +965,29 @@ else {
           return null;
         return { id: edge.targetId, root: root.trim() };
       }
+      ipcMain.handle("file-link-menu", async (event, targetId) => {
+        requireMain(event);
+        const source = application.current();
+        const local = localFileTarget();
+        const choice = await new Promise((resolve) => {
+          const items = [{ label: "打开", click: () => resolve("open") }];
+          if (local && (!targetId || targetId === local.id)) {
+            items.push({
+              label:
+                process.platform === "darwin"
+                  ? "在 Finder 中显示"
+                  : "在文件夹中显示",
+              click: () => resolve("reveal"),
+            });
+          }
+          Menu.buildFromTemplate(items).popup({
+            window,
+            callback: () => setImmediate(() => resolve(null)),
+          });
+        });
+        requireMain(event);
+        return application.current() === source ? choice : null;
+      });
       ipcMain.handle(
         "open-local-file",
         createLocalFileOpener({

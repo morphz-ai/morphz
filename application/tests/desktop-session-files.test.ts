@@ -107,10 +107,12 @@ test("native open uses only metadata at and beyond the transfer budget", async (
   const path = join(root, "TEST 大视频.mp4");
   await writeFile(path, "");
   const opened: string[] = [];
+  const revealed: string[] = [];
   const open = createSessionFileOpener({
     localTarget: () => ({ id: "target-default", root: null }),
     tempDir: root,
     shell: {
+      showItemInFolder: (value: string) => revealed.push(value),
       openPath: async (value: string) => {
         opened.push(value);
         return "";
@@ -122,12 +124,20 @@ test("native open uses only metadata at and beyond the transfer budget", async (
     const receipt = await nativeReceipt(path);
     if (process.platform === "win32") receipt.resolvedPath = "\\\\?\\" + path;
     assert.deepEqual(await open({}, receipt, () => {}), { action: "opened" });
+    assert.deepEqual(await open({}, receipt, () => {}, true), {
+      action: "revealed",
+    });
+    await assert.rejects(
+      open({}, { ...receipt, modifiedNs: "-1" }, () => {}, true),
+      /已变化/,
+    );
     await assert.rejects(
       open({}, { ...receipt, modifiedNs: "-1" }, () => {}),
       /已变化/,
     );
   }
   assert.deepEqual(opened, [path, path, path, path]);
+  assert.deepEqual(revealed, [path, path, path, path]);
 });
 
 test("native receipts require a positive match on the local target and never substitute a different Edge path", async () => {

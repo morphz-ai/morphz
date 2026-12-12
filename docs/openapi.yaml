@@ -1637,7 +1637,7 @@ components:
       properties:
         max_bytes:
           default: null
-          description: Defaults to 32 MiB; callers may request a smaller byte budget.
+          description: Explicit byte budget (also honored for streams). Buffered reads are capped at 32 MiB.
           format: uint64
           minimum: 0.0
           nullable: true
@@ -7310,9 +7310,18 @@ paths:
         schema:
           type: string
     post:
-      description: 按原线程或根事件核对执行节点及访问权限。默认传输文件字节和 X-Morphz-File-* 回执头，单次最大 32 MiB。X-Morphz-Local-Open-Target 与实际来源一致时，仅返回本机打开所需的路径信息，不读取或传输文件内容。
+      description: "按原线程或根事件核对执行节点及访问权限。默认缓冲读取上限 32 MiB。大文件请指定 X-Morphz-File-Delivery: stream 分块下载，显式 max_bytes 仍生效。两种方式均返回 Content-Length 和 X-Morphz-File-* 回执头。X-Morphz-Local-Open-Target 与实际来源一致时，仅返回本机打开所需的路径信息，不读取或传输文件内容。"
       operationId: postApiSessionsBySessionIdTargetFileRead
       parameters:
+        - description: stream 分块下载完整文件，本机打开偏好命中时仍仅返回路径。location 仅定位本机原件，来源不匹配时拒绝，绝不下载。
+          in: header
+          name: X-Morphz-File-Delivery
+          required: false
+          schema:
+            enum:
+              - stream
+              - location
+            type: string
         - description: Desktop 本机执行节点标识，仅决定返回格式，不能更改来源或授予访问权限。
           in: header
           name: X-Morphz-Local-Open-Target

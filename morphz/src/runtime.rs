@@ -19,6 +19,7 @@ mod session_target_file;
 pub(crate) mod target_file_links;
 mod user_input;
 pub use execution_workspace::{ExecutionWorkspaceFile, ExecutionWorkspaceRead};
+pub(crate) use session_target_file::FileDeliveryMode;
 pub use session_target_file::{
     SessionTargetFileBytes, SessionTargetFileDelivery, SessionTargetFileLocation,
     SessionTargetFileRead, MAX_SESSION_TARGET_FILE_BYTES,

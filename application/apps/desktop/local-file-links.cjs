@@ -53,7 +53,7 @@ function createLocalFileOpener({
   allowedRoots = null,
   receipt = null,
 }) {
-  return async (event, value) => {
+  return async (event, value, reveal = false) => {
     requireMain(event);
     if (!isLocal()) throw new Error("远端工作空间的路径不能作为本机文件打开。");
     if (
@@ -131,6 +131,7 @@ function createLocalFileOpener({
     requireMain(event);
     if (!isLocal()) throw new Error("工作空间连接已变化，文件未打开。");
     if (
+      reveal === true ||
       launchable.has(extname(path).toLowerCase()) ||
       launchable.has(extname(value).toLowerCase()) ||
       (info.isFile() && process.platform !== "win32" && info.mode & 0o111n)
@@ -339,9 +340,72 @@ function createRemoteFileOpener({
 
 // target-default is local only for the embedded center. In cloud mode the
 // connected Edge must be this machine and its real workspace is the boundary.
-function createSessionFileOpener({ shell, tempDir, localTarget }) {
-  return async (event, file, check) => {
+// A remote file larger than the preview budget goes straight to a private
+// sibling of the chosen destination. A failed transfer never replaces it.
+async function saveRemoteStream(file, chooseDestination, check, signal) {
+  const { createHash, randomUUID } = require("node:crypto");
+  const { createWriteStream } = require("node:fs");
+  const { rename, unlink } = require("node:fs/promises");
+  const { dirname, join } = require("node:path");
+  const { pipeline } = require("node:stream/promises");
+  const { Readable } = require("node:stream");
+  let stage;
+  try {
+    if (
+      !Number.isSafeInteger(file.sizeBytes) ||
+      file.sizeBytes < 1 ||
+      !/^[a-f0-9]{64}$/.test(file.sha256) ||
+      !file.body
+    )
+      throw new Error("文件下载回执无效。");
+    const destination = await chooseDestination(
+      sanitizeRemoteFilename(file.name),
+    );
     check();
+    if (destination.canceled || !destination.filePath)
+      return { action: "cancelled" };
+    stage = join(dirname(destination.filePath), `.morphz-${randomUUID()}.part`);
+    const hash = createHash("sha256");
+    let size = 0;
+    await pipeline(
+      Readable.fromWeb(file.body),
+      async function* (source) {
+        for await (const chunk of source) {
+          check();
+          size += chunk.length;
+          if (size > file.sizeBytes) throw new Error("文件长度超过下载回执。");
+          hash.update(chunk);
+          yield chunk;
+        }
+      },
+      createWriteStream(stage, { flags: "wx", mode: 0o600 }),
+      { signal },
+    );
+    if (size !== file.sizeBytes || hash.digest("hex") !== file.sha256)
+      throw new Error("文件下载不完整或校验失败，请重试。");
+    check();
+    await rename(stage, destination.filePath);
+    stage = undefined;
+    return { action: "saved" };
+  } finally {
+    if (stage) await unlink(stage).catch(() => {});
+    if (file.body && !file.body.locked)
+      await file.body.cancel().catch(() => {});
+  }
+}
+
+function createSessionFileOpener({
+  shell,
+  tempDir,
+  localTarget,
+  chooseDestination,
+}) {
+  return async (event, file, check, reveal = false, signal) => {
+    check();
+    if (file.kind === "stream" && !reveal)
+      return saveRemoteStream(file, chooseDestination, check, signal);
+    if (reveal && !["local-path", "edge-path"].includes(file.kind))
+      throw new Error("请在文件所在的电脑上定位原文件。");
     const local = localTarget();
     if (file.kind) {
       if (
@@ -370,7 +434,7 @@ function createSessionFileOpener({ shell, tempDir, localTarget }) {
         allowedRoots: () => (local.root === null ? null : [local.root]),
         receipt: file,
       });
-      return openOriginal(event, path);
+      return openOriginal(event, path, reveal);
     }
     const openCopy = createRemoteFileOpener({
       requireMain: check,

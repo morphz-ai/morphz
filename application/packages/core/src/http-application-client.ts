@@ -20,6 +20,7 @@ import {
 import {
   SESSION_TARGET_FILE_MAX_BYTES,
   readNativeLocation,
+  largeSessionFile,
   sessionTargetFileReadSchema,
   type SessionTargetFileResult,
 } from "./session-target-files.js";
@@ -1361,11 +1362,22 @@ export class HttpApplicationClient {
           );
         }
       };
+      const receiveFile = async (request: ReturnType<typeof sessionTargetFileReadSchema.parse>) => {
+        if (response.status === 202 && request.delivery === "browser") {
+          const ticket = response.headers.get("X-Morphz-Download-Ticket");
+          await response.body?.cancel().catch(() => {});
+          if (!ticket || !/^[0-9a-f]{64}$/.test(ticket))
+            throw new ApplicationRequestError(503, "文件下载凭证无效。");
+          return { kind: "download", ticket };
+        }
+        return (await readNativeLocation(response, request)) ??
+          (await largeSessionFile(response, request)) ??
+          (await receiveSessionFile(response));
+      };
       const value: unknown = view
         ? await receiveView()
         : sessionFileRequest
-          ? ((await readNativeLocation(response, sessionFileRequest)) ??
-            (await receiveSessionFile(response)))
+          ? await receiveFile(sessionFileRequest)
           : avatarBytes
             ? {
                 bytes: new Uint8Array(await response.arrayBuffer()),

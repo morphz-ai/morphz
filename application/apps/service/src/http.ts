@@ -51,6 +51,7 @@ import {
 import { parseCognitiveAppDocumentResourceURL } from "../../../packages/core/src/cognitive-app-document-resource.js";
 import { cognitiveDocumentBootstrapPolicy } from "../../../packages/application/src/cognitive-document-bootstrap.js";
 import { browserEdgeProxyPath, pipeBrowserEdge } from "./browser-edge.js";
+import { SessionFileDownloads, sendSessionFile } from "./session-file-downloads.js";
 
 async function body(req: IncomingMessage, limit: number) {
   const chunks: Buffer[] = [];
@@ -294,6 +295,7 @@ export function createAppServer(
     ...(options.cloudProxyAuth?.internalHosts ?? []),
   ]);
   const streams = new Set<() => void>();
+  const downloads = new SessionFileDownloads();
   const server = createServer(async (req, res) => {
     requestByResponse.set(res, req);
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -582,6 +584,17 @@ export function createAppServer(
         return;
       }
       if (req.method === "GET") {
+        if (url.pathname.startsWith("/api/session-files/download/")) {
+          const ticket = url.pathname.slice("/api/session-files/download/".length);
+          assertIdentity();
+          const download = downloads.take(ticket, access.principalId, requestToken);
+          if (!download) {
+            json(res, 404, { message: "下载已失效，请重新点击原文件。" });
+            return;
+          }
+          await sendSessionFile(res, download);
+          return;
+        }
         if (url.pathname === "/api/reader/original") {
           const artifactId = url.searchParams.get("artifactId");
           const revision = Number(url.searchParams.get("revision"));
@@ -3186,40 +3199,27 @@ export function createAppServer(
               controller.signal,
             );
             if (controller.signal.aborted || res.destroyed || res.writableEnded) {
+              if ("kind" in file && file.kind === "stream")
+                await file.body.cancel().catch(() => {});
               return;
             }
-            if ("kind" in file) {
+            if ("kind" in file && file.kind !== "stream") {
               res.setHeader("Cache-Control", "private, no-store");
               json(res, 200, file);
               return;
             }
-            const encodedName = encodeURIComponent(file.name);
-            const asciiFallback =
-              file.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") ||
-              "file";
-            const buf = Buffer.from(
-              file.bytes.buffer,
-              file.bytes.byteOffset,
-              file.bytes.byteLength,
-            );
-            res.writeHead(200, {
-              "Content-Type": "application/octet-stream",
-              "Content-Length": String(buf.byteLength),
-              "Content-Disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
-              "Cache-Control": "private, no-store",
-              "X-Content-Type-Options": "nosniff",
-              "Content-Security-Policy": "default-src 'none'",
-              "Access-Control-Expose-Headers":
-                "X-Morphz-File-Name, X-Morphz-File-Path, X-Morphz-File-Target-Id, X-Morphz-File-Target-Name, X-Morphz-File-Sha256, X-Morphz-File-Size, X-Morphz-File-Media-Type, Content-Disposition",
-              "X-Morphz-File-Name": encodedName,
-              "X-Morphz-File-Path": encodeURIComponent(file.resolvedPath),
-              "X-Morphz-File-Target-Id": encodeURIComponent(file.targetId),
-              "X-Morphz-File-Target-Name": encodeURIComponent(file.targetName),
-              "X-Morphz-File-Sha256": file.sha256,
-              "X-Morphz-File-Size": String(file.sizeBytes),
-              "X-Morphz-File-Media-Type": encodeURIComponent(file.mediaType),
-            });
-            res.end(buf);
+            if ("kind" in file && file.kind === "stream" && payload &&
+                typeof payload === "object" && "delivery" in payload && payload.delivery === "browser") {
+              const ticket = downloads.reserve(file, access.principalId, requestToken);
+              if (!ticket) {
+                json(res, 429, { message: "待下载的文件过多，请稍后重试。" });
+                return;
+              }
+              res.writeHead(202, { "X-Morphz-Download-Ticket": ticket, "Content-Length": "0" });
+              res.end();
+              return;
+            }
+            await sendSessionFile(res, file);
             return;
           } finally {
             req.off("aborted", abort);
@@ -3398,6 +3398,7 @@ export function createAppServer(
       });
     }
   });
+  server.once("close", () => downloads.close());
   if (options.port === 0) {
     let localPort = 0;
     server.on("listening", () => {
@@ -3416,6 +3417,7 @@ export function createAppServer(
   }
   return Object.assign(server, {
     closeStreams: () => {
+      downloads.close();
       for (const close of streams) close();
       application.speechStreams.close();
     },

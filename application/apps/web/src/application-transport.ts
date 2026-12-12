@@ -1,5 +1,6 @@
 import type {
   SessionTargetFileReadRequest,
+  SessionTargetFileDownload,
   SessionTargetFileResult,
 } from "../../../packages/core/src/session-target-files.js";
 import {
@@ -100,12 +101,13 @@ export function applicationCall(
 }
 
 type SessionFileOpenResult =
-  | { action: "opened" | "revealed" }
+  | { action: "opened" | "revealed" | "saved" | "cancelled" }
   | { action: "preview"; file: SessionTargetFileResult };
 
 export async function openSessionFile(
   request: SessionTargetFileReadRequest,
   signal: AbortSignal,
+  reveal = false,
 ): Promise<SessionFileOpenResult> {
   const native =
     typeof window !== "undefined" &&
@@ -115,11 +117,32 @@ export async function openSessionFile(
       "session-files.read",
       request,
       { signal },
-      native,
+      (invocation) => native(invocation, reveal),
     )) as SessionFileOpenResult;
-  const file = (await applicationCall("session-files.read", request, {
-    signal,
-  })) as SessionTargetFileResult;
+  if (reveal) throw new Error("请在文件所在的电脑上定位原文件。");
+  const file = (await applicationCall(
+    "session-files.read",
+    { ...request, delivery: "browser" },
+    {
+      signal,
+    },
+  )) as SessionTargetFileResult | SessionTargetFileDownload;
+  if ("kind" in file) {
+    if (file.kind !== "download" || !/^[a-f0-9]{64}$/.test(file.ticket))
+      throw new Error("文件下载凭证无效。");
+    signal.throwIfAborted();
+    const anchor = document.createElement("a");
+    anchor.href = "/api/session-files/download/" + file.ticket;
+    anchor.download = "";
+    anchor.rel = "noreferrer";
+    document.body.appendChild(anchor);
+    try {
+      anchor.click();
+    } finally {
+      anchor.remove();
+    }
+    return { action: "saved" };
+  }
   return { action: "preview", file };
 }
 

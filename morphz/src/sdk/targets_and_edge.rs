@@ -1533,10 +1533,34 @@ impl MorphzSdk {
         request: crate::runtime::SessionTargetFileRead,
         local_open_target_id: Option<&str>,
     ) -> SdkResult<crate::runtime::SessionTargetFileDelivery> {
+        self.deliver_session_target_file(
+            principal_id,
+            session_id,
+            request,
+            local_open_target_id,
+            crate::runtime::FileDeliveryMode::Buffered,
+        )
+        .await
+    }
+
+    pub(crate) async fn deliver_session_target_file(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        request: crate::runtime::SessionTargetFileRead,
+        local_open_target_id: Option<&str>,
+        mode: crate::runtime::FileDeliveryMode,
+    ) -> SdkResult<crate::runtime::SessionTargetFileDelivery> {
         self.authorize_session(principal_id, session_id).await?;
         let result = self
             .runtime
-            .prepare_session_target_file(principal_id, session_id, request, local_open_target_id)
+            .deliver_session_target_file(
+                principal_id,
+                session_id,
+                request,
+                local_open_target_id,
+                mode,
+            )
             .await?;
         self.authorize_session(principal_id, session_id).await?;
         Ok(result)

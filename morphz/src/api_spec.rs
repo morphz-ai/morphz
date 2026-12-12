@@ -707,7 +707,7 @@ fn operation_catalog() -> BTreeMap<(&'static str, &'static str), OperationMeta> 
             ("POST", "/api/sessions/:session_id/target-file/read"),
             OperationMeta {
                 summary: "读取会话执行节点上的文件",
-                description: "按原线程或根事件核对执行节点及访问权限。默认传输文件字节和 X-Morphz-File-* 回执头，单次最大 32 MiB。X-Morphz-Local-Open-Target 与实际来源一致时，仅返回本机打开所需的路径信息，不读取或传输文件内容。",
+                description: "按原线程或根事件核对执行节点及访问权限。默认缓冲读取上限 32 MiB。大文件请指定 X-Morphz-File-Delivery: stream 分块下载，显式 max_bytes 仍生效。两种方式均返回 Content-Length 和 X-Morphz-File-* 回执头。X-Morphz-Local-Open-Target 与实际来源一致时，仅返回本机打开所需的路径信息，不读取或传输文件内容。",
                 sdk_method: None,
                 request_schema: Some("SessionTargetFileRead"),
                 query_schema: None,
@@ -1623,6 +1623,10 @@ pub fn generate_openapi_document() -> Value {
             {
                 if status_code == "200" {
                     op.insert("parameters".to_string(), json!([{
+                        "name": "X-Morphz-File-Delivery", "in": "header",
+                        "required": false, "schema": { "type": "string", "enum": ["stream", "location"] },
+                        "description": "stream 分块下载完整文件，本机打开偏好命中时仍仅返回路径。location 仅定位本机原件，来源不匹配时拒绝，绝不下载。"
+                    }, {
                         "name": "X-Morphz-Local-Open-Target", "in": "header",
                         "required": false, "schema": { "type": "string", "maxLength": 512 },
                         "description": "Desktop 本机执行节点标识，仅决定返回格式，不能更改来源或授予访问权限。"

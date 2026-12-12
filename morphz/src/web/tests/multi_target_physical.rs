@@ -1619,6 +1619,41 @@ async fn handle_read_session_target_file_returns_binary_and_encoded_headers() {
         .ends_with("movie.mp4"));
     assert!(receipt.get("bytes").is_none());
 
+    let download = || {
+        reqwest::Client::new()
+            .post(format!(
+                "http://{address}/api/sessions/{}/target-file/read",
+                session.id()
+            ))
+            .bearer_auth(&gateway_token)
+            .header("x-morphz-principal", &principal_id)
+            .header("x-morphz-file-delivery", "stream")
+    };
+    let limited = download()
+        .json(&json!({"path":"movie.mp4", "max_bytes": 1024}))
+        .send()
+        .await
+        .unwrap();
+    assert!(!limited.status().is_success());
+    let mut stream = download()
+        .json(&json!({"path":"movie.mp4"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert_eq!(stream.content_length(), Some(110_358_389));
+    let mut size = 0;
+    let mut hash = Sha256::new();
+    while let Some(chunk) = stream.chunk().await.unwrap() {
+        size += chunk.len();
+        hash.update(&chunk);
+    }
+    assert_eq!(size, 110_358_389);
+    assert_eq!(
+        stream.headers()["x-morphz-file-sha256"],
+        format!("{:x}", hash.finalize())
+    );
+
     let resp = reqwest::Client::new()
         .post(format!(
             "http://{address}/api/sessions/{}/target-file/read",

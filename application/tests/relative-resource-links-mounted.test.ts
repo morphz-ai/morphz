@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { sendSessionFile } from "../apps/service/src/session-file-downloads.js";
+import { createHash } from "node:crypto";
 import { chromium, expect } from "@playwright/test";
 import react from "@vitejs/plugin-react";
 import { createServer, transformWithOxc } from "vite";
@@ -22,7 +24,7 @@ test(
 import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
 import {SafeMarkdown} from '/src/SafeMarkdown.tsx';import {initialWorkspace} from '/@fs/${resolve("packages/core/src/model.ts")}';
 ${currentAppCSSImports()}
-const opened=[],reads=[],fileReads=[],received=[],pickerReads=[],cancelled=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
+const reveals=[],opened=[],reads=[],fileReads=[],received=[],pickerReads=[],cancelled=[];let mode='local';const scope={projectId:'TEST-original-project',conversationId:'TEST-original-conversation'};
 let pendingTargets;
 window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(envelope){
  if(envelope.method==='session-files.read'){
@@ -45,7 +47,8 @@ window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(
  reads.push(structuredClone(envelope.params));
  if(mode==='forbidden')return {ok:false,error:{status:403,code:'forbidden',message:'TEST 无权读取原会话'}};
  return {ok:true,value:{scope:{...scope,kind:'conversation',...(mode==='wrong-scope'?{conversationId:'TEST-other'}:{})},runtimeSessionId:'TEST-session',permissionMode:'request_approval',sandboxMode:'workspace-write',reviewer:'user',source:'runtime',canUpdate:false,readOnlyReason:null,fingerprint:'a'.repeat(64),workspace:{targetId:mode==='remote'?'target-ssh':'target-default',targetName:'TEST node',workspaceRoot:'/tmp/TEST execution workspace',ready:true,reason:null}}};
-},async openSessionFile(envelope){
+},async openSessionFile(envelope,reveal){
+ if(reveal){reveals.push(envelope.params);return {ok:true,value:{action:'revealed'}};}
  const result=await window.morphzDesktop.application.invoke(envelope);
  if(!result.ok)return result;
  if(envelope.params.path==='artifacts/cinema.html'){
@@ -53,8 +56,8 @@ window.morphzDesktop={application:{cancel(id){cancelled.push(id);},async invoke(
   return {ok:true,value:{action:'preview',file:{...result.value,name:'cinema.html',mediaType:'text/html',resolvedPath:'/TEST/Long workspace path/screens/cinema.html',targetName:'Default local execution environment',bytes,sizeBytes:bytes.length}}};
  }
  const file=result.value;received.push({name:file.name,bytes:[...file.bytes]});return {ok:true,value:{action:'opened'}};
-}},async openLocalFile(path){opened.push(path);return {action:'opened'};}};
-window.linkFixture={opened,reads,fileReads,received,pickerReads,cancelled,finishTargets:()=>pendingTargets(),mode:value=>mode=value};
+}},macOS:true,async fileLinkMenu(){return mode==='dismiss'?null:'reveal';},async openLocalFile(path,reveal){if(reveal){reveals.push(path);return {action:'revealed'};}opened.push(path);return {action:'opened'};}};
+window.linkFixture={reveals,opened,reads,fileReads,received,pickerReads,cancelled,finishTargets:()=>pendingTargets(),mode:value=>mode=value};
 function Picker(){
  const [conversationId,setConversationId]=useState('TEST-old');
  window.linkFixture.switchScope=()=>setConversationId('TEST-new');
@@ -69,6 +72,8 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
       ].join("\n\n"),
     )}}</SafeMarkdown></section><Picker/></main>);
 `;
+    const ticket = "b".repeat(64);
+    const videoSize = 33 * 1024 * 1024 + 17;
     const server = await createServer({
       configFile: false,
       css: { postcss: mountedAppPostcss() },
@@ -91,6 +96,32 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
           },
           configureServer(vite) {
             vite.middlewares.use(async (req, res, next) => {
+              if (req.url === "/api/session-files/download/" + ticket) {
+                const block = Buffer.alloc(128 * 1024, 37);
+                const digest = createHash("sha256");
+                for (let n = videoSize; n > 0; n -= block.length)
+                  digest.update(block.subarray(0, n));
+                let remaining = videoSize;
+                await sendSessionFile(res, {
+                  kind: "stream",
+                  name: "TEST.mp4",
+                  resolvedPath: "TEST.mp4",
+                  targetName: "Edge",
+                  targetId: "TEST-original-node",
+                  mediaType: "video/mp4",
+                  sizeBytes: videoSize,
+                  sha256: digest.digest("hex"),
+                  body: new ReadableStream({
+                    pull(controller) {
+                      if (!remaining) return controller.close();
+                      const part = block.subarray(0, remaining);
+                      remaining -= part.length;
+                      controller.enqueue(part);
+                    },
+                  }),
+                });
+                return;
+              }
               if (req.url !== "/__relative") return next();
               res.setHeader("Content-Type", "text/html");
               res.end(
@@ -376,6 +407,68 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
       await page.getByLabel("普通草稿").inputValue(),
       "TEST 普通草稿不应改变",
     );
+    await page.evaluate(() =>
+      Reflect.get(window, "linkFixture").mode("dismiss"),
+    );
+    const opensBeforeMenu = await page.evaluate(() => {
+      const { opened, fileReads, received } = Reflect.get(
+        window,
+        "linkFixture",
+      );
+      return { opened, fileReads, received };
+    });
+    await history.click({ button: "right" });
+    await expect(history).toBeEnabled();
+    assert.deepEqual(
+      await page.evaluate(() => Reflect.get(window, "linkFixture").reveals),
+      [],
+    );
+    await page.evaluate(() => Reflect.get(window, "linkFixture").mode("local"));
+    await history.click({ button: "right" });
+    await expect(history).toBeEnabled();
+    await link.click({ button: "right" });
+    await expect(link).toBeEnabled();
+    assert.deepEqual(
+      await page.evaluate(() => Reflect.get(window, "linkFixture").reveals),
+      [
+        {
+          projectId: "TEST-original-project",
+          conversationId: "TEST-original-conversation",
+          threadId: "TEST-original-thread",
+          rootTurnId: "TEST-original-root",
+          path: "artifacts/original.jpg",
+        },
+        "/tmp/TEST execution workspace/artifacts/24frames-wechat-header-fix-20261025.jpg",
+      ],
+    );
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const { opened, fileReads, received } = Reflect.get(
+          window,
+          "linkFixture",
+        );
+        return { opened, fileReads, received };
+      }),
+      opensBeforeMenu,
+    );
+    await expect(body.getByRole("alert")).toHaveCount(0);
+    // The browser hands an opaque ticket to its download manager, without a Blob.
+    await page.evaluate(() => {
+      delete window.morphzDesktop;
+    });
+    await page.route("**/api/session-files/read", async (route) => {
+      assert.equal(route.request().postDataJSON().delivery, "browser");
+      await route.fulfill({
+        status: 202,
+        headers: { "X-Morphz-Download-Ticket": ticket },
+      });
+    });
+    const waiting = page.waitForEvent("download", { timeout: 6000 });
+    await history.click();
+    const downloaded = await waiting;
+    assert.equal(downloaded.suggestedFilename(), "TEST.mp4");
+    assert.equal((await stat(await downloaded.path())).size, videoSize);
+    assert.equal(page.url(), originalURL);
     assert.deepEqual(errors, []);
   },
 );

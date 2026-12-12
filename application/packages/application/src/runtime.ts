@@ -128,6 +128,8 @@ import {
 import {
   SESSION_TARGET_FILE_MAX_BYTES,
   readNativeLocation,
+  largeSessionFile,
+  type SessionTargetFileStream,
   sessionTargetFileReadSchema,
   type SessionTargetFileLocation,
   type SessionTargetFileResult,
@@ -1151,7 +1153,7 @@ export class RuntimeBridge {
     access: AccessContext,
     active: () => void = () => {},
     signal?: AbortSignal,
-  ): Promise<SessionTargetFileResult | SessionTargetFileLocation> {
+  ): Promise<SessionTargetFileResult | SessionTargetFileLocation | SessionTargetFileStream> {
     const request = sessionTargetFileReadSchema.parse(raw);
     active();
     if (
@@ -1172,9 +1174,14 @@ export class RuntimeBridge {
       "Content-Type": "application/json",
       ...this.principalHeaders(access),
     };
+    const downloading = request.delivery === "stream" || request.delivery === "browser";
+    if (request.delivery) headers["X-Morphz-File-Delivery"] = downloading ? "stream" : "location";
+    // Bound preparation (including the Edge transfer), not how long the user
+    // may take to save a large file. The caller can still abort while reading.
+    const preparation = new AbortController();
     const combinedSignal = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-      : AbortSignal.timeout(45_000);
+      ? AbortSignal.any([signal, preparation.signal])
+      : preparation.signal;
     if (
       this.usesTrustedGateway &&
       session?.runtimePrincipalId &&
@@ -1201,6 +1208,8 @@ export class RuntimeBridge {
     }
     if (request.localOpenTargetId)
       headers["X-Morphz-Local-Open-Target"] = request.localOpenTargetId;
+    const deadline = setTimeout(() => preparation.abort(), downloading ? 31 * 60_000 : 45_000);
+    deadline.unref();
     const response = await this.runtimeFetch(
       `${this.config.url}/api/sessions/${encodeURIComponent(route.id)}/target-file/read`,
       {
@@ -1220,7 +1229,7 @@ export class RuntimeBridge {
         throw new SessionTargetFileError(408, "cancelled", "读取文件已取消。");
       }
       throw new RuntimeTransportError(error);
-    });
+    }).finally(() => clearTimeout(deadline));
     if (!response.ok) {
       const bodyPayload = (await response.json().catch(() => null)) as {
         error?: { code?: string; message?: string };
@@ -1283,6 +1292,35 @@ export class RuntimeBridge {
     if (location) {
       await verifyAccess();
       return location;
+    }
+    const large = await largeSessionFile(response, request);
+    if (large) {
+      try {
+        await verifyAccess();
+        const digest = createHash("sha256");
+        let size = 0;
+        let last: Uint8Array | undefined;
+        const fail = () => new SessionTargetFileError(409, "file_receipt_mismatch", "文件下载不完整或校验失败。");
+        const body = large.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            if (!chunk.byteLength) return;
+            size += chunk.byteLength;
+            if (size > large.sizeBytes) throw fail();
+            digest.update(chunk);
+            if (size === large.sizeBytes) last = chunk;
+            else controller.enqueue(chunk);
+          },
+          async flush(controller) {
+            if (!last || digest.digest("hex") !== large.sha256) throw fail();
+            await verifyAccess();
+            controller.enqueue(last);
+          },
+        }));
+        return { ...large, body };
+      } catch (error) {
+        await large.body.cancel().catch(() => {});
+        throw error;
+      }
     }
     const maxBytes = SESSION_TARGET_FILE_MAX_BYTES;
     const headerSize = Number(response.headers.get("content-length") ?? "0");

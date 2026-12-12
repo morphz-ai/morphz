@@ -30,6 +30,7 @@ fn internal_error(error: impl std::fmt::Display) -> SdkError {
 }
 
 pub const MAX_SESSION_TARGET_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const STREAM_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 const EDGE_FILE_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 const EDGE_FILE_PROXY_POLL_STEP: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -45,13 +46,13 @@ pub struct SessionTargetFileRead {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub root_turn_id: Option<String>,
-    /// Defaults to 32 MiB; callers may request a smaller byte budget.
+    /// Explicit byte budget (also honored for streams). Buffered reads are capped at 32 MiB.
     #[serde(default)]
     pub max_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
-pub struct SessionTargetFileBytes {
+pub struct SessionTargetFileBytes<T = Vec<u8>> {
     pub name: String,
     pub resolved_path: String,
     pub media_type: String,
@@ -59,7 +60,7 @@ pub struct SessionTargetFileBytes {
     pub size_bytes: usize,
     pub target_id: String,
     pub target_name: String,
-    pub bytes: Vec<u8>,
+    pub bytes: T,
 }
 
 /// An authorized native-open receipt. A connected Desktop Edge must resolve
@@ -84,10 +85,152 @@ pub enum SessionTargetFileLocation {
     },
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum FileDeliveryMode {
+    Buffered,
+    Stream,
+    LocationOnly,
+}
+
 #[derive(Debug)]
 pub enum SessionTargetFileDelivery {
     Bytes(SessionTargetFileBytes),
+    Stream(SessionTargetFileBytes<std::fs::File>),
     Location(SessionTargetFileLocation),
+}
+
+impl<T> SessionTargetFileBytes<T> {
+    pub(crate) fn map_body<B>(self, f: impl FnOnce(T) -> B) -> SessionTargetFileBytes<B> {
+        SessionTargetFileBytes {
+            name: self.name,
+            resolved_path: self.resolved_path,
+            media_type: self.media_type,
+            sha256: self.sha256,
+            size_bytes: self.size_bytes,
+            target_id: self.target_id,
+            target_name: self.target_name,
+            bytes: f(self.bytes),
+        }
+    }
+}
+
+// Pin the authorized descriptor, never reopen a path during download. Edge
+// uploads already have a verified digest. Local files need a bounded-memory
+// first pass to supply the same receipt before writing HTTP headers.
+fn open_stream(
+    path: &Path,
+    budget: Option<u64>,
+    receipt: Option<&ArtifactTransferReceipt>,
+) -> Result<(std::fs::File, usize, String), SdkError> {
+    use std::io::Seek;
+    let (mut file, meta) = open_regular_file(path)?;
+    if budget.is_some_and(|max| meta.len() > max) {
+        return Err(SdkError::new(
+            SdkErrorCode::ResourceExhausted,
+            "文件超过请求指定的字节预算。",
+        ));
+    }
+    let size = usize::try_from(meta.len()).map_err(internal_error)?;
+    let mismatch = || SdkError::new(SdkErrorCode::Conflict, "文件长度或校验摘要不匹配，请重试。");
+    let digest = if let Some(receipt) = receipt {
+        let digest = receipt
+            .source
+            .content_digest
+            .as_deref()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(mismatch)?;
+        if receipt.source.size_bytes != Some(meta.len())
+            || receipt.bytes_transferred != meta.len()
+            || (size == 0 && digest != format!("{:x}", Sha256::digest([])))
+        {
+            return Err(mismatch());
+        }
+        digest.to_ascii_lowercase()
+    } else {
+        let mut hash = Sha256::new();
+        if std::io::copy(
+            &mut std::io::Read::by_ref(&mut file).take(meta.len()),
+            &mut hash,
+        )
+        .map_err(map_io_error)?
+            != meta.len()
+        {
+            return Err(mismatch());
+        }
+        file.rewind().map_err(map_io_error)?;
+        format!("{:x}", hash.finalize())
+    };
+    Ok((file, size, digest))
+}
+
+impl SessionTargetFileBytes<std::fs::File> {
+    pub(crate) fn into_chunks(
+        self,
+    ) -> SessionTargetFileBytes<impl futures_util::Stream<Item = std::io::Result<Vec<u8>>>> {
+        let expected = self.sha256.clone();
+        let size = self.size_bytes;
+        self.map_body(|file| {
+            futures_util::stream::try_unfold(
+                (
+                    tokio::fs::File::from_std(file),
+                    Sha256::new(),
+                    size,
+                    expected,
+                ),
+                move |(mut file, mut hash, remaining, expected)| async move {
+                    use tokio::io::AsyncReadExt;
+                    if remaining == 0 {
+                        return Ok(None);
+                    }
+                    let mut chunk = vec![0; remaining.min(128 * 1024)];
+                    file.read_exact(&mut chunk).await?;
+                    hash.update(&chunk);
+                    let left = remaining - chunk.len();
+                    // Withhold the final chunk on corruption so a Content-Length
+                    // client cannot silently save an incomplete or changed file.
+                    if left == 0
+                        && (file.metadata().await?.len() != size as u64
+                            || format!("{:x}", hash.finalize_reset()) != expected)
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "文件在传输过程中发生变更。",
+                        ));
+                    }
+                    Ok(Some((chunk, (file, hash, left, expected))))
+                },
+            )
+        })
+    }
+}
+
+// A disconnected HTTP reader must not leave its private transfer running.
+struct PendingFileProxy {
+    runtime: MorphzRuntime,
+    job_id: String,
+    claim: String,
+    request: Option<ArtifactTransferRequest>,
+}
+impl Drop for PendingFileProxy {
+    fn drop(&mut self) {
+        if let Some(request) = self.request.take() {
+            let runtime = self.runtime.clone();
+            let job = self.job_id.clone();
+            let claim = self.claim.clone();
+            tokio::spawn(async move {
+                let _ = runtime.inner.store.request_edge_command_cancel(&job).await;
+                runtime
+                    .finalize_file_proxy_job(
+                        &job,
+                        &claim,
+                        &request,
+                        Err((ExecutionJobStatus::Cancelled, "文件传输已取消。".into())),
+                    )
+                    .await;
+            });
+        }
+    }
 }
 
 fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
@@ -842,7 +985,9 @@ impl MorphzRuntime {
             .await?
         {
             SessionTargetFileDelivery::Bytes(file) => Ok(file),
-            SessionTargetFileDelivery::Location(_) => Err(internal_error("expected file bytes")),
+            SessionTargetFileDelivery::Location(_) | SessionTargetFileDelivery::Stream(_) => {
+                Err(internal_error("expected file bytes"))
+            }
         }
     }
 
@@ -855,6 +1000,26 @@ impl MorphzRuntime {
         request: SessionTargetFileRead,
         local_open_target_id: Option<&str>,
     ) -> Result<SessionTargetFileDelivery, SdkError> {
+        self.deliver_session_target_file(
+            principal_id,
+            session_id,
+            request,
+            local_open_target_id,
+            FileDeliveryMode::Buffered,
+        )
+        .await
+    }
+
+    pub(crate) async fn deliver_session_target_file(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        request: SessionTargetFileRead,
+        local_open_target_id: Option<&str>,
+        mode: FileDeliveryMode,
+    ) -> Result<SessionTargetFileDelivery, SdkError> {
+        let stream = mode == FileDeliveryMode::Stream;
+        let budget = request.max_bytes;
         let local_open_target_id = file_scope_id(local_open_target_id)?;
         let clean_path = validate_requested_path(&request.path)?;
         let max_bytes = request
@@ -882,6 +1047,17 @@ impl MorphzRuntime {
             .resolve_session_file_target(principal_id, &session, &request)
             .await?;
 
+        let location_unavailable = || {
+            SdkError::new(
+                SdkErrorCode::Conflict,
+                "原文件在其他执行节点上，请先下载到本机。",
+            )
+        };
+        if mode == FileDeliveryMode::LocationOnly
+            && local_open_target_id != Some(target.id.as_str())
+        {
+            return Err(location_unavailable());
+        }
         match target.kind {
             ExecutionTargetKind::InProcessLocal => {
                 if target.status != ExecutionTargetStatus::Online {
@@ -903,13 +1079,26 @@ impl MorphzRuntime {
                         return local_file_location(&resolved, local.id)
                             .map(SessionTargetFileDelivery::Location);
                     }
-                    let bytes = read_regular_file_bytes(&resolved, max_bytes)?;
                     let name = resolved
                         .file_name()
                         .and_then(|s| s.to_str())
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(|| file_name_from_path(&clean_path, "file"));
+                    if stream {
+                        let (bytes, size_bytes, sha256) = open_stream(&resolved, budget, None)?;
+                        return Ok(SessionTargetFileDelivery::Stream(SessionTargetFileBytes {
+                            media_type: infer_media_type(&name).to_string(),
+                            name,
+                            resolved_path: resolved.to_string_lossy().into_owned(),
+                            sha256,
+                            size_bytes,
+                            target_name: normalize_target_display_name(&local, None),
+                            target_id: local.id,
+                            bytes,
+                        }));
+                    }
+                    let bytes = read_regular_file_bytes(&resolved, max_bytes)?;
                     Ok(SessionTargetFileDelivery::Bytes(SessionTargetFileBytes {
                         media_type: infer_media_type(&name).to_string(),
                         name,
@@ -961,6 +1150,9 @@ impl MorphzRuntime {
                     ));
                 }
 
+                if mode == FileDeliveryMode::LocationOnly {
+                    return Err(location_unavailable());
+                }
                 let destination_target = self
                     .inner
                     .store
@@ -1110,7 +1302,12 @@ impl MorphzRuntime {
                         ensured.job.revision,
                         "runtime-file-proxy",
                         &claim_token,
-                        chrono::Utc::now() + chrono::Duration::minutes(2),
+                        chrono::Utc::now()
+                            + chrono::Duration::seconds(if stream {
+                                STREAM_PROXY_TIMEOUT.as_secs() as i64 + 120
+                            } else {
+                                120
+                            }),
                         Some("runtime-internal-file-proxy"),
                     )
                     .await
@@ -1125,6 +1322,12 @@ impl MorphzRuntime {
                     }
                 };
 
+                let mut pending = PendingFileProxy {
+                    runtime: self.clone(),
+                    job_id: claimed.id.clone(),
+                    claim: claim_token.clone(),
+                    request: Some(transfer_req.clone()),
+                };
                 let mut cmd_route = edge_artifact_transfer_route_from_job(&claimed, &routes)
                     .map_err(|e| internal_error(e.to_string()))?;
                 let channel = EdgeArtifactDataChannel {
@@ -1132,9 +1335,10 @@ impl MorphzRuntime {
                     payload_kind: EdgeArtifactPayloadKind::Detect,
                     expected_digest: None,
                     size_bytes: None,
-                    max_size_bytes: Some(max_bytes),
+                    max_size_bytes: if stream { budget } else { Some(max_bytes) },
                 };
                 if let Err(e) = attach_edge_artifact_data_channel(&mut cmd_route, &channel) {
+                    pending.request = None;
                     self.finalize_file_proxy_job(
                         &claimed.id,
                         &claim_token,
@@ -1158,6 +1362,7 @@ impl MorphzRuntime {
                     })
                     .await
                 {
+                    pending.request = None;
                     let msg = e.to_string();
                     self.finalize_file_proxy_job(
                         &claimed.id,
@@ -1169,7 +1374,12 @@ impl MorphzRuntime {
                     return Err(internal_error(msg));
                 }
 
-                let deadline = tokio::time::Instant::now() + EDGE_FILE_PROXY_TIMEOUT;
+                let deadline = tokio::time::Instant::now()
+                    + if stream {
+                        STREAM_PROXY_TIMEOUT
+                    } else {
+                        EDGE_FILE_PROXY_TIMEOUT
+                    };
                 let mut terminal_cmd = None;
                 let mut wait_err: Option<SdkError> = None;
                 let mut outcome_status = ExecutionJobStatus::Failed;
@@ -1254,6 +1464,7 @@ impl MorphzRuntime {
                 }
 
                 if let Some(err) = wait_err {
+                    pending.request = None;
                     self.finalize_file_proxy_job(
                         &claimed.id,
                         &claim_token,
@@ -1273,6 +1484,7 @@ impl MorphzRuntime {
                 {
                     Ok(r) => r,
                     Err(msg) => {
+                        pending.request = None;
                         self.finalize_file_proxy_job(
                             &claimed.id,
                             &claim_token,
@@ -1290,6 +1502,7 @@ impl MorphzRuntime {
                         SdkErrorCode::InvalidArgument,
                         "暂不支持直接打开远端目录，请指定具体文件路径。",
                     );
+                    pending.request = None;
                     self.finalize_file_proxy_job(
                         &claimed.id,
                         &claim_token,
@@ -1304,47 +1517,6 @@ impl MorphzRuntime {
                     .inner
                     .artifact_transfer_stages
                     .stage_path(&claimed.id, ArtifactTransferStageKind::EdgeUpload);
-                let bytes = match stage_path
-                    .parent()
-                    .zip(stage_path.file_name())
-                    .ok_or_else(|| internal_error("file proxy stage path is invalid"))
-                    .and_then(|(parent, name)| {
-                        let parent = std::fs::canonicalize(parent).map_err(map_io_error)?;
-                        read_regular_file_bytes(&parent.join(name), max_bytes)
-                    }) {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        self.finalize_file_proxy_job(
-                            &claimed.id,
-                            &claim_token,
-                            &transfer_req,
-                            Err((ExecutionJobStatus::Failed, err.message.clone())),
-                        )
-                        .await;
-                        return Err(err);
-                    }
-                };
-
-                let sha256 = format!("{:x}", Sha256::digest(&bytes));
-                let prefixed_sha256 = format!("sha256:{sha256}");
-                if receipt.source.content_digest.as_deref() != Some(prefixed_sha256.as_str())
-                    || receipt.source.size_bytes != Some(bytes.len() as u64)
-                    || receipt.bytes_transferred != bytes.len() as u64
-                {
-                    let err = SdkError::new(
-                        SdkErrorCode::Conflict,
-                        "远程文件校验摘要不匹配，文件未打开。",
-                    );
-                    self.finalize_file_proxy_job(
-                        &claimed.id,
-                        &claim_token,
-                        &transfer_req,
-                        Err((ExecutionJobStatus::Failed, err.message.clone())),
-                    )
-                    .await;
-                    return Err(err);
-                }
-
                 let resolved_path = if receipt.source.location.path.trim().is_empty() {
                     clean_path.clone()
                 } else {
@@ -1360,26 +1532,71 @@ impl MorphzRuntime {
                     .map(str::to_string)
                     .unwrap_or_else(|| infer_media_type(&name).to_string());
 
+                let target_id = target.id.clone();
+                let delivery = tokio::task::spawn_blocking(move || {
+                    let (parent, name_on_disk) = stage_path
+                        .parent()
+                        .zip(stage_path.file_name())
+                        .ok_or_else(|| internal_error("file proxy stage path is invalid"))?;
+                    let path = std::fs::canonicalize(parent)
+                        .map_err(map_io_error)?
+                        .join(name_on_disk);
+                    if stream {
+                        let (bytes, size_bytes, sha256) =
+                            open_stream(&path, budget, Some(&receipt))?;
+                        return Ok(SessionTargetFileDelivery::Stream(SessionTargetFileBytes {
+                            name,
+                            resolved_path,
+                            media_type,
+                            sha256,
+                            size_bytes,
+                            target_id,
+                            target_name,
+                            bytes,
+                        }));
+                    }
+                    let bytes = read_regular_file_bytes(&path, max_bytes)?;
+                    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+                    let prefixed_sha256 = format!("sha256:{sha256}");
+                    if receipt.source.content_digest.as_deref() != Some(prefixed_sha256.as_str())
+                        || receipt.source.size_bytes != Some(bytes.len() as u64)
+                        || receipt.bytes_transferred != bytes.len() as u64
+                    {
+                        return Err(SdkError::new(
+                            SdkErrorCode::Conflict,
+                            "远程文件校验摘要不匹配，文件未打开。",
+                        ));
+                    }
+                    Ok(SessionTargetFileDelivery::Bytes(SessionTargetFileBytes {
+                        name,
+                        resolved_path,
+                        media_type,
+                        sha256,
+                        size_bytes: bytes.len(),
+                        target_id,
+                        target_name,
+                        bytes,
+                    }))
+                })
+                .await
+                .map_err(internal_error)
+                .and_then(|d| d);
+                pending.request = None;
+                // The open stream owns the file handle after stage cleanup.
                 self.finalize_file_proxy_job(
                     &claimed.id,
                     &claim_token,
                     &transfer_req,
-                    Ok("session target file proxy read completed"),
+                    delivery
+                        .as_ref()
+                        .map(|_| "session target file proxy read completed")
+                        .map_err(|e| (ExecutionJobStatus::Failed, e.message.clone())),
                 )
                 .await;
-
+                let delivery = delivery?;
                 self.verify_session_file_receipt(principal_id, &session, &scope_id, &target)
                     .await?;
-                Ok(SessionTargetFileDelivery::Bytes(SessionTargetFileBytes {
-                    name,
-                    resolved_path,
-                    media_type,
-                    sha256,
-                    size_bytes: bytes.len(),
-                    target_id: target.id,
-                    target_name,
-                    bytes,
-                }))
+                Ok(delivery)
             }
             ExecutionTargetKind::ManagedSsh | ExecutionTargetKind::ManagedCloudWorker => {
                 Err(SdkError::new(
@@ -1899,115 +2116,212 @@ mod tests {
             matches!(edge, SessionTargetFileDelivery::Location(SessionTargetFileLocation::EdgePath { target_id, resolved_path }) if target_id == "target-mini-m4" && resolved_path == "movie.mp4")
         );
 
-        let payload_bytes = b"# Remote Summary\nGenerated on mini-m4!\n".to_vec();
-        let expected_sha = format!("sha256:{:x}", Sha256::digest(&payload_bytes));
-        let worker_runtime = runtime.clone();
-        let worker_bytes = payload_bytes.clone();
-        let worker_sha = expected_sha.clone();
-        let worker = tokio::spawn(async move {
-            let cmd = loop {
-                match worker_runtime
-                    .claim_edge_command(
-                        "node-mini-m4",
-                        "edge-worker",
-                        "claim-tok-1",
-                        chrono::Utc::now() + chrono::Duration::minutes(1),
-                        1,
-                    )
-                    .await
-                    .unwrap()
-                {
-                    Some(cmd) => break cmd,
-                    None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-                }
-            };
-            let stage = worker_runtime
-                .artifact_transfer_stages()
-                .prepare_stage_path(&cmd.job_id, ArtifactTransferStageKind::EdgeUpload)
-                .await
-                .unwrap();
-            tokio::fs::write(&stage, &worker_bytes).await.unwrap();
-            let receipt = ArtifactTransferReceipt {
-                transfer_id: format!("transfer:{}", cmd.job_id),
-                source: ArtifactDescriptor {
-                    artifact_id: format!("artifact:{worker_sha}"),
-                    location: ArtifactLocation {
-                        target_id: "target-mini-m4".to_string(),
-                        workspace_identity: None,
-                        path: "/remote/ws/中文报告.md".to_string(),
-                    },
-                    content_digest: Some(worker_sha),
-                    size_bytes: Some(worker_bytes.len() as u64),
-                    media_type: Some("text/markdown".to_string()),
-                    origin: Some(ArtifactOrigin {
-                        kind: ArtifactOriginKind::User,
-                        principal_id: None,
-                        session_id: None,
-                        producer: None,
-                    }),
-                },
-                destination: ArtifactDescriptor {
-                    artifact_id: "artifact:dest".to_string(),
-                    location: ArtifactLocation {
-                        target_id: DEFAULT_EXECUTION_TARGET_ID.to_string(),
-                        workspace_identity: None,
-                        path: "file-proxy-stage".to_string(),
-                    },
-                    content_digest: None,
-                    size_bytes: Some(worker_bytes.len() as u64),
-                    media_type: Some("text/markdown".to_string()),
-                    origin: None,
-                },
-                transport: "runtime_edge_channel".to_string(),
-                bytes_transferred: worker_bytes.len() as u64,
-            };
-            worker_runtime
-                .finish_edge_command(
-                    &cmd.job_id,
-                    cmd.revision,
-                    "claim-tok-1",
-                    EdgeCommandStatus::Succeeded,
-                    Some(serde_json::to_string(&receipt).unwrap()),
-                    None,
-                )
-                .await
-                .unwrap();
-            cmd.job_id
-        });
-
-        let result = runtime
-            .read_session_target_file(
+        let mismatch = runtime
+            .deliver_session_target_file(
                 &principal,
                 &session.id,
                 SessionTargetFileRead {
-                    path: "/remote/ws/中文报告.md".to_string(),
+                    path: "movie.mp4".into(),
                     target_id: None,
                     thread_id: None,
                     root_turn_id: None,
                     max_bytes: None,
                 },
+                Some("target-default"),
+                FileDeliveryMode::LocationOnly,
             )
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(mismatch.message.contains("其他执行节点"));
 
-        let job_id = worker.await.unwrap();
-        assert_eq!(result.name, "中文报告.md");
-        assert_eq!(result.resolved_path, "/remote/ws/中文报告.md");
-        assert_eq!(result.target_id, "target-mini-m4");
-        assert_eq!(result.target_name, "mini-m4");
-        assert_eq!(result.bytes, payload_bytes);
-        assert_eq!(format!("sha256:{}", result.sha256), expected_sha);
+        for stream in [false, true] {
+            let payload_bytes = b"# Remote Summary\nGenerated on mini-m4!\n".to_vec();
+            let size = if stream {
+                320 * 1024 * 1024 + 17
+            } else {
+                payload_bytes.len() as u64
+            };
+            let expected_sha = if stream {
+                let mut hash = Sha256::new();
+                std::io::copy(&mut std::io::repeat(0).take(size), &mut hash).unwrap();
+                format!("sha256:{:x}", hash.finalize())
+            } else {
+                format!("sha256:{:x}", Sha256::digest(&payload_bytes))
+            };
+            let worker_runtime = runtime.clone();
+            let worker_bytes = payload_bytes.clone();
+            let worker_sha = expected_sha.clone();
+            let worker = tokio::spawn(async move {
+                let cmd = loop {
+                    match worker_runtime
+                        .claim_edge_command(
+                            "node-mini-m4",
+                            "edge-worker",
+                            "claim-tok-1",
+                            chrono::Utc::now() + chrono::Duration::minutes(1),
+                            1,
+                        )
+                        .await
+                        .unwrap()
+                    {
+                        Some(cmd) => break cmd,
+                        None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                    }
+                };
+                let stage = worker_runtime
+                    .artifact_transfer_stages()
+                    .prepare_stage_path(&cmd.job_id, ArtifactTransferStageKind::EdgeUpload)
+                    .await
+                    .unwrap();
+                let channel =
+                    crate::execution_target::edge_artifact_data_channel_from_route(&cmd.route)
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(
+                    channel.max_size_bytes,
+                    if stream {
+                        None
+                    } else {
+                        Some(MAX_SESSION_TARGET_FILE_BYTES)
+                    }
+                );
+                if stream {
+                    std::fs::File::create(&stage)
+                        .unwrap()
+                        .set_len(size)
+                        .unwrap();
+                } else {
+                    tokio::fs::write(&stage, &worker_bytes).await.unwrap();
+                }
+                let receipt = ArtifactTransferReceipt {
+                    transfer_id: format!("transfer:{}", cmd.job_id),
+                    source: ArtifactDescriptor {
+                        artifact_id: format!("artifact:{worker_sha}"),
+                        location: ArtifactLocation {
+                            target_id: "target-mini-m4".to_string(),
+                            workspace_identity: None,
+                            path: "/remote/ws/中文报告.md".to_string(),
+                        },
+                        content_digest: Some(worker_sha),
+                        size_bytes: Some(size),
+                        media_type: Some("text/markdown".to_string()),
+                        origin: Some(ArtifactOrigin {
+                            kind: ArtifactOriginKind::User,
+                            principal_id: None,
+                            session_id: None,
+                            producer: None,
+                        }),
+                    },
+                    destination: ArtifactDescriptor {
+                        artifact_id: "artifact:dest".to_string(),
+                        location: ArtifactLocation {
+                            target_id: DEFAULT_EXECUTION_TARGET_ID.to_string(),
+                            workspace_identity: None,
+                            path: "file-proxy-stage".to_string(),
+                        },
+                        content_digest: None,
+                        size_bytes: Some(size),
+                        media_type: Some("text/markdown".to_string()),
+                        origin: None,
+                    },
+                    transport: "runtime_edge_channel".to_string(),
+                    bytes_transferred: size,
+                };
+                worker_runtime
+                    .finish_edge_command(
+                        &cmd.job_id,
+                        cmd.revision,
+                        "claim-tok-1",
+                        EdgeCommandStatus::Succeeded,
+                        Some(serde_json::to_string(&receipt).unwrap()),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                cmd.job_id
+            });
 
-        let stage = runtime
-            .artifact_transfer_stages()
-            .stage_path(&job_id, ArtifactTransferStageKind::EdgeUpload);
-        assert!(!tokio::fs::try_exists(&stage).await.unwrap());
+            let result = runtime
+                .deliver_session_target_file(
+                    &principal,
+                    &session.id,
+                    SessionTargetFileRead {
+                        path: "/remote/ws/中文报告.md".to_string(),
+                        target_id: None,
+                        thread_id: None,
+                        root_turn_id: None,
+                        max_bytes: None,
+                    },
+                    None,
+                    if stream {
+                        FileDeliveryMode::Stream
+                    } else {
+                        FileDeliveryMode::Buffered
+                    },
+                )
+                .await
+                .unwrap();
 
-        let repaired = runtime
-            .reconcile_artifact_transfer_scheduler_projections()
-            .await
-            .unwrap();
-        assert_eq!(repaired, 0);
+            let job_id = worker.await.unwrap();
+            if stream {
+                use futures_util::StreamExt;
+                let SessionTargetFileDelivery::Stream(file) = result else {
+                    panic!("expected a stream")
+                };
+                assert_eq!(format!("sha256:{}", file.sha256), expected_sha);
+                let mut chunks = Box::pin(file.into_chunks().bytes);
+                let mut count = 0;
+                while let Some(chunk) = chunks.next().await {
+                    let chunk = chunk.unwrap();
+                    assert!(chunk.len() <= 128 * 1024);
+                    count += chunk.len() as u64;
+                }
+                assert_eq!(count, size);
+            } else {
+                let SessionTargetFileDelivery::Bytes(result) = result else {
+                    panic!("expected buffered bytes")
+                };
+                assert_eq!(result.name, "中文报告.md");
+                assert_eq!(result.resolved_path, "/remote/ws/中文报告.md");
+                assert_eq!(result.target_id, "target-mini-m4");
+                assert_eq!(result.target_name, "mini-m4");
+                assert_eq!(result.bytes, payload_bytes);
+                assert_eq!(format!("sha256:{}", result.sha256), expected_sha);
+            }
+            let stage = runtime
+                .artifact_transfer_stages()
+                .stage_path(&job_id, ArtifactTransferStageKind::EdgeUpload);
+            assert!(!tokio::fs::try_exists(&stage).await.unwrap());
+
+            let repaired = runtime
+                .reconcile_artifact_transfer_scheduler_projections()
+                .await
+                .unwrap();
+            assert_eq!(repaired, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn session_target_file_stream_withholds_corrupt_last_chunk() {
+        use futures_util::StreamExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("movie.mp4");
+        std::fs::write(&path, vec![0; 128 * 1024 + 1]).unwrap();
+        let (bytes, size_bytes, sha256) = open_stream(&path, None, None).unwrap();
+        let file = SessionTargetFileBytes {
+            name: "movie.mp4".into(),
+            target_name: String::new(),
+            target_id: String::new(),
+            resolved_path: String::new(),
+            media_type: String::new(),
+            size_bytes,
+            sha256,
+            bytes,
+        };
+        let mut chunks = Box::pin(file.into_chunks().bytes);
+        assert_eq!(chunks.next().await.unwrap().unwrap().len(), 128 * 1024);
+        std::fs::write(&path, vec![1; size_bytes]).unwrap();
+        assert!(chunks.next().await.unwrap().is_err());
     }
 
     #[tokio::test]
