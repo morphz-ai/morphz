@@ -153,6 +153,9 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
   page,
   messageHost,
 }, info) => {
+  // Compare eight palettes on the same page, including all 24 captures.
+  // This is a whole-scenario budget; individual assertions keep their deadlines.
+  test.setTimeout(60_000);
   const input = await openWorkbench(page);
   const unchanged = await stateGuard(page);
   const deliveries = structuredClone(messageHost.deliveries());

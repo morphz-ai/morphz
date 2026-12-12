@@ -110,6 +110,15 @@ test("工作台与项目拥有独立空间；应用恢复、对话归属和各�
   await expect(page.getByLabel("AI 输入内容")).toHaveValue(
     "甲项目未发送的草稿",
   );
+});
+
+test("保留光影背景时，五种窗口宽度均能从项目目录返回工作台", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openWorkspaceDesk(page);
+  const draft = "TEST 切换窗口保持工作台草稿";
+  await (await openInput(page)).fill(draft);
   // Retain the narrow-window interaction coverage with the real scenery
   // enabled; do not run its software renderer during the whole data setup.
   await openSettings(page, "外观");
@@ -138,6 +147,7 @@ test("工作台与项目拥有独立空间；应用恢复、对话归属和各�
       animations: "disabled",
     });
     await navigateWorkspace(page, "工作台");
+    await expect(await openInput(page)).toHaveValue(draft);
   }
 });
 

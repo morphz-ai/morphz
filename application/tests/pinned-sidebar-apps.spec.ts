@@ -13,9 +13,6 @@ import {
 } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
-const SCRATCH =
-  "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch";
-
 async function readStoredPrefs(page: Page) {
   return page.evaluate(() => {
     const key = Object.keys(localStorage).find((k) =>
@@ -100,7 +97,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
   const shortcutMenu = page.locator('[data-app-shortcut-menu="true"]');
   await expect(shortcutMenu).toBeVisible();
   await page.screenshot({
-    path: `${SCRATCH}/sidebar-expanded-light-menu.png`,
+    path: test.info().outputPath(`sidebar-expanded-light-menu.png`),
     animations: "disabled",
   });
 
@@ -163,7 +160,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
         )
         .toBeGreaterThan(0);
       await page.screenshot({
-        path: `${SCRATCH}/sidebar-drag-dock-parting.png`,
+        path: test.info().outputPath(`sidebar-drag-dock-parting.png`),
         animations: "disabled",
       });
     },
@@ -196,7 +193,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
           .locator("xpath=ancestor::div[contains(@class,'sidebar-app-item')]"),
       ).toHaveAttribute("data-drop-before", "true");
       await page.screenshot({
-        path: `${SCRATCH}/sidebar-drag-reorder-ghost.png`,
+        path: test.info().outputPath(`sidebar-drag-reorder-ghost.png`),
         animations: "disabled",
       });
     },
@@ -224,7 +221,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
       "松开移除",
     );
     await page.screenshot({
-      path: `${SCRATCH}/sidebar-drag-remove-ghost.png`,
+      path: test.info().outputPath(`sidebar-drag-remove-ghost.png`),
       animations: "disabled",
     });
   });
@@ -253,7 +250,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
       await expect(ghost).toBeVisible();
       await expect(nav).toHaveAttribute("data-drag-over", "true");
       await page.screenshot({
-        path: `${SCRATCH}/sidebar-drag-launcher-ghost.png`,
+        path: test.info().outputPath(`sidebar-drag-launcher-ghost.png`),
         animations: "disabled",
       });
     },
@@ -301,7 +298,7 @@ test("默认4个核心应用（对话与项目可展开）与无图钉交互、�
     sidebarModeMenu.getByRole("menuitemradio", { name: "展开侧栏", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
   await page.screenshot({
-    path: `${SCRATCH}/sidebar-toggle-mode-menu.png`,
+    path: test.info().outputPath(`sidebar-toggle-mode-menu.png`),
     animations: "disabled",
   });
   await sidebarModeMenu
@@ -578,7 +575,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
       page.getByRole("region", { name: "项目目录", exact: true }),
     ).toBeVisible();
     await page.screenshot({
-      path: `${SCRATCH}/sidebar-compact-${appearance}.png`,
+      path: test.info().outputPath(`sidebar-compact-${appearance}.png`),
       animations: "disabled",
     });
   }
@@ -600,7 +597,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
       await expect(ghost).toBeVisible();
       await expect(ghost).toHaveAttribute("data-over", "true");
       await page.screenshot({
-        path: `${SCRATCH}/sidebar-collapsed-ghost-dropzone.png`,
+        path: test.info().outputPath(`sidebar-collapsed-ghost-dropzone.png`),
         animations: "disabled",
       });
     },
@@ -616,7 +613,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
   await darkSettings.getByRole("button", { name: "暗色", exact: true }).click();
   await page.keyboard.press("Escape");
   await page.screenshot({
-    path: `${SCRATCH}/sidebar-expanded-dark.png`,
+    path: test.info().outputPath(`sidebar-expanded-dark.png`),
     animations: "disabled",
   });
 
@@ -664,7 +661,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
   // 零侧栏时右上角不再放重复的全局搜索放大镜，全局搜索仍可通过用户菜单与 ⌘K 进入。
   await expect(page.locator(".topbar .sidebar-search")).toHaveCount(0);
   await page.screenshot({
-    path: `${SCRATCH}/sidebar-empty-dark.png`,
+    path: test.info().outputPath(`sidebar-empty-dark.png`),
     animations: "disabled",
   });
   await page
@@ -695,7 +692,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
   await page.getByRole("button", { name: "亮色", exact: true }).click();
   await page.keyboard.press("Escape");
   await page.screenshot({
-    path: `${SCRATCH}/sidebar-empty-light.png`,
+    path: test.info().outputPath(`sidebar-empty-light.png`),
     animations: "disabled",
   });
 
@@ -723,7 +720,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
       .tap();
     await expect(mobilePage.locator("aside.sidebar")).toBeVisible();
     await mobilePage.screenshot({
-      path: `${SCRATCH}/sidebar-mobile-drawer.png`,
+      path: test.info().outputPath(`sidebar-mobile-drawer.png`),
       animations: "disabled",
     });
     const mInbox = mobilePage.locator(
@@ -753,7 +750,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
     expect(mMenuBox.x + mMenuBox.width).toBeLessThanOrEqual(390);
     expect(mMenuBox.y + mMenuBox.height).toBeLessThanOrEqual(844);
     await mobilePage.screenshot({
-      path: `${SCRATCH}/sidebar-mobile-longpress-menu.png`,
+      path: test.info().outputPath(`sidebar-mobile-longpress-menu.png`),
       animations: "disabled",
     });
     await mMenu.getByRole("menuitem", { name: "从左侧栏移除", exact: true }).tap();
@@ -794,7 +791,7 @@ test("唯一对话保留显示、全部移出进入纯净空侧栏顶栏接管�
       ),
     ).toBe(true);
     await mobilePage.screenshot({
-      path: `${SCRATCH}/sidebar-mobile-empty.png`,
+      path: test.info().outputPath(`sidebar-mobile-empty.png`),
       animations: "disabled",
     });
   } finally {

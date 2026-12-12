@@ -67,7 +67,7 @@ test("正式 Platform 会话显式唤醒复用正文，健康空闲不读取，�
   await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "工作台", exact: true }),
+    page.getByRole("heading", { name: "应用", exact: true }),
   ).toBeVisible();
   await expect.poll(() => historyCalls.length).toBe(1);
   // Initial navigation has no selected scope until the authorized catalog and

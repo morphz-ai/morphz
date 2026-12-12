@@ -7,9 +7,11 @@ import { agentDomainFixture } from "./agent-domain-fixture.js";
 
 test("内容目录正文搜索恢复：首屏外产物、原文摘要、类型/项目切换和打开原件", async ({
   page,
+  baseURL,
 }) => {
+  if (!baseURL) throw new Error("A test server URL is required");
   const source = await PlatformClient.connect(
-    new HttpApplicationClient("http://127.0.0.1:65421"),
+    new HttpApplicationClient(baseURL),
   );
   const suffix = randomUUID().replaceAll("-", "");
   const projectId = `body_${suffix}`,

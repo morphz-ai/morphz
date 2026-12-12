@@ -693,7 +693,7 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
   }
 
   await page.locator("aside.sidebar").screenshot({
-    path: "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch/sidebar-row-highlight-fixed.png",
+    path: test.info().outputPath("sidebar-row-highlight-fixed.png"),
     animations: "disabled",
   });
 
@@ -752,7 +752,7 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
   expect(cardMetrics[2]!.top).toBeGreaterThanOrEqual(cardMetrics[0]!.bottom);
   expect(cardMetrics[4]!.top).toBeGreaterThanOrEqual(cardMetrics[2]!.bottom);
   await dialog.screenshot({
-    path: "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch/channel-onboarding-fixed.png",
+    path: test.info().outputPath("channel-onboarding-fixed.png"),
     animations: "disabled",
   });
 
@@ -981,7 +981,7 @@ test("1-2. 对话侧栏默认折叠零请求、健康空闲零轮询，展开按
     expect(geom.dy).toBeLessThanOrEqual(1);
   }
   await taskViewTabs.screenshot({
-    path: "/Users/shafreeck/.gemini/antigravity/brain/4f420df9-3f7c-4819-bafd-9791c980bba6/scratch/task-view-tabs-fixed.png",
+    path: test.info().outputPath("task-view-tabs-fixed.png"),
     animations: "disabled",
   });
 });

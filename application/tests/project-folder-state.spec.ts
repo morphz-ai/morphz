@@ -5,7 +5,7 @@ import {
   conversationClient,
   conversationState,
 } from "./project-conversation-fixture.js";
-import { openInput } from "./interaction-helpers.js";
+import { openExchangeReading, openInput } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
 test("当前项目显示打开文件夹，展开列表和明暗／图标栏不改变项目、会话或草稿", async ({
@@ -154,11 +154,13 @@ test("当前项目显示打开文件夹，展开列表和明暗／图标栏不�
     await page.keyboard.press("Home");
     await expect(page.locator(".app")).toHaveClass(/sidebar-compact/);
     await expect(rowB).toBeHidden();
+    // Compact navigation unmounts the project tree. No invisible folder
+    // should be read; verify the same open folder again after expanding.
+    await expect(page.locator(".sidebar-project")).toHaveCount(0);
+    await openExchangeReading(page);
     await expect(
-      page.locator(
-        `.sidebar-project[data-project-id="${projectB.id}"] svg[data-folder-state]`,
-      ),
-    ).toHaveAttribute("data-folder-state", "open");
+      page.locator(`.human-message[data-input-id="${inputId}"]`),
+    ).toContainText(seedBody);
     await expect(primaryGlyph).not.toHaveAttribute("data-folder-state");
     await expect(primaryGlyph.locator("path")).toHaveAttribute(
       "d",
