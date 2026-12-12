@@ -122,6 +122,7 @@ export function createBuiltinApplicationAdapters({
       />
     ) : view === "monitor" ? (
       <ActivityMonitor
+        key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, conversationId])}
         client={client}
         projectId={workspaceId}
         conversationId={conversationId}

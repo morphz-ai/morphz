@@ -29,11 +29,14 @@ import {
   buildOscilloscopeSeries,
   buildUnifiedProcessRows,
   isRunningProcess,
+  mergeLiveUsage,
   computeLiveRate,
   type LiveThreadTelemetry,
   type MonitorProcessRow,
   type OscilloscopeBucket,
 } from "./monitor-live-state.js";
+
+const MONITOR_WINDOW = 25;
 
 function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
@@ -60,39 +63,17 @@ function formatPercent(ratio: number | null | undefined): string {
   return `${(ratio * 100).toFixed(1)}%`;
 }
 
-function formatTimestamp(iso: string | null | undefined): string {
+function formatRowTime(iso: string | null | undefined, precise = false): string {
   if (!iso) return "—";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  return new Date(ms).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
-
-function formatRowTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  const date = new Date(ms);
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return iso;
   const now = new Date();
-  if (
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate()
-  ) {
-    return date.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  }
-  const mm = String(date.getMonth() + 1).padStart(2, "0");
-  const dd = String(date.getDate()).padStart(2, "0");
-  const hh = String(date.getHours()).padStart(2, "0");
-  const min = String(date.getMinutes()).padStart(2, "0");
-  return `${mm}/${dd} ${hh}:${min}`;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const seconds = `:${pad(date.getSeconds())}`;
+  if (date.toDateString() === now.toDateString()) return time + seconds;
+  const year = date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()}/`;
+  return `${year}${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${time}${precise ? seconds : ""}`;
 }
 
 function mergeTokenAttempts(
@@ -108,6 +89,130 @@ function mergeTokenAttempts(
     }
   }
   return merged;
+}
+
+// Keep the visible rows and cursor together once the reader pages backwards.
+// Snapshot refreshes continue to update the instruments above this drawer.
+function MonitorHistory({
+  head,
+  projectId,
+  online,
+}: {
+  head: MonitorTokensSnapshot;
+  projectId: string;
+  online: boolean;
+}) {
+  type HistoryPage = Pick<MonitorTokensSnapshot, "attempts" | "nextBeforeSequence">;
+  const [history, setHistory] = useState<HistoryPage | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const region = useRef<HTMLDivElement>(null);
+  const request = useRef<AbortController | null>(null);
+  const page = history ?? head;
+  const cancel = () => {
+    request.current?.abort();
+    request.current = null;
+  };
+  useEffect(() => {
+    if (!online) setLoading(false);
+    return cancel;
+  }, [online]);
+
+  async function loadOlder() {
+    const before = page.nextBeforeSequence;
+    if (!online || request.current || !before) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setHistory(page);
+    setLoading(true);
+    setError("");
+    try {
+      const older = (await applicationCall(
+        "monitor.read",
+        { tab: "tokens", projectId, limit: head.windowLimit, beforeSequence: before },
+        { signal: controller.signal },
+      )) as MonitorTokensSnapshot;
+      if (controller.signal.aborted) return;
+      if (older.contextId !== head.contextId) throw new Error("上下文已变化，请回到最新记录。");
+      setHistory({
+        attempts: mergeTokenAttempts(page.attempts, older.attempts),
+        nextBeforeSequence: older.nextBeforeSequence,
+      });
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "无法加载更早调用记录。");
+      }
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+      }
+    }
+  }
+
+  return (
+    <section className="monitor-drawer" aria-label="模型调用历史明细">
+      <div ref={region} className="monitor-table-region" role="region" tabIndex={0}>
+        <table className="monitor-table monitor-history-table">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>模型</th>
+              <th className="monitor-num">输入</th>
+              <th className="monitor-num">缓存命中</th>
+              <th className="monitor-num">输出</th>
+              <th className="monitor-num">推理</th>
+              <th className="monitor-num">总计</th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.attempts.map((a) => (
+              <tr key={a.eventId}>
+                <td><time dateTime={a.timestamp}>{formatRowTime(a.timestamp, true)}</time></td>
+                <td className="monitor-cell-primary" title={a.model}>{a.model}</td>
+                <td className="monitor-num">{formatNumber(a.inputTokens)}</td>
+                <td className="monitor-num">{formatNumber(a.cachedInputTokens)}</td>
+                <td className="monitor-num">{formatNumber(a.outputTokens)}</td>
+                <td className="monitor-num">{formatNumber(a.reasoningTokens)}</td>
+                <td className="monitor-num">{formatNumber(a.totalTokens)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!page.attempts.length && <span className="monitor-muted">暂无调用记录</span>}
+      {error && <div className="monitor-banner is-error" role="alert">{error}</div>}
+      {(history || page.nextBeforeSequence !== null) && (
+        <div className="monitor-load-more">
+          {page.nextBeforeSequence !== null && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loading || !online}
+              onClick={() => void loadOlder()}
+            >
+              {loading ? "加载中…" : "加载更早记录"}
+            </Button>
+          )}
+          {history && (
+            <Button
+              size="sm"
+              onClick={() => {
+                cancel();
+                setHistory(null);
+                setLoading(false);
+                setError("");
+                region.current?.scrollTo({ top: 0 });
+                region.current?.focus({ preventScroll: true });
+              }}
+            >
+              回到最新
+            </Button>
+          )}
+        </div>
+      )}
+    </section>
+  );
 }
 
 function OscilloscopeChart({
@@ -289,16 +394,15 @@ export function ActivityMonitor({
   onNotice?: (message: string) => void;
 }) {
   const [cockpit, setCockpit] = useState<MonitorCockpitSnapshot | null>(null);
-  const [liveThreads, setLiveThreads] = useState<Map<string, LiveThreadTelemetry>>(
-    () => new Map(),
-  );
+  // Consume each transport event once, outside React's replayable state updaters.
+  const telemetry = useRef(new Map<string, LiveThreadTelemetry>());
+  const [liveThreads, setLiveThreads] = useState(telemetry.current);
   const [buckets, setBuckets] = useState<
     Map<number, { output: number; reasoning: number; tool: number }>
   >(() => new Map());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [streamConnected, setStreamConnected] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [busyControl, setBusyControl] = useState<string | null>(null);
   const [activeOnly, setActiveOnly] = useState(false);
@@ -307,14 +411,15 @@ export function ActivityMonitor({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
 
-  const scopeKey = `${client.boot?.centerId ?? ""}:${client.boot?.principalId ?? ""}:${projectId}`;
+  const pendingUsage = useRef(new Map<string, { contextId: string; attempt: MonitorTokenAttempt }>());
+  const subscribed = useRef(false);
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const lifecycleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchCockpit = useCallback(
     async (opts?: { silent?: boolean }) => {
-      if (!client.online) return;
+      if (!client.online || !subscribed.current) return;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -328,13 +433,17 @@ export function ActivityMonitor({
             tab: "cockpit",
             projectId,
             ...(conversationId ? { conversationId } : {}),
-            limit: 25,
+            limit: MONITOR_WINDOW,
           },
           { signal: controller.signal },
         )) as MonitorSnapshot;
         if (seq !== reqSeqRef.current || controller.signal.aborted) return;
         if (result.tab === "cockpit") {
-          setCockpit(result);
+          let head = result;
+          for (const pending of pendingUsage.current.values()) {
+            if (pending.contextId === result.contextId) head = mergeLiveUsage(head, pending.attempt);
+          }
+          setCockpit(head);
           setNowMs(Date.now());
         }
       } catch (err) {
@@ -342,6 +451,7 @@ export function ActivityMonitor({
         setError(err instanceof Error ? err.message : "无法读取活动监视器数据。");
       } finally {
         if (seq === reqSeqRef.current) {
+          pendingUsage.current.clear();
           setLoading(false);
           if (abortRef.current === controller) abortRef.current = null;
         }
@@ -349,46 +459,6 @@ export function ActivityMonitor({
     },
     [client.online, projectId, conversationId],
   );
-
-  const loadOlderAttempts = async () => {
-    if (!client.online || !cockpit?.tokens.nextBeforeSequence || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const older = (await applicationCall("monitor.read", {
-        tab: "tokens",
-        projectId,
-        limit: 25,
-        beforeSequence: cockpit.tokens.nextBeforeSequence,
-      })) as MonitorTokensSnapshot;
-      setCockpit((prev) =>
-        prev
-          ? {
-              ...prev,
-              tokens: {
-                ...prev.tokens,
-                hasMore: older.hasMore,
-                nextBeforeSequence: older.nextBeforeSequence,
-                attempts: mergeTokenAttempts(prev.tokens.attempts, older.attempts),
-              },
-            }
-          : prev,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "无法加载更早调用记录。");
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
-  useEffect(() => {
-    setCockpit(null);
-    setLiveThreads(new Map());
-    setBuckets(new Map());
-    setError("");
-    setStreamConnected(false);
-    setExpandedRowId(null);
-    setQuery("");
-  }, [scopeKey]);
 
   // Demand-driven subscription: subscribe before closing the gap, close immediately on hide/unmount.
   useEffect(() => {
@@ -402,86 +472,75 @@ export function ActivityMonitor({
       return;
     }
 
+    subscribed.current = true;
     let initialFetched = false;
+    let reconnecting = false;
+    const connected = () => {
+      setStreamConnected(true);
+      // Opening the transport and receiving its connected event are one handshake.
+      if (!initialFetched || reconnecting) {
+        initialFetched = true;
+        reconnecting = false;
+        void fetchCockpit();
+      }
+    };
     const dispose = subscribeMonitorEvents(
       { kind: "monitor", projectId },
       (event) => {
         const ts = Date.now();
         setNowMs(ts);
-        if (event.type === "connected") {
-          setStreamConnected(true);
-          if (!initialFetched) {
-            initialFetched = true;
-            void fetchCockpit();
-          }
-          return;
-        }
-        setLiveThreads((prev) => {
-          const applied = applyLiveMonitorEvent(prev, event, ts);
-          if (applied.scopeBucketsDelta) {
-            const d = applied.scopeBucketsDelta;
-            setBuckets((prevBuckets) => {
-              const next = new Map(prevBuckets);
-              const existing = next.get(d.sec) ?? { output: 0, reasoning: 0, tool: 0 };
-              next.set(d.sec, {
-                output: existing.output + d.output,
-                reasoning: existing.reasoning + d.reasoning,
-                tool: existing.tool + d.tool,
-              });
-              const cutoff = d.sec - 90;
-              for (const k of next.keys()) {
-                if (k < cutoff) next.delete(k);
-              }
-              return next;
-            });
-          }
-          if (applied.usageAttempt) {
-            const att = applied.usageAttempt;
-            setCockpit((prevCockpit) =>
-              prevCockpit
-                ? {
-                    ...prevCockpit,
-                    tokens: {
-                      ...prevCockpit.tokens,
-                      attempts: mergeTokenAttempts([att], prevCockpit.tokens.attempts),
-                      totals: {
-                        ...prevCockpit.tokens.totals,
-                        attempts: prevCockpit.tokens.totals.attempts + 1,
-                        inputTokens: prevCockpit.tokens.totals.inputTokens + att.inputTokens,
-                        uncachedInputTokens:
-                          prevCockpit.tokens.totals.uncachedInputTokens + att.uncachedInputTokens,
-                        cachedInputTokens:
-                          prevCockpit.tokens.totals.cachedInputTokens + att.cachedInputTokens,
-                        outputTokens: prevCockpit.tokens.totals.outputTokens + att.outputTokens,
-                        reasoningTokens:
-                          prevCockpit.tokens.totals.reasoningTokens + att.reasoningTokens,
-                        totalTokens: prevCockpit.tokens.totals.totalTokens + att.totalTokens,
-                      },
-                    },
-                  }
-                : prevCockpit,
-            );
-          }
-          if (applied.needsCockpitRefresh) {
-            if (!lifecycleTimerRef.current) {
-              lifecycleTimerRef.current = setTimeout(() => {
-                lifecycleTimerRef.current = null;
-                void fetchCockpit({ silent: true });
-              }, 350);
+        if (event.type === "connected") return connected();
+        const applied = applyLiveMonitorEvent(telemetry.current, event, ts);
+        telemetry.current = applied.threads;
+        setLiveThreads(applied.threads);
+        if (applied.usageAttempt) {
+          const { contextId } = event;
+          const attempt = applied.usageAttempt;
+          // Close the subscribe/read gap even if the first snapshot is still in flight.
+          if (!initialFetched || abortRef.current) {
+            const pending = pendingUsage.current;
+            pending.set(attempt.eventId, { contextId, attempt });
+            if (pending.size > MONITOR_WINDOW) {
+              const oldest = [...pending.values()].reduce((a, b) =>
+                a.attempt.sequence < b.attempt.sequence ? a : b,
+              );
+              pending.delete(oldest.attempt.eventId);
             }
           }
-          return applied.threads;
-        });
+          setCockpit((head) =>
+            head?.contextId === contextId ? mergeLiveUsage(head, attempt) : head,
+          );
+        }
+        if (applied.scopeBucketsDelta) {
+          const d = applied.scopeBucketsDelta;
+          setBuckets((prevBuckets) => {
+            const next = new Map(prevBuckets);
+            const existing = next.get(d.sec) ?? { output: 0, reasoning: 0, tool: 0 };
+            next.set(d.sec, {
+              output: existing.output + d.output,
+              reasoning: existing.reasoning + d.reasoning,
+              tool: existing.tool + d.tool,
+            });
+            const cutoff = d.sec - 90;
+            for (const k of next.keys()) {
+              if (k < cutoff) next.delete(k);
+            }
+            return next;
+          });
+        }
+        if (applied.needsCockpitRefresh) {
+          if (!lifecycleTimerRef.current) {
+            lifecycleTimerRef.current = setTimeout(() => {
+              lifecycleTimerRef.current = null;
+              void fetchCockpit({ silent: true });
+            }, 350);
+          }
+        }
       },
       {
-        onOpen: () => {
-          setStreamConnected(true);
-          if (!initialFetched) {
-            initialFetched = true;
-            void fetchCockpit();
-          }
-        },
+        onOpen: connected,
         onError: () => {
+          reconnecting = true;
           setStreamConnected(false);
         },
       },
@@ -496,6 +555,8 @@ export function ActivityMonitor({
     }, 120);
 
     return () => {
+      subscribed.current = false;
+      pendingUsage.current.clear();
       clearTimeout(fallback);
       if (lifecycleTimerRef.current) {
         clearTimeout(lifecycleTimerRef.current);
@@ -631,7 +692,18 @@ export function ActivityMonitor({
         cockpit?.tokens.throughput.avgTokensPerSec ??
         0);
 
-  if (!cockpit && !liveThreads.size && (error || !client.online)) {
+  if (!cockpit && !error && client.online) {
+    return (
+      <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
+        <div className="monitor-unavailable" role="status">
+          <Activity size={28} aria-hidden="true" />
+          <p>正在同步运行状态…</p>
+        </div>
+      </section>
+    );
+  }
+
+  if (!cockpit && (error || !client.online)) {
     return (
       <section className="monitor-app monitor-cockpit" aria-label="活动监视器">
         <div className="monitor-unavailable">
@@ -764,7 +836,7 @@ export function ActivityMonitor({
               type="button"
               className="monitor-link-toggle"
               aria-expanded={historyOpen}
-                  onClick={() => setHistoryOpen((v) => !v)}
+              onClick={() => setHistoryOpen((v) => !v)}
             >
               {historyOpen ? "收起历史明细" : "历史明细"}
             </Button>
@@ -946,50 +1018,13 @@ export function ActivityMonitor({
         );
       })()}
 
-      {/* Collapsible Historical Token Ledger with Pagination */}
       {historyOpen && cockpit && (
-        <section className="monitor-drawer" aria-label="模型调用历史明细">
-          <div className="monitor-table-region" role="region" tabIndex={0}>
-            <table className="monitor-table">
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>模型</th>
-                  <th className="monitor-num">输入</th>
-                  <th className="monitor-num">缓存命中</th>
-                  <th className="monitor-num">输出</th>
-                  <th className="monitor-num">推理</th>
-                  <th className="monitor-num">总计</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cockpit.tokens.attempts.map((a) => (
-                  <tr key={a.eventId}>
-                    <td className="monitor-num">{formatTimestamp(a.timestamp)}</td>
-                    <td className="monitor-cell-primary">{a.model}</td>
-                    <td className="monitor-num">{formatNumber(a.inputTokens)}</td>
-                    <td className="monitor-num">{formatNumber(a.cachedInputTokens)}</td>
-                    <td className="monitor-num">{formatNumber(a.outputTokens)}</td>
-                    <td className="monitor-num">{formatNumber(a.reasoningTokens)}</td>
-                    <td className="monitor-num">{formatNumber(a.totalTokens)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {cockpit.tokens.hasMore && cockpit.tokens.nextBeforeSequence !== null && (
-            <div className="monitor-load-more">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={loadingMore}
-                onClick={() => void loadOlderAttempts()}
-              >
-                {loadingMore ? "加载中…" : "加载更早记录"}
-              </Button>
-            </div>
-          )}
-        </section>
+        <MonitorHistory
+          key={cockpit.contextId}
+          head={cockpit.tokens}
+          projectId={projectId}
+          online={client.online && active}
+        />
       )}
 
       {/* Single Unified Process / Thread Table */}

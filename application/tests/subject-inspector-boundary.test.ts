@@ -883,7 +883,7 @@ function ownership(contents = sources, historical = false) {
     );
     assert.ok(
       oneCall(app, "useSubjectInspectorCommit").end < close.pos &&
-        close.end < variable(app, "surfaceDraft", workspace).pos,
+        close.end < variable(app, historical ? "surfaceDraft" : "draft", workspace).pos,
     );
     const startup = within(app, workspace)
       .filter(isIfStatement)

@@ -17330,10 +17330,22 @@ button.needs-input::before,
   color: var(--muted);
 }
 
+.monitor-history-table time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.monitor-history-table .monitor-cell-primary {
+  max-width: 32ch;
+  overflow-wrap: anywhere;
+}
+
 .monitor-load-more {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: center;
-  padding-top: 6px;
+  padding-top: 2px;
 }
 
 .monitor-empty {
@@ -17362,7 +17374,8 @@ button.needs-input::before,
 }
 
 @container monitor (max-width: 820px) {
-  .monitor-process-table :is(th, td) {
+  .monitor-process-table :is(th, td),
+  .monitor-history-table :is(th, td) {
     padding-inline: 7px;
   }
   .monitor-proc-titles :is(strong, small) {

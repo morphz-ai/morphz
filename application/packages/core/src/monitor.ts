@@ -330,6 +330,77 @@ export type MonitorTokensSnapshot = {
   recentTurns: MonitorTurnTiming[];
 };
 
+/** Snapshot counts and live counts always cover the same bounded window. */
+export function summarizeMonitorAttempts(
+  attempts: readonly MonitorTokenAttempt[],
+): Pick<MonitorTokensSnapshot, "totals" | "byModel"> {
+  const byModelMap = new Map<string, MonitorModelTokenBreakdown>();
+  let inputTokens = 0;
+  let uncachedInputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheWriteInputTokens = 0;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let totalTokens = 0;
+  let costSum = 0;
+  let hasCost = false;
+
+  for (const a of attempts) {
+    inputTokens += a.inputTokens;
+    uncachedInputTokens += a.uncachedInputTokens;
+    cachedInputTokens += a.cachedInputTokens;
+    cacheWriteInputTokens += a.cacheWriteInputTokens;
+    outputTokens += a.outputTokens;
+    reasoningTokens += a.reasoningTokens;
+    totalTokens += a.totalTokens;
+    if (a.costUsd !== null) {
+      hasCost = true;
+      costSum += a.costUsd;
+    }
+    const existing = byModelMap.get(a.model) ?? {
+      model: a.model,
+      attempts: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      costUsd: null,
+    };
+    existing.attempts += 1;
+    existing.inputTokens += a.inputTokens;
+    existing.cachedInputTokens += a.cachedInputTokens;
+    existing.outputTokens += a.outputTokens;
+    existing.reasoningTokens += a.reasoningTokens;
+    existing.totalTokens += a.totalTokens;
+    if (a.costUsd !== null) {
+      existing.costUsd = (existing.costUsd ?? 0) + a.costUsd;
+    }
+    byModelMap.set(a.model, existing);
+  }
+
+  return {
+    totals: {
+      attempts: attempts.length,
+      inputTokens,
+      uncachedInputTokens,
+      cachedInputTokens,
+      cacheWriteInputTokens,
+      outputTokens,
+      reasoningTokens,
+      totalTokens,
+      cacheHitRatio:
+        inputTokens > 0
+          ? Math.round((cachedInputTokens / inputTokens) * 1000) / 1000
+          : null,
+      costUsd: hasCost ? Math.round(costSum * 10000) / 10000 : null,
+    },
+    byModel: [...byModelMap.values()].sort(
+      (a, b) => b.totalTokens - a.totalTokens,
+    ),
+  };
+}
+
 export type MonitorCockpitSnapshot = {
   tab: "cockpit";
   generatedAt: string;

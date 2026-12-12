@@ -18,6 +18,7 @@ import {
   buildUnifiedProcessRows,
   computeLiveRate,
   formatThreadKindLabel,
+  mergeLiveUsage,
   phasePresentation,
   type LiveThreadTelemetry,
 } from "../apps/web/src/features/monitor/monitor-live-state.js";
@@ -376,8 +377,9 @@ async function startMonitorMockRuntime(
       });
     }
 
-    if (path === "/api/admin/providers/attempts") {
-      return reply(200, [
+    if (path === `/api/admin/contexts/${defaultCtx}/model-usage` &&
+        !parsed.searchParams.has("before_sequence")) {
+      return reply(200, { next_before_sequence: 200, records: [
         {
           event_id: "evt_new",
           sequence: 200,
@@ -417,7 +419,7 @@ async function startMonitorMockRuntime(
             total_tokens: 19998,
           },
         },
-      ]);
+      ] });
     }
 
     if (path === "/api/admin/observability/turns") {
@@ -686,6 +688,23 @@ test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤
     assert.equal(cockpitSnap.processes.summary.openThreads, 2);
     assert.equal(cockpitSnap.context.contextVersion, 42);
     assert.equal(cockpitSnap.tokens.attempts.length, 1);
+    const first = cockpitSnap.tokens.attempts[0]!;
+    const twoRows = { ...cockpitSnap, tokens: { ...cockpitSnap.tokens, windowLimit: 2 } };
+    const newest = {
+      ...first, eventId: "evt_202", sequence: 202, model: "another-model",
+      cachedInputTokens: 0, uncachedInputTokens: 1000,
+    };
+    const withLive = mergeLiveUsage(twoRows, newest);
+    assert.equal(mergeLiveUsage(withLive, newest), withLive);
+    assert.equal(withLive.tokens.totals.totalTokens, 2600);
+    assert.equal(withLive.tokens.totals.cacheHitRatio, 0.4);
+    assert.equal(withLive.tokens.byModel.length, 2);
+    const outOfOrder = mergeLiveUsage(withLive, { ...first, eventId: "evt_201", sequence: 201 });
+    assert.deepEqual(outOfOrder.tokens.attempts.map((a) => a.sequence), [202, 201]);
+    assert.equal(outOfOrder.tokens.nextBeforeSequence, 201);
+    assert.equal(outOfOrder.tokens.totals.totalTokens, 2600);
+    assert.equal(mergeLiveUsage(outOfOrder, first), outOfOrder);
+    assert.equal(cockpitSnap.tokens.attempts.length, 1);
 
     // 2. context tab
     const ctxSnap = (await fixture.session().monitorRead({
@@ -707,6 +726,13 @@ test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤
     assert.equal(tokSnap.tab, "tokens");
     assert.equal(tokSnap.attempts.length, 1);
     assert.equal(tokSnap.attempts[0]!.eventId, "evt_new");
+    assert.equal(tokSnap.nextBeforeSequence, 200);
+    assert.equal(tokSnap.hasMore, true);
+    assert.equal(mock.requests.some((r) => r.path === "/api/admin/providers/attempts"), false);
+    assert.equal(
+      mock.requests.filter((r) => r.path.endsWith("/model-usage")).length,
+      2,
+    );
     assert.equal(tokSnap.totals.cacheHitRatio, 0.8);
     assert.equal(tokSnap.throughput.measuredTurns, 1);
     assert.equal(tokSnap.throughput.avgTokensPerSec, 100);
@@ -715,11 +741,15 @@ test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤
     // 4. tokens pagination with beforeSequence
     const page2 = (await fixture.session().monitorRead({
       tab: "tokens",
-      beforeSequence: 200,
+      beforeSequence: tokSnap.nextBeforeSequence,
     })) as Extract<MonitorSnapshot, { tab: "tokens" }>;
     assert.equal(page2.tab, "tokens");
     assert.equal(page2.attempts.length, 1);
     assert.equal(page2.attempts[0]!.eventId, "evt_old");
+    assert.equal(page2.nextBeforeSequence, null);
+    assert.equal(page2.hasMore, false);
+    assert.equal(mock.requests.filter((r) => r.path.endsWith("/model-usage")).length, 3);
+    assert.equal(mock.requests.filter((r) => r.path.endsWith("/observability/turns")).length, 2);
 
     // Verify /overview was never requested
     assert.equal(
@@ -1012,6 +1042,10 @@ test("monitor-live-state 并发计算单线程实时速率、示波器序列及�
   assert.equal(rows[0]!.phaseLabel, "输出中");
   assert.equal(rows[1]!.id, "live:thread_b");
   assert.equal(rows[1]!.phaseLabel, "推理中");
+  assert.equal(rows[1]!.totalTokens, 20);
+  const exact = new Map(map);
+  exact.set("thread_b", { ...map.get("thread_b")!, exactOutputTokens: 25, exactReasoningTokens: 20 });
+  assert.equal(buildUnifiedProcessRows(null, exact, t0 + 1000)[1]!.totalTokens, 25);
 });
 
 test("纯观测内置应用不附带到新消息，且后端兼容旧失败草稿重试并守卫全部内置应用契约", async () => {
