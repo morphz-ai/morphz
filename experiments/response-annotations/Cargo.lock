@@ -3310,6 +3310,7 @@ dependencies = [
  "getrandom 0.3.4",
  "glob",
  "hmac",
+ "httpdate",
  "iana-time-zone",
  "icu_segmenter",
  "image",

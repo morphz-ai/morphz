@@ -3070,14 +3070,16 @@ fn verify_frame_graph_content_hash(
     Ok(())
 }
 
-pub(crate) fn decode_frame_graph_collections(
-    context_id: &str,
-    rows: Vec<(String, String, String, String)>,
-) -> ContextDbResult<(
+type FrameGraphCollections = (
     Vec<crate::context_state::ContextFrame>,
     Vec<crate::context_state::ContextRelation>,
     BTreeMap<String, crate::context_state::FrameRetirement>,
-)> {
+);
+
+pub(crate) fn decode_frame_graph_collections(
+    context_id: &str,
+    rows: Vec<(String, String, String, String)>,
+) -> ContextDbResult<FrameGraphCollections> {
     let mut frame_rows = Vec::new();
     let mut relation_rows = Vec::new();
     let mut retiring_rows = Vec::new();
