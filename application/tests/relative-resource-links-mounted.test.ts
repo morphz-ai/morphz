@@ -158,6 +158,7 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
     context.after(() => browser.close());
     const page = await browser.newPage({
       viewport: { width: 1000, height: 700 },
+      acceptDownloads: true,
     });
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -350,14 +351,25 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
         await title.evaluate((node) => node.scrollWidth <= node.clientWidth),
       );
     }
-    const download = page.waitForEvent("download");
-    await preview.getByRole("button", { name: "下载文件" }).click();
-    const saved = await download;
+    // A download has no page navigation to finish. Arm its own completion
+    // signal before the real click, and verify both the bytes and the page.
+    const downloads: string[] = [];
+    page.on("download", (file) => downloads.push(file.suggestedFilename()));
+    const [saved] = await Promise.all([
+      page.waitForEvent("download"),
+      preview.getByRole("button", { name: "下载文件" }).click({
+        noWaitAfter: true,
+      }),
+    ]);
     assert.equal(saved.suggestedFilename(), "cinema.html");
+    assert.equal(await saved.failure(), null);
     assert.equal(
       await readFile(await saved.path(), "utf8"),
       '<!doctype html><title>海风放映室</title><script>throw Error("must not execute")</script>',
     );
+    assert.equal(page.url(), originalURL);
+    assert.deepEqual(downloads, ["cinema.html"]);
+    await expect(preview).toBeVisible();
     await preview.getByRole("button", { name: "关闭" }).first().click();
     await page.setViewportSize({ width: 1000, height: 700 });
     await page.getByRole("button", { name: "未绑定文件", exact: true }).click();
@@ -496,11 +508,14 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
         headers: { "X-Morphz-Download-Ticket": ticket },
       });
     });
-    const waiting = page.waitForEvent("download", { timeout: 6000 });
-    await history.click();
-    const downloaded = await waiting;
+    const [downloaded] = await Promise.all([
+      page.waitForEvent("download", { timeout: 6000 }),
+      history.click({ noWaitAfter: true }),
+    ]);
     assert.equal(downloaded.suggestedFilename(), "TEST.mp4");
+    assert.equal(await downloaded.failure(), null);
     assert.equal((await stat(await downloaded.path())).size, videoSize);
+    assert.deepEqual(downloads, ["cinema.html", "TEST.mp4"]);
     assert.equal(page.url(), originalURL);
     assert.deepEqual(errors, []);
   },
