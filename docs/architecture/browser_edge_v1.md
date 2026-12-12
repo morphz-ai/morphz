@@ -292,6 +292,9 @@ WebAssembly 发起请求或安排读取后，从 `run()` 或 `resume()` 返回�
   2. 多文件 HTML+CSS+JS 应用可直接读取 OPFS 内本地数据并增量刷新渲染，恶意脚本无法触及主站任何凭据或发起未授权外连。
 
 ### Phase 3：协议泛化与 Chrome 扩展版（衔接方向 B）
+
+> 后续设计见 [Morphz 的本地与远程操作设计](browser_and_computer_use.md)。新提案将扩展的网页操作和工作区增强分别授权，并说明如何与同机原生执行节点配对、复用任务授权及交接控制权。以下保留 v1 的原始设想。
+
 - **交付范围**：
   - 扩展 Edge 注册/心跳支持节点动态宣告自定义工具 Schema；
   - 复用 `edge-client` 打包为 Chrome Extension Manifest V3 Service Worker 宿主，注册 `browser_tab_list` / `browser_snapshot` / `browser_click` 等 Browser Use 工具，复用 Morphz 既有审批确认流保护高风险页面操作（提交/删除/支付）。
