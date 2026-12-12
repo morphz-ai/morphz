@@ -286,6 +286,7 @@ import {
   type WorkSurfaceView,
 } from "./host/work-surface.js";
 import {
+  exchangeVisibility,
   useExchangeController,
   useExchangeControllerFocus,
 } from "./host/use-exchange-controller.js";
@@ -1782,6 +1783,12 @@ function WorkspaceApp({
     (activeInstance?.applicationId === readerApplication.id ||
       (!applicationWorkspaceOpen &&
         (prefs.readerMode || artifact.content.kind === "publication")));
+  const taskListCovered =
+    !!artifact ||
+    applicationWorkspaceOpen ||
+    cognitiveRequested ||
+    creating === "document" ||
+    exchangeVisibility(workSurface, prefs, null).historyVisible;
   const currentReading =
     readingExpected &&
     artifact &&
@@ -1796,11 +1803,11 @@ function WorkspaceApp({
     conversationId,
   });
   useEffect(() => {
-    if (client.tasksLoaded) return;
-    // The shared default Session does not change when entering the task list.
-    // Fetch that view now instead of waiting for the next background poll.
+    // A read started on another surface can invalidate a previously loaded
+    // list after navigation. Reconcile that edge while the list is visible.
+    if (client.tasksLoaded || taskListCovered) return;
     if (prefs.view === "inbox") void client.refreshView();
-  }, [prefs.view]);
+  }, [prefs.view, client.tasksLoaded, taskListCovered]);
   const directorySupported =
     !!client.boot?.capabilities.agentDirectories &&
     !!window.morphzDesktop?.directories;

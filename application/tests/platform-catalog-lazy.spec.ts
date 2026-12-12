@@ -101,6 +101,47 @@ test("非事项页只读取事项汇总，进入事项页才加载事项列表",
     }),
   ).toBeVisible();
   expect(listReads).toBeGreaterThan(0);
+
+  // A refresh may capture the hidden view before the user reopens the
+  // inbox. Hold its counts until after the previously loaded list is visible.
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  await nav.getByRole("button", { name: "项目", exact: true }).click();
+  await expect(page.getByLabel("事项列表", { exact: true })).toBeHidden();
+  const before = listReads;
+  const lateTitle = title + " 新建";
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const held = page.waitForRequest("**/api/platform/tasks/counts");
+  await page.route(
+    "**/api/platform/tasks/counts",
+    async (route) => {
+      const response = await route.fetch();
+      await released;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  try {
+    await source.createTask({
+      commandId: randomUUID(),
+      taskId: randomUUID(),
+      projectId,
+      title: lateTitle,
+      assigneeId: source.boot.actantId,
+    });
+    await held;
+    expect(listReads).toBe(before);
+    await nav.getByRole("button", { name: /^事项/ }).click();
+    await expect(page.getByLabel("事项列表", { exact: true })).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(
+    page.getByRole("button", { name: `打开事项：${lateTitle}`, exact: true }),
+  ).toBeVisible();
+  expect(listReads).toBe(before + 1);
 });
 
 test("内容目录冷启动不读正文，打开一项只读对应应用原件", async ({ page }) => {
