@@ -1694,7 +1694,7 @@ pub(in crate::orchestrator::orchestrator) fn stamp_response_annotation_route(
     payload.insert("thread_kind".into(), json!(route.thread_kind));
     payload.insert(
         "model_output_visibility".into(),
-        json!(if route.internal_child_handoff {
+        json!(if route.internal_child_handoff || route.returns_to_parent {
             "internal"
         } else {
             "public"

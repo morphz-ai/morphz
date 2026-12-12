@@ -383,7 +383,9 @@ pub fn stamp_thread_event_visibility(
         "thread_kind".to_string(),
         JsonValue::String(thread.kind.as_str().to_string()),
     );
-    if thread.executor_kind == "plan_infer" {
+    if thread.executor_kind == "plan_infer"
+        || thread.supervision.supervisor_kind.returns_to_parent()
+    {
         payload.insert(
             "model_output_visibility".to_string(),
             JsonValue::String("internal".to_string()),

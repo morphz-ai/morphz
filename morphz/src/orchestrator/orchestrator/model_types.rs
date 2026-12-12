@@ -36,6 +36,8 @@ pub(in crate::orchestrator::orchestrator) struct ActivationRoute {
     /// Events that continue an internal Plan infer Thread must not queue
     /// behind the parent handler that is synchronously waiting for that Plan.
     pub(in crate::orchestrator::orchestrator) internal_child_handoff: bool,
+    /// A supervised child returns its result to its parent, not to the Session.
+    pub(in crate::orchestrator::orchestrator) returns_to_parent: bool,
     /// Trusted infer call identity copied from its persisted request.
     pub(in crate::orchestrator::orchestrator) inference_source: Option<serde_json::Value>,
     /// Immutable completion batch that caused a Delivery Activation.  A

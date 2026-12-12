@@ -777,6 +777,7 @@ impl Orchestrator {
                 context_token_budget: None,
                 thread_kind,
                 internal_child_handoff: thread.executor_kind == "plan_infer",
+                returns_to_parent: thread.supervision.supervisor_kind.returns_to_parent(),
                 inference_source: if thread.executor_kind == "plan_infer" {
                     root_event.as_ref().and_then(|root| {
                         Some(json!({

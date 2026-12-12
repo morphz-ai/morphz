@@ -2953,7 +2953,7 @@ impl ActivationStore for SqliteStore {
         let thread_status = terminal_kind;
         let (delivery_status, delivery_event_id) = match event.topic.as_str() {
             "chat/reply" => ("delivered", Some(event.id.as_str())),
-            "runtime/thread_result" => ("pending", None),
+            "runtime/thread_result" if !supervisor_kind.returns_to_parent() => ("pending", None),
             _ => ("none", None),
         };
         let terminal = sqlx::query(

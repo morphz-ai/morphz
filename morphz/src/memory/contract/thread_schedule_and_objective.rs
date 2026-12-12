@@ -72,6 +72,10 @@ pub enum ThreadSupervisorKind {
 }
 
 impl ThreadSupervisorKind {
+    pub(crate) fn returns_to_parent(self) -> bool {
+        matches!(self, Self::Thread | Self::Evaluation)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Thread => "thread",

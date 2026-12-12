@@ -148,7 +148,10 @@ impl Orchestrator {
         let Some(parent) = self.activation_route(&plan.activation_id) else {
             return Ok(None);
         };
-        if parent.internal_child_handoff || parent.return_binding.format.id != "morphz.chat" {
+        if parent.internal_child_handoff
+            || parent.returns_to_parent
+            || parent.return_binding.format.id != "morphz.chat"
+        {
             return Ok(None);
         }
         let Some(thread) = store.get_thread(&parent.thread_id).await? else {

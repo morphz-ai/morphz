@@ -36,6 +36,7 @@ struct GroupWaitClient {
     requests: Mutex<Vec<CapturedRequest>>,
     leaves: Semaphore,
     read_before_spawn: bool,
+    singleton: bool,
 }
 
 fn nodes_named<'a>(expression: &'a SExpr, name: &str) -> Vec<&'a SExpr> {
@@ -430,6 +431,7 @@ impl Default for GroupWaitClient {
             requests: Mutex::new(Vec::new()),
             leaves: Semaphore::new(0),
             read_before_spawn: false,
+            singleton: false,
         }
     }
 }
@@ -511,7 +513,7 @@ impl Client for GroupWaitClient {
                 }}),
             )
         } else if owner && count == spawn_count {
-            let children = if role == "parent" {
+            let children = if role == "parent" && !self.singleton {
                 vec![("A", "GROUP_WAIT_A"), ("B", "GROUP_WAIT_B")]
             } else {
                 vec![("A1", "GROUP_WAIT_A1")]
@@ -566,15 +568,22 @@ impl Client for GroupWaitClient {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_nonempty_custom_family_waits_for_its_dispatched_groups_without_protocol_retry() {
-    run_group_wait(false).await;
+    run_group_wait(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_attached_child_returns_to_parent_without_a_second_fast_delivery() {
+    run_group_wait(false, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accepted_annotation_receipts_survive_real_group_wake_into_a_new_activation_request() {
-    run_group_wait(true).await;
+    run_group_wait(true, false).await;
 }
 
-async fn run_group_wait(read_before_spawn: bool) {
+async fn run_group_wait(read_before_spawn: bool, singleton: bool) {
+    let group_count = if singleton { 1 } else { 2 };
+    let child_count = if singleton { 1 } else { 3 };
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::ERROR)
         .with_test_writer()
@@ -592,6 +601,7 @@ async fn run_group_wait(read_before_spawn: bool) {
     );
     let client = Arc::new(GroupWaitClient {
         read_before_spawn,
+        singleton,
         ..Default::default()
     });
     let mut config = AppConfig::default();
@@ -688,14 +698,14 @@ async fn run_group_wait(read_before_spawn: bool) {
                 })
                 .await
                 .unwrap();
-            if waiting.len() == 2 {
+            if waiting.len() == group_count {
                 break waiting;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("both real owner Groups must reach no_reply(wait)");
+    .expect("every owner Group must reach no_reply(wait)");
     for event in &waiting {
         assert_eq!(event.payload["model_disposition"], "wait");
         assert_eq!(event.payload["has_pending_thread_group"], true);
@@ -740,7 +750,7 @@ async fn run_group_wait(read_before_spawn: bool) {
         assert_eq!(timer.payload["context_id"], thread.context_id);
         assert_eq!(timer.payload["session_id"], thread.session_id);
     }
-    client.leaves.add_permits(2);
+    client.leaves.add_permits(group_count);
     let board = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let board = runtime
@@ -758,7 +768,7 @@ async fn run_group_wait(read_before_spawn: bool) {
                 .threads
                 .iter()
                 .any(|snapshot| snapshot.thread.lifecycle == ThreadLifecycle::Failed));
-            if board.threads.len() == 4
+            if board.threads.len() == 1 + child_count
                 && board
                     .threads
                     .iter()
@@ -771,6 +781,54 @@ async fn run_group_wait(read_before_spawn: bool) {
     })
     .await
     .expect("settled Groups must resume both real owners");
+    let replies = runtime
+        .query_events(QueryFilter {
+            session_id: Some(session.id().into()),
+            topic: Some("chat/reply".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(replies.len(), 1, "only the root owns public delivery");
+    assert_eq!(replies[0].payload["text"], "Group parent complete");
+    let children: Vec<_> = board
+        .threads
+        .iter()
+        .map(|snapshot| &snapshot.thread)
+        .filter(|thread| thread.supervision.supervisor_kind == ThreadSupervisorKind::Thread)
+        .collect();
+    assert_eq!(children.len(), child_count);
+    let public_streams = runtime
+        .query_events(QueryFilter {
+            session_id: Some(session.id().into()),
+            topic: Some("runtime/model_public_output".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(public_streams
+        .iter()
+        .any(|e| e.payload["text"] == "Group parent complete"));
+    for child in children {
+        assert!(child.result_event_id.is_some());
+        assert!(
+            !public_streams
+                .iter()
+                .any(|e| e.payload["thread_id"] == child.id),
+            "attached work must not publish a separate public model prefix"
+        );
+        assert_eq!(
+            child.delivery_status,
+            morphz::memory::DeliveryStatus::None,
+            "attached result {} must resume its owner without also entering Session delivery",
+            child.id
+        );
+    }
+    assert!(store
+        .list_session_delivery_threads(session.id(), true, 1)
+        .await
+        .unwrap()
+        .is_empty());
     let errors = runtime
         .query_events(QueryFilter {
             session_id: Some(session.id().into()),
@@ -790,7 +848,7 @@ async fn run_group_wait(read_before_spawn: bool) {
         })
         .await
         .unwrap();
-    assert_eq!(groups.len(), 2);
+    assert_eq!(groups.len(), group_count);
     for group in &groups {
         assert_eq!(group.status, ThreadGroupStatus::Satisfied);
         let owner = board
@@ -826,8 +884,14 @@ async fn run_group_wait(read_before_spawn: bool) {
     }
     assert_eq!(
         client.requests.lock().unwrap().len(),
-        if read_before_spawn { 10 } else { 8 },
-        "two selections, two waits, four final replies and only the two requested reads; no protocol correction or metadata-only request"
+        if singleton {
+            4
+        } else if read_before_spawn {
+            10
+        } else {
+            8
+        },
+        "one selection and wait per group, one reply per thread, and only the requested reads"
     );
     let calls = client.calls.lock().unwrap().clone();
     let roles = client.roles.lock().unwrap().clone();

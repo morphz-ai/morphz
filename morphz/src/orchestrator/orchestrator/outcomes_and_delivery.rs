@@ -1060,13 +1060,15 @@ impl Orchestrator {
             )
         })?;
         let result_event_id = new_publication_event_id("thread_result")?;
+        let internal = thread.executor_kind == "plan_infer"
+            || thread.supervision.supervisor_kind.returns_to_parent();
         let mut payload = vec![
             ("context_id".to_string(), json!(context_id)),
             ("session_id".to_string(), json!(session_id)),
             ("attempt_id".to_string(), json!(attempt_id)),
             (
                 "disposition".to_string(),
-                json!(if thread.executor_kind == "plan_infer" {
+                json!(if internal {
                     "complete_internal_evaluation"
                 } else {
                     "complete_pending_delivery"
@@ -1101,7 +1103,7 @@ impl Orchestrator {
             return Ok(());
         }
 
-        if thread.executor_kind != "plan_infer" {
+        if !internal {
             self.arm_delivery_flush(session_id).await?;
         }
         Ok(())

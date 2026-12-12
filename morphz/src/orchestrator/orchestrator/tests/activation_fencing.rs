@@ -417,6 +417,7 @@ async fn stale_outcome_cannot_commit_or_dispatch_on_a_new_lease() {
         context_token_budget: None,
         thread_kind: "dialogue_turn",
         internal_child_handoff: false,
+        returns_to_parent: false,
         inference_source: None,
         delivery_thread_ids: vec![],
     };

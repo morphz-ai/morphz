@@ -3193,6 +3193,108 @@ where
     assert!(race_activation.status.is_terminal());
     assert!(race_activation.claimed_by.is_none());
     assert!(race_activation.lease_expires_at.is_none());
+
+    // The same result text is public for the independent Execution above,
+    // but an attached Execution has exactly one consumer: its parent.
+    let parent = store
+        .get_thread_by_root(&successor.root_turn_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let child = store
+        .ensure_thread(NewThread {
+            id: "conformance-joined".into(),
+            root_turn_id: "root-conformance-joined".into(),
+            agent_id: parent.agent_id.clone(),
+            context_id: parent.context_id.clone(),
+            session_id: parent.session_id.clone(),
+            kind: ThreadKind::Execution,
+            executor_kind: "self".into(),
+            executor_id: None,
+            target_id: None,
+            initiating_principal_id: None,
+            model_alias: None,
+            reasoning_effort: None,
+            response_annotations: morphz::response_annotations::Protocol::Off,
+            supervision: morphz::memory::ThreadSupervision::attached(
+                &parent.id,
+                parent.generation,
+                &successor.id,
+            ),
+        })
+        .await
+        .unwrap();
+    let activation = store
+        .ensure_thread_activation(NewThreadActivation {
+            id: "conformance-joined-activation".into(),
+            agent_id: child.agent_id.clone(),
+            context_id: child.context_id.clone(),
+            session_id: child.session_id.clone(),
+            initiating_principal_id: None,
+            trigger_event_id: "conformance-joined-trigger".into(),
+            trigger_sequence: 121,
+            trigger_kind: "chat/schedule_due".into(),
+            parent_activation_id: None,
+            root_turn_id: child.root_turn_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .update_thread_activation(
+                &activation.id,
+                activation.revision,
+                ThreadActivationStatus::Running,
+                Some("joined-worker"),
+                Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
+                Some(1)
+            )
+            .await
+            .unwrap(),
+        ThreadActivationMutation::Updated(_)
+    ));
+    let mut result = outcome_event.clone();
+    result.id = "conformance-joined-result".into();
+    result.payload.insert("thread_id".into(), json!(child.id));
+    result
+        .payload
+        .insert("root_turn_id".into(), json!(child.root_turn_id));
+    let ActivationOutcomeCommit::Committed {
+        ready_signal_event_ids,
+        ..
+    } = store
+        .commit_activation_outcome(&activation.id, &result)
+        .await
+        .unwrap()
+    else {
+        panic!("joined child must commit")
+    };
+    assert_eq!(ready_signal_event_ids.len(), 1);
+    let signal = store
+        .thread_signal_for_event(&child.context_id, &ready_signal_event_ids[0])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(signal.thread_id, parent.id);
+    assert!(matches!(
+        store
+            .commit_activation_outcome(&activation.id, &result)
+            .await
+            .unwrap(),
+        ActivationOutcomeCommit::Existing { .. }
+    ));
+    let joined = store.get_thread(&child.id).await.unwrap().unwrap();
+    assert_eq!(joined.delivery_status, DeliveryStatus::None);
+    assert_eq!(joined.result_event_id.as_ref(), Some(&result.id));
+    assert_eq!(
+        store
+            .get_thread(&completed.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery_status,
+        DeliveryStatus::Pending
+    );
 }
 
 async fn assert_exact_terminal_proof<S>(store: &S, thread: &morphz::memory::ThreadRecord)

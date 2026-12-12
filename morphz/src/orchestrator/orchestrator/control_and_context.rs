@@ -148,7 +148,7 @@ impl Orchestrator {
             ),
             (
                 "model_output_visibility".to_string(),
-                json!(if route.internal_child_handoff {
+                json!(if route.internal_child_handoff || route.returns_to_parent {
                     "internal"
                 } else {
                     "public"
