@@ -95,6 +95,8 @@ enum Driver {
 
 struct Window {
     owner: Owner,
+    claim: Option<super::ownership::Claim>,
+    expiry: Option<tokio::task::AbortHandle>,
     jobs: VecDeque<String>,
     epoch: String,
     driver: Driver,
@@ -104,10 +106,20 @@ struct Window {
     human_frames: VecDeque<Frame>,
 }
 
+impl Drop for Window {
+    fn drop(&mut self) {
+        if let Some(task) = self.expiry.take() {
+            task.abort();
+        }
+    }
+}
+
 impl Window {
     fn new(owner: Owner) -> Result<Self> {
         Ok(Self {
             owner,
+            claim: None,
+            expiry: None,
             jobs: VecDeque::new(),
             epoch: nonce()?,
             driver: Driver::Agent,
@@ -199,6 +211,7 @@ impl Computer {
             .unwrap_or_default();
         for lane in lanes {
             let mut state = lane.lock().await;
+            state.agent_frame = None;
             if matches!(state.driver, Driver::Human { .. }) {
                 let _ = state.switch(Driver::Paused);
             }
@@ -224,6 +237,27 @@ impl Computer {
             return Err("too many active window operations".into());
         }
         let lane = Arc::new(AsyncMutex::new(Window::new(owner.clone())?));
+        // Drop the physical claim after inactivity even if no other request
+        // ever enters this process again. Sleeping tasks own no window lock.
+        let weak = Arc::downgrade(&lane);
+        let expiry = tokio::spawn(async move {
+            let mut delay = SESSION;
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(lane) = weak.upgrade() else { return };
+                let mut state = lane.lock().await;
+                delay = SESSION.saturating_sub(state.updated.elapsed());
+                if delay.is_zero() {
+                    state.claim = None;
+                    state.driver = Driver::Stopped;
+                    state.agent_frame = None;
+                    state.human_frames.clear();
+                    state.transition.send_replace(());
+                    return;
+                }
+            }
+        });
+        lane.try_lock()?.expiry = Some(expiry.abort_handle());
         live.insert(window.to_string(), lane.clone());
         Ok(lane)
     }
@@ -259,6 +293,11 @@ impl Computer {
         let submitted = Instant::now();
         tokio::task::spawn_blocking(move || {
             let _front = front;
+            let _shared_front = if foreground {
+                super::ownership::acquire("foreground")?
+            } else {
+                None
+            };
             if submitted.elapsed() > Duration::from_millis(500) {
                 return Err("input expired".into());
             }
@@ -332,7 +371,17 @@ impl Computer {
                 if let Some(cursor) = cursor {
                     request["cursor"] = json!(cursor);
                 }
+                let claim = if state.claim.is_none() {
+                    let resource = window.clone();
+                    tokio::task::spawn_blocking(move || super::ownership::acquire(&resource))
+                        .await??
+                } else {
+                    None
+                };
                 let mut result = self.call(request).await?;
+                if claim.is_some() {
+                    state.claim = claim;
+                }
                 state.agent_frame = Some(Frame::new(&mut result)?);
                 state.updated = Instant::now();
                 if state.jobs.len() >= 32 {

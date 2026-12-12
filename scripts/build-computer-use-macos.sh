@@ -9,5 +9,8 @@ cp "$src/Info.plist" "$app/Contents/Info.plist"
 xcrun clang -fobjc-arc -fblocks -O2 -mmacosx-version-min=14.0 -Wall -Werror \
   -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -framework Security -framework ImageIO \
   "$src/helper.m" "$src/macos.m" -o "$app/Contents/MacOS/MorphzComputer"
-/usr/bin/codesign --sign "${MORPHZ_CODESIGN_IDENTITY:--}" --options runtime "$app"
+identity="${MORPHZ_CODESIGN_IDENTITY:--}"
+flags=(--options runtime)
+if [[ "$identity" != "-" ]]; then flags+=(--timestamp); fi
+/usr/bin/codesign --sign "$identity" "${flags[@]}" "$app"
 /usr/bin/codesign --verify --strict "$app"

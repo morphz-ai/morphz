@@ -23,8 +23,14 @@ pub(super) fn app() -> Option<PathBuf> {
     let local = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|p| p.join("Applications").join(name));
-    local
+    let bundled = std::env::current_exe().ok().and_then(|path| {
+        let contents = path.parent()?.parent()?.parent()?;
+        path.ends_with("Contents/Resources/bin/morphz")
+            .then(|| contents.join("Helpers").join(name))
+    });
+    bundled
         .into_iter()
+        .chain(local)
         .chain([Path::new("/Applications").join(name)])
         .find(|p| p.is_dir())
 }
@@ -111,6 +117,7 @@ fn exchange(stream: &mut BufReader<UnixStream>, request: &Value) -> Result<Value
 }
 
 pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
+    let started = Instant::now();
     let mut state = PEER.lock().map_err(|_| "computer helper unavailable")?;
     if matches!(*state, Connection::Idle) {
         *state = Connection::Connected(connect(path)?);
@@ -118,6 +125,13 @@ pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
     let Connection::Connected(stream) = &mut *state else {
         return Err("computer control stopped locally; reconnect the execution node".into());
     };
+    if !matches!(
+        request["action"].as_str(),
+        Some("preview" | "observe" | "status" | "windows")
+    ) && started.elapsed() > Duration::from_millis(500)
+    {
+        return Err("input expired waiting for helper".into());
+    }
     match exchange(stream, request) {
         Ok(data) => Ok(data),
         Err(_) => {

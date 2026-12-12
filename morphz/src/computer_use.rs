@@ -13,6 +13,7 @@ mod control;
 #[cfg(target_os = "macos")]
 mod helper;
 mod native;
+mod ownership;
 pub(crate) mod relay;
 pub(crate) use control::{Computer, Control};
 pub(crate) use native::installed;
