@@ -115,3 +115,6 @@ DSH 的 `packages/dsh-plugin/src/index.ts` 在 `agent/pre-step` 中只在每轮�
 
 **当前决策：** Runtime 默认 Auto。直连 Codex OAuth 的策略选择不等于已验证其线上收益；
 若动态绑定无法正确表达、任务结果退化或收益不足，只在该场景放弃优化，不改变其他模型。
+
+[自适应上下文维护设计](morphz_adaptive_context_maintenance_v1.md)进一步讨论何时继续追加、
+重建快照或提议整理工作集。它是独立的优化方案，不是 `auto` 已有的行为。

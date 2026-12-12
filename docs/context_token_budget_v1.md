@@ -70,6 +70,9 @@ critical       = effective_hard - reserve
 模型切换和预算修改只影响随后开始构造 Context Encoding 的 Evaluation，不中断已经
 发给 Provider 的请求。
 
+关于如何在安全预算内选择主动维护时机，见[自适应上下文维护设计](morphz_adaptive_context_maintenance_v1.md)。
+该方案尚未启用，不改变这里的硬上限、预警和临界维护规则。
+
 ## 4. 并发与一致性
 
 预算拥有独立 revision，不复用 Context/Mind revision。更新使用比较并交换：
