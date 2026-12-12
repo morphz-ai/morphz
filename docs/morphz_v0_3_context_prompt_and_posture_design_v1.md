@@ -92,7 +92,7 @@
 | **1. 动态尾渗入大量静态说明书** | [render.rs:194-206](../morphz/src/orchestrator/context/render.rs#L194-L206)<br>[render.rs:300-377](../morphz/src/orchestrator/context/render.rs#L300-L377)<br>[render.rs:1134-1156](../morphz/src/orchestrator/context/render.rs#L1134-L1156)<br>[render.rs:1622-1641](../morphz/src/orchestrator/context/render.rs#L1622-L1641) | `kernel.frame-retirement-policy`、`current-activation` 3 段规则、`model-selection.contract`、`local-time.contract`、`evaluate` 4 段长规则均位于**每轮必变的动态尾**（排在 `tick`、`estimated-tokens`、`last-activity`、`local-time` 之后），导致 **~1,100–1,300 Tokens/轮永远按未缓存全价重算**。 |
 | **2. Anthropic 官方 API 4 断点槽位分配浪费** | [wire_codecs.rs:551-558](../morphz/src/provider/wire_codecs.rs#L551-L558)<br>[wire_codecs.rs:707-738](../morphz/src/provider/wire_codecs.rs#L707-L738) | 当前固定消耗 3 个断点槽：`tools` 末尾（1 槽）+ `system` 末尾（1 槽）+ `protocol` 尾（1 槽），**导致整段持续增长的 `inbox` 只剩 1 个可用断点**。实际上 Anthropic 前缀按 `tools → system → messages` 顺序求值，当 `tools` 与 `system` 同属静态不变区时，仅在 `system` 放 1 个断点即可连带缓存 `tools`，立即释放 **+1 个断点槽**给 `inbox` 历史锚点或大 `mind` 末尾。 |
 | **3. `mind` 块未纳入冷热候选断点** | [prompts.rs:660-689](../morphz/src/orchestrator/orchestrator/prompts.rs#L660-L689)<br>[render.rs:1353-1572](../morphz/src/orchestrator/context/render.rs#L1353-L1572) | `compose_segmented_context_message()` 将 `observation-state` 直到 `evaluate` 整段并成单一无候选断点 Part。当连续多轮只读检索或纯对话时，`mind` 往往稳定不变（长程任务下可达 5k–15k tok），却因后紧邻 `session-directory`（含秒级 `last-activity`）和 `kernel`（含 `tick`）而全段无法获益于显式断点。 |
-| **4. `experimental-structured-context-delta-cache` 评估** | [attempt.rs:1628-1758](../morphz/src/orchestrator/orchestrator/attempt.rs#L1628-L1758)<br>[terminal_and_cache.rs:681-848](../morphz/src/orchestrator/orchestrator/terminal_and_cache.rs#L681-L848) | 该特性仅在单 Turn 内冻结 Seed、用 `(context-delta ...)` 追加输出，但每条 delta 自带较重的协议包装且遇图片/Mind 事务即回退。待主路径瘦身和断点规划升级完成后，需在 [context_prefix_cache_eval.rs](../morphz-evals/src/context_prefix_cache_eval.rs) 中实测对比其是否仍有净收益，再决定升级或退役。 |
+| **4. ContextDelta 编码** | [续接设计](morphz_context_continuation_v1.md) | 结构化增量统一覆盖工具步骤与安全的跨轮对话，按模型测试 Full / Delta 的真实净收益。 |
 | **5. *(隔离项)* `claude-code` OAuth 适配路径缓存击穿** | [claude_oauth.rs:82-140](../morphz/src/provider/claude_oauth.rs#L82-L140)<br>[claude_oauth.rs:283-343](../morphz/src/provider/claude_oauth.rs#L283-L343) | 2026-09-04 (`96031f25`) 引入的订阅兼容适配器清空了所有消息 `cache_control` 断点，并把重定位后的 `system` 块（`1h` TTL）插在 `messages[first_user + 1]`——紧跟在带动态尾的 Morphz Context 之后，致使该 `1h` 断点每轮因动态尾变化击穿，且 `messages[first_user]` 内无任何断点。**不影响标准 API Key / OpenAI / Gemini / DeepSeek 路径**，列为独立可选修复项。 |
 
 ---
@@ -124,8 +124,7 @@
    - 利用 Anthropic `tools → system → messages` 前缀求值规则，仅在 `system` 结尾放置 1 个断点覆盖 `tools + system`（前提：当同姿态工具不变时），为 `messages` 内的 `inbox` 历史锚点与 `mind` 尾腾出第 3 个可用断点槽。
 3. **为长程稳定 `mind` 块增加可选候选断点**：
    - 在 `compose_segmented_context_message()` 中把 `observation-state` / `mind` 与后续每轮必变的 `session-directory / kernel / evaluation-environment / evaluate` 拆开，当 `mind` 超过设定字符阈值（如 `>= 1,024 chars`）时允许参与增量断点候选，让多轮不改 `Mind` 的只读调研阶段完整吃到 `Mind` 缓存。
-4. **`experimental-structured-context-delta-cache` 实测裁决**：
-   - 在课题一完成且主路径稳定后，使用 `context_prefix_cache_eval` 在开启/关闭该 feature 下对照 `weighted_token_cost` 与 `cache_hit_rate`，凭数据决定升级还是清理退役。
+4. **ContextDelta 端点验收**：按具体端点对比 `full` 和 `delta` 的任务质量、成本与时间。
 
 ### 4.3 预期 Token 收益估算（改造前后对比）
 
@@ -283,4 +282,4 @@ stateDiagram-v2
 1. **`[已拍板]` 姿态官方命名选型**：**`Chat` ↔ `Work`**（总体概念 `SessionPosture`，动作 `escalate` ↔ `settle`）。
 2. **`[已拍板]` Phase 0/1/2/3 Live Eval 基线模型组合**：**`gpt-6.2-sol`** + **`deepseek-flash`**（均通过本机 CLIProxyAPI / `openai-responses` 实测，后续评测通过 `MORPHZ_LLM_MODEL` 分别切换，不改动默认 `[llm].model`）。
 3. **`provider/claude_oauth.rs` 订阅通道缓存修复策略**：是否单列一笔独立顺手修复，还是暂不处理？
-4. **`experimental-structured-context-delta-cache` 去留裁决标准**：若 Phase 2 优化后标准 `assistant/tool` + 主路径断点在 `context_prefix_cache_eval` 上已超越该实验特性，是否直接清理下线以降低维护复杂度？
+4. **已有决策**：保留可选 Delta；是否由 Auto 启用取决于当前端点的配对结果。

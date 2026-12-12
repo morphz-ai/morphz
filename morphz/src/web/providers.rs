@@ -703,14 +703,6 @@ pub(super) async fn handle_put_provider_account_models(
             .and_then(|alias| (!alias.trim().is_empty()).then_some(alias));
         display_aliases.insert(id.clone(), display_alias);
         let prompt_cache_strategy = selection.prompt_cache_strategy.unwrap_or_default();
-        if prompt_cache_strategy == crate::config::PromptCacheStrategy::ExperimentalStructuredDeltas
-            && !cfg!(feature = "experimental-structured-context-delta-cache")
-        {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "experimental-structured-deltas requires a Morphz build with feature experimental-structured-context-delta-cache",
-            );
-        }
         models.insert(
             id,
             ProviderModelConfig {

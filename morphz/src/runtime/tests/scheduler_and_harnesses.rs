@@ -1660,6 +1660,15 @@ async fn startup_closes_approved_job_whose_causal_owner_is_terminal() {
 
 #[tokio::test]
 async fn interactive_physical_tool_batch_delivers_its_execution_terminal_directly() {
+    check_physical_batch(false).await;
+}
+
+#[tokio::test]
+async fn delta_physical_batch_delivers_its_execution_terminal_directly() {
+    check_physical_batch(true).await;
+}
+
+async fn check_physical_batch(delta: bool) {
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
@@ -1669,6 +1678,7 @@ async fn interactive_physical_tool_batch_delivers_its_execution_terminal_directl
     let observed_complete_batch = Arc::new(AtomicBool::new(false));
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let client = Arc::new(PhysicalBatchClient {
+        delta,
         calls: AtomicU64::new(0),
         observed_complete_batch: Arc::clone(&observed_complete_batch),
         requests: Arc::clone(&requests),
@@ -1738,7 +1748,7 @@ async fn interactive_physical_tool_batch_delivers_its_execution_terminal_directl
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(requests.len(), 3);
         assert_eq!(requests[0].len(), 2);
-        if cfg!(feature = "experimental-structured-context-delta-cache") {
+        if delta {
             assert_eq!(requests[1].len(), 2);
             assert_eq!(requests[2].len(), 2);
             assert_eq!(requests[1][0], requests[2][0]);
@@ -1746,9 +1756,27 @@ async fn interactive_physical_tool_batch_delivers_its_execution_terminal_directl
             assert_eq!(requests[2][1].role, "user");
             let second = crate::llm::segmented_model_text(&requests[1][1]).unwrap();
             let third = crate::llm::segmented_model_text(&requests[2][1]).unwrap();
-            assert_eq!(second.parts.len(), 3);
-            assert_eq!(third.parts.len(), 4);
+            assert_eq!(second.parts.len(), 4);
+            assert_eq!(third.parts.len(), 6);
             assert_eq!(second.parts, third.parts[..second.parts.len()]);
+            assert!(!third.parts[0].cache_boundary_candidate_after);
+            assert_eq!(
+                third
+                    .visible_text()
+                    .matches("Append inbox entries in order")
+                    .count(),
+                1
+            );
+            for state in [&second, &third] {
+                let last = crate::sexpr::parse(state.parts.last().unwrap().text.trim()).unwrap();
+                assert!(last
+                    .get_path(&["kernel", "context-pressure", "estimated-tokens"])
+                    .is_some());
+                assert!(last
+                    .get_path(&["evaluation-environment", "session-io-return"])
+                    .is_some());
+                assert!(last.get_path(&["evaluate"]).is_some());
+            }
             assert!(third.parts[1..]
                 .iter()
                 .all(|part| part.text.contains("context-delta")));
@@ -3104,7 +3132,15 @@ async fn a_declared_service_does_not_hold_its_turn_open() {
 
 type ScriptedDeltaHandler = dyn Fn(u64, &[Message], &[ToolDefinition]) -> Response + Send + Sync;
 
+#[derive(Clone, Copy)]
+enum DeltaCounter {
+    Normal,
+    RejectSecondStep,
+    Unavailable,
+}
+
 struct ScriptedDeltaCacheClient {
+    counter: DeltaCounter,
     calls: AtomicU64,
     requests: Arc<std::sync::Mutex<Vec<Vec<Message>>>>,
     handler: Arc<ScriptedDeltaHandler>,
@@ -3113,7 +3149,7 @@ struct ScriptedDeltaCacheClient {
 #[async_trait::async_trait]
 impl Client for ScriptedDeltaCacheClient {
     fn prefers_structured_delta_cache_transport(&self, _requested_model: Option<&str>) -> bool {
-        cfg!(feature = "experimental-structured-context-delta-cache")
+        true
     }
 
     async fn count_prompt_tokens(
@@ -3128,7 +3164,18 @@ impl Client for ScriptedDeltaCacheClient {
             .map(|message| crate::llm::model_visible_message_text(message).len())
             .sum::<usize>()
             + serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
-        let tokens = (chars / 4).max(1);
+        let tokens = match self.counter {
+            DeltaCounter::Unavailable => return Ok(None),
+            DeltaCounter::RejectSecondStep
+                if self.calls.load(Ordering::SeqCst) == 1
+                    && messages.get(1).is_some_and(|m| {
+                        crate::llm::model_visible_message_text(m).contains("(context-delta ")
+                    }) =>
+            {
+                10_000_000
+            }
+            _ => (chars / 4).max(1),
+        };
         Ok(Some(crate::llm::PromptTokenCount {
             tokens,
             source: "scripted-counter".into(),
@@ -3159,12 +3206,28 @@ async fn build_delta_test_runtime(
     session_posture_enabled: bool,
     handler: Arc<ScriptedDeltaHandler>,
 ) -> (MorphzRuntime, Arc<std::sync::Mutex<Vec<Vec<Message>>>>) {
+    build_delta_counter_runtime(
+        database,
+        session_posture_enabled,
+        handler,
+        DeltaCounter::Normal,
+    )
+    .await
+}
+
+async fn build_delta_counter_runtime(
+    database: &TempSqliteDb,
+    session_posture_enabled: bool,
+    handler: Arc<ScriptedDeltaHandler>,
+    counter: DeltaCounter,
+) -> (MorphzRuntime, Arc<std::sync::Mutex<Vec<Vec<Message>>>>) {
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
     config.orchestrator.session_posture.enabled = session_posture_enabled;
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let client = Arc::new(ScriptedDeltaCacheClient {
+        counter,
         calls: AtomicU64::new(0),
         requests: Arc::clone(&requests),
         handler,
@@ -3184,11 +3247,22 @@ async fn build_delta_test_runtime(
 
 #[tokio::test]
 async fn structured_context_delta_reuses_seed_across_multi_turn_chat_with_strict_wire_prefix() {
+    check_chat_delta(DeltaCounter::Normal).await;
+}
+
+#[tokio::test]
+async fn structured_context_delta_rebases_oversize_then_reuses_and_skips_unmeasured() {
+    check_chat_delta(DeltaCounter::RejectSecondStep).await;
+    check_chat_delta(DeltaCounter::Unavailable).await;
+}
+
+async fn check_chat_delta(counter: DeltaCounter) {
     let database = TempSqliteDb::new().unwrap();
-    let (runtime, requests) = build_delta_test_runtime(
+    let (runtime, requests) = build_delta_counter_runtime(
         &database,
         true,
         Arc::new(|call, _messages, _tools| text_response(format!("turn-reply-{}", call + 1))),
+        counter,
     )
     .await;
     let session = runtime
@@ -3232,13 +3306,28 @@ async fn structured_context_delta_reuses_seed_across_multi_turn_chat_with_strict
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(captured.len(), 3);
-    if cfg!(feature = "experimental-structured-context-delta-cache") {
+    {
         assert_eq!(captured[0][0], captured[1][0]);
         assert_eq!(captured[1][0], captured[2][0]);
         let t1 = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
         let t2 = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
         let t3 = crate::llm::segmented_model_text(&captured[2][1]).unwrap();
+        if matches!(counter, DeltaCounter::Unavailable) {
+            for request in captured.iter() {
+                assert!(!crate::llm::model_visible_message_text(&request[1])
+                    .contains("(context-delta "));
+            }
+            return;
+        }
         assert_eq!(t1.parts.len(), 1);
+        if matches!(counter, DeltaCounter::RejectSecondStep) {
+            assert_eq!(t2.parts.len(), 1);
+            assert_ne!(t1.parts[0], t2.parts[0]);
+            assert!(t2.parts[0].text.contains("Turn two follow-up"));
+            assert_eq!(t2.parts[0], t3.parts[0]);
+            assert!(t3.parts.len() >= 4);
+            return;
+        }
         assert!(
             t2.parts.len() >= 4,
             "expected seed + reply + user + turn-entry: {:?}",
@@ -3351,7 +3440,7 @@ async fn structured_context_delta_morph_escalation_establishes_clean_work_seed_a
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(captured.len(), 4);
-        cfg!(feature = "experimental-structured-context-delta-cache").then(|| {
+        {
             // Call 0 is Chat posture; Call 1 is Work posture right after morph;
             // Call 2 is Attempt 2 after list_files; Call 3 is Turn 2 follow-up in Work posture.
             assert_ne!(captured[0][0], captured[1][0]);
@@ -3365,7 +3454,7 @@ async fn structured_context_delta_morph_escalation_establishes_clean_work_seed_a
                 attempt_2.parts[0], post_morph.parts[0],
                 "Attempt 2 must reuse the clean Work seed established on morph escalation"
             );
-            assert_eq!(attempt_2.parts.len(), 2);
+            assert_eq!(attempt_2.parts.len(), 3);
             assert_eq!(turn_2.parts[..attempt_2.parts.len()], attempt_2.parts[..]);
             for part in turn_2.parts.iter().skip(1) {
                 assert!(
@@ -3375,10 +3464,10 @@ async fn structured_context_delta_morph_escalation_establishes_clean_work_seed_a
                 );
             }
             captured[0][1].content.clone()
-        })
+        }
     };
 
-    if let Some(chat_context_message) = chat_context_message {
+    {
         // Verify persisted assistant_call event for list-1 carries a Work seed, never Chat.
         let calls = runtime
             .query_events(QueryFilter {
@@ -3465,7 +3554,7 @@ async fn structured_context_delta_isolates_principals_in_shared_context() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(captured.len(), 2);
-    if cfg!(feature = "experimental-structured-context-delta-cache") {
+    {
         let alice_ctx = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
         let bob_ctx = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
         assert_eq!(alice_ctx.parts.len(), 1);
@@ -3575,7 +3664,7 @@ async fn structured_context_delta_preserves_block_zero_with_response_annotations
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(captured.len(), 4);
-    if cfg!(feature = "experimental-structured-context-delta-cache") {
+    {
         let a1 = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
         let a2 = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
         let a3 = crate::llm::segmented_model_text(&captured[2][1]).unwrap();
@@ -3645,7 +3734,7 @@ async fn structured_context_delta_rebases_on_context_tx_commit() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(captured.len(), 4);
-    if cfg!(feature = "experimental-structured-context-delta-cache") {
+    {
         let t1 = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
         let t2_pre_tx = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
         let t2_post_tx = crate::llm::segmented_model_text(&captured[2][1]).unwrap();

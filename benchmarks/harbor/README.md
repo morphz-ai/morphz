@@ -56,15 +56,13 @@ Prompt-cache capability is frozen per physical endpoint/model. Direct
 GPT-5.6. Unknown compatible endpoints remain `auto`; after an exact capability
 probe, set `MORPHZ_PROMPT_CACHE_STRATEGY` to `implicit-prefix`,
 `implicit-content-boundaries`, `implicit-message-boundaries`,
-`experimental-structured-deltas`, `explicit-content-boundaries`, or `disabled`.
+`full`, `delta`, `explicit-content-boundaries`, or `disabled`.
 `implicit-prefix` is the ordinary canonical text path. The
-`experimental-structured-deltas` strategy exists only in a Runtime built with
-`--features experimental-structured-context-delta-cache`; it emits one User
-message whose first `input_text` block is a complete closed canonical Context and
+`full` strategy keeps endpoint-native caching without structured continuation.
+`delta` emits one User message whose first `input_text` block is a complete closed canonical Context and
 whose later blocks are ordered Structured ContextDelta forms. It rebases the seed
-after a Context transaction, seed Observation retirement, attachment, or
-model/reasoning/phase/System/tool contract change; retiring a delta Observation
-rebuilds only the delta projection. `implicit-content-boundaries`
+after a Context transaction, Observation retirement, attachment, model/reasoning/phase/System/tool
+contract change, or budget rejection. Unmeasurable requests use Full. `implicit-content-boundaries`
 preserves Planner segments as multiple `input_text` blocks inside the same User
 message without explicit cache fields; `implicit-message-boundaries` emits those
 same segments as consecutive User message items. These two implicit boundary
@@ -73,9 +71,9 @@ strategies are diagnostic controls, not proven optimizations: real
 request was not a strict extension because each new Inbox Observation was
 inserted before the canonical closing/state suffix. For CLIProxyAPI `7.2.140`
 forwarding to the ChatGPT Codex backend, keep `auto`/`implicit-prefix` by default.
-A user who deliberately chooses the experimental tradeoff must configure
-`experimental-structured-deltas` for the exact Provider/model; the Runtime does
-not infer this from an Adapter name or Proxy URL. Wire-audited
+A user who deliberately chooses structured continuation must configure
+`delta` for the exact Provider/model; the Runtime does
+not infer this from an Adapter name or Proxy URL. Historical wire-audited
 `cancel-async-tasks` and `git-multibranch` runs both passed their strict verifiers;
 their stable-generation weighted cache hit rates were 91.99% and 88.63%,
 respectively. The latter includes one endpoint-reported zero-cache response for

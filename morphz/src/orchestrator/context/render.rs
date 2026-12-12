@@ -1632,7 +1632,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
 
 /// Render the immutable portion of one Context Inbox Observation.
 ///
-/// The experimental structured-cache transport reuses this exact renderer for
+/// The structured Delta encoding reuses this exact renderer for
 /// `context-delta` additions. Keeping one renderer prevents the delta path from
 /// quietly becoming a second, weaker message-history schema.
 pub(crate) fn render_context_delta_observation(observation: &ContextObservation) -> SExpr {

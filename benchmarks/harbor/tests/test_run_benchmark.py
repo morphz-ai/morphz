@@ -335,6 +335,18 @@ class HarborCommandTest(unittest.TestCase):
                 "implicit-message-boundaries",
             )
 
+    def test_explicit_context_encoding_overrides_the_endpoint_default(self) -> None:
+        for mode in ("full", "delta"):
+            with self.subTest(mode=mode), patch.dict(
+                os.environ, {"MORPHZ_PROMPT_CACHE_STRATEGY": mode}, clear=True
+            ):
+                self.assertEqual(
+                    provider_prompt_cache_strategy(
+                        "https://api.openai.com/v1", "openai-responses"
+                    ),
+                    mode,
+                )
+
     def test_runtime_identity_comes_from_lock(self) -> None:
         self.assertEqual(
             runtime_version(

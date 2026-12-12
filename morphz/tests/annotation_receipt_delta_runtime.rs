@@ -1,7 +1,6 @@
-//! Real SQLite/Runtime request-chain coverage of the experimental Delta
+//! Real SQLite/Runtime request-chain coverage of the structured Delta
 //! transport. The provider is scripted and the counter is explicitly a local
 //! UTF-8-byte heuristic, not a real-provider tokenizer or quality benchmark.
-#![cfg(feature = "experimental-structured-context-delta-cache")]
 
 use morphz::{
     config::AppConfig,
@@ -420,7 +419,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
     let first = source_for_call(&events, "delta-receipt-1");
     let seed = &first.payload["prompt_cache_transport_seed"];
     assert_eq!(
-        seed["version"], 3,
+        seed["version"], 4,
         "the actual request must persist its canonical seed"
     );
     assert!(seed["initial_deltas"].as_array().unwrap().is_empty());
@@ -435,7 +434,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         .unwrap();
     assert_eq!(first_queued.payload["configured_reasoning_effort"], "low");
     let base_digest = digest(&json!({
-        "version":3,"model_alias":MODEL,"reasoning_effort":"low",
+        "version":4,"model_alias":MODEL,"reasoning_effort":"low",
         "phase":first_queued.payload["phase"],"system_role":requests[0].messages[0].role,
         "system_content":model_visible_message_text(&requests[0].messages[0]),
         "tools":requests[0].tools,
@@ -493,7 +492,10 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         let return_binding_deltas = deltas
             .iter()
             .filter(|delta| {
-                atom(delta.get_path(&["protocol"]).unwrap(), "operation") == "update-return-binding"
+                atom(delta, "operation") == "set-active-evaluation"
+                    && delta
+                        .get_path(&["evaluation-environment", "session-io-return"])
+                        .is_some()
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -504,7 +506,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         assert_eq!(
             return_binding_deltas.len(),
             index,
-            "each prior step appends one cache-preserving update-return-binding delta instead of mutating the seed"
+            "each prior step appends one cache-preserving current evaluation instead of mutating the seed"
         );
         assert_eq!(
             deltas.len(),

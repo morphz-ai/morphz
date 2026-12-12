@@ -1116,7 +1116,7 @@ pub trait Client: Send + Sync {
         binding.provider_instance_id.clone()
     }
 
-    /// Whether this logical route explicitly opts into the compile-time gated
+    /// Whether this logical route opts into the bounded
     /// Structured ContextDelta cache transport. The representation remains one
     /// User message; no ordinary assistant/tool transcript is substituted for
     /// Morphz's Context semantics.

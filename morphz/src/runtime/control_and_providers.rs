@@ -1644,12 +1644,11 @@ impl MorphzRuntime {
         Ok(ProviderControlSnapshot {
             generated_at: chrono::Utc::now(),
             oauth_refresh: Some(self.inner.provider_auth_manager.refresh_diagnostics()),
-            experimental_features: if cfg!(feature = "experimental-structured-context-delta-cache")
-            {
-                vec!["structured-context-delta-cache".to_string()]
-            } else {
-                Vec::new()
-            },
+            context_encodings: vec![
+                crate::config::PromptCacheStrategy::Auto,
+                crate::config::PromptCacheStrategy::Full,
+                crate::config::PromptCacheStrategy::Delta,
+            ],
             selected_model_alias: self.model(),
             allowed_evaluation_models: config.llm.allowed_evaluation_models.clone(),
             permission_mode: self.inner.permissions.profile().mode,

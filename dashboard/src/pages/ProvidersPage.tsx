@@ -114,7 +114,7 @@ interface ModelRouteConfig {
 
 interface ProviderControlSnapshot {
   generated_at: string
-  experimental_features?: string[]
+  context_encodings?: string[]
   selected_model_alias: string
   allowed_evaluation_models: string[]
   permission_mode: string
@@ -1165,9 +1165,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     modelEditor?.options ?? [],
     modelSearchQuery,
   )
-  const structuredCacheExperimentAvailable = (snapshot.experimental_features ?? []).includes(
-    'structured-context-delta-cache',
-  )
+  const contextEncodings = snapshot.context_encodings ?? []
 
   const saveAccountModels = async () => {
     if (!modelEditor || savingModels) return
@@ -1723,7 +1721,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
                         </label>
                         <small>{t('providers.modelAliasHint')}</small>
                       </div>
-                      {structuredCacheExperimentAvailable && (
+                      {contextEncodings.length > 0 && (
                         <div className="provider-model-alias">
                           <label>
                             <span>{t('providers.promptCacheTransport')}</span>
@@ -1734,7 +1732,11 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
                               })}
                             >
                               <option value="auto">{t('providers.promptCacheAutomatic')}</option>
-                              <option value="experimental-structured-deltas">{t('providers.promptCacheStructuredDeltas')}</option>
+                              {contextEncodings.includes('full') && <option value="full">{t('providers.promptCacheFull')}</option>}
+                              {contextEncodings.includes('delta') && <option value="delta">{t('providers.promptCacheStructuredDeltas')}</option>}
+                              {option.promptCacheStrategy && !contextEncodings.includes(option.promptCacheStrategy) && (
+                                <option value={option.promptCacheStrategy}>{option.promptCacheStrategy}</option>
+                              )}
                             </select>
                           </label>
                           <small>{t('providers.promptCacheStructuredDeltasHint')}</small>

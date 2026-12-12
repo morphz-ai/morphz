@@ -89,12 +89,6 @@ impl ProtocolClient {
                 )?;
             }
         }
-        if provider.models.get(&model).is_some_and(|profile| {
-            profile.prompt_cache_strategy == PromptCacheStrategy::ExperimentalStructuredDeltas
-        }) && !cfg!(feature = "experimental-structured-context-delta-cache")
-        {
-            return Err("prompt_cache_strategy=experimental-structured-deltas requires build feature experimental-structured-context-delta-cache".into());
-        }
         let mut headers = HeaderMap::new();
         for (name, value) in &provider.headers {
             headers.insert(
@@ -496,11 +490,10 @@ impl ProtocolClient {
                         PromptCacheWireMode::ImplicitContentBoundaries
                     }
                     PromptCacheStrategy::Auto
+                    | PromptCacheStrategy::Full
                     | PromptCacheStrategy::ExplicitContentBoundaries
                     | PromptCacheStrategy::ImplicitMessageBoundaries
-                    | PromptCacheStrategy::ExperimentalStructuredDeltas => {
-                        PromptCacheWireMode::ExplicitContentBoundaries
-                    }
+                    | PromptCacheStrategy::Delta => PromptCacheWireMode::ExplicitContentBoundaries,
                 };
             }
             return match strategy {
@@ -509,24 +502,20 @@ impl ProtocolClient {
                 }
                 // Unknown compatible gateways only receive cache metadata on
                 // explicit opt-in. Auto uses it on the official Messages API.
-                PromptCacheStrategy::Auto if self.base_url == "https://api.anthropic.com/v1" => {
+                PromptCacheStrategy::Auto | PromptCacheStrategy::Full
+                    if self.base_url == "https://api.anthropic.com/v1" =>
+                {
                     PromptCacheWireMode::ExplicitContentBoundaries
                 }
                 PromptCacheStrategy::ImplicitContentBoundaries => {
                     PromptCacheWireMode::ImplicitContentBoundaries
                 }
-                PromptCacheStrategy::ExperimentalStructuredDeltas
-                    if cfg!(feature = "experimental-structured-context-delta-cache") =>
-                {
-                    PromptCacheWireMode::ImplicitContentBoundaries
-                }
+                PromptCacheStrategy::Delta => PromptCacheWireMode::ImplicitContentBoundaries,
                 _ => PromptCacheWireMode::ImplicitText,
             };
         }
         if self.protocol_for_model(model) != ModelProtocol::OpenaiResponses {
-            return if strategy == PromptCacheStrategy::ExperimentalStructuredDeltas
-                && cfg!(feature = "experimental-structured-context-delta-cache")
-            {
+            return if strategy == PromptCacheStrategy::Delta {
                 PromptCacheWireMode::ImplicitContentBoundaries
             } else {
                 PromptCacheWireMode::ImplicitText
@@ -542,11 +531,7 @@ impl ProtocolClient {
                 | PromptCacheStrategy::ExplicitContentBoundaries => {
                     PromptCacheWireMode::ImplicitContentBoundaries
                 }
-                PromptCacheStrategy::ExperimentalStructuredDeltas
-                    if cfg!(feature = "experimental-structured-context-delta-cache") =>
-                {
-                    PromptCacheWireMode::ImplicitContentBoundaries
-                }
+                PromptCacheStrategy::Delta => PromptCacheWireMode::ImplicitContentBoundaries,
                 PromptCacheStrategy::ImplicitMessageBoundaries => {
                     PromptCacheWireMode::ImplicitMessageBoundaries
                 }
@@ -558,11 +543,9 @@ impl ProtocolClient {
                 // Keep Auto semantically minimal until a wire-audited run
                 // proves a stronger endpoint-specific strategy.
                 PromptCacheStrategy::Auto
+                | PromptCacheStrategy::Full
                 | PromptCacheStrategy::Disabled
-                | PromptCacheStrategy::ImplicitPrefix
-                | PromptCacheStrategy::ExperimentalStructuredDeltas => {
-                    PromptCacheWireMode::ImplicitText
-                }
+                | PromptCacheStrategy::ImplicitPrefix => PromptCacheWireMode::ImplicitText,
             };
         }
 
@@ -573,20 +556,14 @@ impl ProtocolClient {
             PromptCacheStrategy::ImplicitMessageBoundaries => {
                 PromptCacheWireMode::ImplicitMessageBoundaries
             }
-            PromptCacheStrategy::ExperimentalStructuredDeltas
-                if cfg!(feature = "experimental-structured-context-delta-cache") =>
-            {
-                PromptCacheWireMode::ImplicitContentBoundaries
-            }
+            PromptCacheStrategy::Delta => PromptCacheWireMode::ImplicitContentBoundaries,
             PromptCacheStrategy::ExplicitContentBoundaries => {
                 PromptCacheWireMode::ExplicitContentBoundaries
             }
             PromptCacheStrategy::Auto
+            | PromptCacheStrategy::Full
             | PromptCacheStrategy::Disabled
-            | PromptCacheStrategy::ImplicitPrefix
-            | PromptCacheStrategy::ExperimentalStructuredDeltas => {
-                PromptCacheWireMode::ImplicitText
-            }
+            | PromptCacheStrategy::ImplicitPrefix => PromptCacheWireMode::ImplicitText,
         }
     }
 
@@ -1633,9 +1610,6 @@ impl Client for ProtocolClient {
     }
 
     fn prefers_structured_delta_cache_transport(&self, requested_model: Option<&str>) -> bool {
-        if !cfg!(feature = "experimental-structured-context-delta-cache") {
-            return false;
-        }
         let model = requested_model
             .map(str::trim)
             .filter(|model| !model.is_empty())
@@ -1646,7 +1620,7 @@ impl Client for ProtocolClient {
             .get(&model)
             .map(|profile| profile.prompt_cache_strategy)
             .unwrap_or_default();
-        strategy == PromptCacheStrategy::ExperimentalStructuredDeltas
+        strategy == PromptCacheStrategy::Delta
     }
 
     fn supports_async_cancellation(&self) -> bool {

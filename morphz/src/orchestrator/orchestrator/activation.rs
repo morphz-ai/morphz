@@ -1909,6 +1909,10 @@ impl Orchestrator {
         seed: &PromptCacheTransportSeed,
     ) -> Option<bool> {
         if seed.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
+            || seed.session_contract_digest.as_deref() != Some(req.session_contract_digest)
+            || seed.context_version != Some(req.context_version)
+            || seed.pressure_level.as_deref() != Some(req.pressure_level)
+            || !receipt_cache_seed_sources_visible(seed, req.context_observations)
             || prompt_cache_seed_requires_rebase(seed, req.retired_observation_ids)
         {
             return None;
@@ -1924,21 +1928,13 @@ impl Orchestrator {
             if seed.contract_digest != req.legacy_contract_digest {
                 return None;
             }
-            if !req.protocol.is_off()
-                && !receipt_cache_seed_sources_visible(seed, req.context_observations)
-            {
-                return None;
-            }
             return Some(true);
         }
         let cross_turn_ok = req.allow_cross_turn
-            && seed.session_contract_digest.as_deref() == Some(req.session_contract_digest)
-            && seed.context_version == Some(req.context_version)
             && seed.session_directory_fingerprint.as_deref()
                 == Some(req.session_directory_fingerprint)
             && seed.observation_state_fingerprint.as_deref()
-                == Some(req.observation_state_fingerprint)
-            && seed.pressure_level.as_deref() == Some(req.pressure_level);
+                == Some(req.observation_state_fingerprint);
         if !cross_turn_ok {
             return None;
         }
@@ -1962,7 +1958,6 @@ impl Orchestrator {
         req: SessionDeltaCacheRequest<'_>,
     ) -> Result<Option<ToolContinuationEnvelope>, DynError> {
         use crate::memory::prompt_cache_page::PromptCacheWindow;
-        const MAX_DELTA_BLOCKS: usize = 128;
 
         let Some(recent_calls) = self
             .store
@@ -2036,6 +2031,15 @@ impl Orchestrator {
             .iter()
             .map(|obs| (obs.id.as_str(), obs))
             .collect::<HashMap<_, _>>();
+        if seed.initial_deltas.len() >= MAX_DELTA_BLOCKS
+            || seed.initial_deltas.iter().any(|delta| {
+                !delta.is_valid_cached_form()
+                    || !observations.contains_key(delta.observation_id.as_str())
+                    || req.retired_observation_ids.contains(&delta.observation_id)
+            })
+        {
+            return Ok(None);
+        }
         let mut deltas = active_prompt_cache_seed_deltas(&seed, req.retired_observation_ids);
         let mut emitted_obs_ids = deltas
             .iter()
@@ -2056,10 +2060,6 @@ impl Orchestrator {
             .map(|delta| delta.source_sequence)
             .max()
             .unwrap_or(0);
-        let mut last_active_root_turn_id = seed
-            .root_turn_id
-            .clone()
-            .unwrap_or_else(|| req.root_turn_id.to_string());
 
         for event in events
             .iter()
@@ -2078,13 +2078,21 @@ impl Orchestrator {
             if step.seed_event_id != seed_event.id || step.seed_event_sequence != seed_sequence {
                 continue;
             }
+            if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
+                || deltas.len().saturating_add(step.appended_deltas.len()) >= MAX_DELTA_BLOCKS
+            {
+                return Ok(None);
+            }
             for delta in step.appended_deltas {
+                if !delta.is_valid_cached_form() {
+                    return Ok(None);
+                }
                 if matches!(
                     delta.kind,
                     PromptCacheDeltaKind::ToolOutput | PromptCacheDeltaKind::Observation
                 ) {
                     if req.retired_observation_ids.contains(&delta.observation_id) {
-                        continue;
+                        return Ok(None);
                     }
                     let Some(obs) = observations.get(delta.observation_id.as_str()) else {
                         return Ok(None);
@@ -2092,8 +2100,7 @@ impl Orchestrator {
                     if !context_observation_supports_delta(obs) {
                         return Ok(None);
                     }
-                    if is_same_root
-                        && !req.protocol.is_off()
+                    if !req.protocol.is_off()
                         && delta.source_observation_id.as_deref().is_some_and(|src| {
                             req.retired_observation_ids.contains(src)
                                 || !observations.contains_key(src)
@@ -2109,9 +2116,6 @@ impl Orchestrator {
                     delivered_output_ids.insert(delta.observation_id.clone());
                     delivered_output_sequence_upper_bound =
                         delivered_output_sequence_upper_bound.max(delta.source_sequence);
-                }
-                if delta.kind == PromptCacheDeltaKind::TurnEntry {
-                    last_active_root_turn_id = step.root_turn_id.clone();
                 }
                 if let Some(call_id) = &delta.covered_assistant_call_id {
                     covered_assistant_call_ids.insert(call_id.clone());
@@ -2274,6 +2278,10 @@ impl Orchestrator {
         }
         pending.sort_by_key(|item| item.source_sequence());
         pending.dedup_by(|right, left| right.observation_id() == left.observation_id());
+        // Every reused segment also needs a final current-evaluation block.
+        if deltas.len().saturating_add(pending.len()) >= MAX_DELTA_BLOCKS {
+            return Ok(None);
+        }
         let mut new_deltas = Vec::with_capacity(pending.len());
         for item in pending {
             let delta = match item {
@@ -2304,30 +2312,27 @@ impl Orchestrator {
         }
         deltas.extend(new_deltas);
 
-        let mut has_new_turn_entry = false;
-        if last_active_root_turn_id != req.root_turn_id {
-            let (eval_env, evaluate) = extract_turn_evaluation_nodes(
-                req.current_context_message,
-                req.context_message_prefix,
-            )?;
-            let anchor_sequence = req
-                .context_observations
-                .iter()
-                .map(|obs| obs.sequence)
-                .max()
-                .unwrap_or(seed_sequence);
-            deltas.push(prompt_cache_turn_entry_delta(
-                req.root_turn_id,
-                req.activation_id,
-                anchor_sequence,
-                eval_env,
-                evaluate,
-            ));
-            has_new_turn_entry = true;
-        }
-        if deltas.len() > MAX_DELTA_BLOCKS {
+        // One final current-state block for *every* continuation, including
+        // a tool step under the same root, whether annotations are on or off.
+        let Some(forms) = current_evaluation_forms(
+            &seed.context_message,
+            req.current_context_message,
+            req.context_message_prefix,
+        ) else {
             return Ok(None);
-        }
+        };
+        let anchor_sequence = req
+            .context_observations
+            .iter()
+            .map(|obs| obs.sequence)
+            .max()
+            .unwrap_or(seed_sequence);
+        deltas.push(prompt_cache_turn_entry_delta(
+            req.root_turn_id,
+            req.activation_id,
+            anchor_sequence,
+            forms,
+        ));
         Ok(Some(ToolContinuationEnvelope {
             messages: Vec::new(),
             delivered_output_ids,
@@ -2337,7 +2342,6 @@ impl Orchestrator {
             prompt_cache_seed_event_id: Some(seed_event.id),
             prompt_cache_seed_event_sequence: Some(seed_sequence),
             prompt_cache_persisted_delta_count: persisted_delta_count,
-            prompt_cache_has_new_turn_entry: has_new_turn_entry,
         }))
     }
 

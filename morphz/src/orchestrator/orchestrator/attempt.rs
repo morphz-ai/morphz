@@ -1,5 +1,64 @@
 use super::{outcomes_and_delivery::ModelAttemptRequestShape, *};
 
+/// The canonical request already exists before Delta admission. Keep that
+/// exact projection (including native tool receipts) for this attempt only.
+/// Protocol retries and reasoning summaries live after the replaced User item.
+struct DeltaFallback {
+    model: String,
+    effort: String,
+    full_tail: Vec<Message>,
+    replay_only_ids: HashSet<String>,
+    full_upper_bound: u64,
+    delta_upper_bound: u64,
+}
+
+impl DeltaFallback {
+    fn capture(
+        policy: &EffectiveModelRequestPolicy,
+        messages: &mut Vec<Message>,
+        encoded: Vec<Message>,
+        replay_only_ids: HashSet<String>,
+        full_upper_bound: u64,
+        delta_upper_bound: u64,
+    ) -> Self {
+        let mut full = std::mem::replace(messages, encoded);
+        full.remove(0);
+        Self {
+            model: policy.model_alias.clone(),
+            effort: policy.reasoning_effort.clone(),
+            full_tail: full,
+            replay_only_ids,
+            full_upper_bound,
+            delta_upper_bound,
+        }
+    }
+
+    fn full_request(&self, encoded: &[Message]) -> Vec<Message> {
+        std::iter::once(&encoded[0])
+            .chain(&self.full_tail)
+            .chain(&encoded[2..])
+            .cloned()
+            .collect()
+    }
+
+    fn restore(
+        self,
+        base: &mut Vec<Message>,
+        request: &mut Vec<Message>,
+        routed_ids: &mut HashSet<String>,
+        upper_bound: &mut u64,
+    ) {
+        // A correction or a post-morph exchange can already follow the User
+        // item. Preserve it in both the retry base and the outgoing request.
+        base.splice(1..2, self.full_tail.iter().cloned());
+        request.splice(1..2, self.full_tail);
+        routed_ids.retain(|id| !self.replay_only_ids.contains(id));
+        if *upper_bound <= self.delta_upper_bound {
+            *upper_bound = self.full_upper_bound;
+        }
+    }
+}
+
 impl Orchestrator {
     pub(in crate::orchestrator::orchestrator) fn run_attempt<'a>(
         &'a self,
@@ -895,7 +954,13 @@ impl Orchestrator {
         // Preserve the full current Observation projection for the optional
         // ContextDelta encoder before the ordinary one-shot continuation path
         // excludes the same outputs from the canonical Context message.
-        let prompt_cache_context_observations = context.observations.clone();
+        let delta_requested = self.client
+            .prefers_structured_delta_cache_transport(Some(&activation_model_alias));
+        let prompt_cache_context_observations = if delta_requested {
+            context.observations.clone()
+        } else {
+            Vec::new()
+        };
         // Message ingress discloses resource metadata in the Context, never
         // file bytes. Only an explicit Agent tool result may supply native
         // media in the one-shot continuation. In particular, later Evaluations
@@ -1760,16 +1825,11 @@ impl Orchestrator {
         let continuation_restore_started = Instant::now();
         let mut prompt_cache_transport_seed_to_persist = None;
         let mut prompt_cache_lineage_step_to_persist: Option<PromptCacheLineageStep> = None;
-        let mut reused_structured_delta = false;
-        let mut has_current_turn_entry_delta = false;
-        let mut appended_return_binding_delta = false;
-        let structured_delta_ids = continuation
-            .structured_deltas
-            .iter()
-            .map(|delta| delta.observation_id.as_str())
-            .collect::<HashSet<_>>();
-        let transport_shape_is_safe = !bounded_critical_projection
-            && cfg!(feature = "experimental-structured-context-delta-cache")
+        let mut full_fallback = None;
+        let transport_shape_is_safe = delta_requested
+            && initial_request_policy.model_alias == activation_model_alias
+            && request_prompt_measurement.is_some()
+            && !bounded_critical_projection
             && !safety_refusal_recovery_active
             && !recovering_completion_intent
             && messages.len() >= 2
@@ -1778,14 +1838,7 @@ impl Orchestrator {
             && !messages
                 .iter()
                 .any(|message| model_attachments(message).is_some())
-            && continuation.delivered_output_ids.len() == structured_delta_ids.len()
-            && continuation
-                .delivered_output_ids
-                .iter()
-                .all(|id| structured_delta_ids.contains(id.as_str()))
-            && self.client.prefers_structured_delta_cache_transport(Some(
-                initial_request_policy.model_alias.as_str(),
-            ));
+            && continuation.fits_delta_seed();
         if transport_shape_is_safe {
             let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
                 &initial_request_policy.model_alias,
@@ -1913,53 +1966,52 @@ impl Orchestrator {
                         &structured.structured_deltas,
                     )?,
                 ];
-                let candidate_measurement = if response_annotations.is_off() {
-                    None
-                } else {
-                    self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
-                        &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await
-                };
-                if response_annotations.is_off() || candidate_measurement.is_some() {
-                messages = candidate_messages;
-                continuation.delivered_output_ids = structured.delivered_output_ids;
-                continuation.delivered_output_sequence_upper_bound =
-                    structured.delivered_output_sequence_upper_bound;
-                continuation.structured_deltas = structured.structured_deltas;
-                reused_structured_delta = true;
-                has_current_turn_entry_delta = structured.prompt_cache_has_new_turn_entry;
-                if let (Some(seed_event_id), Some(seed_event_sequence)) = (
-                    structured.prompt_cache_seed_event_id,
-                    structured.prompt_cache_seed_event_sequence,
-                ) {
-                    prompt_cache_lineage_step_to_persist = Some(PromptCacheLineageStep {
-                        version: PROMPT_CACHE_TRANSPORT_SEED_VERSION,
-                        seed_event_id,
-                        seed_event_sequence,
-                        root_turn_id: activation.root_turn_id.clone(),
-                        activation_id: activation.id.clone(),
-                        appended_deltas: continuation
-                            .structured_deltas
-                            .get(structured.prompt_cache_persisted_delta_count..)
-                            .unwrap_or_default()
-                            .to_vec(),
-                    });
+                if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
+                    &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await {
+                    full_fallback = Some(DeltaFallback::capture(
+                        &initial_request_policy, &mut messages, candidate_messages,
+                        structured.delivered_output_ids.difference(&prior_output_ids).cloned().collect(),
+                        context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
+                        context.event_sequence_upper_bound.max(structured.delivered_output_sequence_upper_bound),
+                    ));
+                    continuation.delivered_output_ids = structured.delivered_output_ids;
+                    continuation.delivered_output_sequence_upper_bound =
+                        structured.delivered_output_sequence_upper_bound;
+                    continuation.structured_deltas = structured.structured_deltas;
+                    if let (Some(seed_event_id), Some(seed_event_sequence)) = (
+                        structured.prompt_cache_seed_event_id,
+                        structured.prompt_cache_seed_event_sequence,
+                    ) {
+                        prompt_cache_lineage_step_to_persist = Some(PromptCacheLineageStep {
+                            version: PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+                            seed_event_id,
+                            seed_event_sequence,
+                            root_turn_id: activation.root_turn_id.clone(),
+                            activation_id: activation.id.clone(),
+                            appended_deltas: continuation
+                                .structured_deltas
+                                .get(structured.prompt_cache_persisted_delta_count..)
+                                .unwrap_or_default()
+                                .to_vec(),
+                        });
+                    }
+                    request_prompt_measurement = Some(measured);
+                    tracing::info!(
+                        context_id = %context_id,
+                        session_id,
+                        activation_id = %activation.id,
+                        context_delta_blocks = continuation.structured_deltas.len(),
+                        replayed_output_count = continuation.delivered_output_ids.len(),
+                        cross_turn = seed.root_turn_id.as_deref() != Some(activation.root_turn_id.as_str()),
+                        contract_digest = %contract_digest,
+                        event_code = "orchestrator.prompt_cache.structured_delta_reused",
+                        "Reused one Event-backed canonical Context seed and projected ordered Structured ContextDelta blocks"
+                    );
                 }
-                request_prompt_measurement = if response_annotations.is_off() {
-                    self.count_projected_prompt_tokens(&context, &messages, &tools).await
-                } else { candidate_measurement };
-                tracing::info!(
-                    context_id = %context_id,
-                    session_id,
-                    activation_id = %activation.id,
-                    context_delta_blocks = continuation.structured_deltas.len(),
-                    replayed_output_count = continuation.delivered_output_ids.len(),
-                    cross_turn = has_current_turn_entry_delta,
-                    contract_digest = %contract_digest,
-                    event_code = "orchestrator.prompt_cache.structured_delta_reused",
-                    "Reused one Event-backed canonical Context seed and projected ordered Structured ContextDelta blocks"
-                );
-                }
-            } else {
+            }
+            // A rejected long segment must not pin the following steps to it.
+            // Try the current snapshot once under the same admission gate.
+            if full_fallback.is_none() {
                 let candidate_messages = vec![
                     messages[0].clone(),
                     structured_context_delta_message(
@@ -1967,25 +2019,25 @@ impl Orchestrator {
                         &continuation.structured_deltas,
                     )?,
                 ];
-                let candidate_measurement = if response_annotations.is_off() {
-                    None
-                } else {
-                    self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
-                        &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await
-                };
-                if response_annotations.is_off() || candidate_measurement.is_some() {
-                messages = candidate_messages;
-                prompt_cache_transport_seed_to_persist = Some(current_seed);
-                if !response_annotations.is_off() { request_prompt_measurement = candidate_measurement; }
-                tracing::info!(
-                    context_id = %context_id,
-                    session_id,
-                    activation_id = %activation.id,
-                    context_delta_blocks = continuation.structured_deltas.len(),
-                    contract_digest = %contract_digest,
-                    event_code = "orchestrator.prompt_cache.structured_delta_started",
-                    "Started an experimental canonical Context plus Structured ContextDelta cache generation"
-                );
+                if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
+                    &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await {
+                    full_fallback = Some(DeltaFallback::capture(
+                        &initial_request_policy, &mut messages, candidate_messages,
+                        HashSet::new(),
+                        context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
+                        context.event_sequence_upper_bound.max(continuation.delivered_output_sequence_upper_bound),
+                    ));
+                    prompt_cache_transport_seed_to_persist = Some(current_seed);
+                    request_prompt_measurement = Some(measured);
+                    tracing::info!(
+                        context_id = %context_id,
+                        session_id,
+                        activation_id = %activation.id,
+                        context_delta_blocks = continuation.structured_deltas.len(),
+                        contract_digest = %contract_digest,
+                        event_code = "orchestrator.prompt_cache.structured_delta_started",
+                        "Started a canonical Context plus Structured ContextDelta cache generation"
+                    );
                 }
             }
         }
@@ -2155,6 +2207,37 @@ impl Orchestrator {
                 "ok",
                 None,
             );
+            let mut restored_full = false;
+            if let Some(fallback) = full_fallback.take() {
+                if fallback.model != request_policy.model_alias
+                    || fallback.effort != request_policy.reasoning_effort
+                    || !self.client.prefers_structured_delta_cache_transport(Some(&request_policy.model_alias))
+                {
+                    fallback.restore(
+                        &mut base_protocol_messages,
+                        &mut protocol_messages,
+                        &mut visible_routed_input_ids,
+                        &mut visible_routed_input_sequence_upper_bound,
+                    );
+                    prompt_cache_transport_seed_to_persist = None;
+                    prompt_cache_lineage_step_to_persist = None;
+                    restored_full = true;
+                } else {
+                    full_fallback = Some(fallback);
+                }
+            }
+            let previous_alias = last_request_model_alias.as_deref().unwrap_or(&activation_model_alias);
+            if previous_alias != request_policy.model_alias || (request_index == 0 && request_policy.model_alias != activation_model_alias) {
+                // A restored native tool batch can also contain an opaque
+                // Provider item. It belongs to the previous model only.
+                for batch in [&mut base_protocol_messages, &mut protocol_messages] {
+                    batch.retain(|item| item.name.as_deref() != Some(crate::llm::PROVIDER_CONTINUATION_MESSAGE_NAME));
+                    if let Some(message) = batch.get_mut(1) {
+                        *message = super::prompts::rebind_full_route(message, &request_policy.model_alias)?;
+                    }
+                }
+                restored_full = true;
+            }
             if last_request_model_alias.as_deref() != Some(request_policy.model_alias.as_str())
                 && reasoning_continuations > 0
             {
@@ -2219,6 +2302,90 @@ impl Orchestrator {
                 None,
             );
 
+            let mut binding_changed = false;
+            if return_binding.annotations_enabled {
+                let mut physical_binding = return_binding.clone();
+                physical_binding.annotation_observation_refs.clear();
+                let supplied_ids = context.observations.iter()
+                    .filter(|observation| observation.kind == TYPE_TOOL_OUTPUT)
+                    .map(|observation| observation.id.clone())
+                    .chain(visible_routed_input_ids.iter().cloned())
+                    .collect::<HashSet<_>>();
+                for id in supplied_ids {
+                    if let Some(event) = self.context_engine.find_event(&context_id, &id).await? {
+                        if event.event_type == TYPE_TOOL_OUTPUT
+                            && !crate::session_io::response::is_annotations_event(&event)
+                            && event.sequence.is_some_and(|sequence| sequence <= visible_routed_input_sequence_upper_bound)
+                            && event.payload.get("session_id").and_then(serde_json::Value::as_str) == Some(session_id)
+                            && event.payload.get("thread_id").and_then(serde_json::Value::as_str) == Some(thread.id.as_str())
+                            && event.payload.get("thread_generation").and_then(serde_json::Value::as_u64) == Some(thread.generation)
+                        {
+                            physical_binding.annotation_observation_refs.push(self.context_engine.event_reference(&event));
+                        }
+                    }
+                }
+                physical_binding.annotation_observation_refs.sort();
+                physical_binding.annotation_observation_refs.dedup();
+                if physical_binding.annotation_observation_refs != return_binding.annotation_observation_refs {
+                    protocol_messages[1] = replace_context_return_binding(
+                        &protocol_messages[1], context_message_prefix, &physical_binding,
+                    )?;
+                    if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
+                        let last = step.appended_deltas.last_mut()
+                            .filter(|delta| delta.kind == PromptCacheDeltaKind::TurnEntry)
+                            .ok_or("Missing current evaluation for structured continuation")?;
+                        last.text = update_delta_return_binding_text(&last.text, &physical_binding)?;
+                    } else if let Some(seed) = prompt_cache_transport_seed_to_persist.as_mut() {
+                        seed.context_message = replace_context_return_binding(
+                            &seed.context_message, context_message_prefix, &physical_binding,
+                        )?;
+                    }
+                    if let Some(fallback) = full_fallback.as_mut() {
+                        fallback.full_tail[0] = replace_context_return_binding(
+                            &fallback.full_tail[0], context_message_prefix, &physical_binding,
+                        )?;
+                    }
+                    if protocol_errors == 0 {
+                        base_protocol_messages[1] = protocol_messages[1].clone();
+                    }
+                    binding_changed = true;
+                }
+                for key in [&attempt_id, &model_attempt_id] {
+                    if let Some(mut route) = self.activation_routes.get_mut(key) { route.return_binding = physical_binding.clone(); }
+                }
+                return_binding = physical_binding;
+            }
+            // Returning a receipt or adding a correction/reasoning suffix can
+            // change admission *after* the original Context was measured.
+            // Compare both encodings with the very same physical suffix.
+            if let Some(fallback) = full_fallback.as_ref()
+                .filter(|_| binding_changed || protocol_messages.len() != 2)
+            {
+                let canonical = fallback.full_request(&protocol_messages);
+                let full_count = self.count_encoding_tokens(
+                    &context, &canonical, &tools, &request_policy.model_alias,
+                ).await;
+                let candidate = self.measure_receipt_delta_candidate(
+                    &context, &protocol_messages, &tools, &request_policy.model_alias, full_count.as_ref(),
+                ).await;
+                if candidate.is_some() {
+                    request_prompt_measurement = candidate;
+                } else {
+                    if let Some(fallback) = full_fallback.take() {
+                        fallback.restore(
+                            &mut base_protocol_messages, &mut protocol_messages,
+                            &mut visible_routed_input_ids, &mut visible_routed_input_sequence_upper_bound,
+                        );
+                    }
+                    prompt_cache_transport_seed_to_persist = None;
+                    prompt_cache_lineage_step_to_persist = None;
+                    request_prompt_measurement = full_count;
+                }
+            } else if restored_full || binding_changed {
+                request_prompt_measurement = self.count_encoding_tokens(
+                    &context, &protocol_messages, &tools, &request_policy.model_alias,
+                ).await;
+            }
             // A physical request can still see causal input whose scheduler
             // Signal belongs to an earlier Activation (for example, the
             // original user turn during Provider recovery). Keep that broader
@@ -2237,93 +2404,6 @@ impl Orchestrator {
                 request_context_view_manifest
                     .event_sequence_upper_bound
                     .max(visible_routed_input_sequence_upper_bound);
-            if return_binding.annotations_enabled {
-                let mut physical_binding = return_binding.clone();
-                physical_binding.annotation_observation_refs.clear();
-                let supplied_ids = context.observations.iter()
-                    .filter(|observation| observation.kind == TYPE_TOOL_OUTPUT)
-                    .map(|observation| observation.id.clone())
-                    .chain(visible_routed_input_ids.iter().cloned())
-                    .collect::<HashSet<_>>();
-                for id in supplied_ids {
-                    if let Some(event) = self.context_engine.find_event(&context_id, &id).await? {
-                        if event.event_type == TYPE_TOOL_OUTPUT
-                            && !crate::session_io::response::is_annotations_event(&event)
-                            && event.sequence.is_some_and(|sequence| sequence <= request_context_view_manifest.event_sequence_upper_bound)
-                            && event.payload.get("session_id").and_then(serde_json::Value::as_str) == Some(session_id)
-                            && event.payload.get("thread_id").and_then(serde_json::Value::as_str) == Some(thread.id.as_str())
-                            && event.payload.get("thread_generation").and_then(serde_json::Value::as_u64) == Some(thread.generation)
-                        {
-                            physical_binding.annotation_observation_refs.push(self.context_engine.event_reference(&event));
-                        }
-                    }
-                }
-                physical_binding.annotation_observation_refs.sort();
-                physical_binding.annotation_observation_refs.dedup();
-                if physical_binding.annotation_observation_refs != return_binding.annotation_observation_refs {
-                    if reused_structured_delta && !has_current_turn_entry_delta {
-                        let rb_delta = prompt_cache_return_binding_delta(
-                            &model_attempt_id,
-                            request_context_view_manifest.event_sequence_upper_bound,
-                            &physical_binding,
-                        );
-                        protocol_messages[1] = append_or_replace_return_binding_part(
-                            &protocol_messages[1],
-                            &rb_delta,
-                            appended_return_binding_delta,
-                        )?;
-                        if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
-                            if appended_return_binding_delta {
-                                if let Some(last) = step.appended_deltas.last_mut() {
-                                    *last = rb_delta;
-                                } else {
-                                    step.appended_deltas.push(rb_delta);
-                                }
-                            } else {
-                                step.appended_deltas.push(rb_delta);
-                            }
-                        }
-                        appended_return_binding_delta = true;
-                        if protocol_errors == 0 {
-                            base_protocol_messages[1] = protocol_messages[1].clone();
-                        }
-                    } else {
-                        protocol_messages[1] = replace_context_return_binding(
-                            &protocol_messages[1],
-                            context_message_prefix,
-                            &physical_binding,
-                        )?;
-                        if reused_structured_delta && has_current_turn_entry_delta {
-                            if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
-                                if let Some(last) = step
-                                    .appended_deltas
-                                    .iter_mut()
-                                    .rfind(|delta| delta.kind == PromptCacheDeltaKind::TurnEntry)
-                                {
-                                    last.text = update_delta_return_binding_text(
-                                        &last.text,
-                                        &physical_binding,
-                                    )?;
-                                }
-                            }
-                        } else if let Some(seed) = prompt_cache_transport_seed_to_persist.as_mut() {
-                            seed.context_message = replace_context_return_binding(
-                                &seed.context_message,
-                                context_message_prefix,
-                                &physical_binding,
-                            )?;
-                        }
-                        if protocol_errors == 0 {
-                            base_protocol_messages[1] = protocol_messages[1].clone();
-                        }
-                    }
-                    request_prompt_measurement = self.count_projected_prompt_tokens(&context, &protocol_messages, &tools).await;
-                }
-                for key in [&attempt_id, &model_attempt_id] {
-                    if let Some(mut route) = self.activation_routes.get_mut(key) { route.return_binding = physical_binding.clone(); }
-                }
-                return_binding = physical_binding;
-            }
             self.publish_model_request_snapshot(
                 session_id,
                 &model_attempt_id,
@@ -2647,6 +2727,9 @@ impl Orchestrator {
                         omit_language_card,
                         posture: active_posture,
                     };
+                    full_fallback = None;
+                    prompt_cache_transport_seed_to_persist = None;
+                    prompt_cache_lineage_step_to_persist = None;
                     base_protocol_messages = vec![
                         Message {
                             role: "system".to_string(),
@@ -2906,6 +2989,9 @@ impl Orchestrator {
                         omit_language_card,
                         posture: active_posture,
                     };
+                    full_fallback = None;
+                    prompt_cache_transport_seed_to_persist = None;
+                    prompt_cache_lineage_step_to_persist = None;
                     base_protocol_messages[1] = compose_segmented_context_message(
                         context_message_prefix,
                         &context.sexpr,
@@ -3042,9 +3128,12 @@ impl Orchestrator {
             if let Some((is_explicit, execute_directly, detail)) = chat_escalation {
                 prompt_cache_transport_seed_to_persist = None;
                 prompt_cache_lineage_step_to_persist = None;
-                reused_structured_delta = false;
-                has_current_turn_entry_delta = false;
-                appended_return_binding_delta = false;
+                if let Some(fallback) = full_fallback.take() {
+                    fallback.restore(
+                        &mut base_protocol_messages, &mut protocol_messages,
+                        &mut visible_routed_input_ids, &mut visible_routed_input_sequence_upper_bound,
+                    );
+                }
                 active_posture = SessionPosture::Work;
                 morphed_this_activation = true;
                 let morph_count = {
@@ -3179,7 +3268,8 @@ impl Orchestrator {
                     };
                     base_protocol_messages[0].content = stable_system_prompt.clone();
                     let mut work_seed_msg = work_context_msg;
-                    if transport_shape_is_safe {
+                    if transport_shape_is_safe && base_protocol_messages.len() == 2
+                        && self.client.prefers_structured_delta_cache_transport(Some(&request_policy.model_alias)) {
                         let work_legacy_digest = prompt_cache_transport_contract_digest_with_custom(
                             &request_policy.model_alias,
                             &request_policy.reasoning_effort,
@@ -3236,14 +3326,13 @@ impl Orchestrator {
                             "observation-state",
                         )?;
                         let work_delta_msg = structured_context_delta_message(&work_seed_msg, &[])?;
-                        let can_adopt_work_seed = if response_annotations.is_off() {
-                            true
-                        } else {
+                        let can_adopt_work_seed = {
                             let work_baseline = self
-                                .count_projected_prompt_tokens(
+                                .count_encoding_tokens(
                                     &context,
                                     &[base_protocol_messages[0].clone(), work_seed_msg.clone()],
                                     &tools,
+                                    &request_policy.model_alias,
                                 )
                                 .await;
                             self.measure_receipt_delta_candidate(
@@ -3281,6 +3370,12 @@ impl Orchestrator {
                                     .max(),
                             });
                             prompt_cache_transport_seed_to_persist = Some(work_seed);
+                            let mut canonical = vec![base_protocol_messages[0].clone(), work_seed_msg];
+                            let encoded = vec![base_protocol_messages[0].clone(), work_delta_msg.clone()];
+                            full_fallback = Some(DeltaFallback::capture(
+                                &request_policy, &mut canonical, encoded, HashSet::new(),
+                                visible_routed_input_sequence_upper_bound, visible_routed_input_sequence_upper_bound,
+                            ));
                             work_seed_msg = work_delta_msg;
                             tracing::info!(
                                 context_id = %context_id,

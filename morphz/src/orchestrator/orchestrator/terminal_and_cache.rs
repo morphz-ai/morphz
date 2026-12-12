@@ -500,8 +500,9 @@ pub(in crate::orchestrator::orchestrator) fn validate_schedule_tx_response(
     Ok(())
 }
 
-pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 3;
-pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 1;
+pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 4;
+pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 2;
+pub(super) const MAX_DELTA_BLOCKS: usize = 128;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -510,7 +511,6 @@ pub(in crate::orchestrator::orchestrator) enum PromptCacheDeltaKind {
     ToolOutput,
     Observation,
     TurnEntry,
-    ReturnBinding,
 }
 
 impl PromptCacheDeltaKind {
@@ -533,6 +533,29 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheStructuredDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::orchestrator::orchestrator) covered_assistant_call_id: Option<String>,
     pub(in crate::orchestrator::orchestrator) text: String,
+}
+
+impl PromptCacheStructuredDelta {
+    pub(super) fn is_valid_cached_form(&self) -> bool {
+        let Ok(form) = crate::sexpr::parse(&self.text) else {
+            return false;
+        };
+        if !self.text.starts_with("(context-delta ") || form_name(&form) != Some("context-delta") {
+            return false;
+        }
+        match self.kind {
+            PromptCacheDeltaKind::TurnEntry => {
+                form.get_path(&["operation"]) == Some(&delta_atom("set-active-evaluation"))
+                    && ["kernel", "evaluation-environment", "evaluate"]
+                        .iter()
+                        .all(|key| named_form(&form, key).is_some())
+            }
+            PromptCacheDeltaKind::Observation | PromptCacheDeltaKind::ToolOutput => {
+                form.get_path(&["operation"]) == Some(&delta_atom("append-inbox-observation"))
+                    && named_form(&form, "inbox-append").is_some()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -616,7 +639,22 @@ pub(in crate::orchestrator::orchestrator) struct ToolContinuationEnvelope {
     pub(in crate::orchestrator::orchestrator) prompt_cache_seed_event_id: Option<String>,
     pub(in crate::orchestrator::orchestrator) prompt_cache_seed_event_sequence: Option<u64>,
     pub(in crate::orchestrator::orchestrator) prompt_cache_persisted_delta_count: usize,
-    pub(in crate::orchestrator::orchestrator) prompt_cache_has_new_turn_entry: bool,
+}
+
+impl ToolContinuationEnvelope {
+    /// Never replace a native tool batch with a partial or oversized seed.
+    pub(super) fn fits_delta_seed(&self) -> bool {
+        if self.structured_deltas.len() > MAX_DELTA_BLOCKS
+            || self.structured_deltas.len() != self.delivered_output_ids.len()
+        {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        self.structured_deltas.iter().all(|delta| {
+            self.delivered_output_ids.contains(&delta.observation_id)
+                && seen.insert(&delta.observation_id)
+        })
+    }
 }
 
 pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
@@ -982,20 +1020,84 @@ pub(in crate::orchestrator::orchestrator) fn session_directory_structural_finger
     format!("sha256:{:x}", Sha256::digest(encoded))
 }
 
-pub(in crate::orchestrator::orchestrator) fn extract_turn_evaluation_nodes(
-    context_message: &Message,
+/// Keep whole named forms, including single-child sections (get_path unwraps
+/// those). Updates are relative to the immutable seed, never to earlier steps.
+fn named_form<'a>(tree: &'a SExpr, name: &str) -> Option<&'a SExpr> {
+    let SExpr::List(items) = tree else {
+        return None;
+    };
+    crate::sexpr::find_sub_idx_in_list(items, name).map(|i| &items[i])
+}
+
+fn form_name(form: &SExpr) -> Option<&str> {
+    let SExpr::List(items) = form else {
+        return None;
+    };
+    match items.first()? {
+        SExpr::Atom(name) => Some(name),
+        _ => None,
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
+    seed: &Message,
+    current: &Message,
     prefix: &str,
-) -> Result<(SExpr, SExpr), DynError> {
-    let tree = parse_context_sexpr_body(context_message, prefix)?;
-    let eval_env = tree
-        .get_path(&["evaluation-environment"])
-        .cloned()
-        .ok_or("Composed Context is missing evaluation-environment")?;
-    let evaluate = tree
-        .get_path(&["evaluate"])
-        .cloned()
-        .ok_or("Composed Context is missing evaluate entry")?;
-    Ok((eval_env, evaluate))
+) -> Option<Vec<SExpr>> {
+    let base = parse_context_sexpr_body(seed, prefix).ok()?;
+    let view = parse_context_sexpr_body(current, prefix).ok()?;
+    // Changed non-appendable sections invalidate the seed. In particular,
+    // never replay an old principal, model capability set or Mind revision.
+    for name in [
+        "protocol",
+        "custom",
+        "evaluation-profile",
+        "mind",
+        "cognitive-capabilities",
+    ] {
+        if named_form(&view, name) != named_form(&base, name) {
+            return None;
+        }
+    }
+    let old = named_form(&base, "kernel")?;
+    let new = named_form(&view, "kernel")?;
+    let (SExpr::List(old_fields), SExpr::List(new_fields)) = (old, new) else {
+        return None;
+    };
+    for name in [
+        "context",
+        "active-session",
+        "active-principal",
+        "parent-session",
+        "version",
+        "execution-targets",
+    ] {
+        if named_form(new, name) != named_form(old, name) {
+            return None;
+        }
+    }
+    // A missing field is not an unchanged field. Rebase instead of inventing
+    // a model-visible tombstone protocol for optional scheduler sections.
+    for field in old_fields.iter().skip(1) {
+        named_form(new, form_name(field)?)?;
+    }
+    let mut changed = Vec::new();
+    for field in new_fields.iter().skip(1) {
+        let name = form_name(field)?;
+        if name == "context-pressure" || named_form(old, name) != Some(field) {
+            changed.push(field.clone());
+        }
+    }
+    let mut forms = Vec::new();
+    for name in ["observation-state", "session-directory"] {
+        if named_form(&view, name) != named_form(&base, name) {
+            forms.push(named_form(&view, name)?.clone());
+        }
+    }
+    forms.push(delta_list("kernel", changed));
+    forms.push(named_form(&view, "evaluation-environment")?.clone());
+    forms.push(named_form(&view, "evaluate")?.clone());
+    Some(forms)
 }
 
 pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
@@ -1008,16 +1110,26 @@ pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
     parts.push(ModelTextPart {
         // The seed is one complete, closed Context block. Internal Context
         // segmentation belongs to the canonical/default transport and must
-        // not leak into this append-only experiment.
+        // not leak into this append-only encoding.
         text: context.visible_text(),
         cache_boundary_after: true,
-        cache_boundary_candidate_after: true,
+        cache_boundary_candidate_after: false,
     });
-    parts.extend(deltas.iter().map(|delta| ModelTextPart {
-        text: format!("\n{}", delta.text),
-        cache_boundary_after: true,
-        cache_boundary_candidate_after: true,
-    }));
+    for (index, delta) in deltas.iter().enumerate() {
+        let text = if index == 0 {
+            // Exactly one short rule per segment. Bare seeds and Full requests
+            // pay nothing. Persist only semantic blocks, never this wire hint.
+            format!("\n(context-delta (encoding {} \"Append inbox entries in order. Only the last set-active-evaluation applies: replace listed seed sections and named kernel fields; inherit omissions from the seed.\") {})",
+                STRUCTURED_CONTEXT_DELTA_VERSION, delta.text.strip_prefix("(context-delta ").ok_or("Invalid ContextDelta block")?)
+        } else {
+            format!("\n{}", delta.text)
+        };
+        parts.push(ModelTextPart {
+            text,
+            cache_boundary_after: true,
+            cache_boundary_candidate_after: true,
+        });
+    }
     Ok(segmented_text_message(
         "user",
         SegmentedModelText {
@@ -1265,17 +1377,9 @@ fn prompt_cache_inbox_delta_text(
     known_format_refs: &mut BTreeSet<String>,
     omit_default_chat_format: bool,
 ) -> String {
-    let mut fields = vec![delta_list(
-        "protocol",
-        vec![
-            delta_pair("version", delta_atom(STRUCTURED_CONTEXT_DELTA_VERSION)),
-            delta_pair("base", delta_atom("preceding-context")),
-            delta_pair("operation", delta_atom("append-inbox-observation")),
-            delta_pair(
-                "evaluation",
-                delta_atom("evaluate the preceding closed context followed by all ordered context-delta forms as one Structured Context; preserve Observation refs and apply retire through Runtime projection rather than conversational inference"),
-            ),
-        ],
+    let mut fields = vec![delta_pair(
+        "operation",
+        delta_atom("append-inbox-observation"),
     )];
     if let Some(source) = source {
         fields.push(source);
@@ -1386,66 +1490,18 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_turn_entry_delta(
     root_turn_id: &str,
     activation_id: &str,
     anchor_sequence: u64,
-    evaluation_environment: SExpr,
-    evaluate: SExpr,
+    mut forms: Vec<SExpr>,
 ) -> PromptCacheStructuredDelta {
-    let form = delta_list(
-        "context-delta",
-        vec![
-            delta_list(
-                "protocol",
-                vec![
-                    delta_pair("version", delta_atom(STRUCTURED_CONTEXT_DELTA_VERSION)),
-                    delta_pair("base", delta_atom("preceding-context")),
-                    delta_pair("operation", delta_atom("set-active-evaluation")),
-                    delta_pair(
-                        "evaluation",
-                        delta_atom("supersede the prior evaluate entry and evaluation-environment bindings with this active turn entry; evaluate the preceding closed context followed by all ordered context-delta forms as one Structured Context"),
-                    ),
-                ],
-            ),
-            evaluation_environment,
-            evaluate,
-        ],
+    forms.insert(
+        0,
+        delta_pair("operation", delta_atom("set-active-evaluation")),
     );
+    let form = delta_list("context-delta", forms);
     PromptCacheStructuredDelta {
         source_sequence: anchor_sequence,
         observation_id: format!("turn-entry:{root_turn_id}:{activation_id}"),
         source_observation_id: None,
         kind: PromptCacheDeltaKind::TurnEntry,
-        covered_assistant_call_id: None,
-        text: form.to_string(),
-    }
-}
-
-pub(in crate::orchestrator::orchestrator) fn prompt_cache_return_binding_delta(
-    attempt_id: &str,
-    anchor_sequence: u64,
-    binding: &crate::session_io::response::ReturnBinding,
-) -> PromptCacheStructuredDelta {
-    let form = delta_list(
-        "context-delta",
-        vec![
-            delta_list(
-                "protocol",
-                vec![
-                    delta_pair("version", delta_atom(STRUCTURED_CONTEXT_DELTA_VERSION)),
-                    delta_pair("base", delta_atom("preceding-context")),
-                    delta_pair("operation", delta_atom("update-return-binding")),
-                    delta_pair(
-                        "evaluation",
-                        delta_atom("supersede the prior session-io-return binding with this active return binding"),
-                    ),
-                ],
-            ),
-            delta_list("evaluation-environment", vec![binding.expression()]),
-        ],
-    );
-    PromptCacheStructuredDelta {
-        source_sequence: anchor_sequence,
-        observation_id: format!("return-binding:{attempt_id}"),
-        source_observation_id: None,
-        kind: PromptCacheDeltaKind::ReturnBinding,
         covered_assistant_call_id: None,
         text: form.to_string(),
     }
@@ -1460,26 +1516,4 @@ pub(in crate::orchestrator::orchestrator) fn update_delta_return_binding_text(
         .get_path_mut(&["evaluation-environment", "session-io-return"])
         .ok_or("ContextDelta block has no session-io-return slot")? = binding.expression();
     Ok(tree.to_string())
-}
-
-pub(in crate::orchestrator::orchestrator) fn append_or_replace_return_binding_part(
-    message: &Message,
-    delta: &PromptCacheStructuredDelta,
-    replace_last: bool,
-) -> Result<Message, DynError> {
-    let mut segmented = segmented_model_text(message)
-        .ok_or("Return binding delta requires a segmented ContextDelta message")?;
-    let part = ModelTextPart {
-        text: format!("\n{}", delta.text),
-        cache_boundary_after: true,
-        cache_boundary_candidate_after: true,
-    };
-    if replace_last && segmented.parts.len() > 1 {
-        if let Some(last) = segmented.parts.last_mut() {
-            *last = part;
-            return Ok(segmented_text_message("user", segmented)?);
-        }
-    }
-    segmented.parts.push(part);
-    Ok(segmented_text_message("user", segmented)?)
 }

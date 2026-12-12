@@ -158,11 +158,12 @@ test('provider capacity is copied from catalog fields without speculative copy',
   assert.doesNotMatch(zhCatalog, /服务目录往往不提供可靠的容量信息/)
 })
 
-test('structured ContextDelta cache is offered only when the Runtime build exposes it', () => {
-  assert.match(providersSource, /experimental_features \?\? \[\]/)
-  assert.match(providersSource, /structured-context-delta-cache/)
-  assert.match(providersSource, /experimental-structured-deltas/)
-  assert.match(providersSource, /structuredCacheExperimentAvailable &&/)
+test('context encodings are offered per model according to Runtime capabilities', () => {
+  assert.match(providersSource, /snapshot\.context_encodings \?\? \[\]/)
+  assert.match(providersSource, /contextEncodings\.length > 0 &&/)
+  for (const mode of ['full', 'delta']) {
+    assert.ok(providersSource.includes("contextEncodings.includes('" + mode + "') && <option value=\"" + mode + "\""))
+  }
 })
 
 test('conversation selector renders the catalog display label, never the route control id', () => {

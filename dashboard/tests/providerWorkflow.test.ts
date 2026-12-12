@@ -27,6 +27,22 @@ test('model enablement preserves exact declared reasoning levels including xhigh
   assert.deepEqual(buildEnabledModelSelections(disabled)[0]?.supported_reasoning_efforts, [])
 })
 
+test('model encoding survives edit and save per model without rewriting transport overrides', () => {
+  const options = buildAccountModelOptions({
+    accountId: 'account-a', providerId: 'provider-a', routes: {}, catalog: [],
+    configuredProfiles: {
+      a: { prompt_cache_strategy: 'delta' },
+      b: { prompt_cache_strategy: 'full' },
+      c: { prompt_cache_strategy: 'explicit-content-boundaries' },
+    },
+    additionallyDiscovered: ['a', 'b', 'c', 'd'],
+  }).map(option => ({ ...option, enabled: true }))
+  const strategies = () => buildEnabledModelSelections(options).map(model => model.prompt_cache_strategy)
+  assert.deepEqual(strategies(), ['delta', 'full', 'explicit-content-boundaries', 'auto'])
+  options[1].promptCacheStrategy = 'delta'
+  assert.deepEqual(strategies(), ['delta', 'delta', 'explicit-content-boundaries', 'auto'])
+})
+
 const modelOptions: AccountModelOption[] = [
   {
     id: 'claude-sonnet-4-5',

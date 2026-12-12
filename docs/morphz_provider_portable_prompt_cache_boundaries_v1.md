@@ -1,7 +1,7 @@
 # Morphz Provider 可移植 Prompt Cache 边界设计 v1
 
-> 状态：Platform/API 显式断点已实现；Structured ContextDelta 是默认关闭、按 Provider/模型显式启用的实验编译特性；真实 GPT-5.6 任务已验证其必要收益
-> 日期：2026-08-30
+> 状态：[Full 和 Delta](morphz_context_continuation_v1.md) 已纳入普通构建，按 Provider/模型配置。Auto 目前使用 Full。下文历史实验不能代替当前版本的配对验收。
+> 初版：2026-08-30；编码策略更新：2026-12-12
 > 适用范围：Context Encoding、模型请求封装、Provider Adapter、缓存用量与成本观测
 > 前置设计：[Prefix Cache 友好的 Context Encoding 正式布局 v1](morphz_prefix_cache_context_encoding_layout_v1.md)
 
@@ -10,7 +10,7 @@
 > 预热后命中 23.81%；固定普通工作轨迹的工具 schema 后为 50.68%；固定工具并启用单 User
 > message、canonical Context seed + Structured ContextDelta blocks 后为 92.93%。所以
 > `implicit-prefix` 能力存在，但默认单 block 真实请求仍未达到 85% 成本线；ContextDelta
-> 继续保持实验性，却已有明确真实任务收益。完整证据见
+> 在当时的实验版本已有明确真实任务收益。完整证据见
 > [九模型默认 Structured Context 隐式前缀缓存实验](research/paper_evaluation/prompt_cache_nine_model_default_context_20260830.md)。
 
 ## 0. 2026-08-29 实现更新
@@ -36,7 +36,7 @@ Observation 后该断点会移动，因此实际命中长期停留在固定 Syst
 失效的因果链；Codex 同消息 content-block 线路已有 96.6% 的真实隐式复用证据。随后确认这条
 证据只证明受控请求具备缓存能力，不能代表完整生产合同。真实请求还受到 tools 集合/顺序、
 Context block 边界和动态状态影响：稳定 tools 只把预热后命中提高到 50.68%，Structured
-ContextDelta 才把同题提高到 92.93%。第 2.3、2.4 节因此仍是当前实验兼容路径的有效依据。
+ContextDelta 才把同题提高到 92.93%。第 2.3 节保留历史对照，第 2.4 节说明当前方案。
 
 ## 1. 要解决的问题
 
@@ -293,24 +293,15 @@ Context Message，消除了这次身份漂移。
 assistant/tool transcript，形成了第二套模型可见上下文结构。该实现不作为默认行为，也不作为
 最终实验特性的语义设计；这里只保留它作为机制探索的历史证据。
 
-### 2.4 最终实验设计：canonical Context + Structured ContextDelta blocks
+### 2.4 当前设计：Full 与结构化 Delta
 
-最终实现由 Provider 中立的编译特性 `experimental-structured-context-delta-cache` 控制，默认构建
-不包含该能力。早期实验构建使用过绑定特定 Provider 的名称；该旧名称不再作为可选编译特性
-暴露，所有 Provider 统一使用上述中立名称。
-即使编译进 Runtime，也不会根据 Adapter 名字或 URL 猜测端点身份；Dashboard 只在 Runtime
-公布该实验能力时显示开关，并由用户对具体 Provider/物理模型显式选择
-`experimental-structured-deltas`。这使 API Proxy、反向代理和自定义域名都能被准确配置。
+[一个视图，两种编码](morphz_context_continuation_v1.md) 是当前决策。Delta 不需要特殊构建；
+由具体 Provider/物理模型声明。完整 Context 仍是唯一基准。可复用时发送一个 User 上下文，
+首块是闭合快照，随后是按序新增的 Observation 和当前求值块。只有首个增量携带简短解释；
+最新求值块相对原快照替换动态字段，不依赖模型回放一串状态变更。
 
-物理请求始终只有一条 User Message：第一个 `input_text` block 是完整、闭合且可独立求值的
-canonical Context；每个后续 block 都是一个版本化 `context-delta` S 表达式，包含来源 attempt、
-assistant text、tool call 和使用 canonical Observation renderer 产生的完整 Observation。模型按
-`base preceding-context` 和有序 delta 进行求值；实现不会用普通消息列表替换 Structured Context。
-
-缓存 generation 的重建规则按来源精确区分：Context transaction、合同变化、attachment、非规范
-投影，或 retire 命中 seed 中的 Observation 时重建完整 seed；retire 只命中 delta Observation 时
-保留 seed，只重新投影 delta 区。这样 retire 不会变成不断累加 tombstone，也不会让已退休内容
-反而永久增加上下文。
+事务、授权或契约改变、附件、来源不再可见，或增量超出预算，均应退出旧段。切换到未启用
+增量的模型，从当前完整视图继续。以下结果来自旧编码，不用于决定新版本默认策略。
 
 真实 `cancel-async-tasks` 单题使用 feature 构建
 `5fa3d3d378d3-structured-delta-v1`，Terminal-Bench verifier、strict reward 和 integrity gate 均为
@@ -342,10 +333,8 @@ Context 的权威表示仍然是一棵 canonical S 表达式。缓存断点属�
 删除全部缓存元数据后，各内容块按顺序拼接所得文本必须与当前 canonical Context Message
 逐字节相同。这个等价性是实现的第一项硬性测试。
 
-`experimental-structured-context-delta-cache` 是明确隔离的例外：它不声称与每轮重建的单棵
-Context 文本逐字节相同，而是维持同一结构化求值语义——一个完整 Context seed 加一组同样
-采用 S 表达式和 canonical Observation schema 的 ContextDelta。因为这是模型可见表示的实验性
-变化，所以必须同时经过编译特性和 Provider/模型显式配置两道开关，绝不能成为默认退化路径。
+以上逐字节测试适用于 Full 的物理分块。Delta 改变了模型可见的编码，必须另测有效求值
+状态、Observation 与回执、混合路由回退和实际任务效果，不能用分块测试替代。
 
 ### 3.2 不把某一家 Provider 的字段当作通用协议
 
@@ -642,11 +631,11 @@ Context 投影和 Provider 账户隔离负责。
 prompt_cache_strategy = "explicit-content-boundaries"
 
 [providers.codex-proxy.models."gpt-5.6-sol"]
-prompt_cache_strategy = "experimental-structured-deltas"
+prompt_cache_strategy = "delta"
 ```
 
 可选值为 `auto`、`disabled`、`implicit-prefix`、`implicit-content-boundaries`、
-`implicit-message-boundaries`、`experimental-structured-deltas` 和
+`implicit-message-boundaries`、`full`、`delta` 和
 `explicit-content-boundaries`。`implicit-prefix` 发送单个规范文本字符串；
 `implicit-content-boundaries` 在同一条 User Message 内保留多个 `input_text` 块，但不发送
 任何显式缓存字段；`implicit-message-boundaries` 保留相同文本和 User 角色，将段落映射为
@@ -655,10 +644,9 @@ prompt_cache_strategy = "experimental-structured-deltas"
 冻结策略。`openai-codex` Adapter 即使配置为 explicit 也拒绝输出显式字段，因为该后端已直接
 验证为 HTTP 400。其他协议不会收到 OpenAI Provider-specific 字段。
 
-`experimental-structured-deltas` 只有在构建时启用
-`--features experimental-structured-context-delta-cache` 才是合法配置；默认构建的保存接口和
-Provider 初始化都会拒绝它，而不是静默退化。启用该编译特性后，Dashboard 会显示实验能力，
-但仍由用户对每个 Provider/物理模型显式选择，因而不依赖 `openai-codex` Adapter 名字识别 Proxy。
+Dashboard 根据 Runtime 公布的 `context_encodings` 显示每个模型可用的策略。选择 `full`
+不禁用原生缓存；`delta` 优先续接，在条件不满足时回退。当前 `auto` 使用 Full，直至新编码
+通过具体端点的正确性与成本验收。
 
 ### 7.1 九模型真实任务产品基线（2026-08-30）
 
@@ -666,7 +654,7 @@ Provider 初始化都会拒绝它，而不是静默退化。启用该编译特�
 Structured ContextDelta。下表命中率均为排除各轨迹第一次请求后的
 `Σcached_input_tokens / Σinput_tokens`；85% 是当前成本优势的产品参考线，不是模型能力判定线：
 
-| 物理模型 | 默认 Context | ContextDelta | 变化 | 产品指引 |
+| 物理模型 | 默认 Context | ContextDelta | 变化 | 当时的实验建议 |
 | --- | ---: | ---: | ---: | --- |
 | `glm-5.3` | 86.46% | **95.96%** | +9.51 pp | 可开启，进一步降本 |
 | `k3-256k` | 85.67% | **95.58%** | +9.91 pp | 可开启，进一步降本 |
@@ -678,9 +666,8 @@ Structured ContextDelta。下表命中率均为排除各轨迹第一次请求后
 | `gemini-3.7-flash-high` | 0% | 0% | 0 pp | 当前真实任务链路异常，先排查再决定 |
 | `grok-4.6` | **77.63%** | 44.11% | -33.53 pp | 当前单 User 多 block 方案不要开启 |
 
-因此 Structured ContextDelta 应当是 **Provider 中立、编译时纳入、默认关闭、按物理模型显式
-启用** 的实验机制，而不是 ChatGPT 专用实现或全局默认。该表是每模型每组一条真实生成轨迹，
-可指导当前产品配置，但不是模型总体均值；答案质量和统计方差仍需独立多 seed 实验。
+该表是每模型每组一条真实生成轨迹，不是模型总体均值。它说明按物理模型选择编码的必要性，
+不能直接决定当前版本的 Auto 策略；答案质量和统计方差仍需独立多 seed 实验。
 
 两组全程各 50 次请求。默认组共 1,470,949 tokens、753,168 cached input；delta 组共
 1,455,193 tokens、1,012,116 cached input。总 token 的轻微下降来自两组生成了不同的工具轨迹和
@@ -708,7 +695,7 @@ Gemini 的零值尤其不能按 Morphz 配置名推导上游协议。已知事�
 | Provider / 协议 | 第一阶段行为 | 说明 |
 | --- | --- | --- |
 | OpenAI Platform / 已验证 API Responses | 所有模型发送 `prompt_cache_key`；GPT-5.6 及后续模型再发送内容块断点和 cache options | 官方契约明确支持；当前 Cloudflare API 路线已验证 7,819 cached / 7,833 input |
-| ChatGPT Codex OAuth Responses | 默认发送 `prompt_cache_key` 和单个规范文本；不发送显式字段 | 需要高缓存时，可在实验构建中对该 Provider/模型显式选择 Structured ContextDelta |
+| ChatGPT Codex OAuth Responses | 默认发送 `prompt_cache_key` 和单个规范文本；不发送显式字段 | 可对该 Provider/模型显式选择 `delta` |
 | CLIProxyAPI 7.2.140 → Codex OAuth | 不按 Proxy 名字猜测；Dashboard 显式配置 | 该 revision 对显式字段的处理已有配对请求与源码证据；实验 delta 路径已由真实单题验证 |
 | OpenAI Chat Compatible | 默认不启用；只有精确端点声明且探测通过后才映射 | 不能因“OpenAI compatible”就假定支持 Responses 字段 |
 | Anthropic Messages | 把内部边界映射为内容块 `cache_control` | 字段、TTL 和计费方式与 OpenAI 不同 |
@@ -765,22 +752,22 @@ content-block 的变化仍发生在同一消息 item 内，也不会凭空产生
 现已同时记录逐 item 和逐 content-block SHA-256、两层最长公共前缀及严格追加状态。这样可以
 直接证明“整个 User item 已变化，但前 N 个 input_text blocks 仍是严格旧前缀”。Structured
 ContextDelta 的确定性测试覆盖单 User 物理形状、连续 block 严格追加、做题循环、seed/delta
-retire 分流、Context transaction rebase 和默认构建拒绝实验配置。
+可见性检查、Context transaction rebase、跨轮聊天、超预算回退和模型切换。
 
 ### 9.2 Adapter 合同测试
 
 每种协议验证完整 JSON：
 
 - OpenAI Responses：`input_text` 数组、断点、cache options 和 key 的准确位置；
-- Anthropic：普通策略拼接为原普通文本；实验 delta 策略保留原生 text block，不发送 OpenAI 字段；
+- Anthropic：普通策略拼接为原普通文本；delta 策略保留原生 text block，不发送 OpenAI 字段；
 - DeepSeek / Qwen / Gemini implicit：不出现未知字段；
 - 未知兼容端点：退化为普通文本且内容完全相同；
 - `openai-codex` Adapter 保留 `prompt_cache_key`、同消息 content blocks 和 canonical
   拼接文本，剥离显式 options/breakpoint；普通 Platform Responses Adapter 在 GPT-5.6+
   输出相同块边界和显式断点字段；
 - `disabled` 和普通 implicit Provider 仍发送原单字符串。
-- 实验构建中显式选择 `experimental-structured-deltas` 时，各 Adapter 都只发送一个 User item；
-  block 0 是完整闭合 Context，后续 blocks 全是 Structured ContextDelta；默认构建明确拒绝该配置。
+- 显式选择 `delta` 且满足续接条件时，各 Adapter 保留一个 User 上下文及有序内容块；
+  块 0 是完整闭合的 Context，后续块为结构化增量。
 
 不支持字段的 4xx 受控降级尚未实现。
 
@@ -854,10 +841,8 @@ Context 数据，比较：
   结构而只保留为历史证据，不作为产品默认或最终实验设计；
 - 最终实验路径保持一条 User Message，以完整闭合 Context 为 seed，并只追加版本化、完整
   Observation schema 的 Structured ContextDelta blocks；
-- feature 默认不编译；编译后也必须由 Dashboard 对具体 Provider/模型显式启用，Proxy 不依赖
-  Adapter 名称猜测；
-- seed Observation retire / Context transaction 重建 seed；delta Observation retire 只重建 delta
-  投影，不追加 tombstone；
+- 当时使用实验构建，仅增量 Observation 退休时只重建增量投影。当前普通构建直接支持
+  Delta，任一来源退休均重建快照，详见第 2.4 节；
 - `cancel-async-tasks` reward、strict reward、integrity gate 均为 1/通过，稳定 generation 热路径
   为 115,200 cached / 125,228 input（91.99%）；
 - `git-multibranch` 同样 reward、strict reward、integrity gate 均为 1/通过；稳定 generation
@@ -906,12 +891,10 @@ ME-08 已报告的 Token 和缓存数据是当时完整系统与当时请求封�
 - 当前只对支持显式字段的 OpenAI Platform Responses GPT-5.6+ 能力边界启用显式断点；
 - ChatGPT Codex OAuth 与 Platform API 是独立能力边界，不能只按模型名合并判断。
 - Codex OAuth 默认继续使用原 canonical Structured Context，不启用 append-only 变体；
-- ContextDelta 路径是默认关闭的实验编译特性：单条 User Message、完整闭合 Context seed、
-  Structured ContextDelta blocks；它只能由 Dashboard 对具体 Provider/模型显式启用；
+- 通过 Dashboard 或模型配置显式选择 Delta：一个 User 上下文、闭合快照和有序增量块；
 - 普通 work/soft-checkpoint 内 Provider 可见的 tools 集合、schema 和顺序必须稳定，动态权限由
   Runtime admission 拒绝；critical-maintenance、final-reply 等真实协议边界继续物理裁剪 tools；
-- 实验路径不得退化成一半 Structured Context、一半普通 assistant/tool transcript，也不得用
-  tombstone 代替真实 retire；seed 与 delta 的 retire 必须按 provenance 分别重建。
+- Delta 不重复携带同一工具的原生回执；快照或增量的来源退休时重建，不追加 tombstone。
 
 仍待决定：
 
@@ -924,10 +907,10 @@ ME-08 已报告的 Token 和缓存数据是当时完整系统与当时请求封�
 
 当前建议分端点处理：所有路线先保持确定性的 tools 合同；支持 GPT-5.6 显式字段的
 Platform/API 路线可使用内容块断点。对缺少可用显式边界且真实任务达不到成本目标的
-ChatGPT/Codex 兼容路线，可在用户明确接受实验复杂度时，对具体 Provider/模型启用 canonical
+ChatGPT/Codex 兼容路线，可在具体 Provider/模型上显式启用 canonical
 Context + Structured ContextDelta blocks；默认仍不启用。
 
-该实验不改变 Event Store、Yao、Mind Frame 或 canonical Context 的权威状态；它改变的是模型
-可见求值表示，因此必须保持完整结构化协议、精确 retire/rebase 和可关闭性。真实单题已证明
+该编码不改变 Event Store、Yao、Mind Frame 或 canonical Context 的权威状态；它改变的是模型
+可见求值表示，因此必须保持完整结构化协议、精确 retire/rebase 和可关闭性。历史真实单题已证明
 稳定热路径超过 85%；短题整题累计仍必须单独报告冷启动占比，不能用一个绝对门槛掩盖题长、
 generation 切换和端点偶发未复用。

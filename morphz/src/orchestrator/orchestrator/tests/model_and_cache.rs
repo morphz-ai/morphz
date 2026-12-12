@@ -1382,6 +1382,31 @@ fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
 }
 
 #[test]
+fn structured_delta_seed_accepts_only_complete_bounded_tool_batches() {
+    let mut batch = ToolContinuationEnvelope::default();
+    for index in 0..=MAX_DELTA_BLOCKS {
+        assert!(batch.fits_delta_seed());
+        let output = format!("out-{index}");
+        batch.delivered_output_ids.insert(output.clone());
+        assert!(!batch.fits_delta_seed());
+        batch.structured_deltas.push(PromptCacheStructuredDelta {
+            source_sequence: index as u64,
+            observation_id: output,
+            source_observation_id: None,
+            kind: PromptCacheDeltaKind::ToolOutput,
+            covered_assistant_call_id: None,
+            text: String::new(),
+        });
+    }
+    assert!(!batch.fits_delta_seed());
+    let extra = batch.structured_deltas.pop().unwrap();
+    batch.delivered_output_ids.remove(&extra.observation_id);
+    assert!(batch.fits_delta_seed());
+    batch.structured_deltas[1] = batch.structured_deltas[0].clone();
+    assert!(!batch.fits_delta_seed());
+}
+
+#[test]
 fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_blocks() {
     let context = segmented_text_message(
         "user",
@@ -1428,7 +1453,13 @@ fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_bl
         restored_parts.parts[0].text,
         model_visible_message_text(&context),
     );
-    assert_eq!(restored_parts.parts[1].text, format!("\n{}", delta.text));
+    let wire_delta = crate::sexpr::parse(restored_parts.parts[1].text.trim()).unwrap();
+    let stored_delta = crate::sexpr::parse(&delta.text).unwrap();
+    assert_eq!(
+        wire_delta.get_path(&["inbox-append"]),
+        stored_delta.get_path(&["inbox-append"])
+    );
+    assert!(wire_delta.get_path(&["encoding"]).is_some());
     assert_eq!(
         restored_parts.prompt_cache_key.as_deref(),
         Some("context-key")
@@ -2974,6 +3005,57 @@ fn session_directory_structural_fingerprint_ignores_active_session_activity_but_
 }
 
 #[test]
+fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
+    let prefix = "Context:";
+    let make = |tokens: usize, wake: &str, extra: &str| {
+        let text = format!(
+            "(context (protocol (version 2)) (evaluation-profile none) (inbox) (observation-state) (mind) (session-directory (session (id s) (active-activations {wake}))) (kernel (active-principal (id p)) (context-pressure (estimated-tokens {tokens})) (wake {wake}) {extra}) (evaluation-environment (local-time (current {wake}))) (evaluate (thread {wake})))"
+        );
+        Message {
+            role: "user".into(),
+            content: format!("{prefix}\n{text}"),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    };
+    let seed = make(100, "a", "");
+    let step = make(200, "b", "(thread-scheduler (current b))");
+    let current = |base: &Message, view: &Message| {
+        current_evaluation_forms(base, view, prefix)
+            .map(|forms| prompt_cache_turn_entry_delta("root", "act", 1, forms))
+    };
+    let changed = current(&seed, &step).unwrap();
+    assert!(changed.is_valid_cached_form());
+    assert!(changed
+        .text
+        .contains("(context-pressure (estimated-tokens 200))"));
+    assert!(changed.text.contains("(wake b)"));
+    assert!(changed.text.contains("(thread-scheduler (current b))"));
+    assert!(changed
+        .text
+        .contains("(session-directory (session (id s) (active-activations b)))"));
+    assert!(changed.text.contains("(evaluate (thread b))"));
+    let reset = current(&seed, &make(300, "a", "")).unwrap();
+    assert!(reset.text.contains("(estimated-tokens 300)"));
+    assert!(!reset.text.contains("(wake "));
+    assert!(!reset.text.contains("(thread-scheduler "));
+    assert!(!reset.text.contains("(session-directory "));
+    assert!(
+        current(&step, &seed).is_none(),
+        "removed seed field must rebase"
+    );
+    let mut other = step.clone();
+    other.content = other.content.replace("(id p)", "(id another)");
+    assert!(current(&seed, &other).is_none());
+    let mut damaged = changed;
+    damaged.text = "(context-delta (operation set-active-evaluation))".into();
+    assert!(!damaged.is_valid_cached_form());
+    damaged.text = "(incomplete".into();
+    assert!(!damaged.is_valid_cached_form());
+}
+
+#[test]
 fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_zero() {
     use crate::session_io::response::ReturnBinding;
     let prefix = "The Runtime provides the current Context Encoding below.";
@@ -2988,8 +3070,8 @@ fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_z
         },
     )
     .unwrap();
-    let (eval_env, evaluate) = extract_turn_evaluation_nodes(&seed, prefix).unwrap();
-    let turn_entry = prompt_cache_turn_entry_delta("root-2", "act-2", 5, eval_env, evaluate);
+    let forms = current_evaluation_forms(&seed, &seed, prefix).unwrap();
+    let turn_entry = prompt_cache_turn_entry_delta("root-2", "act-2", 5, forms);
     let combined = structured_context_delta_message(&seed, &[turn_entry]).unwrap();
     let before = segmented_model_text(&combined).unwrap();
 
@@ -3005,23 +3087,12 @@ fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_z
         .text
         .contains("(annotation_observation_refs @e10 @e11)"));
 
-    let rb_delta = prompt_cache_return_binding_delta("att-3", 12, &binding);
-    let with_rb = append_or_replace_return_binding_part(&combined, &rb_delta, false).unwrap();
-    let with_rb_parts = segmented_model_text(&with_rb).unwrap();
-    assert_eq!(with_rb_parts.parts.len(), 3);
-    assert_eq!(with_rb_parts.parts[..2], before.parts[..2]);
-    assert!(with_rb_parts.parts[2]
-        .text
-        .contains("update-return-binding"));
-
     binding.annotation_observation_refs.push("@e12".into());
-    let rb_delta_retry = prompt_cache_return_binding_delta("att-3", 12, &binding);
-    let replaced_rb =
-        append_or_replace_return_binding_part(&with_rb, &rb_delta_retry, true).unwrap();
-    let replaced_rb_parts = segmented_model_text(&replaced_rb).unwrap();
-    assert_eq!(replaced_rb_parts.parts.len(), 3);
-    assert_eq!(replaced_rb_parts.parts[..2], before.parts[..2]);
-    assert!(replaced_rb_parts.parts[2].text.contains("@e12"));
+    let retry = replace_context_return_binding(&updated, prefix, &binding).unwrap();
+    let retry_parts = segmented_model_text(&retry).unwrap();
+    assert_eq!(retry_parts.parts.len(), 2);
+    assert_eq!(retry_parts.parts[0], before.parts[0]);
+    assert!(retry_parts.parts[1].text.contains("@e12"));
 }
 
 #[test]

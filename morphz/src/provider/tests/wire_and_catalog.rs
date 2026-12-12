@@ -580,7 +580,7 @@ fn configured_codex_message_transport_preserves_context_role_and_text() {
 }
 
 #[test]
-fn structured_delta_cache_transport_requires_compiled_explicit_model_opt_in() {
+fn structured_delta_cache_transport_requires_explicit_model_opt_in() {
     let mut provider = ProviderConfig {
         protocol: ModelProtocol::OpenaiResponses,
         base_url: "https://provider.invalid/v1".to_string(),
@@ -617,7 +617,7 @@ fn structured_delta_cache_transport_requires_compiled_explicit_model_opt_in() {
     provider.models.insert(
         "structured-deltas".to_string(),
         ProviderModelConfig {
-            prompt_cache_strategy: PromptCacheStrategy::ExperimentalStructuredDeltas,
+            prompt_cache_strategy: PromptCacheStrategy::Delta,
             ..ProviderModelConfig::default()
         },
     );
@@ -638,47 +638,35 @@ fn structured_delta_cache_transport_requires_compiled_explicit_model_opt_in() {
     assert!(!codex.prefers_structured_delta_cache_transport(Some("message-blocks")));
     assert!(!public.prefers_structured_delta_cache_transport(Some("auto")));
     assert!(!public.prefers_structured_delta_cache_transport(Some("implicit")));
-    assert_eq!(
-        codex.prefers_structured_delta_cache_transport(Some("structured-deltas")),
-        cfg!(feature = "experimental-structured-context-delta-cache")
-    );
+    assert!(codex.prefers_structured_delta_cache_transport(Some("structured-deltas")));
     // The opt-in is an endpoint declaration, not adapter-name inference;
     // this also supports an OpenAI-compatible Proxy in front of ChatGPT.
-    assert_eq!(
-        public.prefers_structured_delta_cache_transport(Some("structured-deltas")),
-        cfg!(feature = "experimental-structured-context-delta-cache")
-    );
+    assert!(public.prefers_structured_delta_cache_transport(Some("structured-deltas")));
 }
 
-#[cfg(not(feature = "experimental-structured-context-delta-cache"))]
 #[test]
-fn structured_delta_cache_config_is_rejected_when_feature_is_not_compiled() {
+fn full_is_available_without_disabling_provider_native_breakpoints() {
     let mut provider = ProviderConfig {
-        protocol: ModelProtocol::OpenaiResponses,
-        base_url: "https://provider.invalid/v1".to_string(),
+        protocol: ModelProtocol::AnthropicMessages,
+        base_url: "https://api.anthropic.com/v1".to_string(),
         ..ProviderConfig::default()
     };
     provider.models.insert(
-        "structured-deltas".to_string(),
+        "model".to_string(),
         ProviderModelConfig {
-            prompt_cache_strategy: PromptCacheStrategy::ExperimentalStructuredDeltas,
+            prompt_cache_strategy: PromptCacheStrategy::Full,
             ..ProviderModelConfig::default()
         },
     );
-    let error = ProtocolClient::new(
-        &provider,
-        "structured-deltas".to_string(),
-        None,
-        &LlmConfig::default(),
-    )
-    .err()
-    .expect("an uncompiled experimental transport must be rejected");
-    assert!(error
-        .to_string()
-        .contains("experimental-structured-context-delta-cache"));
+    let client =
+        ProtocolClient::new(&provider, "model".into(), None, &LlmConfig::default()).unwrap();
+    assert!(!client.prefers_structured_delta_cache_transport(Some("model")));
+    assert_eq!(
+        client.prompt_cache_wire_mode("model"),
+        PromptCacheWireMode::ExplicitContentBoundaries
+    );
 }
 
-#[cfg(feature = "experimental-structured-context-delta-cache")]
 #[test]
 fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks() {
     let mut provider = ProviderConfig {
@@ -689,55 +677,78 @@ fn structured_delta_cache_opt_in_emits_one_user_item_with_multiple_text_blocks()
     provider.models.insert(
         "proxied-chatgpt".to_string(),
         ProviderModelConfig {
-            prompt_cache_strategy: PromptCacheStrategy::ExperimentalStructuredDeltas,
+            prompt_cache_strategy: PromptCacheStrategy::Delta,
             ..ProviderModelConfig::default()
         },
     );
-    let client = ProtocolClient::new_with_adapter(
-        &provider,
-        "openai-compatible",
-        "proxied-chatgpt".to_string(),
-        None,
-        &LlmConfig::default(),
-    )
-    .unwrap();
-    let message = segmented_text_message(
-        "user",
-        SegmentedModelText {
-            parts: vec![
-                ModelTextPart {
-                    text: "(context (inbox))".to_string(),
-                    cache_boundary_after: true,
-                    cache_boundary_candidate_after: true,
-                },
-                ModelTextPart {
-                    text: "\n(context-delta (inbox-append (observation)))".to_string(),
-                    cache_boundary_after: true,
-                    cache_boundary_candidate_after: true,
-                },
-            ],
-            prompt_cache_key: Some("structured-cohort".to_string()),
-        },
-    )
-    .unwrap();
-    let request = client.request_for_model("proxied-chatgpt", &[message], &[]);
-    let input = request["input"].as_array().unwrap();
-    let content = input[0]["content"].as_array().unwrap();
+    for adapter in ["openai-compatible", "openai-codex"] {
+        let client = ProtocolClient::new_with_adapter(
+            &provider,
+            adapter,
+            "proxied-chatgpt".to_string(),
+            None,
+            &LlmConfig::default(),
+        )
+        .unwrap();
+        let message = segmented_text_message(
+            "user",
+            SegmentedModelText {
+                parts: vec![
+                    ModelTextPart {
+                        text: "(context (inbox))".to_string(),
+                        cache_boundary_after: true,
+                        cache_boundary_candidate_after: false,
+                    },
+                    ModelTextPart {
+                        text: "\n(context-delta (inbox-append (observation)))".to_string(),
+                        cache_boundary_after: true,
+                        cache_boundary_candidate_after: true,
+                    },
+                ],
+                prompt_cache_key: Some("structured-cohort".to_string()),
+            },
+        )
+        .unwrap();
+        let mut snapshot = segmented_model_text(&message).unwrap();
+        snapshot.parts.truncate(1);
+        let snapshot = segmented_text_message("user", snapshot).unwrap();
+        let send = |m| {
+            let prepared = client
+                .prepare_prompt_cache_messages("proxied-chatgpt", vec![m], &[], None, true)
+                .unwrap();
+            client.request_for_model("proxied-chatgpt", &prepared, &[])
+        };
+        let first = send(snapshot);
+        let request = send(message);
+        assert!(first["prompt_cache_key"]
+            .as_str()
+            .is_some_and(|key| key.starts_with("morphz-v3-")));
+        assert_eq!(first["prompt_cache_key"], request["prompt_cache_key"]);
+        assert_eq!(
+            first["input"][0]["content"][0],
+            request["input"][0]["content"][0]
+        );
+        let input = request["input"].as_array().unwrap();
+        let content = input[0]["content"].as_array().unwrap();
 
-    assert_eq!(input.len(), 1);
-    assert_eq!(input[0]["role"], "user");
-    assert_eq!(content.len(), 2);
-    assert_eq!(content[0]["text"], "(context (inbox))");
-    assert!(content[1]["text"]
-        .as_str()
-        .unwrap()
-        .contains("context-delta"));
-    assert!(content
-        .iter()
-        .all(|block| block.get("prompt_cache_breakpoint").is_none()));
+        assert_eq!(input.len(), 1);
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["text"], "(context (inbox))");
+        assert!(content[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("context-delta"));
+        assert!(content
+            .iter()
+            .all(|block| block.get("prompt_cache_breakpoint").is_none()));
+        assert!(request.get("prompt_cache_options").is_none());
+        if adapter == "openai-codex" {
+            assert_eq!(request["store"], false);
+        }
+    }
 }
 
-#[cfg(feature = "experimental-structured-context-delta-cache")]
 #[test]
 fn structured_delta_cache_preserves_native_text_blocks_across_protocols() {
     let message = segmented_text_message(
@@ -773,7 +784,7 @@ fn structured_delta_cache_preserves_native_text_blocks_across_protocols() {
         provider.models.insert(
             "model".to_string(),
             ProviderModelConfig {
-                prompt_cache_strategy: PromptCacheStrategy::ExperimentalStructuredDeltas,
+                prompt_cache_strategy: PromptCacheStrategy::Delta,
                 ..ProviderModelConfig::default()
             },
         );
