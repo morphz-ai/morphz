@@ -94,14 +94,26 @@ fn connect(app: &Path) -> Result<BufReader<UnixStream>> {
     let mut stream = BufReader::new(socket);
     // Pairing may take time. Only ask for non-sensitive status before the
     // user approves the connection. Stale input must never cross this wait.
-    let status = exchange(&mut stream, &serde_json::json!({"action":"status"}))?;
-    if status["protocol"] != 2 {
-        return Err("update Morphz Computer Use on this Mac before controlling windows".into());
-    }
+    pairing_status(&mut stream)?;
     stream
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(6)))?;
     Ok(stream)
+}
+
+fn pairing_status(stream: &mut BufReader<UnixStream>) -> Result<()> {
+    // The helper asks for peer approval before reading this first harmless
+    // status request. No pending screen capture or input has crossed the socket.
+    let status = match exchange(stream, &serde_json::json!({"action":"status"})) {
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+            matches!(io.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+        }) => return Err("Morphz Computer Use connection timed out. Check the connection prompt on the Mac for this execution node. No input was sent. Do not retry until the user confirms.".into()),
+        result => result?,
+    };
+    if status["protocol"] != 2 {
+        return Err("update Morphz Computer Use on this Mac before controlling windows".into());
+    }
+    Ok(())
 }
 
 fn exchange(stream: &mut BufReader<UnixStream>, request: &Value) -> Result<Value> {
@@ -130,7 +142,7 @@ pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
     };
     if !matches!(
         request["action"].as_str(),
-        Some("preview" | "observe" | "status" | "windows" | "displays" | "launch")
+        Some("preview" | "observe" | "status" | "windows" | "displays")
     ) && started.elapsed() > Duration::from_millis(500)
     {
         return Err("input expired waiting for helper".into());
@@ -141,5 +153,36 @@ pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
             *state = Connection::Closed;
             Err("computer control disconnected; outcome unknown, do not retry".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_connection_times_out_with_only_a_status_request() {
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        let error = pairing_status(&mut reader).unwrap_err().to_string();
+        assert!(error.contains("connection prompt") && error.contains("No input was sent"));
+        drop(reader);
+        let mut sent = String::new();
+        peer.read_to_string(&mut sent).unwrap();
+        assert_eq!(sent, "{\"action\":\"status\"}\n");
+    }
+
+    #[test]
+    fn wrong_protocol_never_opens_a_control_channel() {
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"{\"protocol\":1}\n").unwrap();
+        let mut reader = BufReader::new(socket);
+        assert!(pairing_status(&mut reader)
+            .unwrap_err()
+            .to_string()
+            .contains("update"));
     }
 }
