@@ -383,9 +383,9 @@ pub(in crate::orchestrator::orchestrator) struct ProviderCircuitState {
     pub(in crate::orchestrator::orchestrator) consecutive_failures: u32,
     pub(in crate::orchestrator::orchestrator) generation: u64,
     pub(in crate::orchestrator::orchestrator) retry_at: tokio::time::Instant,
-    /// Dedicated small health monitor ownership. Application requests never
-    /// acquire this flag and therefore never become recovery probes.
-    pub(in crate::orchestrator::orchestrator) health_probe_in_flight: bool,
+    /// The sole health monitor owns one binding. A route may also carry
+    /// other accounts, whose throttles must not defer this account's probe.
+    pub(in crate::orchestrator::orchestrator) health_probe_account: Option<String>,
     pub(in crate::orchestrator::orchestrator) waiting_contexts: HashSet<String>,
 }
 

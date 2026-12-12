@@ -1,5 +1,13 @@
 use super::*;
 
+fn provider_probe_deadline(delay_secs: u64) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(Duration::from_secs(delay_secs.max(1)))
+        // A malformed, unrepresentable delay must not panic or permit an
+        // immediate probe. Use a representable far-future deadline.
+        .unwrap_or_else(|| now + Duration::from_secs(u64::from(u32::MAX)))
+}
+
 impl Orchestrator {
     pub fn activation_admission_snapshot(
         &self,
@@ -126,29 +134,28 @@ impl Orchestrator {
                     consecutive_failures: 0,
                     generation: 1,
                     retry_at: tokio::time::Instant::now(),
-                    health_probe_in_flight: false,
+                    health_probe_account: None,
                     waiting_contexts: HashSet::new(),
                 }))
             })
             .clone();
-        let (generation, should_start_probe, initial_delay) = {
+        let generation = {
             let mut state = circuit
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.waiting_contexts.insert(context_id.to_string());
-            let should_start_probe = !state.health_probe_in_flight;
-            if should_start_probe {
-                state.health_probe_in_flight = true;
+            if let Some(account) = state.health_probe_account.as_ref() {
+                if account == &binding.auth_account_id {
+                    if let Some(seconds) = failure.retry_after_secs {
+                        state.retry_at = state.retry_at.max(provider_probe_deadline(seconds));
+                    }
+                }
+                return;
             }
-            (
-                state.generation,
-                should_start_probe,
-                std::time::Duration::from_secs(failure.retry_after_secs.unwrap_or(5).clamp(1, 300)),
-            )
+            state.health_probe_account = Some(binding.auth_account_id.clone());
+            state.retry_at = provider_probe_deadline(failure.retry_after_secs.unwrap_or(5));
+            state.generation
         };
-        if !should_start_probe {
-            return;
-        }
         tracing::warn!(
             provider_resource = %resource,
             failure_kind = failure.kind.as_str(),
@@ -161,19 +168,27 @@ impl Orchestrator {
         let store = self.plan_store.clone();
         tokio::spawn(async move {
             const FAILURE_THRESHOLD: u32 = 3;
-            tokio::time::sleep(initial_delay).await;
             let mut independent_failures = 0u32;
             loop {
-                {
+                let deadline = {
                     let state = circuit
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if state.generation != generation || !state.health_probe_in_flight {
+                    if state.generation != generation || state.health_probe_account.is_none() {
                         return;
                     }
+                    state.retry_at
+                };
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if !remaining.is_zero() {
+                    // Keep cancellation checks bounded even for long hints.
+                    // A timer wake only rechecks ownership and the latest
+                    // deadline in memory; it is never authority to send.
+                    tokio::time::sleep(remaining.min(Duration::from_secs(300))).await;
+                    continue;
                 }
                 let probe_result = client.probe_health_bound(&binding).await;
-                match probe_result {
+                let retry_after = match probe_result {
                     Ok(()) => {
                         let mut contexts = {
                             let mut state = circuit
@@ -182,9 +197,13 @@ impl Orchestrator {
                             if state.generation != generation {
                                 return;
                             }
+                            if state.retry_at > tokio::time::Instant::now() {
+                                // A newer throttle arrived during this probe.
+                                continue;
+                            }
                             state.phase = ProviderCircuitPhase::Confirming;
                             state.consecutive_failures = 0;
-                            state.health_probe_in_flight = false;
+                            state.health_probe_account = None;
                             state.waiting_contexts.drain().collect::<BTreeSet<_>>()
                         };
                         if let Some(store) = store.as_ref() {
@@ -214,16 +233,12 @@ impl Orchestrator {
                     Err(error) => {
                         independent_failures = independent_failures.saturating_add(1);
                         tracing::warn!(event_code = "orchestrator.provider.probe_failed", provider_resource = %resource, generation, independent_failures, error = %error, "Independent Provider health probe failed");
+                        error
+                            .downcast_ref::<ModelFailure>()
+                            .and_then(|failure| failure.retry_after_secs)
+                            .unwrap_or_default()
                     }
-                }
-
-                if independent_failures < FAILURE_THRESHOLD {
-                    tokio::time::sleep(std::time::Duration::from_secs(
-                        1_u64 << independent_failures.min(5),
-                    ))
-                    .await;
-                    continue;
-                }
+                };
 
                 let delay = {
                     let mut state = circuit
@@ -232,19 +247,27 @@ impl Orchestrator {
                     if state.generation != generation {
                         return;
                     }
+                    if independent_failures < FAILURE_THRESHOLD {
+                        let backoff = 1_u64 << independent_failures.min(5);
+                        state.retry_at = state
+                            .retry_at
+                            .max(provider_probe_deadline(backoff.max(retry_after)));
+                        continue;
+                    }
                     state.phase = ProviderCircuitPhase::Open;
                     state.consecutive_failures = state
                         .consecutive_failures
                         .saturating_add(independent_failures);
                     let exponent = state.consecutive_failures.saturating_sub(1).min(6);
-                    let delay = std::time::Duration::from_secs(
-                        5_u64.saturating_mul(1_u64 << exponent).min(300),
-                    );
-                    state.retry_at = tokio::time::Instant::now() + delay;
-                    delay
+                    let backoff = 5_u64.saturating_mul(1_u64 << exponent).min(300);
+                    state.retry_at = state
+                        .retry_at
+                        .max(provider_probe_deadline(backoff.max(retry_after)));
+                    state
+                        .retry_at
+                        .saturating_duration_since(tokio::time::Instant::now())
                 };
                 tracing::warn!(event_code = "orchestrator.provider.shared_circuit_opened", provider_resource = %resource, generation, delay_secs = delay.as_secs(), probe_failures = independent_failures, "Multiple independent health probes failed; the shared Provider circuit opened");
-                tokio::time::sleep(delay).await;
                 independent_failures = 0;
             }
         });
@@ -260,7 +283,7 @@ impl Orchestrator {
             let mut state = circuit
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.health_probe_in_flight = false;
+            state.health_probe_account = None;
             state.generation = state.generation.saturating_add(1);
             generation = state.generation;
             contexts.extend(state.waiting_contexts.iter().cloned());
@@ -1976,5 +1999,220 @@ impl Orchestrator {
     ) -> Result<SupervisionAuditReport, DynError> {
         self.audit_supervision_context_paged(context_id, include_terminal)
             .await
+    }
+}
+
+#[cfg(test)]
+mod probe_retry_after_tests {
+    use super::*;
+    use crate::config::{AppConfig, ModelProtocol, ProviderConfig};
+    use crate::memory::sqlite::SqliteStore;
+    use crate::provider::routing::RoutedClient;
+    use crate::test_sqlite::TempSqliteDb;
+    use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+    use serde_json::Value;
+
+    async fn elapse(seconds: u64) {
+        // Keep socket and database I/O on the real clock; leap only the
+        // sleep between probes, after the spawned monitor has been polled.
+        tokio::task::yield_now().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    }
+
+    enum Case {
+        Application,
+        Coalesced,
+        Probe,
+        Sibling,
+    }
+
+    async fn exercise_probe_deadline(case: Case) {
+        let first_delay = match case {
+            Case::Application | Case::Coalesced => "3600",
+            Case::Probe | Case::Sibling => "90",
+        };
+        let (requests, mut observed) = mpsc::unbounded_channel();
+        let sequence = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let requests = requests.clone();
+                let sequence = sequence.clone();
+                async move {
+                    let index = sequence.fetch_add(1, Ordering::SeqCst);
+                    requests.send(body).unwrap();
+                    if index < 4 {
+                        let delay = if index == 0 { first_delay } else { "3600" };
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [("Retry-After", delay)],
+                            Json(json!({"error":{"message":"rate limited"}})),
+                        )
+                            .into_response()
+                    } else {
+                        Json(json!({"choices":[{"message":{"content":"ok"}}]})).into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = AppConfig::default();
+        config.llm.provider = Some("fixture".into());
+        config.llm.model = "bound-model".into();
+        config.llm.max_retries = 1;
+        config.providers.insert(
+            "fixture".into(),
+            ProviderConfig {
+                protocol: ModelProtocol::OpenaiChat,
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                ..Default::default()
+            },
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let client = Arc::new(RoutedClient::new(&config, "bound-model".into()).unwrap());
+        client.attach_provider_account_state_store(store.clone());
+        let policy = OrchestratorConfig::default();
+        let runtime = Orchestrator::new_test_with_context_engine(
+            Arc::new(InMemoryEventBus::new()),
+            store.clone(),
+            None,
+            store.clone(),
+            client.clone(),
+            Arc::new(Registry::new()),
+            policy.clone(),
+            Arc::new(ContextEngine::new(store.clone(), policy)),
+            Arc::new(TimerEngine::new(store)),
+            None,
+        )
+        .unwrap();
+        let request = ModelRequestContext {
+            context_id: "probe-context".into(),
+            session_id: "probe-session".into(),
+            attempt_id: "probe-attempt".into(),
+            objective_id: None,
+            required_capabilities: vec![],
+        };
+        let binding = client.bind_model_attempt(&request).await.unwrap();
+        assert_eq!(binding.auth_account_id, "fixture-anonymous");
+        let resource = client.provider_resource_key_for_binding(&binding);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = client
+            .create_completion_bound_stream(&binding, vec![], vec![], None, tx)
+            .await
+            .unwrap_err();
+        let failure = err.downcast_ref::<ModelFailure>().unwrap();
+        assert_eq!(failure.kind, ModelFailureKind::RateLimited);
+        assert_eq!(failure.retry_after_secs, Some(first_delay.parse().unwrap()));
+        assert_eq!(observed.try_recv().unwrap()["stream"], true);
+        if matches!(case, Case::Coalesced) {
+            runtime
+                .record_provider_failure(
+                    "other",
+                    &resource,
+                    Some(binding.clone()),
+                    &ModelFailure::new(ModelFailureKind::ServerUnavailable, "earlier failure"),
+                )
+                .await;
+        }
+        runtime
+            .record_provider_failure("probe-context", &resource, Some(binding.clone()), failure)
+            .await;
+        if matches!(case, Case::Sibling) {
+            let mut sibling = binding.clone();
+            sibling.auth_account_id = "different-account".into();
+            runtime
+                .record_provider_failure(
+                    "other",
+                    &resource,
+                    Some(sibling),
+                    &ModelFailure::new(ModelFailureKind::RateLimited, "sibling throttle")
+                        .with_retry_after(Some(3600)),
+                )
+                .await;
+        }
+        let circuit = runtime
+            .provider_circuits
+            .get(&resource)
+            .unwrap()
+            .value()
+            .clone();
+        for (index, delay) in [first_delay, "3600", "3600", "3600"]
+            .into_iter()
+            .enumerate()
+        {
+            if delay == "3600" {
+                for seconds in [301, 3296] {
+                    elapse(seconds).await;
+                    let early =
+                        tokio::time::timeout(Duration::from_millis(100), observed.recv()).await;
+                    assert!(
+                        early.is_err(),
+                        "HTTP probe arrived before Retry-After: {early:?}"
+                    );
+                }
+            }
+            elapse(if delay == "3600" { 4 } else { 91 }).await;
+            let probe = tokio::time::timeout(Duration::from_secs(2), observed.recv())
+                .await
+                .expect("probe missing after cooldown")
+                .unwrap();
+            assert_eq!(probe["model"], "bound-model");
+            assert_ne!(probe["stream"], true);
+            assert_eq!(probe["max_completion_tokens"], 64);
+            // Wait for the HTTP response to be consumed before leaping again.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    {
+                        let state = circuit.lock().unwrap();
+                        if state.health_probe_account.is_none()
+                            || state.retry_at > tokio::time::Instant::now()
+                        {
+                            assert_eq!(state.phase == ProviderCircuitPhase::Open, index == 2);
+                            assert_eq!(state.health_probe_account.is_some(), index < 3);
+                            break;
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn bound_probe_respects_application_retry_after() {
+        exercise_probe_deadline(Case::Application).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_respects_coalesced_retry_after() {
+        exercise_probe_deadline(Case::Coalesced).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_respects_its_own_retry_after() {
+        exercise_probe_deadline(Case::Probe).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_does_not_inherit_another_accounts_retry_after() {
+        exercise_probe_deadline(Case::Sibling).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_delay_does_not_overflow_or_spin() {
+        let floor = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert!(provider_probe_deadline(0) >= floor);
+        assert!(provider_probe_deadline(u64::MAX) > floor);
     }
 }

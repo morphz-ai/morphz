@@ -387,7 +387,7 @@ fn open_provider_circuit_admits_only_explicit_dialogue_probes() {
         consecutive_failures: 3,
         generation: 7,
         retry_at,
-        health_probe_in_flight: false,
+        health_probe_account: None,
         waiting_contexts: HashSet::new(),
     };
 
@@ -541,7 +541,7 @@ async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_r
                 consecutive_failures: 3,
                 generation: 1,
                 retry_at: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
-                health_probe_in_flight: false,
+                health_probe_account: None,
                 waiting_contexts: HashSet::new(),
             })),
         );
