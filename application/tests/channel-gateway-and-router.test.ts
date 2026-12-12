@@ -2263,10 +2263,21 @@ test("channel_origin v17 能力协商、遗留失败投递自动修复与重启�
       3,
     );
 
-    // Unrelated sequenceless intermediate WS event must trigger zero /events catchup reads
+    // The gateway sees the reply before the Host's coalesced reconnect
+    // reconciliation necessarily finishes. Establish an idle baseline without
+    // requesting a new tick, and count every /events read after the WS hint.
+    const host = runtimeV17b as unknown as {
+      wakeTimer?: ReturnType<typeof setTimeout>;
+      reconciliation?: Promise<void>;
+    };
+    const settled = () => !host.wakeTimer && !host.reconciliation;
+    await waitFor(settled);
+    assert.ok(runtimeMockV17.hasIoSubscriber(sessIdV17));
     const afterSeqCountBefore = runtimeMockV17.eventsAfterSeqRequests;
     runtimeMockV17.emitIntermediateEvent(sessIdV17, "runtime/model_attempt_state");
     await new Promise((r) => setTimeout(r, 120));
+    await waitFor(settled);
+    assert.ok(runtimeMockV17.hasIoSubscriber(sessIdV17));
     assert.equal(
       runtimeMockV17.eventsAfterSeqRequests,
       afterSeqCountBefore,
