@@ -25,7 +25,7 @@ impl std::error::Error for MissingProviderCredential {}
 // Keep this compatibility value aligned with the Codex request headers and
 // allow operators to advance it without rebuilding if the upstream raises its
 // minimum client version.
-pub(in crate::provider) const CODEX_CLIENT_VERSION: &str = "0.175.0";
+pub(in crate::provider) const CODEX_CLIENT_VERSION: &str = "0.177.3";
 
 pub(crate) const ANTIGRAVITY_DAILY_BASE_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub(crate) const ANTIGRAVITY_PRODUCTION_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
@@ -47,7 +47,8 @@ pub(crate) fn antigravity_request_user_agent() -> String {
 pub(in crate::provider) fn codex_client_version() -> String {
     std::env::var("MORPHZ_CODEX_CLIENT_VERSION")
         .ok()
-        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
         .unwrap_or_else(|| CODEX_CLIENT_VERSION.to_string())
 }
 

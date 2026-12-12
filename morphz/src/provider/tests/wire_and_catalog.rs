@@ -2022,6 +2022,14 @@ fn codex_request_matches_subscription_backend_contract() {
     }
 }
 
+#[test]
+fn codex_catalog_default_supports_astra_6_3_discovery() {
+    // With the same OAuth account, 0.177.0 omitted gpt-6.3-astra while
+    // 0.177.1 included it. Only guard the default, not an operator override.
+    let default = crate::provider::catalog_and_credentials::CODEX_CLIENT_VERSION;
+    assert!(semver::Version::parse(default).unwrap() >= semver::Version::new(0, 177, 1));
+}
+
 #[tokio::test]
 async fn codex_catalog_uses_client_version_and_slug_ids() {
     let app =
