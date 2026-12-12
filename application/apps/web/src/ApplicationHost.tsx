@@ -13,6 +13,7 @@ import {
   PanelLeftClose,
   Pin,
   PinOff,
+  Plus,
   Upload,
   X,
 } from "lucide-react";
@@ -78,7 +79,6 @@ import {
 import {
   AppIcon,
   ApplicationImage,
-  ApplicationLauncherIcon,
 } from "./ApplicationIcon.js";
 import { CognitiveAppManager } from "./features/applications/CognitiveAppManager.js";
 import type { ApplicationNavigationActions } from "./host/use-workspace-navigation.js";
@@ -289,22 +289,10 @@ export function ApplicationHost({
       className="application-strip"
       aria-label={`${space.title}的应用`}
     >
-      <Button
-        unstyled
-        className="application-home"
-        aria-label="应用启动台"
-        title={`${space.title} · 应用启动台`}
-        aria-pressed={!active}
-        onClick={() => onActivate(null)}
-      >
-        <ApplicationLauncherIcon />
-      </Button>
-      {!active ? (
-        <h1 className="toolbar-title">
-          {spaceKind(space) === "project" ? space.title : "工作台"}
-        </h1>
-      ) : (
-        spaceKind(space) === "project" && (
+      {spaceKind(space) === "project" ? (
+        !active ? (
+          <h1 className="toolbar-title">{space.title}</h1>
+        ) : (
           <Button
             unstyled
             className="toolbar-project-title"
@@ -314,6 +302,9 @@ export function ApplicationHost({
             {space.title}
           </Button>
         )
+      ) : (
+        !active &&
+        instances.length === 0 && <h1 className="toolbar-title">工作台</h1>
       )}
       {projectControls}
       {spaceKind(space) === "project" && (
@@ -371,6 +362,16 @@ export function ApplicationHost({
           );
         })}
       </TabsList>
+      <Button
+        unstyled
+        className="application-home"
+        aria-label="应用启动台"
+        title="新标签页 · 继续内容或打开应用"
+        aria-pressed={!active}
+        onClick={() => onActivate(null)}
+      >
+        <Plus />
+      </Button>
       {!active && (
         <Button
           unstyled

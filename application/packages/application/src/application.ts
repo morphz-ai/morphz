@@ -35,9 +35,12 @@ import {
   documentRevisionShape,
   refineDocumentRevision,
 } from "../../core/src/document-edits.js";
+import type { MonitorLiveEvent } from "../../core/src/monitor.js";
+import type { MonitorEventsScope } from "../../core/src/workspace-changes.js";
 import { createHash } from "node:crypto";
 import {
   browserApplication,
+  monitorApplication,
   terminalApplication,
   objectsApplication,
   readerApplication,
@@ -1287,6 +1290,37 @@ export class ApplicationSession {
       this.access,
       () => this.active(),
       (actor) => domain.service.read(actor),
+    );
+  }
+  monitorRead(raw: unknown, signal?: AbortSignal) {
+    return this.runtime().readMonitorSnapshot(
+      raw,
+      this.access,
+      () => this.active(),
+      signal,
+    );
+  }
+  monitorControl(raw: unknown, signal?: AbortSignal) {
+    return this.runtime().controlMonitorTarget(
+      raw,
+      this.access,
+      () => this.active(),
+      signal,
+    );
+  }
+  observeMonitorEvents(
+    scope: MonitorEventsScope,
+    emit: (event: MonitorLiveEvent) => void,
+    close: () => void,
+    signal: AbortSignal,
+  ) {
+    return this.runtime().observeMonitorEvents(
+      scope,
+      this.access,
+      () => this.active(),
+      emit,
+      close,
+      signal,
     );
   }
   async updateWebSearchSettings(raw: unknown) {
@@ -2825,7 +2859,11 @@ export class ApplicationSession {
             version: cognitiveTarget.version,
             harness: cognitiveTarget.definition.harness,
           }
-        : op.application
+        : op.application &&
+            !(
+              op.application.id === monitorApplication.id &&
+              op.application.version === monitorApplication.version
+            )
           ? await this.document(async (domain, actor) => {
               const manifest = [
                 objectsApplication,
@@ -5827,6 +5865,10 @@ export function invokeApplication(
       return session.listChannelDeliveries(params);
     case "channels.deliveries.retry":
       return session.retryChannelDelivery(params);
+    case "monitor.read":
+      return session.monitorRead(params, signal);
+    case "monitor.control":
+      return session.monitorControl(params, signal);
     default:
       throw new DomainError("invalid", "不支持这个应用操作。");
   }

@@ -53,3 +53,12 @@ export const channelEventsScopeSchema = z
   .strict();
 
 export type ChannelEventsScope = z.infer<typeof channelEventsScopeSchema>;
+
+export const monitorEventsScopeSchema = z
+  .object({
+    kind: z.literal("monitor"),
+    projectId: z.string().min(1).max(160).optional(),
+  })
+  .strict();
+
+export type MonitorEventsScope = z.infer<typeof monitorEventsScopeSchema>;

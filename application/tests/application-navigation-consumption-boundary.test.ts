@@ -2909,15 +2909,95 @@ function currentConsumptionCore(
   withRule("navigation-host-owner-seams", () => {
     // The browser port reads the post-launch identity-bound projection.
     // Since 9e00ca19, leaving Script Studio also clears active script location
-    // when the next application is non-null. The archived owner stays intact.
+    // when the next application is non-null. Closing the last desk app restores
+    // the originating non-desk place unless the user entered via launcher.
     const original = parse({
       Original: changed(
-        historicalNavigationSource("owner").replace(
-          "readCapturedInstance",
-          "readCurrentInstance",
+        changed(
+          historicalNavigationSource("owner").replace(
+            "readCapturedInstance",
+            "readCurrentInstance",
+          ),
+          "...(id === null ? { scriptLocation: null } : {}),",
+          "...(id === null || capturedInstance?.applicationId !== scriptStudioApplication.id ? { scriptLocation: null } : {}),",
         ),
-        "...(id === null ? { scriptLocation: null } : {}),",
-        "...(id === null || capturedInstance?.applicationId !== scriptStudioApplication.id ? { scriptLocation: null } : {}),",
+        `    const destination: CurrentDestination = (current) =>
+      id === null
+        ? projectAvailable(current, project.id)
+        : instanceAvailable(current, id, project.id, app);
+    if (!permitted(intent, destination)) return;
+    owner.setExplicitWebsiteIntent(null);
+    privateShell(shell.finishCreation);
+    publish(
+      {
+        applications: { ...prefs.applications, [project.id]: id },`,
+        `    let returnPatch: Partial<NavigationPreferences> = {};
+    if (
+      id === null &&
+      expectedNavigation !== undefined &&
+      prefs.view === "desk" &&
+      spaceKind(project) === "desk"
+    ) {
+      let priorPlace: NavigationPlace | undefined;
+      let earliestDeskEntry: NavigationPlace | undefined;
+      const trail = owner.trail.current;
+      for (
+        let i = Math.min(trail.index, trail.places.length - 1);
+        i >= 0;
+        i--
+      ) {
+        const entry = trail.places[i];
+        if (!entry) continue;
+        if (entry.view === "desk") {
+          earliestDeskEntry = entry;
+          continue;
+        }
+        priorPlace = entry;
+        break;
+      }
+      const enteredViaDeskLauncher =
+        earliestDeskEntry?.applications?.[project.id] === null;
+      if (!enteredViaDeskLauncher) {
+        if (priorPlace) {
+          if (priorPlace.view === "projects" && priorPlace.projectOpen) {
+            returnPatch = workspace?.projects.some(
+              (p) => p.id === priorPlace!.projectId && !p.deletedAt,
+            )
+              ? {
+                  view: "projects",
+                  projectId: priorPlace.projectId,
+                  projectOpen: true,
+                }
+              : { view: "projects", projectOpen: false };
+          } else {
+            returnPatch = {
+              view: priorPlace.view,
+              projectId: priorPlace.projectId,
+              projectOpen: priorPlace.projectOpen,
+            };
+          }
+        } else {
+          returnPatch = { view: "dialogue", projectOpen: false };
+        }
+      }
+    }
+    const destination: CurrentDestination = (current) =>
+      (id === null
+        ? projectAvailable(current, project.id)
+        : instanceAvailable(current, id, project.id, app)) &&
+      (!(
+        returnPatch.view === "projects" &&
+        returnPatch.projectOpen &&
+        returnPatch.projectId
+      ) ||
+        projectAvailable(current, returnPatch.projectId));
+    if (!permitted(intent, destination)) return;
+    owner.setExplicitWebsiteIntent(null);
+    privateShell(shell.finishCreation);
+    publish(
+      {
+        ...returnPatch,
+        applications: { ...prefs.applications, [project.id]: id },`,
       ),
     }).get("Original")!;
     for (const name of [

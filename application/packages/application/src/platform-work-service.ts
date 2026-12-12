@@ -603,8 +603,13 @@ export class PlatformWorkService {
     return this.platform.createProject(actor, projectCreate.parse(raw));
   }
 
-  renameProject(actor: PlatformActor, raw: unknown) {
-    return this.platform.renameProject(actor, projectRename.parse(raw));
+  async renameProject(actor: PlatformActor, raw: unknown) {
+    const parsed = projectRename.parse(raw);
+    const id = await this.platform.renameProject(actor, parsed);
+    await this.retirementRuntime
+      ?.syncProjectSessionTitles(parsed.projectId)
+      .catch(() => {});
+    return id;
   }
 
   async changeProjectState(actor: PlatformActor, raw: unknown) {
@@ -704,11 +709,15 @@ export class PlatformWorkService {
     return this.platform.startConversation(actor, conversationStart.parse(raw));
   }
 
-  updateConversation(actor: PlatformActor, raw: unknown) {
-    return this.platform.updateConversation(
-      actor,
-      conversationUpdate.parse(raw),
-    );
+  async updateConversation(actor: PlatformActor, raw: unknown) {
+    const parsed = conversationUpdate.parse(raw);
+    const id = await this.platform.updateConversation(actor, parsed);
+    if (parsed.title !== undefined || parsed.archived !== undefined) {
+      await this.retirementRuntime
+        ?.syncConversationSessionTitle(parsed.conversationId)
+        .catch(() => {});
+    }
+    return id;
   }
 
   async listTasks(actor: PlatformActor, raw: unknown = {}) {

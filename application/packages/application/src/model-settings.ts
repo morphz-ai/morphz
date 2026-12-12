@@ -128,6 +128,7 @@ export class RuntimeModelSettings {
     private readonly transport: typeof fetch = (...args) =>
       globalThis.fetch(...args),
     private readonly allowCloudOwnerModelSettings: boolean | (() => boolean) = false,
+    private readonly onDefaultModelObserved?: (model: string) => void,
   ) {}
   private cloudOwnerEnabled(): boolean {
     return typeof this.allowCloudOwnerModelSettings === "function"
@@ -301,6 +302,7 @@ export class RuntimeModelSettings {
     ]);
     assertActive();
     signal.throwIfAborted();
+    if (inference.model) this.onDefaultModelObserved?.(inference.model);
     return {
       responseAnnotations: annotations.mode,
       catalog: {
@@ -446,7 +448,10 @@ export class RuntimeModelSettings {
         const current = inferenceSchema.parse(
           await call("/api/admin/inference"),
         );
-        if (current.model === action.model) return { kind: "saved" };
+        if (current.model === action.model) {
+          if (current.model) this.onDefaultModelObserved?.(current.model);
+          return { kind: "saved" };
+        }
         if (current.model !== action.expectedCurrent)
           throw new DomainError(
             "conflict",
@@ -472,6 +477,7 @@ export class RuntimeModelSettings {
             ? { reasoning_effort: "default" }
             : {}),
         });
+        this.onDefaultModelObserved?.(action.model);
         return { kind: "saved" };
       }
       if (action.action === "discover" || action.action === "connect-api") {

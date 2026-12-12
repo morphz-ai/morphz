@@ -1237,6 +1237,14 @@ export class HttpApplicationClient {
         path = "/api/platform/channels/deliveries/retry";
         post(params);
         break;
+      case "monitor.read":
+        path = "/api/platform/monitor/read";
+        post(params);
+        break;
+      case "monitor.control":
+        path = "/api/platform/monitor/control";
+        post(params);
+        break;
       default:
         throw new Error("不支持这个应用操作。");
     }

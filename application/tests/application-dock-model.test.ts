@@ -7,6 +7,7 @@ import {
 } from "../apps/web/src/application-dock-model.js";
 import {
   browserApplication,
+  monitorApplication,
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
@@ -76,6 +77,7 @@ test("Dock目录保留真实内置应用，安装包只匹配当前身份", () =
       scriptStudioApplication,
       writingApplication,
       terminalApplication,
+      monitorApplication,
       installed("test.mine"),
     ].map(applicationKey),
   );
@@ -172,6 +174,12 @@ test("内置目录不会被重复安装记录替代；默认pin与显式空列�
   assert.deepEqual(
     pinnedApplications(apps).map(applicationKey),
     [scriptStudioApplication, browserApplication].map(applicationKey),
+  );
+  assert.equal(
+    pinnedApplications(apps).some(
+      (app) => applicationKey(app) === applicationKey(monitorApplication),
+    ),
+    false,
   );
   assert.deepEqual(pinnedApplications(apps, []), []);
 });

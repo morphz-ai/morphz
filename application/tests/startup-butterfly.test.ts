@@ -229,20 +229,20 @@ test("shouldShowImmediateSplash differentiates desktop local/cloud hints and rem
     },
   };
   try {
-    // Desktop local defaults to false (300ms grace period), desktop cloud returns true (0ms)
+    // Both Desktop local and cloud modes show the splash immediately at 0ms
     (globalThis as { window: unknown }).window = {
       morphzDesktop: {},
       location: { hostname: "127.0.0.1" },
       localStorage: storage,
     };
-    assert.equal(shouldShowImmediateSplash(), false);
-    assert.equal(shouldShowImmediateSplash("local"), false);
+    assert.equal(shouldShowImmediateSplash(), true);
+    assert.equal(shouldShowImmediateSplash("local"), true);
     assert.equal(shouldShowImmediateSplash("cloud"), true);
     writeDesktopCloudModeHint("cloud");
     assert.equal(store.get(DESKTOP_CLOUD_MODE_HINT_KEY), "cloud");
     assert.equal(shouldShowImmediateSplash(), true);
     writeDesktopCloudModeHint("local");
-    assert.equal(shouldShowImmediateSplash(), false);
+    assert.equal(shouldShowImmediateSplash(), true);
 
     // Web mode always uses 0ms immediate splash (no 300ms grace delay)
     (globalThis as { window: unknown }).window = {

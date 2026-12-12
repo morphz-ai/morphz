@@ -382,8 +382,11 @@ test("多应用启动、对象协作及状态恢复；创建项目不转换工�
   await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(
+    page.getByRole("button", { name: "应用启动台", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
     page.getByRole("heading", { name: "工作台", exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(
     page.getByRole("region", { name: "应用", exact: true }),
   ).toBeVisible();

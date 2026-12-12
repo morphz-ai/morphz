@@ -38,6 +38,13 @@ export const applicationIdentities = {
     foreground: ["#ffffff", "#cbd9e8"],
     symbol: ["#4b596b", "#a4b8cf"],
   },
+  monitor: {
+    id: "morphz.monitor",
+    view: "monitor",
+    field: ["#0ea5a4", "#0d5d6b"],
+    foreground: ["#ffffff", "#c4f4f1"],
+    symbol: ["#0d7c86", "#67e8de"],
+  },
   browser: {
     id: "morphz.browser",
     view: "browser",

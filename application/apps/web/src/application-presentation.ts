@@ -1,5 +1,6 @@
 import {
   browserApplication,
+  monitorApplication,
   terminalApplication,
   readerApplication,
   objectsApplication,
@@ -56,6 +57,7 @@ function isBundledApplication(
     coreSurfaceApplications.includes(app as typeof browserApplication) ||
     app === browserApplication ||
     app === terminalApplication ||
+    app === monitorApplication ||
     app === readerApplication ||
     app === scriptStudioApplication ||
     app === writingApplication ||

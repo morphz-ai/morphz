@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   browserApplication,
+  monitorApplication,
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
@@ -29,6 +30,7 @@ const builtins = [
   readerApplication,
   scriptStudioApplication,
   terminalApplication,
+  monitorApplication,
   writingApplication,
 ];
 
@@ -46,11 +48,12 @@ test("bundled applications have separate identities independent of host accents"
   assert.equal(applicationIdentity(readerApplication), "reader");
   assert.equal(applicationIdentity(scriptStudioApplication), "studio");
   assert.equal(applicationIdentity(writingApplication), "writing");
+  assert.equal(applicationIdentity(monitorApplication), "monitor");
   assert.equal(applicationIdentity(objectsApplication), "objects");
   assert.equal(
     new Set(Object.values(applicationIdentities).map((x) => x.field.join()))
       .size,
-    9,
+    10,
   );
 });
 
@@ -185,6 +188,7 @@ test("bundled images use fresh independent fields and simple opaque foregrounds"
     objects: ["#4f6df5", "#3549c7"],
     projects: ["#28a86b", "#177c4e"],
     terminal: ["#4b596b", "#273342"],
+    monitor: ["#0ea5a4", "#0d5d6b"],
     browser: ["#268bff", "#1655dd"],
     reader: ["#ffab45", "#f9792d"],
     studio: ["#a06cff", "#7050e8"],

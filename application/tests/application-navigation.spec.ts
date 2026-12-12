@@ -125,6 +125,12 @@ test("工作台不显示冗余内容库入口，再次点击工作台回到首�
   await expect(
     page.getByRole("button", { name: "应用启动台", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
+  await page
+    .getByRole("button", { name: "关闭应用 写作", exact: true })
+    .click();
+  await expect(page.getByRole("tab", { name: "写作", exact: true })).toHaveCount(
+    0,
+  );
 
   // Open project -> launch a tab -> project title button stays visible in topbar and navigates back to project overview.
   await page

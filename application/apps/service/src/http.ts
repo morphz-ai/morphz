@@ -16,6 +16,7 @@ import { DomainError, localAccess } from "../../../packages/core/src/model.js";
 import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
 import type { WorkspaceChange } from "../../../packages/core/src/workspace-changes.js";
 import type { ChannelLiveEvent } from "../../../packages/core/src/channels.js";
+import type { MonitorLiveEvent } from "../../../packages/core/src/monitor.js";
 import type { RuntimeStatusFrame } from "../../../packages/core/src/runtime-status-stream.js";
 import { maxPdfBytes } from "../../../packages/core/src/pdf.js";
 import { maxReadingFileBytes } from "../../../packages/core/src/reader.js";
@@ -1980,6 +1981,67 @@ export function createAppServer(
           }
           return;
         }
+        if (url.pathname === "/api/platform/monitor/stream") {
+          const query = platformQuery(url, ["projectId"]);
+          const projectId = query.value("projectId");
+          const controller = new AbortController();
+          let closed = false,
+            dispose: (() => void) | undefined;
+          const close = () => {
+            if (closed) return;
+            closed = true;
+            controller.abort();
+            clearInterval(heartbeat);
+            streams.delete(close);
+            dispose?.();
+            if (!res.destroyed && !res.writableEnded) {
+              if (res.headersSent) res.end();
+              else
+                json(res, 503, {
+                  code: "unavailable",
+                  message: "监视器实时流暂不可用，请重新连接。",
+                });
+            }
+          };
+          const heartbeat = setInterval(() => {
+            if (!closed && res.headersSent) res.write(": keepalive\n\n");
+          }, 15_000);
+          res.on("close", close);
+          streams.add(close);
+          const send = (value: MonitorLiveEvent) => {
+            if (closed) return;
+            if (!res.headersSent) {
+              res.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-store, no-transform",
+                "X-Accel-Buffering": "no",
+                Connection: "keep-alive",
+              });
+              res.flushHeaders();
+            }
+            if (res.writableLength > 64 * 1024) {
+              close();
+              return;
+            }
+            res.write(`data: ${JSON.stringify(value)}\n\n`);
+          };
+          try {
+            dispose = business.observeMonitorEvents(
+              { kind: "monitor", ...(projectId ? { projectId } : {}) },
+              send,
+              close,
+              controller.signal,
+            );
+            if (closed) dispose();
+          } catch (error) {
+            clearInterval(heartbeat);
+            streams.delete(close);
+            res.off("close", close);
+            if (res.headersSent || res.writableEnded) close();
+            else throw error;
+          }
+          return;
+        }
         if (url.pathname === "/api/platform/workspace/stream") {
           const query = platformQuery(url, ["domains"]);
           const includeDomains = query.value("domains") === "1";
@@ -2217,6 +2279,34 @@ export function createAppServer(
           }
           const request = await cognitiveJsonBody(req, 4096);
           json(res, 200, await business.updateWebSearchSettings(request));
+          return;
+        }
+        if (
+          url.pathname === "/api/platform/monitor/read" ||
+          url.pathname === "/api/platform/monitor/control"
+        ) {
+          platformQuery(url, []);
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const request = await jsonBody(req, 4096);
+          const controller = new AbortController();
+          const abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            const payload =
+              url.pathname === "/api/platform/monitor/read"
+                ? await business.monitorRead(request, controller.signal)
+                : await business.monitorControl(request, controller.signal);
+            if (!controller.signal.aborted) json(res, 200, payload);
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
           return;
         }
         if (url.pathname === "/api/composer-preferences") {

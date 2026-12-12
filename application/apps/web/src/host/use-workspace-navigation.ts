@@ -761,7 +761,10 @@ export function createWorkspaceNavigationCommands<
   ) {
     if (!canStart()) return;
     // This handler is only exposed by App when a real project is present.
-    const workspaceProject = project!;
+    const workspaceProject =
+      spaceKind(project!) === "project"
+        ? project!
+        : (application.personalDesk() ?? project!);
     const generation = owner.beginIntent();
     const intent = capture(generation);
     if (
@@ -936,15 +939,72 @@ export function createWorkspaceNavigationCommands<
             version: capturedInstance.applicationVersion,
           }
         : undefined);
+    let returnPatch: Partial<NavigationPreferences> = {};
+    if (
+      id === null &&
+      expectedNavigation !== undefined &&
+      prefs.view === "desk" &&
+      spaceKind(project) === "desk"
+    ) {
+      let priorPlace: NavigationPlace | undefined;
+      let earliestDeskEntry: NavigationPlace | undefined;
+      const trail = owner.trail.current;
+      for (
+        let i = Math.min(trail.index, trail.places.length - 1);
+        i >= 0;
+        i--
+      ) {
+        const entry = trail.places[i];
+        if (!entry) continue;
+        if (entry.view === "desk") {
+          earliestDeskEntry = entry;
+          continue;
+        }
+        priorPlace = entry;
+        break;
+      }
+      const enteredViaDeskLauncher =
+        earliestDeskEntry?.applications?.[project.id] === null;
+      if (!enteredViaDeskLauncher) {
+        if (priorPlace) {
+          if (priorPlace.view === "projects" && priorPlace.projectOpen) {
+            returnPatch = workspace?.projects.some(
+              (p) => p.id === priorPlace!.projectId && !p.deletedAt,
+            )
+              ? {
+                  view: "projects",
+                  projectId: priorPlace.projectId,
+                  projectOpen: true,
+                }
+              : { view: "projects", projectOpen: false };
+          } else {
+            returnPatch = {
+              view: priorPlace.view,
+              projectId: priorPlace.projectId,
+              projectOpen: priorPlace.projectOpen,
+            };
+          }
+        } else {
+          returnPatch = { view: "dialogue", projectOpen: false };
+        }
+      }
+    }
     const destination: CurrentDestination = (current) =>
-      id === null
+      (id === null
         ? projectAvailable(current, project.id)
-        : instanceAvailable(current, id, project.id, app);
+        : instanceAvailable(current, id, project.id, app)) &&
+      (!(
+        returnPatch.view === "projects" &&
+        returnPatch.projectOpen &&
+        returnPatch.projectId
+      ) ||
+        projectAvailable(current, returnPatch.projectId));
     if (!permitted(intent, destination)) return;
     owner.setExplicitWebsiteIntent(null);
     privateShell(shell.finishCreation);
     publish(
       {
+        ...returnPatch,
         applications: { ...prefs.applications, [project.id]: id },
         readerMode:
           workspace?.applicationInstances.find((i) => i.id === id)

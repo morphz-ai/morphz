@@ -27,7 +27,12 @@ import {
   type ChannelLiveEvent,
 } from "../../packages/core/src/channels.js";
 import {
+  monitorLiveEventSchema,
+  type MonitorLiveEvent,
+} from "../../packages/core/src/monitor.js";
+import {
   channelEventsScopeSchema,
+  monitorEventsScopeSchema,
 } from "../../packages/core/src/workspace-changes.js";
 import {
   conversationFrameSchema,
@@ -831,7 +836,8 @@ export class RemoteApplicationConnection {
         | WorkspaceChange
         | RuntimeStatusFrame
         | TerminalChange
-        | ChannelLiveEvent,
+        | ChannelLiveEvent
+        | MonitorLiveEvent,
     ) => void,
     close: () => void,
   ) {
@@ -844,6 +850,7 @@ export class RemoteApplicationConnection {
           terminalChangeScopeSchema,
           discussionReplyNoticeScopeSchema,
           channelEventsScopeSchema,
+          monitorEventsScopeSchema,
           z
             .object({
               kind: z.literal("platform"),
@@ -885,7 +892,9 @@ export class RemoteApplicationConnection {
               ? `/api/platform/terminal/stream?scope=${encodeURIComponent(JSON.stringify(scope))}`
               : scope.kind === "channels"
                 ? `/api/platform/channels/stream${scope.loginId ? `?loginId=${encodeURIComponent(scope.loginId)}` : ""}`
-                : `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream`;
+                : scope.kind === "monitor"
+                  ? `/api/platform/monitor/stream${scope.projectId ? `?projectId=${encodeURIComponent(scope.projectId)}` : ""}`
+                  : `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream`;
       const response = await this.request(this.origin + streamPath, {
         credentials: "include",
         redirect: "error",
@@ -950,6 +959,10 @@ export class RemoteApplicationConnection {
             }
             if (scope.kind === "channels") {
               emit(channelLiveEventSchema.parse(JSON.parse(data)));
+              continue;
+            }
+            if (scope.kind === "monitor") {
+              emit(monitorLiveEventSchema.parse(JSON.parse(data)));
               continue;
             }
             const parsed = conversationFrameSchema.parse(JSON.parse(data));

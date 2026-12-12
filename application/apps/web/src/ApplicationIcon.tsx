@@ -1,5 +1,6 @@
 import { useId } from "react";
 import {
+  Activity,
   BookOpen,
   Braces,
   FileText,
@@ -197,6 +198,29 @@ function ApplicationEmblem({ identity }: { identity: ApplicationIdentity }) {
             fill={palette.foreground[1]}
           />
         </>
+      ) : identity === "monitor" ? (
+        <>
+          <rect
+            x="11"
+            y="15"
+            width="42"
+            height="34"
+            rx="7"
+            fill={palette.foreground[1]}
+          />
+          <rect
+            x="15"
+            y="19"
+            width="34"
+            height="26"
+            rx="4"
+            fill={palette.field[1]}
+          />
+          <path
+            d="M17 33h6.4l3.8-10.2 5.4 17.6 4.7-12.1 2.7 4.7H47v3.4h-8.9l-1.3-2.3-4.6 11.7-5.5-17.8-2.1 8.4H17Z"
+            fill={palette.foreground[0]}
+          />
+        </>
       ) : identity === "browser" ? (
         <>
           <circle cx="32" cy="32" r="21" fill={palette.foreground[0]} />
@@ -312,6 +336,7 @@ export function ApplicationImage({
     book: BookOpen,
     film: Film,
     terminal: SquareTerminal,
+    activity: Activity,
   }[app.icon];
   return <Icon aria-hidden />;
 }

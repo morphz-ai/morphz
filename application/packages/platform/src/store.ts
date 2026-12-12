@@ -27,6 +27,7 @@ import {
   parseApplicationViewState,
   browserApplication,
   terminalApplication,
+  monitorApplication,
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
@@ -521,6 +522,7 @@ type AppViewRow = {
 };
 const builtinViewApps = [
   terminalApplication,
+  monitorApplication,
   objectsApplication,
   browserApplication,
   readerApplication,
@@ -14374,6 +14376,8 @@ export class PlatformStore {
         let committedRow: AppViewRow;
         const channel = postgresCommitChannel(this.backend.schema);
         if (existing) {
+          const nextCreatedAt =
+            existing.status === "closed" ? now : existing.created_at;
           const merged = viewNavigationState(request.appId, {
             ...(request.appId === "morphz.reader" &&
             Object.hasOwn(state, "artifactId")
@@ -14385,7 +14389,7 @@ export class PlatformStore {
           await q.all(
             `WITH updated AS (
                UPDATE app_view_instances
-               SET status='open',state_json=?,revision=revision+1,updated_at=?
+               SET status='open',state_json=?,revision=revision+1,created_at=?,updated_at=?
                WHERE tenant_id=? AND view_id=?
                RETURNING view_id
              ),
@@ -14401,6 +14405,7 @@ export class PlatformStore {
              SELECT (SELECT COUNT(*) FROM updated) AS changed, (SELECT COUNT(*) FROM notify) AS notified`,
             [
               mergedJson,
+              nextCreatedAt,
               now,
               actor.tenantId,
               existing.view_id,
@@ -14425,7 +14430,7 @@ export class PlatformStore {
             state_json: mergedJson,
             revision: safeInteger(existing.revision, "应用窗口修订") + 1,
             status: "open",
-            created_at: existing.created_at,
+            created_at: nextCreatedAt,
             updated_at: now,
           };
         } else {
@@ -14543,6 +14548,8 @@ export class PlatformStore {
               "打开的应用窗口已达上限，请先关闭部分窗口。",
             );
         }
+        const nextCreatedAt =
+          existing.status === "closed" ? now : existing.created_at;
         const merged = viewNavigationState(request.appId, {
           // Opening a Reader original is a new location, not a partial edit
           // of the previously opened book's chapter or immutable version.
@@ -14553,8 +14560,8 @@ export class PlatformStore {
         });
         const mergedJson = JSON.stringify(merged);
         await q.change(
-          "UPDATE app_view_instances SET status='open',state_json=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND view_id=?",
-          [mergedJson, now, actor.tenantId, viewId],
+          "UPDATE app_view_instances SET status='open',state_json=?,revision=revision+1,created_at=?,updated_at=? WHERE tenant_id=? AND view_id=?",
+          [mergedJson, nextCreatedAt, now, actor.tenantId, viewId],
         );
         committedRow = {
           view_id: viewId,
@@ -14564,7 +14571,7 @@ export class PlatformStore {
           state_json: mergedJson,
           revision: safeInteger(existing.revision, "应用窗口修订") + 1,
           status: "open",
-          created_at: existing.created_at,
+          created_at: nextCreatedAt,
           updated_at: now,
         };
       } else {
@@ -16011,6 +16018,7 @@ export class PlatformStore {
     accountId: string;
     channel: ChannelKind;
     externalAccountId: string;
+    conversationId: string;
     deleted: boolean;
     replayed: boolean;
   }> {
@@ -16056,6 +16064,7 @@ export class PlatformStore {
           accountId: row.account_id,
           channel: row.channel as ChannelKind,
           externalAccountId: row.external_account_id,
+          conversationId: row.conversation_id,
           deleted: true,
           replayed: true,
         };
@@ -16104,6 +16113,7 @@ export class PlatformStore {
         accountId: row.account_id,
         channel: row.channel as ChannelKind,
         externalAccountId: row.external_account_id,
+        conversationId: row.conversation_id,
         deleted: true,
         replayed: false,
       };
@@ -17002,9 +17012,163 @@ export class PlatformStore {
     }, "read");
   }
 
+  /** Host-only: resolve human-readable Runtime session titles for bounded targets using PK/unique lookups. */
+  async resolveSessionDisplayTitles(
+    tenantId: string,
+    targets: ReadonlyArray<{ projectId: string; conversationId?: string }>,
+  ): Promise<Map<string, string>> {
+    requireId(tenantId, "租户标识");
+    const bounded = targets.slice(0, 50);
+    const out = new Map<string, string>();
+    if (bounded.length === 0) return out;
+    const projectIds = [
+      ...new Set(bounded.map((t) => t.projectId).filter((v) => v.length > 0)),
+    ];
+    const conversationIds = [
+      ...new Set(
+        bounded
+          .map((t) => t.conversationId ?? t.projectId)
+          .filter((v) => v.length > 0),
+      ),
+    ];
+    if (projectIds.length === 0 && conversationIds.length === 0) return out;
+
+    return this.transaction(async (q) => {
+      const projectRows =
+        projectIds.length > 0
+          ? await q.all<{
+              project_id: string;
+              kind: string;
+              title: string;
+              archived_at: string | null;
+              deleted_at: string | null;
+            }>(
+              `SELECT project_id,kind,title,archived_at,deleted_at FROM projects WHERE tenant_id=? AND project_id IN (${projectIds.map(() => "?").join(",")})`,
+              [tenantId, ...projectIds],
+            )
+          : [];
+      const convRows =
+        conversationIds.length > 0
+          ? await q.all<{
+              conversation_id: string;
+              project_id: string;
+              kind: string;
+              title: string;
+              archived_at: string | null;
+            }>(
+              `SELECT conversation_id,project_id,kind,title,archived_at FROM conversations WHERE tenant_id=? AND conversation_id IN (${conversationIds.map(() => "?").join(",")})`,
+              [tenantId, ...conversationIds],
+            )
+          : [];
+      const channelRows =
+        conversationIds.length > 0
+          ? await q.all<{
+              conversation_id: string;
+              channel: string;
+              display_name: string;
+            }>(
+              `SELECT conversation_id,channel,display_name FROM channel_accounts WHERE tenant_id=? AND conversation_id IN (${conversationIds.map(() => "?").join(",")}) AND deleted_at IS NULL`,
+              [tenantId, ...conversationIds],
+            )
+          : [];
+
+      const projectsById = new Map(projectRows.map((r) => [r.project_id, r]));
+      const convsById = new Map(convRows.map((r) => [r.conversation_id, r]));
+      const channelsByConv = new Map(
+        channelRows.map((r) => [r.conversation_id, r]),
+      );
+
+      for (const target of bounded) {
+        const convId = target.conversationId ?? target.projectId;
+        const conv = convsById.get(convId);
+        const project =
+          projectsById.get(target.projectId) ??
+          (conv ? projectsById.get(conv.project_id) : undefined);
+        const channel = channelsByConv.get(convId);
+        if (!project && !conv && !channel) continue;
+        const title = formatRuntimeSessionTitle({
+          channel: channel?.channel ?? null,
+          channelDisplayName: channel?.display_name ?? null,
+          projectKind: project?.kind ?? null,
+          projectTitle: project?.title ?? null,
+          conversationKind: conv?.kind ?? null,
+          conversationTitle: conv?.title ?? null,
+          archived: Boolean(
+            conv?.archived_at || project?.archived_at || project?.deleted_at,
+          ),
+        });
+        if (title) {
+          out.set(`${target.projectId}:${convId}`, title);
+        }
+      }
+      return out;
+    }, "read");
+  }
+
   async close() {
     await this.gate;
     if (this.backend.kind === "sqlite") this.backend.database.close();
     else await this.backend.releasePool();
   }
+}
+
+const CHANNEL_SESSION_PREFIXES: Record<string, string> = {
+  wechat: "微信",
+  wecom: "企业微信",
+  feishu: "飞书",
+  dingtalk: "钉钉",
+  telegram: "Telegram",
+  discord: "Discord",
+};
+
+export function formatRuntimeSessionTitle(input: {
+  channel?: string | null;
+  channelDisplayName?: string | null;
+  channelDeleted?: boolean;
+  projectKind?: string | null;
+  projectTitle?: string | null;
+  conversationKind?: string | null;
+  conversationTitle?: string | null;
+  archived?: boolean;
+}): string | null {
+  const suffix = input.archived || input.channelDeleted ? "（已归档）" : "";
+  if (input.channel) {
+    const prefix = CHANNEL_SESSION_PREFIXES[input.channel] ?? input.channel;
+    const name = (input.channelDisplayName ?? input.conversationTitle ?? "").trim();
+    const base =
+      !name || name === prefix
+        ? prefix
+        : name.startsWith(`${prefix} `) ||
+            name.startsWith(`${prefix}·`) ||
+            name.startsWith(`${prefix} ·`)
+          ? name
+          : `${prefix} · ${name}`;
+    return `${base}${suffix}`.slice(0, 180);
+  }
+  const kind = input.projectKind;
+  const convTitle = input.conversationTitle?.trim() ?? "";
+  if (kind === "dialogue") {
+    if (
+      input.conversationKind === "default" ||
+      !convTitle ||
+      convTitle === "默认对话"
+    ) {
+      return `主对话${suffix}`.slice(0, 180);
+    }
+    return `${convTitle}${suffix}`.slice(0, 180);
+  }
+  if (kind === "desk") return "工作台";
+  if (kind === "inbox") return "事项";
+  if (kind === "project") {
+    const projectTitle = input.projectTitle?.trim() ?? "";
+    if (input.conversationKind === "default" || !convTitle) {
+      return `${projectTitle || "项目对话"}${suffix}`.slice(0, 180);
+    }
+    return `${projectTitle ? `${projectTitle} · ` : ""}${convTitle}${suffix}`.slice(
+      0,
+      180,
+    );
+  }
+  if (convTitle) return `${convTitle}${suffix}`.slice(0, 180);
+  return null;
 }

@@ -4116,7 +4116,7 @@
   scrollbar-width: none;
 }
 
-.app .topbar .application-tabs + button {
+.app .topbar .toolbar-install {
   margin-left: auto;
 }
 

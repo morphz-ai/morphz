@@ -42,6 +42,16 @@ test("visible application association uses the same exact reference as submissio
   });
   assert.equal(inputApplicationReference(instance, true), undefined);
   assert.equal(inputApplicationReference(undefined, false), undefined);
+  assert.equal(
+    inputApplicationReference(
+      {
+        applicationId: "morphz.monitor",
+        applicationVersion: "1.0.0",
+      },
+      false,
+    ),
+    undefined,
+  );
 });
 
 test("unlinking is a persistent local choice, not closing the surface or changing input ownership", () => {

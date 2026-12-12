@@ -53,7 +53,8 @@ declare global {
             | import("zod").infer<
                 typeof import("../../../packages/core/src/terminal.js").terminalChangeScopeSchema
               >
-            | import("../../../packages/core/src/workspace-changes.js").ChannelEventsScope,
+            | import("../../../packages/core/src/workspace-changes.js").ChannelEventsScope
+            | import("../../../packages/core/src/workspace-changes.js").MonitorEventsScope,
           generation: string,
         ): Promise<void>;
         unsubscribe(id: string): void;
@@ -67,7 +68,8 @@ declare global {
               | import("../../../packages/core/src/runtime-status-stream.js").RuntimeStatusFrame
               | import("../../../packages/core/src/comment-discussions.js").DiscussionReplyNotices
               | import("../../../packages/core/src/terminal.js").TerminalChange
-              | import("../../../packages/core/src/channels.js").ChannelLiveEvent;
+              | import("../../../packages/core/src/channels.js").ChannelLiveEvent
+              | import("../../../packages/core/src/monitor.js").MonitorLiveEvent;
           }) => void,
         ): () => void;
       };

@@ -9,6 +9,7 @@ import {
 } from "../../../packages/core/src/model.js";
 import {
   browserApplication,
+  monitorApplication,
   terminalApplication,
   objectsApplication,
   readerApplication,
@@ -536,6 +537,7 @@ export async function readPlatformWorkspace(
       objectsApplication,
       browserApplication,
       terminalApplication,
+      monitorApplication,
       readerApplication,
       scriptStudioApplication,
       writingApplication,
@@ -1108,6 +1110,7 @@ function buildWorkspaceSnapshot(options: {
         scriptStudioApplication,
         writingApplication,
         terminalApplication,
+        monitorApplication,
       ].map((manifest) => ({
         ...manifest,
         installedBy: boot.principalId,

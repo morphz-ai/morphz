@@ -474,6 +474,10 @@ export function SettingsDialog({
                 closeButton={closeButton}
                 onModels={() => select("models")}
                 onBusy={setConnectionBusy}
+                developerMode={prefs.developerMode}
+                onDeveloperModeChange={(developerMode) =>
+                  onPreference({ developerMode })
+                }
               />
             </div>
           )}

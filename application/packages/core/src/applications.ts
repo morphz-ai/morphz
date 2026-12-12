@@ -26,6 +26,7 @@ export const applicationManifestSchema = z
       "book",
       "film",
       "terminal",
+      "activity",
     ]),
     iconImage: z
       .string()
@@ -47,6 +48,7 @@ export const applicationManifestSchema = z
             "reader",
             "terminal",
             "writing",
+            "monitor",
           ]),
           presentation: z.enum(["workspace", "immersive"]).optional(),
         })
@@ -169,6 +171,9 @@ const externalViewStateSchema = z
 const terminalViewStateSchema = z
   .object({ terminalId: locationId.nullable().optional() })
   .strict();
+const monitorViewStateSchema = z
+  .object({ tab: z.enum(["processes", "context", "tokens"]).optional() })
+  .strict();
 
 /** Discovery exposes the actual navigation fields rather than an opaque
  * dictionary. Per-app validation below still rejects cross-domain state. */
@@ -176,6 +181,7 @@ export const applicationNavigationStateSchema = z.union([
   readerViewStateSchema,
   builtinViewStateSchema,
   terminalViewStateSchema,
+  monitorViewStateSchema,
   externalViewStateSchema,
 ]);
 
@@ -187,13 +193,15 @@ export function parseApplicationViewState(appId: string, value: unknown) {
   const schema =
     appId === "morphz.terminal"
       ? terminalViewStateSchema
-      : appId === "morphz.script-studio"
-        ? builtinViewStateSchema
-        : appId === "morphz.reader"
-          ? readerViewStateSchema
-          : appId.startsWith("morphz.")
-            ? nonScriptBuiltinViewStateSchema
-            : externalViewStateSchema;
+      : appId === "morphz.monitor"
+        ? monitorViewStateSchema
+        : appId === "morphz.script-studio"
+          ? builtinViewStateSchema
+          : appId === "morphz.reader"
+            ? readerViewStateSchema
+            : appId.startsWith("morphz.")
+              ? nonScriptBuiltinViewStateSchema
+              : externalViewStateSchema;
   return schema.parse(bounded);
 }
 export const applicationInstanceSchema = z
@@ -256,6 +264,18 @@ export const terminalApplication: ApplicationManifest = {
   permissions: ["input.compose"],
   harness: null,
   ui: { type: "builtin", view: "terminal", presentation: "workspace" },
+};
+
+export const monitorApplication: ApplicationManifest = {
+  format: applicationManifestFormat,
+  id: "morphz.monitor",
+  version: "1.0.0",
+  title: "活动监视器",
+  description: "查看运行中的线程与目标、上下文占用和 Token 吞吐统计。",
+  icon: "activity",
+  permissions: [],
+  harness: null,
+  ui: { type: "builtin", view: "monitor", presentation: "workspace" },
 };
 
 export const readerApplication: ApplicationManifest = {

@@ -887,3 +887,465 @@ test("Dock delayed receipt does not take over a later navigation or rebind anoth
   assert.equal(f.patches.length, 0);
   assert.equal(f.owner.openingObject, false);
 });
+
+test("从非工作台页面经 Dock 打开应用后再关闭最后一个应用时返回原位置；显式访问应用启动台则留在工作台", async () => {
+  function deskHarness(scenario: {
+    surfaceKind: "desk" | "dialogue";
+    initialPrefs: Partial<NavigationPreferences>;
+    trailPlaces: NavigationPlace[];
+    trailIndex?: number;
+    deleteProject?: string;
+  }) {
+    const patches: Partial<NavigationPreferences>[] = [];
+    const base = initialWorkspace(now);
+    const deskProject = {
+      ...base.projects[0]!,
+      id: "desk-1",
+      kind: "desk" as const,
+      title: "工作台",
+      ownerPrincipalId: "local-owner",
+    };
+    const dialogueProject = {
+      ...base.projects[0]!,
+      id: "dialogue-1",
+      kind: "dialogue" as const,
+      title: "对话",
+      ownerPrincipalId: "local-owner",
+    };
+    const allProjects = [base.projects[0]!, deskProject, dialogueProject];
+    const remainingProjects = scenario.deleteProject
+      ? allProjects.filter((p) => p.id !== scenario.deleteProject)
+      : allProjects;
+    const deskInstance = {
+      id: "inst-1",
+      workspaceId: deskProject.id,
+      applicationId: readerApplication.id,
+      applicationVersion: readerApplication.version,
+      revision: 1,
+      state: {},
+      status: "open" as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const workspace = {
+      ...base,
+      projects: remainingProjects,
+      applicationInstances: [deskInstance],
+    };
+    const authorized = structuredClone(workspace);
+    const projection = {
+      centerId: "fixture-center",
+      principalId: "local-owner",
+      csrfToken: "fixture-session",
+      workspace: authorized,
+      scriptLibrary: [],
+    } as unknown as Boot;
+    let currentPrefs = prefs({
+      view: "desk",
+      projectId: deskProject.id,
+      projectOpen: true,
+      applications: { [deskProject.id]: deskInstance.id },
+      ...scenario.initialPrefs,
+    });
+    const owner: NavigationOwner = {
+      navigationGeneration: { current: 1 },
+      openingObject: false,
+      restoredPlace: null,
+      trail: {
+        current: {
+          places: scenario.trailPlaces,
+          index: scenario.trailIndex ?? scenario.trailPlaces.length - 1,
+        },
+      },
+      trailVersion: 0,
+      websiteIntent: null,
+      beginIntent: () => ++owner.navigationGeneration.current,
+      beginOpen: () => {
+        const g = ++owner.navigationGeneration.current;
+        owner.openingObject = true;
+        return g;
+      },
+      isCurrent: (g) => g === owner.navigationGeneration.current,
+      finishOpen: (g) => {
+        if (owner.isCurrent(g)) owner.openingObject = false;
+      },
+      resetPreferenceNavigation: () => {
+        owner.restoredPlace = null;
+        owner.openingObject = false;
+      },
+      setExplicitWebsiteIntent: (id) => {
+        owner.websiteIntent =
+          typeof id === "function" ? id(owner.websiteIntent) : id;
+      },
+      recordPlace: () => {},
+      restorePlace: () => {},
+    };
+    const commands = createWorkspaceNavigationCommands({
+      owner,
+      client: {
+        boot: projection,
+        contentCatalog: [],
+        async resolveCatalogContent() {
+          return null;
+        },
+        async resolveArtifact() {
+          return undefined;
+        },
+        async resolveScriptLocation() {
+          return null;
+        },
+        async execute(op: Operation) {
+          if (op.type === "launch-application") {
+            authorized.applicationInstances = [
+              ...authorized.applicationInstances,
+              {
+                ...deskInstance,
+                id: "launched-1",
+                workspaceId: op.workspaceId,
+                applicationId: op.applicationId,
+                applicationVersion: op.applicationVersion,
+              },
+            ];
+            return {
+              commandId: "cmd-launch",
+              entityId: "launched-1",
+              workspaceRevision: 2,
+            };
+          }
+          if (op.type === "close-application") {
+            authorized.applicationInstances = authorized.applicationInstances.filter(
+              (v) => v.id !== op.instanceId,
+            );
+          }
+          return {
+            commandId: "cmd-close",
+            entityId: "inst-1",
+            workspaceRevision: 2,
+          };
+        },
+      },
+      workspace,
+      surface: {
+        project:
+          scenario.surfaceKind === "dialogue" ? dialogueProject : deskProject,
+        applicationWorkspaceOpen: scenario.surfaceKind === "desk",
+        exchangeKey: "ex-1",
+        activeInstance:
+          scenario.surfaceKind === "desk" ? deskInstance : undefined,
+      },
+      preferences: currentPrefs,
+      prefer(change) {
+        patches.push(change);
+        currentPrefs = mergeNavigationPreferences(currentPrefs, change);
+      },
+      shell: { finishCreation() {}, dismissExecutionInspector() {} },
+      onNotice() {},
+      application: {
+        historyVisible: false,
+        personalDesk: () => deskProject,
+        readCurrentInstance: (id) =>
+          authorized.applicationInstances.find((i) => i.id === id),
+        selectAllContent() {},
+      },
+      continuation: {
+        isActive: () => true,
+        currentProjection: () => projection,
+        captureCommit: () => () => true,
+        prefer(change, intent, destination) {
+          if (!destination(projection)) return;
+          patches.push(change);
+          if (isNavigationPreferenceChange(change)) {
+            owner.beginIntent();
+            owner.resetPreferenceNavigation();
+          }
+          currentPrefs = mergeNavigationPreferences(currentPrefs, change);
+          intent.generation = owner.navigationGeneration.current;
+        },
+        writePreferences() {},
+        recordContentVisit() {},
+      },
+    });
+    return {
+      commands,
+      patches,
+      prefs: () => currentPrefs,
+      deskProject,
+      dialogueProject,
+      deskInstance,
+      authorized,
+    };
+  }
+
+  // 1. 从通道对话通过 Dock 启动应用：实例创建在 desk-1 空间而非 dialogue-1
+  const fromChannel = deskHarness({
+    surfaceKind: "dialogue",
+    initialPrefs: {
+      view: "dialogue",
+      projectId: "dialogue-1",
+      selectedConversations: { "dialogue-1": "chconv_wx_1" },
+    },
+    trailPlaces: [],
+  });
+  await fromChannel.commands.launchDockApplication(readerApplication);
+  assert.equal(fromChannel.authorized.applicationInstances.at(-1)?.workspaceId, "desk-1");
+  assert.equal(fromChannel.prefs().view, "desk");
+  assert.equal(fromChannel.prefs().selectedConversations?.["dialogue-1"], "chconv_wx_1");
+
+  // 2. 从 dialogue / inbox / content / projects 列表通过 Dock 打开后关闭最后一个应用 -> 回到原视图（保留选中通道）
+  for (const prior of [
+    {
+      view: "dialogue" as const,
+      projectId: "dialogue-1",
+      projectOpen: false,
+      artifactId: null,
+      artifactRevision: null,
+    },
+    {
+      view: "inbox" as const,
+      projectId: "inbox-1",
+      projectOpen: false,
+      artifactId: null,
+      artifactRevision: null,
+    },
+    {
+      view: "content" as const,
+      projectId: "first-project",
+      projectOpen: false,
+      artifactId: null,
+      artifactRevision: null,
+    },
+    {
+      view: "projects" as const,
+      projectId: "first-project",
+      projectOpen: false,
+      artifactId: null,
+      artifactRevision: null,
+    },
+  ]) {
+    const h = deskHarness({
+      surfaceKind: "desk",
+      initialPrefs: {
+        selectedConversations: { "dialogue-1": "chconv_wx_1" },
+      },
+      trailPlaces: [
+        prior,
+        {
+          view: "desk",
+          projectId: "desk-1",
+          projectOpen: true,
+          artifactId: null,
+          artifactRevision: null,
+          applications: { "desk-1": "inst-1" },
+        },
+      ],
+    });
+    const act = h.commands.applicationActions.close(h.deskInstance, {
+      workspaceId: h.deskProject.id,
+      navigationId: 1,
+      activeId: h.deskInstance.id,
+      instances: [h.deskInstance],
+    });
+    await act.pending;
+    act.commit();
+    assert.equal(h.prefs().view, prior.view);
+    assert.equal(h.prefs().projectId, prior.projectId);
+    assert.equal(h.prefs().projectOpen, prior.projectOpen);
+    assert.equal(h.prefs().applications?.[h.deskProject.id], null);
+    assert.equal(h.prefs().selectedConversations?.["dialogue-1"], "chconv_wx_1");
+  }
+
+  // 3. 若先前进入过工作台「应用启动台」(applications[desk.id] === null)，关闭最后一个应用留在工作台
+  const viaLauncher = deskHarness({
+    surfaceKind: "desk",
+    initialPrefs: {},
+    trailPlaces: [
+      {
+        view: "dialogue",
+        projectId: "dialogue-1",
+        projectOpen: false,
+        artifactId: null,
+        artifactRevision: null,
+      },
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": null },
+      },
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": "inst-1" },
+      },
+    ],
+  });
+  const actLauncher = viaLauncher.commands.applicationActions.close(
+    viaLauncher.deskInstance,
+    {
+      workspaceId: viaLauncher.deskProject.id,
+      navigationId: 1,
+      activeId: viaLauncher.deskInstance.id,
+      instances: [viaLauncher.deskInstance],
+    },
+  );
+  await actLauncher.pending;
+  actLauncher.commit();
+  assert.equal(viaLauncher.prefs().view, "desk");
+  assert.equal(viaLauncher.prefs().applications?.[viaLauncher.deskProject.id], null);
+
+  // 4. 手动点击「应用启动台」(activateApplication(null) 不传 expectedNavigation) 仍留在工作台
+  const clickLauncher = deskHarness({
+    surfaceKind: "desk",
+    initialPrefs: {},
+    trailPlaces: [
+      {
+        view: "dialogue",
+        projectId: "dialogue-1",
+        projectOpen: false,
+        artifactId: null,
+        artifactRevision: null,
+      },
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": "inst-1" },
+      },
+    ],
+  });
+  clickLauncher.commands.activateApplication(null);
+  assert.equal(clickLauncher.prefs().view, "desk");
+  assert.equal(clickLauncher.prefs().applications?.[clickLauncher.deskProject.id], null);
+
+  // 5. 冷启动直接处于工作台某应用且无前置历史时，关闭最后一个应用回到对话首页
+  const coldStart = deskHarness({
+    surfaceKind: "desk",
+    initialPrefs: {},
+    trailPlaces: [
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": "inst-1" },
+      },
+    ],
+  });
+  const actCold = coldStart.commands.applicationActions.close(
+    coldStart.deskInstance,
+    {
+      workspaceId: coldStart.deskProject.id,
+      navigationId: 1,
+      activeId: coldStart.deskInstance.id,
+      instances: [coldStart.deskInstance],
+    },
+  );
+  await actCold.pending;
+  actCold.commit();
+  assert.equal(coldStart.prefs().view, "dialogue");
+  assert.equal(coldStart.prefs().projectOpen, false);
+  assert.equal(coldStart.prefs().applications?.[coldStart.deskProject.id], null);
+
+  // 6. 原先的项目若已删除，回退到项目列表而非进入已失效项目
+  const deletedPrior = deskHarness({
+    surfaceKind: "desk",
+    initialPrefs: {},
+    deleteProject: "first-project",
+    trailPlaces: [
+      {
+        view: "projects",
+        projectId: "first-project",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+      },
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": "inst-1" },
+      },
+    ],
+  });
+  const actDeleted = deletedPrior.commands.applicationActions.close(
+    deletedPrior.deskInstance,
+    {
+      workspaceId: deletedPrior.deskProject.id,
+      navigationId: 1,
+      activeId: deletedPrior.deskInstance.id,
+      instances: [deletedPrior.deskInstance],
+    },
+  );
+  await actDeleted.pending;
+  actDeleted.commit();
+  assert.equal(deletedPrior.prefs().view, "projects");
+  assert.equal(deletedPrior.prefs().projectOpen, false);
+
+  // 7. 从对话打开 A 后点击顶部 +（置 null），打开 B 再依次关闭 B、A，仍能回到对话
+  const secondInstance = {
+    ...deletedPrior.deskInstance,
+    id: "inst-2",
+    applicationId: scriptStudioApplication.id,
+  };
+  const multiTab = deskHarness({
+    surfaceKind: "desk",
+    initialPrefs: {},
+    trailPlaces: [
+      {
+        view: "dialogue",
+        projectId: "dialogue-1",
+        projectOpen: false,
+        artifactId: null,
+        artifactRevision: null,
+      },
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": "inst-1" },
+      },
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": null },
+      },
+      {
+        view: "desk",
+        projectId: "desk-1",
+        projectOpen: true,
+        artifactId: null,
+        artifactRevision: null,
+        applications: { "desk-1": "inst-2" },
+      },
+    ],
+  });
+  const closeLastAfterMulti = multiTab.commands.applicationActions.close(
+    multiTab.deskInstance,
+    {
+      workspaceId: multiTab.deskProject.id,
+      navigationId: 1,
+      activeId: multiTab.deskInstance.id,
+      instances: [multiTab.deskInstance],
+    },
+  );
+  await closeLastAfterMulti.pending;
+  closeLastAfterMulti.commit();
+  assert.equal(multiTab.prefs().view, "dialogue");
+  assert.equal(multiTab.prefs().applications?.[multiTab.deskProject.id], null);
+  assert.ok(secondInstance);
+});

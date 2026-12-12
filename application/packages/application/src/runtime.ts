@@ -20,6 +20,30 @@ import {
   textQuoteSchema,
   type TextQuoteSource,
 } from "../../core/src/text-quotes.js";
+import {
+  monitorControlRequestSchema,
+  monitorReadRequestSchema,
+  type MonitorActivationItem,
+  type MonitorApprovalItem,
+  type MonitorCockpitSnapshot,
+  type MonitorContextSnapshot,
+  type MonitorControlReceipt,
+  type MonitorDelegationItem,
+  type MonitorExecutionJobItem,
+  type MonitorLiveEvent,
+  type MonitorModelTokenBreakdown,
+  type MonitorMountedSession,
+  type MonitorObjectiveItem,
+  type MonitorProcessesSnapshot,
+  type MonitorScheduleItem,
+  type MonitorSnapshot,
+  type MonitorThreadItem,
+  type MonitorTokenAttempt,
+  type MonitorTokensSnapshot,
+  type MonitorTurnTiming,
+} from "../../core/src/monitor.js";
+import type { MonitorEventsScope } from "../../core/src/workspace-changes.js";
+import WebSocket from "ws";
 import { terminalCatalogPage } from "./terminal-catalog-page.js";
 import { createHash } from "node:crypto";
 import {
@@ -467,6 +491,7 @@ export function sessionDeliveryAttribution<
 const sessionSchema = z.object({
   id: z.string(),
   context_id: z.string(),
+  title: z.string().nullable().optional(),
 });
 const permissionSessionSchema = sessionSchema.extend({
   model_alias: z.string().nullable().optional(),
@@ -4120,7 +4145,14 @@ export class RuntimeBridge {
       !this.isTeamWorkspace &&
       (Boolean(this.host.allowCloudOwnerModelSettings) ||
         Boolean(this.config.operatorToken)),
+    (model) => this.syncObservedModel(model),
   );
+  private syncObservedModel(model?: string | null) {
+    const next = model?.trim();
+    if (!next || next === this.state.model) return;
+    this.state.model = next;
+    this.save();
+  }
   readonly profiles = new RuntimeProfileClient(
     () => this.config,
     (...args) => this.fetchRuntime(...args),
@@ -4505,6 +4537,10 @@ export class RuntimeBridge {
     route: HostInvocation,
     allowDelegatedReader: boolean,
   ) => Promise<ToolScope>;
+  private sessionTitleResolver?: (
+    targets: ReadonlyArray<{ projectId: string; conversationId?: string }>,
+  ) => Promise<Map<string, string>>;
+  private readonly syncedSessionTitles = new Map<string, string>();
   private pendingTrustedGatewayUpgrade = false;
   private trustedGatewayUpgrade?: Promise<void>;
   constructor(
@@ -4658,6 +4694,93 @@ export class RuntimeBridge {
   }
   bindPlatformAgentScope(resolve?: RuntimeBridge["platformAgentScope"]) {
     this.platformAgentScope = resolve;
+  }
+  bindSessionTitleResolver(
+    resolve?: (
+      targets: ReadonlyArray<{ projectId: string; conversationId?: string }>,
+    ) => Promise<Map<string, string>>,
+  ) {
+    this.sessionTitleResolver = resolve;
+  }
+  private async resolveSessionTitlesMap(
+    targets: ReadonlyArray<{ projectId: string; conversationId?: string }>,
+  ): Promise<Map<string, string>> {
+    if (!this.sessionTitleResolver || targets.length === 0) return new Map();
+    return this.sessionTitleResolver(targets).catch(() => new Map());
+  }
+  private async patchRuntimeSessionTitle(
+    sessionId: string,
+    title: string,
+  ): Promise<void> {
+    const normalized = title.trim().slice(0, 180);
+    if (!normalized || this.syncedSessionTitles.get(sessionId) === normalized) {
+      return;
+    }
+    const send = () =>
+      this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, "PATCH", {
+        title: normalized,
+      });
+    if (this.usesTrustedGateway) {
+      await this.as(
+        { principalId: "morphz-service", actantId: "morphz-agent" },
+        send,
+      );
+    } else {
+      await send();
+    }
+    this.syncedSessionTitles.set(sessionId, normalized);
+  }
+  async syncConversationSessionTitle(
+    conversationId: string,
+    projectId?: string,
+  ): Promise<void> {
+    if (!this.sessionTitleResolver) return;
+    const matching = Object.values(this.state.sessions)
+      .filter((s) => {
+        const conv = s.conversationId ?? s.projectId;
+        if (conv === conversationId) return true;
+        if (projectId && conv === projectId && s.sharedDefault) return true;
+        return false;
+      })
+      .slice(0, 20);
+    if (matching.length === 0) return;
+    const titles = await this.resolveSessionTitlesMap(
+      matching.map((s) => ({
+        projectId: s.projectId,
+        conversationId: s.conversationId,
+      })),
+    );
+    await Promise.all(
+      matching.map((s) => {
+        const key = `${s.projectId}:${s.conversationId ?? s.projectId}`;
+        const nextTitle = titles.get(key);
+        if (!nextTitle) return Promise.resolve();
+        this.syncedSessionTitles.delete(s.id);
+        return this.patchRuntimeSessionTitle(s.id, nextTitle).catch(() => {});
+      }),
+    );
+  }
+  async syncProjectSessionTitles(projectId: string): Promise<void> {
+    if (!this.sessionTitleResolver) return;
+    const matching = Object.values(this.state.sessions)
+      .filter((s) => s.projectId === projectId)
+      .slice(0, 50);
+    if (matching.length === 0) return;
+    const titles = await this.resolveSessionTitlesMap(
+      matching.map((s) => ({
+        projectId: s.projectId,
+        conversationId: s.conversationId,
+      })),
+    );
+    await Promise.all(
+      matching.map((s) => {
+        const key = `${s.projectId}:${s.conversationId ?? s.projectId}`;
+        const nextTitle = titles.get(key);
+        if (!nextTitle) return Promise.resolve();
+        this.syncedSessionTitles.delete(s.id);
+        return this.patchRuntimeSessionTitle(s.id, nextTitle).catch(() => {});
+      }),
+    );
   }
   get supportsDirectedInput() {
     return this.state.connected && this.state.directedInput;
@@ -6984,8 +7107,8 @@ export class RuntimeBridge {
                 .object({ model: z.string() })
                 .parse(await this.observedRead("status", "/api/admin/status"));
         this.state.connected = true;
-        if (status) this.state.model = status.model;
         this.state.error = "";
+        if (status) this.syncObservedModel(status.model);
       } catch (error) {
         this.state.connected = false;
         this.state.error =
@@ -7182,6 +7305,7 @@ export class RuntimeBridge {
       })
       .passthrough()
       .parse(await this.request("/api/admin/inference"));
+    this.syncObservedModel(raw.model);
     const catalog: ModelCatalog = {
       current: raw.model ?? this.state.model,
       options:
@@ -7261,6 +7385,9 @@ export class RuntimeBridge {
         (Boolean(this.host.allowCloudOwnerModelSettings) ||
           this.hasOwnerOperatorAdmin),
     );
+    if (details.state === "connected") {
+      this.syncObservedModel(details.model);
+    }
     return {
       ...details,
       ...(this.lastReadFailure
@@ -13309,12 +13436,30 @@ export class RuntimeBridge {
     id: string,
     initialEvaluation?: SessionEvaluationDefaults,
   ) {
-    const contextId = this.contextId(this.state.sessions[id]!.projectId);
+    const bindingEntry = this.state.sessions[id];
+    const contextId = this.contextId(bindingEntry!.projectId);
+    const resolvedTitleMap = bindingEntry
+      ? await this.resolveSessionTitlesMap([
+          {
+            projectId: bindingEntry.projectId,
+            conversationId: bindingEntry.conversationId,
+          },
+        ])
+      : new Map<string, string>();
+    const resolvedTitleKey = bindingEntry
+      ? `${bindingEntry.projectId}:${bindingEntry.conversationId ?? bindingEntry.projectId}`
+      : "";
+    const resolvedTitle =
+      (resolvedTitleKey ? resolvedTitleMap.get(resolvedTitleKey) : undefined) ??
+      "Morphz";
     let session: z.infer<typeof permissionSessionSchema>;
     try {
       session = permissionSessionSchema.parse(
         await this.request(`/api/sessions/${id}`),
       );
+      if (session.title === "Morphz" && resolvedTitle !== "Morphz") {
+        await this.patchRuntimeSessionTitle(id, resolvedTitle).catch(() => {});
+      }
     } catch (error) {
       if (!(error instanceof UpstreamError) || error.status !== 404)
         throw error;
@@ -13345,7 +13490,7 @@ export class RuntimeBridge {
           session = permissionSessionSchema.parse(
             await this.request("/api/sessions", "POST", {
               id,
-              title: "Morphz",
+              title: resolvedTitle,
               ...initialPolicy,
               mount: { type: "existing_context", context_id: contextId },
             }),
@@ -13356,7 +13501,7 @@ export class RuntimeBridge {
           session = permissionSessionSchema.parse(
             await this.request("/api/sessions", "POST", {
               id,
-              title: "Morphz",
+              title: resolvedTitle,
               ...initialPolicy,
               mount: {
                 type: "new_blank_context",
@@ -14706,5 +14851,1238 @@ export class RuntimeBridge {
         complete();
       }
     }
+  }
+
+  private assertMonitorAdmin(access: AccessContext, active: () => void) {
+    active();
+    if (!this.config.url || !this.config.token) {
+      throw new UpstreamError(503, "智能体尚未连接。");
+    }
+    if (
+      this.isTeamWorkspace ||
+      (this.usesTrustedGateway && !this.config.operatorToken) ||
+      access.principalId !== localAccess.principalId
+    ) {
+      throw new DomainError("forbidden", "活动监视器仅对本机工作空间管理员可用。");
+    }
+  }
+
+  private async monitorAdminFetchJson<T>(
+    path: string,
+    init?: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const authToken = this.usesTrustedGateway
+      ? this.config.operatorToken!
+      : this.config.token;
+    const timeoutSignal = AbortSignal.timeout(10000);
+    const requestSignal = signal
+      ? AbortSignal.any([signal, timeoutSignal])
+      : timeoutSignal;
+    let res: Response;
+    try {
+      res = await this.runtimeFetch(`${this.config.url}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          ...(init?.body ? { "Content-Type": "application/json" } : {}),
+          ...(init?.headers ?? {}),
+        },
+        redirect: "error",
+        signal: requestSignal,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new UpstreamError(503, "暂时无法读取智能体运行状态。");
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new DomainError("forbidden", "当前凭据无权读取活动监视器数据。");
+    }
+    if (res.status === 404) {
+      throw new DomainError("not_found", "目标运行对象不存在或已结束。");
+    }
+    if (!res.ok) {
+      throw new UpstreamError(res.status);
+    }
+    return (await res.json()) as T;
+  }
+
+  async readMonitorSnapshot(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void,
+    signal?: AbortSignal,
+  ): Promise<MonitorSnapshot> {
+    const request = monitorReadRequestSchema.parse(raw);
+    this.assertMonitorAdmin(access, active);
+    const contextId = request.projectId
+      ? this.contextId(request.projectId)
+      : `mw-context-${this.config.namespace}`;
+    const encodedCtx = encodeURIComponent(contextId);
+    const nowIso = new Date().toISOString();
+
+    if (request.tab === "cockpit") {
+      const [processes, context, tokens] = await Promise.all([
+        this.readMonitorSnapshot(
+          { tab: "processes", ...(request.projectId ? { projectId: request.projectId } : {}), ...(request.limit !== undefined ? { limit: request.limit } : {}) },
+          access,
+          active,
+          signal,
+        ) as Promise<MonitorProcessesSnapshot>,
+        this.readMonitorSnapshot(
+          { tab: "context", ...(request.projectId ? { projectId: request.projectId } : {}), ...(request.limit !== undefined ? { limit: request.limit } : {}) },
+          access,
+          active,
+          signal,
+        ) as Promise<MonitorContextSnapshot>,
+        this.readMonitorSnapshot(
+          { tab: "tokens", ...(request.projectId ? { projectId: request.projectId } : {}), ...(request.limit !== undefined ? { limit: request.limit } : {}) },
+          access,
+          active,
+          signal,
+        ) as Promise<MonitorTokensSnapshot>,
+      ]);
+      const cockpit: MonitorCockpitSnapshot = {
+        tab: "cockpit",
+        generatedAt: nowIso,
+        contextId,
+        processes,
+        context,
+        tokens,
+      };
+      return cockpit;
+    }
+
+    if (request.tab === "processes") {
+      const limit = request.limit ?? 25;
+      const [schedRaw, activationsRaw, jobsRaw, delegationsRaw, budgetRaw] =
+        await Promise.all([
+          this.monitorAdminFetchJson<Record<string, unknown>>(
+            `/api/admin/contexts/${encodedCtx}/scheduler?limit=${limit}&include_job_details=false`,
+            undefined,
+            signal,
+          ),
+          this.monitorAdminFetchJson<Record<string, unknown>>(
+            `/api/admin/contexts/${encodedCtx}/activations?limit=${limit}`,
+            undefined,
+            signal,
+          ),
+          this.monitorAdminFetchJson<Record<string, unknown>>(
+            `/api/execution-jobs?limit=${limit}`,
+            undefined,
+            signal,
+          ),
+          this.monitorAdminFetchJson<Record<string, unknown>>(
+            `/api/admin/delegations?context_id=${encodedCtx}&limit=${limit}`,
+            undefined,
+            signal,
+          ),
+          this.monitorAdminFetchJson<Record<string, unknown>>(
+            `/api/admin/contexts/${encodedCtx}/token-budget`,
+            undefined,
+            signal,
+          ).catch(() => null),
+        ]);
+
+      const optNum = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v) ? v : null;
+      const num = (v: unknown, fallback = 0) =>
+        typeof v === "number" && Number.isFinite(v) ? v : fallback;
+      const str = (v: unknown) =>
+        typeof v === "string" && v.length > 0 ? v : null;
+      const bool = (v: unknown) => v === true;
+      const rec = (v: unknown) =>
+        v && typeof v === "object" && !Array.isArray(v)
+          ? (v as Record<string, unknown>)
+          : {};
+      const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+      const numRecord = (v: unknown): Record<string, number> => {
+        const out: Record<string, number> = {};
+        for (const [k, val] of Object.entries(rec(v))) {
+          if (typeof val === "number" && Number.isFinite(val)) out[k] = val;
+        }
+        return out;
+      };
+
+      const rawSchedules = arr(schedRaw.schedules).slice(0, limit);
+      type RejectedScheduleInfo = {
+        reason: string | null;
+        message: string | null;
+        timestamp: string | null;
+      };
+      const rejectedByExact = new Map<string, RejectedScheduleInfo>();
+      const rejectedBySchedule = new Map<string, RejectedScheduleInfo>();
+      if (rawSchedules.length > 0) {
+        const rejectedEventsRaw = await this.monitorAdminFetchJson<
+          Record<string, unknown>
+        >(
+          `/api/admin/contexts/${encodedCtx}/events?topic=${encodeURIComponent("runtime/schedule_rejected")}&limit=${Math.min(50, Math.max(limit, 25))}`,
+          undefined,
+          signal,
+        ).catch(() => null);
+        for (const rawEv of arr(rejectedEventsRaw?.events)) {
+          const ev = rec(rawEv);
+          const payload = rec(ev.payload);
+          const scheduleId = str(payload.schedule_id);
+          if (!scheduleId) continue;
+          const rev = optNum(payload.schedule_revision);
+          const info: RejectedScheduleInfo = {
+            reason: str(payload.reason),
+            message: str(payload.message),
+            timestamp: str(ev.timestamp),
+          };
+          if (rev !== null && !rejectedByExact.has(`${scheduleId}:${rev}`)) {
+            rejectedByExact.set(`${scheduleId}:${rev}`, info);
+          }
+          if (!rejectedBySchedule.has(scheduleId)) {
+            rejectedBySchedule.set(scheduleId, info);
+          }
+        }
+      }
+
+      const summary = rec(schedRaw.summary);
+      const admission = rec(schedRaw.admission);
+      const mp = rec(schedRaw.model_provider);
+      const ew = rec(schedRaw.event_writer);
+      const cc = rec(schedRaw.context_capacity);
+      const bounds = rec(schedRaw.detail_bounds);
+
+      const activations: MonitorActivationItem[] = arr(
+        activationsRaw.activations,
+      )
+        .slice(0, limit)
+        .map((item) => {
+          const r = rec(item);
+          return {
+            id: str(r.id) ?? str(r.activation_id) ?? "activation",
+            sessionId: str(r.session_id),
+            threadId: str(r.thread_id),
+            status: str(r.status) ?? "unknown",
+            priority: str(r.priority),
+            className: str(r.class) ?? str(r.class_name),
+            createdAt: str(r.created_at),
+            updatedAt: str(r.updated_at),
+          };
+        });
+
+      const threads: MonitorThreadItem[] = arr(schedRaw.threads)
+        .slice(0, limit)
+        .map((item) => {
+          const r = rec(item);
+          return {
+            id: str(r.id) ?? str(r.thread_id) ?? "thread",
+            sessionId: str(r.session_id),
+            title: str(r.title) ?? str(r.intent),
+            status: str(r.status) ?? "open",
+            kind: str(r.kind),
+            updatedAt: str(r.updated_at),
+          };
+        });
+
+      const objectives: MonitorObjectiveItem[] = arr(schedRaw.objectives)
+        .slice(0, limit)
+        .map((item) => {
+          const r = rec(item);
+          const status = str(r.status) ?? "active";
+          return {
+            id: str(r.id) ?? "objective",
+            title: str(r.title) ?? "(未命名目标)",
+            status,
+            readiness: str(r.readiness),
+            sessionId: str(r.session_id),
+            updatedAt: str(r.updated_at),
+            canPause: status === "active" || status === "running",
+            canResume: status === "paused",
+          };
+        });
+
+      const schedules: MonitorScheduleItem[] = rawSchedules.map((item) => {
+        const r = rec(item);
+        const id = str(r.id) ?? "schedule";
+        const status = str(r.status) ?? "queued";
+        const revision = optNum(r.revision);
+        const rejected =
+          status === "queued"
+            ? ((revision !== null
+                ? rejectedByExact.get(`${id}:${revision}`)
+                : undefined) ?? rejectedBySchedule.get(id))
+            : undefined;
+        const effectiveStatus = rejected ? "rejected" : status;
+        const rejectionMessage = rejected
+          ? rejected.reason === "target_thread_terminal"
+            ? "原任务线程已结束，一次性计划无法派发，不会再自动调度"
+            : (rejected.message ?? "计划派发已被拒绝，不会再自动调度")
+          : null;
+        return {
+          id,
+          revision,
+          threadId: str(r.thread_id),
+          intent: str(r.intent) ?? "(未命名计划)",
+          status,
+          effectiveStatus,
+          rejectionReason: rejected?.reason ?? null,
+          rejectionMessage,
+          rejectedAt: rejected?.timestamp ?? null,
+          canCancel: status === "queued" || status === "paused",
+          notBefore: str(r.not_before),
+          intervalSeconds:
+            typeof r.interval_seconds === "number" ? r.interval_seconds : null,
+          updatedAt: str(r.updated_at),
+        };
+      });
+      const rejectedSchedules = schedules.filter(
+        (s) => s.effectiveStatus === "rejected",
+      ).length;
+
+      const rawJobs = arr(jobsRaw.jobs);
+      const jobs: MonitorExecutionJobItem[] = rawJobs
+        .slice(0, limit)
+        .map((item) => {
+          const r = rec(item);
+          const status = str(r.status) ?? "queued";
+          return {
+            id: str(r.id) ?? str(r.job_id) ?? "job",
+            kind: str(r.kind) ?? str(r.command_kind) ?? "execution",
+            status,
+            targetId: str(r.target_id),
+            sessionId: str(r.session_id),
+            updatedAt: str(r.updated_at) ?? str(r.created_at),
+            canCancel: ["queued", "running", "claimed", "waiting_approval"].includes(
+              status,
+            ),
+          };
+        });
+
+      const rawDelegations = arr(delegationsRaw.delegations);
+      const delegations: MonitorDelegationItem[] = rawDelegations
+        .slice(0, limit)
+        .map((item) => {
+          const r = rec(item);
+          const status = str(r.status) ?? "running";
+          return {
+            id: str(r.id) ?? str(r.delegation_id) ?? "delegation",
+            title: str(r.title) ?? str(r.agent_id),
+            status,
+            childContextId: str(r.child_context_id),
+            updatedAt: str(r.updated_at) ?? str(r.created_at),
+            canCancel: ["queued", "running"].includes(status),
+          };
+        });
+
+      const pendingApprovals: MonitorApprovalItem[] = arr(
+        schedRaw.pending_approvals,
+      )
+        .slice(0, limit)
+        .map((item) => {
+          const r = rec(item);
+          return {
+            id: str(r.id) ?? str(r.approval_id) ?? "approval",
+            kind: str(r.kind),
+            toolName: str(r.tool_name),
+            status: str(r.status) ?? "pending",
+            sessionId: str(r.session_id),
+            createdAt: str(r.created_at),
+          };
+        });
+
+      const invariantViolations = arr(schedRaw.invariant_violations).map(
+        (v) =>
+          typeof v === "string"
+            ? v
+            : JSON.stringify(v).slice(0, 240),
+      );
+
+      const snapshot: MonitorProcessesSnapshot = {
+        tab: "processes",
+        generatedAt: str(schedRaw.generated_at) ?? nowIso,
+        contextId,
+        model: str(budgetRaw?.model) ?? this.state.model ?? null,
+        provider: str(budgetRaw?.provider),
+        summary: {
+          openThreads: num(summary.open_threads),
+          pendingSignals: num(summary.pending_signals),
+          queuedActivations: num(summary.queued_activations),
+          runningActivations: num(summary.running_activations),
+          activeJobs: num(summary.active_jobs),
+          waitingApprovalJobs: num(summary.waiting_approval_jobs),
+          pendingApprovals: num(summary.pending_approvals),
+          activeSchedules: Math.max(
+            0,
+            num(summary.active_schedules) - rejectedSchedules,
+          ),
+          rejectedSchedules,
+          deferredActivations: num(summary.deferred_activations),
+          runnableObjectives: num(summary.runnable_objectives),
+          waitingObjectives: num(summary.waiting_objectives),
+          invariantViolations: num(summary.invariant_violations),
+        },
+        admission: {
+          totalSlots: num(admission.total_slots),
+          dialogueDeliverySlots: num(admission.dialogue_delivery_slots),
+          maxQueued: num(admission.max_queued),
+          queuedCount: arr(admission.queued_activation_ids).length,
+          inFlightCount: arr(admission.in_flight_activation_ids).length,
+          suspendedCount: arr(admission.suspended_activation_ids).length,
+          waiterCount: num(admission.waiter_count),
+          contextInFlight: num(admission.context_in_flight),
+          contextDeferred: num(admission.context_deferred),
+          queuedByClass: numRecord(admission.queued_by_class),
+          inFlightByClass: numRecord(admission.in_flight_by_class),
+        },
+        modelProvider: {
+          maxInFlight: num(mp.max_in_flight),
+          queued: num(mp.queued),
+          inFlight: num(mp.in_flight),
+          acquiredTotal: num(mp.acquired_total),
+        },
+        eventWriter: {
+          queueDepth: num(ew.queue_depth),
+          committedEvents: num(ew.committed_events),
+          committedBatches: num(ew.committed_batches),
+          failedBatches: num(ew.failed_batches),
+          contentionRetries: num(ew.contention_retries),
+          largestBatch: num(ew.largest_batch),
+        },
+        contextCapacity: {
+          contextTransactionsTotal: num(cc.context_transactions_total),
+          contextCommitsTotal: num(cc.context_commits_total),
+          contextTxConflictsTotal: num(cc.context_tx_conflicts_total),
+          contextTxAutoRebasesTotal: num(cc.context_tx_auto_rebases_total),
+          contextCommitLatencyMicrosMax: num(
+            cc.context_commit_latency_micros_max,
+          ),
+          mindProjectionLoadsTotal: num(cc.mind_projection_loads_total),
+          mindProjectionLoadLatencyMicrosMax: num(
+            cc.mind_projection_load_latency_micros_max,
+          ),
+          contextEncodingsTotal: num(cc.context_encodings_total),
+          eventsScannedTotal: num(cc.events_scanned_total),
+        },
+        activations,
+        threads,
+        objectives,
+        schedules,
+        jobs,
+        delegations,
+        pendingApprovals,
+        invariantViolations,
+        bounds: {
+          limit,
+          hasMoreThreads: bool(bounds.has_more_threads),
+          hasMoreObjectives: bool(bounds.has_more_objectives),
+          hasMoreSchedules: bool(bounds.has_more_schedules),
+          hasMoreActivations:
+            bool(bounds.has_more_activations) || bool(activationsRaw.has_more),
+          hasMoreJobs: bool(bounds.has_more_jobs) || bool(jobsRaw.has_more),
+          hasMoreApprovals: bool(bounds.has_more_approvals),
+          hasMoreDelegations: bool(delegationsRaw.has_more),
+        },
+      };
+      return snapshot;
+    }
+
+    if (request.tab === "context") {
+      const limit = request.limit ?? 30;
+      const [budgetRaw, wsRaw] = await Promise.all([
+        this.monitorAdminFetchJson<Record<string, unknown>>(
+          `/api/admin/contexts/${encodedCtx}/token-budget`,
+          undefined,
+          signal,
+        ),
+        this.monitorAdminFetchJson<Record<string, unknown>>(
+          `/api/admin/contexts/${encodedCtx}/working-set?limit=${limit}`,
+          undefined,
+          signal,
+        ),
+      ]);
+      const optNum = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v) ? v : null;
+      const num = (v: unknown, fallback = 0) =>
+        typeof v === "number" && Number.isFinite(v) ? v : fallback;
+      const str = (v: unknown) =>
+        typeof v === "string" && v.length > 0 ? v : null;
+      const rec = (v: unknown) =>
+        v && typeof v === "object" && !Array.isArray(v)
+          ? (v as Record<string, unknown>)
+          : {};
+      const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+
+      const pressure = rec(wsRaw.pressure);
+      const ws = rec(wsRaw.working_set);
+      const excluded = rec(ws.excluded);
+      const rawSessionDirectory = arr(wsRaw.session_directory).slice(0, limit);
+      const sessionTitleTargets = rawSessionDirectory
+        .map((entry) => {
+          const sid = str(rec(rec(entry).session).id);
+          const binding = sid ? this.state.sessions[sid] : undefined;
+          return binding
+            ? {
+                projectId: binding.projectId,
+                conversationId: binding.conversationId,
+              }
+            : null;
+        })
+        .filter((t): t is NonNullable<typeof t> => t !== null);
+      const resolvedTitleMap =
+        await this.resolveSessionTitlesMap(sessionTitleTargets);
+      const healTitles: Array<[string, string]> = [];
+      const sessions: MonitorMountedSession[] = rawSessionDirectory.map(
+        (entry) => {
+          const r = rec(entry);
+          const s = rec(r.session);
+          const id = str(s.id) ?? "session";
+          const rawTitle = str(s.title) ?? id ?? "未命名会话";
+          const binding = this.state.sessions[id];
+          const mappedTitle = binding
+            ? resolvedTitleMap.get(
+                `${binding.projectId}:${binding.conversationId ?? binding.projectId}`,
+              )
+            : undefined;
+          const displayTitle = mappedTitle ?? rawTitle;
+          if (
+            mappedTitle &&
+            rawTitle !== mappedTitle &&
+            !signal?.aborted &&
+            this.syncedSessionTitles.get(id) !== mappedTitle
+          ) {
+            healTitles.push([id, mappedTitle]);
+          }
+          return {
+            id,
+            title: displayTitle,
+            status: str(s.status) ?? "active",
+            projection: str(r.projection) ?? "full",
+            contextSharing: str(s.context_sharing),
+            permissionMode: str(s.permission_mode),
+            principalIds: arr(r.principal_ids).filter(
+              (p): p is string => typeof p === "string",
+            ),
+            lastActivityAt: str(s.last_activity_at) ?? str(s.updated_at),
+          };
+        },
+      );
+      if (healTitles.length > 0) {
+        await Promise.all(
+          healTitles
+            .slice(0, 20)
+            .map(([sid, nextTitle]) =>
+              this.patchRuntimeSessionTitle(sid, nextTitle).catch(() => {}),
+            ),
+        );
+      }
+
+      const snapshot: MonitorContextSnapshot = {
+        tab: "context",
+        generatedAt: nowIso,
+        contextId,
+        contextVersion: optNum(wsRaw.context_version),
+        activeSessionId: str(wsRaw.active_session_id),
+        budget: {
+          effectiveHardLimit: optNum(budgetRaw.effective_hard_token_limit),
+          softLimit: optNum(budgetRaw.soft_token_limit),
+          criticalLimit: optNum(budgetRaw.critical_token_limit),
+          maintenanceReserve: optNum(budgetRaw.maintenance_reserve_tokens),
+          provider: str(budgetRaw.provider),
+          model: str(budgetRaw.model),
+          capacitySource: str(budgetRaw.capacity_source),
+        },
+        pressure: {
+          estimatedTokens: optNum(pressure.estimated_tokens),
+          level: str(pressure.level) ?? "normal",
+          activeFrames: num(pressure.active_frames),
+          activeObservations: num(pressure.active_observations),
+          tokenAccuracy: str(pressure.token_accuracy),
+          tokenModel: str(pressure.token_model),
+        },
+        workingSet: {
+          activeWindowSecs: optNum(ws.active_window_secs),
+          maxSessions: optNum(ws.max_sessions),
+          fullSessionCount: arr(ws.full_session_ids).length,
+          metadataOnlySessionCount: arr(ws.metadata_only_session_ids).length,
+          excluded: {
+            archived: num(excluded.archived),
+            isolated: num(excluded.isolated),
+            outsideWindow: num(excluded.outside_window),
+            overCount: num(excluded.over_count),
+            retired: num(excluded.retired),
+            tokenBudget: num(excluded.token_budget),
+          },
+        },
+        sessions,
+      };
+      return snapshot;
+    }
+
+    // Tab === "tokens"
+    const limit = request.limit ?? 30;
+    const rec = (v: unknown) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {};
+    const num = (v: unknown, fallback = 0) =>
+      typeof v === "number" && Number.isFinite(v) ? v : fallback;
+    const optNum = (v: unknown) =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
+    const str = (v: unknown) =>
+      typeof v === "string" && v.length > 0 ? v : null;
+    const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+
+    let rawAttempts: unknown[] = [];
+    let hasMore = false;
+    let nextBeforeSequence: number | null = null;
+    let rawTurns: unknown[] = [];
+    let pageTotals: Record<string, unknown> | null = null;
+
+    if (request.beforeSequence !== undefined) {
+      const usagePage = await this.monitorAdminFetchJson<Record<string, unknown>>(
+        `/api/admin/contexts/${encodedCtx}/model-usage?limit=${limit}&before_sequence=${request.beforeSequence}`,
+        undefined,
+        signal,
+      );
+      rawAttempts = arr(usagePage.records);
+      nextBeforeSequence = optNum(usagePage.next_before_sequence);
+      hasMore = nextBeforeSequence !== null && rawAttempts.length > 0;
+      pageTotals = rec(usagePage.totals);
+    } else {
+      const fetchLimit = Math.min(50, limit + 15);
+      const [attemptsRaw, turnsRaw] = await Promise.all([
+        this.monitorAdminFetchJson<unknown>(
+          `/api/admin/providers/attempts?limit=${fetchLimit}`,
+          undefined,
+          signal,
+        ),
+        this.monitorAdminFetchJson<Record<string, unknown>>(
+          `/api/admin/observability/turns?limit=${limit}`,
+          undefined,
+          signal,
+        ).catch(() => ({ turns: [] })),
+      ]);
+      const allAttempts = Array.isArray(attemptsRaw)
+        ? attemptsRaw
+        : arr(rec(attemptsRaw).records ?? rec(attemptsRaw).attempts);
+      const ctxFiltered = allAttempts.filter((item) => {
+        const ctx = str(rec(item).context_id);
+        return !ctx || ctx === contextId;
+      });
+      hasMore =
+        ctxFiltered.length > limit ||
+        (allAttempts.length >= fetchLimit && ctxFiltered.length > 0);
+      rawAttempts = ctxFiltered.slice(0, limit);
+      rawTurns = arr(turnsRaw.turns);
+    }
+
+    const attempts: MonitorTokenAttempt[] = rawAttempts
+      .map((item) => {
+        const r = rec(item);
+        const usage = rec(r.usage);
+        const binding = rec(r.model_binding);
+        const costObj = r.cost && typeof r.cost === "object" ? rec(r.cost) : null;
+        return {
+          eventId: str(r.event_id) ?? str(r.attempt_id) ?? "attempt",
+          sequence: num(r.sequence),
+          timestamp: str(r.timestamp) ?? nowIso,
+          sessionId: str(r.session_id),
+          threadId: str(r.thread_id),
+          activationId: str(r.activation_id),
+          objectiveId: str(r.objective_id),
+          model: str(r.model) ?? str(binding.physical_model) ?? "unknown",
+          providerInstanceId: str(binding.provider_instance_id),
+          inputTokens: num(usage.input_tokens),
+          uncachedInputTokens: num(usage.uncached_input_tokens),
+          cachedInputTokens: num(usage.cached_input_tokens),
+          cacheWriteInputTokens: num(usage.cache_write_input_tokens),
+          outputTokens: num(usage.output_tokens),
+          reasoningTokens: num(usage.reasoning_tokens),
+          totalTokens: num(usage.total_tokens),
+          costUsd: costObj ? optNum(costObj.total_usd ?? costObj.usd) : optNum(r.cost),
+        };
+      })
+      .sort((a, b) => b.sequence - a.sequence);
+
+    if (
+      request.beforeSequence === undefined &&
+      hasMore &&
+      attempts.length > 0
+    ) {
+      const minSeq = attempts[attempts.length - 1]!.sequence;
+      nextBeforeSequence = minSeq > 1 ? minSeq : null;
+      if (nextBeforeSequence === null) hasMore = false;
+    }
+
+    const byModelMap = new Map<string, MonitorModelTokenBreakdown>();
+    let inputTokens = 0;
+    let uncachedInputTokens = 0;
+    let cachedInputTokens = 0;
+    let cacheWriteInputTokens = 0;
+    let outputTokens = 0;
+    let reasoningTokens = 0;
+    let totalTokens = 0;
+    let costSum = 0;
+    let hasCost = false;
+
+    for (const a of attempts) {
+      inputTokens += a.inputTokens;
+      uncachedInputTokens += a.uncachedInputTokens;
+      cachedInputTokens += a.cachedInputTokens;
+      cacheWriteInputTokens += a.cacheWriteInputTokens;
+      outputTokens += a.outputTokens;
+      reasoningTokens += a.reasoningTokens;
+      totalTokens += a.totalTokens;
+      if (a.costUsd !== null) {
+        hasCost = true;
+        costSum += a.costUsd;
+      }
+      const existing = byModelMap.get(a.model) ?? {
+        model: a.model,
+        attempts: 0,
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 0,
+        costUsd: null,
+      };
+      existing.attempts += 1;
+      existing.inputTokens += a.inputTokens;
+      existing.cachedInputTokens += a.cachedInputTokens;
+      existing.outputTokens += a.outputTokens;
+      existing.reasoningTokens += a.reasoningTokens;
+      existing.totalTokens += a.totalTokens;
+      if (a.costUsd !== null) {
+        existing.costUsd = (existing.costUsd ?? 0) + a.costUsd;
+      }
+      byModelMap.set(a.model, existing);
+    }
+
+    if (pageTotals && attempts.length === 0) {
+      inputTokens = num(pageTotals.input_tokens);
+      uncachedInputTokens = num(pageTotals.uncached_input_tokens);
+      cachedInputTokens = num(pageTotals.cached_input_tokens);
+      cacheWriteInputTokens = num(pageTotals.cache_write_input_tokens);
+      outputTokens = num(pageTotals.output_tokens);
+      reasoningTokens = num(pageTotals.reasoning_tokens);
+      totalTokens = num(pageTotals.total_tokens);
+    }
+
+    const recentTurns: MonitorTurnTiming[] = rawTurns
+      .filter((t) => {
+        const ctx = str(rec(t).context_id);
+        return !ctx || ctx === contextId;
+      })
+      .slice(0, limit)
+      .map((t) => {
+        const r = rec(t);
+        const stages = arr(r.stages).map(rec);
+        const stageMs = (name: string) => {
+          const found = stages.find((s) => str(s.stage) === name);
+          return found && typeof found.duration_micros === "number"
+            ? Math.round(found.duration_micros / 100) / 10
+            : null;
+        };
+        return {
+          rootTurnId: str(r.root_turn_id) ?? str(r.trace_id) ?? "turn",
+          sessionId: str(r.session_id),
+          status: str(r.status) ?? "completed",
+          startedAt: str(r.started_at) ?? nowIso,
+          updatedAt: str(r.updated_at) ?? nowIso,
+          admissionMs: stageMs("provider.admission"),
+          requestMs: stageMs("provider.request"),
+          streamMs: stageMs("provider.stream_completed"),
+          stagesCount: stages.length,
+        };
+      });
+
+    const median = (values: number[]) => {
+      if (values.length === 0) return null;
+      const sorted = [...values].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 1
+        ? sorted[mid]!
+        : Math.round(((sorted[mid - 1]! + sorted[mid]!) / 2) * 10) / 10;
+    };
+
+    const requestMsValues = recentTurns
+      .map((t) => t.requestMs)
+      .filter((v): v is number => v !== null && v > 0);
+    const streamMsValues = recentTurns
+      .map((t) => t.streamMs)
+      .filter((v): v is number => v !== null && v > 0);
+
+    const matchedSpeeds: number[] = [];
+    const usedTurnIds = new Set<string>();
+    for (const attempt of attempts) {
+      if (attempt.outputTokens <= 0) continue;
+      const attemptMs = Date.parse(attempt.timestamp);
+      if (!Number.isFinite(attemptMs)) continue;
+      const match = recentTurns.find((turn) => {
+        if (usedTurnIds.has(turn.rootTurnId)) return false;
+        if (attempt.sessionId && turn.sessionId !== attempt.sessionId)
+          return false;
+        const streamMs = turn.streamMs ?? turn.requestMs;
+        if (!streamMs || streamMs < 50) return false;
+        const turnMs = Date.parse(turn.updatedAt);
+        return Number.isFinite(turnMs) && Math.abs(turnMs - attemptMs) <= 30_000;
+      });
+      if (!match) continue;
+      usedTurnIds.add(match.rootTurnId);
+      const durationMs = (match.streamMs ?? match.requestMs)!;
+      const tps = attempt.outputTokens / (durationMs / 1000);
+      if (Number.isFinite(tps) && tps > 0) {
+        matchedSpeeds.push(Math.round(tps * 10) / 10);
+      }
+    }
+
+    const avgTokensPerSec =
+      matchedSpeeds.length > 0
+        ? Math.round(
+            (matchedSpeeds.reduce((a, b) => a + b, 0) / matchedSpeeds.length) *
+              10,
+          ) / 10
+        : null;
+
+    const snapshot: MonitorTokensSnapshot = {
+      tab: "tokens",
+      generatedAt: nowIso,
+      contextId,
+      windowLimit: limit,
+      hasMore,
+      nextBeforeSequence,
+      totals: {
+        attempts: attempts.length,
+        inputTokens,
+        uncachedInputTokens,
+        cachedInputTokens,
+        cacheWriteInputTokens,
+        outputTokens,
+        reasoningTokens,
+        totalTokens,
+        cacheHitRatio:
+          inputTokens > 0
+            ? Math.round((cachedInputTokens / inputTokens) * 1000) / 1000
+            : null,
+        costUsd: hasCost ? Math.round(costSum * 10000) / 10000 : null,
+      },
+      throughput: {
+        measuredTurns: matchedSpeeds.length,
+        avgTokensPerSec,
+        latestTokensPerSec: matchedSpeeds[0] ?? null,
+        medianRequestMs: median(requestMsValues),
+        medianStreamMs: median(streamMsValues),
+      },
+      byModel: [...byModelMap.values()].sort(
+        (a, b) => b.totalTokens - a.totalTokens,
+      ),
+      attempts,
+      recentTurns,
+    };
+    return snapshot;
+  }
+
+  async controlMonitorTarget(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void,
+    signal?: AbortSignal,
+  ): Promise<MonitorControlReceipt> {
+    const request = monitorControlRequestSchema.parse(raw);
+    this.assertMonitorAdmin(access, active);
+    const id = encodeURIComponent(request.targetId);
+    const path =
+      request.action === "objective-pause"
+        ? `/api/objectives/${id}/pause`
+        : request.action === "objective-resume"
+          ? `/api/objectives/${id}/resume`
+          : request.action === "job-cancel"
+            ? `/api/execution-jobs/${id}/cancel`
+            : request.action === "schedule-cancel"
+              ? `/api/admin/schedules/${id}`
+              : `/api/admin/delegations/${id}/cancel`;
+    const body =
+      request.action === "schedule-cancel"
+        ? JSON.stringify({
+            action: "cancel",
+            expected_revision: request.expectedRevision ?? 1,
+          })
+        : "{}";
+    await this.monitorAdminFetchJson<unknown>(
+      path,
+      { method: "POST", body },
+      signal,
+    );
+    return {
+      ok: true,
+      action: request.action,
+      targetId: request.targetId,
+    };
+  }
+
+  observeMonitorEvents(
+    scope: MonitorEventsScope,
+    access: AccessContext,
+    active: () => void,
+    emit: (event: MonitorLiveEvent) => void,
+    close: () => void,
+    signal: AbortSignal,
+  ): () => void {
+    this.assertMonitorAdmin(access, active);
+    const contextId = scope.projectId
+      ? this.contextId(scope.projectId)
+      : `mw-context-${this.config.namespace}`;
+    const authToken = this.usesTrustedGateway
+      ? this.config.operatorToken!
+      : this.config.token;
+    let disposed = false;
+    let socket: WebSocket | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelayMs = 1000;
+
+    type PendingBatch = {
+      sessionId: string | null;
+      threadId: string | null;
+      activationId: string | null;
+      rootTurnId: string | null;
+      attemptId: string;
+      kind: "text" | "reasoning" | "tool";
+      phase?: string;
+      toolName?: string;
+      estimatedTokens: number;
+      timer: ReturnType<typeof setTimeout>;
+    };
+    const batches = new Map<string, PendingBatch>();
+
+    const strOrNull = (value: unknown): string | null =>
+      typeof value === "string" && value.length > 0 ? value : null;
+    const numOrZero = (value: unknown): number =>
+      typeof value === "number" && Number.isFinite(value) ? value : 0;
+    const numOrNull = (value: unknown): number | null =>
+      typeof value === "number" && Number.isFinite(value) ? value : null;
+    const estimateChunkTokens = (text: string): number => {
+      if (!text) return 0;
+      let cjk = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text.charCodeAt(i) > 0x2e80) cjk++;
+      }
+      const ascii = text.length - cjk;
+      return Math.max(1, Math.round(cjk * 0.72 + ascii * 0.28));
+    };
+
+    const flushBatch = (attemptId: string) => {
+      const batch = batches.get(attemptId);
+      if (!batch) return;
+      clearTimeout(batch.timer);
+      batches.delete(attemptId);
+      if (disposed || batch.estimatedTokens <= 0) return;
+      emit({
+        type: "stream-delta",
+        contextId,
+        sessionId: batch.sessionId,
+        threadId: batch.threadId,
+        activationId: batch.activationId,
+        rootTurnId: batch.rootTurnId,
+        attemptId: batch.attemptId,
+        kind: batch.kind,
+        estimatedTokens: batch.estimatedTokens,
+        ...(batch.phase ? { phase: batch.phase } : {}),
+        ...(batch.toolName ? { toolName: batch.toolName } : {}),
+        at: new Date().toISOString(),
+      });
+    };
+
+    const queueDelta = (
+      ids: {
+        sessionId: string | null;
+        threadId: string | null;
+        activationId: string | null;
+        rootTurnId: string | null;
+        attemptId: string;
+      },
+      kind: "text" | "reasoning" | "tool",
+      deltaTokens: number,
+      phase?: string,
+      toolName?: string,
+    ) => {
+      const existing = batches.get(ids.attemptId);
+      if (existing && existing.kind !== kind) {
+        flushBatch(ids.attemptId);
+      }
+      const current = batches.get(ids.attemptId);
+      if (current) {
+        current.estimatedTokens += deltaTokens;
+        if (phase) current.phase = phase;
+        if (toolName) current.toolName = toolName;
+        if (!current.sessionId && ids.sessionId) current.sessionId = ids.sessionId;
+        if (!current.threadId && ids.threadId) current.threadId = ids.threadId;
+        if (!current.activationId && ids.activationId) current.activationId = ids.activationId;
+        if (!current.rootTurnId && ids.rootTurnId) current.rootTurnId = ids.rootTurnId;
+        return;
+      }
+      const timer = setTimeout(() => {
+        flushBatch(ids.attemptId);
+      }, 120);
+      timer.unref?.();
+      batches.set(ids.attemptId, {
+        ...ids,
+        kind,
+        phase,
+        toolName,
+        estimatedTokens: deltaTokens,
+        timer,
+      });
+    };
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      for (const batch of batches.values()) clearTimeout(batch.timer);
+      batches.clear();
+      socket?.terminate();
+      socket = undefined;
+      close();
+    };
+
+    const onAbort = () => cleanup();
+    if (signal.aborted) {
+      cleanup();
+      return cleanup;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    const connect = () => {
+      if (disposed || signal.aborted) return;
+      const wsUrl = new URL("/ws", this.config.url);
+      wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(wsUrl, {
+        headers: { Authorization: `Bearer ${authToken}` },
+        handshakeTimeout: 3000,
+        maxPayload: 512 * 1024,
+      });
+      socket = ws;
+
+      ws.on("open", () => {
+        if (disposed || socket !== ws) return;
+        retryDelayMs = 1000;
+        emit({ type: "connected", contextId, at: new Date().toISOString() });
+      });
+
+      ws.on("error", () => {
+        ws.terminate();
+      });
+
+      ws.on("unexpected-response", (_req, res) => {
+        res.resume();
+        ws.terminate();
+      });
+
+      ws.on("message", (rawData) => {
+        if (disposed || socket !== ws) return;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(rawData.toString()) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const topic = strOrNull(msg.topic);
+        const payload =
+          msg.payload && typeof msg.payload === "object" && !Array.isArray(msg.payload)
+            ? (msg.payload as Record<string, unknown>)
+            : null;
+        if (!topic || !payload) return;
+        const evContext = strOrNull(payload.context_id);
+        if (evContext && evContext !== contextId) return;
+
+        const now = strOrNull(msg.timestamp) ?? new Date().toISOString();
+        const sessionId = strOrNull(payload.session_id);
+        const threadId = strOrNull(payload.thread_id);
+        const activationId = strOrNull(payload.activation_id);
+        const rootTurnId = strOrNull(payload.root_turn_id);
+
+        if (topic === "runtime/model_stream") {
+          const attemptId = strOrNull(payload.attempt_id) ?? `${sessionId ?? "sess"}:live`;
+          const stream =
+            payload.stream && typeof payload.stream === "object"
+              ? (payload.stream as Record<string, unknown>)
+              : null;
+          if (!stream) return;
+          const kind = strOrNull(stream.kind);
+          const ids = { sessionId, threadId, activationId, rootTurnId, attemptId };
+          if (kind === "started") {
+            emit({
+              type: "stream-delta",
+              contextId,
+              ...ids,
+              kind: "started",
+              estimatedTokens: 0,
+              phase: "starting",
+              at: now,
+            });
+          } else if (kind === "text_delta" || kind === "provider_message_delta") {
+            const text = typeof stream.text === "string" ? stream.text : "";
+            const est = estimateChunkTokens(text);
+            if (est > 0) queueDelta(ids, "text", est, "streaming_text");
+          } else if (kind === "reasoning_started") {
+            emit({
+              type: "stream-delta",
+              contextId,
+              ...ids,
+              kind: "reasoning",
+              estimatedTokens: 0,
+              phase: "reasoning",
+              at: now,
+            });
+          } else if (kind === "reasoning_summary_delta") {
+            const text = typeof stream.text === "string" ? stream.text : "";
+            const est = estimateChunkTokens(text);
+            if (est > 0) queueDelta(ids, "reasoning", est, "reasoning");
+          } else if (kind === "tool_call_started") {
+            const toolName = strOrNull(stream.name) ?? undefined;
+            emit({
+              type: "stream-delta",
+              contextId,
+              ...ids,
+              kind: "tool",
+              estimatedTokens: 0,
+              phase: "generating_tool_call",
+              ...(toolName ? { toolName } : {}),
+              at: now,
+            });
+          } else if (kind === "tool_arguments_delta") {
+            const delta = typeof stream.delta === "string" ? stream.delta : "";
+            const est = estimateChunkTokens(delta);
+            if (est > 0) queueDelta(ids, "tool", est, "generating_tool_call");
+          } else if (kind === "usage") {
+            flushBatch(attemptId);
+            const usage =
+              stream.usage && typeof stream.usage === "object"
+                ? (stream.usage as Record<string, unknown>)
+                : {};
+            emit({
+              type: "stream-delta",
+              contextId,
+              ...ids,
+              kind: "usage",
+              estimatedTokens: 0,
+              exactOutputTokens: numOrZero(usage.output_tokens),
+              exactInputTokens: numOrZero(usage.input_tokens),
+              exactCachedTokens: numOrZero(usage.cached_input_tokens),
+              exactReasoningTokens: numOrZero(usage.reasoning_tokens),
+              at: now,
+            });
+          } else if (kind === "completed" || kind === "failed") {
+            flushBatch(attemptId);
+            emit({
+              type: "stream-delta",
+              contextId,
+              ...ids,
+              kind,
+              estimatedTokens: 0,
+              phase: kind === "completed" ? "completed" : "failed",
+              at: now,
+            });
+          }
+          return;
+        }
+
+        if (topic === "runtime/model_attempt_state") {
+          const attemptId = strOrNull(payload.attempt_id) ?? `${sessionId ?? "sess"}:live`;
+          const phase = strOrNull(payload.phase);
+          if (!phase) return;
+          emit({
+            type: "attempt-state",
+            contextId,
+            sessionId,
+            threadId,
+            activationId,
+            attemptId,
+            phase,
+            at: now,
+          });
+          return;
+        }
+
+        if (topic === "runtime/model_usage") {
+          const usage =
+            payload.usage && typeof payload.usage === "object"
+              ? (payload.usage as Record<string, unknown>)
+              : {};
+          const binding =
+            payload.model_binding && typeof payload.model_binding === "object"
+              ? (payload.model_binding as Record<string, unknown>)
+              : {};
+          const costObj =
+            payload.cost && typeof payload.cost === "object"
+              ? (payload.cost as Record<string, unknown>)
+              : null;
+          emit({
+            type: "model-usage",
+            contextId,
+            attempt: {
+              eventId: strOrNull(msg.id) ?? strOrNull(payload.attempt_id) ?? "usage",
+              sequence: numOrZero(msg.sequence),
+              timestamp: now,
+              sessionId,
+              threadId,
+              activationId,
+              objectiveId: strOrNull(payload.objective_id),
+              model: strOrNull(payload.model) ?? strOrNull(binding.physical_model) ?? "unknown",
+              providerInstanceId: strOrNull(binding.provider_instance_id),
+              inputTokens: numOrZero(usage.input_tokens),
+              uncachedInputTokens: numOrZero(usage.uncached_input_tokens),
+              cachedInputTokens: numOrZero(usage.cached_input_tokens),
+              cacheWriteInputTokens: numOrZero(usage.cache_write_input_tokens),
+              outputTokens: numOrZero(usage.output_tokens),
+              reasoningTokens: numOrZero(usage.reasoning_tokens),
+              totalTokens: numOrZero(usage.total_tokens),
+              costUsd: costObj
+                ? (numOrNull(costObj.total_usd) ?? numOrNull(costObj.usd))
+                : numOrNull(payload.cost),
+            },
+          });
+          return;
+        }
+
+        if (
+          topic.startsWith("objective/") ||
+          topic.startsWith("runtime/thread_") ||
+          topic.startsWith("runtime/activation_") ||
+          topic.startsWith("runtime/delegation_") ||
+          topic.startsWith("execution_job/") ||
+          topic.startsWith("approval/") ||
+          topic === "chat/user_message" ||
+          topic === "chat/reply" ||
+          topic === "chat/cancelled" ||
+          topic === "chat/runtime_error"
+        ) {
+          emit({
+            type: "lifecycle",
+            contextId,
+            topic,
+            sessionId,
+            threadId,
+            objectiveId: strOrNull(payload.objective_id),
+            jobId: strOrNull(payload.job_id),
+            at: now,
+          });
+        }
+      });
+
+      ws.once("close", () => {
+        if (socket === ws) socket = undefined;
+        if (disposed || signal.aborted) return;
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          connect();
+        }, retryDelayMs);
+        retryTimer.unref?.();
+        retryDelayMs = Math.min(15_000, retryDelayMs * 2);
+      });
+    };
+
+    connect();
+    return () => {
+      signal.removeEventListener("abort", onAbort);
+      cleanup();
+    };
   }
 }

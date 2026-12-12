@@ -365,6 +365,11 @@ export class ChannelRouter {
       (actor) =>
         this.options.platform.updateChannelAccountSettings(actor, req),
     );
+    if (!replayed && req.displayName !== undefined) {
+      await this.options.runtime
+        .syncConversationSessionTitle(updated.conversationId, updated.projectId)
+        .catch(() => {});
+    }
     if (!replayed && req.paused !== undefined) {
       if (req.paused) {
         this.disposeRuntimeListener(updated.accountId);
@@ -408,12 +413,15 @@ export class ChannelRouter {
     assertActive: () => void = () => {},
   ) {
     const req = channelAccountDeleteRequestSchema.parse(raw);
-    const { replayed, ...result } = await this.options.human.withSession(
+    const { replayed, conversationId, ...result } = await this.options.human.withSession(
       access,
       assertActive,
       (actor) => this.options.platform.deleteChannelAccount(actor, req),
     );
     if (replayed) return result;
+    await this.options.runtime
+      .syncConversationSessionTitle(conversationId)
+      .catch(() => {});
     this.pendingClaimCodes.delete(result.accountId);
     this.clearClaimHintsForAccount(result.accountId);
     this.disposeRuntimeListener(result.accountId);

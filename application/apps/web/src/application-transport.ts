@@ -38,13 +38,19 @@ import {
 import {
   workspaceChangeWithDomainsSchema,
   channelEventsScopeSchema,
+  monitorEventsScopeSchema,
   type ChannelEventsScope,
+  type MonitorEventsScope,
   type WorkspaceChange,
 } from "../../../packages/core/src/workspace-changes.js";
 import {
   channelLiveEventSchema,
   type ChannelLiveEvent,
 } from "../../../packages/core/src/channels.js";
+import {
+  monitorLiveEventSchema,
+  type MonitorLiveEvent,
+} from "../../../packages/core/src/monitor.js";
 import {
   runtimeStatusFrameSchema,
   type RuntimeStatusFrame,
@@ -826,6 +832,96 @@ export function subscribeChannelEvents(
         if (!parsed.success) {
           lifecycle.onError?.();
           return false;
+        }
+        update(parsed.data);
+        return true;
+      } catch {
+        lifecycle.onError?.();
+        return false;
+      }
+    },
+    onError: () => {
+      if (!closed) lifecycle.onError?.();
+    },
+    onDispose: () => {
+      closed = true;
+    },
+  });
+}
+
+export function subscribeMonitorEvents(
+  scope: MonitorEventsScope,
+  update: (event: MonitorLiveEvent) => void,
+  lifecycle: { onOpen?: () => void; onError?: () => void } = {},
+): () => void {
+  const owned = monitorEventsScopeSchema.parse(scope);
+  const bridge = window.morphzDesktop?.application;
+  let closed = false;
+  if (bridge) {
+    const id = crypto.randomUUID(),
+      expected = generation;
+    let retry: ReturnType<typeof setTimeout> | undefined,
+      delay = 1000;
+    const lost = () => {
+      if (!closed) lifecycle.onError?.();
+    };
+    const reconnect = () => {
+      lost();
+      if (closed || retry) return;
+      retry = setTimeout(() => {
+        retry = undefined;
+        if (!closed)
+          void bridge
+            .subscribe(id, owned, expected)
+            .catch(reconnect);
+      }, delay);
+      delay = Math.min(30_000, delay * 2);
+    };
+    const dispose = bridge.onStream((event) => {
+      if (event.id !== id || closed) return;
+      if (event.closed) reconnect();
+      else if (event.value) {
+        const parsed = monitorLiveEventSchema.safeParse(event.value);
+        if (!parsed.success) {
+          reconnect();
+          return;
+        }
+        delay = 1000;
+        if (parsed.data.type === "connected") {
+          lifecycle.onOpen?.();
+        }
+        update(parsed.data);
+      }
+    });
+    void bridge
+      .subscribe(id, owned, expected)
+      .then(() => {
+        if (!closed) lifecycle.onOpen?.();
+      })
+      .catch(reconnect);
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      bridge.unsubscribe(id);
+      dispose();
+    };
+  }
+  const url = `/api/platform/monitor/stream${owned.projectId ? `?projectId=${encodeURIComponent(owned.projectId)}` : ""}`;
+  return createWebEventSource({
+    url,
+    onOpen: () => {
+      if (!closed) lifecycle.onOpen?.();
+    },
+    onMessage: (event) => {
+      if (closed) return true;
+      try {
+        const parsed = monitorLiveEventSchema.safeParse(JSON.parse(event.data));
+        if (!parsed.success) {
+          lifecycle.onError?.();
+          return false;
+        }
+        if (parsed.data.type === "connected") {
+          lifecycle.onOpen?.();
         }
         update(parsed.data);
         return true;

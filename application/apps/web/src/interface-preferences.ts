@@ -17,6 +17,7 @@ export type InterfacePreferences = {
   butterflyScale: number;
   backdropIntensity: number;
   sendShortcut: "enter" | "mod-enter";
+  developerMode: boolean;
   sidebarApplications?: string[];
   sidebarExpandedApps?: Record<string, boolean>;
 };
@@ -96,6 +97,7 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
     butterflyScale,
     backdropIntensity,
     sendShortcut: p.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
+    developerMode: p.developerMode === true,
     ...(sidebarApplications !== undefined ? { sidebarApplications } : {}),
     ...(sidebarExpandedApps !== undefined ? { sidebarExpandedApps } : {}),
   };

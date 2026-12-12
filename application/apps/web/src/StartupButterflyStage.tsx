@@ -82,13 +82,9 @@ export function isLoopbackHost(
 }
 
 export function shouldShowImmediateSplash(
-  cloudMode?: "local" | "cloud" | null,
+  _cloudMode?: "local" | "cloud" | null,
 ): boolean {
-  if (typeof window === "undefined") return false;
-  if (window.morphzDesktop) {
-    return (cloudMode ?? readDesktopCloudModeHint()) === "cloud";
-  }
-  return true;
+  return typeof window !== "undefined";
 }
 
 type SplashPresenceEntry = {

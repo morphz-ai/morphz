@@ -616,10 +616,50 @@ async function exerciseAppViews(first: PlatformStore, second: PlatformStore) {
     ...launch,
     commandId: "app-view-reopen",
     state: {},
+    now: "2026-12-12T08:00:01.000Z",
   });
   assert.equal(reopened.id, opened.id);
   assert.equal(reopened.state.artifactId, "book-two");
   assert.equal(reopened.revision, 4);
+  assert.equal(reopened.createdAt, "2026-12-12T08:00:01.000Z");
+
+  // 已有未关闭窗口更新状态保留原 createdAt；新打开与关闭后再重开的窗口刷新 createdAt 以保持靠右顺序
+  const secondApp = await second.launchAppView(alice, {
+    commandId: "app-view-launch-writing",
+    projectId: "app-view-project",
+    appId: "morphz.writing",
+    packageVersion: "1.0.0",
+    state: {},
+    now: "2026-12-12T08:00:02.000Z",
+  });
+  const keepOrder = await second.launchAppView(alice, {
+    ...launch,
+    commandId: "app-view-keep-open-order",
+    state: { artifactId: "book-three" },
+    now: "2026-12-12T08:00:02.500Z",
+  });
+  assert.equal(keepOrder.createdAt, "2026-12-12T08:00:01.000Z");
+  assert.deepEqual(
+    (await first.listAppViews(alice)).map((view) => view.id),
+    [reopened.id, secondApp.id],
+  );
+  await second.changeAppView(alice, {
+    commandId: "app-view-close-first-for-reorder",
+    viewId: reopened.id,
+    expectedRevision: keepOrder.revision,
+    close: true,
+  });
+  const reopenedOnRight = await second.launchAppView(alice, {
+    ...launch,
+    commandId: "app-view-reopen-right",
+    state: {},
+    now: "2026-12-12T08:00:03.000Z",
+  });
+  assert.equal(reopenedOnRight.createdAt, "2026-12-12T08:00:03.000Z");
+  assert.deepEqual(
+    (await first.listAppViews(alice)).map((view) => view.id),
+    [secondApp.id, reopened.id],
+  );
 }
 
 test("Platform SQLite 应用窗口跨连接恢复、隔离、CAS 和幂等", async () => {

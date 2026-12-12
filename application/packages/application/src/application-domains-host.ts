@@ -1461,6 +1461,9 @@ export async function openApplicationDomainsHost(
       bindRuntime(runtime: RuntimeBridge, localFiles?: LocalFiles) {
         work.bindRetirementRuntime(runtime);
         runtime.bindMessageAttachments(contentMessageAttachments);
+        runtime.bindSessionTitleResolver((targets) =>
+          platform.resolveSessionDisplayTitles(tenantId, targets),
+        );
         runtime.bindPlatformInputAuthority(async (source) => {
           if (!(await humanIsCurrent(source.author)))
             throw new PlatformStorageError(
@@ -1860,6 +1863,7 @@ export async function openApplicationDomainsHost(
           activeAgent.runtime.bindPlatformSessionCandidates?.(undefined);
           activeAgent.runtime.bindPlatformAgentScope(undefined);
           activeAgent.runtime.bindMessageAttachments(undefined);
+          activeAgent.runtime.bindSessionTitleResolver(undefined);
           activeAgent = undefined;
         }
       },

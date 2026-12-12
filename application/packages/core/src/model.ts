@@ -49,6 +49,7 @@ import {
   objectsApplication,
   browserApplication,
   terminalApplication,
+  monitorApplication,
   scriptStudioApplication,
   writingApplication,
   readerApplication,
@@ -926,6 +927,11 @@ export function applicationFor(
     version === terminalApplication.version
   )
     return terminalApplication;
+  if (
+    applicationId === monitorApplication.id &&
+    version === monitorApplication.version
+  )
+    return monitorApplication;
   if (
     applicationId === readerApplication.id &&
     version === readerApplication.version

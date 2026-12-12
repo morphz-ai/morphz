@@ -268,6 +268,8 @@ export const applicationMethods = [
   "channels.login.cancel",
   "channels.deliveries.list",
   "channels.deliveries.retry",
+  "monitor.read",
+  "monitor.control",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

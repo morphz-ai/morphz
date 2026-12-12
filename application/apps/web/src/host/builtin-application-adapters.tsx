@@ -10,6 +10,7 @@ import { ScriptStudio, type ScriptComposeResult } from "../ScriptStudio.js";
 import { BrowserHost } from "../BrowserHost.js";
 import { WritingWorkspace } from "../features/writing/WritingWorkspace.js";
 import { Terminal } from "../features/terminal/Terminal.js";
+import { ActivityMonitor } from "../features/monitor/ActivityMonitor.js";
 import type { TerminalContext } from "../features/terminal/terminal-context.js";
 import { Reader, type ReadingCompose } from "../Reader.js";
 import type { ReadingContextChange } from "../ReadingContext.js";
@@ -117,6 +118,13 @@ export function createBuiltinApplicationAdapters({
         active={activeView}
         onNotice={onNotice}
         onContext={selected ? onTerminalContext : undefined}
+      />
+    ) : view === "monitor" ? (
+      <ActivityMonitor
+        client={client}
+        projectId={workspaceId}
+        active={activeView}
+        onNotice={onNotice}
       />
     ) : view === "writing" ? (
       <WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} />

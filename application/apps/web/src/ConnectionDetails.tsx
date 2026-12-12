@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw, Settings2 } from "lucide-react";
+import { ExternalLink, RefreshCw, Settings2 } from "lucide-react";
 import { ModelSettings } from "./ModelSettings.js";
 import type { WorkspaceClient } from "./client.js";
 import { RequestError } from "./client.js";
@@ -13,6 +13,7 @@ import {
   Field,
   FieldError,
   Input,
+  Switch,
 } from "./components/ui/index.js";
 export function ConnectionDetails({
   client,
@@ -69,6 +70,8 @@ export function ConnectionSettings({
   onModels,
   onBusy,
   embedded = false,
+  developerMode = false,
+  onDeveloperModeChange,
 }: {
   client: WorkspaceClient;
   onClose: () => void;
@@ -76,6 +79,8 @@ export function ConnectionSettings({
   onModels: () => void;
   onBusy: (busy: boolean) => void;
   embedded?: boolean;
+  developerMode?: boolean;
+  onDeveloperModeChange?: (enabled: boolean) => void;
 }) {
   const body = useRef<HTMLDivElement>(null);
   const runtime = client.boot!.runtime;
@@ -429,6 +434,58 @@ export function ConnectionSettings({
           })}
         </small>
       )}
+      {onDeveloperModeChange && (() => {
+        let dashboardUrl: string | null = null;
+        if (details?.state === "connected" && details.endpoint) {
+          try {
+            const parsed = new URL(details.endpoint);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+              dashboardUrl = parsed.origin;
+            }
+          } catch {
+            dashboardUrl = null;
+          }
+        }
+        return (
+          <div className="connection-developer mt-4 pt-3.5 border-t border-[var(--line)]">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-medium text-[var(--ink)]">
+                  开发者模式
+                </div>
+                <p className="muted text-[12px] m-0 mt-0.5">
+                  开启后可在浏览器中打开本机 Runtime Dashboard 调试面板。
+                </p>
+              </div>
+              <Switch
+                checked={Boolean(developerMode)}
+                onChange={(event) => onDeveloperModeChange(event.target.checked)}
+                aria-label="开发者模式"
+              />
+            </div>
+            {developerMode && client.online && dashboardUrl && (
+              <div className="mt-2.5">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="secondary-action"
+                  onClick={() => {
+                    if (window.morphzDesktop?.openExternal) {
+                      void window.morphzDesktop.openExternal(dashboardUrl);
+                    } else {
+                      window.open(dashboardUrl, "_blank", "noopener,noreferrer");
+                    }
+                  }}
+                >
+                  <ExternalLink size={14} aria-hidden="true" />
+                  打开 Runtime Dashboard
+                </Button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
   if (embedded) return bodyContent;
