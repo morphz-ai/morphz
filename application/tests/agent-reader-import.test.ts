@@ -7,6 +7,7 @@ import {
   writeFileSync,
   truncateSync,
   readFileSync,
+  statSync,
   symlinkSync,
   rmSync,
 } from "node:fs";
@@ -35,6 +36,43 @@ const invoke = (source: unknown) => ({
     operationId: "reader.import",
     parameters: { source },
   },
+});
+
+test("failed Agent fixture setup releases PostgreSQL before handing a fixture to the caller", async () => {
+  assert.ok(postgresUrl);
+  const schema = "failed_setup_" + randomUUID().replaceAll("-", "");
+  const directory = mkdtempSync(join(tmpdir(), "morphz-e2e-agent-setup-"));
+  const admin = new Pool({ connectionString: postgresUrl });
+  const connection = new URL(postgresUrl);
+  connection.searchParams.set("application_name", schema);
+  try {
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    await assert.rejects(
+      agentDomainFixture({
+        existingCenter: { directory, projectId: "missing-project" },
+        storage: {
+          platform: { kind: "postgres", schema, connectionString: connection.href },
+        },
+      }),
+      /项目不存在|无权访问/,
+    );
+    // Check only this fixture's sessions, not other tests sharing the server.
+    const deadline = Date.now() + 2000;
+    for (;;) {
+      const { rowCount } = await admin.query(
+        "SELECT 1 FROM pg_stat_activity WHERE application_name=$1 LIMIT 1",
+        [schema],
+      );
+      if (rowCount === 0) break;
+      assert.ok(Date.now() < deadline, "failed setup retained a database session");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(statSync(join(directory, "workspace.sqlite")).size > 0);
+  } finally {
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.end();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 for (const backend of ["sqlite", "postgres"] as const) {

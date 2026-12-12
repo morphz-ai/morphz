@@ -243,16 +243,29 @@ export async function agentDomainFixture(
   } as unknown as RuntimeBridge;
   const withHuman = <T>(work: (actor: PlatformActor) => Promise<T>) =>
     domains.work.authority.withSession(localAccess, () => {}, work);
-  await withHuman(async (actor) => {
-    if (existing) await domains.content.platform.getProject(actor, projectId);
-    else
-      await domains.work.service.createProject(actor, {
-        commandId: randomUUID(),
-        projectId,
-        title: "Agent 正式领域测试",
-      });
-  });
-  let bound = domains.bindRuntime(runtime);
+  // The caller cannot close the fixture until construction returns. Do not
+  // strand a PostgreSQL pool or a background worker on a failed binding.
+  let bound: ReturnType<typeof domains.bindRuntime>;
+  try {
+    await withHuman(async (actor) => {
+      if (existing) await domains.content.platform.getProject(actor, projectId);
+      else
+        await domains.work.service.createProject(actor, {
+          commandId: randomUUID(),
+          projectId,
+          title: "Agent 正式领域测试",
+        });
+    });
+    bound = domains.bindRuntime(runtime);
+  } catch (error) {
+    try {
+      await domains.close();
+    } finally {
+      transport.close();
+      if (!existing) rmSync(directory, { recursive: true, force: true });
+    }
+    throw error;
+  }
   const input = (
     ownerProjectId = projectId,
     text = "合成的已接收请求",
