@@ -1743,6 +1743,9 @@ function WorkspaceApp({
     entryKey: string;
   } | null>(null);
   const [manageApplicationsTrigger, setManageApplicationsTrigger] = useState(0);
+  const acknowledgeManageApplications = useCallback((trigger: number) => {
+    setManageApplicationsTrigger((current) => current === trigger ? 0 : current);
+  }, []);
   useEffect(() => {
     if (cognitiveGuiChoice?.scopeKey !== cognitiveChoiceScopeKey)
       setCognitiveGuiChoice(null);
@@ -4901,6 +4904,7 @@ function WorkspaceApp({
                 <ApplicationHost
                   toolbarTarget={toolbarTarget}
                   manageTrigger={manageApplicationsTrigger}
+                  onManageTriggered={acknowledgeManageApplications}
                   projectControls={
                     spaceKind(project) === "project" ? (
                       <ProjectMenu project={project} onAction={manageProject} />

@@ -116,6 +116,7 @@ export function ApplicationHost({
   toolbarTarget,
   projectControls,
   manageTrigger,
+  onManageTriggered,
   renderBuiltin,
   onOpenRecent,
   applicationDirectory,
@@ -143,6 +144,7 @@ export function ApplicationHost({
   toolbarTarget: HTMLElement | null;
   projectControls?: ReactNode;
   manageTrigger?: number;
+  onManageTriggered?: (trigger: number) => void;
   renderBuiltin: BuiltinApplicationRenderer;
   onOpenRecent: (entry: CatalogContentEntry) => void;
   applicationDirectory?: ApplicationPresentationDirectory;
@@ -200,8 +202,10 @@ export function ApplicationHost({
   useEffect(() => {
     if (manageTrigger && enabled && spaceKind(space) === "desk") {
       setManaging(true);
+      // Consume the request before a content visit disables or remounts the desk.
+      onManageTriggered?.(manageTrigger);
     }
-  }, [manageTrigger, enabled, space.id]);
+  }, [manageTrigger, enabled, space.id, onManageTriggered]);
   const launching = useRef(false);
   const closing = useRef(new Set<string>());
   const [closingIds, setClosingIds] = useState<ReadonlySet<string>>(

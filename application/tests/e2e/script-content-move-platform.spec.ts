@@ -1,3 +1,4 @@
+import { openWorkspaceDesk } from "../interaction-helpers.js";
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import {
@@ -11,10 +12,7 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
   const title = `TEST 剧本归属 ${randomUUID().slice(0, 8)}`;
   const projectTitle = `TEST 剧本项目 ${randomUUID().slice(0, 8)}`;
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -59,10 +57,7 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
   expect(after[0]!.projectId).not.toBe(before!.projectId);
 
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   const recent = page.getByRole("list", { name: "最近打开的内容" });
   const continued = recent.getByRole("button", { name: `继续打开：${title}` });
@@ -76,6 +71,7 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
     "title", `${title} · 归属项目：${projectTitle}`,
   );
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "管理应用" })).toBeHidden();
   await page
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })
