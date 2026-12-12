@@ -102,6 +102,33 @@ export async function openSalesView(controller, fixture, narrow) {
     await verify(/销售表/, "browser");
   }
   const button = (name) => tile.getByRole("button", { name, exact: true });
+  async function typeTitle(value) {
+    await expect(tile.locator("img")).toHaveAttribute("alt", /月报验收/);
+    await button("切到前台").click({ timeout: 5000 });
+    const picture = tile.locator("img[tabindex]");
+    await expect(picture).toBeVisible({ timeout: 5000 });
+    const point = await picture.evaluate((img) => {
+      const { width, height } = img.getBoundingClientRect();
+      const k = Math.min(width / img.naturalWidth, height / img.naturalHeight);
+      // The disposable AppKit test window has a fixed 456 × 172 point content area.
+      return {
+        x: width / 2,
+        y:
+          (height + img.naturalHeight * k) / 2 -
+          (136 * img.naturalWidth * k) / 456,
+      };
+    });
+    await picture.click({ position: point, timeout: 5000 });
+    await button("全选").click({ timeout: 5000 });
+    await tile.getByRole("textbox", { name: "向所选窗口输入" }).fill(value);
+    await button("输入文字").click({ timeout: 5000 });
+    // Focus, selection and cursor blinks can each change a JPEG before the
+    // edit reaches AppKit. Its window title reflects the actual edited field.
+    await expect(picture).toHaveAttribute("alt", "Morphz 月报验收 · " + value, {
+      timeout: 6500,
+    });
+    await picture.evaluate((img) => img.decode());
+  }
   async function takeover(edit) {
     await verify(/月报验收/, "native");
     await button("接管").click({ timeout: 5000 });
@@ -112,7 +139,7 @@ export async function openSalesView(controller, fixture, narrow) {
         .getAttribute("src")
         .then((value) => value ?? "");
     const before = await frame();
-    await edit();
+    await edit(typeTitle);
     await expect
       .poll(
         async () => {

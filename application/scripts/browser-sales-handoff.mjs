@@ -18,6 +18,11 @@ import {
 } from "../tests/profile-actual-transport-fixture.ts";
 
 const filesOnly = process.argv.includes("--files");
+const operatorInput = process.argv.includes("--operator-input");
+assert.ok(
+  !operatorInput || (!filesOnly && process.argv.includes("--ui")),
+  "--operator-input requires --ui and the dedicated AppKit window",
+);
 const computerEdge = filesOnly ? undefined : process.env.MZ_TEST_COMPUTER_EDGE;
 assert.ok(
   filesOnly || computerEdge?.endsWith("/morphz-edge"),
@@ -119,7 +124,7 @@ try {
   async function prepareDocument() {
     const status = await step("computer_use", { action: "status" });
     assert.ok(status.accessibility && status.screen_capture && !status.locked);
-    child = spawn(executable, [], {
+    child = spawn(executable, operatorInput ? ["--operator-input"] : [], {
       cwd: workspace,
       stdio: ["pipe", "pipe", "inherit"],
     });
@@ -150,10 +155,10 @@ try {
     assert.equal(Number(window.split("-")[1]), child.pid);
     const computer = (action, params = {}) =>
       step("computer_use", { action, window, ...params });
-    const inspect = async () => {
+    const inspect = async (afterTakeover = false) => {
       const observation = await computer("observe");
       assert.equal(observation.source.window, window);
-      assert.ok(!observation.foreground);
+      if (!afterTakeover || !operatorInput) assert.ok(!observation.foreground);
       return observation;
     };
     function field(r, name) {
@@ -178,9 +183,15 @@ try {
         text: "12 月销售额为 " + total,
       });
       assert.ok(set.delivered);
-      async function changeTitle() {
+      async function changeTitle(typeThroughViewer) {
         child.stdin.write("check\n");
         assert.equal(await line(), "state/1/0/0");
+        if (operatorInput) {
+          await typeThroughViewer("十二月销售简报");
+          assert.equal(await line(), "typed title");
+          console.log("PASS operator input reached the AppKit title field");
+          return;
+        }
         child.stdin.write("edit\n");
         assert.equal(await line(), "state/1/1/0");
       }
@@ -208,12 +219,12 @@ try {
           await operator({ action: "close", viewer });
         }
       }
-      const after = await inspect();
+      const after = await inspect(true);
       assert.notEqual(after.frame, before.frame);
       const saved = await computer("press", field(after, "保存文稿"));
       assert.ok(saved.delivered);
       assert.equal(await line(), "saved");
-      await inspect();
+      await inspect(true);
       await computer("release");
     };
   }

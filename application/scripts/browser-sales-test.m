@@ -1,16 +1,27 @@
-// A background-only AppKit test window. No global input, user files or clipboard.
+// Background-only unless the operator test explicitly requests activation.
+// No global input, user files or clipboard.
 #import <AppKit/AppKit.h>
 #import <libproc.h>
 #import <unistd.h>
 
 static NSWindow *window;
 static NSTextField *titleField, *bodyField;
+static BOOL operatorInput;
 
-@interface TestDocument : NSObject
+@interface TestDocument : NSObject <NSTextFieldDelegate>
 @end
 
 @implementation TestDocument
+- (void)controlTextDidChange:(NSNotification *)note {
+    if (operatorInput && note.object == titleField && NSApp.active &&
+        [titleField.currentEditor.string isEqual:@"十二月销售简报"]) {
+        window.title = [@"Morphz 月报验收 · " stringByAppendingString:titleField.currentEditor.string];
+        puts("typed title");
+        fflush(stdout);
+    }
+}
 - (void)save:(id)sender {
+    [window makeFirstResponder:nil];
     NSString *text = [NSString stringWithFormat:@"%@\n%@\n", titleField.stringValue, bodyField.stringValue];
     BOOL ok = [text writeToFile:@"preview.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
     puts(ok ? "saved" : "write failed");
@@ -38,6 +49,14 @@ static void boot(void) {
     titleField = field(@"标题", @"待确认", 120);
     bodyField = field(@"正文", @"空白", 72);
     document = [TestDocument new];
+    titleField.delegate = document;
+    if (operatorInput) {
+        NSMenu *menu = [NSMenu new];
+        NSMenuItem *edit = [menu addItemWithTitle:@"编辑" action:nil keyEquivalent:@""];
+        edit.submenu = [[NSMenu alloc] initWithTitle:@"编辑"];
+        [edit.submenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+        NSApp.mainMenu = menu;
+    }
     NSButton *save = [NSButton buttonWithTitle:@"保存文稿" target:document action:@selector(save:)];
     save.frame = NSMakeRect(325,22,100,38);
     [window.contentView addSubview:save];
@@ -55,7 +74,7 @@ static void boot(void) {
         while (fgets(buf, sizeof(buf), stdin)) {
             BOOL edit = !strcmp(buf, "edit\n");
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (edit) titleField.stringValue = @"十二月销售简报";
+                if (edit && !operatorInput) titleField.stringValue = @"十二月销售简报";
                 printf("state/%d/%d/%d\n", [bodyField.stringValue isEqual:@"12 月销售额为 126"],
                        [titleField.stringValue isEqual:@"十二月销售简报"], [NSApp isActive]);
                 fflush(stdout);
@@ -65,10 +84,11 @@ static void boot(void) {
     });
 }
 
-int main(void) {
+int main(int argc, const char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        operatorInput = argc==2 && !strcmp(argv[1],"--operator-input");
+        [NSApp setActivationPolicy:operatorInput ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyProhibited];
         dispatch_async(dispatch_get_main_queue(), ^{ boot(); });
         [NSApp run];
         return 0;
