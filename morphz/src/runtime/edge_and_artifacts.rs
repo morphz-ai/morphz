@@ -527,10 +527,15 @@ impl MorphzRuntime {
         token_hash: &str,
         expires_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Option<ExecutionNodeRecord>, RuntimeError> {
-        self.inner
+        let node = self
+            .inner
             .store
             .issue_execution_node_connection_token(node_id, token_hash, expires_at)
-            .await
+            .await?;
+        if node.is_some() {
+            self.computer().relay.invalidate(node_id);
+        }
+        Ok(node)
     }
 
     pub async fn authenticate_execution_node(
@@ -583,10 +588,15 @@ impl MorphzRuntime {
         owner_principal_id: &str,
         expected_revision: u64,
     ) -> Result<Option<ExecutionNodeRecord>, RuntimeError> {
-        self.inner
+        let node = self
+            .inner
             .store
             .revoke_execution_node(node_id, owner_principal_id, expected_revision)
-            .await
+            .await?;
+        if node.is_some() {
+            self.computer().relay.invalidate(node_id);
+        }
+        Ok(node)
     }
 
     pub async fn rotate_execution_node_key(
@@ -596,7 +606,8 @@ impl MorphzRuntime {
         device_key_fingerprint: &str,
         device_public_key: &str,
     ) -> Result<ExecutionNodeMutation, RuntimeError> {
-        self.inner
+        let result = self
+            .inner
             .store
             .rotate_execution_node_key(
                 node_id,
@@ -604,7 +615,11 @@ impl MorphzRuntime {
                 device_key_fingerprint,
                 device_public_key,
             )
-            .await
+            .await?;
+        if matches!(result, ExecutionNodeMutation::Updated(_)) {
+            self.computer().relay.invalidate(node_id);
+        }
+        Ok(result)
     }
 
     pub async fn claim_edge_command(

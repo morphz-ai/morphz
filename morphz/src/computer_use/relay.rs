@@ -33,6 +33,7 @@ struct Waiting {
 pub(crate) struct Relay {
     connections: Mutex<HashMap<String, mpsc::Sender<Packet>>>,
     waiting: Mutex<HashMap<String, Waiting>>,
+    connected: tokio::sync::Notify,
 }
 
 struct Pending<'a>(&'a Relay, String);
@@ -55,8 +56,42 @@ impl Relay {
             return Err("computer relay is busy".into());
         }
         let (tx, rx) = mpsc::channel(8);
-        connections.insert(node.to_string(), tx);
+        if connections.insert(node.to_string(), tx).is_some() {
+            self.cancel_pending(node);
+        }
+        self.connected.notify_waiters();
         Ok(rx)
+    }
+
+    // A node has exactly one current connection credential. Retire its
+    // stream at rotation, not on the next input (which could be minutes later).
+    pub(crate) fn invalidate(&self, node: &str) {
+        if let Ok(mut connections) = self.connections.lock() {
+            connections.remove(node);
+            self.cancel_pending(node);
+        }
+    }
+
+    fn cancel_pending(&self, node: &str) {
+        if let Ok(mut waiting) = self.waiting.lock() {
+            waiting.retain(|_, item| item.node != node);
+        }
+    }
+
+    async fn ready(&self, node: &str) -> Result<()> {
+        loop {
+            let connected = self.connected.notified();
+            if self
+                .connections
+                .lock()
+                .map_err(|_| "connection registry unavailable")?
+                .get(node)
+                .is_some_and(|tx| !tx.is_closed())
+            {
+                return Ok(());
+            }
+            connected.await;
+        }
     }
 
     pub(crate) fn waiting(&self, node: &str, id: &str) -> bool {
@@ -72,16 +107,24 @@ impl Relay {
         window: String,
         command: Control,
     ) -> Result<Value> {
-        let connection = self
-            .connections
-            .lock()
-            .map_err(|_| "connection registry unavailable")?
-            .get(node)
-            .cloned()
-            .ok_or("computer node is not connected")?;
+        // Only a new, passive view may wait for a channel. Never queue
+        // a click, takeover or handback for a future connection.
+        if matches!(command, Control::View { key: None, .. }) {
+            tokio::time::timeout(Duration::from_secs(2), self.ready(node))
+                .await
+                .map_err(|_| "computer node is not connected")??;
+        }
         let id = nonce()?;
         let (tx, rx) = oneshot::channel();
+        let _guard = Pending(self, id.clone());
         {
+            let connections = self
+                .connections
+                .lock()
+                .map_err(|_| "connection registry unavailable")?;
+            let connection = connections
+                .get(node)
+                .ok_or("computer node is not connected")?;
             let mut replies = self.waiting.lock().map_err(|_| "relay unavailable")?;
             if replies.len() >= 128 {
                 return Err("computer relay is busy".into());
@@ -93,16 +136,15 @@ impl Relay {
                     reply: tx,
                 },
             );
+            connection
+                .try_send(Packet {
+                    id,
+                    work,
+                    window,
+                    command,
+                })
+                .map_err(|_| "computer node busy or offline")?;
         }
-        let _guard = Pending(self, id.clone());
-        connection
-            .try_send(Packet {
-                id,
-                work,
-                window,
-                command,
-            })
-            .map_err(|_| "computer node busy or offline")?;
         let reply = tokio::time::timeout(Duration::from_secs(6), rx)
             .await
             .map_err(|_| "computer result unknown; do not replay input")??;
@@ -126,6 +168,58 @@ impl Relay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn rotation_drops_old_stream_and_never_resubmits_pending_control() {
+        let relay = Relay::default();
+        let who = crate::computer_use::tests::owner();
+        let mut old = relay.connect("mac").unwrap();
+        let take = || {
+            relay.send(
+                "mac",
+                who.clone(),
+                "win".into(),
+                Control::Take {
+                    epoch: "epoch".into(),
+                },
+            )
+        };
+        let (res, ()) = tokio::join!(take(), async {
+            let id = old.recv().await.unwrap().id;
+            relay.invalidate("mac");
+            assert!(old.recv().await.is_none());
+            assert!(!relay.waiting("mac", &id));
+        });
+        assert!(res.is_err());
+        assert!(take().await.is_err());
+
+        let initial = relay.send(
+            "mac",
+            who,
+            "win".into(),
+            Control::View {
+                key: None,
+                thumbnail: true,
+            },
+        );
+        let (res, ()) = tokio::join!(initial, async {
+            tokio::task::yield_now().await;
+            let mut current = relay.connect("mac").unwrap();
+            let packet = current.recv().await.unwrap();
+            assert!(matches!(packet.command, Control::View { .. }));
+            assert!(current.try_recv().is_err());
+            relay
+                .answer(
+                    "mac",
+                    Reply {
+                        id: packet.id,
+                        result: Ok(Value::Bool(true)),
+                    },
+                )
+                .unwrap();
+        });
+        assert_eq!(res.unwrap(), Value::Bool(true));
+    }
+
     #[tokio::test]
     async fn reply_bound_to_authenticated_node_and_removed_on_cancel() {
         let relay = Relay::default();

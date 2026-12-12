@@ -150,6 +150,27 @@ async fn same_window_one_owner_single_use_and_scoped_view() {
 }
 
 #[tokio::test]
+async fn failed_initial_observation_does_not_reserve_a_window() {
+    let host = Computer::testing(|args| {
+        if args.get("cursor").is_some() {
+            Err("window unavailable".into())
+        } else {
+            fixture(args)
+        }
+    });
+    let mut next = owner();
+    assert!(host
+        .agent(
+            next.clone(),
+            Action::Observe(WINDOW.into(), Some("0.1".into()))
+        )
+        .await
+        .is_err());
+    next.owner.thread = "another-thread".into();
+    assert!(host.agent(next, observe()).await.is_ok());
+}
+
+#[tokio::test]
 async fn takeover_fences_agent_view_input_and_replay_until_fresh_observation() {
     let host = Computer::testing(fixture);
     let who = owner();

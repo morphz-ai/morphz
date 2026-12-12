@@ -131,6 +131,9 @@ impl Window {
     }
 
     fn switch(&mut self, driver: Driver) -> Result<()> {
+        if matches!(driver, Driver::Stopped) {
+            self.claim = None;
+        }
         self.driver = driver;
         self.updated = Instant::now();
         self.agent_frame = None;
@@ -225,9 +228,9 @@ impl Computer {
             .map_err(|_| "window registry unavailable")?;
         live.retain(|_, lane| {
             Arc::strong_count(lane) > 1
-                || lane
-                    .try_lock()
-                    .map_or(true, |state| state.updated.elapsed() < SESSION)
+                || lane.try_lock().map_or(true, |state| {
+                    !state.jobs.is_empty() && state.updated.elapsed() < SESSION
+                })
         });
         if let Some(lane) = live.get(window) {
             return Ok(lane.clone());
