@@ -10,11 +10,15 @@ import {
 } from "./driver.js";
 import { extensionBinding } from "../../packages/core/src/browser-extension.ts";
 import { nativeLink } from "./native.js";
+import {
+  enqueueAccess,
+  pendingAccess,
+  dismissAccess,
+} from "./access-requests.js";
 const db = chrome.storage.session,
   local = chrome.storage.local;
 const access = (key) => db.get(key).then((x) => x[key]);
 const active = new Map();
-const opKey = "pending-site";
 const profile = navigator.locks.request("morphz:profile", async () => {
   const { id } = await local.get("id");
   if (id) return id;
@@ -48,16 +52,29 @@ async function workspace(tab) {
   });
   if (read?.result) return extensionBinding.parse(JSON.parse(read.result));
 }
+function connectorAddress({ base, key }) {
+  return (
+    base + "/browser-connector.html#id=" + chrome.runtime.id + "&key=" + key
+  );
+}
+async function isConnector(tabId, ticket) {
+  // activeTab belongs to the conversation, not the pinned connector. The
+  // release manifest deliberately doesn't request access to every tab's URL.
+  const frame = await chrome.webNavigation
+    .getFrame({ tabId, frameId: 0 })
+    .catch(() => null);
+  return !!ticket && frame?.url === connectorAddress(ticket);
+}
 async function pair(tab) {
   const value = await workspace(tab);
   if (!value) throw new Error("请先在 Morphz 打开已连接当前浏览器的对话。");
   const provider = value.binding.node_id;
   const previous = await access("node:" + provider);
   if (previous) {
-    const existing = await chrome.tabs.get(previous).catch(() => null);
+    const ticket = await access("connector:" + previous);
     if (
-      existing &&
-      existing.url?.startsWith(origin(tab.url) + "/browser-connector.html#")
+      ticket?.base === origin(tab.url) &&
+      (await isConnector(previous, ticket))
     ) {
       await chrome.tabs.update(previous, { active: true });
       return;
@@ -70,8 +87,7 @@ async function pair(tab) {
     pinned: true,
   });
   const base = origin(tab.url);
-  const addr =
-    base + "/browser-connector.html#id=" + chrome.runtime.id + "&key=" + key;
+  const addr = connectorAddress({ base, key });
   await db.set({
     ["connector:" + page.id]: { key, base, value },
     ["node:" + provider]: page.id,
@@ -88,30 +104,28 @@ async function forget(tabId, close) {
   if ((await access("node:" + node)) === tabId) {
     await db.remove("node:" + node);
     if ((await access("current")) === node) await db.remove("current");
-    active.get(node)?.disconnect();
-    disconnect(node);
+    const owner = active.get(node);
+    if (owner?.tabId === tabId) owner.close();
   }
-  if (close) {
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (tab?.url?.startsWith(known.base + "/browser-connector.html#"))
-      await chrome.tabs.remove(tabId);
-  }
+  if (close && (await isConnector(tabId, known)))
+    await chrome.tabs.remove(tabId);
 }
 chrome.tabs.onRemoved.addListener((id) => void forget(id, false));
 
 export function serve(port, provider, identity, center) {
   const jobs = new Map();
   let live = true;
-  port.onDisconnect.addListener(() => {
+  function cleanup() {
     if (!live) return;
     live = false;
     for (const v of jobs.values()) v.close.abort();
     jobs.clear();
-    if (active.get(provider) === port) {
+    if (active.get(provider)?.port === port) {
       active.delete(provider);
       disconnect(provider);
     }
-  });
+  }
+  port.onDisconnect.addListener(cleanup);
   port.onMessage.addListener((msg) => {
     if (!live) return;
     if (msg?.ready) {
@@ -176,15 +190,14 @@ export function serve(port, provider, identity, center) {
           ? await viewTab(request, controller.signal)
           : await dispatch(request, await profile, stream, controller);
         if (
+          live &&
+          identity.active() &&
           ["grant_required", "download_grant_required"].includes(result.reason)
         ) {
-          await db.set({
-            [opKey]: {
-              site: request.task.site,
-              download: result.reason === "download_grant_required",
-            },
-          });
-          await chrome.action.setBadgeText({ text: "!" });
+          await enqueueAccess(
+            request.task.site,
+            result.reason === "download_grant_required",
+          );
         }
       } catch {
         result = { rejected: true, reason: "invalid_or_unavailable" };
@@ -194,6 +207,11 @@ export function serve(port, provider, identity, center) {
       if (live && identity.active()) port.postMessage({ id, result });
     })();
   });
+  // Calling disconnect() notifies the other end only.
+  return () => {
+    cleanup();
+    port.disconnect();
+  };
 }
 chrome.runtime.onConnectExternal.addListener((port) => {
   const sender = port.sender,
@@ -223,14 +241,18 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       active.has(target)
     )
       throw new Error();
-    active.set(target, port);
-    serve(
+    const close = serve(
       port,
       target,
-      { active: () => active.get(target) === port },
+      { active: () => active.get(target)?.port === port },
       ticket.base,
     );
-    port.postMessage(ticket.value);
+    active.set(target, { port, close, tabId: tab.id });
+    try {
+      port.postMessage(ticket.value);
+    } catch {
+      close();
+    }
   })().catch(() => port.disconnect());
 });
 const mac = nativeLink(profile, serve, disconnect);
@@ -273,7 +295,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           page: p && { status: p.controller, reason: p.reason },
           site,
           permitted: site && !center && (await allowed(site)),
-          pending: await access(opKey),
+          pending: await pendingAccess(),
         };
       case "pair":
         return pair(tab);
@@ -281,9 +303,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (connector) return forget(connector, true);
         break;
       case "clear":
-        await db.remove(opKey);
-        await chrome.action.setBadgeText({ text: "" });
-        return;
+        return dismissAccess(msg.requestId);
       case "offer":
         if (!center && target && active.has(target))
           return offer(tab.id, target, site);

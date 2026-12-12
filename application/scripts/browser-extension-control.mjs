@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
+import { checkPopupPermissions } from "./browser-extension-access.mjs";
 
 const path = resolve("dist/browser-extension-qa");
 const root = mkdtempSync(join(tmpdir(), "browser-extension-controls-"));
@@ -200,6 +201,17 @@ try {
     { frame: frames.frames[0] },
   );
   assert.equal(sub.elements?.[0]?.label, "Detail", JSON.stringify(sub));
+  await checkPopupPermissions({
+    context,
+    worker,
+    owner,
+    site,
+    engine,
+    tab,
+    download: { type: "download", ...(await controls("CSV")) },
+    addr,
+  });
+  assert.equal(downloads, 0, "permission request cannot trigger a download");
   const file = await run(
     { type: "download", ...(await controls("CSV")) },
     { mode: "download" },
@@ -258,12 +270,25 @@ try {
     engine,
     "frame, download without read, duplicate job, human handback, trusted click, simulated user detach, no reattach",
   );
+  const renew = async (value, seconds) =>
+    worker.evaluate(
+      ({ url, value, seconds }) =>
+        chrome.cookies.set({
+          url,
+          name: "session",
+          value,
+          expirationDate: Math.floor(Date.now() / 1000) + seconds,
+        }),
+      { url: site + "/", value, seconds },
+    );
+  await renew("A", 120);
   tab = await open();
   await controls("Save");
-  await worker.evaluate(
-    (url) => chrome.cookies.set({ url, name: "session", value: "B" }),
-    site + "/",
-  );
+  const prior = addr.epoch;
+  await renew("A", 200);
+  await controls("Save");
+  assert.equal(addr.epoch, prior, "same account renewal kept control");
+  await renew("B", 200);
   await expect
     .poll(() =>
       worker.evaluate((t) => qa.forTab(t).then((p) => p?.reason), tab),
@@ -273,7 +298,11 @@ try {
     (await run({ type: "snapshot" })).reason,
     "page_or_control_changed",
   );
-  console.log("PASS", engine, "account changed");
+  console.log(
+    "PASS",
+    engine,
+    "same cookie renewed, changed account pauses control",
+  );
   tab = await open();
   const selection = await controls("Save");
   await worker.evaluate(() => qa.revokeOrigin("http://127.0.0.1/*"));

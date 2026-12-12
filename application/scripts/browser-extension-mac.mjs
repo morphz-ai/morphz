@@ -290,18 +290,22 @@ try {
           rect.width / box.width,
           rect.height / box.height,
         );
-        // Click the actual pixels and type through the operator form.
+        // No artificial frame wait between clicking the box and typing.
         await img.click({
           position: {
             x: (rect.width - box.width * scale) / 2 + box.x * scale,
             y: (rect.height - box.height * scale) / 2 + box.y * scale,
           },
         });
+        await tile.page().keyboard.type("morphz46");
+        await expect(task(2).locator("input")).toHaveValue("morphz46");
+        await expect(tile.getByText("由我控制")).toBeVisible();
         await expect
           .poll(() => task(2).evaluate(() => document.activeElement.tagName), {
             timeout: 5500,
           })
           .toBe("INPUT");
+        await tile.getByRole("button", { name: "全选", exact: true }).click();
         await tile.getByRole("textbox").fill("已核对 46 份");
         await tile
           .getByRole("button", { name: "输入文字", exact: true })

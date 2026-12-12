@@ -307,6 +307,29 @@ try {
     connector.getByRole("heading", { name: "浏览器工作区已连接" }),
   ).toBeVisible({ timeout: 13000 });
   console.log("connected");
+  if (!model && !parallel) {
+    // An explicit popup disconnect only notifies the connector end. Reopen
+    // immediately, without allowing MV3 to restart and hide stale registrations.
+    await front.bringToFront();
+    const toggle = await openPopup();
+    const closed = connector.waitForEvent("close", { timeout: 6000 });
+    await toggle.getByRole("button", { name: "断开工作区" }).click();
+    await closed;
+    const reconnect = toggle.getByRole("button", { name: "连接浏览器工作区" });
+    await expect(reconnect).toBeVisible({ timeout: 6000 });
+    const replacement = context.waitForEvent("page", { timeout: 6000 });
+    await reconnect.click();
+    connector = await replacement;
+    await expect(
+      connector.getByRole("heading", { name: "浏览器工作区已连接" }),
+    ).toBeVisible({ timeout: 13000 });
+    assert.equal(service, context.serviceWorkers()[0]);
+    console.log(
+      "PASS",
+      engine,
+      "disconnect and immediately reconnect same workspace",
+    );
+  }
   const nodes = fixture.sql(
     "SELECT capabilities_json FROM execution_targets WHERE id LIKE 'browser-edge-%'",
   );

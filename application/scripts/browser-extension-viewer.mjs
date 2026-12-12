@@ -77,7 +77,7 @@ try {
         },
         { epoch, pageId },
       );
-    return { view, fill, tab, page, owner };
+    return { view, fill, tab, page, owner, call };
   };
   const lanes = await Promise.all([1, 2, 3, 4].map(open));
   const [a, b, c, d] = lanes;
@@ -121,6 +121,19 @@ try {
   click.frame = (await a.view({ action: "view", key })).frame;
   assert.ok((await a.view(click)).delivered);
   await assert.rejects(a.view(click));
+  const beforeBlur = await a.view({ action: "view", key });
+  await a.page.locator("button").focus();
+  await assert.rejects(
+    a.view({
+      action: "input",
+      key,
+      sequence: 2,
+      frame: beforeBlur.frame,
+      input: { action: "type", text: "不可转投" },
+    }),
+  );
+  assert.equal(await a.page.locator("input").inputValue(), "");
+  await a.page.locator("input").focus();
   const again = await a.view({ action: "view", key });
   assert.ok(
     (
@@ -145,6 +158,29 @@ try {
     "stopped",
   );
   await assert.rejects(b.view({ action: "view" }));
+  assert.equal(await worker.evaluate((id) => qa.forTab(id), b.tab), null);
+  assert.equal((await b.fill()).reason, "page_unavailable");
+  await b.page.locator("input").click();
+  await b.page.locator("input").fill("停止后保留的内容");
+  assert.equal((await b.call({ type: "pages" })).pages.length, 0);
+  await worker.evaluate(({ tab, site }) => qa.offer(tab, "test", site), {
+    tab: b.tab,
+    site,
+  });
+  const { handoff } = await b.call({ type: "pages" });
+  const claimed = await b.call({ type: "claim", handoff });
+  assert.equal(claimed.page?.original, true, JSON.stringify(claimed));
+  assert.equal(await b.page.locator("input").inputValue(), "停止后保留的内容");
+  assert.equal(
+    (await b.call({ type: "claim", handoff })).reason,
+    "handoff_expired",
+  );
+  assert.equal((await b.fill()).reason, "page_unavailable");
+  console.log(
+    "PASS",
+    channel,
+    "remote stop retained tab and text; only a fresh explicit offer reclaimed it",
+  );
   await worker.evaluate((tab) => qa.detach(tab), c.tab);
   await assert.rejects(c.view({ action: "view" }));
   assert.equal((await d.fill()).filled, true);

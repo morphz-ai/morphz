@@ -94,9 +94,11 @@ export function listenComputerGestures(
   };
   let generation = 0;
   let sending: Promise<boolean> | undefined;
+  let pendingText: Extract<ComputerInput, { action: "type" }> | undefined;
   const cancel = () => {
     ++generation;
     sending = undefined;
+    pendingText = undefined;
     clearHover();
     clearTap();
     active = undefined;
@@ -121,6 +123,22 @@ export function listenComputerGestures(
       began = host.performance.now();
     const prior = sending;
     if (prior && input.action === "hover") return;
+    // A flushed click may still be changing focus. Combine only adjacent,
+    // unsent characters within this gesture chain. Never edit an in-flight input.
+    if (
+      prior &&
+      input.action === "type" &&
+      pendingText &&
+      pendingText.text.length + input.text.length <= 256
+    ) {
+      pendingText.text += input.text;
+      return;
+    }
+    pendingText = prior && input.action === "type" ? input : undefined;
+    const deliver = () => {
+      if (pendingText === input) pendingText = undefined;
+      return submit(input, frame);
+    };
     const delivery = prior
       ? prior.then((ok) =>
           ok &&
@@ -129,13 +147,16 @@ export function listenComputerGestures(
           !img.ownerDocument.hidden &&
           !!current() &&
           host.performance.now() - began < 500
-            ? submit(input, frame)
+            ? deliver()
             : false,
         )
-      : submit(input, frame);
+      : deliver();
     sending = delivery;
     void delivery.finally(() => {
-      if (sending === delivery) sending = undefined;
+      if (sending === delivery) {
+        sending = undefined;
+        pendingText = undefined;
+      }
     });
   };
   const click = () => {

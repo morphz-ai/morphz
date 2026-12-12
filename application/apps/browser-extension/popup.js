@@ -3,16 +3,17 @@
   const actions = $("nav");
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   let stopped = false;
-  async function message(type, code) {
+  async function message(type, code, requestId) {
     const reply = await chrome.runtime.sendMessage({
       type,
       tab: tab?.id,
       code,
+      requestId,
     });
     if (!reply?.ok) throw new Error(reply?.error || "浏览器连接已断开。");
     return reply.data;
   }
-  function action(text, fn, style = "") {
+  function action(text, fn, style = "", container = actions) {
     const b = document.createElement("button");
     b.textContent = text;
     b.className = style;
@@ -28,26 +29,34 @@
         stopped = false;
       }
     });
-    actions.append(b);
+    container.append(b);
   }
   function warn(e) {
     $("output").textContent = e.message?.slice(0, 140) || "请重新连接网站。";
   }
-  function permit(site, downloads = false) {
+  function permit(site, request) {
     const url = new URL(site);
     const name = url.host;
+    const downloads = request?.download;
     action(
       downloads ? "允许跟踪下载" : "允许访问 " + name,
       async () => {
-        const ok = await chrome.permissions.request({
-          origins: [url.protocol + "//" + url.hostname + "/*"],
-          permissions: downloads ? ["downloads", "cookies"] : ["cookies"],
-        });
+        const ok = await chrome.permissions.request(
+          downloads
+            ? {
+                permissions: ["downloads"],
+              }
+            : {
+                origins: [url.protocol + "//" + url.hostname + "/*"],
+                permissions: ["cookies"],
+              },
+        );
         if (!ok) throw new Error("未更改当前权限。");
-        await message("clear");
+        if (request) await message("clear", undefined, request.id);
         $("output").textContent = "已授权。请重试刚才的任务。";
       },
       "primary",
+      request ? $("#access nav") : actions,
     );
   }
   async function refresh() {
@@ -64,6 +73,23 @@
       mac,
     } = state;
     actions.replaceChildren();
+    $("#access").hidden = !pending;
+    $("#access nav").replaceChildren();
+    if (pending) {
+      const title = pending.download ? "下载权限" : "网站权限";
+      $("#access-title").textContent =
+        pending.count > 1 ? title + " · " + pending.count + " 项待处理" : title;
+      $("#access p").textContent = pending.download
+        ? "查看浏览器的下载状态和文件名。文件内容仍需单独授权。"
+        : "允许 Morphz 读取该网站的页面、填写内容并识别登录变化。";
+      permit(pending.site, pending);
+      action(
+        "暂不授权",
+        () => message("clear", undefined, pending.id),
+        "subtle",
+        $("#access nav"),
+      );
+    }
     $("#mac").hidden = !navigator.platform.startsWith("Mac");
     $("summary").textContent = mac.paired
       ? mac.connected
@@ -107,15 +133,6 @@
           "primary",
         );
       action("停止协助并保留页面", () => message("stop"));
-    } else if (pending) {
-      label(
-        pending.download ? "查看本次下载" : "需要网站权限",
-        pending.download
-          ? "允许读取下载状态和文件名。不会因此读取文件内容。"
-          : "Morphz 需要在该网站读取页面、填写内容并识别登录变化。",
-      );
-      permit(pending.site, pending.download);
-      action("暂不授权", () => message("clear"));
     } else if (canPair && !connector) {
       label(
         "连接当前对话",
@@ -147,7 +164,7 @@
           $("output").textContent =
             "已保留当前页两分钟。请回到对话说明要做的事。";
         });
-      if (!permitted) permit(site);
+      if (!permitted && !pending) permit(site);
       else if (!connected && !mac.target)
         label("这台 Mac 已连接", "请在对话中选择这台 Mac，开始浏览器任务。");
     } else if (connector) {

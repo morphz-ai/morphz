@@ -211,6 +211,9 @@ export class ComputerViewer {
   private visible = false;
   private timer?: ReturnType<typeof setTimeout>;
   private painting = false;
+  // The extension invalidates *all* captured frames on each input. Keep the
+  // same short history as the node, including the image still being decoded.
+  private tabFrames: string[] = [];
   private state: ViewerState = { mine: false, busy: false };
   thumbnail = false;
   private menuOffset = 0;
@@ -248,6 +251,7 @@ export class ComputerViewer {
     this.sequence = 0;
     this.menuOffset = 0;
     this.painting = false;
+    this.tabFrames = [];
     if (viewer) void this.release(viewer, key);
   }
   setVisible(visible: boolean) {
@@ -321,11 +325,11 @@ export class ComputerViewer {
       /* The host may disallow WebRTC. No input was issued. */
     }
   }
-  private async paint() {
+  private async paint(afterTabInput = false) {
     if (
       !this.viewer ||
       this.painting ||
-      this.state.busy ||
+      (this.state.busy && !afterTabInput) ||
       !this.visible ||
       this.closed
     )
@@ -376,7 +380,13 @@ export class ComputerViewer {
       if (!receipt.jpeg && receipt.controller === "agent")
         throw new Error("未收到窗口画面。");
       if (!receipt.menu) this.menuOffset = 0;
-      this.emit({ receipt });
+      if (
+        this.key &&
+        receipt.frame &&
+        this.source.observed?.tool_name === "browser_use"
+      )
+        this.tabFrames = [receipt.frame, ...this.tabFrames.slice(0, 4)];
+      this.emit({ receipt, busy: false });
       if (receipt.jpeg) {
         if (!direct) this.tryDirect(this.viewer, receipt);
         const delay = this.thumbnail && !this.key ? 450 : direct ? 66 : 145;
@@ -397,6 +407,7 @@ export class ComputerViewer {
   ) {
     const { receipt, busy } = this.state;
     const viewer = this.viewer;
+    const tab = this.source.observed?.tool_name === "browser_use";
     if (this.closed || !this.visible || !viewer || busy || !receipt?.epoch)
       return false;
     let command: ComputerCommand;
@@ -408,8 +419,13 @@ export class ComputerViewer {
     } else {
       // Click coordinates belong to the decoded pixels on screen. An
       // in-flight preview can already hold the token for a later image.
-      const frame = displayedFrame ?? receipt.frame;
+      // Keys chained after a confirmed click use the newly observed focus.
+      // Never rebind a pointer gesture to a different image.
+      const keyboard = ["type", "key", "shortcut"].includes(action.action);
+      const frame =
+        tab && keyboard ? receipt.frame : (displayedFrame ?? receipt.frame);
       if (!this.key || !frame) return false;
+      if (tab && !this.tabFrames.includes(frame)) return false;
       command = {
         action: "input",
         key: this.key,
@@ -418,6 +434,7 @@ export class ComputerViewer {
         input: action,
       };
     }
+    this.tabFrames = [];
     this.menuOffset = 0;
     clearTimeout(this.timer);
     if (command.action !== "input") {
@@ -451,6 +468,15 @@ export class ComputerViewer {
         this.key = undefined;
       } else if (!reply.delivered)
         throw new Error("未能确认输入结果，请核对画面。");
+      if (tab && command.action === "input") {
+        await this.paint(true);
+        return (
+          version === this.version &&
+          this.state.receipt?.epoch === receipt.epoch &&
+          !!this.state.receipt?.frame &&
+          this.state.receipt.frame !== command.frame
+        );
+      }
       this.emit({
         receipt:
           command.action === "input"

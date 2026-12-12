@@ -103,10 +103,23 @@ output:not(:empty) {
   overflow-wrap: anywhere;
 }
 
+#access,
 #mac {
   margin-top: 16px;
   border-top: 1px solid var(--line);
   padding-top: 12px;
+}
+#access h2 {
+  margin: 0 0 5px;
+  font-size: 14px;
+  font-weight: 600;
+}
+#access p {
+  font-size: 13px;
+}
+#access nav {
+  margin-top: 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 #mac summary {
   font-size: 13px;

@@ -1,4 +1,5 @@
 import { pageAction } from "../desktop/browser-page.cjs";
+import { createAccountCookieTracker } from "../desktop/browser-cookie.cjs";
 import {
   beginEffect,
   canObserve,
@@ -27,12 +28,14 @@ export function origin(url) {
   } catch {}
   return "";
 }
-export const allowed = async (site) =>
-  !!site &&
-  (await chrome.permissions.contains({
+export async function allowed(site) {
+  if (!site) return false;
+  await accountCookies.settled(new URL(site).hostname);
+  return chrome.permissions.contains({
     origins: [pattern(site)],
     permissions: ["cookies"],
-  }));
+  });
+}
 const ownerOf = ({ owner, task }) =>
   JSON.stringify([owner, task.site, task.purpose, task.account || ""]);
 const owned = (p, w) => p && p.owner === ownerOf(w);
@@ -47,6 +50,7 @@ const views = bindViews({
 });
 export const viewTab = views.handle;
 function keep(p) {
+  if (docs.get(p.pageId) !== p) return;
   const { busy, children, ...data } = p;
   return db.set({ ["page:" + p.pageId]: data, ["tab:" + p.tabId]: p.pageId });
 }
@@ -234,6 +238,8 @@ async function surrender(p, reason, terminal = false) {
   if (attached.delete(p.tabId))
     void chrome.debugger.detach({ tabId: p.tabId }).catch(() => {});
   await keep(p);
+  // Both toolbar and remote stop release the claim, not the user's tab.
+  if (terminal) await remove(p);
 }
 export async function human(tabId, action) {
   const p = await forTab(tabId);
@@ -244,7 +250,6 @@ export async function human(tabId, action) {
   }
   if (action === "stop") {
     await surrender(p, "human_stop", true);
-    await remove(p);
     return;
   }
   if (
@@ -404,7 +409,8 @@ async function open(w, signal) {
     signal.throwIfAborted();
     if (!frame || origin(frame.url) !== p.site) throw new Error();
     p.documentId = frame.documentId;
-    if (!(await inject(p, p.documentId, protect, p.epoch, p.site, false)))
+    // A new explicit offer can reclaim a document left paused by the old task.
+    if (!(await inject(p, p.documentId, protect, p.epoch, p.site, p.original)))
       throw new Error();
     await keep(p);
     return { opened: true, page: await state(p) };
@@ -415,7 +421,12 @@ async function open(w, signal) {
 }
 function assertAgent(p, epoch, signal) {
   signal.throwIfAborted();
-  if (p.controller !== "agent" || p.epoch !== epoch || docs.get(p.pageId) !== p)
+  if (
+    p.controller !== "agent" ||
+    p.epoch !== epoch ||
+    docs.get(p.pageId) !== p ||
+    accountCookies.pending(new URL(p.site).hostname)
+  )
     throw new Error("control_changed");
 }
 async function precise(p, frame, cmd, point, signal) {
@@ -713,23 +724,17 @@ export async function permissionRemoved() {
   );
 }
 chrome.permissions.onRemoved.addListener(permissionRemoved);
-function accountChanged({ cookie }) {
-  if (
-    !cookie.httpOnly &&
-    !/session|account|auth|login|user.?id|token/i.test(cookie.name)
-  )
-    return;
-  const domain = cookie.domain.replace(/^\./, "");
+const accountCookies = createAccountCookieTracker((domain) => {
   for (const p of docs.values()) {
     const host = new URL(p.site).hostname;
     if ((host === domain || host.endsWith("." + domain)) && p.documentId)
       void surrender(p, "account_changed");
   }
-}
+});
 function watchAccounts() {
   const events = chrome.cookies?.onChanged;
-  if (events && !events.hasListener(accountChanged))
-    events.addListener(accountChanged);
+  if (events && !events.hasListener(accountCookies.observe))
+    events.addListener(accountCookies.observe);
 }
 watchAccounts();
 chrome.permissions.onAdded.addListener(watchAccounts);

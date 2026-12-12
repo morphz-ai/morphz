@@ -72,7 +72,16 @@ function viewport(site, epoch, controlling) {
         );
         state.documents.set(win.document, stamp);
       }
-      revisions.push(stamp.id, stamp.revision);
+      // Focus can move without a DOM mutation. Bind keyboard delivery to
+      // the observed element, including controls inside open shadow roots.
+      let focus = win.document.activeElement;
+      while (focus?.shadowRoot?.activeElement)
+        focus = focus.shadowRoot.activeElement;
+      if ((stamp.focus?.deref() ?? null) !== focus) {
+        stamp.focus = focus ? new WeakRef(focus) : undefined;
+        stamp.focusRevision = (stamp.focusRevision ?? 0) + 1;
+      }
+      revisions.push(stamp.id, stamp.revision, stamp.focusRevision ?? 0);
     }
     for (let n = 0; n < win.frames.length; n++)
       if (!safe(win.frames[n], depth + 1, budget)) return false;
