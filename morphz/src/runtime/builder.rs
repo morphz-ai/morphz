@@ -651,8 +651,8 @@ impl MorphzRuntimeBuilder {
         // Register eval only after the complete default and extension Registry
         // exists. Registry snapshots Tool definitions at registration time, so
         // this keeps its advertised callable surface identical to admission.
-        registry.register(Arc::new(crate::sexpr_eval::EvalTool::new(
-            Arc::clone(&registry),
+        registry.register(Arc::new(crate::sexpr_eval::EvalTool::registered(
+            &registry,
             eval_callable_tools,
         )));
         registry.register(Arc::new(crate::execution_target::ListTargetsTool::new(

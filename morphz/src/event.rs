@@ -314,6 +314,7 @@ pub struct Subscription {
     durable: bool,
     serialize_durable: bool,
     ordered_observer: bool,
+    runtime_handler: bool,
 }
 
 impl Subscription {
@@ -352,6 +353,7 @@ impl Drop for AsyncDispatchRegistration {
 pub struct InMemoryEventBus {
     session_io_streams: Option<crate::session_io::stream::Streams>,
     subscriptions: DashMap<String, Arc<Subscription>>,
+    runtime_released: std::sync::atomic::AtomicBool,
     sub_counter: AtomicU64,
     error_handler: Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, Event) + Send + Sync>,
     semaphore: Arc<tokio::sync::Semaphore>,
@@ -446,6 +448,7 @@ impl InMemoryEventBus {
         Self {
             session_io_streams: None,
             subscriptions: DashMap::new(),
+            runtime_released: std::sync::atomic::AtomicBool::new(false),
             sub_counter: AtomicU64::new(0),
             error_handler: Arc::new(|err, ev| {
                 tracing::error!(event_code = "event_bus.dispatch_failed", event_id = %ev.id, error = ?err, "EventBus dispatch failed");
@@ -493,7 +496,15 @@ impl InMemoryEventBus {
     }
 
     pub fn subscribe(&self, topic_pattern: String, handler: EventHandler) -> String {
-        self.add_subscription(topic_pattern, handler, false, false, false)
+        self.add_subscription(topic_pattern, handler, false, false, false, false)
+    }
+
+    pub(crate) fn subscribe_runtime_handler(
+        &self,
+        topic_pattern: String,
+        handler: EventHandler,
+    ) -> String {
+        self.add_subscription(topic_pattern, handler, false, false, false, true)
     }
 
     /// Bounded inline observation after persistence, without business-handler
@@ -504,14 +515,14 @@ impl InMemoryEventBus {
         topic_pattern: String,
         handler: EventHandler,
     ) -> String {
-        self.add_subscription(topic_pattern, handler, false, false, true)
+        self.add_subscription(topic_pattern, handler, false, false, true, false)
     }
 
     /// Register a persistence boundary that must complete successfully before an event is
     /// dispatched to business subscribers. Durable handlers are serialized across concurrent
     /// publishers and are deliberately not subject to the best-effort audit timeout.
     pub fn subscribe_durable(&self, topic_pattern: String, handler: EventHandler) -> String {
-        self.add_subscription(topic_pattern, handler, true, true, false)
+        self.add_subscription(topic_pattern, handler, true, true, false, false)
     }
 
     /// Register a durable boundary whose handler owns ordering and bounded
@@ -523,7 +534,7 @@ impl InMemoryEventBus {
         topic_pattern: String,
         handler: EventHandler,
     ) -> String {
-        self.add_subscription(topic_pattern, handler, true, false, false)
+        self.add_subscription(topic_pattern, handler, true, false, false, false)
     }
 
     fn add_subscription(
@@ -533,6 +544,7 @@ impl InMemoryEventBus {
         durable: bool,
         serialize_durable: bool,
         ordered_observer: bool,
+        runtime_handler: bool,
     ) -> String {
         let id_val = self.sub_counter.fetch_add(1, Ordering::SeqCst) + 1;
         let sub_id = format!("sub_{}", id_val);
@@ -544,14 +556,27 @@ impl InMemoryEventBus {
             durable,
             serialize_durable,
             ordered_observer,
+            runtime_handler,
         });
 
         self.subscriptions.insert(sub_id.clone(), sub);
+        // An in-flight Objective can install a wait while the Runtime is dropping.
+        if runtime_handler && self.runtime_released.load(Ordering::Acquire) {
+            self.unsubscribe(&sub_id);
+        }
         sub_id
     }
 
     pub fn unsubscribe(&self, sub_id: &str) {
         self.subscriptions.remove(sub_id);
+    }
+
+    /// The Runtime owns this bus. Its business handlers own their schedulers,
+    /// which in turn own the bus. Break that cycle on the last Runtime drop.
+    /// Already dispatched work keeps its handler and can still persist facts.
+    pub(crate) fn release_runtime_handlers(&self) {
+        self.runtime_released.store(true, Ordering::Release);
+        self.subscriptions.retain(|_, sub| !sub.runtime_handler);
     }
 
     pub async fn publish(&self, ev: Event) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

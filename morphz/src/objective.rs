@@ -2311,7 +2311,7 @@ impl ObjectiveSupervisor {
         }
 
         let supervisor = Arc::clone(&self);
-        self.bus.subscribe(
+        self.bus.subscribe_runtime_handler(
             "objective/*".to_string(),
             Arc::new(move |event| {
                 let supervisor = Arc::clone(&supervisor);
@@ -2324,7 +2324,7 @@ impl ObjectiveSupervisor {
             "runtime/thread_group_terminal",
         ] {
             let supervisor = Arc::clone(&self);
-            self.bus.subscribe(
+            self.bus.subscribe_runtime_handler(
                 topic.to_string(),
                 Arc::new(move |event| {
                     let supervisor = Arc::clone(&supervisor);
@@ -2333,7 +2333,7 @@ impl ObjectiveSupervisor {
             );
         }
         let supervisor = Arc::clone(&self);
-        self.bus.subscribe(
+        self.bus.subscribe_runtime_handler(
             "runtime/thread_terminal".to_string(),
             Arc::new(move |event| {
                 let supervisor = Arc::clone(&supervisor);
@@ -5777,7 +5777,7 @@ impl ObjectiveSupervisor {
         }
         self.remove_external_wait_subscription(objective_id);
         let supervisor = Arc::clone(self);
-        let subscription_id = self.bus.subscribe(
+        let subscription_id = self.bus.subscribe_runtime_handler(
             topic.to_string(),
             Arc::new(move |event| {
                 let supervisor = Arc::clone(&supervisor);

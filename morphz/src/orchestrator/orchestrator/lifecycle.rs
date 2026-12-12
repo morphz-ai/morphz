@@ -1557,7 +1557,7 @@ impl Orchestrator {
         );
 
         let orchestrator = Arc::clone(&self);
-        self.bus.subscribe(
+        self.bus.subscribe_runtime_handler(
             "chat/delegate".to_string(),
             Arc::new(move |event| {
                 let orchestrator = Arc::clone(&orchestrator);
@@ -1570,7 +1570,7 @@ impl Orchestrator {
         // result, not from the later (possibly mixed) delivery reply.
         for topic in ["chat/*", "runtime/thread_result"] {
             let orchestrator = Arc::clone(&self);
-            self.bus.subscribe(
+            self.bus.subscribe_runtime_handler(
                 topic.to_string(),
                 Arc::new(move |event| {
                     let orchestrator = Arc::clone(&orchestrator);
@@ -1585,7 +1585,7 @@ impl Orchestrator {
         // atomically committed Signal remains pending forever, including
         // across startup and runtime reconciliation redispatches.
         let orchestrator = Arc::clone(&self);
-        self.bus.subscribe(
+        self.bus.subscribe_runtime_handler(
             "runtime/background_wake".to_string(),
             Arc::new(move |event| {
                 let orchestrator = Arc::clone(&orchestrator);
@@ -1593,7 +1593,7 @@ impl Orchestrator {
             }),
         );
         let orchestrator = Arc::clone(&self);
-        self.bus.subscribe(
+        self.bus.subscribe_runtime_handler(
             "runtime/action_group_settled".to_string(),
             Arc::new(move |event| {
                 let orchestrator = Arc::clone(&orchestrator);
@@ -1602,7 +1602,7 @@ impl Orchestrator {
         );
         if self.plan_store.is_some() {
             let orchestrator = Arc::clone(&self);
-            self.bus.subscribe(
+            self.bus.subscribe_runtime_handler(
                 "runtime/resource_available".to_string(),
                 Arc::new(move |event| {
                     let orchestrator = Arc::clone(&orchestrator);
@@ -1615,7 +1615,7 @@ impl Orchestrator {
                 }),
             );
             let orchestrator = Arc::clone(&self);
-            self.bus.subscribe(
+            self.bus.subscribe_runtime_handler(
                 "runtime/provider_recovered".to_string(),
                 Arc::new(move |event| {
                     let orchestrator = Arc::clone(&orchestrator);

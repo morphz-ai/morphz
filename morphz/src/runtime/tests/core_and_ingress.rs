@@ -1190,6 +1190,95 @@ async fn recurring_schedule_due_executes_on_an_independent_occurrence_thread() {
 }
 
 #[tokio::test]
+async fn dropping_runtime_does_not_remove_a_live_reply_observer() {
+    let database = TempSqliteDb::new().unwrap();
+    let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(ReplyClient))
+        .database_path(database.path().to_string_lossy())
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 1);
+    let bus = runtime.inner.bus.clone();
+    drop(runtime);
+    let event = Event::new(
+        "late-reply".into(),
+        "Runtime".into(),
+        "agent_call".into(),
+        "chat/reply".into(),
+        json!({"text":"final reply"}).as_object().unwrap().clone(),
+    );
+    bus.dispatch_persisted(event.clone()).await.unwrap();
+    let observed = tokio::time::timeout(std::time::Duration::from_secs(2), replies.recv())
+        .await
+        .unwrap();
+    assert_eq!(observed, Some(event));
+}
+
+#[tokio::test]
+async fn dropped_runtime_releases_scheduler_workers_and_event_writer() {
+    let database = TempSqliteDb::new().unwrap();
+    for _ in 0..3 {
+        let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(ReplyClient))
+            .database_path(database.path().to_string_lossy())
+            .tool_policy(RuntimeToolPolicy {
+                context_only: true,
+                coding_eval: true,
+            })
+            .build()
+            .await
+            .unwrap();
+        runtime.start().await.unwrap();
+        let inner = Arc::downgrade(&runtime.inner);
+        let orchestrator = Arc::downgrade(&runtime.inner.orchestrator);
+        let objective = Arc::downgrade(&runtime.inner.objective_supervisor);
+        let timers = Arc::downgrade(&runtime.inner.timer_engine);
+        let bus = Arc::downgrade(&runtime.inner.bus);
+        let store = Arc::downgrade(&runtime.inner.store);
+        let registry = Arc::downgrade(&runtime.inner.registry);
+        let last = runtime.clone();
+        drop(runtime);
+        assert!(orchestrator.upgrade().is_some());
+        drop(last);
+        let counts = || {
+            [
+                inner.strong_count(),
+                orchestrator.strong_count(),
+                objective.strong_count(),
+                timers.strong_count(),
+                bus.strong_count(),
+                store.strong_count(),
+                registry.strong_count(),
+            ]
+        };
+        // The signal listener can own one final Store reference while
+        // waiting for a commit notification (the recovery timeout is 30s).
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !matches!(counts(), [0, 0, 0, 0, 0, 0 | 1, 0]) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "dropped Runtime retains inner, orchestrator, objective, timers, bus, store, registry: {:?}",
+                counts()
+            )
+        });
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+        tokio::time::resume();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while store.strong_count() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("even the final notification listener must drop its Store");
+    }
+}
+
+#[tokio::test]
 async fn live_runtime_reconciles_a_persisted_signal_after_notify_is_lost() {
     let database = TempSqliteDb::new().unwrap();
     let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(ReplyClient))
