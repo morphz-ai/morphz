@@ -1081,11 +1081,16 @@ impl RoutedClient {
                     | ProviderAccountStatus::Refreshing
             )
         });
+        let now = Utc::now();
+        let route_healthy = route_state
+            .as_ref()
+            .is_none_or(|state| state.status.is_selectable(state.cooldown_until, now));
         let recoverable_static_failure = config.enabled
             && !account_fenced_by_operator_or_refresh
             && !config.auth_adapter.ends_with("-oauth")
             && (account_state.as_ref().is_some_and(|state| {
-                state.status == ProviderAccountStatus::Invalid
+                route_healthy
+                    && state.status == ProviderAccountStatus::Invalid
                     && state.last_error_kind.as_deref()
                         == Some(ModelFailureKind::Authentication.as_str())
             }) || route_state.as_ref().is_some_and(|state| {
@@ -1094,7 +1099,6 @@ impl RoutedClient {
                         == Some(ModelFailureKind::Authentication.as_str()))
                     || state.status == ProviderAccountStatus::QuotaExhausted
             }));
-        let now = Utc::now();
         let account_healthy = account_state.as_ref().is_none_or(|state| {
             match state.status {
                 ProviderAccountStatus::Ready => true,
@@ -1111,9 +1115,6 @@ impl RoutedClient {
                 | ProviderAccountStatus::Cooldown => true,
             }
         });
-        let route_healthy = route_state
-            .as_ref()
-            .is_none_or(|state| state.status.is_selectable(state.cooldown_until, now));
         let diagnostic_state = route_state.as_ref().filter(|state| {
             state.status != ProviderAccountStatus::Ready || state.last_error_kind.is_some()
         });
@@ -1352,11 +1353,22 @@ impl RoutedClient {
         Option<&'static str>,
     ) {
         match failure.map(|value| value.kind) {
-            Some(ModelFailureKind::RateLimited) => (
-                ProviderAccountStatus::RateLimited,
-                Some(Utc::now() + ChronoDuration::seconds(60)),
-                Some(ModelFailureKind::RateLimited.as_str()),
-            ),
+            Some(ModelFailureKind::RateLimited) => {
+                // Keep the existing route cooldown as a floor. An oversized
+                // delay must neither overflow chrono nor write a timestamp
+                // outside the durable store's four-digit RFC 3339 years.
+                let now = Utc::now();
+                let last_second = 253_402_300_799; // 9999-12-31T23:59:59Z
+                let seconds = failure
+                    .and_then(|failure| failure.retry_after_secs)
+                    .unwrap_or_default()
+                    .clamp(60, (last_second - now.timestamp()) as u64);
+                (
+                    ProviderAccountStatus::RateLimited,
+                    Some(now + ChronoDuration::seconds(seconds as i64)),
+                    Some(ModelFailureKind::RateLimited.as_str()),
+                )
+            }
             Some(ModelFailureKind::Authentication)
                 if account.is_some_and(|config| config.auth_adapter.ends_with("-oauth")) =>
             {
@@ -1471,6 +1483,17 @@ impl RoutedClient {
                     return;
                 }
             };
+            // Concurrent attempts can return out of order. No new attempt
+            // could have bound this route during its cooldown, so an older
+            // response cannot cancel or shorten that fence, even on CAS retry.
+            if current.as_ref().is_some_and(|state| {
+                state.status == ProviderAccountStatus::RateLimited
+                    && state.cooldown_until.is_some_and(|until| {
+                        until > Utc::now() && cooldown_until.is_none_or(|next| next <= until)
+                    })
+            }) {
+                return;
+            }
             let expected_revision = current.as_ref().map(|state| state.revision);
             match store
                 .compare_and_set_provider_route_account_state(
@@ -3723,6 +3746,134 @@ mod tests {
                 .status,
             ProviderAccountStatus::Ready
         );
+    }
+
+    #[tokio::test]
+    async fn route_retry_after_fences_late_success_and_shorter_throttles() {
+        let tmp_file = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp_file.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let client = RoutedClient::new(&routed_config(), "coding".to_string()).unwrap();
+        client.attach_provider_account_state_store(store.clone());
+        let request = ModelRequestContext {
+            context_id: "context-rate-limit".into(),
+            session_id: "session-rate-limit".into(),
+            attempt_id: "first".into(),
+            objective_id: None,
+            required_capabilities: Vec::new(),
+        };
+        let older = client.bind_model_attempt(&request).await.unwrap();
+        let second = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "second".into(),
+                ..request.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(older.auth_account_id, second.auth_account_id);
+        let throttled = |seconds| -> Result<Response, ProviderError> {
+            Err(Box::new(
+                ModelFailure::new(ModelFailureKind::RateLimited, "rate limit")
+                    .with_retry_after(Some(seconds)),
+            ))
+        };
+        let earliest = Utc::now() + ChronoDuration::hours(1);
+        client
+            .record_account_result(&second, &throttled(3600))
+            .await;
+        for late in [
+            Ok(Response {
+                content: "finished earlier work".into(),
+                tool_calls: vec![],
+            }),
+            throttled(120),
+        ] {
+            client.record_account_result(&older, &late).await;
+            let state = store
+                .get_provider_route_account_state(&second.route_id, &second.auth_account_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(state.status, ProviderAccountStatus::RateLimited);
+            assert!(state.cooldown_until.unwrap() >= earliest);
+        }
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "third".into(),
+                ..request
+            })
+            .await
+            .unwrap();
+        assert_ne!(next.auth_account_id, second.auth_account_id);
+    }
+
+    #[test]
+    fn route_retry_after_keeps_the_provider_floor_and_handles_overflow() {
+        for seconds in [None, Some(0), Some(600), Some(u64::MAX)] {
+            let failure = ModelFailure::new(ModelFailureKind::RateLimited, "throttled")
+                .with_retry_after(seconds);
+            let now = Utc::now();
+            let (status, until, _) =
+                RoutedClient::account_state_after_failure(None, Some(&failure));
+            assert_eq!(status, ProviderAccountStatus::RateLimited);
+            let expected = seconds.unwrap_or(60).clamp(60, 600);
+            assert!(until.unwrap() >= now + ChronoDuration::seconds(expected as i64));
+        }
+    }
+
+    #[tokio::test]
+    async fn route_retry_after_cannot_be_bypassed_by_stale_static_auth_recovery() {
+        let tmp_file = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp_file.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let mut config = routed_config();
+        config
+            .model_routes
+            .get_mut("coding-primary")
+            .unwrap()
+            .candidates[0]
+            .account = Some("account-a".to_string());
+        let client = RoutedClient::new(&config, "coding".to_string()).unwrap();
+        client.attach_provider_account_state_store(store.clone());
+        let request = ModelRequestContext {
+            context_id: "context-old-auth".into(),
+            session_id: "session-old-auth".into(),
+            attempt_id: "first".into(),
+            objective_id: None,
+            required_capabilities: Vec::new(),
+        };
+        let first = client.bind_model_attempt(&request).await.unwrap();
+        store
+            .put_provider_account_state(
+                "account-a",
+                None,
+                ProviderAccountStatus::Invalid,
+                None,
+                Some(ModelFailureKind::Authentication.as_str()),
+                false,
+            )
+            .await
+            .unwrap();
+        let failure = ModelFailure::new(ModelFailureKind::RateLimited, "rate limit");
+        client
+            .record_account_result(&first, &Err(Box::new(failure)))
+            .await;
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "second".into(),
+                ..request
+            })
+            .await;
+        assert!(matches!(
+            next,
+            Err(ModelAttemptBindingError::AccountUnavailable(_))
+        ));
     }
 
     #[tokio::test]
