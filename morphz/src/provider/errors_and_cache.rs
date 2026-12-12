@@ -163,10 +163,17 @@ pub(in crate::provider) fn provider_stream_error(
 }
 
 pub(in crate::provider) fn retry_after_seconds(headers: &HeaderMap) -> Option<u64> {
-    headers
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds);
+    }
+    // RFC 9110 §10.2.3 permits an HTTP-date as well as delay-seconds.
+    // Round up to preserve the provider's minimum even near a second edge.
+    let retry_at = httpdate::parse_http_date(value).ok()?;
+    let remaining = retry_at
+        .duration_since(std::time::SystemTime::now())
+        .unwrap_or_default();
+    Some(remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0))
 }
 
 pub(in crate::provider) fn provider_error_code(body: &str) -> Option<String> {
