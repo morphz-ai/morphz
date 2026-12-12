@@ -473,23 +473,25 @@ async function main() {
     const binDir = join(resources, "bin");
     mkdirSync(binDir, { recursive: true });
 
-    const runtimeCandidates = [
-      resolve(repoRoot, "target/release/morphz"),
-      resolve(repoRoot, "target/debug/morphz"),
+    const linkRoot = process.env.MORPHZ_MORPHLINK_ROOT?.trim() || resolve(repoRoot, "../morphlink");
+    const binaries = [
+      { name: "morphz", root: repoRoot, identifier: desktopIdentity.runtimeId },
+      { name: "morphlink", root: linkRoot, identifier: desktopIdentity.morphlinkId },
     ];
-    const runtimeBin = runtimeCandidates.find((p) => {
-      const info = lstatSync(p, { throwIfNoEntry: false });
-      return Boolean(info && info.isFile() && !info.isSymbolicLink());
-    });
-    if (!runtimeBin) {
-      throw new Error(
-        "Missing built morphz runtime binary (expected target/release/morphz); run cargo build --release first.",
-      );
+    for (const { name, root } of binaries) {
+      const source = resolve(root, "target/release", name);
+      if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`Missing ${source}. Build ${name} with cargo build --release --locked first.`);
+      }
+      execFileSync("/usr/bin/lipo", [source, "-verify_arch", ARCH]);
+      const dest = join(binDir, name);
+      copyFileSync(source, dest);
+      chmodSync(dest, 0o755);
     }
-    console.log(`[dmg] Bundling morphz runtime from ${runtimeBin}...`);
-    const destRuntime = join(binDir, "morphz");
-    copyFileSync(runtimeBin, destRuntime);
-    chmodSync(destRuntime, 0o755);
+    const licenses = join(resources, "licenses/morphlink");
+    mkdirSync(licenses, { recursive: true });
+    copyFileSync(join(linkRoot, "LICENSE"), join(licenses, "LICENSE"));
+    copyFileSync(join(linkRoot, "vendor/wechatbot-0.6.0/LICENSE"), join(licenses, "wechatbot.LICENSE"));
 
     const appDir = join(resources, "app");
     const desktopDest = join(appDir, "apps/desktop");
@@ -586,16 +588,18 @@ async function main() {
     );
     sealFreshDevelopmentFrameworks(join(contents, "Frameworks"));
     const runtimeBinTarget = join(resources, "bin", "morphz");
-    execFileSync(
-      "/usr/bin/codesign",
-      buildCodesignArgs({
-        identity: SIGNING_IDENTITY,
-        identifier: desktopIdentity.runtimeId,
-        timestampFlags: TIMESTAMP_FLAGS,
-        targetPath: runtimeBinTarget,
-      }),
-      { stdio: "pipe" },
-    );
+    for (const { name, identifier } of binaries) {
+      execFileSync(
+        "/usr/bin/codesign",
+        buildCodesignArgs({
+          identity: SIGNING_IDENTITY,
+          identifier,
+          timestampFlags: TIMESTAMP_FLAGS,
+          targetPath: join(binDir, name),
+        }),
+        { stdio: "pipe" },
+      );
+    }
     signNativeModules(join(appDir, "node_modules"), SIGNING_IDENTITY, TIMESTAMP_FLAGS);
     for (const helper of identity.helpers) {
       const identifier = execFileSync(
@@ -633,19 +637,16 @@ async function main() {
       ["--verify", "--deep", "--strict", bundle],
       { stdio: "pipe" },
     );
-    const runtimeSig = spawnSync(
-      "/usr/bin/codesign",
-      ["--display", "--verbose=2", runtimeBinTarget],
-      { encoding: "utf8" },
-    );
-    if (
-      runtimeSig.status !== 0 ||
-      !runtimeSig.stderr.includes(`Identifier=${desktopIdentity.runtimeId}`)
-    ) {
-      throw new Error(
-        `Bundled morphz runtime signature missing expected identifier ${desktopIdentity.runtimeId}:\n${runtimeSig.stderr}`,
-      );
+    for (const { name, identifier } of binaries) {
+      const target = join(binDir, name);
+      execFileSync("/usr/bin/codesign", ["--verify", "--strict", target]);
+      const sig = spawnSync("/usr/bin/codesign", ["--display", "--verbose=2", target], { encoding: "utf8" });
+      if (sig.status !== 0 || !sig.stderr.split("\n").includes(`Identifier=${identifier}`)) {
+        throw new Error(`Bundled ${name} signature missing expected identifier ${identifier}:\n${sig.stderr}`);
+      }
     }
+    execFileSync(join(binDir, "morphlink"), ["gateway", "--help"], { stdio: "pipe" });
+    console.log("[dmg] Verified bundled MorphLink gateway.");
 
     if (existsSync(join(resources, "bin", "morphz-edge"))) {
       throw new Error("Unexpected duplicate morphz-edge binary inside Morphz.app/Contents/Resources/bin/");
