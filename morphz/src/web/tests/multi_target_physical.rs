@@ -1588,6 +1588,37 @@ async fn handle_read_session_target_file_returns_binary_and_encoded_headers() {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let _guard = AbortFixtureTasks(vec![server.abort_handle()]);
 
+    // An opt-in on the originating machine only needs metadata, even if
+    // the content is far larger than the normal byte-transfer budget.
+    std::fs::File::create(ws.join("movie.mp4"))
+        .unwrap()
+        .set_len(110_358_389)
+        .unwrap();
+    let native = reqwest::Client::new()
+        .post(format!(
+            "http://{address}/api/sessions/{}/target-file/read",
+            session.id()
+        ))
+        .header("authorization", format!("Bearer {gateway_token}"))
+        .header("x-morphz-principal", &principal_id)
+        .header("x-morphz-local-open-target", "target-default")
+        .json(&json!({ "path": "movie.mp4", "max_bytes": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(native.status(), StatusCode::OK);
+    assert_eq!(native.headers()["cache-control"], "private, no-store");
+    assert!(native.headers().get("x-morphz-file-sha256").is_none());
+    let receipt: serde_json::Value = native.json().await.unwrap();
+    assert_eq!(receipt["kind"], "local-path");
+    assert_eq!(receipt["targetId"], "target-default");
+    assert_eq!(receipt["sizeBytes"], "110358389");
+    assert!(receipt["resolvedPath"]
+        .as_str()
+        .unwrap()
+        .ends_with("movie.mp4"));
+    assert!(receipt.get("bytes").is_none());
+
     let resp = reqwest::Client::new()
         .post(format!(
             "http://{address}/api/sessions/{}/target-file/read",

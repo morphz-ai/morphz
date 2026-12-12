@@ -29,7 +29,7 @@ use crate::model_input::{
 use crate::permission::{PermissionMode, SandboxMode};
 use crate::runtime::{
     SessionApprovalChoice, SessionApprovalCommand, SessionApprovalPage, SessionApprovalView,
-    SessionTargetFileRead,
+    SessionTargetFileLocation, SessionTargetFileRead,
 };
 use crate::web::{
     ApiErrorDetail, ApiErrorEnvelope, AuthQuery, AuthTicketPurpose, CancelSessionTurnRequest,
@@ -155,7 +155,11 @@ fn operation_success_responses(
         | ("POST", "/api/sessions") => &[("201", "Created", true)],
         ("POST", "/api/artifact-transfers") => &[("202", "Accepted", true)],
         ("POST", "/api/sessions/:session_id/target-file/read") => &[
-            ("200", "Authorized file bytes", false),
+            (
+                "200",
+                "Authorized file bytes or requested native-open location",
+                false,
+            ),
             (
                 "503",
                 "The original execution node is currently unavailable",
@@ -384,6 +388,7 @@ pub fn collect_schemas() -> Map<String, Value> {
     register_schema::<CustomKey>(&mut generator, &mut extra);
     register_schema::<SessionApprovalCommand>(&mut generator, &mut extra);
     register_schema::<SessionApprovalChoice>(&mut generator, &mut extra);
+    register_schema::<SessionTargetFileLocation>(&mut generator, &mut extra);
     register_schema::<SessionTargetFileRead>(&mut generator, &mut extra);
 
     // HTTP Responses & Domain Models
@@ -702,7 +707,7 @@ fn operation_catalog() -> BTreeMap<(&'static str, &'static str), OperationMeta> 
             ("POST", "/api/sessions/:session_id/target-file/read"),
             OperationMeta {
                 summary: "读取会话执行节点上的文件",
-                description: "仅按需读取普通文件，单次最大 32 MiB。指定历史线程或根事件时，只读取它已绑定且当前有权访问的执行节点。成功返回原始字节及 X-Morphz-File-* 回执头。",
+                description: "按原线程或根事件核对执行节点及访问权限。默认传输文件字节和 X-Morphz-File-* 回执头，单次最大 32 MiB。X-Morphz-Local-Open-Target 与实际来源一致时，仅返回本机打开所需的路径信息，不读取或传输文件内容。",
                 sdk_method: None,
                 request_schema: Some("SessionTargetFileRead"),
                 query_schema: None,
@@ -1616,21 +1621,21 @@ pub fn generate_openapi_document() -> Value {
             }
             if route.method == "POST" && route.path == "/api/sessions/:session_id/target-file/read"
             {
-                let (media_type, schema) = if status_code == "200" {
-                    (
-                        "application/octet-stream",
-                        json!({"type": "string", "format": "binary"}),
-                    )
+                if status_code == "200" {
+                    op.insert("parameters".to_string(), json!([{
+                        "name": "X-Morphz-Local-Open-Target", "in": "header",
+                        "required": false, "schema": { "type": "string", "maxLength": 512 },
+                        "description": "Desktop 本机执行节点标识，仅决定返回格式，不能更改来源或授予访问权限。"
+                    }]));
+                    success_resp.insert("content".to_string(), json!({
+                        "application/octet-stream": { "schema": { "type": "string", "format": "binary" }},
+                        "application/json": { "schema": { "$ref": "#/components/schemas/SessionTargetFileLocation" }}
+                    }));
                 } else {
-                    (
-                        "application/json",
-                        json!({"$ref": "#/components/schemas/ApiErrorEnvelope"}),
-                    )
-                };
-                success_resp.insert(
-                    "content".to_string(),
-                    json!({ (media_type): { "schema": schema } }),
-                );
+                    success_resp.insert("content".to_string(), json!({
+                        "application/json": { "schema": { "$ref": "#/components/schemas/ApiErrorEnvelope" }}
+                    }));
+                }
             }
             responses.insert(status_code.to_string(), Value::Object(success_resp));
         }

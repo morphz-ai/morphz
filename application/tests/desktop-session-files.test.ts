@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { readNativeLocation } from "../packages/core/src/session-target-files.js";
 
 const require = createRequire(import.meta.url);
 const {
@@ -15,6 +24,18 @@ const {
   registerApplicationBridge,
 } = require("../apps/desktop/application-bridge.cjs");
 const { registerFileDownloads } = require("../apps/desktop/file-downloads.cjs");
+
+async function nativeReceipt(path: string) {
+  const info = await stat(path, { bigint: true });
+  return {
+    kind: "local-path",
+    targetId: "target-default",
+    resolvedPath: path,
+    sizeBytes: info.size.toString(),
+    modifiedNs: info.mtimeNs.toString(),
+    unixIdentity: [info.dev, info.ino, info.ctimeNs].join(":"),
+  };
+}
 
 test("Desktop opens the authorized original HTML, never an identically named file from another node", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "morphz-html-")));
@@ -49,17 +70,20 @@ test("Desktop opens the authorized original HTML, never an identically named fil
       showItemInFolder: () => assert.fail("HTML should open"),
     },
   });
-  const open = (receipt = file) => opener({}, receipt, () => {});
+  const original = await nativeReceipt(path);
+  const open = (receipt: object = original) => opener({}, receipt, () => {});
   assert.deepEqual(await open(), { action: "opened" });
   assert.equal(
     (await open({ ...file, targetId: "other-node" })).action,
     "preview",
   );
+  await assert.rejects(open({ ...original, targetId: "other-node" }), /来源/);
   local = null;
-  assert.deepEqual(await open(), { action: "preview", file });
+  await assert.rejects(open(), /来源/);
+  assert.deepEqual(await open(file), { action: "preview", file });
   local = { id: "this-edge", root };
-  assert.equal((await open()).action, "preview");
-  const edge = { ...file, targetId: local.id, resolvedPath: name };
+  assert.equal((await open(file)).action, "preview");
+  const edge = { kind: "edge-path", targetId: local.id, resolvedPath: name };
   assert.deepEqual(await open(edge), { action: "opened" });
   await assert.rejects(open({ ...edge, resolvedPath: "../" }), /工作目录/);
   const stale = open(edge);
@@ -77,6 +101,75 @@ test("Desktop opens the authorized original HTML, never an identically named fil
   assert.deepEqual(opened, [path, path]);
 });
 
+test("native open uses only metadata at and beyond the transfer budget", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "morphz-native-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "TEST 大视频.mp4");
+  await writeFile(path, "");
+  const opened: string[] = [];
+  const open = createSessionFileOpener({
+    localTarget: () => ({ id: "target-default", root: null }),
+    tempDir: root,
+    shell: {
+      openPath: async (value: string) => {
+        opened.push(value);
+        return "";
+      },
+    },
+  });
+  for (const size of [0, 32 * 1024 * 1024, 32 * 1024 * 1024 + 1, 110_358_389]) {
+    await truncate(path, size);
+    const receipt = await nativeReceipt(path);
+    if (process.platform === "win32") receipt.resolvedPath = "\\\\?\\" + path;
+    assert.deepEqual(await open({}, receipt, () => {}), { action: "opened" });
+    await assert.rejects(
+      open({}, { ...receipt, modifiedNs: "-1" }, () => {}),
+      /已变化/,
+    );
+  }
+  assert.deepEqual(opened, [path, path, path, path]);
+});
+
+test("native receipts require a positive match on the local target and never substitute a different Edge path", async () => {
+  const request = {
+    projectId: "p",
+    conversationId: "c",
+    threadId: "t",
+    path: "test.mp4",
+    localOpenTargetId: "this-edge",
+  };
+  const receipt = {
+    kind: "edge-path",
+    targetId: "this-edge",
+    resolvedPath: "test.mp4",
+  };
+  const response = (body: unknown) => Response.json(body);
+  assert.deepEqual(
+    await readNativeLocation(response(receipt), request),
+    receipt,
+  );
+  for (const body of [
+    { ...receipt, targetId: "other" },
+    { ...receipt, resolvedPath: "other.mp4" },
+    { ...receipt, bytes: [1] },
+    "x".repeat(17000),
+  ]) {
+    await assert.rejects(readNativeLocation(response(body), request), /不一致/);
+  }
+  await assert.rejects(
+    readNativeLocation(response(receipt), {
+      ...request,
+      localOpenTargetId: undefined,
+    }),
+    /不一致/,
+  );
+  await assert.rejects(
+    readNativeLocation(response(receipt), { ...request, targetId: "other" }),
+    /不一致/,
+  );
+  assert.equal(await readNativeLocation(new Response("bytes"), request), null);
+});
+
 test("only explicit opening may use a successful, still-current thread read", async () => {
   const sender = {};
   const handlers = new Map();
@@ -86,16 +179,23 @@ test("only explicit opening may use a successful, still-current thread read", as
     method: "session-files.read",
     params: { threadId: "TEST-thread" },
   };
-  const file = { targetId: "target-default" };
+  const file = { kind: "local-path", targetId: "target-default" };
   const failure = { ok: false, error: { status: 403 } };
   let success = true;
   let connection = {
-    invoke: async () => (success ? { ok: true, value: file } : failure),
+    invoke: async (query: { params: { localOpenTargetId?: string } }) => {
+      assert.equal(query.params.localOpenTargetId, "target-default");
+      return success ? { ok: true, value: file } : failure;
+    },
   };
   const opens: unknown[] = [];
   registerApplicationBridge(
     { handle: bind, on: bind },
-    { current: () => connection, invoke: connection.invoke, cancel() {} },
+    {
+      current: () => connection,
+      invoke: async () => ({ ok: true, value: file }),
+      cancel() {},
+    },
     (event: object) => {
       if (event !== sender) throw new Error("untrusted");
     },
@@ -104,6 +204,7 @@ test("only explicit opening may use a successful, still-current thread read", as
       opens.push(receipt);
       return { action: "opened" };
     },
+    () => ({ id: "target-default", root: null }),
   );
   const read = handlers.get("application:invoke");
   const open = handlers.get("application:open-session-file");
@@ -124,10 +225,16 @@ test("only explicit opening may use a successful, still-current thread read", as
   connection = { ...connection };
   await assert.rejects(stale, /会话已变化/);
   assert.deepEqual(opens, []);
-  assert.deepEqual(await open(sender, request), {
-    ok: true,
-    value: { action: "opened" },
-  });
+  assert.deepEqual(
+    await open(sender, {
+      ...request,
+      params: { ...request.params, localOpenTargetId: "renderer-override" },
+    }),
+    {
+      ok: true,
+      value: { action: "opened" },
+    },
+  );
   assert.deepEqual(opens, [file]);
 });
 

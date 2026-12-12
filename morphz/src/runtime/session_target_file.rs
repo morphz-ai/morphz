@@ -1,4 +1,4 @@
-//! On-demand, read-only byte proxy for opening or previewing a file that lives
+//! On-demand native file resolution and read-only byte proxy for files
 //! on a Session's authorized Execution Target (local or remote Edge Node).
 use super::*;
 use crate::artifact::{
@@ -60,6 +60,34 @@ pub struct SessionTargetFileBytes {
     pub target_id: String,
     pub target_name: String,
     pub bytes: Vec<u8>,
+}
+
+/// An authorized native-open receipt. A connected Desktop Edge must resolve
+/// the requested path inside its own workspace. It never uses a server path.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SessionTargetFileLocation {
+    #[serde(rename_all = "camelCase")]
+    LocalPath {
+        target_id: String,
+        resolved_path: String,
+        /// Decimal values preserve the full precision of filesystem metadata across JS.
+        size_bytes: String,
+        modified_ns: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unix_identity: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    EdgePath {
+        target_id: String,
+        resolved_path: String,
+    },
+}
+
+#[derive(Debug)]
+pub enum SessionTargetFileDelivery {
+    Bytes(SessionTargetFileBytes),
+    Location(SessionTargetFileLocation),
 }
 
 fn validate_requested_path(raw: &str) -> Result<String, SdkError> {
@@ -228,12 +256,11 @@ fn new_file_proxy_transfer_id() -> String {
     format!("file-proxy:{nonce}:{seq}")
 }
 
-fn read_local_file_checked(
+fn authorized_local_file_path(
     profile: &PermissionProfile,
     raw_path: &str,
     target_workspace_root: Option<&str>,
-    max_bytes: u64,
-) -> Result<(String, String, Vec<u8>), SdkError> {
+) -> Result<std::path::PathBuf, SdkError> {
     let candidate = {
         let p = Path::new(raw_path);
         if p.is_absolute() {
@@ -281,21 +308,49 @@ fn read_local_file_checked(
             "该文件路径不在当前会话已授权的读取范围内。",
         ));
     }
-    let bytes = read_regular_file_bytes(&resolved, max_bytes)?;
-    let name = resolved
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| file_name_from_path(raw_path, "file"));
-    Ok((name, resolved.to_string_lossy().into_owned(), bytes))
+    Ok(resolved)
+}
+
+fn local_file_location(
+    path: &Path,
+    target_id: String,
+) -> Result<SessionTargetFileLocation, SdkError> {
+    // Use the same descriptor-based no-follow checks as the byte proxy. No
+    // read, digest, staging, or allocation proportional to the file size.
+    let (_file, meta) = open_regular_file(path)?;
+    #[cfg(unix)]
+    let unix_identity = {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!(
+            "{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())
+        ))
+    };
+    #[cfg(windows)]
+    let unix_identity = None;
+    let modified_ns = match meta
+        .modified()
+        .map_err(map_io_error)?
+        .duration_since(std::time::UNIX_EPOCH)
+    {
+        Ok(time) => time.as_nanos().to_string(),
+        Err(error) => format!("-{}", error.duration().as_nanos()),
+    };
+    Ok(SessionTargetFileLocation::LocalPath {
+        target_id,
+        resolved_path: path.to_string_lossy().into_owned(),
+        size_bytes: meta.len().to_string(),
+        modified_ns,
+        unix_identity,
+    })
 }
 
 #[cfg(unix)]
-fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkError> {
+fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
     use nix::fcntl::{open, openat, OFlag};
     use nix::sys::stat::Mode;
-    use std::os::unix::fs::MetadataExt;
-
     // Server stage paths may be relative or below a system alias; local
     // requests already passed the profile checks on a canonical path.
     let path = if path.is_absolute() {
@@ -335,7 +390,7 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
         Mode::empty(),
     )
     .map_err(map_nix_open_error)?;
-    let mut file = std::fs::File::from(fd);
+    let file = std::fs::File::from(fd);
     let before = file.metadata().map_err(map_io_error)?;
     if before.is_dir() {
         return Err(SdkError::new(
@@ -349,11 +404,18 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
             "仅支持打开普通文件。",
         ));
     }
+    Ok((file, before))
+}
+
+#[cfg(unix)]
+fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkError> {
+    use std::os::unix::fs::MetadataExt;
+    let (mut file, before) = open_regular_file(path)?;
     if before.len() > max_bytes {
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
             format!(
-                "文件超过单次打开上限（{} MiB）。",
+                "文件超过单次传输上限（{} MiB）。",
                 max_bytes / (1024 * 1024)
             ),
         ));
@@ -367,7 +429,7 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
             format!(
-                "文件超过单次打开上限（{} MiB）。",
+                "文件超过单次传输上限（{} MiB）。",
                 max_bytes / (1024 * 1024)
             ),
         ));
@@ -389,13 +451,13 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
 }
 
 #[cfg(windows)]
-fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkError> {
+fn open_regular_file(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), SdkError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
@@ -419,11 +481,18 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
             "仅支持打开普通文件。",
         ));
     }
+    Ok((file, meta))
+}
+
+#[cfg(windows)]
+fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkError> {
+    use std::os::windows::fs::MetadataExt;
+    let (mut file, meta) = open_regular_file(path)?;
     if meta.len() > max_bytes {
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
             format!(
-                "文件超过单次打开上限（{} MiB）。",
+                "文件超过单次传输上限（{} MiB）。",
                 max_bytes / (1024 * 1024)
             ),
         ));
@@ -437,7 +506,7 @@ fn read_regular_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SdkEr
         return Err(SdkError::new(
             SdkErrorCode::ResourceExhausted,
             format!(
-                "文件超过单次打开上限（{} MiB）。",
+                "文件超过单次传输上限（{} MiB）。",
                 max_bytes / (1024 * 1024)
             ),
         ));
@@ -768,6 +837,25 @@ impl MorphzRuntime {
         session_id: &str,
         request: SessionTargetFileRead,
     ) -> Result<SessionTargetFileBytes, SdkError> {
+        match self
+            .prepare_session_target_file(principal_id, session_id, request, None)
+            .await?
+        {
+            SessionTargetFileDelivery::Bytes(file) => Ok(file),
+            SessionTargetFileDelivery::Location(_) => Err(internal_error("expected file bytes")),
+        }
+    }
+
+    /// A native-open preference only affects delivery after the original
+    /// source and permissions have been resolved. It never selects a target.
+    pub async fn prepare_session_target_file(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        request: SessionTargetFileRead,
+        local_open_target_id: Option<&str>,
+    ) -> Result<SessionTargetFileDelivery, SdkError> {
+        let local_open_target_id = file_scope_id(local_open_target_id)?;
         let clean_path = validate_requested_path(&request.path)?;
         let max_bytes = request
             .max_bytes
@@ -803,33 +891,41 @@ impl MorphzRuntime {
                     ));
                 }
                 let profile = self.inner.permissions.profile_for_session(&session.id);
-                let path_clone = clean_path.clone();
-                let target_ws_root = target.workspace_root.clone();
-                let (name, resolved_path, bytes) = tokio::task::spawn_blocking(move || {
-                    read_local_file_checked(
+                let native = local_open_target_id == Some(target.id.as_str());
+                let local = target.clone();
+                let delivery = tokio::task::spawn_blocking(move || {
+                    let resolved = authorized_local_file_path(
                         &profile,
-                        &path_clone,
-                        target_ws_root.as_deref(),
-                        max_bytes,
-                    )
+                        &clean_path,
+                        local.workspace_root.as_deref(),
+                    )?;
+                    if native {
+                        return local_file_location(&resolved, local.id)
+                            .map(SessionTargetFileDelivery::Location);
+                    }
+                    let bytes = read_regular_file_bytes(&resolved, max_bytes)?;
+                    let name = resolved
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| file_name_from_path(&clean_path, "file"));
+                    Ok(SessionTargetFileDelivery::Bytes(SessionTargetFileBytes {
+                        media_type: infer_media_type(&name).to_string(),
+                        name,
+                        resolved_path: resolved.to_string_lossy().into_owned(),
+                        sha256: format!("{:x}", Sha256::digest(&bytes)),
+                        size_bytes: bytes.len(),
+                        target_name: normalize_target_display_name(&local, None),
+                        target_id: local.id,
+                        bytes,
+                    }))
                 })
                 .await
                 .map_err(|e| internal_error(e.to_string()))??;
                 self.verify_session_file_receipt(principal_id, &session, &scope_id, &target)
                     .await?;
-                let sha256 = format!("{:x}", Sha256::digest(&bytes));
-                let media_type = infer_media_type(&name).to_string();
-                let target_name = normalize_target_display_name(&target, None);
-                Ok(SessionTargetFileBytes {
-                    name,
-                    resolved_path,
-                    media_type,
-                    sha256,
-                    size_bytes: bytes.len(),
-                    target_id: target.id,
-                    target_name,
-                    bytes,
-                })
+                Ok(delivery)
             }
             ExecutionTargetKind::EdgeNode => {
                 let provider_node_id = target.provider_node_id.clone().ok_or_else(|| {
@@ -851,6 +947,17 @@ impl MorphzRuntime {
                     return Err(SdkError::new(
                         SdkErrorCode::Unavailable,
                         format!("执行节点（{target_name}）当前离线，无法打开文件。"),
+                    ));
+                }
+
+                if local_open_target_id == Some(target.id.as_str()) && node.is_some() {
+                    self.verify_session_file_receipt(principal_id, &session, &scope_id, &target)
+                        .await?;
+                    return Ok(SessionTargetFileDelivery::Location(
+                        SessionTargetFileLocation::EdgePath {
+                            target_id: target.id,
+                            resolved_path: clean_path,
+                        },
                     ));
                 }
 
@@ -1263,7 +1370,7 @@ impl MorphzRuntime {
 
                 self.verify_session_file_receipt(principal_id, &session, &scope_id, &target)
                     .await?;
-                Ok(SessionTargetFileBytes {
+                Ok(SessionTargetFileDelivery::Bytes(SessionTargetFileBytes {
                     name,
                     resolved_path,
                     media_type,
@@ -1272,7 +1379,7 @@ impl MorphzRuntime {
                     target_id: target.id,
                     target_name,
                     bytes,
-                })
+                }))
             }
             ExecutionTargetKind::ManagedSsh | ExecutionTargetKind::ManagedCloudWorker => {
                 Err(SdkError::new(
@@ -1629,6 +1736,57 @@ mod tests {
                 max_bytes: None,
             }
         };
+        let movie = dir.path().join("movie.mp4");
+        let large = 110_358_389;
+        std::fs::File::create(&movie)
+            .unwrap()
+            .set_len(large)
+            .unwrap();
+        let mut native = request(Some("thread-original"), Some("root-original"), None);
+        native.path = "movie.mp4".into();
+        let location = runtime
+            .prepare_session_target_file(
+                principal,
+                &session.id,
+                native.clone(),
+                Some(DEFAULT_EXECUTION_TARGET_ID),
+            )
+            .await
+            .unwrap();
+        let SessionTargetFileDelivery::Location(SessionTargetFileLocation::LocalPath {
+            target_id,
+            resolved_path,
+            size_bytes,
+            ..
+        }) = location
+        else {
+            panic!("native open must not read file bytes");
+        };
+        assert_eq!(target_id, DEFAULT_EXECUTION_TARGET_ID);
+        assert_eq!(Path::new(&resolved_path), movie.canonicalize().unwrap());
+        assert_eq!(size_bytes, large.to_string());
+        for preference in [None, Some("fixture-target")] {
+            let failure = runtime
+                .prepare_session_target_file(principal, &session.id, native.clone(), preference)
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code, SdkErrorCode::ResourceExhausted);
+        }
+        native.path = ".env".into();
+        std::fs::write(dir.path().join(".env"), b"private").unwrap();
+        assert_eq!(
+            runtime
+                .prepare_session_target_file(
+                    principal,
+                    &session.id,
+                    native,
+                    Some(DEFAULT_EXECUTION_TARGET_ID)
+                )
+                .await
+                .unwrap_err()
+                .code,
+            SdkErrorCode::Forbidden
+        );
         for read in [
             request(None, Some("root-original"), None),
             request(Some("thread-original"), Some("root-original"), None),
@@ -1677,6 +1835,16 @@ mod tests {
                 SdkErrorCode::Conflict,
             ),
         ] {
+            let native_denied = runtime
+                .prepare_session_target_file(
+                    principal,
+                    session_id,
+                    read.clone(),
+                    Some(DEFAULT_EXECUTION_TARGET_ID),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(native_denied.code, code, "{}", native_denied.message);
             let denied = runtime
                 .read_session_target_file(principal, session_id, read)
                 .await
@@ -1711,6 +1879,25 @@ mod tests {
             )
             .await
             .unwrap();
+
+        let edge = runtime
+            .prepare_session_target_file(
+                &principal,
+                &session.id,
+                SessionTargetFileRead {
+                    path: "movie.mp4".into(),
+                    target_id: None,
+                    thread_id: None,
+                    root_turn_id: None,
+                    max_bytes: None,
+                },
+                Some("target-mini-m4"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(edge, SessionTargetFileDelivery::Location(SessionTargetFileLocation::EdgePath { target_id, resolved_path }) if target_id == "target-mini-m4" && resolved_path == "movie.mp4")
+        );
 
         let payload_bytes = b"# Remote Summary\nGenerated on mini-m4!\n".to_vec();
         let expected_sha = format!("sha256:{:x}", Sha256::digest(&payload_bytes));

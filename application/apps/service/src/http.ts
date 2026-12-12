@@ -3177,10 +3177,20 @@ export function createAppServer(
           res.on("close", abort);
           try {
             const file = await business.readSessionTargetFile(
-              payload,
+              payload && typeof payload === "object" && !Array.isArray(payload)
+                ? {
+                    ...payload,
+                    localOpenTargetId: req.headers["x-morphz-local-open-target"],
+                  }
+                : payload,
               controller.signal,
             );
             if (controller.signal.aborted || res.destroyed || res.writableEnded) {
+              return;
+            }
+            if ("kind" in file) {
+              res.setHeader("Cache-Control", "private, no-store");
+              json(res, 200, file);
               return;
             }
             const encodedName = encodeURIComponent(file.name);

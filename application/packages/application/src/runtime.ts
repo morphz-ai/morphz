@@ -127,7 +127,9 @@ import {
 } from "../../core/src/session-permissions.js";
 import {
   SESSION_TARGET_FILE_MAX_BYTES,
+  readNativeLocation,
   sessionTargetFileReadSchema,
+  type SessionTargetFileLocation,
   type SessionTargetFileResult,
 } from "../../core/src/session-target-files.js";
 import { workInputRequest } from "./session-io.js";
@@ -1149,7 +1151,7 @@ export class RuntimeBridge {
     access: AccessContext,
     active: () => void = () => {},
     signal?: AbortSignal,
-  ): Promise<SessionTargetFileResult> {
+  ): Promise<SessionTargetFileResult | SessionTargetFileLocation> {
     const request = sessionTargetFileReadSchema.parse(raw);
     active();
     if (
@@ -1197,6 +1199,8 @@ export class RuntimeBridge {
       });
       if (!claim.ok) throw new UpstreamError(claim.status);
     }
+    if (request.localOpenTargetId)
+      headers["X-Morphz-Local-Open-Target"] = request.localOpenTargetId;
     const response = await this.runtimeFetch(
       `${this.config.url}/api/sessions/${encodeURIComponent(route.id)}/target-file/read`,
       {
@@ -1230,7 +1234,7 @@ export class RuntimeBridge {
         throw new SessionTargetFileError(
           413,
           runtimeCode ?? "payload_too_large",
-          runtimeMsg ?? "文件超过单次打开上限（32 MiB）。",
+          runtimeMsg ?? "文件超过单次传输上限（32 MiB）。",
         );
       }
       if (status === 400 || status === 403 || status === 404 || status === 409) {
@@ -1260,6 +1264,26 @@ export class RuntimeBridge {
       }
       throw new UpstreamError(status, runtimeMsg);
     }
+    const verifyAccess = async () => {
+      if (this.teamIdentity) {
+        const current = await this.permissionScope(
+          { projectId: request.projectId, conversationId: request.conversationId },
+          access,
+        );
+        if (current.id !== route.id || current.shared !== route.shared) {
+          throw new DomainError(
+            "forbidden",
+            "当前对话权限范围已变化，请重新读取。",
+          );
+        }
+      }
+      active();
+    };
+    const location = await readNativeLocation(response, request);
+    if (location) {
+      await verifyAccess();
+      return location;
+    }
     const maxBytes = SESSION_TARGET_FILE_MAX_BYTES;
     const headerSize = Number(response.headers.get("content-length") ?? "0");
     if (Number.isFinite(headerSize) && headerSize > maxBytes) {
@@ -1267,7 +1291,7 @@ export class RuntimeBridge {
       throw new SessionTargetFileError(
         413,
         "payload_too_large",
-        "文件超过单次打开上限（32 MiB）。",
+        "文件超过单次传输上限（32 MiB）。",
       );
     }
     const reader = response.body?.getReader();
@@ -1292,7 +1316,7 @@ export class RuntimeBridge {
             throw new SessionTargetFileError(
               413,
               "payload_too_large",
-              "文件超过单次打开上限（32 MiB）。",
+              "文件超过单次传输上限（32 MiB）。",
             );
           }
           chunks.push(Buffer.from(value));
@@ -1345,19 +1369,7 @@ export class RuntimeBridge {
         "文件内容或来源与读取回执不一致，文件未打开。",
       );
     }
-    if (this.teamIdentity) {
-      const current = await this.permissionScope(
-        { projectId: request.projectId, conversationId: request.conversationId },
-        access,
-      );
-      if (current.id !== route.id || current.shared !== route.shared) {
-        throw new DomainError(
-          "forbidden",
-          "当前对话权限范围已变化，请重新读取。",
-        );
-      }
-    }
-    active();
+    await verifyAccess();
     return {
       name: fileName,
       resolvedPath,

@@ -1591,6 +1591,47 @@ components:
         - active
         - archived
       type: string
+    SessionTargetFileLocation:
+      description: An authorized native-open receipt. A connected Desktop Edge must resolve the requested path inside its own workspace. It never uses a server path.
+      oneOf:
+        - properties:
+            kind:
+              enum:
+                - local-path
+              type: string
+            modifiedNs:
+              type: string
+            resolvedPath:
+              type: string
+            sizeBytes:
+              description: Decimal values preserve the full precision of filesystem metadata across JS.
+              type: string
+            targetId:
+              type: string
+            unixIdentity:
+              nullable: true
+              type: string
+          required:
+            - kind
+            - modifiedNs
+            - resolvedPath
+            - sizeBytes
+            - targetId
+          type: object
+        - properties:
+            kind:
+              enum:
+                - edge-path
+              type: string
+            resolvedPath:
+              type: string
+            targetId:
+              type: string
+          required:
+            - kind
+            - resolvedPath
+            - targetId
+          type: object
     SessionTargetFileRead:
       additionalProperties: false
       properties:
@@ -7269,8 +7310,16 @@ paths:
         schema:
           type: string
     post:
-      description: 仅按需读取普通文件，单次最大 32 MiB。指定历史线程或根事件时，只读取它已绑定且当前有权访问的执行节点。成功返回原始字节及 X-Morphz-File-* 回执头。
+      description: 按原线程或根事件核对执行节点及访问权限。默认传输文件字节和 X-Morphz-File-* 回执头，单次最大 32 MiB。X-Morphz-Local-Open-Target 与实际来源一致时，仅返回本机打开所需的路径信息，不读取或传输文件内容。
       operationId: postApiSessionsBySessionIdTargetFileRead
+      parameters:
+        - description: Desktop 本机执行节点标识，仅决定返回格式，不能更改来源或授予访问权限。
+          in: header
+          name: X-Morphz-Local-Open-Target
+          required: false
+          schema:
+            maxLength: 512
+            type: string
       requestBody:
         content:
           application/json:
@@ -7280,11 +7329,14 @@ paths:
       responses:
         "200":
           content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionTargetFileLocation"
             application/octet-stream:
               schema:
                 format: binary
                 type: string
-          description: Authorized file bytes
+          description: Authorized file bytes or requested native-open location
         4XX:
           content:
             application/json:

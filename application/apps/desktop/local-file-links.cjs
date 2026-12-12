@@ -1,4 +1,4 @@
-const { realpath, stat, open } = require("node:fs/promises");
+const { realpath, stat } = require("node:fs/promises");
 const { isAbsolute, extname, sep, resolve } = require("node:path");
 
 const launchable = new Set([
@@ -67,7 +67,7 @@ function createLocalFileOpener({
     let path, info;
     try {
       path = await realpath(value);
-      info = await stat(path);
+      info = await stat(path, { bigint: true });
     } catch (cause) {
       if (cause?.code === "ENOENT" || cause?.code === "ENOTDIR")
         throw new Error("文件不存在或已移动，请核对路径后重试。");
@@ -103,23 +103,37 @@ function createLocalFileOpener({
       throw new Error("此路径不是普通文件或文件夹，不能打开。");
     if (/^[\\/]{2}/.test(path)) throw new Error("不支持远程共享文件地址。");
     if (receipt) {
-      // The embedded Runtime returns a canonical path. Never resolve a
-      // replacement link at the same name into a second, different path.
-      if (!roots && path !== value)
-        throw new Error("文件在读取后已变化，请重新打开。");
-      try {
-        await verifyOriginalFile(path, info, receipt);
-      } catch (error) {
-        if (error.code) throw new Error("文件在读取后已变化，请重新打开。");
-        throw error;
-      }
+      // Compare metadata from the authorized descriptor, never hash or copy
+      // the user's file. Recheck after resolving the allowed workspace.
+      const changed = () => new Error("文件在读取后已变化，请重新打开。");
+      if (!info.isFile()) throw changed();
+      if (
+        receipt.kind === "local-path" &&
+        (path !== value ||
+          info.size.toString() !== receipt.sizeBytes ||
+          info.mtimeNs.toString() !== receipt.modifiedNs ||
+          (process.platform !== "win32" &&
+            [info.dev, info.ino, info.ctimeNs].join(":") !==
+              receipt.unixIdentity))
+      )
+        throw changed();
+      const after = await stat(path, { bigint: true }).catch(() => null);
+      if (
+        !after ||
+        after.dev !== info.dev ||
+        after.ino !== info.ino ||
+        after.ctimeNs !== info.ctimeNs ||
+        after.size !== info.size ||
+        (await realpath(path).catch(() => null)) !== path
+      )
+        throw changed();
     }
     requireMain(event);
     if (!isLocal()) throw new Error("工作空间连接已变化，文件未打开。");
     if (
       launchable.has(extname(path).toLowerCase()) ||
       launchable.has(extname(value).toLowerCase()) ||
-      (info.isFile() && process.platform !== "win32" && info.mode & 0o111)
+      (info.isFile() && process.platform !== "win32" && info.mode & 0o111n)
     ) {
       shell.showItemInFolder(path);
       return { action: "revealed" };
@@ -257,7 +271,7 @@ function createRemoteFileOpener({
       throw new Error("远程文件内容格式无效。");
     }
     if (buf.byteLength > MAX_REMOTE_FILE_BYTES) {
-      throw new Error("文件超过单次打开上限（32 MiB）。");
+      throw new Error("文件超过单次传输上限（32 MiB）。");
     }
     if (
       require("node:crypto").createHash("sha256").update(buf).digest("hex") !==
@@ -323,65 +337,28 @@ function createRemoteFileOpener({
   };
 }
 
-// A path can be replaced after Runtime authorized the read. Verify against
-// the receipt in bounded chunks and never follow a replacement symlink.
-async function verifyOriginalFile(path, info, file) {
-  const changed = () => new Error("文件在读取后已变化，请重新打开。");
-  if (
-    !info.isFile() ||
-    info.size !== file.sizeBytes ||
-    info.size > MAX_REMOTE_FILE_BYTES
-  )
-    throw changed();
-  const { constants } = require("node:fs");
-  const handle = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  try {
-    const current = await handle.stat();
-    if (
-      !current.isFile() ||
-      current.ino !== info.ino ||
-      current.dev !== info.dev
-    )
-      throw changed();
-    const digest = require("node:crypto").createHash("sha256");
-    const chunk = Buffer.allocUnsafe(64 * 1024);
-    let size = 0;
-    while (size < info.size) {
-      const { bytesRead } = await handle.read(
-        chunk,
-        0,
-        Math.min(chunk.length, info.size - size),
-      );
-      if (!bytesRead) throw changed();
-      digest.update(chunk.subarray(0, bytesRead));
-      size += bytesRead;
-    }
-    const after = await stat(path);
-    if (
-      digest.digest("hex") !== file.sha256 ||
-      after.ino !== info.ino ||
-      after.dev !== info.dev ||
-      after.size !== info.size ||
-      after.ctimeMs !== info.ctimeMs ||
-      (await realpath(path)) !== path
-    )
-      throw changed();
-  } finally {
-    await handle.close();
-  }
-}
-
 // target-default is local only for the embedded center. In cloud mode the
 // connected Edge must be this machine and its real workspace is the boundary.
 function createSessionFileOpener({ shell, tempDir, localTarget }) {
   return async (event, file, check) => {
     check();
     const local = localTarget();
-    if (local && file.targetId === local.id) {
+    if (file.kind) {
+      if (
+        !local ||
+        file.targetId !== local.id ||
+        file.kind !== (local.root === null ? "local-path" : "edge-path")
+      )
+        throw new Error("本机文件来源与当前执行节点不一致。");
       let path = file.resolvedPath;
+      // Rust canonicalizes Windows drive paths to the extended namespace.
+      // Normalize that prefix only for local drives, never UNC or device paths.
+      if (
+        process.platform === "win32" &&
+        file.kind === "local-path" &&
+        /^\\\\\?\\[a-z]:\\/i.test(path)
+      )
+        path = path.slice(4);
       if (local.root && !isAbsolute(path)) path = resolve(local.root, path);
       const openOriginal = createLocalFileOpener({
         requireMain: check,

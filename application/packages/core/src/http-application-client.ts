@@ -19,6 +19,8 @@ import {
 } from "./cognitive-app-view-methods.js";
 import {
   SESSION_TARGET_FILE_MAX_BYTES,
+  readNativeLocation,
+  sessionTargetFileReadSchema,
   type SessionTargetFileResult,
 } from "./session-target-files.js";
 export { ApplicationRequestError } from "./application-api.js";
@@ -302,7 +304,7 @@ export class HttpApplicationClient {
       verb = "GET",
       wav = false,
       avatarBytes = false,
-      sessionFileBytes = false;
+      sessionFileRequest: ReturnType<typeof sessionTargetFileReadSchema.parse> | undefined;
     const headers: Record<string, string> = {};
     const post = (value?: unknown) => {
       verb = "POST";
@@ -393,11 +395,15 @@ export class HttpApplicationClient {
         path = "/api/profile/avatar?" + query(fields(params));
         avatarBytes = true;
         break;
-      case "session-files.read":
+      case "session-files.read": {
         path = "/api/session-files/read";
-        post(params);
-        sessionFileBytes = true;
+        sessionFileRequest = sessionTargetFileReadSchema.parse(params);
+        const { localOpenTargetId, ...scope } = sessionFileRequest;
+        if (localOpenTargetId)
+          headers["X-Morphz-Local-Open-Target"] = localOpenTargetId;
+        post(scope);
         break;
+      }
       case "runtime.snapshot":
         path = "/api/platform/runtime-snapshot";
         break;
@@ -1357,8 +1363,9 @@ export class HttpApplicationClient {
       };
       const value: unknown = view
         ? await receiveView()
-        : sessionFileBytes
-          ? await receiveSessionFile(response)
+        : sessionFileRequest
+          ? ((await readNativeLocation(response, sessionFileRequest)) ??
+            (await receiveSessionFile(response)))
           : avatarBytes
             ? {
                 bytes: new Uint8Array(await response.arrayBuffer()),

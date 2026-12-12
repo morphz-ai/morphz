@@ -1524,6 +1524,24 @@ impl MorphzSdk {
         Ok(file)
     }
 
+    /// Use a native path only when the caller owns the resolved target.
+    /// The supplied target is a delivery preference, never a permission.
+    pub async fn prepare_session_target_file(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        request: crate::runtime::SessionTargetFileRead,
+        local_open_target_id: Option<&str>,
+    ) -> SdkResult<crate::runtime::SessionTargetFileDelivery> {
+        self.authorize_session(principal_id, session_id).await?;
+        let result = self
+            .runtime
+            .prepare_session_target_file(principal_id, session_id, request, local_open_target_id)
+            .await?;
+        self.authorize_session(principal_id, session_id).await?;
+        Ok(result)
+    }
+
     /// Read-only PTY projection. The initiating Human, Session membership and
     /// exact Context are checked before and after any physical screen read.
     pub async fn session_terminals(

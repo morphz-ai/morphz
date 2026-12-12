@@ -820,6 +820,7 @@ else {
           host?.persistAuthentication();
         },
         createSessionFileOpener({ shell, tempDir: tmpdir(), localTarget: localFileTarget }),
+        localFileTarget,
       );
       const { messageAttachmentSizeIssue } =
         await import("../../dist/service/packages/core/src/message-attachment-policy.js");

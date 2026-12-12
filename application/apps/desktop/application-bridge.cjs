@@ -5,6 +5,7 @@ function registerApplicationBridge(
   requireMain,
   persistAuthentication = () => {},
   openSessionFile,
+  localFileTarget = () => null,
 ) {
   const opening = new Map();
   let owner = 0;
@@ -33,6 +34,7 @@ function registerApplicationBridge(
       throw new Error("文件打开请求无效或正在处理。");
     const source = connection.current();
     const generation = owner;
+    const local = localFileTarget();
     const check = () => {
       requireMain(event);
       if (
@@ -44,7 +46,11 @@ function registerApplicationBridge(
     };
     opening.set(request.id, true);
     try {
-      const result = await source.invoke(request);
+      // The renderer selects a link, never the machine that can open it.
+      const result = await source.invoke({
+        ...request,
+        params: { ...request.params, localOpenTargetId: local?.id },
+      });
       check();
       if (!result.ok) return result;
       if (
@@ -52,6 +58,16 @@ function registerApplicationBridge(
         request.params.targetId !== result.value.targetId
       )
         throw new Error("文件来源与指定的执行节点不一致。");
+      if (result.value.kind) {
+        const now = localFileTarget();
+        if (
+          !local ||
+          local.id !== result.value.targetId ||
+          local.id !== now?.id ||
+          local.root !== now.root
+        )
+          throw new Error("工作空间连接已变化，文件未打开。");
+      }
       const outcome = await openSessionFile(event, result.value, check);
       check();
       return { ok: true, value: outcome };

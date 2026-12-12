@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createAppServer } from "../apps/service/src/http.js";
+import { RuntimeBridge } from "../packages/application/src/runtime.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import type { SessionTargetFileResult } from "../packages/core/src/session-target-files.js";
@@ -209,8 +210,24 @@ test("POST /api/session-files/read streams raw binary with X-Morphz-File-* heade
     // Verify HttpApplicationClient binary decoding against a conforming /api/session-files/read endpoint.
     const { createServer: createHttpServer } = await import("node:http");
     let declaredSize = payload.byteLength;
+    let nativeBody = "";
     const mockServer = createHttpServer((req, res) => {
       if (req.method === "POST" && req.url === "/api/session-files/read") {
+        if (req.headers["x-morphz-local-open-target"]) {
+          req.setEncoding("utf8");
+          req.on("data", (chunk) => (nativeBody += chunk));
+          req.on("end", () => {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                kind: "edge-path",
+                targetId: "target-mini-m4",
+                resolvedPath: "工作报告.md",
+              }),
+            );
+          });
+          return;
+        }
         res.writeHead(200, {
           "Content-Type": "application/octet-stream",
           "Content-Disposition": `attachment; filename="report.md"; filename*=UTF-8''${encodeURIComponent("工作报告.md")}`,
@@ -261,6 +278,33 @@ test("POST /api/session-files/read streams raw binary with X-Morphz-File-* heade
       assert.equal(file.sizeBytes, payload.byteLength);
       assert.equal(file.mediaType, "text/markdown; charset=utf-8");
       assert.deepEqual(Buffer.from(file.bytes), payload);
+      const scope = {
+        projectId: "proj-1",
+        conversationId: "conv-1",
+        threadId: "t1",
+        path: "工作报告.md",
+      };
+      assert.deepEqual(
+        await mockClient.call(
+          "session-files.read",
+          { ...scope, localOpenTargetId: "target-mini-m4" },
+          options,
+        ),
+        {
+          kind: "edge-path",
+          targetId: "target-mini-m4",
+          resolvedPath: scope.path,
+        },
+      );
+      assert.deepEqual(JSON.parse(nativeBody), scope);
+      await assert.rejects(
+        mockClient.call(
+          "session-files.read",
+          { ...scope, localOpenTargetId: "different-device" },
+          options,
+        ),
+        /不一致/,
+      );
       for (const limit of [
         payload.byteLength - 1,
         payload.byteLength + 1,
@@ -292,6 +336,63 @@ test("POST /api/session-files/read streams raw binary with X-Morphz-File-* heade
     workspace.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("RuntimeBridge requests metadata without overriding the message origin and checks access again", async () => {
+  const receipt = {
+    kind: "local-path",
+    targetId: "target-default",
+    resolvedPath: "/workspace/视频.mp4",
+    sizeBytes: "110358389",
+    modifiedNs: "1700000000000000000",
+    unixIdentity: "1:2:3",
+  };
+  const requests: RequestInit[] = [];
+  let accessible = true;
+  let accessChecks = 0;
+  const bridge = {
+    teamIdentity: true,
+    state: { sessions: {} },
+    config: { url: "http://localhost", token: "test" },
+    principalHeaders: () => ({}),
+    permissionScope: async () => {
+      accessChecks++;
+      return { id: accessible ? "s1" : "s2", shared: false };
+    },
+    runtimeFetch: async (_: string, init: RequestInit) => {
+      requests.push(init);
+      if (requests.length === 2) accessible = false;
+      return Response.json(receipt);
+    },
+  };
+  const read = () =>
+    RuntimeBridge.prototype.readSessionTargetFile.call(
+      bridge as unknown as RuntimeBridge,
+      {
+        projectId: "p",
+        conversationId: "c",
+        threadId: "t1",
+        rootTurnId: "r1",
+        path: "视频.mp4",
+        localOpenTargetId: "target-default",
+      },
+      { principalId: "test" } as Parameters<
+        RuntimeBridge["readSessionTargetFile"]
+      >[1],
+    );
+  assert.deepEqual(await read(), receipt);
+  assert.equal(requests.length, 1);
+  assert.equal(accessChecks, 2);
+  assert.equal(
+    new Headers(requests[0]!.headers).get("X-Morphz-Local-Open-Target"),
+    "target-default",
+  );
+  assert.deepEqual(JSON.parse(String(requests[0]!.body)), {
+    path: "视频.mp4",
+    thread_id: "t1",
+    root_turn_id: "r1",
+  });
+  await assert.rejects(read(), /权限范围已变化/);
 });
 
 test("CloudWorkspaceSettings distinguishes active managed sandbox from removable legacy Cloud Sandbox entries", () => {

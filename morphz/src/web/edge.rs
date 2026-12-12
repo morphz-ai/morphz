@@ -1410,12 +1410,31 @@ pub(super) async fn handle_read_session_target_file(
         Ok(principal) => principal,
         Err(error) => return sdk_error_response(error),
     };
+    use crate::runtime::SessionTargetFileDelivery;
+    let local_open_target_id = headers
+        .get("x-morphz-local-open-target")
+        .and_then(|h| h.to_str().ok());
     let file = match state
         .sdk
-        .read_session_target_file(&principal.principal_id, &session_id, command)
+        .prepare_session_target_file(
+            &principal.principal_id,
+            &session_id,
+            command,
+            local_open_target_id,
+        )
         .await
     {
-        Ok(file) => file,
+        Ok(SessionTargetFileDelivery::Bytes(file)) => file,
+        Ok(SessionTargetFileDelivery::Location(location)) => {
+            return (
+                [
+                    (header::CACHE_CONTROL, "private, no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                Json(location),
+            )
+                .into_response();
+        }
         Err(error) => return sdk_error_response(error),
     };
 
