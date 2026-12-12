@@ -115,6 +115,9 @@ test("工作台与项目拥有独立空间；应用恢复、对话归属和各�
 test("保留光影背景时，五种窗口宽度均能从项目目录返回工作台", async ({
   page,
 }) => {
+  // One draft must survive all five round trips and screenshots under
+  // software rendering. Keep the individual focus and action limits intact.
+  test.setTimeout(60_000);
   await page.goto("/");
   await openWorkspaceDesk(page);
   const draft = "TEST 切换窗口保持工作台草稿";
@@ -148,6 +151,10 @@ test("保留光影背景时，五种窗口宽度均能从项目目录返回工�
     });
     await navigateWorkspace(page, "工作台");
     await expect(await openInput(page)).toHaveValue(draft);
+    await expect(page.locator(".app")).toHaveAttribute(
+      "data-ambient-backdrop",
+      "scenery",
+    );
   }
 });
 
