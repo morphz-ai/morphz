@@ -1806,6 +1806,15 @@ test("迟到历史意见不计当前阻断，原有未解决意见仍待处理",
     body: "TEST 已生效的当前阻断",
     severity: "blocking",
   });
+  // The external reviewer gets its receipt before the open editor has
+  // reconciled its head. Check the blocking opinion on v1 before editing v2.
+  await selectScriptOption(page, /^审阅 · 1 条意见$/);
+  await expect(page.locator(".script-review")).toContainText(
+    "TEST 已生效的当前阻断",
+  );
+  await page.getByRole("tab", { name: "正文", exact: true }).click();
+  await expect(editor(page)).toBeEditable();
+  await expect(editor(page)).toHaveValue("站台。林舟停下脚步。");
   await saveText(page, "站台。林舟停下脚步。\n他认出母亲留下的信封。");
   await command(page, {
     action: "add-review",
