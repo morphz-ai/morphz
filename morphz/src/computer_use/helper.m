@@ -14,6 +14,8 @@
 extern char *morphz_computer_call(const char *);
 extern void morphz_computer_free(char *);
 extern int morphz_check_window_feed(void);
+extern NSArray *morphz_control_summary(void);
+extern void morphz_control_toggle(NSString *key,NSString *revision);
 static NSString *const product = @"Morphz Computer Use";
 
 static void permissions(void) {
@@ -103,7 +105,7 @@ static void serve(int fd) {
     exit(0);
 }
 
-@interface Menu:NSObject
+@interface Menu:NSObject <NSMenuDelegate>
 @property(strong) NSStatusItem *item;
 @property(copy) NSString *peerPath;
 @end
@@ -115,16 +117,52 @@ static void serve(int fd) {
     exit(0);
 }
 - (void)configure:(id)sender { permissions(); }
-- (void)start {
-    self.item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    self.item.button.image=[NSImage imageWithSystemSymbolName:@"display.and.arrow.down" accessibilityDescription:product];
-    self.item.button.toolTip=product;
-    NSMenu *menu=[[NSMenu alloc] initWithTitle:product];
+- (void)toggleWindow:(NSMenuItem *)sender {
+    NSDictionary *entry=sender.representedObject;
+    morphz_control_toggle(entry[@"window"],entry[@"revision"]);
+}
+- (void)refresh:(NSNotification *)notification {
+    NSArray *entries=morphz_control_summary();
+    NSMutableOrderedSet *states=[NSMutableOrderedSet new];
+    for (NSDictionary *item in entries) [states addObject:item[@"mode"]];
+    NSString *symbol=@"display.and.arrow.down", *label=@"";
+    if ([states containsObject:@"human"]) {symbol=@"person.crop.rectangle"; label=@"远程";}
+    else if ([states containsObject:@"agent"]) {symbol=@"cursorarrow.rays"; label=@"Agent";}
+    else if ([states containsObject:@"local"]) {symbol=@"hand.raised"; label=@"本机";}
+    else if (entries.count) {symbol=@"pause.circle"; label=@"暂停";}
+    if (entries.count>1) label=[NSString stringWithFormat:@"%@ · %lu",label,(unsigned long)entries.count];
+    self.item.button.image=[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:product];
+    self.item.button.imagePosition=label.length?NSImageLeading:NSImageOnly;
+    self.item.button.title=label;
+    self.item.button.toolTip=label.length?[NSString stringWithFormat:@"%@ · %@",product,label]:product;
+}
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [menu removeAllItems];
     [menu addItemWithTitle:product action:NULL keyEquivalent:@""];
+    NSDictionary *captions=@{@"human":@"远程用户控制中", @"agent":@"Agent 控制中",
+                             @"paused":@"已暂停", @"local":@"本机操作中"};
+    for (NSDictionary *entry in morphz_control_summary()) {
+        NSString *mode=entry[@"mode"], *name=entry[@"label"];
+        if (name.length>52) name=[[name substringWithRange:[name rangeOfComposedCharacterSequencesForRange:
+            NSMakeRange(0,51)]] stringByAppendingString:@"…"];
+        [menu addItem:[NSMenuItem separatorItem]];
+        [menu addItemWithTitle:[NSString stringWithFormat:@"%@ · %@",captions[mode],name] action:NULL keyEquivalent:@""];
+        NSMenuItem *toggle=[menu addItemWithTitle:[mode isEqual:@"local"]?@"结束本机操作":@"在这台 Mac 上接管"
+             action:@selector(toggleWindow:) keyEquivalent:@""];
+        toggle.target=self;
+        toggle.representedObject=entry;
+    }
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"检查系统权限" action:@selector(configure:) keyEquivalent:@""].target=self;
     if (self.peerPath) [menu addItemWithTitle:@"断开并撤销此执行节点的授权" action:@selector(forget:) keyEquivalent:@""].target=self;
     [menu addItemWithTitle:@"停止控制并退出" action:@selector(stop:) keyEquivalent:@""].target=self;
+}
+- (void)start {
+    self.item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    [self refresh:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh:) name:@"MorphzControlChanged" object:nil];
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:product];
+    menu.delegate=self;
     self.item.menu=menu;
 }
 @end

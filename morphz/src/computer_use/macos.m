@@ -4,6 +4,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <libproc.h>
+#import "mac_control.h"
 
 static NSDictionary *failure(NSString *reason) { return @{@"error":reason}; }
 
@@ -243,6 +244,14 @@ static BOOL front(id app, id root, pid_t pid) {
         && !secure(attribute(app,@"AXFocusedUIElement"));
 }
 
+// Count physical activity only while this exact window is frontmost.
+// A user working in another app must not interrupt background document work.
+static NSDictionary *localActivity(NSDictionary *win, id app, id root) {
+    if (!root || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !=
+        [win[@"pid"] intValue] || ![attribute(app,@"AXFocusedWindow") isEqual:root]) return @{};
+    return MZHardwareCounters();
+}
+
 #import "mac_events.h"
 #import "mac_operations.h"
 #import "mac_text.h"
@@ -262,6 +271,10 @@ static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id 
         MZCheck check=^BOOL(CGPoint point) {
             if (!unlocked() || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() ||
                 !front(app,root,pid) || ![lookup(win[@"window"]) isEqual:win]) return NO;
+            if (request[@"local_revision"] && ![MZLedger() check:win
+                    mode:[request[@"operator"] boolValue]?@"human":@"agent"
+                    epoch:nil counters:MZHardwareCounters() expected:request[@"local_revision"]])
+                return NO;
             AXUIElementRef element=NULL;
             if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)system,point.x,point.y,&element)
                     != kAXErrorSuccess) return NO;
@@ -289,6 +302,13 @@ static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id 
 
 static NSDictionary *run(NSDictionary *request) {
     NSString *action = request[@"action"];
+    if ([action isEqual:@"control_status"]) {
+        NSString *mode=request[@"controller"];
+        if (!request[@"window"] || ![@[@"agent",@"human",@"paused",@"stopped"] containsObject:mode])
+            return failure(@"invalid_control_status");
+        [MZLedger() mode:mode window:request[@"window"]];
+        return @{};
+    }
     BOOL available = NO;
     if (@available(macOS 14.0,*)) available = YES;
     if ([action isEqual:@"status"]) {
@@ -308,17 +328,27 @@ static NSDictionary *run(NSDictionary *request) {
     if (request[@"expected"] && ![win isEqual:request[@"expected"]]) return failure(@"window_changed");
     BOOL preview = [action isEqual:@"preview"];
     BOOL observe = [action isEqual:@"observe"];
+    BOOL managed = [request[@"local_control"] boolValue];
+    NSString *controller=[request[@"operator"] boolValue]?@"human":@"agent";
+    NSString *epoch=[request[@"operator"] boolValue]?request[@"view_epoch"]:nil;
     if (observe || preview) {
         if (@available(macOS 14.0,*)) {
+            NSString *revision=nil;
+            if (managed) {
+                revision=[MZLedger() beforeCapture:win[@"window"] epoch:epoch];
+                if (!revision) return failure(@"local_user_control");
+            }
             NSDictionary *image = preview && request[@"view_epoch"] ? liveWindow(win,request) : snapshot(win,[request[@"max_side"] unsignedIntegerValue]);
             if (image[@"error"]) return image;
             NSMutableDictionary *out = [image mutableCopy];
             out[@"source"] = win;
+            NSDictionary *activity=nil;
             if ((observe || [request[@"operator"] boolValue]) && AXIsProcessTrusted()) {
                 id app = CFBridgingRelease(AXUIElementCreateApplication([win[@"pid"] intValue]));
                 AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app,0.25);
                 id root = windowElement(app,win);
                 if (root) {
+                    if (managed) activity=localActivity(win,app,root);
                     if (observe) [out addEntriesFromDictionary:controls(root,request[@"cursor"])];
                     BOOL foreground=front(app,root,[win[@"pid"] intValue]);
                     out[@"foreground"]=@(foreground);
@@ -328,6 +358,12 @@ static NSDictionary *run(NSDictionary *request) {
             }
             if (!unlocked() || !CGPreflightScreenCaptureAccess() || ![lookup(win[@"window"]) isEqual:win])
                 return failure(@"window_changed");
+            if (managed) {
+                revision=[MZLedger() check:win mode:controller epoch:epoch counters:activity
+                    expected:revision.length?revision:nil];
+                if (!revision) return failure(@"local_user_control");
+                out[@"local_revision"]=revision;
+            }
             return out;
         }
         return failure(@"requires_macos_14");
@@ -340,6 +376,9 @@ static NSDictionary *run(NSDictionary *request) {
     if (!root) return failure(@"window_not_identified");
     if (![lookup(win[@"window"]) isEqual:win] || !unlocked() || !AXIsProcessTrusted()
         || !CGPreflightScreenCaptureAccess()) return failure(@"input_precondition_changed");
+    if (request[@"local_revision"] && ![MZLedger() check:win mode:controller epoch:nil
+            counters:localActivity(win,app,root) expected:request[@"local_revision"]])
+        return failure(@"local_user_control_observe_again");
     if ([@[@"focus",@"move_window",@"resize_window",@"minimize",@"zoom"] containsObject:action])
         return manageWindow(request,root,[win[@"pid"] intValue]);
     if ([@[@"press",@"show_menu",@"set_value",@"read_text",@"replace_text",@"set_scroll"] containsObject:action])

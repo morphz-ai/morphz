@@ -65,6 +65,7 @@ pub(crate) enum Control {
 
 struct Frame {
     token: String,
+    local_revision: Option<String>,
     at: Instant,
     source: Value,
     elements: Value,
@@ -77,6 +78,10 @@ impl Frame {
         info["frame"] = json!(token);
         Ok(Self {
             token,
+            local_revision: info
+                .as_object_mut()
+                .and_then(|o| o.remove("local_revision"))
+                .and_then(|v| v.as_str().map(str::to_owned)),
             at: Instant::now(),
             source: info["source"].clone(),
             elements: info["elements"].clone(),
@@ -89,6 +94,9 @@ impl Frame {
         let mut args = serde_json::to_value(input)?;
         args["window"] = json!(window);
         args["expected"] = self.source.clone();
+        if let Some(revision) = &self.local_revision {
+            args["local_revision"] = json!(revision);
+        }
         if let Input::Press { element }
         | Input::ShowMenu { element }
         | Input::ReadText { element, .. }
@@ -174,6 +182,7 @@ impl Pointer {
 
 struct Window {
     owner: Owner,
+    native_indicator: bool,
     claim: Option<super::ownership::Claim>,
     expiry: Option<tokio::task::AbortHandle>,
     jobs: VecDeque<String>,
@@ -198,6 +207,7 @@ impl Window {
     fn new(owner: Owner) -> Result<Self> {
         Ok(Self {
             owner,
+            native_indicator: false,
             claim: None,
             expiry: None,
             jobs: VecDeque::new(),
@@ -246,14 +256,18 @@ impl Window {
         }
     }
 
-    fn stamp(&self, info: &mut Value) {
-        info["epoch"] = json!(self.epoch);
-        info["controller"] = json!(match self.driver {
+    fn controller(&self) -> &'static str {
+        match self.driver {
             Driver::Agent => "agent",
             Driver::Human { .. } => "human",
             Driver::Paused => "paused",
             Driver::Stopped => "stopped",
-        });
+        }
+    }
+
+    fn stamp(&self, info: &mut Value) {
+        info["epoch"] = json!(self.epoch);
+        info["controller"] = json!(self.controller());
     }
 }
 
@@ -359,12 +373,27 @@ impl Computer {
         tokio::task::spawn_blocking(move || perform(request)).await?
     }
 
+    // A local indicator can never grant control. Only advertise an already
+    // confirmed transition, and never open a new helper to post a notification.
+    async fn indicate(&self, state: &Window, window: &str) {
+        if state.native_indicator {
+            let _ = self
+                .call(json!({
+                    "action":"control_status","window":window,"controller":state.controller()
+                }))
+                .await;
+        }
+    }
+
     async fn submit(
         &self,
         mut state: tokio::sync::OwnedMutexGuard<Window>,
-        request: Value,
+        mut request: Value,
         agent: bool,
     ) -> Result<Value> {
+        if state.native_indicator {
+            request["operator"] = json!(!agent);
+        }
         let foreground = !matches!(
             request["action"].as_str(),
             Some(
@@ -494,7 +523,7 @@ impl Computer {
         match action {
             Action::Observe(_, cursor) => {
                 state.agent_frame = None;
-                let mut request = json!({"action":"observe","window":window,"max_side":1280});
+                let mut request = json!({"action":"observe","window":window,"max_side":1280,"local_control":true});
                 if let Some(cursor) = cursor {
                     if let Some(menu) = cursor.strip_prefix("menu.") {
                         request["menu_offset"] = json!(menu.parse::<u32>()?);
@@ -513,6 +542,7 @@ impl Computer {
                 if claim.is_some() {
                     state.claim = claim;
                 }
+                state.native_indicator = result["local_revision"].is_string();
                 state.agent_frame = Some(Frame::new(&mut result)?);
                 state.updated = Instant::now();
                 if let Some(index) = state.jobs.iter().position(|job| *job == work.job) {
@@ -541,6 +571,7 @@ impl Computer {
             }
             Action::Release(_) => {
                 state.switch(Driver::Stopped)?;
+                self.indicate(&state, &window).await;
                 let mut live = self
                     .live
                     .lock()
@@ -674,7 +705,7 @@ impl Computer {
                 {
                     return Err("invalid window preview revision".into());
                 }
-                let request = json!({"action":"preview","window":window,"max_side":if thumbnail{480}else{1280},
+                let request = json!({"action":"preview","window":window,"local_control":true,"max_side":if thumbnail{480}else{1280},
                     "view_epoch":state.epoch,"previous":previous,
                     "operator":human,"menu_offset":if human{menu_offset.unwrap_or_default()}else{0}});
                 result = match self.call(request).await {
@@ -700,6 +731,8 @@ impl Computer {
                         state.human_frames.pop_front();
                     }
                     state.human_frames.push_back(frame);
+                } else if let Some(object) = result.as_object_mut() {
+                    object.remove("local_revision");
                 }
                 state.updated = Instant::now();
             }
@@ -713,15 +746,18 @@ impl Computer {
                     sequence: 0,
                     seen: Instant::now(),
                 })?;
+                self.indicate(&state, window).await;
                 result["key"] = json!(key);
             }
             Control::Pause { key } => {
                 state.human(&key)?;
                 state.switch(Driver::Paused)?;
+                self.indicate(&state, window).await;
             }
             Control::HandBack { key } => {
                 state.human(&key)?;
                 state.switch(Driver::Agent)?;
+                self.indicate(&state, window).await;
                 result["observe_required"] = json!(true);
             }
             Control::Input {
@@ -751,6 +787,7 @@ impl Computer {
                     return Err("control has changed".into());
                 }
                 state.switch(Driver::Stopped)?;
+                self.indicate(&state, window).await;
             }
         }
         state.stamp(&mut result);

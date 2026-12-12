@@ -203,6 +203,69 @@ async fn same_window_one_owner_single_use_and_scoped_view() {
 }
 
 #[tokio::test]
+async fn mac_local_revision_is_private_and_tracks_explicit_control_changes() {
+    static MODES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
+        "control_status" => {
+            assert_eq!(args["window"], WINDOW);
+            MODES
+                .lock()
+                .unwrap()
+                .push(args["controller"].as_str().unwrap().into());
+            Ok(json!({}))
+        }
+        "observe" | "preview" => {
+            assert_eq!(args["local_control"], true);
+            let mut out = fixture(args)?;
+            out["local_revision"] = json!("private-on-Mac");
+            Ok(out)
+        }
+        _ => {
+            assert_eq!(args["local_revision"], "private-on-Mac");
+            fixture(args)
+        }
+    });
+    let work = owner();
+    let first = host.agent(work.clone(), observe()).await.unwrap();
+    assert!(first.get("local_revision").is_none());
+    host.agent(work.clone(), input(first["frame"].as_str().unwrap()))
+        .await
+        .unwrap();
+    let take = host
+        .control(
+            &work,
+            WINDOW,
+            Control::Take {
+                epoch: first["epoch"].as_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+    let key = take["key"].as_str().unwrap().to_owned();
+    let view = host
+        .control(
+            &work,
+            WINDOW,
+            Control::View {
+                key: Some(key.clone()),
+                thumbnail: false,
+                menu_offset: None,
+                previous: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(view.get("local_revision").is_none());
+    host.control(&work, WINDOW, Control::HandBack { key })
+        .await
+        .unwrap();
+    host.agent(work, Action::Release(WINDOW.into()))
+        .await
+        .unwrap();
+    assert_eq!(*MODES.lock().unwrap(), ["human", "agent", "stopped"]);
+}
+
+#[tokio::test]
 async fn failed_initial_observation_does_not_reserve_a_window() {
     let host = Computer::testing(|args| {
         if args.get("cursor").is_some() {
