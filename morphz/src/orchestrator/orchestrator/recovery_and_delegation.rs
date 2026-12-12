@@ -634,7 +634,9 @@ impl Orchestrator {
             {
                 RestoreQueuedOutcome::Restored => {
                     let mut trigger = trigger;
-                    if resuming_approval {
+                    // A full admission window drops the in-memory recovery flags.
+                    // A frozen Context means this Activation had already run.
+                    if resuming_approval || activation.context_snapshot_version.is_some() {
                         trigger
                             .payload
                             .insert("runtime_force_evaluation".to_string(), json!(true));
@@ -747,6 +749,7 @@ impl Orchestrator {
                         let mut trigger = trigger;
                         if events.contains_key(&format!("call_{}", activation.id))
                             || events.contains_key(&format!("call_{}_final", activation.id))
+                            || activation.context_snapshot_version.is_some()
                             || session_store
                                 .get_thread_activation_approval_wait(&activation.id)
                                 .await?
@@ -2473,6 +2476,70 @@ mod activation_recovery_tests {
             Some(&json!(true))
         );
         assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn refill_preserves_recovery_for_a_previously_running_activation() {
+        let (_dir, store, _, row) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        let recovery = worker(&store, store.clone());
+        let ThreadActivationMutation::Updated(running) = store
+            .update_thread_activation(
+                &row.id,
+                row.revision,
+                ThreadActivationStatus::Running,
+                Some("exited"),
+                Some(Utc::now() - chrono::Duration::seconds(1)),
+                Some(12),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expired claim")
+        };
+        // The admission window was full when recovery requeued this row.
+        // The next refill sees only the durable row, not the redispatch flags.
+        let ThreadActivationMutation::Updated(queued) = store
+            .update_thread_activation(
+                &row.id,
+                running.revision,
+                ThreadActivationStatus::Queued,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("requeue")
+        };
+        assert_eq!(queued.context_snapshot_version, Some(12));
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        recovery.bus.subscribe(
+            "*".into(),
+            Arc::new(move |event| {
+                if event.id == "group-trigger" {
+                    sent.send(event).unwrap();
+                }
+                Box::pin(async { Ok(()) })
+            }),
+        );
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            1
+        );
+        let trigger = received.try_recv().unwrap();
+        assert_eq!(
+            trigger.payload.get("runtime_recovery_activation_id"),
+            Some(&json!(row.id))
+        );
+        assert_eq!(
+            trigger.payload.get("runtime_force_evaluation"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            0
+        );
     }
 
     #[tokio::test]
