@@ -48,6 +48,9 @@ test("外观快捷按钮保留原位置和选择行为，并与统一设置同�
   await openInput(page);
   await expect(input).toHaveValue("TEST 外观设置切换保留草稿");
   await page.reload();
+  // Reload can finish while the workspace is still bootstrapping. Only
+  // measure the persisted theme once the interactive shell has mounted.
+  await expect(trigger).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".app")).toHaveAttribute("data-appearance", "dark");
   await expect(page.locator(".app")).toHaveAttribute("data-accent", "iris");
 });

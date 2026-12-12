@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { join } from "node:path";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
-import { openWorkspaceDesk } from "./interaction-helpers.js";
+import { openInput, openWorkspaceDesk } from "./interaction-helpers.js";
 
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=";
@@ -381,10 +381,15 @@ test("＋可以选本地或附件，同一个草稿里的本地文件上传失�
 
 test("输入框收起时，拖到内容区仍可上传到草稿", async ({ page }) => {
   await openWorkspaceDesk(page);
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
-  const input = page.getByLabel("AI 输入内容");
-  if (await input.isVisible()) await page.getByLabel("收起 AI 输入框").click();
+  const home = page.getByRole("button", { name: "应用启动台", exact: true });
+  await home.click();
+  await expect(home).toHaveAttribute("aria-pressed", "true");
+  // A launcher click can collapse the previous unpinned composer next frame.
+  // Start from the focused composer on this surface before collapsing it.
+  const input = await openInput(page);
+  await page.getByRole("button", { name: "收起 AI 输入框", exact: true }).click();
   await expect(input).toHaveCount(0);
+  await expect(page.locator(".composer-reopen")).toBeVisible();
   const files = [{ name: "TEST-collapsed-drop.txt" }];
   await dragFiles(page, files, { event: "dragenter" });
   await expect(page.locator(".composer-drop-hint-content")).toHaveAttribute(
