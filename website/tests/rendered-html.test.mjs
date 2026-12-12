@@ -169,8 +169,8 @@ test("home sharing cards reference the versioned cover at its actual dimensions"
     const response = await render(path);
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.match(html, /property="og:image" content="https:\/\/morphz\.ai\/brand\/og-cyan-v2\.png"/);
-    assert.match(html, /name="twitter:image" content="https:\/\/morphz\.ai\/brand\/og-cyan-v2\.png"/);
+    assert.match(html, /property="og:image" content="https:\/\/morphz\.dev\/brand\/og-cyan-v2\.png"/);
+    assert.match(html, /name="twitter:image" content="https:\/\/morphz\.dev\/brand\/og-cyan-v2\.png"/);
     assert.match(html, /name="twitter:card" content="summary_large_image"/);
     assert.match(html, new RegExp(`property="og:image:width" content="${width}"`));
     assert.match(html, new RegExp(`property="og:image:height" content="${height}"`));
@@ -378,15 +378,15 @@ test("context-maintenance articles are discoverable, bilingual, and readable wit
     assert.match(prose, /deployment\/target-v2/);
     assert.match(prose, /href="https:\/\/github\.com\/morphz-ai\/morphz"/);
     assert.ok(prose.includes(`href="${prefix}/paper"`));
-    assert.ok(article.includes(`rel="canonical" href="https://morphz.ai${root}/${slug}"`));
+    assert.ok(article.includes(`rel="canonical" href="https://morphz.dev${root}/${slug}"`));
     const languageSwitch = article.match(/<a\b[^>]*class="language-switch"[^>]*>/)?.[0] ?? "";
     assert.ok(languageSwitch.includes(`href="${otherPrefix}/blog/${slug}"`));
     const header = article.match(/<header class="site-header">([\s\S]*?)<\/header>/)?.[1] ?? "";
     assert.match(header, new RegExp(`<a\\b[^>]*href="${root}"[^>]*>${label}</a>`));
   }
   const sitemap = await (await render("/sitemap.xml")).text();
-  assert.ok(sitemap.includes(`https://morphz.ai/blog/${slug}`));
-  assert.ok(sitemap.includes(`https://morphz.ai/en/blog/${slug}`));
+  assert.ok(sitemap.includes(`https://morphz.dev/blog/${slug}`));
+  assert.ok(sitemap.includes(`https://morphz.dev/en/blog/${slug}`));
 });
 
 test("concurrency articles precede older articles and serve their complete bilingual body without JavaScript", async () => {
@@ -413,13 +413,13 @@ test("concurrency articles precede older articles and serve their complete bilin
     assert.match(prose, /<code>thread_control<\/code>/);
     assert.ok(prose.includes(`<h2 id="${finalHeading}">`));
     assert.ok(prose.includes(`href="${prefix}/docs/execution-lifecycle"`));
-    assert.ok(article.includes(`rel="canonical" href="https://morphz.ai${root}/${slug}"`));
+    assert.ok(article.includes(`rel="canonical" href="https://morphz.dev${root}/${slug}"`));
     const languageSwitch = article.match(/<a\b[^>]*class="language-switch"[^>]*>/)?.[0] ?? "";
     assert.ok(languageSwitch.includes(`href="${otherPrefix}/blog/${slug}"`));
   }
   const sitemap = await (await render("/sitemap.xml")).text();
   for (const prefix of ["", "/en"]) {
-    assert.ok(sitemap.includes(`https://morphz.ai${prefix}/blog/${slug}`));
+    assert.ok(sitemap.includes(`https://morphz.dev${prefix}/blog/${slug}`));
   }
 });
 
@@ -447,12 +447,12 @@ test("cognitive OS articles are discoverable, bilingual, and readable without Ja
     assert.ok(prose.includes(`<h2 id="${finalHeading}">`));
     assert.ok(prose.includes(`/images/articles/cognitive-operating-system-${locale}-v1.svg`));
     assert.doesNotMatch(prose, /motion-reveal|opacity:\s*0|visibility:\s*hidden/);
-    assert.ok(article.includes(`rel="canonical" href="https://morphz.ai${root}/${slug}"`));
+    assert.ok(article.includes(`rel="canonical" href="https://morphz.dev${root}/${slug}"`));
     const languageSwitch = article.match(/<a\b[^>]*class="language-switch"[^>]*>/)?.[0] ?? "";
     assert.ok(languageSwitch.includes(`href="${otherPrefix}/blog/${slug}"`));
   }
   const sitemap = await (await render("/sitemap.xml")).text();
-  for (const prefix of ["", "/en"]) assert.ok(sitemap.includes(`https://morphz.ai${prefix}/blog/${slug}`));
+  for (const prefix of ["", "/en"]) assert.ok(sitemap.includes(`https://morphz.dev${prefix}/blog/${slug}`));
 });
 
 test("tool-execution articles are discoverable and serve complete bilingual content without JavaScript", async () => {
@@ -486,12 +486,12 @@ test("tool-execution articles are discoverable and serve complete bilingual cont
       assert.ok(prose.includes(`href="${prefix}/docs/${related}"`));
     }
     assert.doesNotMatch(prose, /motion-reveal|opacity:\s*0|visibility:\s*hidden/);
-    assert.ok(article.includes(`rel="canonical" href="https://morphz.ai${root}/${slug}"`));
+    assert.ok(article.includes(`rel="canonical" href="https://morphz.dev${root}/${slug}"`));
     const languageSwitch = article.match(/<a\b[^>]*class="language-switch"[^>]*>/)?.[0] ?? "";
     assert.ok(languageSwitch.includes(`href="${otherPrefix}/blog/${slug}"`));
   }
   const sitemap = await (await render("/sitemap.xml")).text();
-  for (const prefix of ["", "/en"]) assert.ok(sitemap.includes(`https://morphz.ai${prefix}/blog/${slug}`));
+  for (const prefix of ["", "/en"]) assert.ok(sitemap.includes(`https://morphz.dev${prefix}/blog/${slug}`));
 });
 
 test("renders the bilingual paper and native distribution pages", async () => {
@@ -607,8 +607,8 @@ test("publishes crawler discovery files", async () => {
     robotsResponse.text(),
     sitemapResponse.text(),
   ]);
-  assert.match(robots, /Sitemap: https:\/\/morphz\.ai\/sitemap\.xml/);
-  assert.match(sitemap, /https:\/\/morphz\.ai\/en\/docs\/core-concepts/);
+  assert.match(robots, /Sitemap: https:\/\/morphz\.dev\/sitemap\.xml/);
+  assert.match(sitemap, /https:\/\/morphz\.dev\/en\/docs\/core-concepts/);
   assert.match(sitemap, /hreflang="zh-CN"/);
   assert.match(sitemap, /hreflang="en"/);
 });

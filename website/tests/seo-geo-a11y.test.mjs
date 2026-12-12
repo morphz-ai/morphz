@@ -104,7 +104,7 @@ test("publishes valid JSON-LD structured data and Google Scholar citation tags",
     const head = headOf(html);
     assert.match(head, /name="citation_title"/);
     assert.match(head, /name="citation_author" content="Raymond Ren"/);
-    assert.match(head, new RegExp(`name="citation_pdf_url" content="https://morphz\\.ai/paper/[^"]+${pdfSuffix}"`));
+    assert.match(head, new RegExp(`name="citation_pdf_url" content="https://morphz\\.dev/paper/[^"]+${pdfSuffix}"`));
     const blocks = parseJsonLd(html);
     const types = blocks.flatMap((block) => (block["@graph"] ?? [block]).map((node) => node["@type"]));
     assert.ok(types.includes("ScholarlyArticle"), `${path} missing ScholarlyArticle JSON-LD`);
@@ -126,7 +126,7 @@ test("serves machine-readable /llms.txt and /llms-full.txt for GEO discovery", a
   assert.match(summary, /122\/150 \(81\.3%\)/);
   assert.match(summary, /127\.0\.0\.1:18804/);
   assert.match(summary, /me07_public_agent_systems_formal_one_run_20260827\/README\.md/);
-  assert.match(summary, /https:\/\/morphz\.ai\/en\/docs\/api-and-sdk/);
+  assert.match(summary, /https:\/\/morphz\.dev\/en\/docs\/api-and-sdk/);
   assert.match(full, /Four-Layer Rust Architecture/);
   assert.match(full, /MORPHZ_HOST_TOOLS_FILE/);
 });

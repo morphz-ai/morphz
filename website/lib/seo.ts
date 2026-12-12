@@ -3,7 +3,7 @@ import type { Locale } from "./docs";
 import homepageMedia from "./homepage-media.json";
 import { paperPdf, SITE_LINKS } from "./site";
 
-export const SITE_ORIGIN = process.env.NEXT_PUBLIC_SITE_URL ?? "https://morphz.ai";
+export const SITE_ORIGIN = process.env.NEXT_PUBLIC_SITE_URL ?? "https://morphz.dev";
 
 export const DEFAULT_OG_IMAGE = {
   url: "/brand/og-cyan-v2.png",

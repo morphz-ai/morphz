@@ -4,7 +4,7 @@ import { blogsFor } from "@/lib/blog";
 import { docsFor } from "@/lib/docs";
 import { standardsFor } from "@/lib/standards";
 
-const origin = process.env.NEXT_PUBLIC_SITE_URL ?? "https://morphz.ai";
+const origin = process.env.NEXT_PUBLIC_SITE_URL ?? "https://morphz.dev";
 
 function absolute(path: string): string {
   return new URL(path, origin).toString();

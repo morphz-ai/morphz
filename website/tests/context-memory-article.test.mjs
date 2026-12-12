@@ -60,7 +60,7 @@ test("memory pages render headings, diagrams, code, results, and language switch
     assert.ok(html.includes("81.33%"));
     assert.ok(html.includes(report));
     assert.ok(html.includes(`href="${edition.prefix === "" ? "/en" : ""}/blog/${slug}"`));
-    assert.ok(html.includes(`https://morphz.ai${edition.prefix}/blog/${slug}`));
+    assert.ok(html.includes(`https://morphz.dev${edition.prefix}/blog/${slug}`));
     assert.doesNotMatch(html, /src="assets\//);
   }
 });
@@ -76,5 +76,5 @@ test("both blog indexes and sitemap expose the new bilingual article", async () 
   const response = await render("/sitemap.xml");
   assert.equal(response.status, 200);
   const sitemap = await response.text();
-  for (const { prefix } of editions) assert.ok(sitemap.includes(`https://morphz.ai${prefix}/blog/${slug}`));
+  for (const { prefix } of editions) assert.ok(sitemap.includes(`https://morphz.dev${prefix}/blog/${slug}`));
 });
