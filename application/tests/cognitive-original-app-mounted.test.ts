@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { chromium, type Browser, type Page } from "@playwright/test";
+import { openWorkspaceDesk } from "./interaction-helpers.js";
 import {
   prepareMountedAppFixture,
   assertPreparedAppDocument,
@@ -122,7 +123,7 @@ test(
           key.endsWith(":inputs"),
         );
         assert.ok(draftBytes.length > 0, "actual original scoped draft exists");
-        await page.getByRole("button", { name: "工作台", exact: true }).click();
+        await openWorkspaceDesk(page);
         await page
           .getByRole("button", { name: "管理应用", exact: true })
           .click();

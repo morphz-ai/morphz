@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { openInput } from "../interaction-helpers.js";
+import { openInput, openWorkspaceDesk } from "../interaction-helpers.js";
 import { selectScriptOption } from "../script-studio-ui-helpers.js";
 import {
   assertCompactDialogHeader,
@@ -471,10 +471,7 @@ async function setup(page: Page) {
   const client = await platform(page);
   // This suite must never submit a real model request.
   expect(client.boot.capabilities.runtime).toBe(false);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const exit = button(page, "返回工作空间");
   if (await exit.isVisible()) await exit.click();
   await button(page, "应用启动台").click();
@@ -2069,10 +2066,7 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
       window.setSize(1440, 960);
       window.webContents.setZoomFactor(1);
     });
-    await page
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
+    await openWorkspaceDesk(page);
     await button(page, "应用启动台").click();
     await page
       .getByRole("region", { name: "应用", exact: true })

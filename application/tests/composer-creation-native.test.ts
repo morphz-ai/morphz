@@ -102,6 +102,8 @@ test(
       });
     observation.stage("textbox.wait.end");
     await assertPreparedAppDocument(page, "/__new-menu-native");
+    // The controls mount beneath the startup overlay before they can receive pointer events.
+    await expect(page.locator(".startup-splash-overlay")).toHaveCount(0);
     if (virtualDisplay)
       await expect
         .poll(() => page.evaluate(() => document.visibilityState))

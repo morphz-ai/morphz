@@ -4,6 +4,7 @@ import {
   defaultAgentProfile,
   defaultHumanProfile,
 } from "../../packages/core/src/profile.js";
+import { defaultSharedComposerPreferences } from "../../packages/core/src/composer-preferences.js";
 import { applicationWindowKey } from "../../packages/core/src/application-names.js";
 import {
   parseCognitiveAppCatalog,
@@ -374,6 +375,8 @@ const bridge: Bridge = {
         return ok(originalEntry);
       case "tasks.order":
         return ok({ revision: 0 });
+      case "composer-preferences.read":
+        return ok(defaultSharedComposerPreferences);
       case "notifications.read":
         return ok({ mode: "all", revision: 0, unread: 0, items: [] });
       case "projects.understanding":

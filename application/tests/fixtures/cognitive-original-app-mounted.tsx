@@ -4,6 +4,7 @@ import {
   defaultAgentProfile,
   defaultHumanProfile,
 } from "../../packages/core/src/profile.js";
+import { defaultSharedComposerPreferences } from "../../packages/core/src/composer-preferences.js";
 import { parseCognitiveAppObjectLocator } from "../../packages/core/src/cognitive-app-object-locator.js";
 // Same production stylesheet order as main.tsx, without importing main's
 // second root initializer. This fixture owns no alternate UI stylesheet.
@@ -184,6 +185,8 @@ const bridge = {
         return ok([entry(first.contentId), entry(second.contentId)]);
       case "tasks.order":
         return ok({ revision: 0 });
+      case "composer-preferences.read":
+        return ok(defaultSharedComposerPreferences);
       case "notifications.read":
         return ok({ mode: "all", revision: 0, unread: 0, items: [] });
       case "projects.understanding":

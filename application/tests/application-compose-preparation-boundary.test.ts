@@ -909,8 +909,8 @@ test("genuine independently consumed React feature and pure/type growth are not 
     'import { useReducer as futureReducer } from "react";\n' + sources.App;
   app = changed(
     app,
-    '      <aside\n        className="sidebar"',
-    '      <IndependentComposeFuture />\n      <aside\n        className="sidebar"',
+    "{sidebarVisible && (",
+    "<IndependentComposeFuture />\n      {sidebarVisible && (",
   );
   app +=
     "\nfunction IndependentComposeFuture() { const [value] = futureReducer((value: number) => value, 0); return <output>{value}</output>; }\n";

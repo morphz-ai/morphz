@@ -1,3 +1,4 @@
+import { openWorkspaceDesk } from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { zip, epubFiles } from "../fixtures/reader-publication.js";
@@ -38,10 +39,7 @@ async function visibleSource(page: Page, source: string) {
 
 async function library(page: Page) {
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();

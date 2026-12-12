@@ -13,6 +13,7 @@ export function mountedAppAssets(): Plugin {
     setup(builder) {
       builder.initialOptions.loader = {
         ...builder.initialOptions.loader,
+        ".png": "file",
         ".webp": "file",
       };
       for (const [query, loader] of [["raw", "text"], ["url", "file"]] as const) {

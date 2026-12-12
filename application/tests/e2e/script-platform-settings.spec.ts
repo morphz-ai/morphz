@@ -1,5 +1,5 @@
 import { test, expect } from "../project-conversation-fixture.js";
-import { openInput } from "../interaction-helpers.js";
+import { openInput, openWorkspaceDesk } from "../interaction-helpers.js";
 import { selectScriptOption } from "../script-studio-ui-helpers.js";
 import { randomUUID } from "node:crypto";
 
@@ -14,10 +14,7 @@ test("正式剧本工作室保存资料说明、保留旧字段并从同一原�
       modelInputs.push(path);
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -71,10 +68,7 @@ test("正式剧本工作室保存资料说明、保留旧字段并从同一原�
   expect(overview.metadataRevision).toBe(2);
 
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })

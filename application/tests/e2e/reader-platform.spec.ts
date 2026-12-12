@@ -1,12 +1,10 @@
+import { openWorkspaceDesk } from "../interaction-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 async function openReader(page: Page, title: string) {
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })
@@ -28,7 +26,7 @@ test("正式界面通过 Reader 私库读取 Objects Markdown、取消高亮并�
   ).json()) as {
     csrfToken: string;
   };
-  const origin = "http://127.0.0.1:65421";
+  const origin = new URL(page.url()).origin;
   const headers = { Origin: origin, "X-Morphz-Token": boot.csrfToken };
   const projectId = randomUUID();
   const createdProject = await page.request.post("/api/platform/projects", {
@@ -146,7 +144,7 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   ).json()) as {
     csrfToken: string;
   };
-  const origin = "http://127.0.0.1:65421";
+  const origin = new URL(page.url()).origin;
   const projectId = randomUUID();
   expect(
     (
@@ -191,10 +189,7 @@ test("正式界面导入书籍并打开，PDF 原件按授权范围读取", asyn
   expect(response.headers()["content-type"]).toBe("application/pdf");
   expect(Buffer.from(await response.body())).toEqual(pdf.subarray(0, 128));
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await page
     .getByRole("region", { name: "应用", exact: true })

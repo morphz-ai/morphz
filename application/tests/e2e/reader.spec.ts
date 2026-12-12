@@ -14,10 +14,12 @@ import {
   readerSourceSpanAtPoint,
   readerViewport,
 } from "../../apps/web/src/reader-dom.js";
-import { openExchangeReading } from "../interaction-helpers.js";
+import { openExchangeReading, openWorkspaceDesk } from "../interaction-helpers.js";
 
 const platform = (page: Page) =>
   PlatformClient.connect(new HttpApplicationClient(new URL(page.url()).origin));
+const readerStatus = (page: Page) =>
+  page.locator(".reading-app:visible .reader-status").and(page.getByRole("status"));
 async function readerEntry(page: Page, title: string) {
   const entries = await (
     await platform(page)
@@ -110,10 +112,7 @@ async function setup(page: Page) {
   const bootstrap = await page.request.get("/api/platform/bootstrap");
   expect(bootstrap.ok()).toBe(true);
   expect((await bootstrap.json()).capabilities.runtime).toBe(false);
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("button", { name: "工作台", exact: true })
-    .click();
+  await openWorkspaceDesk(page);
   const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
   if (await exit.isVisible()) await exit.click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
@@ -213,6 +212,7 @@ async function selectSecond(page: Page) {
 }
 
 async function clickSecond(page: Page, button: "left" | "right" = "left") {
+  await expect(page.locator(".startup-splash-overlay")).toHaveCount(0);
   const point = await page
     .locator(".reading-app:visible .reader-text p")
     .filter({ hasText: "第二处原文" })
@@ -435,7 +435,7 @@ test("标注改色后的真实分页回执跨窄窗仍定位同一标注，不�
   const receiptNote = `当前窄窗分页已消费 ${randomUUID()}`;
   try {
     await toolbar.getByRole("button", { name: "绿色", exact: true }).click();
-    await expect(page.getByRole("status")).toContainText("颜色已更新");
+    await expect(readerStatus(page)).toContainText("颜色已更新");
     await page.setViewportSize({ width: 640, height: 760 });
     await expect
       .poll(async () => {
@@ -1101,7 +1101,7 @@ test("PDF 保留原页，选文与页码一致，书签恢复且阅读行为不�
   const mark = (await readerMarks(page, book.id)).marks[0]!;
   expect(mark.location.sectionId).toBe("page-1");
   expect(mark.quote).toContain("DESIGN NOTES");
-  await expect(page.getByRole("status")).toContainText("已高亮");
+  await expect(readerStatus(page)).toContainText("已高亮");
   await layer.getByText("DESIGN NOTES", { exact: true }).click();
   await page.getByRole("button", { name: "取消高亮", exact: true }).click();
   await expect
@@ -1112,7 +1112,7 @@ test("PDF 保留原页，选文与页码一致，书签恢复且阅读行为不�
     )
     .toBe(0);
   await page.getByRole("button", { name: "撤销", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("标注已恢复");
+  await expect(readerStatus(page)).toContainText("标注已恢复");
   await expect
     .poll(async () => (await readerState(page, book.id)).position?.location.sectionId)
     .toBe("page-1");

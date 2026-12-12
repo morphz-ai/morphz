@@ -84,7 +84,9 @@ export async function prepareMountedAppFixture(fixture: string, route: string) {
           ? "text/javascript; charset=utf-8"
           : path!.endsWith(".webp")
             ? "image/webp"
-            : "application/octet-stream",
+            : path!.endsWith(".png")
+              ? "image/png"
+              : "application/octet-stream",
       );
       response.end(assets.get(path!));
     } else {
