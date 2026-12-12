@@ -10,7 +10,7 @@ use crate::admission::{
     reserved_lane_decision, AdmissionClass, AdmissionEntry, AdmissionKey, AdmissionQueueError,
     AgingPolicy, CapacityDecision, FairAdmissionQueue, InFlightUsage, ReservedLaneCapacity,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
@@ -123,16 +123,29 @@ impl From<AdmissionQueueError> for ActivationAdmissionError {
     }
 }
 
+/// Recovery can re-register the same durable ID before a withdrawn future
+/// observes the wake or drops. Only that registration can admit or remove it.
+#[derive(Clone, Debug, Default)]
+struct Registration(Arc<()>);
+
+impl Registration {
+    fn owns(&self, entries: &HashMap<String, Self>, id: &str) -> bool {
+        entries
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(&self.0, &current.0))
+    }
+}
+
 #[derive(Debug)]
 struct ControllerState {
     queue: FairAdmissionQueue<()>,
     /// Only rows with a live local waiter are selectable.  Recovered durable
     /// rows may be rebuilt before their Event handlers are dispatched.
-    waiters: HashSet<String>,
+    waiters: HashMap<String, Registration>,
     in_flight: HashMap<String, AdmissionKey>,
     /// Locally-owned Activations durably waiting on a child primitive. They
     /// retain lease ownership but do not consume physical execution capacity.
-    suspended: HashMap<String, AdmissionKey>,
+    suspended: HashMap<String, Registration>,
 }
 
 #[derive(Debug)]
@@ -178,7 +191,7 @@ impl ActivationAdmissionController {
                     queue: FairAdmissionQueue::new(AgingPolicy::every(
                         limits.aging_promotion_interval_ms,
                     )),
-                    waiters: HashSet::new(),
+                    waiters: HashMap::new(),
                     in_flight: HashMap::new(),
                     suspended: HashMap::new(),
                 }),
@@ -220,7 +233,10 @@ impl ActivationAdmissionController {
     pub fn forget(&self, id: &str) -> bool {
         let mut state = self.lock_state();
         state.waiters.remove(id);
-        let removed = state.queue.remove(id).is_some() || state.suspended.remove(id).is_some();
+        // A resuming parent is both suspended and in the admission queue.
+        let queued = state.queue.remove(id).is_some();
+        let suspended = state.suspended.remove(id).is_some();
+        let removed = queued || suspended;
         drop(state);
         if removed {
             self.inner.notify_change();
@@ -313,11 +329,12 @@ impl ActivationAdmissionController {
         key: AdmissionKey,
     ) -> Result<ActivationAdmissionPermit, ActivationAdmissionError> {
         let id = key.id.clone();
+        let registration = Registration::default();
         {
             let mut state = self.lock_state();
             if state.in_flight.contains_key(&id)
                 || state.suspended.contains_key(&id)
-                || state.waiters.contains(&id)
+                || state.waiters.contains_key(&id)
             {
                 return Err(ActivationAdmissionError::AlreadyLocal(id));
             }
@@ -325,65 +342,16 @@ impl ActivationAdmissionController {
                 self.check_queue_capacity(&state, &key)?;
                 state.queue.push(AdmissionEntry::new(key.clone(), ()))?;
             }
-            state.waiters.insert(id.clone());
+            state.waiters.insert(id.clone(), registration.clone());
         }
-        let mut waiting = WaitingRegistration {
+        WaitingRegistration {
             inner: Arc::clone(&self.inner),
-            id: id.clone(),
+            id,
+            registration,
             armed: true,
-        };
-        self.inner.notify_change();
-
-        loop {
-            // `notified()` alone is lazy. Explicitly enable the pinned future
-            // before checking state so a release between the check and await
-            // cannot be lost.
-            let changed = self.inner.changed.notified();
-            tokio::pin!(changed);
-            let _ = changed.as_mut().enable();
-            let admitted = {
-                let mut state = self.lock_state();
-                let waiters = state.waiters.clone();
-                let usage = in_flight_usage(&state.in_flight);
-                let capacity = ReservedLaneCapacity {
-                    total_slots: self.inner.limits.total_slots,
-                    dialogue_delivery_slots: self.inner.limits.dialogue_delivery_slots,
-                };
-                let next_id = state
-                    .queue
-                    .peek_next_where(now_ms(), |candidate, _| {
-                        waiters.contains(&candidate.id)
-                            && reserved_lane_decision(candidate.class, capacity, usage)
-                                == CapacityDecision::Admit
-                    })
-                    .map(|entry| entry.key.id.clone());
-                if next_id.as_deref() == Some(id.as_str()) {
-                    let entry = state
-                        .queue
-                        .pop_next_where(now_ms(), |candidate, _| {
-                            waiters.contains(&candidate.id)
-                                && reserved_lane_decision(candidate.class, capacity, usage)
-                                    == CapacityDecision::Admit
-                        })
-                        .expect("peeked admission row must remain selectable under one lock");
-                    state.waiters.remove(&id);
-                    state.in_flight.insert(id.clone(), entry.key);
-                    true
-                } else {
-                    false
-                }
-            };
-            if admitted {
-                waiting.armed = false;
-                self.inner.notify_change();
-                return Ok(ActivationAdmissionPermit {
-                    inner: Arc::clone(&self.inner),
-                    key,
-                    released: false,
-                });
-            }
-            changed.await;
         }
+        .admit(key)
+        .await
     }
 
     fn check_queue_capacity(
@@ -445,6 +413,7 @@ impl ActivationAdmissionPermit {
     /// local lease ownership and must be resumed before parent execution
     /// continues.
     pub fn suspend(mut self) -> SuspendedActivationAdmission {
+        let registration = Registration::default();
         if !self.released {
             let mut state = self
                 .inner
@@ -454,7 +423,7 @@ impl ActivationAdmissionPermit {
             state.in_flight.remove(&self.key.id);
             state
                 .suspended
-                .insert(self.key.id.clone(), self.key.clone());
+                .insert(self.key.id.clone(), registration.clone());
             self.released = true;
             drop(state);
             self.inner.notify_change();
@@ -462,6 +431,7 @@ impl ActivationAdmissionPermit {
         SuspendedActivationAdmission {
             inner: Arc::clone(&self.inner),
             key: self.key.clone(),
+            registration,
             resumed: false,
         }
     }
@@ -494,6 +464,7 @@ impl Drop for ActivationAdmissionPermit {
 pub struct SuspendedActivationAdmission {
     inner: Arc<ControllerInner>,
     key: AdmissionKey,
+    registration: Registration,
     resumed: bool,
 }
 
@@ -506,7 +477,7 @@ impl SuspendedActivationAdmission {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !state.suspended.contains_key(&id) {
+            if !self.registration.owns(&state.suspended, &id) {
                 return Err(ActivationAdmissionError::AlreadyLocal(id));
             }
             if !state.queue.iter().any(|entry| entry.key.id == id) {
@@ -517,68 +488,18 @@ impl SuspendedActivationAdmission {
                     .queue
                     .push(AdmissionEntry::new(self.key.clone(), ()))?;
             }
-            state.waiters.insert(id.clone());
+            state.waiters.insert(id.clone(), self.registration.clone());
         }
-        let mut waiting = WaitingRegistration {
+        let permit = WaitingRegistration {
             inner: Arc::clone(&self.inner),
-            id: id.clone(),
+            id,
+            registration: self.registration.clone(),
             armed: true,
-        };
-        self.inner.notify_change();
-
-        loop {
-            let changed = self.inner.changed.notified();
-            tokio::pin!(changed);
-            let _ = changed.as_mut().enable();
-            let admitted = {
-                let mut state = self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let waiters = state.waiters.clone();
-                let usage = in_flight_usage(&state.in_flight);
-                let capacity = ReservedLaneCapacity {
-                    total_slots: self.inner.limits.total_slots,
-                    dialogue_delivery_slots: self.inner.limits.dialogue_delivery_slots,
-                };
-                let next_id = state
-                    .queue
-                    .peek_next_where(now_ms(), |candidate, _| {
-                        waiters.contains(&candidate.id)
-                            && reserved_lane_decision(candidate.class, capacity, usage)
-                                == CapacityDecision::Admit
-                    })
-                    .map(|entry| entry.key.id.clone());
-                if next_id.as_deref() == Some(id.as_str()) {
-                    let entry = state
-                        .queue
-                        .pop_next_where(now_ms(), |candidate, _| {
-                            waiters.contains(&candidate.id)
-                                && reserved_lane_decision(candidate.class, capacity, usage)
-                                    == CapacityDecision::Admit
-                        })
-                        .expect("peeked suspended admission must remain selectable");
-                    state.waiters.remove(&id);
-                    state.suspended.remove(&id);
-                    state.in_flight.insert(id.clone(), entry.key);
-                    true
-                } else {
-                    false
-                }
-            };
-            if admitted {
-                waiting.armed = false;
-                self.resumed = true;
-                self.inner.notify_change();
-                return Ok(ActivationAdmissionPermit {
-                    inner: Arc::clone(&self.inner),
-                    key: self.key.clone(),
-                    released: false,
-                });
-            }
-            changed.await;
         }
+        .admit(self.key.clone())
+        .await?;
+        self.resumed = true;
+        Ok(permit)
     }
 }
 
@@ -592,6 +513,9 @@ impl Drop for SuspendedActivationAdmission {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.registration.owns(&state.suspended, &self.key.id) {
+            return;
+        }
         state.waiters.remove(&self.key.id);
         state.queue.remove(&self.key.id);
         state.suspended.remove(&self.key.id);
@@ -605,7 +529,71 @@ impl Drop for SuspendedActivationAdmission {
 struct WaitingRegistration {
     inner: Arc<ControllerInner>,
     id: String,
+    registration: Registration,
     armed: bool,
+}
+
+impl WaitingRegistration {
+    async fn admit(
+        mut self,
+        key: AdmissionKey,
+    ) -> Result<ActivationAdmissionPermit, ActivationAdmissionError> {
+        self.inner.notify_change();
+        let capacity = ReservedLaneCapacity {
+            total_slots: self.inner.limits.total_slots,
+            dialogue_delivery_slots: self.inner.limits.dialogue_delivery_slots,
+        };
+        loop {
+            // Register before checking state so neither a release nor a
+            // withdrawal between the check and await can be lost.
+            let changed = self.inner.changed.notified();
+            tokio::pin!(changed);
+            let _ = changed.as_mut().enable();
+            let admitted = {
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !self.registration.owns(&state.waiters, &self.id) {
+                    // Same stale-local result as a resume after forget().
+                    return Err(ActivationAdmissionError::AlreadyLocal(self.id.clone()));
+                }
+                let usage = in_flight_usage(&state.in_flight);
+                let ControllerState { queue, waiters, .. } = &mut *state;
+                let eligible = |candidate: &AdmissionKey, _: &()| {
+                    waiters.contains_key(&candidate.id)
+                        && reserved_lane_decision(candidate.class, capacity, usage)
+                            == CapacityDecision::Admit
+                };
+                let now = now_ms();
+                if queue
+                    .peek_next_where(now, eligible)
+                    .is_some_and(|entry| entry.key.id == self.id)
+                {
+                    let entry = queue
+                        .pop_next_where(now, eligible)
+                        .expect("peeked admission row must remain selectable under one lock");
+                    state.waiters.remove(&self.id);
+                    state.suspended.remove(&self.id);
+                    state.in_flight.insert(self.id.clone(), entry.key);
+                    true
+                } else {
+                    false
+                }
+            };
+            if admitted {
+                self.armed = false;
+                self.inner.notify_change();
+                return Ok(ActivationAdmissionPermit {
+                    inner: Arc::clone(&self.inner),
+                    key,
+                    released: false,
+                });
+            }
+            changed.await;
+        }
+    }
 }
 
 impl Drop for WaitingRegistration {
@@ -618,7 +606,13 @@ impl Drop for WaitingRegistration {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.registration.owns(&state.waiters, &self.id) {
+            return;
+        }
         state.waiters.remove(&self.id);
+        // Drop only the local placeholder. The durable row remains queued
+        // and the refill loop can now redispatch it after an aborted future.
+        state.queue.remove(&self.id);
         drop(state);
         self.inner.notify_change();
     }
@@ -665,6 +659,112 @@ mod tests {
         })
         .await
         .expect("condition timed out");
+    }
+
+    #[tokio::test]
+    async fn forgotten_admission_wakes_the_waiting_handler() {
+        let controller = ActivationAdmissionController::new(limits(1));
+        let blocker = controller
+            .acquire(key("held", "other", AdmissionClass::Objective, 1))
+            .await
+            .unwrap();
+        let pending = controller.acquire(key("aborted", "s", AdmissionClass::Objective, 2));
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(pending.as_mut()).is_pending());
+        assert!(controller.forget("aborted"));
+        let result = tokio::time::timeout(Duration::from_millis(200), pending)
+            .await
+            .expect("withdrawn handler still holds the Thread gate");
+        assert!(result.is_err());
+        assert_eq!(controller.snapshot().waiter_count, 0);
+        drop(blocker);
+    }
+
+    #[tokio::test]
+    async fn forgotten_resume_does_not_keep_or_retake_ownership() {
+        let controller = ActivationAdmissionController::new(limits(1));
+        let work = key("work", "s", AdmissionClass::Objective, 1);
+        let suspended = controller.acquire(work.clone()).await.unwrap().suspend();
+        let blocker = controller
+            .acquire(key("held", "other", AdmissionClass::Objective, 2))
+            .await
+            .unwrap();
+        let pending = suspended.resume();
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(pending.as_mut()).is_pending());
+        assert!(controller.forget("work"));
+        assert!(!controller.is_in_flight("work"));
+        let replacement = controller.acquire(work);
+        tokio::pin!(replacement);
+        assert!(futures_util::poll!(replacement.as_mut()).is_pending());
+        drop(blocker);
+        assert!(tokio::time::timeout(Duration::from_millis(200), pending)
+            .await
+            .unwrap()
+            .is_err());
+        let _permit = tokio::time::timeout(Duration::from_millis(200), replacement)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(controller.is_in_flight("work"));
+    }
+
+    #[tokio::test]
+    async fn forgotten_waiter_drop_preserves_a_new_registration() {
+        let controller = ActivationAdmissionController::new(limits(1));
+        let work = key("work", "s", AdmissionClass::Objective, 1);
+        let blocker = controller
+            .acquire(key("held", "other", AdmissionClass::Objective, 2))
+            .await
+            .unwrap();
+        let mut old = Box::pin(controller.acquire(work.clone()));
+        assert!(futures_util::poll!(old.as_mut()).is_pending());
+        assert!(controller.forget("work"));
+        let new = controller.acquire(work);
+        tokio::pin!(new);
+        assert!(futures_util::poll!(new.as_mut()).is_pending());
+        drop(old);
+        assert_eq!(controller.snapshot().waiter_count, 1);
+        drop(blocker);
+        let _permit = tokio::time::timeout(Duration::from_millis(200), new)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn forgotten_suspension_drop_does_not_remove_a_replacement() {
+        let controller = ActivationAdmissionController::new(limits(1));
+        let work = key("work", "s", AdmissionClass::Objective, 1);
+        let old = controller.acquire(work.clone()).await.unwrap().suspend();
+        assert!(controller.forget("work"));
+        let new = controller.acquire(work).await.unwrap().suspend();
+        drop(old);
+        assert!(controller.is_in_flight("work"));
+        let _permit = new.resume().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropped_waiter_releases_the_local_window_for_durable_refill() {
+        let controller = ActivationAdmissionController::new(limits(1));
+        let work = key("work", "s", AdmissionClass::Objective, 1);
+        let blocker = controller
+            .acquire(key("held", "other", AdmissionClass::Objective, 2))
+            .await
+            .unwrap();
+        let mut waiting = Box::pin(controller.acquire(work.clone()));
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        drop(waiting);
+        assert!(
+            !controller.contains("work"),
+            "orphan queue entry prevents refill"
+        );
+        assert_eq!(
+            controller.restore_queued(work.clone()).unwrap(),
+            RestoreQueuedOutcome::Restored
+        );
+        drop(blocker);
+        let _permit = controller.acquire(work).await.unwrap();
     }
 
     #[tokio::test]
