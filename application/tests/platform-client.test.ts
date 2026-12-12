@@ -1690,6 +1690,8 @@ test("冷启动只读目录；多个已打开原件使用全局并发上限", as
     cold.workspace.applications.map((application) => application.id).sort(),
     [
       "morphz.browser",
+      "morphz.cognition",
+      "morphz.monitor",
       "morphz.reader",
       "morphz.script-studio",
       "morphz.terminal",

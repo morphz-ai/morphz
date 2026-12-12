@@ -5,7 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
-import ForceGraph from "force-graph";
+import type ForceGraph from "force-graph";
 import {
   Anchor,
   ArrowDownLeft,
@@ -272,6 +272,8 @@ export function CognitionView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fgRef = useRef<ForceGraph<CogForceNode, CogForceLink> | null>(null);
+  const [graphEngine, setGraphEngine] = useState<typeof import("force-graph")>();
+  const [engineError, setEngineError] = useState<string | null>(null);
   const didInitialFitRef = useRef(false);
 
   const [limit, setLimit] = useState<LimitPreset>(240);
@@ -592,12 +594,35 @@ export function CognitionView({
     labelBoxes: visualStateRef.current.labelBoxes,
   };
 
+  // force-graph reads window at module evaluation. Keep the shared builtin
+  // registry usable on the server and load the renderer only for a visible view.
+  useEffect(() => {
+    if (!active || graphEngine || engineError) return;
+    let current = true;
+    void import("force-graph").then(
+      (engine) => {
+        if (current) setGraphEngine(engine);
+      },
+      (error: unknown) => {
+        if (current)
+          setEngineError(
+            error instanceof Error && error.message
+              ? error.message
+              : "暂时无法读取认知图谱。",
+          );
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [active, graphEngine, engineError]);
+
   // 初始化 force-graph 真实物理星图引擎
   useEffect(() => {
     const stageEl = stageRef.current;
-    if (!stageEl) return;
+    if (!stageEl || !graphEngine) return;
 
-    const fg = new ForceGraph<CogForceNode, CogForceLink>(stageEl);
+    const fg = new graphEngine.default<CogForceNode, CogForceLink>(stageEl);
     fgRef.current = fg;
 
     const initRect = stageEl.getBoundingClientRect();
@@ -933,7 +958,7 @@ export function CognitionView({
       fg._destructor();
       fgRef.current = null;
     };
-  }, []);
+  }, [graphEngine]);
 
   // 数据或筛选更新时喂给 force-graph（保留现有节点物理坐标与速度避免突变跳闪）
   useEffect(() => {
@@ -968,7 +993,7 @@ export function CognitionView({
         fgRef.current?.zoomToFit(460, 88);
       }, 280);
     }
-  }, [filteredGraph.edges, filteredGraph.nodes, recalledGhost]);
+  }, [graphEngine, filteredGraph.edges, filteredGraph.nodes, recalledGhost]);
 
   const zoomAt = useCallback((factor: number) => {
     const fg = fgRef.current;
@@ -1406,11 +1431,15 @@ export function CognitionView({
             <p>正在加载认知图谱…</p>
           </div>
         </div>
-      ) : errorText && !snapshot ? (
+      ) : engineError || (errorText && !snapshot) ? (
         <div className="cognition-overlay-center">
           <div className="cognition-empty-card">
-            <p>{errorText}</p>
-            <Button type="button" size="sm" onClick={() => void loadGraph()}>
+            <p>{engineError ?? errorText}</p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => engineError ? setEngineError(null) : void loadGraph()}
+            >
               重试加载
             </Button>
           </div>

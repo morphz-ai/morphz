@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   browserApplication,
+  monitorApplication,
+  cognitionApplication,
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
@@ -107,13 +109,15 @@ test("shared presentation preserves actual bundled and legacy entries without ma
       scriptStudioApplication,
       writingApplication,
       terminalApplication,
+      monitorApplication,
+      cognitionApplication,
     ].map((a) => `${a.id}@${a.version}`),
   );
-  const legacy = result.entries[5];
+  const legacy = result.entries[7];
   assert(legacy?.kind === "ui-only");
   assert.equal(legacy.application, uiOnly);
-  assert.equal(result.entries.length, 7);
-  const cognitive = result.entries[6];
+  assert.equal(result.entries.length, 9);
+  const cognitive = result.entries[8];
   assert(cognitive?.kind === "cognitive");
   assert.equal(Object.hasOwn(cognitive, "application"), false);
   assert.equal(cognitive.metadata.ui, null);
@@ -350,7 +354,7 @@ test("exact cognitive declaration suppresses its real UI-package legacy launch, 
   assert.equal(actual.gui, "host-not-accepted");
   assert.equal(
     result.entries.filter((entry) => entry.kind === "builtin").length,
-    5,
+    7,
   );
 });
 
