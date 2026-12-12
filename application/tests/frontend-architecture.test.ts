@@ -798,7 +798,7 @@ function appConsumerViolations({ source, symbols }: Parsed): Violation[] {
     return violations;
   }
   const connected = new Set<string>();
-  const drafts = new Set<string>();
+  let consumesDraft = false;
   let surfaceBinding: number | undefined;
   for (const statement of workspace.body.statements) {
     if (!isVariableStatement(statement)) continue;
@@ -837,9 +837,21 @@ function appConsumerViolations({ source, symbols }: Parsed): Violation[] {
             );
           else connected.add(name);
         }
-        if (["surfaceDraft", "draft"].includes(name)) {
+        if (name === "draft" || name === "surfaceDraft") {
+          // The surface model owns the raw draft. The host consumes its
+          // projection with conversation-scoped quotes, never the raw record.
+          const binding =
+            isObjectBindingPattern(declaration.name) &&
+            declaration.name.elements.length === 1
+              ? declaration.name.elements[0]
+              : undefined;
           if (
-            !isObjectBindingPattern(declaration.name) ||
+            name !== "draft" ||
+            !binding?.name ||
+            binding.propertyName ||
+            binding.dotDotDotToken ||
+            binding.initializer ||
+            !isIdentifier(binding.name) ||
             !initializer ||
             !called(initializer, "readWorkSurfaceDraft") ||
             initializer.arguments[0]?.getText(source) !== "workSurface"
@@ -847,9 +859,9 @@ function appConsumerViolations({ source, symbols }: Parsed): Violation[] {
             report(
               declaration,
               "derived-state",
-              `${name} must come from readWorkSurfaceDraft(workSurface, ...)`,
+              "Only { draft } may come from readWorkSurfaceDraft(workSurface, ...)",
             );
-          else drafts.add(name);
+          else consumesDraft = true;
         }
         if (name === "legacyContextKey")
           report(
@@ -890,9 +902,8 @@ function appConsumerViolations({ source, symbols }: Parsed): Violation[] {
   for (const name of surfaceFields)
     if (!connected.has(name) && !(name === "exchangeKey" && delegatedExchange))
       report(workspace, "consumer", `Missing workSurface projection: ${name}`);
-  for (const name of ["surfaceDraft", "draft"])
-    if (!drafts.has(name))
-      report(workspace, "consumer", `Missing draft projection: ${name}`);
+  if (!consumesDraft)
+    report(workspace, "consumer", "Missing draft projection: draft");
   const conversation = workspace.body.statements.find(
     (node) =>
       isFunctionDeclaration(node) && node.name?.text === "conversationKey",
@@ -1008,7 +1019,7 @@ import { deriveWorkSurface, readWorkSurfaceDraft, workSurfaceConversationId } fr
 function WorkspaceApp() {
   const workSurface = deriveWorkSurface(input);
   const { ${surfaceFields.join(", ")} } = workSurface;
-  const { surfaceDraft, draft } = readWorkSurfaceDraft(workSurface, drafts, emptyDraft);
+  const { draft } = readWorkSurfaceDraft(workSurface, drafts, emptyDraft);
   function conversationKey(workspaceId: string) {
     return workSurfaceConversationId(workSurface, prefs.selectedConversations, workspaceId);
   }
@@ -1480,6 +1491,21 @@ test("invalid App fixtures cannot reintroduce a second derivation or copied scop
         'const copy = conversationId === defaultConversation ? prefs.view === "content" ? `${navigationProject?.id ?? conversationId}:content` : navigationProject?.id : conversationId; return <main',
       ),
       "key-owner",
+    ],
+    [
+      "raw-draft-alias",
+      validApp.replace("const { draft }", "const { surfaceDraft: draft }"),
+      "derived-state",
+    ],
+    [
+      "raw-draft-leak",
+      validApp.replace("const { draft }", "const { surfaceDraft, draft }"),
+      "derived-state",
+    ],
+    [
+      "draft-missing",
+      validApp.replace("const { draft }", "const { title }"),
+      "consumer",
     ],
     [
       "draft-mirror",
