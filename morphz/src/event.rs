@@ -354,6 +354,7 @@ pub struct InMemoryEventBus {
     session_io_streams: Option<crate::session_io::stream::Streams>,
     subscriptions: DashMap<String, Arc<Subscription>>,
     runtime_released: std::sync::atomic::AtomicBool,
+    dispatch_owner: std::sync::OnceLock<std::sync::Weak<dyn Send + Sync>>,
     sub_counter: AtomicU64,
     error_handler: Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, Event) + Send + Sync>,
     semaphore: Arc<tokio::sync::Semaphore>,
@@ -449,6 +450,7 @@ impl InMemoryEventBus {
             session_io_streams: None,
             subscriptions: DashMap::new(),
             runtime_released: std::sync::atomic::AtomicBool::new(false),
+            dispatch_owner: std::sync::OnceLock::new(),
             sub_counter: AtomicU64::new(0),
             error_handler: Arc::new(|err, ev| {
                 tracing::error!(event_code = "event_bus.dispatch_failed", event_id = %ev.id, error = ?err, "EventBus dispatch failed");
@@ -569,6 +571,11 @@ impl InMemoryEventBus {
 
     pub fn unsubscribe(&self, sub_id: &str) {
         self.subscriptions.remove(sub_id);
+    }
+
+    pub(crate) fn bind_dispatch_owner(&self, owner: &Arc<impl Send + Sync + 'static>) {
+        let weak = Arc::downgrade(owner);
+        assert!(self.dispatch_owner.set(weak).is_ok());
     }
 
     /// The Runtime owns this bus. Its business handlers own their schedulers,
@@ -713,7 +720,16 @@ impl InMemoryEventBus {
             let err_handler = Arc::clone(&self.error_handler);
             let semaphore = Arc::clone(&self.semaphore);
             let in_flight = Arc::clone(&self.async_in_flight);
+            // A suspended parent still needs the bus to dispatch a child's
+            // result. Pin the owner only for accepted Runtime work, never
+            // for observer subscriptions or the idle handler registry.
+            let owner = if sub.runtime_handler {
+                self.dispatch_owner.get().and_then(std::sync::Weak::upgrade)
+            } else {
+                None
+            };
             tokio::spawn(async move {
+                let _owner = owner;
                 let _registration = AsyncDispatchRegistration {
                     in_flight,
                     key: dispatch_key,

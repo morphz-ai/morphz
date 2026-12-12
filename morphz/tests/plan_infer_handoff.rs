@@ -25,6 +25,7 @@ use temp_sqlite::TempSqliteDb;
 struct PlanInferClient {
     responses: Mutex<VecDeque<Response>>,
     calls: AtomicUsize,
+    child_tool_gate: Option<(tokio::sync::Notify, tokio::sync::Notify)>,
 }
 
 struct CancelledInferClient(AtomicUsize, AtomicBool);
@@ -275,6 +276,7 @@ impl PlanInferClient {
                 },
             ])),
             calls: AtomicUsize::new(0),
+            child_tool_gate: None,
         }
     }
 
@@ -318,10 +320,11 @@ impl PlanInferClient {
                 },
             ])),
             calls: AtomicUsize::new(0),
+            child_tool_gate: None,
         }
     }
 
-    fn infer_with_child_tool() -> Self {
+    fn infer_with_child_tool(gated: bool) -> Self {
         Self {
             responses: Mutex::new(VecDeque::from([
                 Response {
@@ -360,6 +363,7 @@ impl PlanInferClient {
                 },
             ])),
             calls: AtomicUsize::new(0),
+            child_tool_gate: gated.then(Default::default),
         }
     }
 }
@@ -388,11 +392,23 @@ impl Client for PlanInferClient {
         _tools: Vec<ToolDefinition>,
     ) -> Result<Response, Box<dyn std::error::Error + Send + Sync>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.responses
+        let response = self
+            .responses
             .lock()
             .map_err(|_| "plan infer response mutex poisoned")?
             .pop_front()
-            .ok_or_else(|| "plan infer response script exhausted".into())
+            .ok_or("plan infer response script exhausted")?;
+        if let Some((entered, release)) = &self.child_tool_gate {
+            if response
+                .tool_calls
+                .iter()
+                .any(|call| call.id == "child-list-files")
+            {
+                entered.notify_one();
+                release.notified().await;
+            }
+        }
+        Ok(response)
     }
 }
 
@@ -512,6 +528,15 @@ async fn durable_plan_infer_dispatches_its_committed_signal_without_restart() {
 
 #[tokio::test]
 async fn plan_infer_tool_continuation_bypasses_its_waiting_parent_event_bus_slot() {
+    assert_plan_infer_child_tool_handoff(false).await;
+}
+
+#[tokio::test]
+async fn dropping_last_handles_during_infer_keeps_the_child_tool_and_parent_reply_live() {
+    assert_plan_infer_child_tool_handoff(true).await;
+}
+
+async fn assert_plan_infer_child_tool_handoff(drop_last_handles: bool) {
     let database = TempSqliteDb::new().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -524,7 +549,7 @@ async fn plan_infer_tool_continuation_bypasses_its_waiting_parent_event_bus_slot
             .await
             .unwrap(),
     );
-    let client = Arc::new(PlanInferClient::infer_with_child_tool());
+    let client = Arc::new(PlanInferClient::infer_with_child_tool(drop_last_handles));
     let mut config = AppConfig::default();
     config.orchestrator.session_posture.enabled = false;
     config.orchestrator.event_bus.max_in_flight = 1;
@@ -565,6 +590,19 @@ async fn plan_infer_tool_continuation_bypasses_its_waiting_parent_event_bus_slot
         .await
         .unwrap();
 
+    let context_id = runtime.identity().context_id.clone();
+    if let Some((entered, release)) = &client.child_tool_gate {
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+            .await
+            .expect("infer child never reached its tool request");
+        assert_eq!(client.calls.load(Ordering::SeqCst), 2);
+        // The parent is suspended on its real child. The store and observer
+        // are not Runtime owners; the child must perform its handoff unaided.
+        drop(session);
+        drop(runtime);
+        release.notify_one();
+    }
+
     let reply = match tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv()).await
     {
         Ok(Some(reply)) => reply,
@@ -572,15 +610,15 @@ async fn plan_infer_tool_continuation_bypasses_its_waiting_parent_event_bus_slot
         Err(_) => {
             let plans = store
                 .list_plan_executions(PlanExecutionFilter {
-                    context_id: Some(runtime.identity().context_id.clone()),
+                    context_id: Some(context_id.clone()),
                     include_terminal: true,
                     ..PlanExecutionFilter::default()
                 })
                 .await
                 .unwrap();
-            let events = runtime
-                .query_events(QueryFilter {
-                    context_id: Some(runtime.identity().context_id.clone()),
+            let events = store
+                .query(QueryFilter {
+                    context_id: Some(context_id.clone()),
                     top_k: Some(200),
                     ..QueryFilter::default()
                 })
@@ -619,10 +657,37 @@ async fn plan_infer_tool_continuation_bypasses_its_waiting_parent_event_bus_slot
     };
     assert_eq!(reply.payload["text"], "parent-after-child-tool");
     assert_eq!(client.calls.load(Ordering::SeqCst), 4);
+    if drop_last_handles {
+        let outputs = store
+            .query(QueryFilter {
+                context_id: Some(context_id.clone()),
+                topic: Some("chat/tool_output".into()),
+                latest_k: Some(4),
+                ..QueryFilter::default()
+            })
+            .await
+            .unwrap();
+        let mut child = outputs
+            .iter()
+            .filter(|event| event.payload["tool_name"] == "list_files");
+        assert_eq!(child.next().unwrap().payload["tool_status"], "success");
+        assert!(child.next().is_none(), "child tool executed twice");
+        let committed = store
+            .query(QueryFilter {
+                context_id: Some(context_id.clone()),
+                event_id: Some(reply.id.clone()),
+                top_k: Some(1),
+                ..QueryFilter::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(committed.len(), 1);
+        assert_eq!(committed[0].payload["text"], reply.payload["text"]);
+    }
 
     let plans = store
         .list_plan_executions(PlanExecutionFilter {
-            context_id: Some(runtime.identity().context_id.clone()),
+            context_id: Some(context_id),
             include_terminal: true,
             ..PlanExecutionFilter::default()
         })
