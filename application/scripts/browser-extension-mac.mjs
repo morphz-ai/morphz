@@ -1,33 +1,17 @@
 // macOS only. Use a fresh OS home, browser user data, files and isolated Runtime.
 import { salesFixture } from "./browser-sales-fixture.mjs";
-import { chromium, expect } from "@playwright/test";
-import { spawn, execFileSync } from "node:child_process";
-import {
-  mkdtempSync,
-  rmSync,
-  mkdirSync,
-  copyFileSync,
-  readFileSync,
-} from "node:fs";
+import { launchTestMac } from "./browser-test-mac.mjs";
+import { expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import {
   profileActualTransportFixture,
   profileFixtureObservationResult,
 } from "../tests/profile-actual-transport-fixture.ts";
-if (process.platform !== "darwin") throw new Error("macOS browser test");
-const binary = resolve("../target/debug/morphz-edge");
-const path = resolve("dist/browser-extension-qa");
-const root = mkdtempSync("/tmp/morphz-b-");
-const browserHome = join(root, "ipc"),
-  userData = join(root, "browser");
-const approved = join(root, "workspace", "preview.txt");
 const engine = process.env.MZ_ENGINE === "edge" ? "msedge" : "chromium";
-const env = { ...process.env, HOME: root, MORPHZ_BROWSER_HOME: browserHome };
-const cli = (...args) =>
-  execFileSync(binary, ["browser", ...args], { encoding: "utf8", env }).trim();
 const content = Buffer.from("month,total\n12,126\n" + "23,445\n".repeat(16032));
 const remote = process.env.MZ_REMOTE === "1";
 const parallel = process.env.MZ_VIEW_TAB === "parallel";
@@ -35,6 +19,10 @@ const throughUI = parallel || process.env.MZ_VIEW_TAB === "ui";
 const view = throughUI || process.env.MZ_VIEW_TAB === "1";
 const marker = "MZ_EXTENSION_MAC";
 let round;
+
+const mac = await launchTestMac(engine);
+const { root, browserHome, context, popup, worker, status } = mac;
+const approved = join(root, "workspace", "preview.txt");
 const sales = remote ? salesFixture(content, approved) : null;
 let hits = 0;
 const server = createServer((req, res) => {
@@ -62,55 +50,11 @@ const server = createServer((req, res) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 const site = "http://127.0.0.1:" + server.address().port;
-let context,
-  fixture,
-  edge,
-  diagnostic = "";
+
+let fixture;
 const targetName = "月报测试 Mac";
 const targetId = "edge-browser-qa";
 try {
-  const code = cli("pair").split("\n").pop();
-  assert.equal(code.length, 32);
-  const manifest = "NativeMessagingHosts/ai.morphz.browser.json";
-  const base = join(root, "Library/Application Support");
-  const installed = join(base, "Google/Chrome", manifest);
-  assert.equal(JSON.parse(readFileSync(installed)).path, binary);
-  // Chromium distributions resolve the per-user manifest under their own user-data path.
-  for (const p of [
-    userData,
-    join(base, "Chromium"),
-    join(base, "Google/Chrome for Testing"),
-  ]) {
-    mkdirSync(join(p, "NativeMessagingHosts"), { recursive: true });
-    copyFileSync(installed, join(p, manifest));
-  }
-  context = await chromium.launchPersistentContext(userData, {
-    channel: engine,
-    headless: true,
-    env,
-    acceptDownloads: true,
-    args: [
-      "--disable-extensions-except=" + path,
-      "--load-extension=" + path,
-      "--use-mock-keychain",
-      "--no-default-browser-check",
-    ],
-    viewport: { width: 720, height: 680 },
-  });
-  const worker =
-    context.serviceWorkers()[0] ??
-    (await context.waitForEvent("serviceworker", { timeout: 12000 }));
-  const popup = context.pages()[0] ?? (await context.newPage());
-  await popup.goto(new URL("popup.html", worker.url()).href);
-  const capture = async (name) => {
-    if (process.env.MZ_EVIDENCE)
-      await popup.locator("body").screenshot({
-        path: join(
-          process.env.MZ_EVIDENCE,
-          "pair-" + engine + "-" + name + ".png",
-        ),
-      });
-  };
   let stage = 0,
     artifact;
   const rows = () =>
@@ -226,84 +170,10 @@ try {
       },
     });
   }
-  const advertised = () =>
-    fixture.sql(
-      "select capabilities_json from execution_targets where id='edge-browser-qa' limit 1",
-    )[0]?.capabilities_json;
-  if (remote) {
-    await startRuntime();
-    const { server: origin, code: ticket } =
-      await fixture.createTemporaryEdgePairing();
-    const workspace = join(root, "workspace");
-    mkdirSync(workspace);
-    const options = {
-      cwd: workspace,
-      env: { ...env, MORPHZ_HOME: join(root, "edge") },
-    };
-    const args = [
-      "--workspace",
-      workspace,
-      "--credential-file",
-      join(root, "edge.json"),
-      "--no-auto-update",
-    ];
-    execFileSync(
-      binary,
-      [
-        "pair",
-        ...args,
-        "--server-url",
-        origin,
-        "--pairing-code",
-        ticket,
-        "--node-name",
-        targetName,
-      ],
-      options,
-    );
-    edge = spawn(
-      binary,
-      [
-        "run",
-        ...args,
-        "--workers",
-        "2",
-        "--target-name",
-        targetName,
-        "--target-id",
-        targetId,
-      ],
-      { ...options, stdio: ["ignore", "ignore", "pipe"] },
-    );
-    edge.stderr.on("data", (d) => {
-      diagnostic = (diagnostic + String(d)).slice(-730);
-    });
-    await expect.poll(() => advertised(), { timeout: 12000 }).toBeTruthy();
-    assert.ok(!advertised().includes("browser_use"));
-    console.log("PASS", engine, "Edge connected before browser pairing");
-  }
-  await popup.locator("summary").click();
-  await capture("entry");
-  await popup.locator("#code").fill(code);
-  await popup.locator("form button").click();
-  await expect
-    .poll(async () => popup.locator("summary").textContent(), { timeout: 6000 })
-    .toContain("管理 Mac 配对")
-    .catch(async (err) => {
-      console.log("pair error", await popup.locator("output").textContent());
-      throw err;
-    });
-  const status = () => JSON.parse(cli("status"));
-  assert.equal(status().connected, true);
-  await expect.poll(() => status().connected, { timeout: 1600 }).toBe(true);
-  await capture("active");
-  console.log("PASS", engine, "native messaging proof and socket");
-  if (remote) {
-    await expect
-      .poll(() => advertised(), { timeout: 35000 })
-      .toContain("browser_use");
-    console.log("PASS", engine, "live Edge capability added");
-  } else await startRuntime();
+
+  if (remote) await startRuntime();
+  const advertised = await mac.pair(fixture, targetId, targetName);
+  if (!remote) await startRuntime();
   const front = await context.newPage();
   if (throughUI) await front.setViewportSize({ width: 1440, height: 900 });
   await front.goto(fixture.origin);
@@ -557,16 +427,10 @@ try {
     view ? "on-demand tab view, unpair" : "zero debugger, unpair",
   );
 } catch (err) {
-  console.error("edge diagnostic", diagnostic);
+  console.error("edge diagnostic", mac.diagnostic());
   throw err;
 } finally {
-  if (edge && edge.exitCode === null) {
-    const done = once(edge, "exit");
-    edge.kill("SIGTERM");
-    await done;
-  }
-  await context?.close();
+  await mac.close();
   await fixture?.close();
   server.close();
-  rmSync(root, { recursive: true, force: true });
 }
