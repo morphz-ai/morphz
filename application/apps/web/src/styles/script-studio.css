@@ -154,9 +154,16 @@
   color: var(--text-secondary);
   font-size: 12px;
 }
-.script-library-search {
+.script-studio .script-library-search {
   width: min(100%, 280px);
   min-width: 0;
+  min-height: 36px;
+  padding-block: 0;
+}
+.script-library-search > input {
+  /* Keep the full field clickable, including the shared search frame's 1px border. */
+  align-self: stretch;
+  margin-block: -1px;
 }
 .script-studio .collection-search input[type] {
   min-width: 0;
