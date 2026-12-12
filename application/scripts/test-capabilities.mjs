@@ -59,6 +59,28 @@ const optionalTests = [
     "runtime",
     "MORPHZ_COMPOSER_REQUEST_E2E",
   ],
+  ...[
+    "Browser Edge stages locally, survives a tab handoff, and transfers only after approval",
+    "Browser is an ordinary selectable execution node with three named or branded profiles",
+    "Browser Edge sends local PNG bytes as a model image and displays one copy action for local text",
+    "Native Desktop stages an actual disk path, handles an offline node, and converts only after explicit upload",
+  ].map((name) => [
+    "browser-edge-actual-runtime.test.ts",
+    name,
+    "runtime",
+    "MORPHZ_BROWSER_EDGE_E2E",
+  ]),
+  ...[
+    "request_approval with network enabled",
+    "full_access",
+    "request_approval",
+    "auto_review",
+  ].map((profile) => [
+    "browser-edge-network-actual-runtime.test.ts",
+    `Browser HTTP uses the Runtime profile for ${profile}`,
+    "runtime",
+    "MORPHZ_BROWSER_EDGE_E2E",
+  ]),
   [
     "host-tool-current-runtime.test.ts",
     "实际 Rust 请求只公布唯一 Host 定义，局部片段经真实 Job 保存且历史原文不变",

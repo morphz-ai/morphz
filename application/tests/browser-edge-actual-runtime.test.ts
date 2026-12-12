@@ -465,6 +465,19 @@ test(
         .click();
       const input = page.getByLabel("AI 输入内容");
       await expect(input).toBeVisible({ timeout: 20_000 });
+      // A previous attachment only selects its node for that request. These
+      // follow-ups have no files and must bind their own thread to this browser.
+      const selectBrowser = async (owner: typeof page) => {
+        const selector = owner.getByRole("button", {
+          name: "默认执行节点",
+          exact: true,
+        });
+        await selector.click();
+        await owner
+          .getByRole("menuitemradio", { name: "当前浏览器", exact: true })
+          .click();
+        await expect(selector).toContainText("当前浏览器");
+      };
       await input.fill(inputText);
       const drop = async (
         name: "dragenter" | "drop",
@@ -729,9 +742,13 @@ test(
         page.getByRole("dialog", { name: "copy.csv" }).locator("pre"),
       ).toHaveText(original.trim());
       await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: "copy.csv" })).toBeHidden();
 
+      await selectBrowser(page);
       await input.fill(cancelText);
       await input.press("Enter");
+      await expect(input).toHaveValue("");
+      await expect.poll(() => cancelIssued).toBe(true);
       await expect
         .poll(() => programJobs("unpublished.txt")[0]?.status, {
           timeout: 9_000,
@@ -885,6 +902,7 @@ test(
       ).toHaveCount(0);
       assert.equal(workspaceTarget, reference!.targetId);
       await follower.keyboard.press("Escape");
+      await selectBrowser(follower);
       await followerInput.fill(editText);
       await followerInput.press("Enter");
       await follower
@@ -1169,6 +1187,9 @@ test(
       await expect(phoneMenu).toBeHidden();
 
       const renameFromMenu = async (rowLabel: string, name: string) => {
+        await menu
+          .getByRole("menuitemradio", { name: rowLabel, exact: true })
+          .hover();
         await menu
           .getByRole("menuitem", { name: `重命名 ${rowLabel}`, exact: true })
           .click();

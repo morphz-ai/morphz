@@ -409,6 +409,9 @@ test("every declared actual Runtime application case has a mandatory CI owner", 
 });
 
 for (const file of [
+  "composer-request-isolation.test.ts",
+  "browser-edge-actual-runtime.test.ts",
+  "browser-edge-network-actual-runtime.test.ts",
   "host-tool-current-runtime.test.ts",
   "infer-model-controls-runtime.test.ts",
   "agent-reader-import-runtime.test.ts",

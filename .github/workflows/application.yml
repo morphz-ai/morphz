@@ -570,10 +570,14 @@ jobs:
         timeout-minutes: 8
       - run: npm --prefix application run build
       - uses: ./.github/actions/use-ubuntu-ci-archives
-      - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16
-      - name: Run the actual Runtime annotation, nested-thread, Profile and notification contracts
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16 postgresql-client-16 xvfb xauth
+      - run: npx playwright install --with-deps chromium
+        working-directory: application
+      - name: Run the actual Runtime annotation, nested-thread, Profile, composer and notification contracts
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres,runtime
+          MORPHZ_COMPOSER_REQUEST_E2E: "1"
+          MORPHZ_BROWSER_EDGE_E2E: "1"
           MORPHZ_NESTED_ACTIVITY_RUNTIME_E2E: "1"
           MORPHZ_PROFILE_RUNTIME_E2E: "1"
           MORPHZ_RESPONSE_ANNOTATIONS_RUNTIME_E2E: "1"
@@ -581,9 +585,12 @@ jobs:
           MORPHZ_READER_IMPORT_RUNTIME_E2E: "1"
         # Each file may cold-start several real Runtimes with a private SQLite
         # schema. Bound cross-file I/O on the hosted runner; the test deadlines,
-        # all seven files, and their internal Job races remain unchanged.
+        # and internal Job races remain unchanged. Composer and Browser Edge use Chromium and Electron.
         run: >-
-          npm --prefix application test -- --test-concurrency=1
+          bash scripts/run-ci-xvfb.sh 1920x1200x24 npm --prefix application test -- --test-concurrency=1
+          tests/composer-request-isolation.test.ts
+          tests/browser-edge-actual-runtime.test.ts
+          tests/browser-edge-network-actual-runtime.test.ts
           tests/nested-thread-activity-runtime.test.ts
           tests/profile-agent-update.test.ts
           tests/response-annotations-runtime.test.ts
