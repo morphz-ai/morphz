@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { IdentityCenter } from "../packages/application/src/identity.js";
 import { RuntimeBridge } from "../packages/application/src/runtime.js";
+import { deriveRuntimePrincipalId } from "../packages/application/src/runtime-principal.js";
 import {
   resolveRuntimeInputEvidence,
   runtimeHttpInputEvidenceReader,
@@ -176,8 +177,7 @@ async function viewerGatewayFixture(t: TestContext, viewerIsMember = true) {
   const platform = await bindIdentityTestPlatform(store, identity);
   const namespace = randomUUID();
   const runtimePrincipal = (principal: string) =>
-    "mw-" +
-    createHash("sha256").update(`${namespace}:${principal}`).digest("hex");
+    deriveRuntimePrincipalId(namespace, principal);
   const alice = runtimePrincipal("alice"),
     bob = runtimePrincipal("bob");
   const memberships = new Set(viewerIsMember ? [alice, bob] : [alice]);

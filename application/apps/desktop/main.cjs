@@ -556,7 +556,7 @@ else {
         const preparedRuntime = await managedRuntime.prepare(directory);
         const opened = await openLocalHost(directory);
         if (preparedRuntime.managed) {
-          void managedRuntime.startPrepared(preparedRuntime).catch(() => {});
+          await managedRuntime.startPrepared(preparedRuntime).catch(() => {});
           if (waitForRuntime) {
             await managedRuntime.whenReady({ timeoutMs: 4000 });
           }

@@ -456,3 +456,68 @@ test("safeEnv forwards proxy and TLS cert env vars without leaking unrelated var
   assert.equal(result.MORPHZ_HOME, "/tmp/home");
   assert.equal(result.UNRELATED_SECRET, undefined);
 });
+
+test("ManagedRuntimeManager re-probes stale alreadyRunning status and waits readiness after startPrepared", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-managed-stale-ready-"));
+  const fakeBin = join(dir, "fake-morphz");
+  const workspaceDir = join(dir, "app-data");
+  writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  chmodSync(fakeBin, 0o755);
+
+  let statusChecks = 0;
+  let spawnedCount = 0;
+  const manager = new ManagedRuntimeManager({
+    env: { ...process.env, MORPHZ_APP_RUNTIME_BINARY: fakeBin },
+    platform: process.platform,
+    fetch: async () => {
+      statusChecks += 1;
+      // 1st probe (in prepare): previous morphz still winding down -> true
+      if (statusChecks === 1) {
+        return Response.json({ started: true, identity_mode: "trusted-gateway" });
+      }
+      // 2nd probe (re-verify in startPrepared) + first readiness poll: not up yet -> false
+      if (statusChecks <= 3) {
+        return new Response(null, { status: 503 });
+      }
+      // Subsequent readiness poll: newly spawned child is healthy -> true
+      return Response.json({ started: true, identity_mode: "trusted-gateway" });
+    },
+    spawn: () => {
+      spawnedCount += 1;
+      const child = new EventEmitter() as EventEmitter & {
+        exitCode: number | null;
+        signalCode: string | null;
+        stdout: { resume(): void };
+        stderr: EventEmitter & { resume(): void };
+        kill(): void;
+      };
+      child.exitCode = null;
+      child.signalCode = null;
+      child.stdout = { resume() {} };
+      const stderr = new EventEmitter() as EventEmitter & { resume(): void };
+      stderr.resume = () => {};
+      child.stderr = stderr;
+      child.kill = () => {
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+      };
+      return child;
+    },
+  });
+
+  try {
+    const prepared = await manager.prepare(workspaceDir);
+    assert.equal(prepared.managed, true);
+    assert.equal(prepared.alreadyRunning, true);
+
+    const started = await manager.startPrepared(prepared);
+    assert.deepEqual(started, { started: true, alreadyRunning: false });
+    assert.equal(spawnedCount, 1);
+
+    const ready = await manager.whenReady({ timeoutMs: 2000 });
+    assert.equal(ready, true);
+  } finally {
+    await manager.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

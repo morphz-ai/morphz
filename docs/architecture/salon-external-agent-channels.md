@@ -14,9 +14,9 @@
 
 | 应用 | 空间隐喻 | 服务关系 | 主体前缀 | 核心职责 |
 | --- | --- | --- | --- | --- |
-| **对话（`morphz.dialogue`）** | **书房** | **我（Owner）↔ 我的 Agent** | `mw-...` | 解决 Owner 本人与 Agent 在桌面、Web 与个人 IM（微信 / 飞书等）之间的多通道对话；永远共享同一份个人认知与私人记忆 |
-| **家庭（`morphz.family` · 规划中独立应用）** | **起居室** | **我与家人 ↔ 家庭共享 Agent** | `morphz:fam:<hash>` | **亲密高信任圈的独立空间**（后续单独设计）：承接家人称呼与亲缘关系、共同家庭记忆、家庭日程/清单协作与家庭小群，与外部「会客厅」严格分开、互不生分 |
-| **会客厅（暂定名：`morphz.salon` · 本文范围）** | **会客厅** | **我的 Agent ↔ 外部世界（朋友 / 客户 / 社群 / 访客）** | `morphz:ext:<hash>` / `morphz:grp:<hash>` | 专注智能体能力对外开放：按三轴规则派生受限外部认知、多平台 Bot 发布（单聊 / 群聊），以及跨平台外部消息流的集中治理与人工介入 |
+| **对话（`morphz.dialogue`）** | **书房** | **我（Owner）↔ 我的 Agent** | `morphz:owner:<ns16>` | 解决 Owner 本人与 Agent 在桌面、Web 与个人 IM（微信 / 飞书等）之间的多通道对话；永远共享同一份个人认知与私人记忆 |
+| **家庭（`morphz.family` · 规划中独立应用）** | **起居室** | **我与家人 ↔ 家庭共享 Agent** | `morphz:family:<hash32>` | **亲密高信任圈的独立空间**（后续单独设计）：承接家人称呼与亲缘关系、共同家庭记忆、家庭日程/清单协作与家庭小群，与外部「会客厅」严格分开、互不生分 |
+| **会客厅（暂定名：`morphz.salon` · 本文范围）** | **会客厅** | **我的 Agent ↔ 外部世界（朋友 / 客户 / 社群 / 访客）** | `morphz:ext:<hash32>` / `morphz:group:<hash32>` | 专注智能体能力对外开放：按三轴规则派生受限外部认知、多平台 Bot 发布（单聊 / 群聊），以及跨平台外部消息流的集中治理与人工介入 |
 
 > **命名备忘**：本文聚焦对外应用，暂定名 **「会客厅（`Salon`）」**，以“书房独处、起居室顾家、客厅迎客”的清晰生活边界表达对外接待与社群圆桌；极简两字备选为 **「往来（`Relations`）」**，严格贴合「对话 / 事项 / 项目」的两字导航节奏。最终定名待正式立项时拍板。
 
@@ -38,18 +38,18 @@
 
 ```mermaid
 flowchart TB
-    Owner["Owner 书房（对话应用）\nPrincipal: mw-... (Owner)\nContext: owner_primary_context"]
-    FamilyApp["家庭（独立应用 · 亲密共享）\nPrincipal: morphz:fam:<hash>\n共享家庭上下文 · 私人书房历史不可见"]
+    Owner["Owner 书房（对话应用）\nPrincipal: morphz:owner:<ns16>\nContext: owner_primary_context"]
+    FamilyApp["家庭（独立应用 · 亲密共享）\nPrincipal: morphz:family:<hash32>\n共享家庭上下文 · 私人书房历史不可见"]
     SalonApp["会客厅配置（Host Platform 三轴策略编排）\ncontext_read / history_isolation / context_write"]
 
     subgraph ExtSpace1["会客厅场景 A：受邀好友 / 专业顾问 Bot"]
-        ExtDmP["外部联系人独立 Principal\nmorphz:ext:<peer_hash>"]
+        ExtDmP["外部联系人独立 Principal\nmorphz:ext:<hash32>"]
         ExtDmC["shared_subset / isolated_context\n（按需读指定认知 · 私人历史严格不可见）"]
         ExtDmS["按平台 × 外部访客隔离 Session"]
     end
 
     subgraph ExtSpace2["会客厅场景 B：外部群聊 / 社群协作 Bot"]
-        ExtGrpP["外部群 / 群成员 Principal\nmorphz:grp:<chat_hash> · morphz:ext:<hash>"]
+        ExtGrpP["外部群 / 群成员 Principal\nmorphz:group:<hash32> · morphz:ext:<hash32>"]
         ExtGrpC["clean / project_context\n（空白起点或仅绑公开项目）"]
         ExtGrpS["按群聊 / 频道隔离 Session"]
     end
@@ -61,7 +61,7 @@ flowchart TB
 ```
 
 - **为什么每个外部人/群都要独立 `Principal`**：
-  - Runtime 在 [session_principal_bindings](file:///Users/shafreeck/Codes/Morphz/morphz/src/memory/sqlite/session.rs#L196-L221) 层原生按 `principal_id` 硬校验 Session 读取、发送与召回权限；外部主体 `morphz:ext:*` 与 `morphz:grp:*`（以及独立「家庭」应用的 `morphz:fam:*`）天生无法触碰 Owner 的默认会话和私有会话。
+  - Runtime 在 [session_principal_bindings](file:///Users/shafreeck/Codes/Morphz/morphz/src/memory/sqlite/session.rs#L196-L221) 层原生按 `principal_id` 硬校验 Session 读取、发送与召回权限；外部主体 `morphz:ext:*` 与 `morphz:group:*`（以及独立「家庭」应用的 `morphz:family:*`）天生无法触碰 Owner 的默认会话和私有会话。
   - 同时 Runtime 的 `principal_first_seen_cues` 能力可以让 Agent 清楚分清当前交流的究竟是哪位好友、客户或 Discord 频道成员，而不是所有人混作匿名一团。
 
 ---
@@ -93,7 +93,7 @@ flowchart TB
 
 「会客厅」发布出去的 Discord、Telegram、微信、飞书、企业微信、钉钉 Bot，与「对话」共用完全一致的底层基础设施：
 
-- **身份账本**：Host Platform 的 `principal_identities`（`subject_kind = 'external_peer' | 'channel_group'`，对应规范前缀 `morphz:ext:<hash>` / `morphz:grp:<hash>`）。
+- **身份账本**：Host Platform 的 `principal_identities`（`subject_kind = 'external_peer' | 'channel_group'`，对应规范前缀 `morphz:ext:<hash32>` / `morphz:group:<hash32>`）。
 - **传输协议网关**：`morphlink gateway`（天然已实现 6 大通道的单聊 + 群聊路由标识、流式卡片与附件拉取）。
 - **Host Platform 路由规则**：V1 对个人通道默认关闭 `allow_external_peers = 0`、`allow_groups = 0`；开启「会客厅」后，同一个 `morphlink` 账号或专设 Bot 账号只需将对应对外开关授权给「会客厅」策略规则引擎，即可把陌生人单聊与群聊平稳接管进来。
 
@@ -115,7 +115,7 @@ flowchart TB
 因为「会客厅」面向不可信或半可信外部人（哪怕是亲友也存在误触风险），必须从第一天确立硬性安全红线：
 
 1. **Principal 硬隔离与默认零本机能力**：
-   - `morphz:ext:*` 与 `morphz:grp:*` 严禁获得 Owner 的本机文件系统读写授权、Terminal 认知应用访问权、内置浏览器控制权、以及模型/Provider/云端账号修改权限。
+   - `morphz:ext:*` 与 `morphz:group:*` 严禁获得 Owner 的本机文件系统读写授权、Terminal 认知应用访问权、内置浏览器控制权、以及模型/Provider/云端账号修改权限。
 2. **不可跳过私人历史隔离**：
    - 不提供任何开关将「书房/对话」中的历史对话文本直接暴露给外部 Principal 的 Session；共享记忆只能经过主动授权的 `Context` 域进行有限共享。
 3. **防提示词注入与记忆投毒护栏**：
@@ -131,4 +131,4 @@ flowchart TB
   - 优先完成 **Host Platform 统一 `trusted_gateway` + `principal_identities` 底座**、`morphlink gateway` 改造，以及 **「对话」应用（我 ↔ 我的 Agent）多通道闭环**。
   - 确保上述身份模型与数据表结构 100% 为外部主体与群聊留好合规命名空间和校验口。
 - **后续独立演进（「家庭」与「会客厅」按需各自推进）**：
-  - 因为共享同一套底层基础设施（「`trusted_gateway` + `principal_identities`（`morphz:fam:` / `morphz:ext:` / `morphz:grp:`）+ `morphlink gateway`」），后续可独立立项设计 **「家庭（`morphz.family`）」**（个人向近期更有价值的亲密共享应用），也可随时推进 **「会客厅（`morphz.salon`）」**（对外分身 Bot 与群聊治理），两者互不耦合、也不阻塞当下「对话」落地。
+  - 因为共享同一套底层基础设施（「`trusted_gateway` + `principal_identities`（`morphz:owner:` / `morphz:service:` / `morphz:family:` / `morphz:ext:` / `morphz:group:`）+ `morphlink gateway`」），后续可独立立项设计 **「家庭（`morphz.family`）」**（个人向近期更有价值的亲密共享应用），也可随时推进 **「会客厅（`morphz.salon`）」**（对外分身 Bot 与群聊治理），两者互不耦合、也不阻塞当下「对话」落地。

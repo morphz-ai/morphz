@@ -16224,6 +16224,87 @@ export class PlatformStore {
     }, "read");
   }
 
+  /**
+   * Host-only bounded reconciliation: converge owner principal_identities and
+   * owner_dm channel_peer_bindings to the canonical Runtime Principal ID in
+   * bounded 50-row keyset batches. Steady state performs only indexed checks.
+   */
+  async syncOwnerRuntimePrincipalInternal(
+    tenantId: string,
+    platformPrincipalId: string,
+    runtimePrincipalId: string,
+    now = new Date().toISOString(),
+  ): Promise<{ identitiesUpdated: number; bindingsUpdated: number }> {
+    requireId(tenantId, "租户标识");
+    requireBoundedText(platformPrincipalId, "宿主主体标识", 128);
+    requireBoundedText(runtimePrincipalId, "Runtime 主体标识", 200);
+    let identitiesUpdated = 0;
+    let bindingsUpdated = 0;
+
+    while (true) {
+      const updated = await this.transaction(async (q) => {
+        const rows = await q.all<{ identity_id: string }>(
+          "SELECT identity_id FROM principal_identities WHERE tenant_id=? AND platform_principal_id=? AND revoked_at IS NULL AND runtime_principal_id<>? ORDER BY identity_id LIMIT 50",
+          [tenantId, platformPrincipalId, runtimePrincipalId],
+        );
+        if (rows.length === 0) return 0;
+        const placeholders = rows.map(() => "?").join(",");
+        const ids = rows.map((r) => r.identity_id);
+        await q.change(
+          `UPDATE principal_identities SET runtime_principal_id=?,updated_at=? WHERE tenant_id=? AND identity_id IN (${placeholders})`,
+          [runtimePrincipalId, now, tenantId, ...ids],
+        );
+        return rows.length;
+      }, "write");
+      identitiesUpdated += updated;
+      if (updated < 50) break;
+    }
+
+    let afterAccountUpdatedAt: string | null = null;
+    let afterAccountId: string | null = null;
+    while (true) {
+      const page = await this.transaction(async (q) => {
+        const rows = await q.all<{
+          account_id: string;
+          updated_at: string;
+        }>(
+          afterAccountId !== null && afterAccountUpdatedAt !== null
+            ? "SELECT account_id,updated_at FROM channel_accounts WHERE tenant_id=? AND owner_principal_id=? AND deleted_at IS NULL AND (updated_at<? OR (updated_at=? AND account_id<?)) ORDER BY updated_at DESC, account_id DESC LIMIT 50"
+            : "SELECT account_id,updated_at FROM channel_accounts WHERE tenant_id=? AND owner_principal_id=? AND deleted_at IS NULL ORDER BY updated_at DESC, account_id DESC LIMIT 50",
+          afterAccountId !== null && afterAccountUpdatedAt !== null
+            ? [
+                tenantId,
+                platformPrincipalId,
+                afterAccountUpdatedAt,
+                afterAccountUpdatedAt,
+                afterAccountId,
+              ]
+            : [tenantId, platformPrincipalId],
+        );
+        if (rows.length === 0) return { count: 0, updatedBindings: 0, last: null };
+        let updatedBindings = 0;
+        for (const row of rows) {
+          updatedBindings += await q.change(
+            "UPDATE channel_peer_bindings SET runtime_principal_id=?,updated_at=? WHERE tenant_id=? AND account_id=? AND scope='owner_dm' AND runtime_principal_id<>?",
+            [runtimePrincipalId, now, tenantId, row.account_id, runtimePrincipalId],
+          );
+        }
+        const last = rows[rows.length - 1]!;
+        return {
+          count: rows.length,
+          updatedBindings,
+          last: { accountId: last.account_id, updatedAt: last.updated_at },
+        };
+      }, "write");
+      bindingsUpdated += page.updatedBindings;
+      if (!page.last || page.count < 50) break;
+      afterAccountId = page.last.accountId;
+      afterAccountUpdatedAt = page.last.updatedAt;
+    }
+
+    return { identitiesUpdated, bindingsUpdated };
+  }
+
   /** Host-only: O(1) indexed check whether morphlink gateway should be started on boot. */
   async hasActiveChannelAccounts(tenantId: string): Promise<boolean> {
     requireId(tenantId, "租户标识");

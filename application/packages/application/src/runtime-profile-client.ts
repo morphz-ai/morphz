@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { DomainError, type AccessContext } from "../../core/src/model.js";
+import { deriveRuntimePrincipalId } from "./runtime-principal.js";
 import {
   compileProfileCustom,
   compileProfileAuthoringState,
@@ -170,10 +170,7 @@ export class RuntimeProfileClient {
     const usesGateway = config.identityMode === "trusted_gateway";
     const team = this.isTeamWorkspace();
     const principalId = usesGateway
-      ? "mw-" +
-        createHash("sha256")
-          .update(config.namespace + ":" + access.principalId)
-          .digest("hex")
+      ? deriveRuntimePrincipalId(config.namespace, access.principalId)
       : status.principal_id;
     if (usesGateway) {
       const registered = z
@@ -292,7 +289,7 @@ export class RuntimeProfileClient {
       );
       if (legacy.revision > 0) {
         // Expose migrated personal profile defaults at revision 0 so the
-        // first save writes cleanly into the canonical mw-... scope.
+        // first save writes cleanly into the canonical morphz:owner:<ns16> scope.
         human = { revision: 0, enabled: legacy.enabled, data: legacy.data };
       }
     }

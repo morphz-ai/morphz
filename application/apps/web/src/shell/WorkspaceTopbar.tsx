@@ -44,6 +44,7 @@ export function WorkspaceTopbar({
   mobileMenuBadge,
   slots,
   projectControls,
+  dialogueControls,
   channelControls,
   onToggleSidebar,
   onSidebarToggleContextMenu,
@@ -63,6 +64,7 @@ export function WorkspaceTopbar({
   mobileMenuBadge?: boolean;
   slots: WorkspaceToolbarSlots;
   projectControls: ReactNode;
+  dialogueControls?: ReactNode;
   channelControls?: ReactNode;
   onToggleSidebar: () => void;
   onSidebarToggleContextMenu?: (point: {
@@ -191,6 +193,7 @@ export function WorkspaceTopbar({
                 view.viewLabel
               )}
             </h1>
+            {dialogueControls}
             {channelControls && (
               <>
                 <ChevronRight />

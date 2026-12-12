@@ -1483,7 +1483,36 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    cursor: text;
+    cursor: inherit;
+  }
+
+  .app .channel-topbar-controls .channel-topbar-switcher-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 7px 0 6px;
+    border-radius: var(--radius-control);
+    color: var(--studio-ink);
+    cursor: pointer;
+  }
+
+  .app .channel-topbar-controls .channel-topbar-switcher-trigger:hover,
+  .app .channel-topbar-controls .channel-topbar-switcher-trigger[aria-expanded="true"] {
+    background: var(--studio-hover);
+  }
+
+  .channel-topbar-switcher-chevron {
+    color: var(--studio-muted);
+    flex-shrink: 0;
+    transition: color 120ms ease;
+  }
+
+  .app .channel-topbar-controls .channel-topbar-switcher-trigger:hover .channel-topbar-switcher-chevron,
+  .app .channel-topbar-controls .channel-topbar-switcher-trigger[aria-expanded="true"] .channel-topbar-switcher-chevron {
+    color: var(--studio-ink);
   }
 
   .channel-topbar-rename-input {
@@ -1525,6 +1554,26 @@
     padding: 0 8px;
     color: var(--studio-ink);
     flex-shrink: 0;
+  }
+
+  .app .breadcrumb > .dialogue-channel-switcher-trigger {
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    max-width: none;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-control);
+    color: var(--studio-muted);
+    flex-shrink: 0;
+  }
+
+  .app .breadcrumb > .dialogue-channel-switcher-trigger:hover,
+  .app .breadcrumb > .dialogue-channel-switcher-trigger[aria-expanded="true"] {
+    color: var(--studio-ink);
+    background: var(--studio-hover);
   }
 
   .application-toolbar-slot {
@@ -2284,6 +2333,11 @@
     .breadcrumb:has(.channel-topbar-controls) > .toolbar-title,
     .breadcrumb:has(.channel-topbar-controls) > svg:first-of-type {
       display: none;
+    }
+    .app .breadcrumb > .dialogue-channel-switcher-trigger {
+      width: 24px;
+      height: 24px;
+      min-width: 24px;
     }
     .channel-topbar-name {
       font-size: 14px;

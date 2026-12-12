@@ -19,7 +19,7 @@
      - 在 [runtime.ts](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/runtime.ts#L3514-L3522) 与 [runtime.ts](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/runtime.ts#L11387-L11406) 中，同一 `dialogueId` 下不同 `conversationId` 会映射出**独立的 `runtimeSessionId`**（通过 `objectSessionId(dialogueId, channelConversationId, false)` 计算，时间线与对应 IM 聊天窗口 100% 真实一致），但**共用同一个认知上下文 `contextId(dialogueId)`**。你在微信里聊完的上下文，切回电脑端 Morphz 主对话或飞书继续聊时完全连续，只是 IO 通道不同。
 4. **全形态统一启用 `trusted_gateway` 与规范 Principal 身份体系**：
    - 将 Runtime 协议层的认证模式（`trusted_gateway`）与前端登录模式（个人单人使用 `personal` vs 团队多人登录 `team`）彻底解耦：Desktop 本机版、Web 独立版、Standard Cloud Cell 与团队工作空间**从 Day 1 起统一以 `ServerIdentityMode::TrustedGateway` 启动 Runtime**（Runtime 侧依然 0 行代码改动）。
-   - 由 Host Platform 作为唯一 `Identity Provider`（`provider_id = "morphz-host"`），维护内部主体与外部 IM 身份的映射账本（`principal_identities`）：本人已认领的 1v1 通道与 Morphz 主对话映射为**同一个 Owner Runtime Principal**；同时为未来独立的 **「家庭」** 应用（`morphz:fam:`）和 **「会客厅」** 应用（`morphz:ext:` / `morphz:grp:`，见 [salon-external-agent-channels.md](file:///Users/shafreeck/Codes/Morphz/docs/architecture/salon-external-agent-channels.md)）预留受 Runtime 硬隔离的命名空间，确保后续扩展不重改身份底座。
+   - 由 Host Platform 作为唯一 `Identity Provider`（`provider_id = "morphz-host"`），维护内部主体与外部 IM 身份的映射账本（`principal_identities`）：本人已认领的 1v1 通道与 Morphz 主对话映射为**同一个 Owner Runtime Principal（`morphz:owner:<ns16>`）**；同时为未来独立的 **「家庭」** 应用（`morphz:family:`）和 **「会客厅」** 应用（`morphz:ext:` / `morphz:group:`，见 [salon-external-agent-channels.md](file:///Users/shafreeck/Codes/Morphz/docs/architecture/salon-external-agent-channels.md)）预留受 Runtime 硬隔离的命名空间，确保后续扩展不重改身份底座。
 5. **V1 聚焦用户本人 1v1 私聊，群聊仅预留架构位**：
    - 把智能体拉进外部群聊涉及群内成员权限隔离、非本人触发（`@` 策略）以及是否挂载到「项目」而非个人「对话」等产品问题，且私人记忆绝不能在群聊中误泄露。
    - **V1 仅开启用户本人（Owner）的 1v1 私聊（`scope = 'owner_dm'`）**；非本人私聊与群聊（`chat_kind = 'group' | 'guild'`）在 Host Platform 入口层被明确拦截丢弃并记录结构化审计计数，不写入对话、不触发 Runtime。
@@ -116,11 +116,11 @@ Host Platform 统一为全部交互主体分配确定性的 Runtime Principal，
 
 | 主体类别 | 阶段状态 | 宿主身份映射规则 | Runtime Principal 格式 | 访问与记忆边界 |
 | --- | --- | --- | --- | --- |
-| **Owner / 团队成员 (`human`)** | V1 启用 | 本地单人即 `localAccess.principalId`（`"local-owner"`）；团队模式即 `IdentityCenter` 登录成员 | `mw-${sha256(namespace + ":" + platformPrincipalId)}`（兼容 MorphzWork 历史数据） | 访问个人 `dialogue`/`desk`/`inbox` 与所属项目，完整共享个人上下文认知 |
-| **本人已认领 IM 通道 (`owner_dm`)** | V1 启用 | `principal_identities` 将该 `(channel, external_account_id, owner_peer_id)` 归并映射到同一个 `owner_principal_id` | **复用同一 Owner `mw-${sha256(namespace + ":" + owner_principal_id)}`** | 独立通道 `session_id`（独立时间线）+ **同一 Owner Principal 与同一 `contextId`**，端内与微信/飞书记忆互通且端内可直接读写继续发言 |
-| **家庭成员 (`family_member`)** | 架构预留（由「家庭」启用） | 独立高信任亲缘圈身份（未来独立应用 `morphz.family`） | `morphz:fam:${sha256(namespace + ":family:" + familyMemberId)}` | 共享家庭上下文与协作记忆，同时与 Owner 个人书房私人历史隔离 |
-| **外部联系人 1v1 (`external_peer`)** | 架构预留（由「会客厅」启用） | 默认关闭（`allow_external_peers = false`）；「会客厅」按策略授予受限外部身份 | `morphz:ext:${sha256(namespace + ":" + channel + ":" + externalAccountId + ":dm:" + peerId)}` | Runtime 原生 `session_principal_bindings` 硬隔离，**零权访问 Owner 私人记忆、本地目录或默认对话** |
-| **外部群聊 (`channel_group`)** | 架构预留（由「会客厅」启用） | 默认关闭（`allow_groups = false`）；「会客厅」绑定特定群上下文/项目 | `morphz:grp:${sha256(namespace + ":" + channel + ":" + externalAccountId + ":group:" + chatId)}` | Runtime 原生隔离，防止个人记忆串入外部群聊 |
+| **Owner / 团队成员 (`human`)** | V1 启用 | 本地单人即 `localAccess.principalId`（`"local-owner"`）；团队模式即 `IdentityCenter` 登录成员；Host 服务主体为 `"morphz-service"` | Owner：`morphz:owner:<ns16>`<br>Host 服务：`morphz:service:<ns16>`<br>团队成员：`morphz:member:${sha256(namespace + ":member:" + platformPrincipalId).slice(0, 32)}` | 访问个人 `dialogue`/`desk`/`inbox` 与所属项目，完整共享个人上下文认知，同时多工作区共用同一 Runtime 不撞车 |
+| **本人已认领 IM 通道 (`owner_dm`)** | V1 启用 | `principal_identities` 将该 `(channel, external_account_id, owner_peer_id)` 归并映射到同一个 `owner_principal_id` | **复用同一 Owner `morphz:owner:<ns16>`** | 独立通道 `session_id`（独立时间线）+ **同一 Owner Principal 与同一 `contextId`**，端内与微信/飞书记忆互通且端内可直接读写继续发言 |
+| **家庭成员 (`family_member`)** | 架构预留（由「家庭」启用） | 独立高信任亲缘圈身份（未来独立应用 `morphz.family`） | `morphz:family:${sha256(namespace + ":family:" + familyMemberId).slice(0, 32)}` | 共享家庭上下文与协作记忆，同时与 Owner 个人书房私人历史隔离 |
+| **外部联系人 1v1 (`external_peer`)** | 架构预留（由「会客厅」启用） | 默认关闭（`allow_external_peers = false`）；「会客厅」按策略授予受限外部身份 | `morphz:ext:${sha256(namespace + ":ext:" + channel + ":" + externalAccountId + ":" + senderId).slice(0, 32)}` | Runtime 原生 `session_principal_bindings` 硬隔离，**零权访问 Owner 私人记忆、本地目录或默认对话** |
+| **外部群聊 (`channel_group`)** | 架构预留（由「会客厅」启用） | 默认关闭（`allow_groups = false`）；「会客厅」绑定特定群上下文/项目 | `morphz:group:${sha256(namespace + ":group:" + channel + ":" + externalAccountId + ":" + groupId).slice(0, 32)}` | Runtime 原生隔离，防止个人记忆串入外部群聊 |
 
 > 注：如果某条外部通道消息来自非 Owner 且尚未开放 V2 策略，Host Platform 直接拦截，**不会**向 Runtime 提交请求，从根本上避免污染 `principal_context_encounters` 与认知记忆。
 
@@ -137,7 +137,7 @@ Host Platform 统一为全部交互主体分配确定性的 Runtime Principal，
    - 当 `!isTeamWorkspace && this.state.identityMode === undefined && config.identityMode === "trusted_gateway"` 时（且 `namespace` 与 `endpoint` 一致），`RuntimeBridge` 进入 `upgrade_pending` 迁移状态，而非直接抛错；
    - `trusted_gateway → default` 的逆向降级及任何 `namespace`/`endpoint` 变更仍保持 **fail-closed** 严格拒绝。
 2. **通过 Runtime 官方认领接口批量绑定全部历史 Session**：
-   - 将 Owner 在宿主中的身份按规范哈希映射为新的 Gateway Principal：`ownerRuntimePrincipalId = mw-${sha256(namespace + ":local-owner")}`（与旧 `principal-default` 字符串不碰撞，由 `provider_id = "morphz-host"` 全新创建，完全避开 `provider_id` 冲突）；
+   - 将 Owner 在宿主中的身份按规范哈希映射为新的 Gateway Principal：`ownerRuntimePrincipalId = morphz:owner:${sha256(namespace).slice(0, 16)}`（与旧 `principal-default` 字符串不碰撞，由 `provider_id = "morphz-host"` 全新创建，完全避开 `provider_id` 冲突）；
    - 有界分页收集待迁移的历史 Session 列表：包括宿主本地记录的 `Object.keys(this.state.sessions)`，以及通过 `PlatformStore.listRuntimeSessionCandidates` 查出的 `conversations` / `tasks` 关联 Session；
    - 对每个历史 `session_id` 调用 Runtime 已有的 **`POST /api/sessions/:session_id/principal`**（见 [sessions.rs](file:///Users/shafreeck/Codes/Morphz/morphz/src/web/sessions.rs#L1220-L1247) → `bind_existing_session`），携带 Gateway Token 与 `X-Morphz-Principal: <ownerRuntimePrincipalId>` 完成幂等认领（404 仅表示该草稿会话尚未落入 Runtime，安全跳过；403 则终止升级并上报错误）。
 3. **原子提交迁移状态**：
@@ -169,7 +169,7 @@ Host Platform 统一为全部交互主体分配确定性的 Runtime Principal，
    - 主键：`PRIMARY KEY (tenant_id, identity_id)`
    - 核心字段：
      - `platform_principal_id TEXT NOT NULL`（关联的 Morphz 主体；V1 为 Owner / 团队成员，V2 外部访客可使用 `ext:<uuid>` 占位主体）
-     - `runtime_principal_id TEXT NOT NULL`（下发给 Runtime `X-Morphz-Principal` 的真实 Principal ID，内部成员沿用 `mw-...`、家庭成员采用 `morphz:fam:...`、外部主体采用 `morphz:ext:...` / `morphz:grp:...`）
+     - `runtime_principal_id TEXT NOT NULL`（下发给 Runtime `X-Morphz-Principal` 的真实 Principal ID，统一采用 `morphz:<kind>:<id>`：`morphz:owner:...`、`morphz:member:...`、`morphz:family:...`、`morphz:ext:...`、`morphz:group:...`）
      - `subject_kind TEXT NOT NULL CHECK (subject_kind IN ('owner','member','family_member','external_peer','channel_group'))`
      - `provider_kind TEXT NOT NULL CHECK (provider_kind IN ('local','team','wechat','wecom','feishu','dingtalk','telegram','discord'))`
      - `provider_account_id TEXT NOT NULL`（对于内部账号可为 `"self"`，对于外部 IM 通道为 `external_account_id`）
@@ -302,7 +302,7 @@ Host Platform 统一为全部交互主体分配确定性的 Runtime Principal，
 1. `morphlink gateway` 从平台长连接收到消息，下载媒体附件（延续当前 20 MiB/单文件、8 个/条限制），连同 `external_message_id`、`peer_id`、`text`、`quoted_preview` 通过 `/v1/events` SSE 推送给 Host Platform `ChannelRouter`。
 2. `ChannelRouter` 按 `channel + external_account_id` 查 `channel_accounts` 并解析 `principal_identities`：
    - 若处于认领中且命中 `claim_code_hash` 且为私聊，则原子写入 `principal_identities` 并绑定 `owner_peer_id`，向 IM 回发「已绑定 Morphz 个人对话」，推进 `channels_revision` 并结束。
-   - 若未命中已知主体且政策未开放 `allow_external_peers`/`allow_groups`，按 V1 规则丢弃；否则解析到对应的 `runtime_principal_id`（V1 下全部是 Owner 同一个 `mw-...` Principal）。
+   - 若未命中已知主体且政策未开放 `allow_external_peers`/`allow_groups`，按 V1 规则丢弃；否则解析到对应的 `runtime_principal_id`（V1 下全部是 Owner 同一个 `morphz:owner:<ns16>` Principal）。
 3. 在同一个 SQLite/PostgreSQL 事务中先检查并插入 `channel_deliveries(direction = 'inbound', external_message_id)` 实现崩溃/断线重连严格幂等；确保 `conversations(kind = 'named')` 与 `channel_peer_bindings` 存在。
 4. 如有附件，通过现有 [message-attachment-service.ts](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/message-attachment-service.ts) 落入宿主可控附件存储；再通过现有 [RuntimeBridge](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/runtime.ts) 以对应 `runtime_principal_id` 携带 `X-Morphz-Principal`（及 `X-Morphz-Principal-Name`）提交至该通道对应的 `runtimeSessionId`（并在 [session-io.ts](file:///Users/shafreeck/Codes/Morphz/application/packages/application/src/session-io.ts) 附加结构化元数据 `channel_origin = { channel, accountId, peerName }`，以便 Agent 在需要时感知来源渠道与长度礼仪）。
 
@@ -389,7 +389,7 @@ if (key === DIALOGUE_SIDEBAR_KEY) {
 - **改动范围**：
   - `application/packages/application/src/{runtime,application,model-settings,runtime-connection,runtime-profile-client}.ts`：拆清 `usesTrustedGateway`（Runtime 协议层）与 `isTeamWorkspace`（多人 `IdentityCenter` 登录），使个人空间同样以 `trusted_gateway` + 双令牌运行，并完整保留 Owner 模型设置与本地免登录体验。
   - `application/apps/desktop/managed-runtime.cjs` & `MorphzCloud/infra/standard-cloud/cell-supervisor.mjs`：注入 `MORPHZ_SERVER_IDENTITY_MODE=trusted-gateway`、`MORPHZ_SERVER_IDENTITY_PROVIDER_ID=morphz-host`、`MORPHZ_SERVER_IDENTITY_SERVICE_TOKEN_ENV=MORPHZ_API_TOKEN` 及独立 Gateway/Operator 双令牌。
-  - `runtime.ts` 单向零损升级迁移：支持 `!isTeamWorkspace` 下从无 `identityMode` 单向升级至 `trusted_gateway`，通过 `POST /api/sessions/:session_id/principal` 分页认领全部历史 Session 到 Owner `mw-...` Principal（继续保持逆向降级及跨库变更 fail-closed）。
+  - `runtime.ts` 单向零损升级迁移：支持 `!isTeamWorkspace` 下从无 `identityMode` 单向升级至 `trusted_gateway`，通过 `POST /api/sessions/:session_id/principal` 分页认领全部历史 Session 到 Owner `morphz:owner:<ns16>` Principal（继续保持逆向降级及跨库变更 fail-closed）。
   - `application/packages/platform/src/{schema,store}.ts`：先行落地或与通道迁移同批验证 `principal_identities` 映射账本与查询计划。
 - **验收标准**：
   - 既有 Desktop 本地老库与 Cloud Cell 夹具升级后无报错、100% 保留旧对话/记忆/模型配置，且断点中断后重启可幂等续跑认领。
@@ -440,6 +440,6 @@ if (key === DIALOGUE_SIDEBAR_KEY) {
 ## 10. 与「家庭」「会客厅」的边界分工与后续演进
 
 - **「对话」（本文范围 · 书房）** 专注 **我（Owner）↔ 我的 Agent** 的多端对话，因此 V1 默认锁定个人 1v1 通道、禁止外部访客与群聊混入。
-- **「家庭」（规划中独立应用 · 起居室）** 面向亲密家庭成员协作与共享家庭上下文，避免把家人归入对外接待的「会客厅」而显得生分，底层使用 `morphz:fam:` Principal 命名空间。
+- **「家庭」（规划中独立应用 · 起居室）** 面向亲密家庭成员协作与共享家庭上下文，避免把家人归入对外接待的「会客厅」而显得生分，底层使用 `morphz:family:` Principal 命名空间。
 - **「会客厅（暂定名）」（规划中独立应用 · 会客厅）** 专注面向朋友、客户与社群的对外分身发布（Discord / 微信 / 飞书等单聊与群聊）、三轴防泄漏规则与外部消息流治理，详见构想草案：[salon-external-agent-channels.md](file:///Users/shafreeck/Codes/Morphz/docs/architecture/salon-external-agent-channels.md)。
-- 三款应用在底层严格复用本文第 3–5 节确立的同一套 Host Platform `trusted_gateway` + `principal_identities`（`mw-` / `morphz:fam:` / `morphz:ext:` / `morphz:grp:`）+ `morphlink gateway` 基础设施，上层产品界面、认知策略与授权边界完全独立演进。
+- 三款应用在底层严格复用本文第 3–5 节确立的同一套 Host Platform `trusted_gateway` + `principal_identities`（`morphz:owner:` / `morphz:service:` / `morphz:family:` / `morphz:ext:` / `morphz:group:`）+ `morphlink gateway` 基础设施，上层产品界面、认知策略与授权边界完全独立演进。

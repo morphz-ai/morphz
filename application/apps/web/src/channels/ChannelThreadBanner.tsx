@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
+  ChevronDown,
   Pause,
   Pencil,
   Play,
@@ -32,6 +33,7 @@ import {
   deleteChannelAccount,
   updateChannelAccount,
 } from "./channel-client.js";
+import { DialogueChannelSwitcher } from "./DialogueChannelSwitcher.js";
 
 /**
  * Breadcrumb controls mounted inside `WorkspaceTopbar` when viewing a bound channel conversation.
@@ -39,6 +41,10 @@ import {
  */
 export function ChannelThreadBanner({
   account,
+  revision,
+  onSelectMain,
+  onSelectChannel,
+  onAddChannel,
   onUpdated,
   onRemoved,
   onClaimOrRebind,
@@ -46,6 +52,10 @@ export function ChannelThreadBanner({
   onError,
 }: {
   account: ChannelAccountView;
+  revision: number;
+  onSelectMain: () => void;
+  onSelectChannel: (account: ChannelAccountView) => void;
+  onAddChannel: () => void;
   onUpdated: (updated: ChannelAccountView) => void;
   onRemoved: (accountId: string) => void;
   onClaimOrRebind: (account: ChannelAccountView) => void;
@@ -158,68 +168,91 @@ export function ChannelThreadBanner({
     }
   }
 
+  const statusIndicator = showStatusBadge ? (
+    <Badge
+      className="shrink-0"
+      title={account.lastError || status.label}
+      variant={
+        status.tone === "warning" || status.tone === "reconnecting"
+          ? "warning"
+          : status.tone === "error"
+            ? "destructive"
+            : "default"
+      }
+    >
+      {status.label}
+    </Badge>
+  ) : (
+    <span
+      className="channel-status-dot"
+      data-tone="online"
+      title={status.label}
+      aria-label={status.label}
+    />
+  );
+
   return (
     <>
       <div
         className="channel-topbar-controls"
         data-channel-banner={account.accountId}
       >
-        <span className="channel-topbar-icon" aria-hidden="true">
-          <ChannelBrandIcon channel={account.channel} size={15} />
-        </span>
         {renaming ? (
-          <input
-            ref={renameInputRef}
-            type="text"
-            className="channel-topbar-rename-input"
-            aria-label="重命名通道"
-            maxLength={180}
-            value={draftName}
-            onChange={(event) => setDraftName(event.target.value)}
-            onBlur={() => void commitRename()}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) {
-                return;
-              }
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void commitRename();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                setRenaming(false);
-                setDraftName(account.displayName);
-              }
-            }}
-          />
+          <>
+            <span className="channel-topbar-icon" aria-hidden="true">
+              <ChannelBrandIcon channel={account.channel} size={15} />
+            </span>
+            <input
+              ref={renameInputRef}
+              type="text"
+              className="channel-topbar-rename-input"
+              aria-label="重命名通道"
+              maxLength={180}
+              value={draftName}
+              onChange={(event) => setDraftName(event.target.value)}
+              onBlur={() => void commitRename()}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                  return;
+                }
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void commitRename();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  setRenaming(false);
+                  setDraftName(account.displayName);
+                }
+              }}
+            />
+            {statusIndicator}
+          </>
         ) : (
-          <strong
-            className="channel-topbar-name"
-            title="双击可重命名"
-            onDoubleClick={startRename}
-          >
-            {account.displayName}
-          </strong>
-        )}
-        {showStatusBadge ? (
-          <Badge
-            className="shrink-0"
-            title={account.lastError || status.label}
-            variant={
-              status.tone === "warning" || status.tone === "reconnecting"
-                ? "warning"
-                : status.tone === "error"
-                  ? "destructive"
-                  : "default"
+          <DialogueChannelSwitcher
+            revision={revision}
+            selectedConversationId={account.conversationId}
+            onSelectMain={onSelectMain}
+            onSelectChannel={onSelectChannel}
+            onAddChannel={onAddChannel}
+            label="切换或接入通道"
+            triggerTitle="切换或接入通道"
+            triggerClassName="channel-topbar-switcher-trigger"
+            triggerContent={
+              <>
+                <span className="channel-topbar-icon" aria-hidden="true">
+                  <ChannelBrandIcon channel={account.channel} size={15} />
+                </span>
+                <strong className="channel-topbar-name">
+                  {account.displayName}
+                </strong>
+                {statusIndicator}
+                <ChevronDown
+                  size={14}
+                  className="channel-topbar-switcher-chevron"
+                  aria-hidden="true"
+                />
+              </>
             }
-          >
-            {status.label}
-          </Badge>
-        ) : (
-          <span
-            className="channel-status-dot"
-            data-tone="online"
-            title={status.label}
-            aria-label={status.label}
           />
         )}
         {account.ownerClaimPending && (

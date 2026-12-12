@@ -1218,6 +1218,51 @@ test("3-6. 人工接管切换、消息来源与 quarantined 一键重推、零�
   }
   await expect(page.locator("aside.sidebar")).toHaveCount(0);
 
+  // Zero-sidebar in-app Dialogue topbar channel switcher -> switch channel (no `⌄ >` chevron collision), back to main, and open onboarding
+  const switcherTrigger = topbar.locator(".dialogue-channel-switcher-trigger");
+  await expect(switcherTrigger).toBeVisible();
+  const switcherGeom = await switcherTrigger.evaluate((btn) => {
+    const svg = btn.querySelector("svg")!;
+    const b = btn.getBoundingClientRect();
+    const s = svg.getBoundingClientRect();
+    return {
+      dx: Math.abs(s.left + s.width / 2 - (b.left + b.width / 2)),
+      dy: Math.abs(s.top + s.height / 2 - (b.top + b.height / 2)),
+    };
+  });
+  expect(switcherGeom.dx).toBeLessThanOrEqual(1);
+  expect(switcherGeom.dy).toBeLessThanOrEqual(1);
+
+  await switcherTrigger.click();
+  const switcherMenu = page.locator(".dialogue-channel-switcher-menu");
+  await expect(switcherMenu).toBeVisible();
+  await expect(switcherMenu.locator('[data-switcher-main="true"]')).toBeVisible();
+  await expect(switcherMenu.locator('[data-switcher-channel-id="acc_wx_1"]')).toContainText("我的主力微信");
+  await expect(switcherMenu.locator('[data-switcher-add-channel="true"]')).toBeVisible();
+
+  await switcherMenu.locator('[data-switcher-channel-id="acc_wx_1"]').click();
+  await expect(page.locator('[data-channel-banner="acc_wx_1"]')).toBeVisible();
+  await expect(switcherMenu).toBeHidden();
+  await expect(topbar.locator(".dialogue-channel-switcher-trigger")).toHaveCount(0);
+
+  const activePillSwitcher = page.locator(
+    '[data-channel-banner="acc_wx_1"] .channel-topbar-switcher-trigger',
+  );
+  await expect(activePillSwitcher).toBeVisible();
+  await activePillSwitcher.click();
+  await expect(switcherMenu).toBeVisible();
+  await switcherMenu.locator('[data-switcher-main="true"]').click();
+  await expect(page.locator('[data-channel-banner="acc_wx_1"]')).toHaveCount(0);
+  await expect(switcherTrigger).toBeVisible();
+
+  await switcherTrigger.click();
+  await expect(switcherMenu).toBeVisible();
+  await switcherMenu.locator('[data-switcher-add-channel="true"]').click();
+  const onboardingDialog = page.getByRole("dialog", { name: "接入消息通道", exact: true });
+  await expect(onboardingDialog).toBeVisible();
+  await onboardingDialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(onboardingDialog).toHaveCount(0);
+
   // Scenario 5: Zero-sidebar topbar ProfileMenu -> 设置 -> 消息通道 -> 打开对话
   await page
     .locator(".topbar")

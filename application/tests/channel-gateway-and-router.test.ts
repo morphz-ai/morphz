@@ -389,7 +389,7 @@ class MockMorphzRuntime {
           res.end(JSON.stringify({ error: "not_found" }));
           return;
         }
-        const principal = req.headers["x-morphz-principal"] ?? "mw-default";
+        const principal = req.headers["x-morphz-principal"] ?? "morphz:owner:default";
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({

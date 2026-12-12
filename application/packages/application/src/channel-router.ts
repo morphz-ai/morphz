@@ -26,6 +26,7 @@ import {
 } from "../../core/src/channels.js";
 import {
   DomainError,
+  localAccess,
   morphzAgentAccess,
   type AccessContext,
   type InputAttachment,
@@ -165,6 +166,16 @@ export class ChannelRouter {
 
   async start(): Promise<void> {
     if (this.stopped) return;
+    if (
+      this.options.runtime.usesTrustedGateway &&
+      !this.options.runtime.teamIdentity
+    ) {
+      await this.options.platform.syncOwnerRuntimePrincipalInternal(
+        this.options.tenantId,
+        localAccess.principalId,
+        this.options.runtime.principalId(localAccess.principalId),
+      );
+    }
     const hasAccounts = await this.options.platform.hasActiveChannelAccounts(
       this.options.tenantId,
     );

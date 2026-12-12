@@ -23,14 +23,7 @@ import {
   profileCustom,
 } from "../packages/core/src/profile.js";
 
-function sha256Principal(namespace: string, principalId: string) {
-  return (
-    "mw-" +
-    createHash("sha256")
-      .update(`${namespace}:${principalId}`)
-      .digest("hex")
-  );
-}
+import { deriveRuntimePrincipalId } from "../packages/application/src/runtime-principal.js";
 
 async function startDualTokenGatewayRuntime(_namespace: string) {
   const gatewayToken = "gateway-token-" + randomUUID();
@@ -195,7 +188,12 @@ async function startDualTokenGatewayRuntime(_namespace: string) {
 
     // All Gateway plane routes
     if (auth !== `Bearer ${gatewayToken}`) return replyJson(401, { error: "unauthorized_gateway" });
-    if (typeof principalHeader !== "string" || !principalHeader.startsWith("mw-")) {
+    if (
+      typeof principalHeader !== "string" ||
+      (!principalHeader.startsWith("morphz:owner:") &&
+        !principalHeader.startsWith("morphz:service:") &&
+        !principalHeader.startsWith("morphz:member:"))
+    ) {
       return replyJson(403, { error: "missing_gateway_principal" });
     }
     sessionRequests.push({
@@ -480,7 +478,7 @@ test("personal trusted_gateway operates full Owner flows with dual tokens withou
     assert.ok(ownerDeliveryReqs.length >= 1);
     assert.equal(
       ownerDeliveryReqs[0]!.principal,
-      sha256Principal(namespace, localAccess.principalId),
+      deriveRuntimePrincipalId(namespace, localAccess.principalId),
     );
     assert.equal(ownerDeliveryReqs[0]!.delegatedOperatorToken, undefined);
 
@@ -509,7 +507,7 @@ test("personal trusted_gateway operates full Owner flows with dual tokens withou
     assert.equal(withPermReqs[1]!.delegatedOperatorToken, rt.operatorToken);
     assert.equal(
       withPermReqs[1]!.principal,
-      sha256Principal(namespace, localAccess.principalId),
+      deriveRuntimePrincipalId(namespace, localAccess.principalId),
     );
     const sessionEvents = [...rt.eventsBySession.values()].flat();
     assert.ok(
@@ -671,8 +669,8 @@ test("personal default DB upgrades one-way to trusted_gateway by claiming existi
     await (bridge as unknown as { tick(): Promise<void> }).tick();
 
     const claimed = rt.sessions.get(legacySessionId)!.principals;
-    assert.equal(claimed.has(sha256Principal(namespace, "morphz-service")), true);
-    assert.equal(claimed.has(sha256Principal(namespace, localAccess.principalId)), true);
+    assert.equal(claimed.has(deriveRuntimePrincipalId(namespace, "morphz-service")), true);
+    assert.equal(claimed.has(deriveRuntimePrincipalId(namespace, localAccess.principalId)), true);
 
     const saved = store.runtimeBridgeState() as {
       identityMode?: string;
@@ -681,10 +679,40 @@ test("personal default DB upgrades one-way to trusted_gateway by claiming existi
     assert.equal(saved.identityMode, "trusted_gateway");
     assert.equal(
       saved.sessions[legacySessionId]!.runtimePrincipalId,
-      sha256Principal(namespace, "morphz-service"),
+      deriveRuntimePrincipalId(namespace, "morphz-service"),
     );
 
     await bridge.stop();
+
+    // Legacy mw-... personal session principals rebind cleanly to canonical morphz:* principals on startup.
+    const staleSaved = store.runtimeBridgeState() as {
+      sessions: Record<string, { runtimePrincipalId: string | null }>;
+    };
+    staleSaved.sessions[legacySessionId]!.runtimePrincipalId = `mw-${createHash("sha256").update(`${namespace}:morphz-service`).digest("hex")}`;
+    store.saveRuntimeBridgeState(staleSaved as never);
+    rt.sessions.get(legacySessionId)!.principals.clear();
+    const reboundBridge = new RuntimeBridge(store, upgradedConfig);
+    try {
+      await (reboundBridge as unknown as { tick(): Promise<void> }).tick();
+      const reboundPrincipals = rt.sessions.get(legacySessionId)!.principals;
+      assert.equal(
+        reboundPrincipals.has(deriveRuntimePrincipalId(namespace, "morphz-service")),
+        true,
+      );
+      assert.equal(
+        reboundPrincipals.has(deriveRuntimePrincipalId(namespace, localAccess.principalId)),
+        true,
+      );
+      const reboundSaved = store.runtimeBridgeState() as {
+        sessions: Record<string, { runtimePrincipalId: string | null }>;
+      };
+      assert.equal(
+        reboundSaved.sessions[legacySessionId]!.runtimePrincipalId,
+        deriveRuntimePrincipalId(namespace, "morphz-service"),
+      );
+    } finally {
+      await reboundBridge.stop();
+    }
 
     // Downgrade (omitting identityMode after upgrading to trusted_gateway) must fail closed.
     assert.throws(

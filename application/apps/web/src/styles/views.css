@@ -15976,6 +15976,96 @@ button.needs-input::before,
   white-space: nowrap;
 }
 
+.app .composer-options.dialogue-channel-switcher-menu {
+  width: 248px;
+  min-width: 248px;
+  white-space: normal;
+}
+
+.app .composer-options.dialogue-channel-switcher-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.app .dialogue-channel-switcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.app .dialogue-channel-switcher-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--studio-hairline);
+}
+
+.app .composer-options.dialogue-channel-switcher-menu .dialogue-channel-switcher-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: none;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--studio-ink);
+  text-align: left;
+}
+
+.app .composer-options.dialogue-channel-switcher-menu .dialogue-channel-switcher-item:hover {
+  background: light-dark(rgba(24, 24, 27, 0.06), rgba(255, 255, 255, 0.07));
+}
+
+.app .composer-options.dialogue-channel-switcher-menu .dialogue-channel-switcher-item[aria-current="page"] {
+  background: var(--nav-selected);
+  font-weight: 500;
+}
+
+.app .dialogue-channel-switcher-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app .dialogue-channel-switcher-check {
+  margin-left: auto;
+  color: var(--studio-accent);
+  flex-shrink: 0;
+}
+
+.app .dialogue-channel-switcher-empty {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+
+.app .composer-options.dialogue-channel-switcher-menu .dialogue-channel-switcher-more,
+.app .composer-options.dialogue-channel-switcher-menu .dialogue-channel-switcher-add {
+  color: var(--studio-ink-secondary);
+}
+
+.app .composer-options.dialogue-channel-switcher-menu .dialogue-channel-switcher-more {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: none;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.app .composer-options.dialogue-channel-switcher-menu .dialogue-channel-switcher-more:hover {
+  color: var(--studio-ink);
+  background: light-dark(rgba(24, 24, 27, 0.06), rgba(255, 255, 255, 0.07));
+}
+
 .app .composer-status-slot > .channel-composer-hint {
   display: inline-flex;
   align-items: center;

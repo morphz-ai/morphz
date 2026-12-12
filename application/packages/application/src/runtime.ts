@@ -23,6 +23,10 @@ import {
 import { terminalCatalogPage } from "./terminal-catalog-page.js";
 import { createHash } from "node:crypto";
 import {
+  deriveRuntimePrincipalId,
+  MORPHZ_SERVICE_PRINCIPAL,
+} from "./runtime-principal.js";
+import {
   hostFailureDiagnostic,
   type HostFailureReporter,
 } from "./host-diagnostics.js";
@@ -3211,12 +3215,7 @@ export class RuntimeBridge {
     );
   }
   principalId(principalId: string) {
-    return (
-      "mw-" +
-      createHash("sha256")
-        .update(this.config.namespace + ":" + principalId)
-        .digest("hex")
-    );
+    return deriveRuntimePrincipalId(this.config.namespace, principalId);
   }
   private principalHeaders(access: AccessContext): Record<string, string> {
     if (!this.usesTrustedGateway) return {};
@@ -4475,7 +4474,21 @@ export class RuntimeBridge {
       throw new Error(
         "Runtime 连接与已保存的对话不匹配，请勿覆盖已有连接配置。",
       );
-    this.pendingTrustedGatewayUpgrade = isOneWayPersonalUpgrade;
+    const expectedServicePrincipal = deriveRuntimePrincipalId(
+      config.namespace,
+      MORPHZ_SERVICE_PRINCIPAL,
+    );
+    const hasLegacyPersonalSessionPrincipal =
+      !this.isTeamWorkspace &&
+      config.identityMode === "trusted_gateway" &&
+      Object.values(this.state.sessions).some(
+        (s) =>
+          typeof s.runtimePrincipalId === "string" &&
+          s.runtimePrincipalId.length > 0 &&
+          s.runtimePrincipalId !== expectedServicePrincipal,
+      );
+    this.pendingTrustedGatewayUpgrade =
+      isOneWayPersonalUpgrade || hasLegacyPersonalSessionPrincipal;
     this.state.connected = false;
     for (let index = 0; index < this.state.deliveries.length; index++) {
       const delivery = this.state.deliveries[index]!;

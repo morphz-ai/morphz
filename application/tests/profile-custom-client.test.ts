@@ -22,6 +22,7 @@ import {
   compileProfileAuthoringState,
 } from "../packages/core/src/profile.js";
 import { localAccess } from "../packages/core/src/model.js";
+import { deriveRuntimePrincipalId } from "../packages/application/src/runtime-principal.js";
 
 /** A controlled Runtime protocol endpoint; this tests Host payload/auth/retry,
  * not real Runtime persistence or infer's frozen Custom assembly. */
@@ -380,11 +381,7 @@ test("Team Human私有Custom登记真实gateway Principal而不建Session，Team
     }));
     await assert.rejects(absentControl.read(access), /管理员尚未配置/);
     assert.equal(f.calls.length, 0);
-    const expected =
-      "mw-" +
-      createHash("sha256")
-        .update(f.config.namespace + ":alice")
-        .digest("hex");
+    const expected = deriveRuntimePrincipalId(f.config.namespace, "alice");
     const snapshot = await f.client.read(access);
     assert.equal(snapshot.identity.principalId, expected);
     assert.equal(snapshot.identity.agentEditable, false);

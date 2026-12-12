@@ -67,6 +67,7 @@ import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
 import { CHANNEL_UI_META } from "./channels/ChannelBrandIcon.js";
 import { ChannelOnboardingDialog } from "./channels/ChannelOnboardingDialog.js";
 import { DialogueChannelList } from "./channels/DialogueChannelList.js";
+import { DialogueChannelSwitcher } from "./channels/DialogueChannelSwitcher.js";
 import {
   ChannelComposerHint,
   channelComposerHintText,
@@ -4747,10 +4748,25 @@ function WorkspaceApp({
               <ProjectMenu project={project} onAction={manageProject} />
             ) : null
           }
+          dialogueControls={
+            dialogueCanvas && conversationVisible && !activeChannelAccount ? (
+              <DialogueChannelSwitcher
+                revision={channelListRevision}
+                selectedConversationId={selectedDialogueChannelId}
+                onSelectMain={() => openCoreSurface("dialogue")}
+                onSelectChannel={openChannelConversation}
+                onAddChannel={() => setChannelOnboarding({})}
+              />
+            ) : null
+          }
           channelControls={
             dialogueCanvas && activeChannelAccount && conversationVisible ? (
               <ChannelThreadBanner
                 account={activeChannelAccount}
+                revision={channelListRevision}
+                onSelectMain={() => openCoreSurface("dialogue")}
+                onSelectChannel={openChannelConversation}
+                onAddChannel={() => setChannelOnboarding({})}
                 onUpdated={(updated) => {
                   applyActiveChannelAccount(updated);
                   setChannelListVersion((v) => v + 1);

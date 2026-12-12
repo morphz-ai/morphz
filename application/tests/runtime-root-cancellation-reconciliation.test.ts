@@ -8,6 +8,7 @@ import {
   RuntimeBridge,
   type RuntimeConfig,
 } from "../packages/application/src/runtime.js";
+import { deriveRuntimePrincipalId } from "../packages/application/src/runtime-principal.js";
 import { IdentityCenter } from "../packages/application/src/identity.js";
 import { localAccess, type AccessContext } from "../packages/core/src/model.js";
 
@@ -454,9 +455,10 @@ async function cancelledRootFixture() {
         stored.identityMode = "trusted_gateway";
         for (const [sid, session] of sessions) {
           session.context_id = `mw-context-${stored.namespace}-${createHash("sha256").update(host.projectId).digest("hex").slice(0, 24)}`;
-          stored.sessions[sid]!.runtimePrincipalId = `mw-${createHash("sha256")
-            .update(stored.namespace + ":morphz-service")
-            .digest("hex")}`;
+          stored.sessions[sid]!.runtimePrincipalId = deriveRuntimePrincipalId(
+            stored.namespace,
+            "morphz-service",
+          );
         }
         const config: RuntimeConfig = {
           url: stored.endpoint,

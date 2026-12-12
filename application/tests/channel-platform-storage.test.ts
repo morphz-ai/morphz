@@ -633,6 +633,20 @@ for (const backend of ["sqlite", "postgres"] as const) {
             "mw-sess-1",
           );
           await store.listPendingChannelDeliveries("tenant-a", { limit: 50 });
+          const synced = await store.syncOwnerRuntimePrincipalInternal(
+            "tenant-a",
+            "alice",
+            "morphz:owner:0123456789abcdef",
+          );
+          assert.ok(synced.identitiesUpdated >= 1);
+          // Second pass verifies steady state updates 0 rows.
+          const steady = await store.syncOwnerRuntimePrincipalInternal(
+            "tenant-a",
+            "alice",
+            "morphz:owner:0123456789abcdef",
+          );
+          assert.equal(steady.identitiesUpdated, 0);
+          assert.equal(steady.bindingsUpdated, 0);
           await store.workspaceChangeVersion(alice, { cachedAgentId: null });
         } finally {
           Reflect.set(store, "transaction", originalTx);

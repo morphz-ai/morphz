@@ -196,6 +196,8 @@ class ManagedRuntimeManager {
     this.child = null;
     this.activeDirectory = null;
     this.readyPromise = null;
+    this.lastStderr = "";
+    this.lastExit = null;
     this._stopping = false;
     this._opQueue = Promise.resolve();
   }
@@ -409,7 +411,10 @@ class ManagedRuntimeManager {
         return { started: true, alreadyRunning: true };
       }
       this.activeDirectory = prepared.localDirectory;
-      if (prepared.alreadyRunning) {
+      if (
+        prepared.alreadyRunning &&
+        (await this._probeStatus(prepared.url, prepared.operatorToken, 350))
+      ) {
         this.readyPromise = Promise.resolve(true);
         return { started: true, alreadyRunning: true };
       }
@@ -448,11 +453,26 @@ class ManagedRuntimeManager {
         },
       );
       this.child = child;
+      this.lastStderr = "";
+      this.lastExit = null;
       child.stdout?.resume();
-      child.stderr?.resume();
+      if (typeof child.stderr?.on === "function") {
+        child.stderr.on("data", (chunk) => {
+          const next = this.lastStderr + String(chunk);
+          this.lastStderr = next.length > 4096 ? next.slice(-4096) : next;
+        });
+        child.stderr.resume?.();
+      } else {
+        child.stderr?.resume();
+      }
 
       const exitedEarly = new Promise((resolve) => {
-        child.once("exit", () => resolve("exited"));
+        child.once("exit", (code, signal) => {
+          if (this.child === child) {
+            this.lastExit = { code: code ?? null, signal: signal ?? null };
+          }
+          resolve("exited");
+        });
         child.once("error", () => resolve("error"));
       });
 
