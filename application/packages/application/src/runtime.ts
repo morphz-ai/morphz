@@ -7488,9 +7488,9 @@ export class RuntimeBridge {
         (Boolean(this.host.allowCloudOwnerModelSettings) ||
           this.hasOwnerOperatorAdmin),
     );
-    if (details.state === "connected") {
-      this.syncObservedModel(details.model);
-    }
+    // Diagnostics report the sampled model, but must not commit bridge state
+    // (including pending deliveries) or race a newer catalog/settings update.
+    // Tick, models() and modelSettings own default-model synchronization.
     return {
       ...details,
       ...(this.lastReadFailure

@@ -317,13 +317,19 @@ test("检查和更新凭据不 tick、不投递输入、不改变会话或执行
     const project = await f
       .session()
       .getPlatformProject({ projectId: f.projectId });
-    assert.equal((await f.runtime.inspectConnection()).state, "connected");
+    const initial = await f.runtime.inspectConnection();
+    assert.equal(initial.state, "connected");
+    assert.equal(initial.model, fixture.state.model);
+    assert.equal(JSON.stringify(f.store.runtimeState()), before);
     fixture.state.token = "new-token";
+    fixture.state.model = "rotated-model";
     f.runtime.updateConnection({
       ...fixture.config,
       token: fixture.state.token,
     });
-    assert.equal((await f.runtime.inspectConnection()).state, "connected");
+    const rotated = await f.runtime.inspectConnection();
+    assert.equal(rotated.state, "connected");
+    assert.equal(rotated.model, "rotated-model");
     assert.equal(JSON.stringify(f.store.runtimeState()), before);
     assert.deepEqual(
       await f.session().listPlatformContent({ projectId: f.projectId }),
