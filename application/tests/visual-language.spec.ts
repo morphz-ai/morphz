@@ -33,7 +33,7 @@ test("常用操作用图标与短标签区分正文，完整语义及未发送�
   await openLibrary(page);
   await action(
     page.getByRole("button", { name: "让 Morphz 起草", exact: true }),
-    "起草文档",
+    "AI 起草文档",
   );
   await expect(
     page.getByRole("button", { name: "导入资料", exact: true }),

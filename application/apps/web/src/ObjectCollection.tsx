@@ -42,6 +42,16 @@ import { Button, EmptyState, Select } from "./components/ui/index.js";
 
 const listedApps = ["morphz.objects", "morphz.reader", "morphz.script-studio"];
 
+const libraryKinds = [
+  "all",
+  "document",
+  "publication",
+  "pdf",
+  "image",
+  "interactive",
+  "script",
+] as const;
+
 export function ObjectCollection({
   project,
   projects,
@@ -83,11 +93,7 @@ export function ObjectCollection({
     }>(key, {}),
   );
   const [filter, setFilter] = useState(
-    ["all", "document", "pdf", "image", "interactive", "script"].includes(
-      saved.filter ?? "",
-    )
-      ? saved.filter!
-      : "all",
+    () => libraryKinds.find((kind) => kind === saved.filter) ?? "all",
   );
   const [query, setQuery] = useState(
     typeof saved.query === "string" ? saved.query.slice(0, 200) : "",
@@ -240,16 +246,7 @@ export function ObjectCollection({
       <div className="library-chrome">
         <div className="library-toolbar">
           <div className="filter-tabs" role="group" aria-label="内容类型">
-            {(
-              [
-                "all",
-                "document",
-                "pdf",
-                "image",
-                "interactive",
-                "script",
-              ] as const
-            ).map((kind) => (
+            {libraryKinds.map((kind) => (
               <Button
                 unstyled
                 key={kind}
@@ -738,7 +735,7 @@ export function ObjectCollection({
                     size="sm"
                     onClick={() => onCreate("document")}
                   >
-                    起草文档
+                    AI 起草文档
                   </Button>
                 )
               }

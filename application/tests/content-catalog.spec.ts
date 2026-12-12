@@ -77,6 +77,7 @@ test("公开状态不混入内容；未知筛选恢复全部，原件和草稿�
   await expect(types.getByRole("button")).toHaveText([
     "全部",
     "文档",
+    "读物",
     "PDF",
     "图片",
     "表格",
