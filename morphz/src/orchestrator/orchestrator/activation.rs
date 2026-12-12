@@ -314,8 +314,6 @@ impl Orchestrator {
                     event_code = "orchestrator.objective_evaluation.cancelled",
                     "Current Objective Evaluation was cancelled; the Session and other Evaluations continue"
                 );
-                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
-                    .await;
                 (Ok(()), ThreadActivationStatus::Cancelled, Some(reason))
             }
             (None, None, Some(reason)) => {
@@ -326,8 +324,6 @@ impl Orchestrator {
                     event_code = "orchestrator.activation.runtime_cancelled",
                     "Current Thread Activation was cancelled by Runtime control"
                 );
-                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
-                    .await;
                 (Ok(()), ThreadActivationStatus::Cancelled, Some(reason))
             }
             (None, None, None) => {
@@ -337,8 +333,6 @@ impl Orchestrator {
                     session_id,
                     "Current Session execution was cancelled by the user"
                 );
-                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
-                    .await;
                 (Ok(()), ThreadActivationStatus::Cancelled, Some(reason))
             }
         };
@@ -385,8 +379,8 @@ impl Orchestrator {
         }
         // Worker revocation also fires on requeue and peer takeover. Its
         // local model future must stop, but the same Activation ID can now
-        // own the replacement worker's Jobs. Only a durable terminal fence
-        // can authorize closing those children.
+        // own the replacement worker's Jobs and first model attempt. Only a
+        // durable terminal fence can authorize closing those children.
         let finished = self
             .finish_thread_activation(&activation, final_status)
             .await;
@@ -410,6 +404,10 @@ impl Orchestrator {
                 "Activation '{}' evaluation failed; unfinished physical Actions no longer have a causal Owner that can receive their results",
                 activation.id
             ));
+            if final_status == ThreadActivationStatus::Cancelled {
+                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
+                    .await;
+            }
             if let Err(error) = self
                 .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
                 .await

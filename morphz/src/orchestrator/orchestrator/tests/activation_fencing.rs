@@ -45,6 +45,102 @@ impl Client for WaitingModel {
 }
 
 #[tokio::test]
+async fn revocation_cannot_hide_the_replacement_model_attempt() {
+    let (_dir, store, _, _) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+    let first_model = Arc::new(WaitingModel(Notify::new()));
+    let next_model = Arc::new(WaitingModel(Notify::new()));
+    let old = worker_with_client(&store, first_model.clone());
+    let new = worker_with_client(&store, next_model.clone());
+    for worker in [&old, &new] {
+        let sink = store.clone();
+        worker.bus.subscribe_durable(
+            "runtime/model_attempt_state".into(),
+            Arc::new(move |event| {
+                let sink = sink.clone();
+                Box::pin(async move { sink.append(event).await.map(|_| ()) })
+            }),
+        );
+    }
+    let event = input(&store).await;
+    // Stop polling A between its request and the next durable-revocation
+    // poll. B can legitimately start on the same Activation in that gap.
+    let first = old.process_routed_event(event.clone());
+    tokio::pin!(first);
+    tokio::select! {
+        _ = first_model.0.notified() => {}
+        result = &mut first => panic!("first attempt ended: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("first model did not start"),
+    }
+    let row = store
+        .get_thread_activation(&stable_thread_activation_id(&event.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        store
+            .update_thread_activation(
+                &row.id,
+                row.revision,
+                ThreadActivationStatus::Running,
+                row.claimed_by.as_deref(),
+                Some(Utc::now() - chrono::Duration::seconds(1)),
+                None,
+            )
+            .await
+            .unwrap(),
+        ThreadActivationMutation::Updated(_)
+    ));
+    let second = new.process_routed_event(event);
+    tokio::pin!(second);
+    tokio::select! {
+        _ = next_model.0.notified() => {}
+        result = &mut second => panic!("replacement attempt ended: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("replacement model did not start"),
+    }
+    let latest = || async {
+        store
+            .active_attempt_page(&row.context_id, &row.session_id, None, 8)
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.id == row.id)
+            .unwrap()
+            .payload
+            .unwrap()
+    };
+    let live = latest().await;
+    assert_eq!(live["attempt_id"], row.id);
+    assert_eq!(live["terminal"], false);
+    tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        latest().await,
+        live,
+        "old cancellation hid the active attempt"
+    );
+    new.activation_cancellations
+        .request(&row.id, "cancel actual owner");
+    tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .unwrap()
+        .unwrap();
+    let terminal = store
+        .query(QueryFilter {
+            activation_id: Some(row.id),
+            topic: Some("runtime/model_attempt_state".into()),
+            latest_k: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(terminal[0].payload["state"], "cancelled");
+    assert_eq!(terminal[0].payload["terminal"], true);
+}
+
+#[tokio::test]
 async fn revocation_during_model_wait_keeps_replacement_jobs_alive() {
     let (_dir, store, _, _) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
     let model = Arc::new(WaitingModel(Notify::new()));
