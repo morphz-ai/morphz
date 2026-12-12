@@ -252,7 +252,8 @@ macro_rules! owned_threads_query {
         q.push_bind($context.to_string()).push(" AND t.id IN (");
         {let mut ids=q.separated(",");for id in $ids {ids.push_bind(id.clone());}}
         q.push(") AND (EXISTS(SELECT 1 FROM thread_activations a WHERE a.context_id=t.context_id AND a.root_turn_id=t.root_turn_id AND a.status IN ('queued','running'))
-            OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status='queued')
+            OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))
+            OR EXISTS(SELECT 1 FROM runtime_timers r WHERE r.id='thread-wait:' || t.id AND r.kind='thread_wait' AND r.owner_id=t.id AND r.status IN ('pending','claimed'))
             OR EXISTS(SELECT 1 FROM thread_signals s WHERE s.thread_id=t.id AND s.status='pending')
             OR EXISTS(SELECT 1 FROM scheduler_dependencies d WHERE d.owner_kind='thread' AND d.owner_id=t.id AND d.required=TRUE AND d.status='pending')
             OR EXISTS(SELECT 1 FROM execution_jobs j WHERE j.thread_id=t.id AND j.status IN ('queued','waiting_approval','running')))");

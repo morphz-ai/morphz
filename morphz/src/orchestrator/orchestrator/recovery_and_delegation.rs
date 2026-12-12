@@ -1339,14 +1339,13 @@ impl Orchestrator {
     ) -> Result<(), DynError> {
         if let Some(thread) = self.delegation_task_thread(&delegation).await? {
             if !thread.lifecycle.is_terminal()
-                && session_store
-                    .list_thread_activations_by_root(
+                && !session_store
+                    .recovery_owned_threads(
                         &delegation.child_context_id,
-                        &thread.root_turn_id,
+                        std::slice::from_ref(&thread.id),
                     )
                     .await?
-                    .iter()
-                    .any(|activation| !activation.status.is_terminal())
+                    .is_empty()
             {
                 return Ok(());
             }
@@ -2089,11 +2088,23 @@ impl Orchestrator {
         let Some(thread) = self.delegation_task_thread(&delegation).await? else {
             return Ok(false);
         };
-        if event.event_type != TYPE_AGENT_CALL
-            || !matches!(
+        let original_result = event.event_type == TYPE_AGENT_CALL
+            && matches!(
                 event.topic.as_str(),
                 "chat/reply" | "chat/no_reply" | "runtime/thread_result"
-            )
+            );
+        let operator_cancel = event.event_type == "runtime_control"
+            && event.topic == "runtime/thread_cancelled"
+            && thread.lifecycle == ThreadLifecycle::Cancelled
+            // Operator cancellation records the old generation's outcome,
+            // then advances the Thread generation in the same transaction.
+            && event
+                .payload
+                .get("thread_generation")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|generation| generation.checked_add(1))
+                == Some(thread.generation);
+        if !(original_result || operator_cancel)
             || event
                 .payload
                 .get("context_id")

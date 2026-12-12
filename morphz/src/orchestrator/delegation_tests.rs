@@ -577,6 +577,139 @@ async fn delegation_result_recovery_without_original_task_cannot_claim_progress_
 }
 
 #[tokio::test]
+async fn restart_does_not_cancel_a_thread_waiting_on_a_paused_schedule() {
+    use crate::memory::{NewSchedule, ScheduleStatus, ScheduleStore};
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let id = stable_thread_id(&task.id);
+    let schedule = f
+        .store
+        .ensure_schedule(NewSchedule {
+            id: "paused".into(),
+            thread_id: id.clone(),
+            source_turn_id: task.id,
+            intent: "wait".into(),
+            model_alias: None,
+            reasoning_effort: None,
+            not_before: Some(Utc::now() + chrono::Duration::hours(1)),
+            interval_seconds: None,
+            dependency_thread_ids: Vec::new(),
+        })
+        .await
+        .unwrap();
+    f.store
+        .pause_schedule(&schedule.id, schedule.revision)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store
+            .get_schedule(&schedule.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        ScheduleStatus::Paused
+    );
+    f.orchestrator.reconcile_orphaned_threads().await.unwrap();
+    assert_eq!(
+        f.store.get_thread(&id).await.unwrap().unwrap().lifecycle,
+        ThreadLifecycle::Open
+    );
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Running);
+}
+
+#[tokio::test]
+async fn restart_does_not_cancel_a_thread_with_an_armed_wait() {
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let id = stable_thread_id(&task.id);
+    f.orchestrator
+        .arm_thread_wait(
+            "child-context",
+            "child-session",
+            &id,
+            "prior-attempt",
+            600,
+            true,
+        )
+        .await
+        .unwrap();
+    f.orchestrator.reconcile_orphaned_threads().await.unwrap();
+    assert_eq!(
+        f.store.get_thread(&id).await.unwrap().unwrap().lifecycle,
+        ThreadLifecycle::Open
+    );
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Running);
+}
+
+#[tokio::test]
+async fn delegation_result_recovery_keeps_an_original_task_with_a_committed_wake() {
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let thread_id = stable_thread_id(&task.id);
+    let wake = Event::new(
+        "queued-child-wake".into(),
+        "Runtime".into(),
+        TYPE_TOOL_OUTPUT.into(),
+        "chat/tool_output".into(),
+        json!({
+            "context_id": "child-context", "session_id": "child-session",
+            "thread_id": thread_id, "root_turn_id": task.id,
+            "tool_name":"read", "tool_status":"success", "text":"ready to resume"
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    f.store
+        .append_to_thread(wake.clone(), &thread_id)
+        .await
+        .unwrap();
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Running);
+    assert!(f.results().await.is_empty());
+    assert_eq!(
+        f.store
+            .next_pending_thread_signal(&thread_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .event_id,
+        wake.id
+    );
+}
+
+#[tokio::test]
+async fn delegation_result_recovery_keeps_the_original_operator_cancellation() {
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let thread = f.store.get_thread_by_root(&task.id).await.unwrap().unwrap();
+    let cancelled = f
+        .store
+        .control_thread(
+            &thread.id,
+            thread.revision,
+            ThreadControlAction::Cancel,
+            Some("operator"),
+            Some("test"),
+        )
+        .await
+        .unwrap();
+    let ThreadMutation::Updated(cancelled) = cancelled else {
+        panic!("cancellation must commit")
+    };
+    let source = cancelled.result_event_id.unwrap();
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Cancelled);
+    let results = f.results().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].payload["source_event_id"], source);
+    assert_eq!(results[0].payload["tool_status"], "cancelled");
+}
+
+#[tokio::test]
 async fn delegation_result_replayed_request_cannot_archive_a_live_or_finished_child() {
     let f = Fixture::new().await;
     let request = Event::new(
