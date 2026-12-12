@@ -355,9 +355,10 @@ impl DelegationStore for SqliteStore {
         // terminal outcome, yielding SQLITE_BUSY instead of honoring busy_timeout.
         let updated = sqlx::query(
             r#"UPDATE delegations
-               SET status = 'completed', result_event_id = ?, updated_at = ?
+               SET status = ?, result_event_id = ?, updated_at = ?
                WHERE id = ? AND status IN ('queued', 'running')"#,
         )
+        .bind(DelegationStatus::from_result_event(event).as_str())
         .bind(&event.id)
         .bind(&now)
         .bind(id)

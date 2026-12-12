@@ -1389,10 +1389,7 @@ impl Orchestrator {
         }
 
         let failure_id = new_publication_event_id("delegation_recovery_failed")?;
-        session_store
-            .update_delegation_status(&delegation.id, DelegationStatus::Failed, Some(&failure_id))
-            .await?;
-        let mut failure_event = Event::new(
+        let failure_event = Event::new(
             failure_id,
             "System-Delegation".to_string(),
             TYPE_TOOL_OUTPUT.to_string(),
@@ -1422,13 +1419,7 @@ impl Orchestrator {
             .into_iter()
             .collect(),
         );
-        if let Some(principal_id) = &delegation.initiating_principal_id {
-            failure_event
-                .payload
-                .insert("principal_id".to_string(), json!(principal_id));
-        }
-        let return_route = self.delegation_return_route(&delegation).await?;
-        self.publish_delegation_return_event(failure_event, return_route.as_ref())
+        self.commit_delegation_return(&delegation, failure_event)
             .await?;
         Ok(())
     }
@@ -1437,8 +1428,9 @@ impl Orchestrator {
         &self,
         event: Event,
     ) -> Result<(), DynError> {
-        if let Err(error) = self.start_delegation(&event).await {
-            let return_route = attached_delegation_return_route(&event).ok().flatten();
+        let mut created = None;
+        if let Err(error) = self.start_delegation_tracked(&event, &mut created).await {
+            let return_route = attached_delegation_return_route(&event)?;
             let Some(parent_context_id) = event
                 .payload
                 .get("parent_context_id")
@@ -1458,38 +1450,6 @@ impl Orchestrator {
                 .get("delegation_id")
                 .and_then(|value| value.as_str())
                 .unwrap_or("unknown-delegation");
-            if let Some(session_store) = self.context_engine.session_store() {
-                if session_store.get_delegation(delegation_id).await?.is_some() {
-                    session_store
-                        .update_delegation_status(
-                            delegation_id,
-                            DelegationStatus::Failed,
-                            Some(&event.id),
-                        )
-                        .await?;
-                }
-                if let Some(child_session_id) = event
-                    .payload
-                    .get("child_session_id")
-                    .and_then(|value| value.as_str())
-                {
-                    let _ = session_store
-                        .update_session(
-                            child_session_id,
-                            SessionUpdate {
-                                title: None,
-                                status: Some(SessionStatus::Archived),
-                                model_alias: None,
-                                reasoning_effort: None,
-                                permission_mode: None,
-                                sandbox_mode: None,
-                                default_target_id: None,
-                                ..Default::default()
-                            },
-                        )
-                        .await?;
-                }
-            }
             let failure = Event::new(
                 new_publication_event_id("delegation_failed")?,
                 "System-Delegation".to_string(),
@@ -1515,15 +1475,47 @@ impl Orchestrator {
                 .into_iter()
                 .collect(),
             );
-            self.publish_delegation_return_event(failure, return_route.as_ref())
-                .await?;
+            if let Some(record) = created {
+                if self.commit_delegation_return(&record, failure).await? {
+                    if let Some(store) = self.context_engine.session_store() {
+                        store
+                            .update_session(
+                                &record.child_session_id,
+                                SessionUpdate {
+                                    status: Some(SessionStatus::Archived),
+                                    ..Default::default()
+                                },
+                            )
+                            .await?;
+                    }
+                }
+            } else {
+                // A competing starter can own the scaffold. Never archive
+                // another request's child or publish a second return for it.
+                if let Some(store) = self.context_engine.session_store() {
+                    if store.get_delegation(delegation_id).await?.is_some() {
+                        return Err(error);
+                    }
+                }
+                self.publish_delegation_return_event(failure, return_route.as_ref())
+                    .await?;
+            }
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(in crate::orchestrator::orchestrator) async fn start_delegation(
         &self,
         event: &Event,
+    ) -> Result<(), DynError> {
+        self.start_delegation_tracked(event, &mut None).await
+    }
+
+    async fn start_delegation_tracked(
+        &self,
+        event: &Event,
+        created: &mut Option<crate::memory::DelegationRecord>,
     ) -> Result<(), DynError> {
         // Limit checks and record creation form one Runtime-local critical section so concurrent
         // delegate requests cannot all observe the same stale capacity.
@@ -1550,6 +1542,19 @@ impl Orchestrator {
             .context_engine
             .session_store()
             .ok_or("delegate requires a persistent SessionStore")?;
+        if let Some(existing) = session_store.get_delegation(&delegation_id).await? {
+            if existing.parent_context_id == parent_context_id
+                && existing.parent_session_id == parent_session_id
+                && existing.child_context_id == child_context_id
+                && existing.child_session_id == child_session_id
+                && existing.task == task
+                && existing.context_scope == context_scope
+                && existing.success_when == success_when
+            {
+                return Ok(());
+            }
+            return Err(format!("Delegation '{delegation_id}' request identity conflict").into());
+        }
         if initiating_principal_id.is_none() {
             initiating_principal_id = match event
                 .payload
@@ -1727,39 +1732,41 @@ impl Orchestrator {
         // Seed/import remains a later semantic operation; if it fails, the
         // existing error path can now mark an actual Delegation failed and
         // archive its actual child Session.
-        session_store
-            .create_delegation_scaffold(
-                NewCognitiveContext {
-                    id: child_context_id.clone(),
-                    agent_id: parent.agent_id.clone(),
-                    title: format!("Delegation {}", delegation_id),
-                },
-                NewSession {
-                    id: child_session_id.clone(),
-                    agent_id: parent.agent_id.clone(),
-                    context_id: child_context_id.clone(),
-                    parent_session_id: None,
-                    title: format!("Sub Agent for {}", parent_session_id),
-                    mount_kind: if context_scope == "blank" {
-                        SessionMountKind::NewBlankContext
-                    } else {
-                        SessionMountKind::DelegationProjection
+        *created = Some(
+            session_store
+                .create_delegation_scaffold(
+                    NewCognitiveContext {
+                        id: child_context_id.clone(),
+                        agent_id: parent.agent_id.clone(),
+                        title: format!("Delegation {}", delegation_id),
                     },
-                },
-                NewDelegation {
-                    id: delegation_id.clone(),
-                    agent_id: parent.agent_id.clone(),
-                    parent_context_id: parent_context_id.clone(),
-                    parent_session_id: parent_session_id.clone(),
-                    child_context_id: child_context_id.clone(),
-                    child_session_id: child_session_id.clone(),
-                    initiating_principal_id: initiating_principal_id.clone(),
-                    task: task.clone(),
-                    success_when: success_when.clone(),
-                    context_scope: context_scope.clone(),
-                },
-            )
-            .await?;
+                    NewSession {
+                        id: child_session_id.clone(),
+                        agent_id: parent.agent_id.clone(),
+                        context_id: child_context_id.clone(),
+                        parent_session_id: None,
+                        title: format!("Sub Agent for {}", parent_session_id),
+                        mount_kind: if context_scope == "blank" {
+                            SessionMountKind::NewBlankContext
+                        } else {
+                            SessionMountKind::DelegationProjection
+                        },
+                    },
+                    NewDelegation {
+                        id: delegation_id.clone(),
+                        agent_id: parent.agent_id.clone(),
+                        parent_context_id: parent_context_id.clone(),
+                        parent_session_id: parent_session_id.clone(),
+                        child_context_id: child_context_id.clone(),
+                        child_session_id: child_session_id.clone(),
+                        initiating_principal_id: initiating_principal_id.clone(),
+                        task: task.clone(),
+                        success_when: success_when.clone(),
+                        context_scope: context_scope.clone(),
+                    },
+                )
+                .await?,
+        );
         // A delegated Sub Agent is a new cognitive Session, but it executes
         // inside the parent's physical permission boundary. Persist and
         // project the exact parent override before the child's first
@@ -2118,8 +2125,13 @@ impl Orchestrator {
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string();
-        let return_route = self.delegation_return_route(&delegation).await?;
-        let mut result_payload = vec![
+        let tool_status = match thread.lifecycle {
+            ThreadLifecycle::Completed => "success",
+            ThreadLifecycle::Failed => "error",
+            ThreadLifecycle::Cancelled => "cancelled",
+            ThreadLifecycle::Open => return Ok(false),
+        };
+        let result_payload = vec![
             (
                 "context_id".to_string(),
                 json!(delegation.parent_context_id),
@@ -2139,13 +2151,13 @@ impl Orchestrator {
             ),
             ("source_event_id".to_string(), json!(event.id)),
             ("tool_name".to_string(), json!("delegate")),
-            ("tool_status".to_string(), json!("success")),
+            ("tool_status".to_string(), json!(tool_status)),
             ("output_empty".to_string(), json!(result.trim().is_empty())),
             (
                 "text".to_string(),
                 json!(json!({
                     "delegation_id": delegation.id,
-                    "status": "completed",
+                    "status": thread.lifecycle.as_str(),
                     "subagent_session_id": delegation.child_session_id,
                     "result_event_id": event.id,
                     "result": result,
@@ -2154,14 +2166,36 @@ impl Orchestrator {
                 .to_string()),
             ),
         ];
+        let result_event = Event::new(
+            new_publication_event_id("delegation_result")?,
+            format!("Sub-Agent-{}", delegation.child_session_id),
+            TYPE_TOOL_OUTPUT.to_string(),
+            "chat/tool_output".to_string(),
+            result_payload.into_iter().collect(),
+        );
+        self.commit_delegation_return(&delegation, result_event)
+            .await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn commit_delegation_return(
+        &self,
+        delegation: &crate::memory::DelegationRecord,
+        mut result_event: Event,
+    ) -> Result<bool, DynError> {
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("delegate requires a persistent SessionStore")?;
+        let return_route = self.delegation_return_route(delegation).await?;
+        let result_payload = &mut result_event.payload;
         if let Some(principal_id) = &delegation.initiating_principal_id {
-            result_payload.push(("principal_id".to_string(), json!(principal_id)));
+            result_payload.insert("principal_id".to_string(), json!(principal_id));
         }
-        let mut result_payload = result_payload.into_iter().collect();
         if let Some(route) = return_route.as_ref() {
-            route.apply(&mut result_payload);
+            route.apply(result_payload);
             if let Some(parent) = session_store.get_thread(&route.thread_id).await? {
-                crate::memory::stamp_thread_event_visibility(&mut result_payload, &parent);
+                crate::memory::stamp_thread_event_visibility(result_payload, &parent);
                 if !parent.response_annotations.is_off() {
                     result_payload.insert(
                         "response_annotations".to_string(),
@@ -2172,27 +2206,21 @@ impl Orchestrator {
                 }
             }
         }
-        let result_event = Event::new(
-            new_publication_event_id("delegation_result")?,
-            format!("Sub-Agent-{}", delegation.child_session_id),
-            TYPE_TOOL_OUTPUT.to_string(),
-            "chat/tool_output".to_string(),
-            result_payload,
-        );
-        if session_store
+        if !session_store
             .commit_delegation_result(&delegation.id, &result_event)
             .await?
         {
-            let should_dispatch = match return_route.as_ref() {
-                Some(route) => session_store
-                    .get_thread(&route.thread_id)
-                    .await?
-                    .is_some_and(|thread| !thread.lifecycle.is_terminal()),
-                None => true,
-            };
-            if should_dispatch {
-                self.bus.dispatch_persisted(result_event).await?;
-            }
+            return Ok(false);
+        }
+        let should_dispatch = match return_route.as_ref() {
+            Some(route) => session_store
+                .get_thread(&route.thread_id)
+                .await?
+                .is_some_and(|thread| !thread.lifecycle.is_terminal()),
+            None => true,
+        };
+        if should_dispatch {
+            self.bus.dispatch_persisted(result_event).await?;
         }
         Ok(true)
     }

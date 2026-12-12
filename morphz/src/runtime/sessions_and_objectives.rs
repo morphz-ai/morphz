@@ -634,6 +634,7 @@ impl MorphzRuntime {
         // Stop leaves before ancestors so a descendant cannot enqueue more work while its parent
         // is being cancelled.
         let mut cancelled = Vec::new();
+        let mut cancel_root = false;
         for delegation in selected.into_iter().rev() {
             if matches!(
                 delegation.status,
@@ -648,6 +649,10 @@ impl MorphzRuntime {
                 "Delegation tree was cancelled by its supervisor",
             )
             .await?;
+            if delegation.id == root.id {
+                cancel_root = true;
+                continue;
+            }
             if let Some(updated) = self
                 .inner
                 .store
@@ -658,8 +663,8 @@ impl MorphzRuntime {
             }
         }
 
-        if cancelled.iter().any(|delegation| delegation.id == root.id) {
-            let mut cancelled_event = Event::new(
+        if cancel_root {
+            let cancelled_event = Event::new(
                 format!(
                     "delegation_cancelled_{}_{}",
                     root.id,
@@ -679,7 +684,7 @@ impl MorphzRuntime {
                         json!(json!({
                             "delegation_id": id,
                             "status": "cancelled",
-                            "cancelled_descendants": cancelled.len().saturating_sub(1),
+                            "cancelled_descendants": cancelled.len(),
                             "guidance": "Delegation was cancelled; continue from the current evidence or explain the cancellation to the user."
                         })
                         .to_string()),
@@ -688,12 +693,20 @@ impl MorphzRuntime {
                 .into_iter()
                 .collect(),
             );
-            if let Some(principal_id) = &root.initiating_principal_id {
-                cancelled_event
-                    .payload
-                    .insert("principal_id".to_string(), json!(principal_id));
+            if self
+                .inner
+                .orchestrator
+                .commit_delegation_return(&root, cancelled_event)
+                .await?
+            {
+                cancelled.push(
+                    self.inner
+                        .store
+                        .get_delegation(&root.id)
+                        .await?
+                        .ok_or_else(|| format!("Delegation '{}' does not exist", root.id))?,
+                );
             }
-            self.inner.bus.publish(cancelled_event).await?;
         }
         Ok(cancelled)
     }

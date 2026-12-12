@@ -3118,6 +3118,15 @@ async fn inspect_session_context_uses_persisted_mount_before_first_message() {
 
 #[tokio::test]
 async fn cancelling_delegation_recursively_cancels_descendants() {
+    exercise_tree_cancellation(false).await;
+}
+
+#[tokio::test]
+async fn cancelling_attached_delegation_returns_only_to_its_original_parent() {
+    exercise_tree_cancellation(true).await;
+}
+
+async fn exercise_tree_cancellation(attached: bool) {
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
@@ -3159,9 +3168,61 @@ async fn cancelling_delegation_recursively_cancels_descendants() {
             .await
             .unwrap();
     }
+    let root_id = if attached {
+        "delegation_cancel"
+    } else {
+        "cancel-delegation-root"
+    };
+    if attached {
+        let store = &runtime.inner.store;
+        let parent = store
+            .ensure_thread(NewThread {
+                id: "return-owner".into(),
+                root_turn_id: "return-root".into(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: "cancel-root".into(),
+                initiating_principal_id: None,
+                kind: ThreadKind::Execution,
+                executor_kind: "self".into(),
+                executor_id: None,
+                target_id: None,
+                model_alias: None,
+                reasoning_effort: None,
+                response_annotations: crate::response_annotations::Protocol::Off,
+                supervision: ThreadSupervision::runtime("test"),
+            })
+            .await
+            .unwrap();
+        let activation = store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "return-activation".into(),
+                root_turn_id: parent.root_turn_id.clone(),
+                agent_id: parent.agent_id.clone(),
+                context_id: parent.context_id.clone(),
+                session_id: parent.session_id.clone(),
+                initiating_principal_id: None,
+                trigger_event_id: "return-trigger".into(),
+                trigger_sequence: 1,
+                trigger_kind: "chat/schedule_due".into(),
+                parent_activation_id: None,
+            })
+            .await
+            .unwrap();
+        store.append(Event::new(
+            "delegate_request_cancel".into(), "Parent-Agent".into(),
+            crate::event::TYPE_AGENT_CALL.into(), "chat/delegate".into(),
+            json!({
+                "context_id":parent.context_id, "session_id":parent.session_id,
+                "parent_context_id":parent.context_id, "parent_session_id":parent.session_id,
+                "mode":"attached", "delegation_id":root_id,
+                "thread_id":parent.id, "root_turn_id":parent.root_turn_id, "activation_id":activation.id
+            }).as_object().unwrap().clone(),
+        )).await.unwrap();
+    }
     for delegation in [
         NewDelegation {
-            id: "cancel-delegation-root".to_string(),
+            id: root_id.to_string(),
             agent_id: runtime.identity().agent_id.clone(),
             parent_context_id: runtime.identity().context_id.clone(),
             parent_session_id: "cancel-root".to_string(),
@@ -3193,17 +3254,65 @@ async fn cancelling_delegation_recursively_cancels_descendants() {
             .unwrap();
     }
 
-    let cancelled = runtime
-        .cancel_delegation_tree("cancel-delegation-root")
-        .await
-        .unwrap();
+    let cancelled = runtime.cancel_delegation_tree(root_id).await.unwrap();
     assert_eq!(cancelled.len(), 2);
-    for id in ["cancel-delegation-root", "cancel-delegation-child"] {
+    for id in [root_id, "cancel-delegation-child"] {
         assert_eq!(
             runtime.get_delegation(id).await.unwrap().unwrap().status,
             DelegationStatus::Cancelled
         );
     }
+    let root = runtime.get_delegation(root_id).await.unwrap().unwrap();
+    let receipt = root
+        .result_event_id
+        .expect("a cancelled root must retain its return Event");
+    let receipts = runtime
+        .query_events(QueryFilter {
+            event_id: Some(receipt.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].payload["tool_status"], "cancelled");
+    assert_eq!(receipts[0].payload["delegation_id"], root.id);
+    if attached {
+        assert_eq!(receipts[0].payload["thread_id"], "return-owner");
+        assert_eq!(
+            receipts[0].payload["parent_activation_id"],
+            "return-activation"
+        );
+        assert!(runtime
+            .inner
+            .store
+            .get_thread_by_root(&receipt)
+            .await
+            .unwrap()
+            .is_none());
+        let signal = runtime
+            .inner
+            .store
+            .thread_signal_for_event(&root.parent_context_id, &receipt)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(signal.thread_id, "return-owner");
+    }
+    assert!(runtime
+        .cancel_delegation_tree(&root.id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        runtime
+            .get_delegation(&root.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .result_event_id
+            .as_ref(),
+        Some(&receipt)
+    );
 }
 
 #[tokio::test]

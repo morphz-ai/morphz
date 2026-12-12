@@ -577,6 +577,179 @@ async fn delegation_result_recovery_without_original_task_cannot_claim_progress_
 }
 
 #[tokio::test]
+async fn delegation_result_replayed_request_cannot_archive_a_live_or_finished_child() {
+    let f = Fixture::new().await;
+    let request = Event::new(
+        "delegate_request_replayed".into(),
+        "Parent-Agent".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/delegate".into(),
+        json!({
+            "parent_context_id":"parent-context", "parent_session_id":"parent-session",
+            "child_context_id":"replayed-context", "child_session_id":"replayed-session",
+            "delegation_id":"delegation_replayed", "task":"Review", "context_scope":"blank", "mode":"detached"
+        }).as_object().unwrap().clone(),
+    );
+    f.orchestrator
+        .handle_delegate_event(request.clone())
+        .await
+        .unwrap();
+    for status in [DelegationStatus::Running, DelegationStatus::Completed] {
+        if status == DelegationStatus::Completed {
+            f.store
+                .update_delegation_status("delegation_replayed", status.clone(), Some("original"))
+                .await
+                .unwrap();
+        }
+        f.orchestrator
+            .handle_delegate_event(request.clone())
+            .await
+            .unwrap();
+        let record = f
+            .store
+            .get_delegation("delegation_replayed")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.status, status);
+        assert_eq!(
+            record.result_event_id.as_deref(),
+            (status == DelegationStatus::Completed).then_some("original")
+        );
+        assert_eq!(
+            f.store
+                .get_session("replayed-session")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            SessionStatus::Active
+        );
+        assert!(f.results().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn delegation_result_recovers_failed_and_cancelled_original_outcomes_as_errors() {
+    for (lifecycle, status) in [
+        (ThreadLifecycle::Failed, DelegationStatus::Failed),
+        (ThreadLifecycle::Cancelled, DelegationStatus::Cancelled),
+    ] {
+        let f = Fixture::new().await;
+        let root = f.root("task", true).await;
+        let terminal = f
+            .reply(&root, "task-interrupted", "chat/reply", false)
+            .await;
+        let task = f.store.get_thread_by_root(&root.id).await.unwrap().unwrap();
+        assert!(matches!(
+            f.store
+                .update_thread(
+                    &task.id,
+                    task.revision,
+                    None,
+                    Some(lifecycle),
+                    Some("interrupted"),
+                    Some(&terminal.id),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap(),
+            ThreadMutation::Updated(_)
+        ));
+        f.recover().await;
+        let record = f.delegation().await;
+        assert_eq!(record.status, status);
+        let results = f.results().await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(record.result_event_id.as_ref(), Some(&results[0].id));
+        assert_eq!(results[0].payload["source_event_id"], terminal.id);
+        assert_eq!(
+            results[0].payload["tool_status"],
+            if status == DelegationStatus::Cancelled {
+                "cancelled"
+            } else {
+                "error"
+            }
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(results[0].payload["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["status"], status.as_str());
+    }
+}
+
+#[tokio::test]
+async fn delegation_result_recovery_retries_failed_receipt_write_atomically() {
+    let f = Fixture::new().await;
+    let snapshot = f.delegation().await;
+    let writer = f.store.clone();
+    f.orchestrator.bus.subscribe_durable(
+        "*".into(),
+        Arc::new(move |event| {
+            let writer = writer.clone();
+            Box::pin(async move { writer.append(event).await })
+        }),
+    );
+    sqlx::query(
+        "CREATE TRIGGER reject_return BEFORE INSERT ON events
+         WHEN NEW.topic = 'chat/tool_output'
+         BEGIN SELECT RAISE(ABORT, 'injected receipt fault'); END",
+    )
+    .execute(f.store.pool())
+    .await
+    .unwrap();
+    let error = f
+        .orchestrator
+        .recover_delegation(f.store.as_ref(), snapshot.clone())
+        .await
+        .expect_err("return Event insertion must be attempted");
+    assert!(
+        error.to_string().contains("injected receipt fault"),
+        "{error}"
+    );
+    let current = f.delegation().await;
+    assert_eq!(current.status, DelegationStatus::Running);
+    assert_eq!(current.result_event_id, None);
+    assert!(f.results().await.is_empty());
+
+    sqlx::query("DROP TRIGGER reject_return")
+        .execute(f.store.pool())
+        .await
+        .unwrap();
+    f.recover().await;
+    let failed = f.delegation().await;
+    assert_eq!(failed.status, DelegationStatus::Failed);
+    let result_id = failed.result_event_id.unwrap();
+    f.orchestrator
+        .recover_delegation(f.store.as_ref(), snapshot)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.delegation().await.result_event_id.as_ref(),
+        Some(&result_id)
+    );
+    let results = f.results().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].id, result_id);
+    assert_eq!(results[0].payload["tool_status"], "error");
+    let target = f
+        .store
+        .get_thread_by_root(&result_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        f.store
+            .next_pending_thread_signal(&target.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .event_id,
+        result_id
+    );
+}
+
+#[tokio::test]
 async fn delegation_result_delivery_reply_cannot_complete_original_task() {
     let f = Fixture::new().await;
     let task = f.root("delegation_start_delegation_test_123", true).await;

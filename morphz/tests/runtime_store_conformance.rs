@@ -6970,6 +6970,32 @@ where
             .is_none(),
         "attached Delegation result must not create a detached delegation-router Thread"
     );
+    let mut failure = routed_result.clone();
+    failure.id = "conformance-attached-delegation-failure".into();
+    failure
+        .payload
+        .insert("delegation_id".into(), json!(scaffold.id));
+    failure
+        .payload
+        .insert("tool_name".into(), json!("delegate"));
+    failure.payload.insert("tool_status".into(), json!("error"));
+    assert!(store
+        .commit_delegation_result(&scaffold.id, &failure)
+        .await
+        .unwrap());
+    assert!(!store
+        .commit_delegation_result(&scaffold.id, &failure)
+        .await
+        .unwrap());
+    let failed = store.get_delegation(&scaffold.id).await.unwrap().unwrap();
+    assert_eq!(failed.status, DelegationStatus::Failed);
+    assert_eq!(failed.result_event_id.as_ref(), Some(&failure.id));
+    let returned = store
+        .thread_signal_for_event("conformance-context", &failure.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(returned.thread_id, return_thread.id);
 }
 
 /// Database-independent contract for the Context transaction boundary. A new

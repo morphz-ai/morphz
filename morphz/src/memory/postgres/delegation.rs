@@ -372,7 +372,7 @@ impl DelegationStore for PostgresStore {
     async fn commit_delegation_result(&self, id: &str, event: &Event) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!(
-            r#"UPDATE delegations SET status = 'completed', result_event_id = $1,
+            r#"UPDATE delegations SET status = $4, result_event_id = $1,
                updated_at = $2
                WHERE id = $3 AND status IN ('queued', 'running')
                RETURNING {COLUMNS}"#
@@ -380,6 +380,7 @@ impl DelegationStore for PostgresStore {
         .bind(&event.id)
         .bind(now_text())
         .bind(id)
+        .bind(DelegationStatus::from_result_event(event).as_str())
         .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = row else {
