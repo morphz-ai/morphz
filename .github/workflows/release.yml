@@ -359,19 +359,33 @@ jobs:
           mkdir -p dist/morphz-bundle
           cp "target/${{ matrix.target }}/release/morphz" dist/morphz-bundle/
           cp "target/${{ matrix.target }}/release/morphz-migrate-legacy-contextdb" dist/morphz-bundle/
+          mkdir -p dist/morphz-edge-bundle
+          cp "target/${{ matrix.target }}/release/morphz-edge" dist/morphz-edge-bundle/
+          helper="Morphz Computer Use.app"
+          MORPHZ_COMPUTER_ARCH="${{ matrix.file_arch }}" \
+            bash scripts/build-computer-use-macos.sh "dist/morphz-bundle/$helper"
+          ditto "dist/morphz-bundle/$helper" "dist/morphz-edge-bundle/$helper"
+          for bin in morphz morphz-edge; do
+            dir="dist/$bin-bundle"
+            cp scripts/install-computer-use-macos.sh "$dir/"
+            # The helper verifies its calling process, even on Intel where
+            # the linker does not automatically sign executables.
+            if ! codesign --display "$dir/$bin" 2>/dev/null; then
+              codesign --sign - --timestamp=none "$dir/$bin"
+            fi
+            codesign --verify --strict "$dir/$bin"
+          done
           sh scripts/stage-release-legal.sh dist/morphz-bundle
           archive="${{ matrix.asset }}.tar.gz"
           tar -czf "dist/$archive" -C dist/morphz-bundle \
             morphz morphz-migrate-legacy-contextdb LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES_RUST.md \
-            dashboard third_party
+            dashboard third_party "$helper" install-computer-use-macos.sh
           edge_asset="${{ matrix.asset }}"
           edge_asset="morphz-edge-${edge_asset#morphz-}.tar.gz"
-          mkdir -p dist/morphz-edge-bundle
-          cp "target/${{ matrix.target }}/release/morphz-edge" dist/morphz-edge-bundle/
           sh scripts/stage-release-legal.sh dist/morphz-edge-bundle
           tar -czf "dist/$edge_asset" -C dist/morphz-edge-bundle \
             morphz-edge LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES_RUST.md \
-            dashboard third_party
+            dashboard third_party "$helper" install-computer-use-macos.sh
           (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
           (cd dist && shasum -a 256 "$edge_asset" > "$edge_asset.sha256")
       - name: Verify packaged macOS runtime
@@ -389,6 +403,9 @@ jobs:
           edge_asset="morphz-edge-${edge_asset#morphz-}.tar.gz"
           tar -tzf "dist/$edge_asset" | grep -Fx morphz-edge
           tar -tzf "dist/$edge_asset" | grep -Fx THIRD_PARTY_LICENSES_RUST.md
+          for archive in "dist/${{ matrix.asset }}.tar.gz" "dist/$edge_asset"; do
+            bash scripts/test-computer-use-package-macos.sh "$archive" "${{ matrix.file_arch }}"
+          done
           otool -l "dist/morphz-bundle/morphz" \
             | awk '/LC_BUILD_VERSION/{build=1} build && /minos 11\.0/{compatible=1} END{exit !compatible}'
           otool -l "dist/morphz-bundle/morphz-migrate-legacy-contextdb" \
@@ -401,12 +418,14 @@ jobs:
             tar -xzf "dist/${{ matrix.asset }}.tar.gz" -C "$migration_smoke"
             python3 scripts/test-batch2-migration-release.py "$migration_smoke/morphz" "$migration_smoke/morphz-migrate-legacy-contextdb"
             install_root="$RUNNER_TEMP/morphz-install-smoke"
+            HOME="$RUNNER_TEMP/morphz-install-home" \
             MORPHZ_RELEASE_BASE_URL="file://$PWD/dist" \
             MORPHZ_VERSION="${{ needs.validate-tag.outputs.tag }}" \
             MORPHZ_INSTALL_DIR="$install_root" \
             MORPHZ_NO_MODIFY_PATH=1 \
               sh scripts/install.sh
             "$install_root/morphz" --version
+            test -x "$RUNNER_TEMP/morphz-install-home/Applications/Morphz Computer Use.app/Contents/MacOS/MorphzComputer"
           else
             file "dist/morphz-bundle/morphz" | grep -F '${{ matrix.file_arch }}'
             file "dist/morphz-bundle/morphz-migrate-legacy-contextdb" | grep -F '${{ matrix.file_arch }}'

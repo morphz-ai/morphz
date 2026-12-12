@@ -18,24 +18,58 @@ enum Connection {
 
 static PEER: Mutex<Connection> = Mutex::new(Connection::Idle);
 
+const BUNDLE: &str = "Morphz Computer Use.app";
+const HELPER: &str = "Contents/MacOS/MorphzComputer";
+
 pub(super) fn app() -> Option<PathBuf> {
-    let name = "Morphz Computer Use.app";
-    let local = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|p| p.join("Applications").join(name));
-    let bundled = std::env::current_exe().ok().and_then(|path| {
+    locate(
+        std::env::current_exe().ok().as_deref(),
+        std::env::var_os("HOME").as_deref().map(Path::new),
+        Path::new("/Applications"),
+    )
+}
+
+fn locate(exe: Option<&Path>, home: Option<&Path>, system: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let bundled = exe.and_then(|path| {
         let contents = path.parent()?.parent()?.parent()?;
         path.ends_with("Contents/Resources/bin/morphz")
-            .then(|| contents.join("Helpers").join(name))
+            .then(|| contents.join("Helpers").join(BUNDLE))
     });
+    // Keep existing approvals in preference to an unrelated Desktop upgrade.
+    // Standalone Edge may reuse an installed Desktop. Never search PATH,
+    // the current working directory, or an unpacked download next to Edge.
+    let roots = home
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join("Applications"))
+        .into_iter()
+        .chain([system.to_path_buf()]);
     bundled
         .into_iter()
-        .chain(local)
-        .chain([Path::new("/Applications").join(name)])
-        .find(|p| p.is_dir())
+        .chain(roots.clone().map(|root| root.join(BUNDLE)))
+        .chain(roots.map(|root| root.join("Morphz.app/Contents/Helpers").join(BUNDLE)))
+        .find(|app| {
+            !app.is_symlink()
+                && std::fs::symlink_metadata(app.join(HELPER))
+                    .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        })
 }
 
 fn connect(app: &Path) -> Result<BufReader<UnixStream>> {
+    // Validate the sealed app once per connection, not once per preview frame.
+    // The peer path and the helper's own Runtime approval are still mandatory.
+    if !std::process::Command::new("/usr/bin/codesign")
+        .args([
+            "--verify",
+            "--strict",
+            "-R=identifier \"ai.morphz.computer-use\"",
+        ])
+        .arg(app)
+        .status()?
+        .success()
+    {
+        return Err("invalid Morphz Computer Use application signature".into());
+    }
     let dir = tempfile::Builder::new()
         .prefix("morphz-cu-")
         .tempdir_in("/tmp")?;
@@ -83,7 +117,7 @@ fn connect(app: &Path) -> Result<BufReader<UnixStream>> {
         libc::proc_pidpath(pid, exe.as_mut_ptr().cast(), exe.len() as u32)
     };
     if bytes <= 0
-        || app.join("Contents/MacOS/MorphzComputer").canonicalize()?
+        || app.join(HELPER).canonicalize()?
             != Path::new(std::str::from_utf8(&exe[..bytes as usize])?)
     {
         return Err("unexpected computer helper".into());
@@ -159,6 +193,44 @@ pub(super) fn perform(path: &Path, request: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_reuses_desktop_without_displacing_an_existing_helper() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let system = dir.path().join("Applications");
+        let home = dir.path().join("Home");
+        let user = home.join("Applications");
+        let install = |app: PathBuf| {
+            let bin = app.join(HELPER);
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::write(&bin, b"fixture").unwrap();
+            std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            app
+        };
+        let edge = dir.path().join("Downloads/morphz-edge");
+        let find = || locate(Some(&edge), Some(&home), &system);
+        install(edge.parent().unwrap().join(BUNDLE));
+        std::fs::create_dir_all(user.join(BUNDLE)).unwrap();
+        assert_eq!(find(), None);
+        let global = install(system.join("Morphz.app/Contents/Helpers").join(BUNDLE));
+        assert_eq!(find(), Some(global));
+        let desktop = user.join("Morphz.app/Contents");
+        let nested = install(desktop.join("Helpers").join(BUNDLE));
+        assert_eq!(find(), Some(nested.clone()));
+        let standalone = install(system.join(BUNDLE));
+        assert_eq!(find(), Some(standalone));
+        let local = install(user.join(BUNDLE));
+        assert_eq!(find(), Some(local));
+        assert_eq!(
+            locate(
+                Some(&desktop.join("Resources/bin/morphz")),
+                Some(&home),
+                &system
+            ),
+            Some(nested)
+        );
+    }
 
     #[test]
     fn pending_connection_times_out_with_only_a_status_request() {

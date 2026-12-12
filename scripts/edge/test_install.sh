@@ -45,6 +45,7 @@ SH
 chmod 0755 "$fixture_binary"
 mkdir -p "$temporary/edge-bundle/dashboard" "$temporary/edge-bundle/third_party"
 cp "$fixture_binary" "$temporary/edge-bundle/morphz-edge"
+printf '%s\n' 'test -f "$HOME/.morphz/edge/bootstrap-receipt.json" && touch "$HOME/helper-installed"' > "$temporary/edge-bundle/install-computer-use-macos.sh"
 printf '%s\n' 'test license' > "$temporary/edge-bundle/LICENSE"
 printf '%s\n' 'test notice' > "$temporary/edge-bundle/NOTICE"
 printf '%s\n' 'test third-party notices' > "$temporary/edge-bundle/THIRD_PARTY_NOTICES.md"
@@ -134,6 +135,11 @@ sh "$rendered/install" \
   --code pair_once_only_for_test >/dev/null
 
 [ -x "$home/.local/bin/morphz-edge" ] || fail "binary was not installed"
+if [ "$platform" = macos ]; then
+  [ -f "$home/helper-installed" ] || fail "missing helper after macOS pairing"
+else
+  [ ! -e "$home/helper-installed" ] || fail "Mac helper installed on another platform"
+fi
 cmp "$public_key" "$home/.morphz/edge/release-public-key.pem" \
   || fail "installed update trust key does not match the installer key"
 [ -f "$home/.morphz/edge/bootstrap-receipt.json" ] || fail "bootstrap receipt was not created"
@@ -231,5 +237,6 @@ if HOME="$rollback_home" MORPHZ_EDGE_ALLOW_INSECURE_TEST_URLS=1 MORPHZ_EDGE_INST
 fi
 restored_sha=$(sha256_file "$rollback_home/.local/bin/morphz-edge")
 [ "$previous_sha" = "$restored_sha" ] || fail "previous binary was not restored"
+[ ! -e "$rollback_home/helper-installed" ] || fail "failed pairing installed a helper"
 
 printf '%s\n' "edge installer tests passed ($platform/$architecture)"

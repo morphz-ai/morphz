@@ -180,6 +180,13 @@ fi
 cp "$public_key" "$state_dir/release-public-key.pem"
 chmod 0644 "$state_dir/release-public-key.pem"
 
+# Only after successful pairing. Installing the helper never grants screen
+# recording, accessibility, or a full-access execution policy.
+if [ "$platform" = macos ] && [ -f "$bundle/install-computer-use-macos.sh" ]; then
+  sh "$bundle/install-computer-use-macos.sh" ||
+    printf '%s\n' "Computer Use helper installation failed. Check the Mac installation before controlling windows." >&2
+fi
+
 log_path="$state_dir/service.log"
 if [ "${MORPHZ_EDGE_INSTALL_NO_SERVICE:-0}" = "1" ]; then
   printf '%s\n' "morphz-edge $version paired (service registration skipped by test override)"

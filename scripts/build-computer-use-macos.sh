@@ -43,7 +43,12 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Morphz Computer Use.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$src/Info.plist" "$app/Contents/Info.plist"
-xcrun clang -fobjc-arc -fblocks -O2 -mmacosx-version-min=14.0 -Wall -Werror \
+arch="${MORPHZ_COMPUTER_ARCH:-$(uname -m)}"
+case "$arch" in
+  arm64|x86_64) ;;
+  *) echo "Unsupported Mac architecture: $arch" >&2; exit 1 ;;
+esac
+xcrun clang -arch "$arch" -fobjc-arc -fblocks -O2 -mmacosx-version-min=14.0 -Wall -Werror \
   -framework AppKit -framework ScreenCaptureKit -framework CoreMedia -framework VideoToolbox -framework ApplicationServices -framework Security -framework ImageIO \
   "$src/helper.m" "$src/macos.m" -o "$app/Contents/MacOS/MorphzComputer"
 /usr/bin/codesign --sign "$identity" "${flags[@]}" "$app"

@@ -130,6 +130,9 @@ else
     || fail "release binary version $package_version does not match requested version $version"
 fi
 
+if [ "$platform" = macos ] && [ "$macos_major" -ge 14 ] && [ -f "$temporary/unpacked/install-computer-use-macos.sh" ]; then
+  sh "$temporary/unpacked/install-computer-use-macos.sh"
+fi
 mkdir -p "$install_dir"
 staged_install="$install_dir/.morphz-install.$$"
 install -m 0755 "$temporary/unpacked/morphz" "$staged_install"
