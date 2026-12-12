@@ -108,6 +108,12 @@ S3 仅是部署者明确选择时的替代字节后端，本次存储切换不�
 
 云应用存储冷备份：先停止所有写入同一中心的 Service／Desktop Host 和应用写入者，再构建，使用与 Service 相同的 `MORPHZ_APP_TENANT_ID`、`MORPHZ_APP_PLATFORM_*`、`MORPHZ_APP_COGNITIVE_*`、四个应用 schema、`MORPHZ_APP_CLOUD_STORE_*` 环境配置及 S3 凭据，运行 `npm run backup:cloud-application -- /绝对路径/私有备份根目录 --stopped`。恢复使用**新 PostgreSQL 数据库或不存在的目标 schema、同一中心／部署身份、空 S3 prefix** 的配置，运行 `npm run restore:cloud-application -- /绝对路径/完整备份包 --stopped`。中心 UUID 只从部署配置读取，不在命令行重复输入。可显式设置 `MORPHZ_APP_PG_DUMP`、`MORPHZ_APP_PG_RESTORE` 指向匹配服务端版本的客户端工具。备份包含 Platform、四个内置应用 schema、三个 Store manifest 与经摘要校验的对象字节；拒绝跨域缺失引用、损坏备份和覆盖恢复。此命令不备份 Runtime、其他 Host 的本机投递／附件、客户端草稿或第三方应用；完整灾备仍需分别处理这些保存方，见[存储实施设计](docs/36-storage-implementation-model.md)。
 
+## macOS 开发安装包
+
+在本仓库根目录执行 `cargo build --release --locked -p morphz --bin morphz`。在相邻的 `../morphlink` 仓库执行 `cargo build --release --locked`，并确认 `target/release/morphlink gateway --help` 可用。若 MorphLink 放在其他目录，将 `MORPHZ_MORPHLINK_ROOT` 指向该仓库的绝对路径。
+
+在 `application` 下执行 `npm run build` 和 `node scripts/package-mac-dmg.mjs`。脚本校验架构，分别签名并验证两个内置程序，在独立数据目录启动检查后将 DMG 写入 `dist/`。缺失网关或 Release 二进制会导致打包失败。开发签名不代表已通过 Apple 公证。
+
 ## 检查
 
 ```sh

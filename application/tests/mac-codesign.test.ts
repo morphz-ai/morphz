@@ -136,3 +136,8 @@ test("buildCodesignArgs includes fixed runtime identifier ai.morphz.runtime", ()
     ],
   );
 });
+
+test("the packaged channel gateway has a distinct, stable signing identity", () => {
+  assert.equal(desktopIdentity.morphlinkId, "ai.morphz.morphlink");
+  assert.notEqual(desktopIdentity.morphlinkId, desktopIdentity.runtimeId);
+});
