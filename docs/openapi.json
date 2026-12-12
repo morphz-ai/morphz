@@ -9944,7 +9944,35 @@
             "type": "string"
           }
         }
-      ]
+      ],
+      "patch": {
+        "description": "由 web.rs `handle_rename_session_target` 处理。",
+        "operationId": "patchApiSessionsBySessionIdExecutionTargets",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "PATCH /api/sessions/:session_id/execution-targets",
+        "tags": [
+          "Sessions & Messaging"
+        ],
+        "x-auth-scope": "GatewayOrOperatorToken",
+        "x-handler": "handle_rename_session_target",
+        "x-scenarios": [
+          "sessions"
+        ]
+      }
     },
     "/api/sessions/{session_id}/io/events": {
       "get": {
