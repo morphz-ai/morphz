@@ -176,17 +176,17 @@ test("simultaneous repeated emblems have unique paint servers and valid referenc
 
 test("bundled images use fresh independent fields and distinct vector silhouettes", () => {
   const fields = {
-    dialogue: ["#54d2ff", "#1458e0"],
-    inbox: ["#ff9060", "#d72352"],
-    objects: ["#998aff", "#3f28b5"],
-    projects: ["#62e4af", "#007561"],
-    terminal: ["#566883", "#10172a"],
-    monitor: ["#127b98", "#072439"],
-    cognition: ["#667dff", "#251665"],
-    browser: ["#38bdf8", "#122f8a"],
-    reader: ["#ffca50", "#eb5018"],
-    studio: ["#d899ff", "#5a21bc"],
-    writing: ["#56ead2", "#006c79"],
+    dialogue: ["#3c9be8", "#2768cf"],
+    inbox: ["#ee7572", "#cc4862"],
+    objects: ["#7c6ee6", "#5848cc"],
+    projects: ["#3ec28c", "#218e6b"],
+    terminal: ["#5a6e87", "#35455c"],
+    monitor: ["#29adb8", "#1c7b96"],
+    cognition: ["#5c6ee0", "#4348bf"],
+    browser: ["#4790e8", "#2b5cb8"],
+    reader: ["#eba049", "#cf7234"],
+    studio: ["#ac75e8", "#7948bf"],
+    writing: ["#2bb8a8", "#1a8488"],
   };
   const shapes = new Set<string>();
   for (const app of builtins) {
