@@ -122,8 +122,13 @@ async function file(locator: Locator, name: string, json: unknown) {
 
 test(
   "actual Chromium manager: explicit Human management, cancellation, exact CAS, persistent retry and responsive modal; controlled transport only",
-  { timeout: 240000 },
+  // The 23 serial cases share Chromium but open fresh isolated pages. On
+  // hosted Intel Macs the first 19 alone have used four minutes. Bound
+  // each case separately and keep the action and owner deadlines intact.
+  { timeout: 420_000 },
   async (t) => {
+    const scenario = (name: string, run: () => Promise<void>) =>
+      t.test(name, { timeout: 90_000 }, run);
     const executablePath =
       process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || chromium.executablePath();
     assert.ok(
@@ -279,7 +284,7 @@ test(
       assert.equal(snapshot.connectionRetryRecords.length, 1);
       return calls(snapshot, "connect")[0]!;
     }
-    await t.test(
+    await scenario(
       "mount and explicit exact-version describe do not authorize; null and disabled grants use original CAS",
       async () => {
         const { page, errors, external } = await load();
@@ -339,7 +344,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "connection state preserves original ID/revision, explicit connect preserves typed public service/data identifiers",
       async () => {
         const { page, errors, external } = await load();
@@ -411,7 +416,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "unknown connection keeps its original request; catalogue metadata cannot ACK it and only explicit original retry sends",
       async () => {
         const { page, errors, external } = await load();
@@ -469,7 +474,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "close and reopen recovers the complete original request without sending; only explicit retry reuses the original ID",
       async () => {
         const { page, errors, external } = await load();
@@ -518,7 +523,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "real same-window reload retains original CAS; disabled permission lookup is read-only and confirmed disabled/unavailable reply never enables",
       async () => {
         for (const state of ["disabled", "unavailable"] as const) {
@@ -625,7 +630,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "forget requires inline Human risk confirmation, never sends or revokes; cancellation retains bytes and a new creation is a separate explicit action",
       async () => {
         const { page, errors, external } = await load();
@@ -683,7 +688,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "busy original retry cannot be forgotten; replaced local attempt is not cleared by a stale forget capability",
       async () => {
         const { page, errors, external } = await load();
@@ -732,7 +737,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "missing local retry lookup writes nothing; corrupt durable record blocks recovery dispatch",
       async () => {
         const { page, errors, external } = await load();
@@ -781,7 +786,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "known connection ACK survives visual close and self-access unmount, clears fixed-scope retry bytes and never reopens the modal",
       async () => {
         for (const unmount of [false, true]) {
@@ -859,7 +864,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "a real owner timeout keeps the original request but does not permanently lock explicit local forgetting",
       async () => {
         const { page, errors, external } = await load();
@@ -905,7 +910,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "forget re-read cannot delete the original after identity, window owner or selection changes while real WebCrypto is pending",
       async () => {
         for (const change of [
@@ -962,7 +967,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "files are only local previews; explicit headless, exact GUI and registered installations never grant or connect",
       async () => {
         for (const kind of ["headless", "gui", "register"] as const) {
@@ -1067,7 +1072,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "unknown install reuses original full-request ID; bad storage blocks sends; ACK cleanup failure stays visibly confirmed",
       async () => {
         const { page, errors, external } = await load();
@@ -1170,7 +1175,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "late preview cannot return after close, catalog disappearance or exact identity retirement",
       async () => {
         for (const retire of [
@@ -1230,7 +1235,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "the same mounted component clears selected files and registration fields for every real identity tuple change",
       async () => {
         for (const field of ["centerId", "principalId", "csrfToken"] as const) {
@@ -1314,7 +1319,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "a real File.arrayBuffer completing after identity retirement cannot restore or install the old carrier",
       async () => {
         const { page, errors, external } = await load();
@@ -1362,7 +1367,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "confirmed ACK survives real owner refresh failure and its 30-second deadline, never a second install",
       async () => {
         for (const kind of ["failure", "deadline"] as const) {
@@ -1403,7 +1408,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "closing a dispatched write preserves its real ACK owner, draft and suppresses late UI publication",
       async () => {
         const { page, errors, external } = await load();
@@ -1444,7 +1449,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "real access revision clear conditionally unmounts the presentation but does not retire its acknowledged actual management Promise",
       async () => {
         const { page, errors, external } = await load();
@@ -1506,7 +1511,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "a known install ACK cleans only its original retry record even after presentation closes",
       async () => {
         const { page, errors, external } = await load();
@@ -1549,7 +1554,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "actual Vite fixture entry replacement disposes its previous React root without clearing real same-window retry bytes",
       async () => {
         const started = performance.now();
@@ -1616,7 +1621,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "original request and explicit forget risk remain readable and keyboard reachable in narrow and 200-percent modal geometry",
       async () => {
         const { page, errors, external } = await load();
@@ -1730,7 +1735,7 @@ test(
         }
       },
     );
-    await t.test(
+    await scenario(
       "native modal Tab/Escape/focus and wide/narrow/200-percent geometry keep key actions reachable; light/dark screenshots",
       async () => {
         const { page, errors, external } = await load();
