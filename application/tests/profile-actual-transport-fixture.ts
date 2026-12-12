@@ -174,12 +174,17 @@ export function profileFixtureCurrentRootId(request: CapturedRequest): string {
 export function profileFixtureObservationResult(
   request: CapturedRequest,
   tool: string,
+  format: "json" | "text" = "json",
 ): any {
   for (const message of [...request.messages].reverse()) {
-    if (message.role !== "tool" || typeof message.content !== "string")
-      continue;
-    const output = JSON.parse(message.content);
+    if (message.role !== "tool") continue;
+    const content = Array.isArray(message.content)
+      ? message.content.find((part) => part?.type === "text")?.text
+      : message.content;
+    if (typeof content !== "string") continue;
+    const output = JSON.parse(content);
     if (output.tool_name !== tool) continue;
+    if (format === "text") return output.result;
     return typeof output.result === "string"
       ? JSON.parse(output.result)
       : output.result;
@@ -200,6 +205,7 @@ export function profileFixtureObservationResult(
     (a, b) => Number(fixtureValue(b, "seq")) - Number(fixtureValue(a, "seq")),
   )[0];
   const text = fixtureValue(fixtureChild(latest, "content"), "text");
+  if (format === "text") return text;
   return typeof text === "string" ? JSON.parse(text) : undefined;
 }
 export function profileFixtureAnnotationsMessage(
@@ -1228,8 +1234,8 @@ export async function profileActualTransportFixture(
         );
         held.delete(marker);
       },
-      async waitRequest(marker: string, since = 0) {
-        for (let attempt = 0; attempt < 300; attempt++) {
+      async waitRequest(marker: string, since = 0, timeoutMs = 30000) {
+        for (let attempt = 0; attempt * 100 < timeoutMs; attempt++) {
           assert.ok(
             child && child.exitCode === null && child.signalCode === null,
             "Actual Runtime exited before its model request: " +

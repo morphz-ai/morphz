@@ -97,6 +97,7 @@
     "test:browser-extension-parallel": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs --parallel",
     "test:browser-extension-model": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs --model",
     "test:browser-mac-fleet": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-mac-fleet.mjs",
+    "test:browser-mac-handoff": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-sales-handoff.mjs",
     "test:browser-extension-mac": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-mac.mjs",
     "test:browser-extension-viewer": "node scripts/browser-extension-build.mjs --fixture && node scripts/browser-extension-viewer.mjs",
     "test:native-input": "tsx scripts/native-input-smoke.ts",

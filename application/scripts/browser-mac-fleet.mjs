@@ -1,10 +1,10 @@
 // Four genuine Edge processes and browser profiles, one physical Mac and Runtime.
 // The local provider controls ordering. Never connect to personal nodes or sites.
 import assert from "node:assert/strict";
-import { randomUUID, createHash } from "node:crypto";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { launchTestMac } from "./browser-test-mac.mjs";
+import { launchTestMac, openTestAssignment } from "./browser-test-mac.mjs";
 import {
   profileActualTransportFixture,
   profileFixtureObservationResult,
@@ -25,48 +25,8 @@ const server = createServer((req, res) => {
 });
 let fixture;
 async function assign(host, index, site) {
-  const marker = "MZ_FLEET_" + index;
-  const projectId = randomUUID(),
-    conversationId = "conversation_" + randomUUID().replaceAll("-", ""),
-    inputId = randomUUID();
-  const send = (method, payload) =>
-    fixture.client.call(method, payload, fixture.options);
-  await send("projects.create", {
-    commandId: randomUUID(),
-    projectId,
-    title: "工作台 " + index,
-  });
-  const common = {
-    type: "record-input",
-    projectId,
-    conversationId,
-    targetActantId: "morphz-agent",
-    executionTargetId: host.target,
-    artifactId: null,
-    artifactRevision: null,
-    selection: "",
-  };
-  const warmup = "MZ_WARM_" + index;
-  await send("platform.message", {
-    commandId: randomUUID(),
-    operation: { ...common, body: warmup, newConversation: { title: warmup } },
-  });
-  await fixture.waitRequest(warmup);
-  const [session] = fixture.sql(
-    "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
-  );
-  assert.ok((await fixture.setSessionPermission(session.id, "full_access")).ok);
-  const since = fixture.requests.length;
-  fixture.hold(marker);
-  await send("platform.message", {
-    commandId: inputId,
-    operation: { ...common, body: marker, dispatchMode: "parallel" },
-  });
-  const pending = await fixture.waitRequest(marker, since);
-  assert.ok(
-    JSON.stringify(pending.tools).includes("browser_use"),
-    "Edge missing browser",
-  );
+  const { marker, projectId, conversationId, inputId, send } =
+    await openTestAssignment(fixture, host.target, index);
   const step = async (command, r) => {
     const before = fixture.requests.length;
     fixture.hold(marker);
@@ -94,9 +54,8 @@ async function assign(host, index, site) {
   const seen = await step({ type: "snapshot" }, opened);
   assert.equal(seen.page.pageId, opened.page.pageId);
   const jobs = fixture.sql(
-    "SELECT id,thread_id,status FROM execution_jobs WHERE target_id='" +
-      host.target +
-      "' AND tool_name='browser_use' ORDER BY created_at DESC,id DESC",
+    "SELECT id,thread_id,status FROM execution_jobs WHERE target_id=? AND tool_name='browser_use' ORDER BY created_at DESC,id DESC LIMIT 3",
+    host.target,
   );
   assert.deepEqual(
     jobs.map((j) => j.status),

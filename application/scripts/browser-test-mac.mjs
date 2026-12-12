@@ -9,13 +9,14 @@ import {
   readFileSync,
 } from "node:fs";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 if (process.platform !== "darwin") throw new Error("macOS browser test");
-const binary = resolve("../target/debug/morphz-edge");
 const path = resolve("dist/browser-extension-qa");
 
-export async function launchTestMac(engine) {
+export async function launchTestMac(engine, { computerEdge } = {}) {
+  const binary = resolve(computerEdge ?? "../target/debug/morphz-edge");
   const root = mkdtempSync("/tmp/morphz-b-");
   const browserHome = join(root, "ipc"),
     userData = join(root, "browser");
@@ -107,7 +108,11 @@ export async function launchTestMac(engine) {
         mkdirSync(workspace);
         const options = {
           cwd: workspace,
-          env: { ...env, MORPHZ_HOME: join(root, "edge") },
+          env: {
+            ...env,
+            MORPHZ_HOME: join(root, "edge"),
+            ...(computerEdge ? { HOME: process.env.HOME } : {}),
+          },
         };
         const args = [
           "--workspace",
@@ -197,4 +202,51 @@ export async function launchTestMac(engine) {
     await close();
     throw error;
   }
+}
+
+export async function openTestAssignment(fixture, target, index) {
+  const marker = "MZ_FLEET_" + index;
+  const projectId = randomUUID(),
+    conversationId = "conversation_" + randomUUID().replaceAll("-", ""),
+    inputId = randomUUID();
+  const send = (method, payload) =>
+    fixture.client.call(method, payload, fixture.options);
+  await send("projects.create", {
+    commandId: randomUUID(),
+    projectId,
+    title: "工作台 " + index,
+  });
+  const common = {
+    type: "record-input",
+    projectId,
+    conversationId,
+    targetActantId: "morphz-agent",
+    executionTargetId: target,
+    artifactId: null,
+    artifactRevision: null,
+    selection: "",
+  };
+  const warmup = "MZ_WARM_" + index;
+  await send("platform.message", {
+    commandId: randomUUID(),
+    operation: { ...common, body: warmup, newConversation: { title: warmup } },
+  });
+  await fixture.waitRequest(warmup);
+  const [session] = fixture.sql(
+    "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
+  );
+  assert.ok((await fixture.setSessionPermission(session.id, "full_access")).ok);
+  const since = fixture.requests.length;
+  fixture.hold(marker);
+  await send("platform.message", {
+    commandId: inputId,
+    operation: { ...common, body: marker, dispatchMode: "parallel" },
+  });
+  const pending = await fixture.waitRequest(marker, since);
+  assert.ok(
+    JSON.stringify(pending.tools).includes("browser_use"),
+    "Edge missing browser",
+  );
+
+  return { marker, projectId, conversationId, inputId, send, pending };
 }
