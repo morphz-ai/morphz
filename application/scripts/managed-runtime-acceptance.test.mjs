@@ -70,7 +70,9 @@ test(
       assert.ok(child);
       assert.equal((await manager.startPrepared(prepared)).alreadyRunning, true);
       assert.equal(manager.child, child, "a concurrent start must retain the one owned process");
-      const ready = await manager.whenReady({ timeoutMs: 12_000 });
+      // Do not race the manager's own bounded cold-start probe (15 seconds
+      // plus its final HTTP request) with a shorter acceptance deadline.
+      const ready = await manager.whenReady({ timeoutMs: 16_000 });
       assert.equal(ready, true, "bundled morphz must respond 200 on /api/admin/status");
 
       const statusRes = await fetch(`${prepared.url}/api/admin/status`, {
@@ -105,7 +107,7 @@ test(
       assert.equal(prepared2.operatorToken, prepared.operatorToken);
       assert.equal(prepared2.namespace, prepared.namespace);
       await manager2.startPrepared(prepared2);
-      assert.equal(await manager2.whenReady({ timeoutMs: 12_000 }), true);
+      assert.equal(await manager2.whenReady({ timeoutMs: 16_000 }), true);
       await manager2.stop();
 
       // External manual runtime.json must never be overwritten or spawned.
