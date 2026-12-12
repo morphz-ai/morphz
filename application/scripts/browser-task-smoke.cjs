@@ -1,6 +1,7 @@
 // Real macOS/Electron WebContents on a new temporary profile, loopback only.
 const { app, BrowserWindow } = require("electron");
 const { BrowserTasks } = require("../apps/desktop/browser-tasks.cjs");
+const { checkDownloadLifecycle } = require("./browser-download-smoke.cjs");
 const { profileFor } = require("../apps/desktop/browser-profile.cjs");
 const { mkdtempSync, rmSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -21,6 +22,12 @@ let published = 0,
   downloaded = 0;
 const together = new Set();
 const server = createServer((req, res) => {
+  if (req.url === "/reauth")
+    return res
+      .writeHead(200, { "Content-Type": "text/html" })
+      .end(
+        '<div hidden><input type=password></div><input autocomplete="section-auth one-time-code" value="test-private-otp">',
+      );
   if (!req.headers.cookie?.includes("session=test-one"))
     return res.writeHead(403).end("need login");
   if (req.url.startsWith("/parallel/")) {
@@ -55,7 +62,7 @@ const server = createServer((req, res) => {
   res.end(
     req.url === "/next"
       ? '<title>明细</title><button id="load" onclick="setTimeout(()=>this.textContent=\'列表就绪\',140)">载入列表</button><a href="/file" download>导出表格</a><input aria-label="上传表格" type=file onchange="document.title=this.files[0].name"><form method="post" action="/publish"><button>发布</button></form><a href="/terms" target="_blank">新标签</a>'
-      : '<title>订单</title><label>月份<select id="month" onchange="fetch(\'/save\',{method:\'POST\',body:this.value})"><option>April</option><option>May</option></select></label><input aria-label="筛选" type=search><a href="/next">下一页</a>' +
+      : '<title>订单</title><label>月份<select id="month" onchange="fetch(\'/save\',{method:\'POST\',body:this.value})"><option value="04">April</option><option value="05">May</option></select></label><input aria-label="筛选" type=search><a href="/next">下一页</a>' +
           Array.from(
             { length: 175 },
             (_, i) =>
@@ -160,6 +167,12 @@ const run = async () => {
     check(await go({ type: "click", snapshotId: end.snapshotId, ref: "e0" }));
     assert.equal((await go({ type: "snapshot" })).title, "编号 151");
     check(await go({ type: "fill", ...(await get("月份")), value: "May" }));
+    assert.equal(
+      await firstTab.web.executeJavaScript(
+        'document.querySelector("select").value',
+      ),
+      "05",
+    );
     await shell.loadURL("data:text/html,<title>Other application</title>");
     check(await go({ type: "fill", ...(await get("筛选")), value: "华南" }));
     assert.equal(auto, 1);
@@ -194,6 +207,18 @@ const run = async () => {
       ),
     );
     assert.equal((await go({ type: "snapshot" })).title, "table.csv");
+    const beforeLogin = await get("上传表格");
+    await web.executeJavaScript(
+      'document.body.insertAdjacentHTML("beforeend",\'<input id="reauth" type="password">\')',
+    );
+    const gated = await go(
+      { type: "upload", ...beforeLogin, file: file.file },
+      "upload",
+    );
+    assert.equal(gated.reason, "login_required");
+    await web.executeJavaScript('document.getElementById("reauth").remove()');
+    assert.equal(await firstTab.confirmLogin(firstTab.epoch), true);
+    page = firstTab.state();
     const commit = await go({ type: "click", ...(await get("发布")) });
     assert.equal(commit.reason, "submit_requires_authorization");
     assert.equal(published, 0);
@@ -364,12 +389,35 @@ const run = async () => {
     console.log(
       "PASS embedded browser: mouse edit retained and ordinary navigation remains closable",
     );
+    await checkDownloadLifecycle({ manager, owner, task, profile });
     page = doc.state();
     await session("test-two");
     assert.equal(manager.pages.get(first).status, "human");
     assert.equal(firstTab.human("return"), false);
     assert.equal(firstTab.state().title, undefined);
     assert.ok((await go({ type: "snapshot" })).rejected);
+    check(await go({ type: "open", url: site + "/reauth" }));
+    const loginTab = manager.pages.get(page.pageId);
+    const prompt = await go({ type: "snapshot" });
+    assert.equal(prompt.reason, "login_required");
+    assert.ok(!JSON.stringify(prompt).includes("test-private-otp"));
+    const oldEpoch = loginTab.epoch;
+    assert.equal(loginTab.human("return"), false);
+    assert.equal(await loginTab.confirmLogin(oldEpoch), false);
+    await loginTab.web.executeJavaScript(
+      'document.body.innerHTML="<button>Orders</button>"',
+    );
+    await session("test-three");
+    assert.equal(loginTab.reason, "login_required");
+    assert.equal(await loginTab.confirmLogin(oldEpoch), false);
+    assert.equal(await loginTab.confirmLogin(loginTab.epoch), true);
+    page = loginTab.state();
+    assert.ok(page.needsCheck);
+    await get("Orders", "button");
+    assert.equal(firstTab.human("return"), false);
+    console.log(
+      "PASS embedded login: OTP paused, fresh confirmation scoped to one page",
+    );
     assert.equal(published, 0);
     console.log(
       JSON.stringify({

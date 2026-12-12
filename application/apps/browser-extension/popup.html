@@ -14,6 +14,15 @@
     <main>
       <h1>浏览器工作区</h1>
       <p></p>
+      <label class="field" id="name" hidden>
+        工作区名称
+        <input maxlength="60" autocomplete="off" required />
+      </label>
+      <div class="field" id="destination" hidden>
+        <label for="routes">交给</label>
+        <span dir="auto"></span>
+        <select id="routes"></select>
+      </div>
       <nav aria-label="网页协助"></nav>
       <section id="access" hidden aria-labelledby="access-title">
         <h2 id="access-title"></h2>

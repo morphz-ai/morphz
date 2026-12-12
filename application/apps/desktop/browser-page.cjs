@@ -15,14 +15,32 @@ function pageAction(action, snapshotId) {
       (window !== window.top && !action.frame))
   )
     return { rejected: true, reason: "site_changed" };
-  if (
-    action.site &&
-    document
-      .querySelector('input[type="password"]:not([hidden]):not([disabled])')
-      ?.getClientRects().length
-  )
-    return { rejected: true, reason: "login_required" };
   const previous = globalThis.__morphzBrowserSnapshot;
+  const privateField =
+    'input[type=password],[autocomplete~="one-time-code" i],[autocomplete~="current-password" i],[autocomplete~="new-password" i]';
+  function login(state = previous) {
+    state?.observer?.disconnect();
+    delete globalThis.__morphzBrowserSnapshot;
+    return { rejected: true, reason: "login_required" };
+  }
+  function needsLogin(root) {
+    // Ignore hidden sign-in templates. Do not read the field or its value.
+    const fields = root.querySelectorAll(
+      ":is(" +
+        privateField +
+        "):not([hidden],[hidden] *,:disabled,input[type=hidden])",
+    );
+    for (const field of fields)
+      if (
+        field.getClientRects().length &&
+        getComputedStyle(field).visibility === "visible"
+      )
+        return true;
+    return false;
+  }
+  if (action.site && needsLogin(document)) return login();
+  // Host-only probe. Handback must not take a snapshot of a sign-in form.
+  if (action.site && action.type === "checkLogin") return { ready: true };
   function visible(el) {
     if (
       !el.isConnected ||
@@ -30,7 +48,8 @@ function pageAction(action, snapshotId) {
       el.inert ||
       el.getAttribute("aria-hidden") === "true" ||
       el.matches(
-        "script,style,template,noscript,head,input[type=password],input[type=hidden]",
+        "script,style,template,noscript,head,input[type=hidden]," +
+          privateField,
       )
     )
       return false;
@@ -185,6 +204,21 @@ function pageAction(action, snapshotId) {
       check();
     });
   }
+  function choice(option) {
+    const group = option.closest("optgroup");
+    if (!visible(option) || (group && !visible(group))) return;
+    const { label, value } = option;
+    return {
+      label: excerpt(label, 400),
+      labelShortened: label.length > 400 || undefined,
+      // Never return a prefix that could match a different option's value.
+      value: value.length <= 1024 ? value : null,
+      disabled:
+        option.matches(":disabled") ||
+        !!option.closest('[inert],[aria-disabled="true"]') ||
+        undefined,
+    };
+  }
   if (action.type === "snapshot") {
     let state;
     if (action.cursor) {
@@ -258,6 +292,7 @@ function pageAction(action, snapshotId) {
     const bytes = new TextEncoder();
     const length = (value) => bytes.encode(JSON.stringify(value)).length;
     let remaining = 43500 - length(output);
+    let choicesLeft = 48;
     if (remaining < 6000) throw new Error("页面地址超出读取预算。");
     // Store only the next node and the current page of controls. Bounded
     // traversal also applies to empty results and highly selective filters.
@@ -265,7 +300,10 @@ function pageAction(action, snapshotId) {
       const node = state.position;
       const element = node.nodeType === Node.ELEMENT_NODE;
       const descend = element && visible(node);
-      if (descend && node.shadowRoot) state.observe(node.shadowRoot);
+      if (descend && node.shadowRoot) {
+        if (action.site && needsLogin(node.shadowRoot)) return login(state);
+        state.observe(node.shadowRoot);
+      }
       if (
         descend &&
         filter.content !== "text" &&
@@ -294,15 +332,46 @@ function pageAction(action, snapshotId) {
             checked: node.matches("input[type=radio],input[type=checkbox]")
               ? node.checked
               : undefined,
-            selected: node.matches("select")
-              ? excerpt(node.selectedOptions[0]?.label, 200)
-              : undefined,
           };
+          const entry = { el: node, sig };
+          if (node instanceof HTMLSelectElement) {
+            // A long menu continues on the same snapshot cursor as the page.
+            // Keep only this slice and bind it to these exact option nodes.
+            const start = state.optionOffset || 0;
+            const count = node.options.length;
+            const selected = node.options[node.selectedIndex];
+            if (selected) row.selected = choice(selected)?.label;
+            row.options = [];
+            row.optionOffset = start;
+            row.optionCount = count;
+            row.moreOptions = false;
+            entry.choices = [];
+            let room = remaining - length(row) - 1;
+            if (room < 0) break;
+            let i = start;
+            for (; i < count && choicesLeft; i++, choicesLeft--) {
+              const option = node.options[i];
+              const data = choice(option);
+              if (data) {
+                const size = length(data) + 1;
+                if (size > room) break;
+                room -= size;
+                row.options.push(data);
+              }
+              entry.choices.push({ index: i, option, data });
+            }
+            if (i === start && i < count) break;
+            row.moreOptions = i < count;
+            entry.partial = start > 0 || row.moreOptions;
+            entry.count = count;
+            state.optionOffset = i < count ? i : 0;
+          }
           const cost = length(row) + 1;
           if (cost > remaining) break;
-          state.entries.push({ el: node, sig });
+          state.entries.push(entry);
           output.elements.push(row);
           remaining -= cost;
+          if (state.optionOffset) break;
         }
       }
       if (node.nodeType === Node.TEXT_NODE && filter.content !== "controls") {
@@ -323,7 +392,11 @@ function pageAction(action, snapshotId) {
         }
         state.offset = 0;
       }
-      state.position = next(node, descend);
+      state.optionOffset = 0;
+      state.position = next(
+        node,
+        descend && (filter.content === "text" || node.localName !== "select"),
+      );
       if (state.entries.length >= filter.limit || remaining < 192) break;
     }
     if (state.position) state.nextCursor = snapshotId;
@@ -525,12 +598,31 @@ function pageAction(action, snapshotId) {
         throw new Error("字段不能接受此值。");
       }
     } else if (el instanceof HTMLSelectElement) {
-      const previousValue = el.value;
-      el.value = action.value;
-      if (el.selectedIndex < 0 || el.selectedOptions[0]?.matches(":disabled")) {
-        el.value = previousValue;
-        throw new Error("选项不可用。");
+      const { choices, count, partial } = entry;
+      if (el.options.length !== count)
+        return { rejected: true, reason: "options_changed" };
+      for (const { index, option, data } of choices) {
+        if (
+          el.options[index] !== option ||
+          JSON.stringify(choice(option)) !== JSON.stringify(data)
+        )
+          return { rejected: true, reason: "options_changed" };
       }
+      let matches = choices.filter(({ data }) => data?.value === action.value);
+      if (!matches.length) {
+        // An unseen option may have the same label or an exact value match.
+        if (partial)
+          return { rejected: true, reason: "use_value_from_current_options" };
+        matches = choices.filter(
+          ({ data }) =>
+            data && !data.labelShortened && data.label === action.value,
+        );
+      }
+      if (matches.length > 1)
+        return { rejected: true, reason: "ambiguous_option" };
+      if (!matches.length || matches[0].data.disabled)
+        return { rejected: true, reason: "unavailable_option" };
+      el.selectedIndex = matches[0].index;
     } else if (el.isContentEditable) el.textContent = action.value;
     else throw new Error("这个对象不是输入框。");
     el.dispatchEvent(new Event("input", { bubbles: true }));

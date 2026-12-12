@@ -27,7 +27,7 @@ function viewport(site, epoch, controlling) {
       return false;
     if (
       win.document.querySelector(
-        'input[type="password"]:not([hidden]),[autocomplete="one-time-code"]',
+        'input[type="password"]:not([hidden]),[autocomplete~="one-time-code" i],[autocomplete~="current-password" i],[autocomplete~="new-password" i]',
       )
     )
       return false;

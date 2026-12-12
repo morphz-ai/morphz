@@ -38,9 +38,18 @@ async function setup(t: TestContext, html: string) {
       complete: boolean;
       nextCursor?: string;
       snapshotId: string;
-      elements: { ref: string; role: string; label: string }[];
+      elements: {
+        ref: string;
+        role: string;
+        label: string;
+        options?: { label: string; value: string | null; disabled?: boolean }[];
+        optionOffset?: number;
+        optionCount?: number;
+        moreOptions?: boolean;
+      }[];
       dispatched?: boolean;
       filled?: boolean;
+      reason?: string;
     };
     assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 45000);
     return result;
@@ -62,6 +71,123 @@ test("browser snapshot vocabulary is bounded, typed and closed", () => {
     );
   }
 });
+test(
+  "select uses the exact value before a unique label without changing unavailable or ambiguous choices",
+  gate,
+  async (t) => {
+    const { page, run } = await setup(
+      t,
+      `<select aria-label="月份" onchange="document.title=this.value">
+        <option value="04">四月</option>
+        <option value="05">五月</option>
+        <option value="06">05</option>
+        <option value="07">夏季</option><option value="08">夏季</option>
+        <option value="09" hidden>隐藏</option>
+        <option value="q4">十月</option><option value="q4">十一月</option>
+        <optgroup disabled label="冬季"><option value="12">十二月</option></optgroup>
+      </select>`,
+    );
+    async function fill(value: string) {
+      const snapshot = await run({ type: "snapshot", name: "月份" });
+      return run({
+        type: "fill",
+        snapshotId: snapshot.snapshotId,
+        ref: "e0",
+        value,
+      });
+    }
+    assert.ok((await fill("五月")).filled);
+    assert.equal(await page.title(), "05");
+    assert.ok((await fill("四月")).filled);
+    assert.ok((await fill("05")).filled);
+    assert.equal(await page.title(), "05");
+    assert.equal((await fill("夏季")).reason, "ambiguous_option");
+    assert.equal((await fill("q4")).reason, "ambiguous_option");
+    assert.equal((await fill("12")).reason, "unavailable_option");
+    assert.equal((await fill("隐藏")).reason, "unavailable_option");
+    const before = await run({ type: "snapshot" });
+    assert.doesNotMatch(JSON.stringify(before), /隐藏/);
+    const choices = before.elements[0]!.options!;
+    assert.equal(choices[1]?.value, "05");
+    assert.equal(choices[1]?.label, "五月");
+    assert.equal(choices.at(-1)?.disabled, true);
+    await page.evaluate(() => {
+      document.querySelector("option")!.value = "changed";
+    });
+    assert.equal(
+      (
+        await run({
+          type: "fill",
+          snapshotId: before.snapshotId,
+          ref: "e0",
+          value: "04",
+        })
+      ).reason,
+      "options_changed",
+    );
+    assert.equal(await page.title(), "05");
+    assert.equal(await page.locator("select").inputValue(), "05");
+  },
+);
+test(
+  "long selects obey the byte budget, advance the page cursor and bind filling to the current slice",
+  gate,
+  async (t) => {
+    const { page, run } = await setup(
+      t,
+      '<select aria-label="地区"></select><button>确认</button>',
+    );
+    await page.evaluate(() => {
+      const select = document.querySelector("select")!;
+      for (let i = 0; i < 155; i++)
+        select.add(new Option("城市" + i + "界".repeat(350), "id-" + i));
+    });
+    const first = await run({ type: "snapshot" });
+    const count = first.elements[0]!.options!.length;
+    assert.ok(count > 0 && count < 48);
+    assert.equal(first.complete, false);
+    assert.equal(first.elements[0]?.optionCount, 155);
+    const firstValue = first.elements[0]!.options![0]!;
+    assert.equal(
+      (
+        await run({
+          type: "fill",
+          snapshotId: first.snapshotId,
+          ref: "e0",
+          value: firstValue.label,
+        })
+      ).reason,
+      "use_value_from_current_options",
+    );
+    let read = await run({ type: "snapshot" });
+    let offset = 0;
+    for (;;) {
+      const menu = read.elements[0]!;
+      assert.equal(menu.optionOffset, offset);
+      const options = menu.options!;
+      assert.ok(options.length > 0 && options.length <= 48);
+      for (const option of options)
+        assert.equal(option.value, "id-" + offset++);
+      assert.equal(menu.moreOptions, offset < 155);
+      if (read.complete) break;
+      assert.ok(read.nextCursor);
+      read = await run({ type: "snapshot", cursor: read.nextCursor });
+    }
+    assert.equal(offset, 155);
+    assert.equal(read.elements[1]?.label, "确认");
+    assert.ok(
+      (
+        await run({
+          type: "fill",
+          snapshotId: read.snapshotId,
+          ref: "e0",
+          value: "id-154",
+        })
+      ).filled,
+    );
+    assert.equal(await page.locator("select").inputValue(), "id-154");
+  },
+);
 test(
   "find, page and operate beyond control 150, including links and an open shadow root",
   gate,

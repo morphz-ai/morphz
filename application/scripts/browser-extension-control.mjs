@@ -23,6 +23,12 @@ const context = await chromium.launchPersistentContext(root, {
 });
 let downloads = 0;
 const server = createServer((req, res) => {
+  if (req.url === "/reauth") {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    return res.end(
+      '<div hidden><input type=password></div><input autocomplete="section-auth one-time-code" value="test-private-otp"><button onclick="document.body.innerHTML=\'<button>Orders</button>\'">Login</button>',
+    );
+  }
   if (req.url === "/slow-image") {
     res.writeHead(200, { "Content-Type": "image/png" });
     res.flushHeaders();
@@ -302,6 +308,47 @@ try {
     "PASS",
     engine,
     "same cookie renewed, changed account pauses control",
+  );
+  const oldTab = tab;
+  addr = {};
+  const opened = await run({ type: "open", url: site + "/reauth" });
+  assert.ok(opened.opened, JSON.stringify(opened));
+  const readLogin = () =>
+    worker.evaluate(async (id) => {
+      const p = (await chrome.storage.session.get("page:" + id))["page:" + id];
+      return {
+        tab: p.tabId,
+        epoch: p.epoch,
+        reason: p.reason,
+        needsCheck: p.needsCheck,
+      };
+    }, addr.pageId);
+  const prompt = await run({ type: "snapshot" });
+  assert.equal(prompt.reason, "login_required");
+  assert.ok(!JSON.stringify(prompt).includes("test-private-otp"));
+  const give = (p) =>
+    worker.evaluate(({ tab, epoch }) => qa.human(tab, "give", epoch), p);
+  const before = await readLogin();
+  await assert.rejects(give(before));
+  const form = context.pages().find((p) => p.url() === site + "/reauth");
+  await form.getByText("Login", { exact: true }).click();
+  await renew("C", 200);
+  await expect
+    .poll(async () => (await readLogin()).epoch)
+    .not.toBe(before.epoch);
+  await assert.rejects(give(before));
+  const ready = await readLogin();
+  assert.equal(ready.reason, "login_required");
+  await give(ready);
+  const resumed = await readLogin();
+  assert.ok(resumed.needsCheck);
+  addr.epoch = resumed.epoch;
+  await controls("Orders");
+  await assert.rejects(worker.evaluate((t) => qa.human(t, "give"), oldTab));
+  console.log(
+    "PASS",
+    engine,
+    "login: OTP paused, fresh confirmation scoped to one page",
   );
   tab = await open();
   const selection = await controls("Save");

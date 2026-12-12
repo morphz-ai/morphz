@@ -40,6 +40,7 @@ export function useComposerExecutionFiles(
   conversation: BrowserConversation | undefined,
   draft: InputDraft,
   update: (change: (draft: InputDraft) => InputDraft) => void,
+  workspaceTitle: string,
 ) {
   const boot = client.boot;
   const generation = boot?.csrfToken;
@@ -129,6 +130,12 @@ export function useComposerExecutionFiles(
     )
       return;
     const key = "morphz:active-browser-workspace";
+    // A display suggestion only. Keep it out of the binding and worker wire.
+    const titleKey = key + ":title";
+    const title = JSON.stringify({
+      scope: boundBrowser.scope,
+      title: workspaceTitle.slice(0, 60),
+    });
     const value = JSON.stringify({
       scope: boundBrowser.scope,
       binding: {
@@ -141,13 +148,18 @@ export function useComposerExecutionFiles(
     } catch {
       return;
     }
+    try {
+      sessionStorage.setItem(titleKey, title);
+    } catch {}
     return () => {
       try {
         if (sessionStorage.getItem(key) === value)
           sessionStorage.removeItem(key);
+        if (sessionStorage.getItem(titleKey) === title)
+          sessionStorage.removeItem(titleKey);
       } catch {}
     };
-  }, [boundBrowser, generation, browserScope]);
+  }, [boundBrowser, generation, browserScope, workspaceTitle]);
 
   function replaceBrowserFile(
     file: BrowserWorkspaceFile,

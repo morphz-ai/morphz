@@ -20,6 +20,24 @@ const db = chrome.storage.session,
   local = chrome.storage.local;
 const access = (key) => db.get(key).then((x) => x[key]);
 const active = new Map();
+// Selection belongs to one live connection. A new port or a new online
+// period on the same port must never inherit a previous popup's gesture.
+let native;
+function changed() {
+  void chrome.runtime
+    .sendMessage({ type: "destinations-changed" })
+    .catch(() => {});
+}
+const nameOf = (value) =>
+  typeof value === "string"
+    ? value
+        .normalize("NFC")
+        .replace(/[\p{Cc}\p{Bidi_Control}]/gu, "")
+        .replace(/\s+/gu, " ")
+        .trim()
+        .slice(0, 60)
+    : "";
+const nameKey = (name) => "workspace-name:" + name.toLowerCase();
 const profile = navigator.locks.request("morphz:profile", async () => {
   const { id } = await local.get("id");
   if (id) return id;
@@ -49,9 +67,22 @@ async function workspace(tab) {
   const [read] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     world: "ISOLATED",
-    func: () => sessionStorage.getItem("morphz:active-browser-workspace"),
+    func: () => {
+      const key = "morphz:active-browser-workspace";
+      return [
+        sessionStorage.getItem(key),
+        sessionStorage.getItem(key + ":title"),
+      ];
+    },
   });
-  if (read?.result) return extensionBinding.parse(JSON.parse(read.result));
+  if (!read?.result?.[0]) return;
+  const value = extensionBinding.parse(JSON.parse(read.result[0]));
+  let name = "";
+  try {
+    const hint = JSON.parse(read.result[1]);
+    if (hint?.scope === value.scope) name = nameOf(hint.title);
+  } catch {}
+  return { value, name: name || "浏览器工作区" };
 }
 function connectorAddress({ base, key }) {
   return (
@@ -66,9 +97,12 @@ async function isConnector(tabId, ticket) {
     .catch(() => null);
   return !!ticket && frame?.url === connectorAddress(ticket);
 }
-async function pair(tab) {
-  const value = await workspace(tab);
-  if (!value) throw new Error("请先在 Morphz 打开已连接当前浏览器的对话。");
+async function pair(tab, selection) {
+  const { value } = (await workspace(tab)) ?? {};
+  if (!value || value.binding.node_id !== selection?.target)
+    throw new Error("当前对话已变化，请重新打开扩展。");
+  const name = nameOf(selection.name);
+  if (!name) throw new Error("请输入工作区名称。");
   const provider = value.binding.node_id;
   const previous = await access("node:" + provider);
   if (previous) {
@@ -80,6 +114,18 @@ async function pair(tab) {
       await chrome.tabs.update(previous, { active: true });
       return;
     }
+    if (ticket) await forgetLocked(previous, false);
+  }
+  const named = await access(nameKey(name));
+  if (named) {
+    const ticket = await access("connector:" + named);
+    if (
+      ticket &&
+      (active.has(ticket.value.binding.node_id) ||
+        (await isConnector(named, ticket)))
+    )
+      throw new Error("已有同名工作区，请换个便于辨认的名称。");
+    if (ticket) await forgetLocked(named, false);
   }
   const key = crypto.randomUUID();
   const page = await chrome.tabs.create({
@@ -90,21 +136,27 @@ async function pair(tab) {
   const base = origin(tab.url);
   const addr = connectorAddress({ base, key });
   await db.set({
-    ["connector:" + page.id]: { key, base, value },
+    ["connector:" + page.id]: { key, base, value, name },
     ["node:" + provider]: page.id,
-    current: provider,
+    [nameKey(name)]: page.id,
   });
   await chrome.tabs.update(page.id, { url: addr });
 }
-async function forget(tabId, close) {
+function forget(tabId, close) {
+  return navigator.locks.request("morphz:pair", () =>
+    forgetLocked(tabId, close),
+  );
+}
+async function forgetLocked(tabId, close) {
   const key = "connector:" + tabId;
   const known = await access(key);
   if (!known) return;
   const node = known.value.binding.node_id;
+  if (known.name && (await access(nameKey(known.name))) === tabId)
+    await db.remove(nameKey(known.name));
   await db.remove(key);
   if ((await access("node:" + node)) === tabId) {
     await db.remove("node:" + node);
-    if ((await access("current")) === node) await db.remove("current");
     const owner = active.get(node);
     if (owner?.tabId === tabId) owner.close();
   }
@@ -115,6 +167,10 @@ chrome.tabs.onRemoved.addListener((id) => void forget(id, false));
 
 export function serve(port, provider, identity, center) {
   const jobs = new Map();
+  if (provider === null) {
+    native = { port, id: crypto.randomUUID() };
+    changed();
+  }
   let live = true;
   function cleanup() {
     if (!live) return;
@@ -124,6 +180,11 @@ export function serve(port, provider, identity, center) {
     if (active.get(provider)?.port === port) {
       active.delete(provider);
       disconnect(provider);
+      changed();
+    }
+    if (native?.port === port) {
+      native = undefined;
+      changed();
     }
     identity.operator?.close();
   }
@@ -132,10 +193,19 @@ export function serve(port, provider, identity, center) {
     if (!live) return;
     if (msg && Object.hasOwn(msg, "operatorCredential")) {
       if (identity.active()) identity.operator?.update(msg.operatorCredential);
+      const entry = active.get(provider);
+      if (entry?.port === port && entry.id && msg.operatorCredential === null) {
+        entry.id = undefined;
+        changed();
+      }
       return;
     }
     if (msg?.ready) {
-      void db.set({ current: provider });
+      const entry = active.get(provider);
+      if (entry?.port === port && !entry.id) {
+        entry.id = crypto.randomUUID();
+        changed();
+      }
       return;
     }
     if (msg?.leave) {
@@ -153,13 +223,13 @@ export function serve(port, provider, identity, center) {
     if (!request || !identity.active()) return;
     // Standalone control uses a separate, extension-internal port.
     // An external page can never send a viewer command or receive its frame.
-    const native = provider === null && !!identity.accepts;
-    if (!native && Object.hasOwn(request, "viewer"))
+    const paired = provider === null && !!identity.accepts;
+    if (!paired && Object.hasOwn(request, "viewer"))
       return port.postMessage({
         id,
         result: { rejected: true, reason: "invalid_channel" },
       });
-    const viewer = native && request.viewer;
+    const viewer = paired && request.viewer;
     if (
       (identity.accepts
         ? !identity.accepts(request)
@@ -173,6 +243,15 @@ export function serve(port, provider, identity, center) {
         id,
         result: { rejected: true, reason: "site_or_node_mismatch" },
       });
+    if (
+      paired &&
+      native?.port === port &&
+      native.target !== request.owner.target
+    ) {
+      native.target = request.owner.target;
+      native.id = crypto.randomUUID();
+      changed();
+    }
     const controller = new AbortController();
     const item = { close: controller };
     jobs.set(id, item);
@@ -189,7 +268,7 @@ export function serve(port, provider, identity, center) {
         port.postMessage({ id, ...message });
       });
     const stream = {
-      native,
+      native: paired,
       standalone: !!identity.operator,
       input: msg.input,
       pull: (n) => send({ pull: n }),
@@ -263,7 +342,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       },
       ticket.base,
     );
-    active.set(target, { port, close, tabId: tab.id });
+    active.set(target, { port, close, tabId: tab.id, name: ticket.name });
     try {
       port.postMessage(ticket.value);
     } catch {
@@ -272,6 +351,45 @@ chrome.runtime.onConnectExternal.addListener((port) => {
   })().catch(() => port.disconnect());
 });
 const mac = nativeLink(profile, serve, disconnect);
+async function handoff(tab, site, selection) {
+  const { id, target, documentId } = selection ?? {};
+  const stale = () => {
+    throw new Error("页面或连接已变化，请核对交接位置后重试。");
+  };
+  if (
+    !tab?.active ||
+    tab.incognito ||
+    !id ||
+    !target ||
+    !documentId ||
+    !site ||
+    site !== selection.site
+  )
+    stale();
+  const local = id === native?.id;
+  if (local) {
+    if ((await mac.status()).target !== target) stale();
+  } else {
+    const route = active.get(target);
+    if (!route?.name || route.id !== id) stale();
+    const ticket = await access("connector:" + route.tabId);
+    if (
+      ticket?.value.binding.node_id !== target ||
+      !(await isConnector(route.tabId, ticket)) ||
+      !(await chrome.tabs.get(route.tabId)).pinned
+    )
+      stale();
+  }
+  return offer(tab.id, target, site, (doc) => {
+    if (
+      documentId !== doc ||
+      (local
+        ? native?.id !== id || native.target !== target
+        : active.get(target)?.id !== id)
+    )
+      stale();
+  });
+}
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (
     sender.id !== chrome.runtime.id ||
@@ -285,49 +403,113 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       : null;
     const center = isCenter(tab?.url),
       site = origin(tab?.url);
-    const current = await access("current");
-    const candidate = center ? await workspace(tab).catch(() => null) : null;
-    const target = candidate?.binding.node_id ?? current;
-    const connector = target && (await access("node:" + target));
+    if (tab?.incognito) throw new Error("无法交接隐身窗口。");
+    const candidate =
+      center && ["status", "disconnect"].includes(msg.type)
+        ? await workspace(tab).catch(() => null)
+        : null;
+    const target = candidate?.value.binding.node_id;
+    // Only the originating conversation or its own pinned connector may
+    // disconnect a workspace. External pages have no implicit destination.
+    const connector = target
+      ? await access("node:" + target)
+      : center && tab.url.includes("/browser-connector.html")
+        ? tab.id
+        : undefined;
+    const ticket = connector && (await access("connector:" + connector));
     const p = tab && (await forTab(tab.id));
     switch (msg.type) {
       case "pair-mac":
         return mac.connect(msg.code);
       case "unpair-mac":
         return mac.unlink();
-      case "offer-mac": {
-        const n = await mac.status();
-        if (!center && n.target) return offer(tab.id, n.target, site);
-        break;
-      }
-      case "status":
+      case "status": {
+        const macStatus = await mac.status();
+        const external = site && !center && !p;
+        const permitted = !!(external && (await allowed(site)));
+        const frame =
+          permitted &&
+          (await chrome.webNavigation
+            .getFrame({ tabId: tab.id, frameId: 0 })
+            .catch(() => null));
+        // Live ports already belong to this profile and service worker. Never
+        // enumerate session storage, visit other tabs or ask a server for names.
+        const choices = [];
+        let connected = false;
+        const canOffer = external && origin(frame?.url) === site;
+        if (!center) {
+          for (const [target, { name, id }] of active) {
+            if (!id) continue;
+            connected = true;
+            if (!canOffer) break;
+            if (name) choices.push({ id, target, label: "对话 · " + name });
+          }
+          if (
+            canOffer &&
+            macStatus.target &&
+            native?.target === macStatus.target
+          )
+            choices.push({
+              id: native.id,
+              target: macStatus.target,
+              label: "这台 Mac 上的任务",
+            });
+        }
+        const route = ticket && active.get(ticket.value.binding.node_id);
         return {
-          mac: await mac.status(),
+          mac: macStatus,
           profile: await profile,
           canPair: !!candidate,
+          pairing: candidate && { target, name: candidate.name },
           center,
-          connected: active.has(target),
-          connector,
-          page: p && { status: p.controller, reason: p.reason },
+          connected: center ? !!route?.id : connected,
+          connector: ticket && connector,
+          name: ticket?.name,
+          choices,
+          documentId: frame?.documentId,
+          page: p && {
+            status: p.controller,
+            reason: p.reason,
+            ...(p.reason === "login_required"
+              ? { epoch: p.epoch, account: JSON.parse(p.owner)[3] }
+              : {}),
+          },
           site,
-          permitted: site && !center && (await allowed(site)),
+          permitted,
           pending: await pendingAccess(),
         };
+      }
       case "pair":
-        return pair(tab);
+        return navigator.locks.request("morphz:pair", () =>
+          pair(tab, msg.selection),
+        );
       case "disconnect":
-        if (connector) return forget(connector, true);
+        if (ticket && connector === msg.connector)
+          return forget(connector, true);
         break;
       case "clear":
         return dismissAccess(msg.requestId);
       case "offer":
-        if (!center && target && active.has(target))
-          return offer(tab.id, target, site);
+        if (!center && !p) return handoff(tab, site, msg.selection);
         break;
       case "take":
       case "give":
       case "stop":
-        if (p) return human(tab.id, msg.type);
+        if (p) {
+          if (
+            msg.type === "give" &&
+            (p.reason === "login_required" || msg.epoch != null)
+          ) {
+            if (
+              p.reason !== "login_required" ||
+              !msg.epoch ||
+              msg.epoch !== p.epoch
+            )
+              throw new Error("页面已变化，请重新核对账号。");
+            return human(tab.id, "give", msg.epoch);
+          }
+          return human(tab.id, msg.type);
+        }
         break;
     }
     throw new Error("当前页面不支持此操作。");

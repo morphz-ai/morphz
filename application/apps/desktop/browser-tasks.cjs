@@ -141,7 +141,8 @@ class TaskPage {
     });
     this.hostname = new URL(site).hostname;
     this.account = createAccountCookieTracker((_domain, removed) => {
-      if (removed || this.loaded) this.pause("account_changed");
+      if (removed || this.loaded)
+        this.pause(this.awaitingLogin() ? "login_required" : "account_changed");
     });
     this.cookieChanged = (_event, cookie, cause, removed) => {
       const domain = cookie.domain?.replace(/^\./, "");
@@ -233,6 +234,42 @@ class TaskPage {
     this.manager.files.revoke(this);
     this.world = undefined;
   }
+  awaitingLogin() {
+    return (
+      this.status === "human" &&
+      this.reason === "login_required" &&
+      !this.changedAccount &&
+      !this.stopped
+    );
+  }
+  async confirmLogin(epoch, authorize = this.manager.boot.bind(this.manager)) {
+    const current = () =>
+      !this.disposed &&
+      this.manager.live &&
+      this.awaitingLogin() &&
+      epoch === this.epoch &&
+      !this.busy &&
+      !this.account.pending(this.hostname) &&
+      !this.web.isLoadingMainFrame() &&
+      sameSite(this.web.getURL(), this.site, this.manager.center);
+    if (!current()) return false;
+    const code =
+      "(" +
+      pageAction.toString() +
+      ")(" +
+      JSON.stringify({ type: "checkLogin", site: this.site }) +
+      ")";
+    const result = await deadline(
+      this.web.executeJavaScriptInIsolatedWorld(1005, [{ code }]),
+      3000,
+    );
+    if (!result?.ready || !current()) return false;
+    const boot = await authorize();
+    if (!current() || JSON.parse(this.owner)[0] !== identity(boot))
+      return false;
+    this.reason = undefined;
+    return this.human("return");
+  }
   human(action) {
     if (this.disposed) return false;
     if (action === "watch" || action === "take") {
@@ -241,6 +278,7 @@ class TaskPage {
     } else if (action === "return") {
       if (
         this.status !== "human" ||
+        this.reason === "login_required" ||
         this.stopped ||
         this.changedAccount ||
         this.account.pending(this.hostname) ||
@@ -553,8 +591,11 @@ class BrowserTasks {
               key === this.workspace(boot, projectId) &&
               entry.epoch === epoch &&
               !entry.disposed
-            )
-              entry.human(action);
+            ) {
+              if (action === "login")
+                await entry.confirmLogin(epoch, authorize);
+              else entry.human(action);
+            }
           } catch {
             /* The workspace changed while the native menu was open. */
           }
@@ -564,22 +605,29 @@ class BrowserTasks {
         .getTitle()
         .replace(/[\r\n\t]/g, " ")
         .slice(0, 60);
-      const status = page.changedAccount
-        ? "账号已变化"
-        : page.stopped
-          ? "已停止"
-          : page.status === "human"
-            ? "已接管"
-            : "协助中";
+      const login = page.awaitingLogin();
+      const account = JSON.parse(page.owner)[4];
+      const status = login
+        ? "等待登录"
+        : page.changedAccount
+          ? "账号已变化"
+          : page.stopped
+            ? "已停止"
+            : page.status === "human"
+              ? "已接管"
+              : "协助中";
       const actions = [
         { label: new URL(page.site).host, enabled: false },
+        ...(login && account
+          ? [{ label: "任务账号 · " + account, enabled: false }]
+          : []),
         { type: "separator" },
         command("查看网页", "watch"),
         page.status === "agent"
           ? command("我来接管", "take")
           : command(
-              "交还给 Morphz",
-              "return",
+              login ? "确认账号并交还" : "交还给 Morphz",
+              login ? "login" : "return",
               !page.changedAccount && !page.stopped && !page.busy,
             ),
         ...(page.window.isVisible() ? [command("收起窗口", "hide")] : []),

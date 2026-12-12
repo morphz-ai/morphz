@@ -208,19 +208,38 @@ async function pages(w) {
       : {}),
   };
 }
-export async function offer(tabId, target, site) {
-  if (!(await allowed(site)) || (await forTab(tabId)))
-    throw new Error("此页未获得授权或正在协助中。");
-  const doc = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
-  if (origin(doc?.url) !== site) throw new Error("页面已变化。");
-  await db.set({
-    ["offer:" + target]: {
-      id: uuid(),
-      tabId,
-      site,
-      documentId: doc.documentId,
-      expires: Date.now() + 120000,
-    },
+// Serialize only the short offer/claim transaction. Two workspaces must not
+// both claim a single user tab, even when their invitations overlap.
+const handoffs = "morphz:tab-handoffs";
+async function withdraw(tabId) {
+  const reverse = "offered-tab:" + tabId;
+  const slot = (await db.get(reverse))[reverse];
+  if (!slot) return;
+  const current = (await db.get(slot))[slot];
+  await db.remove(current?.tabId === tabId ? [slot, reverse] : reverse);
+}
+export async function offer(tabId, target, site, validate) {
+  if (!(await allowed(site))) throw new Error("尚未获得网站访问权限。");
+  await navigator.locks.request(handoffs, async () => {
+    if (await forTab(tabId)) throw new Error("正在协助此页面。");
+    const slot = "offer:" + target;
+    const prior = (await db.get(slot))[slot];
+    const doc = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    if (origin(doc?.url) !== site) throw new Error("页面已变化。");
+    validate?.(doc.documentId);
+    if (prior && prior.tabId !== tabId) await withdraw(prior.tabId);
+    await withdraw(tabId);
+    validate?.(doc.documentId);
+    await db.set({
+      ["offered-tab:" + tabId]: slot,
+      [slot]: {
+        id: uuid(),
+        tabId,
+        site,
+        documentId: doc.documentId,
+        expires: Date.now() + 120000,
+      },
+    });
   });
 }
 async function surrender(p, reason, terminal = false) {
@@ -247,7 +266,7 @@ async function surrender(p, reason, terminal = false) {
   // Both toolbar and remote stop release the claim, not the user's tab.
   if (terminal) await remove(p);
 }
-export async function human(tabId, action) {
+export async function human(tabId, action, expectedEpoch) {
   const p = await forTab(tabId);
   if (!p) throw new Error("任务页已关闭。");
   if (action === "take") {
@@ -258,8 +277,12 @@ export async function human(tabId, action) {
     await surrender(p, "human_stop", true);
     return;
   }
+  const epoch = p.epoch,
+    doc = p.documentId;
+  const login = p.reason === "login_required";
   if (
     action !== "give" ||
+    (login && expectedEpoch !== epoch) ||
     p.busy ||
     p.controller !== "human" ||
     ["account_changed", "debugger_detached", "authorization_revoked"].includes(
@@ -269,6 +292,22 @@ export async function human(tabId, action) {
     origin((await chrome.tabs.get(tabId)).url) !== p.site
   )
     throw new Error("请核对账号和页面，结束本次协助后重新选择。");
+  if (login) {
+    const result = await inject(p, doc, pageAction, {
+      type: "checkLogin",
+      site: p.site,
+    });
+    if (!result?.ready) throw new Error("请完成登录后再交还。");
+  }
+  if (
+    p.epoch !== epoch ||
+    p.documentId !== doc ||
+    p.controller !== "human" ||
+    p.busy ||
+    tabs.get(tabId) !== p ||
+    accountCookies.pending(new URL(p.site).hostname)
+  )
+    throw new Error("页面或账号已变化，请重新核对。");
   views.forget(p);
   p.epoch = uuid();
   p.reason = undefined;
@@ -370,32 +409,40 @@ async function navigate(tabId, url, signal) {
 }
 async function open(w, signal) {
   const cmd = w.task.command;
-  let tab;
+  let tab, p, claimedDocument;
   if (cmd.type === "claim") {
     const key = "offer:" + w.owner.target;
-    tab = await navigator.locks.request(key, async () => {
+    tab = await navigator.locks.request(handoffs, async () => {
       const o = (await db.get(key))[key];
       if (
         o?.id !== cmd.handoff ||
         o.site !== w.task.site ||
         Date.now() > o.expires ||
+        (await db.get("offered-tab:" + o.tabId))["offered-tab:" + o.tabId] !==
+          key ||
         (await forTab(o.tabId))
       )
         return;
-      await db.remove(key);
+      await db.remove([key, "offered-tab:" + o.tabId]);
       const doc = await chrome.webNavigation.getFrame({
         tabId: o.tabId,
         frameId: 0,
       });
-      if (doc?.documentId === o.documentId && origin(doc.url) === o.site)
-        return chrome.tabs.get(o.tabId);
+      if (doc?.documentId !== o.documentId || origin(doc.url) !== o.site)
+        return;
+      const current = await chrome.tabs.get(o.tabId);
+      if (signal.aborted || origin(current.url) !== o.site || tabs.has(o.tabId))
+        return;
+      p = newPage(o.tabId, w, true);
+      claimedDocument = p.documentId = o.documentId;
+      return current;
     });
     if (!tab) return rejected("handoff_expired");
   } else {
     signal.throwIfAborted();
     tab = await chrome.tabs.create({ active: false, url: "about:blank" });
   }
-  const p = newPage(tab.id, w, cmd.type === "claim");
+  p ??= newPage(tab.id, w, false);
   await add(p);
   try {
     let frame;
@@ -413,7 +460,12 @@ async function open(w, signal) {
       });
     }
     signal.throwIfAborted();
-    if (!frame || origin(frame.url) !== p.site) throw new Error();
+    if (
+      !frame ||
+      origin(frame.url) !== p.site ||
+      (p.original && frame.documentId !== claimedDocument)
+    )
+      throw new Error();
     p.documentId = frame.documentId;
     // A new explicit offer can reclaim a document left paused by the old task.
     if (!(await inject(p, p.documentId, protect, p.epoch, p.site, p.original)))
@@ -564,9 +616,16 @@ async function act(w, signal, stream) {
       frame,
       filesAllowed: true,
     };
-    const perform = (spec) => {
+    const perform = async (spec) => {
       check();
-      return inject(p, doc, pageAction, spec, uuid());
+      const out = await inject(p, doc, pageAction, spec, uuid());
+      if (
+        out.reason === "login_required" &&
+        p.controller === "agent" &&
+        epoch === p.epoch
+      )
+        await surrender(p, "login_required");
+      return out;
     };
     let result;
     if (c.type === "collect") {
@@ -609,6 +668,7 @@ async function act(w, signal, stream) {
       result = { dispatched: true, file: c.file };
     } else if (c.type === "download") {
       const link = await perform({ ...op, type: "inspect" });
+      if (link.reason === "login_required") return link;
       if (!link.source) return rejected("direct_download_link_required");
       result = await observeDownload(w, link.source, signal, () =>
         perform({ ...op, type: "click" }),
@@ -625,10 +685,9 @@ async function act(w, signal, stream) {
       if (trusted && !result.rejected)
         result = await precise(p, doc, c, result, signal);
     }
+    if (result?.reason === "login_required") return result;
     if (p.controller !== "agent" || signal.aborted)
       return { unknown: true, reason: "control_changed" };
-    if (result?.reason === "login_required")
-      await surrender(p, "login_required");
     if (epoch === p.epoch && p.controller === "agent")
       finishEffect(p, w.task, result);
     if (result?.rejected) return result;
@@ -706,6 +765,7 @@ chrome.runtime.onConnect.addListener((port) => {
   );
 });
 chrome.tabs.onRemoved.addListener((id) => {
+  void navigator.locks.request(handoffs, () => withdraw(id));
   void forTab(id).then((p) => p && remove(p));
 });
 chrome.runtime.onMessage.addListener((msg, sender) => {
@@ -741,7 +801,12 @@ const accountCookies = createAccountCookieTracker((domain) => {
   for (const p of docs.values()) {
     const host = new URL(p.site).hostname;
     if ((host === domain || host.endsWith("." + domain)) && p.documentId)
-      void surrender(p, "account_changed");
+      void surrender(
+        p,
+        p.controller === "human" && p.reason === "login_required"
+          ? "login_required"
+          : "account_changed",
+      );
   }
 });
 function watchAccounts() {

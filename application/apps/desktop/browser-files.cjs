@@ -48,13 +48,16 @@ class TaskFiles {
       const path = join(directory, filename);
       item.setSavePath(path);
       pending.item = item;
-      item.once("done", (_event, state) => {
-        if (
-          page.export !== pending ||
-          !page.authorized() ||
-          !this.records.has(pending.info.file)
-        )
-          return;
+      item.once("done", async (_event, state) => {
+        // Chromium can finish between the two halves of a cookie renewal.
+        // Keep this one receipt until the identity is known. The DownloadItem
+        // itself is no longer usable after this event.
+        pending.finished = true;
+        while (page.export === pending && page.account.pending(page.hostname))
+          await page.account.settled(page.hostname);
+        if (page.export !== pending) return;
+        if (!page.authorized() || !this.records.has(pending.info.file))
+          return this.revoke(page);
         page.export = undefined;
         const info = pending.info;
         info.state = state;
@@ -134,7 +137,16 @@ class TaskFiles {
     if (!entry.path) return { rejected: true, reason: "file_not_ready" };
     const debug = page.web.debugger,
       epoch = page.epoch;
-    const result = await page.evaluate(code, false);
+    // CDP returns a node by reference. Keep login refusals primitive so
+    // they are not mistaken for a stale file element or retained as handles.
+    const result = await page.evaluate(
+      "((value) => value instanceof HTMLInputElement ? value : value?.reason)(" +
+        code +
+        ")",
+      false,
+    );
+    if (result.value === "login_required")
+      return { rejected: true, reason: "login_required" };
     if (
       result.subtype !== "node" ||
       !result.objectId ||
@@ -162,7 +174,7 @@ class TaskFiles {
       page.export = undefined;
       this.records.delete(pending.info.file);
       this.owners.get(page.owner)?.delete(pending.info.file);
-      pending.item?.cancel();
+      if (!pending.finished) pending.item?.cancel();
       pending.resolve({ unknown: true, reason: "control_changed" });
     }
   }

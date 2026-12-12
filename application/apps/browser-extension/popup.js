@@ -3,12 +3,15 @@
   const actions = $("nav");
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   let stopped = false;
-  async function message(type, code, requestId) {
+  let generation = 0;
+  let refreshPending = false;
+  let selected, pairingTarget;
+  let mustChoose = false;
+  async function message(type, gesture) {
     const reply = await chrome.runtime.sendMessage({
       type,
       tab: tab?.id,
-      code,
-      requestId,
+      ...gesture,
     });
     if (!reply?.ok) throw new Error(reply?.error || "浏览器连接已断开。");
     return reply.data;
@@ -20,6 +23,7 @@
     b.addEventListener("click", async () => {
       if (stopped) return;
       stopped = true;
+      $("output").textContent = "";
       try {
         await fn();
         if (!window.closed) await refresh();
@@ -27,9 +31,11 @@
         warn(error);
       } finally {
         stopped = false;
+        if (refreshPending && !window.closed) await refresh().catch(warn);
       }
     });
     container.append(b);
+    return b;
   }
   function warn(e) {
     $("output").textContent = e.message?.slice(0, 140) || "请重新连接网站。";
@@ -52,15 +58,69 @@
               },
         );
         if (!ok) throw new Error("未更改当前权限。");
-        if (request) await message("clear", undefined, request.id);
+        if (request) await message("clear", { requestId: request.id });
         $("output").textContent = "已授权。请重试刚才的任务。";
       },
       "primary",
       request ? $("#access nav") : actions,
     );
   }
+  function choose({ choices, site, documentId }) {
+    const root = $("#destination");
+    const field = $("#routes");
+    const current = $("#destination span");
+    root.hidden = false;
+    // Preserve an explicit choice only while that exact connection is live.
+    // Never snap to the remaining entry after a disconnection.
+    if (selected && !choices.some((choice) => choice.id === selected)) {
+      selected = undefined;
+      mustChoose = true;
+      $("output").textContent = "连接已变化，请重新选择交接位置。";
+    }
+    if (choices.length > 1 && !mustChoose) {
+      selected = undefined;
+      mustChoose = true;
+    }
+    const single = choices.length === 1 && !mustChoose;
+    if (single) selected = choices[0].id;
+    current.hidden = !single;
+    current.textContent = single ? choices[0].label : "";
+    field.hidden = single;
+    field.replaceChildren(new Option("选择对话或设备", ""));
+    for (const { label, id } of choices) field.add(new Option(label, id));
+    field.value = selected || "";
+    const submit = action(
+      "交给 Morphz 协助",
+      async () => {
+        const route = choices.find((choice) => choice.id === field.value);
+        if (!route) throw new Error("请选择交接位置。");
+        try {
+          await message("offer", {
+            selection: { id: route.id, target: route.target, documentId, site },
+          });
+        } catch (error) {
+          refreshPending = true;
+          throw error;
+        }
+        $("output").textContent =
+          "已为「" +
+          route.label +
+          "」保留当前页两分钟。请回到对话说明要做的事。";
+      },
+      "primary",
+    );
+    submit.disabled = !selected;
+    field.onchange = () => {
+      selected = field.value;
+      submit.disabled = !selected;
+      $("output").textContent = "";
+    };
+  }
   async function refresh() {
+    const version = ++generation;
+    refreshPending = false;
     const state = await message("status");
+    if (version !== generation) return;
     const {
       center,
       site,
@@ -70,9 +130,12 @@
       connected,
       connector,
       canPair,
+      pairing,
       mac,
     } = state;
     actions.replaceChildren();
+    $("#name").hidden = true;
+    $("#destination").hidden = true;
     $("#access").hidden = !pending;
     $("#access nav").replaceChildren();
     if (pending) {
@@ -85,7 +148,7 @@
       permit(pending.site, pending);
       action(
         "暂不授权",
-        () => message("clear", undefined, pending.id),
+        () => message("clear", { requestId: pending.id }),
         "subtle",
         $("#access nav"),
       );
@@ -117,7 +180,25 @@
         mine ? "你正在操作" : "Morphz 正在协助",
         site ? new URL(site).host : "当前网站的访问权限已变化",
       );
-      if (
+      if (mine && page.reason === "login_required") {
+        label(
+          "等待你登录",
+          (page.account ? "预期账号为「" + page.account + "」。" : "") +
+            "请在网页上完成登录，确认账号后再交还。",
+        );
+        action(
+          "确认账号并交还",
+          async () => {
+            try {
+              await message("give", { epoch: page.epoch });
+            } catch (error) {
+              refreshPending = true;
+              throw error;
+            }
+          },
+          "primary",
+        );
+      } else if (
         mine &&
         [
           "account_changed",
@@ -138,38 +219,33 @@
         "连接当前对话",
         "使用当前浏览器的登录状态。连接后会固定一个工作区标签页，关闭对话页也能继续工作。",
       );
+      $("#name").hidden = false;
+      const name = $("#name input");
+      if (pairingTarget !== pairing.target) {
+        pairingTarget = pairing.target;
+        name.value = pairing.name;
+      }
       action(
         "连接浏览器工作区",
         async () => {
-          await message("pair");
+          await message("pair", {
+            selection: { target: pairing.target, name: name.value },
+          });
           window.close();
         },
         "primary",
       );
     } else if (!center && site && (connected || mac.connected)) {
       label("使用当前页", new URL(site).host);
-      if (permitted && connected)
-        action(
-          "交给 Morphz 协助",
-          async () => {
-            await message("offer");
-            $("output").textContent =
-              "已保留当前页两分钟。请回到对话说明要做的事。";
-          },
-          "primary",
-        );
-      if (permitted && mac.target)
-        action("交给这台 Mac 上的任务", async () => {
-          await message("offer-mac");
-          $("output").textContent =
-            "已保留当前页两分钟。请回到对话说明要做的事。";
-        });
-      if (!permitted && !pending) permit(site);
+      if (permitted && state.choices.length) choose(state);
+      else if (!permitted && !pending) permit(site);
       else if (!connected && !mac.target)
         label("这台 Mac 已连接", "请在对话中选择这台 Mac，开始浏览器任务。");
+      else if (permitted)
+        label("需要重新连接", "请在原对话中重新连接浏览器工作区。");
     } else if (connector) {
       label(
-        connected ? "当前对话已连接" : "正在连接工作区",
+        connected ? state.name || "当前对话已连接" : "正在连接工作区",
         "在对话里直接说出要做的事。要协助已有网页，请在那个标签页打开 Morphz 扩展。",
       );
       action(
@@ -188,20 +264,25 @@
         "在 Morphz 中打开对话，选择当前浏览器作为执行节点，然后从这里连接。",
       );
     if (connector && !page)
-      action("断开工作区", () => message("disconnect"), "subtle");
+      action(
+        "断开工作区",
+        () => message("disconnect", { connector }),
+        "subtle",
+      );
   }
   async function pairMac(action, code) {
     if (stopped) return;
     stopped = true;
     $("output").textContent = "";
     try {
-      await message(action, code);
+      await message(action, { code });
       $("#mac").open = false;
       await refresh();
     } catch (error) {
       warn(error);
     } finally {
       stopped = false;
+      if (refreshPending && !window.closed) await refresh().catch(warn);
     }
   }
   $("#mac form").onsubmit = (event) => {
@@ -212,5 +293,15 @@
   };
   $("#resume").onclick = () => pairMac("pair-mac");
   $("#forget").onclick = () => pairMac("unpair-mac");
+  chrome.runtime.onMessage.addListener((event, sender) => {
+    if (
+      sender.id !== chrome.runtime.id ||
+      sender.tab ||
+      event?.type !== "destinations-changed"
+    )
+      return;
+    if (stopped) refreshPending = true;
+    else void refresh().catch(warn);
+  });
   await refresh().catch(warn);
 })();

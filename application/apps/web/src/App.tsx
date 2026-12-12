@@ -3605,6 +3605,7 @@ function WorkspaceApp({
       : undefined,
     draft,
     (change) => updateDraft(contextKey, change),
+    selectedConversation?.title || project.title,
   );
   const { send, supplement } = createExchangeSubmissionCommands({
     lastOrdinaryInput,
