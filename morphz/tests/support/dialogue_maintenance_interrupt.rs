@@ -389,7 +389,10 @@ pub async fn assert_maintenance_interrupt<S: morphz::memory::RuntimeStore>(store
             } => interrupted,
             other => panic!("{stage} maintenance must be interruptible: {other:?}"),
         };
-        assert_eq!(interrupted.activation_id, current.id);
+        assert_eq!(
+            interrupted.activation_id.as_deref(),
+            Some(current.id.as_str())
+        );
         assert_eq!(interrupted.thread_id, thread.id);
         assert_eq!(
             store

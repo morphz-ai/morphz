@@ -4161,7 +4161,10 @@ where
         } => interrupted,
         other => panic!("Provider wait must be atomically interrupted: {other:?}"),
     };
-    assert_eq!(interrupted.activation_id, waiting_activation.id);
+    assert_eq!(
+        interrupted.activation_id.as_deref(),
+        Some(waiting_activation.id.as_str())
+    );
     assert_eq!(interrupted.thread_id, waiting_thread.id);
     assert_eq!(
         store

@@ -132,7 +132,7 @@ async fn assert_read_status(case: ReadCase) {
         .execute_result(&json!({"path": path}).to_string())
         .await;
     let expected_text = if matches!(case, ReadCase::IoFailure) {
-        let error = actual.err().expect("opening the fixture must fail");
+        let error = actual.expect_err("opening the fixture must fail");
         assert!(!error.to_string().is_empty());
         format!("Tool execution failed: {error}")
     } else {
