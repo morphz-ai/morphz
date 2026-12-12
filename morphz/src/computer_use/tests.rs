@@ -324,3 +324,98 @@ async fn live_observation_waits_for_explicit_handback_even_after_disconnect() {
         .is_err());
     assert!(host.agent(who.clone(), observe()).await.is_ok());
 }
+
+#[tokio::test]
+async fn live_viewer_retains_its_job_without_unbounded_history() {
+    let host = Computer::testing(fixture);
+    let viewer = owner();
+    host.agent(viewer.clone(), observe()).await.unwrap();
+    let view = || Control::View {
+        key: None,
+        thumbnail: true,
+    };
+    for index in 0..48 {
+        let mut agent = viewer.clone();
+        agent.job = format!("job-{index}");
+        host.agent(agent, observe()).await.unwrap();
+        host.control(&viewer, WINDOW, view()).await.unwrap();
+    }
+    let mut stale = viewer.clone();
+    stale.job = "job-0".into();
+    assert!(host.control(&stale, WINDOW, view()).await.is_err());
+    host.control(&viewer, WINDOW, view()).await.unwrap();
+}
+
+#[tokio::test]
+async fn lost_window_or_screen_permission_invalidates_both_control_and_agent_frames() {
+    let host = Computer::testing(|args| {
+        if args["action"] == "preview" {
+            return Err("screen_locked".into());
+        }
+        fixture(args)
+    });
+    let who = owner();
+    let original = host.agent(who.clone(), observe()).await.unwrap();
+    let take = host
+        .control(
+            &who,
+            WINDOW,
+            Control::Take {
+                epoch: original["epoch"].as_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+    let key = take["key"].as_str().unwrap().to_owned();
+    let denied = host
+        .control(
+            &who,
+            WINDOW,
+            Control::View {
+                key: Some(key.clone()),
+                thumbnail: false,
+            },
+        )
+        .await;
+    assert!(denied.is_err());
+    assert!(host
+        .control(&who, WINDOW, Control::HandBack { key })
+        .await
+        .is_err());
+    assert!(host
+        .agent(who.clone(), input(original["frame"].as_str().unwrap()))
+        .await
+        .is_err());
+    let paused = host
+        .control(
+            &who,
+            WINDOW,
+            Control::View {
+                key: None,
+                thumbnail: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(paused["controller"], "paused");
+    assert!(paused.get("jpeg").is_none());
+}
+
+#[tokio::test]
+async fn revoked_input_privilege_consumes_the_frame_and_rejects_replay() {
+    let host = Computer::testing(|args| {
+        if args["action"] == "set_value" {
+            return Err("accessibility_permission_required".into());
+        }
+        fixture(args)
+    });
+    let who = owner();
+    let first = host.agent(who.clone(), observe()).await.unwrap();
+    let frame = first["frame"].as_str().unwrap();
+    let error = host.agent(who.clone(), input(frame)).await.unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("accessibility_permission_required"));
+    let replay = host.agent(who, input(frame)).await.unwrap_err();
+    assert!(replay.to_string().contains("stale frame"));
+}

@@ -387,7 +387,9 @@ impl Computer {
                 }
                 state.agent_frame = Some(Frame::new(&mut result)?);
                 state.updated = Instant::now();
-                if state.jobs.len() >= 32 {
+                if let Some(index) = state.jobs.iter().position(|job| *job == work.job) {
+                    state.jobs.remove(index);
+                } else if state.jobs.len() >= 32 {
                     state.jobs.pop_front();
                 }
                 state.jobs.push_back(work.job);
@@ -426,8 +428,19 @@ impl Computer {
         command: Control,
     ) -> Result<Value> {
         let mut state = self.lane(window, None)?.lock_owned().await;
-        if work.owner != state.owner || !state.jobs.contains(&work.job) {
+        if work.owner != state.owner {
             return Err("window does not belong to this job".into());
+        }
+        // Preserve a live viewer's original observation across long tasks.
+        // Keep the bounded set ordered by use, not just by Agent observation.
+        let index = state
+            .jobs
+            .iter()
+            .position(|job| job == &work.job)
+            .ok_or("window does not belong to this job")?;
+        if index + 1 != state.jobs.len() {
+            state.jobs.remove(index);
+            state.jobs.push_back(work.job.clone());
         }
         state.expire()?;
         if matches!(state.driver, Driver::Stopped) {
