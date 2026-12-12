@@ -1565,6 +1565,7 @@ pub struct EdgeNodeWorker {
     state_marker: Arc<AtomicU8>,
     activity: Arc<EdgeNodeActivity>,
     release_hint_tx: Option<tokio::sync::watch::Sender<Option<String>>>,
+    viewer_tx: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1854,6 +1855,7 @@ impl EdgeNodeWorker {
             state_marker: Arc::new(AtomicU8::new(0)),
             activity: Arc::new(EdgeNodeActivity::default()),
             release_hint_tx: None,
+            viewer_tx: None,
         }
     }
 
@@ -1862,6 +1864,10 @@ impl EdgeNodeWorker {
         self
     }
 
+    pub(crate) fn with_viewer_sender(mut self, tx: tokio::sync::watch::Sender<bool>) -> Self {
+        self.viewer_tx = Some(tx);
+        self
+    }
     pub fn with_release_hint_sender(
         mut self,
         release_hint_tx: tokio::sync::watch::Sender<Option<String>>,
@@ -1910,6 +1916,16 @@ impl EdgeNodeWorker {
             .gateway
             .heartbeat_node_with_release_hint(&self.credentials, advertisement)
             .await?;
+        if let Some(tx) = &self.viewer_tx {
+            let available = !self.config.lock_workspace
+                && advertisement.capabilities.iter().any(|c| {
+                    matches!(
+                        c.as_str(),
+                        crate::computer_use::TOOL | crate::host_tools::BROWSER_USE
+                    )
+                });
+            tx.send_if_modified(|old| std::mem::replace(old, available) != available);
+        }
         if let (Some(sha), Some(tx)) = (release_hint, &self.release_hint_tx) {
             tx.send_if_modified(|current| {
                 if current.as_deref() == Some(sha.as_str()) {

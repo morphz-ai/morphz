@@ -30,6 +30,9 @@ const cli = (...args) =>
   execFileSync(binary, ["browser", ...args], { encoding: "utf8", env }).trim();
 const content = Buffer.from("month,total\n12,126\n" + "23,445\n".repeat(16032));
 const remote = process.env.MZ_REMOTE === "1";
+const view = process.env.MZ_VIEW_TAB === "1";
+const marker = "MZ_EXTENSION_MAC";
+let round;
 const sales = remote ? salesFixture(content, approved) : null;
 let hits = 0;
 const server = createServer((req, res) => {
@@ -127,6 +130,10 @@ try {
         if (stage > 0 && (!r || r.unknown || r.rejected))
           return { text: "MZ_MAC_STOP" };
         if (sales) {
+          if (view && stage === 13) {
+            round = fixture.requests.length;
+            fixture.hold(marker);
+          }
           stage++;
           try {
             return sales.command(site, r);
@@ -280,8 +287,64 @@ try {
       .getByRole("menuitemradio", { name: targetName })
       .click({ timeout: 4500 });
   }
-  await input.fill("MZ_EXTENSION_MAC");
+  const sending = view
+    ? front.waitForRequest(
+        (r) =>
+          new URL(r.url()).pathname === "/api/platform/messages" &&
+          r.method() === "POST",
+      )
+    : null;
+  await input.fill(marker);
   await input.press("Enter");
+  if (view) {
+    assert.ok(remote);
+    await expect.poll(() => round, { timeout: 50000 }).toBeDefined();
+    await fixture.waitRequest(marker, round);
+    const [job] = fixture.sql(
+      "SELECT id,thread_id,session_id,context_id FROM execution_jobs WHERE tool_name='browser_use' ORDER BY created_at DESC,id DESC LIMIT 1",
+    );
+    const {
+      commandId: inputId,
+      operation: { projectId, conversationId },
+    } = (await sending).postDataJSON();
+    const scope = {
+      projectId,
+      conversationId,
+      inputId,
+      threadId: job.thread_id,
+      artifactId: null,
+    };
+    const list = await fixture.client.call(
+      "execution.snapshot",
+      scope,
+      fixture.options,
+    );
+    const observed = list.jobs.find((j) => j.id === job.id);
+    assert.equal(observed?.computer_action, "tab");
+    assert.match(observed.computer_surface, /^[0-9a-f]{64}$/);
+    const operator = (request) =>
+      fixture.client.call("execution.computer", request, fixture.options);
+    const { viewer } = await operator({ action: "open", scope, jobId: job.id });
+    const send = (command) => operator({ action: "send", viewer, command });
+    const frame = await send({ action: "view", thumbnail: false });
+    assert.match(frame.jpeg, /^\/9j/);
+    assert.match(frame.source.window, /^tab:/);
+    const { key } = await send({ action: "take", epoch: frame.epoch });
+    assert.ok(key);
+    const held = await send({ action: "view", thumbnail: false, key });
+    assert.equal(held.controller, "human");
+    assert.ok(held.frame);
+    assert.equal(
+      (await send({ action: "hand_back", key })).controller,
+      "agent",
+    );
+    await operator({ action: "close", viewer });
+    await assert.rejects(send({ action: "view", thumbnail: false }));
+    console.log(
+      "PASS authenticated tab view, takeover and handback through application and Mac node",
+    );
+    fixture.release(marker);
+  }
   await expect(front.getByText(/MZ_MAC_(STOP|DONE)/).last())
     .toBeVisible({ timeout: sales ? 90000 : 16000 })
     .catch(async (e) => {
@@ -316,7 +379,7 @@ try {
     );
     assert.equal(hits, 1);
   }
-  assert.equal(await worker.evaluate(() => qa.calls()), 0);
+  assert.equal(await worker.evaluate(() => qa.calls()), view ? 1 : 0);
   await popup.bringToFront();
   await popup.locator("summary").click();
   await popup.locator("#forget").click();
@@ -331,7 +394,7 @@ try {
     remote
       ? "real native Edge, verified document revision"
       : "local, multipacket CSV roundtrip",
-    "zero debugger, unpair",
+    view ? "on-demand tab view, unpair" : "zero debugger, unpair",
   );
 } catch (err) {
   console.error("edge diagnostic", diagnostic);

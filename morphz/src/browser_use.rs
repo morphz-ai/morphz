@@ -16,6 +16,17 @@ pub(crate) mod native;
 pub(crate) struct BrowserTool(pub(crate) Arc<PermissionBroker>);
 type Result<T> = std::result::Result<T, PermissionError>;
 
+pub(super) fn page_id(v: &str) -> bool {
+    v.len() == 36
+        && v.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
 impl BrowserTool {
     fn source(&self, task: &Value) -> Result<(Option<std::path::PathBuf>, CapabilityDelta)> {
         let file = task["command"]["file"]

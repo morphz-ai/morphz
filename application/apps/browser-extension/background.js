@@ -1,5 +1,6 @@
 import {
   dispatch,
+  viewTab,
   allowed,
   origin,
   forTab,
@@ -130,13 +131,18 @@ export function serve(port, provider, identity, center) {
       return;
     }
     if (!request || !identity.active()) return;
+    // Only our own authenticated Native Messaging port can request a
+    // viewer. Never route a center's page message to operator input.
+    const native = provider === null && !!identity.accepts;
+    const viewer = native && request.viewer;
     if (
       (identity.accepts
         ? !identity.accepts(request)
         : request.owner?.target !== provider) ||
-      !origin(request.task?.site) ||
-      request.task.site === center ||
-      request.task.site !== origin(request.task.site)
+      (!viewer &&
+        (!origin(request.task?.site) ||
+          request.task.site === center ||
+          request.task.site !== origin(request.task.site)))
     )
       return port.postMessage({
         id,
@@ -158,6 +164,7 @@ export function serve(port, provider, identity, center) {
         port.postMessage({ id, ...message });
       });
     const stream = {
+      native,
       input: msg.input,
       pull: (n) => send({ pull: n }),
       write: (d) => send(d),
@@ -165,7 +172,9 @@ export function serve(port, provider, identity, center) {
     void (async () => {
       let result;
       try {
-        result = await dispatch(request, await profile, stream, controller);
+        result = viewer
+          ? await viewTab(request, controller.signal)
+          : await dispatch(request, await profile, stream, controller);
         if (
           ["grant_required", "download_grant_required"].includes(result.reason)
         ) {

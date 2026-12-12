@@ -904,6 +904,7 @@ pub async fn start_edge_node(
     let (release_hint_tx, release_hint_rx) = tokio::sync::watch::channel::<Option<String>>(None);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut workers = tokio::task::JoinSet::new();
+    let (viewer_tx, viewer_rx) = tokio::sync::watch::channel(false);
     for index in 0..worker_count {
         let worker = EdgeNodeWorker::new(
             gateway.clone(),
@@ -918,19 +919,23 @@ pub async fn start_edge_node(
             },
         )
         .with_activity(Arc::clone(&activity))
+        .with_viewer_sender(viewer_tx.clone())
         .with_release_hint_sender(release_hint_tx.clone());
         workers.spawn(worker.run_until_shutdown(shutdown_rx.clone()));
     }
-    if advertisement
-        .capabilities
-        .iter()
-        .any(|name| name == crate::computer_use::TOOL)
+    if !options.lock_workspace
+        && (cfg!(target_os = "macos")
+            || advertisement
+                .capabilities
+                .iter()
+                .any(|name| name == crate::computer_use::TOOL))
     {
         workers.spawn(crate::edge_node::computer::run(
             gateway.clone(),
             credentials.clone(),
             target_id.clone(),
             runtime.clone(),
+            viewer_rx,
             shutdown_rx.clone(),
         ));
     }

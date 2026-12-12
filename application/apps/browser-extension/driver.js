@@ -7,6 +7,7 @@ import {
 import { extensionWork } from "../../packages/core/src/browser-extension.ts";
 import { protect, expectInput, streamLink, deliverFile } from "./page.js";
 import { observeDownload, fileInfo } from "./downloads.js";
+import { bindViews } from "./tab-view.js";
 
 const db = chrome.storage.session;
 const docs = new Map(),
@@ -35,6 +36,16 @@ export const allowed = async (site) =>
 const ownerOf = ({ owner, task }) =>
   JSON.stringify([owner, task.site, task.purpose, task.account || ""]);
 const owned = (p, w) => p && p.owner === ownerOf(w);
+const views = bindViews({
+  read,
+  allowed,
+  inject,
+  attached,
+  keep,
+  surrender,
+  origin,
+});
+export const viewTab = views.handle;
 function keep(p) {
   const { busy, children, ...data } = p;
   return db.set({ ["page:" + p.pageId]: data, ["tab:" + p.tabId]: p.pageId });
@@ -114,6 +125,7 @@ async function add(p) {
   });
 }
 async function remove(p) {
+  views.forget(p);
   const group = await groupId(p.owner);
   await navigator.locks.request(group, async () => {
     if (docs.get(p.pageId) !== p) return;
@@ -203,6 +215,7 @@ export async function offer(tabId, target, site) {
 }
 async function surrender(p, reason, terminal = false) {
   if (!p) return;
+  views.forget(p);
   if (
     p.controller === "stopped" ||
     (!terminal &&
@@ -245,6 +258,7 @@ export async function human(tabId, action) {
     origin((await chrome.tabs.get(tabId)).url) !== p.site
   )
     throw new Error("请核对账号和页面，结束本次协助后重新选择。");
+  views.forget(p);
   p.epoch = uuid();
   p.reason = undefined;
   p.needsCheck = true;
@@ -254,7 +268,10 @@ export async function human(tabId, action) {
 }
 export function disconnect(target) {
   for (const p of docs.values())
-    if (p.target === target && p.controller === "agent")
+    if (
+      p.target === target &&
+      (p.controller === "agent" || p.reason === "remote_control")
+    )
       void surrender(p, "driver_offline");
 }
 function inject(p, documentId, func, ...args) {
@@ -548,8 +565,11 @@ async function act(w, signal, stream) {
     if (epoch === p.epoch && p.controller === "agent")
       finishEffect(p, w.task, result);
     if (result?.rejected) return result;
-    if (c.type === "snapshot" && !c.cursor && epoch === p.epoch)
+    if (c.type === "snapshot" && !c.cursor && epoch === p.epoch) {
       p.needsCheck = false;
+      if (!frame && !result.unknown && result.snapshotId && stream?.native)
+        views.remember(p, w);
+    }
     if (["fill", "key", "upload", "drag"].includes(c.type)) p.dirty = true;
     if (result?.unknown) p.needsCheck = true;
     return { ...result, page: await state(p) };
@@ -620,7 +640,11 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg.type !== "take" || !sender.tab || sender.id !== chrome.runtime.id)
     return;
   void forTab(sender.tab.id).then((p) => {
-    if (p && p.controller === "agent" && msg.epoch === p.epoch) {
+    if (
+      p &&
+      (p.controller === "agent" || p.reason === "remote_control") &&
+      msg.epoch === p.epoch
+    ) {
       p.dirty = true;
       return surrender(p, "human_input");
     }
@@ -670,6 +694,8 @@ function navigated(evt) {
     }
     return;
   }
+  views.forget(p);
+  if (p.reason === "remote_control") void surrender(p, "navigation");
   p.epoch = uuid();
   p.documentId = evt.documentId;
   p.needsCheck = true;

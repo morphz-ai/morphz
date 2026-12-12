@@ -4172,11 +4172,22 @@ export class ApplicationSession {
         jobId: value.jobId,
       });
       this.active();
+      const window =
+        job.tool_name === "computer_use" &&
+        z.object({ action: z.literal("observe") }).safeParse(job.request)
+          .success;
+      const tab =
+        job.tool_name === "browser_use" &&
+        !job.target_id.startsWith("browser-edge-") &&
+        z.object({
+          pageId: z.uuid(),
+          frame: z.undefined().optional(),
+          command: z.object({ type: z.literal("snapshot") }),
+        }).safeParse(job.request).success;
       if (
-        job.tool_name !== "computer_use" ||
         job.status !== "succeeded" ||
-        !z.object({ action: z.literal("observe") }).safeParse(job.request)
-          .success
+        job.cancel_requested_at ||
+        (!window && !tab)
       )
         throw new DomainError("invalid", "这条执行记录没有可用的窗口。");
     }

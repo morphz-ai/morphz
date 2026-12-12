@@ -65,15 +65,7 @@ fn random() -> Result<String> {
     ))
 }
 fn id(v: &str) -> Result<&str> {
-    if v.len() != 36
-        || !v.bytes().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-    {
+    if !super::page_id(v) {
         return Err("invalid browser identity".into());
     }
     Ok(v)
@@ -358,6 +350,45 @@ pub(crate) async fn host() -> Result<()> {
     }
     Ok(())
 }
+async fn connect(base: &Path, profile: &str, request: Value, input: Value) -> Result<UnixStream> {
+    let mut peer = UnixStream::connect(socket(base, profile))
+        .await
+        .map_err(|_| "paired browser offline; reconnect the selected profile")?;
+    if peer.peer_cred()?.uid() != fs::metadata(base)?.uid() {
+        return Err("unexpected browser host".into());
+    }
+    let proof = fs::read_to_string(grant(base, profile))?;
+    write_local(
+        &mut peer,
+        &json!({"proof":proof,"request":request,"input":input}),
+    )
+    .await?;
+    Ok(peer)
+}
+
+// Operator traffic only, keyed by a successful observation. Never enters
+// the Agent command schema, invocation journal or model context.
+pub(crate) async fn control(
+    work: &Work,
+    page: &str,
+    command: crate::computer_use::Control,
+) -> Result<Value> {
+    let base = root()?;
+    let profile = selected(&base)?;
+    let request = json!({"owner":work.owner,"job":work.job,"task":{"profile":profile},
+        "viewer":{"pageId":id(page)?,"command":command}});
+    timeout(Duration::from_secs(5), async {
+        let mut socket = connect(&base, &profile, request, Value::Null).await?;
+        let mut frame = read(&mut socket).await?;
+        let data = frame["result"].take();
+        if !data.is_object() || data.get("rejected").is_some() || data.get("epoch").is_none() {
+            return Err("task tab no longer available to this viewer".into());
+        }
+        Ok(data)
+    })
+    .await?
+}
+
 pub(super) async fn run(work: Work, mut task: Value, source: Option<PathBuf>) -> Result<String> {
     let base = root()?;
     let profile = selected(&base).map_err(|_| "connect this Mac to the browser extension first")?;
@@ -376,15 +407,8 @@ pub(super) async fn run(work: Work, mut task: Value, source: Option<PathBuf>) ->
     } else {
         files::Exchange::prepare(&base, &work, &task).await?
     };
-    let mut peer = UnixStream::connect(socket(&base, &profile))
-        .await
-        .map_err(|_| "paired browser offline; reconnect the selected profile")?;
-    if peer.peer_cred()?.uid() != fs::metadata(&base)?.uid() {
-        return Err("unexpected browser host".into());
-    }
-    let proof = fs::read_to_string(grant(&base, &profile))?;
-    let msg = json!({"proof":proof,"request":{"job":work.job,"owner":work.owner,"task":task},"input":transfer.input()});
-    write_local(&mut peer, &msg).await?;
+    let request = json!({"job":work.job,"owner":work.owner,"task":task});
+    let mut peer = connect(&base, &profile, request, transfer.input()).await?;
     loop {
         let frame = timeout(Duration::from_secs(45), read(&mut peer))
             .await

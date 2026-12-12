@@ -1,10 +1,10 @@
-import { MonitorPlay } from "lucide-react";
+import { MonitorPlay, PanelsTopLeft } from "lucide-react";
 import type { ExecutionReadScope } from "../../../../../packages/core/src/execution.js";
 import { Button } from "../../components/ui/index.js";
 import { showComputer } from "../../ComputerView.js";
 import { executionTargetLabel } from "../../execution-target.js";
 import type { ExecutionThreadGroup } from "../../execution-thread-groups.js";
-import { activeWindowJob } from "./computer-viewer.js";
+import { activeWindowJob, observedSurface } from "./computer-viewer.js";
 
 export function ComputerViewButton({
   group,
@@ -25,6 +25,8 @@ export function ComputerViewButton({
     return null;
   const job = activeWindowJob(group.jobs);
   if (!job || job.thread_id !== thread.id) return null;
+  const browser = job.tool_name === "browser_use";
+  const Icon = browser ? PanelsTopLeft : MonitorPlay;
   return (
     <Button
       variant="ghost"
@@ -32,8 +34,14 @@ export function ComputerViewButton({
       disabled={disabled}
       onClick={() => {
         showComputer({
-          scope: { ...scope, threadId: thread.id },
+          scope: {
+            ...scope,
+            threadId: thread.id,
+            jobCursor: undefined,
+            approvalCursor: undefined,
+          },
           jobId: job.id,
+          observed: observedSurface(job),
           thread: thread.id,
           target:
             executionTargetLabel(
@@ -43,8 +51,8 @@ export function ComputerViewButton({
         onOpen?.();
       }}
     >
-      <MonitorPlay size={16} aria-hidden="true" />
-      查看电脑画面
+      <Icon size={16} aria-hidden="true" />
+      {browser ? "查看任务页" : "查看电脑画面"}
     </Button>
   );
 }

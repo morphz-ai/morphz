@@ -33,6 +33,8 @@ pub struct JobHeader {
     pub command_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_surface: Option<String>,
 }
 
 /// Internal annotation proof, never a replacement physical request. Oversized
@@ -189,6 +191,7 @@ macro_rules! header_from_row {
             execution_target: None,
             command_preview: None,
             computer_action: None,
+            computer_surface: None,
         }
     }};
 }

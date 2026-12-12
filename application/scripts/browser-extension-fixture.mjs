@@ -2,6 +2,7 @@
 import "../apps/browser-extension/background.js";
 import {
   dispatch,
+  viewTab,
   forTab,
   detached,
   permissionRemoved,
@@ -18,6 +19,7 @@ globalThis.qa = {
   forTab,
   human,
   offer,
+  view: (request) => viewTab(request, new AbortController().signal),
   async detach(tabId) {
     await chrome.debugger.detach({ tabId });
     // Chrome does not deliver onDetach to the caller of detach().
@@ -34,5 +36,6 @@ globalThis.qa = {
     }
   },
   calls: () => count,
-  run: (request) => dispatch(request, "fixture", {}, new AbortController()),
+  run: (request) =>
+    dispatch(request, "fixture", { native: true }, new AbortController()),
 };

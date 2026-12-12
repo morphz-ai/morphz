@@ -17,28 +17,85 @@ export type ComputerSource = {
   scope: ExecutionReadScope;
   target: string;
   thread: string;
+  observed?: Pick<
+    Job,
+    | "session_id"
+    | "context_id"
+    | "target_id"
+    | "created_at"
+    | "computer_surface"
+    | "tool_name"
+  >;
 };
 type Job = ExecutionSnapshot["jobs"][number];
+function observation(job: Job) {
+  if (
+    job.tool_name === "browser_use" &&
+    job.computer_action === "tab" &&
+    !job.target_id?.startsWith("browser-edge-")
+  )
+    return "tab";
+  if (job.tool_name !== "computer_use") return;
+  const action =
+    job.computer_action ??
+    (job.request as { action?: unknown } | undefined)?.action;
+  if (action === "observe" || action === "release") return action;
+}
 export function activeWindowJob(jobs: Job[]) {
   let last: Job | undefined;
   for (const job of jobs) {
     if (
-      job.tool_name !== "computer_use" ||
+      !observation(job) ||
       job.status !== "succeeded" ||
       job.cancel_requested_at
     )
       continue;
-    const action =
-      job.computer_action ??
-      (job.request as { action?: unknown } | undefined)?.action;
-    if (action !== "observe" && action !== "release") continue;
     if (!last || job.created_at > last.created_at) last = job;
   }
-  return last &&
-    (last.computer_action ??
-      (last.request as { action?: unknown } | undefined)?.action) === "observe"
-    ? last
-    : undefined;
+  return last && observation(last) !== "release" ? last : undefined;
+}
+
+export function observedSurface({
+  session_id,
+  context_id,
+  target_id,
+  created_at,
+  computer_surface,
+  tool_name,
+}: Job) {
+  return {
+    session_id,
+    context_id,
+    target_id,
+    created_at,
+    computer_surface,
+    tool_name,
+  };
+}
+
+// Follow only verifiable observations in the already selected route. The
+// server independently resolves every new job and checks the original actor.
+export function nextSurface(source: ComputerSource, jobs: Job[], lost = false) {
+  const prev = source.observed;
+  if (!prev?.computer_surface) return;
+  const job = activeWindowJob(
+    jobs.filter(
+      (j) =>
+        j.session_id === prev.session_id &&
+        j.context_id === prev.context_id &&
+        j.target_id === prev.target_id &&
+        j.thread_id === source.thread,
+    ),
+  );
+  if (
+    !job?.computer_surface ||
+    job.id === source.jobId ||
+    (job.computer_surface === prev.computer_surface &&
+      !(lost && job.tool_name === "browser_use")) ||
+    !(Date.parse(job.created_at) > Date.parse(prev.created_at))
+  )
+    return;
+  return { ...source, jobId: job.id, observed: observedSurface(job) };
 }
 
 export function windowPoint(

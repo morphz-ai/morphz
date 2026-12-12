@@ -22,6 +22,7 @@ export function protect(epoch, site, handback) {
       ((event.type === "pointerdown" &&
         Math.abs(expected.x - event.clientX) < 1 &&
         Math.abs(expected.y - event.clientY) < 1) ||
+        (event.type === "wheel" && expected.wheel) ||
         (event.type === "keydown" && expected.key === event.key))
     ) {
       state.expected = null;

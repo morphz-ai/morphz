@@ -1487,12 +1487,13 @@ impl MorphzSdk {
         };
         if job.initiating_principal_id.as_deref() != Some(principal)
             || job.status != crate::memory::ExecutionJobStatus::Succeeded
-            || job.request["action"] != "observe"
         {
             return Err(deny());
         }
         let work = Work::from_job(&job).map_err(|_| deny())?;
-        let window = job.request["window"].as_str().ok_or_else(deny)?;
+        let surface =
+            crate::computer_use::surface(&job.tool_name, &job.request).ok_or_else(deny)?;
+        let window = surface.as_str();
         self.authorize_session(principal, &job.session_id).await?;
         let target = self
             .inspect_execution_target(principal, &job.target_id)
@@ -1505,7 +1506,7 @@ impl MorphzSdk {
             || !target
                 .capabilities
                 .iter()
-                .any(|c| c == crate::computer_use::TOOL)
+                .any(|c| c == crate::computer_use::viewer_capability(window))
             || crate::browser_edge::is_browser_edge(&target.id)
         {
             return Err(deny());

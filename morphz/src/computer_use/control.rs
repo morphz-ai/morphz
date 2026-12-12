@@ -563,6 +563,19 @@ impl Computer {
         command: Control,
     ) -> Result<Value> {
         #[cfg(target_os = "macos")]
+        if let Some(page) = window.strip_prefix("tab:") {
+            match &command {
+                Control::Input { input, .. } if input.controller_input() => input.validate()?,
+                Control::View { .. }
+                | Control::Take { .. }
+                | Control::Pause { .. }
+                | Control::HandBack { .. }
+                | Control::Stop { .. } => (),
+                _ => return Err("unsupported browser control".into()),
+            }
+            return crate::browser_use::native::control(work, page, command).await;
+        }
+        #[cfg(target_os = "macos")]
         match command {
             Control::Offer { epoch, key, offer } => {
                 let mut state = self.lane(window, None)?.lock_owned().await;

@@ -4,6 +4,38 @@ use crate::permission::{PermissionConfig, PermissionMode, PermissionProfile};
 
 const WINDOW: &str = "811-41-678-8";
 
+#[test]
+fn operator_surface_is_derived_only_from_the_observed_driver() {
+    let tab = "fcd217d2-0dcf-4109-b914-4065dbcef2bc";
+    let page = json!({"command":{"type":"snapshot"},"pageId":tab});
+    let name = crate::host_tools::BROWSER_USE;
+    assert_eq!(surface(name, &page), Some(format!("tab:{tab}")));
+    assert_eq!(surface(TOOL, &page), None);
+    assert_eq!(
+        surface(TOOL, &json!({"action":"observe","window":WINDOW})),
+        Some(WINDOW.into())
+    );
+    assert_eq!(
+        surface(
+            TOOL,
+            &json!({"action":"observe","window":format!("tab:{tab}")})
+        ),
+        None
+    );
+    for invalid in [
+        json!({"pageId":WINDOW}),
+        json!({"pageId":format!("tab:{tab}")}),
+        json!({"command":{"type":"click"}}),
+        json!({"frame":"other"}),
+    ] {
+        let mut v = page.clone();
+        v.as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        assert_eq!(surface(name, &v), None);
+    }
+}
+
 pub(super) fn owner() -> Work {
     Work {
         job: "job".into(),

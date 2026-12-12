@@ -36,16 +36,23 @@ async function mount(t: TestContext) {
       }}};
       const group={id:"t",depth:0,thread:{id:"t",lifecycle:"open",
         executionTarget:{id:"mac",name:"Mac Studio",kind:"edge_node"}},
-        jobs:[{id:"j",thread_id:"t",tool_name:"computer_use",computer_action:"observe",status:"succeeded"}]};
+        jobs:[{id:"j",session_id:"s",context_id:"ctx",target_id:"mac",thread_id:"t",tool_name:"computer_use",computer_action:"observe",computer_surface:"a".repeat(64),created_at:"2026-12-13T00:00:00Z",status:"succeeded"}]};
       const scope={projectId:"p",artifactId:null,threadId:"t"};
-      createRoot(document.body.appendChild(document.createElement("div"))).render(
+      const root=createRoot(document.body.appendChild(document.createElement("div")));
+      const render=(client)=>root.render(
         <>
           <ComputerViewButton group={group} scope={scope} disabled={false}/>
           <ComputerViewButton group={{...group,jobs:[{...group.jobs[0],status:"waiting_approval"}]}} scope={scope} disabled={false}/>
           <ComputerViewButton group={{...group,thread:{...group.thread,lifecycle:"completed"}}} scope={scope} disabled={false}/>
-          <ComputerStage identity="fixture"/>
+          <ComputerStage identity="fixture" client={client}/>
         </>
       );
+      render();
+      window.nextView=(n)=>render({online:true,workspaceChangeRevision:n,executionSnapshot:async()=>({
+        jobs:[{...group.jobs[0],id:"job"+n,tool_name:n===2?"browser_use":"computer_use",
+          computer_action:n===2?"tab":"observe",computer_surface:(n===2?"b":"a").repeat(64),
+          created_at:"2026-12-13T00:00:0"+n+"Z"}]
+      })});
     `,
       resolveDir: resolve("."),
       loader: "tsx",
@@ -421,5 +428,44 @@ test(
         document.querySelector(".computer-stage")!.clientWidth < innerWidth,
     );
     assert.equal(inputs().length, 1);
+  },
+);
+
+test(
+  "a single tile follows app and tab changes only after the operator hands back",
+  browserGate,
+  async (t) => {
+    const { button, page, stage, calls } = await mount(t);
+    const change = async (n: number) =>
+      page.evaluate(
+        (value) =>
+          (window as unknown as { nextView: (n: number) => void }).nextView(
+            value,
+          ),
+        n,
+      );
+    await button.click();
+    await page.getByText("测试文档").waitFor();
+    const before = await stage.boundingBox();
+    await stage.getByRole("button", { name: "接管" }).click();
+    await stage.getByText("由我控制").waitFor();
+    await change(2);
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    assert.equal(calls.filter((c) => c.action === "open").length, 1);
+    await stage.getByRole("button", { name: "交还" }).click();
+    await page.getByText("工作文稿 2").waitFor();
+    await change(3);
+    await page.getByText("工作文稿 3").waitFor();
+    assert.equal(await stage.locator(".computer-tile").count(), 1);
+    assert.deepEqual(await stage.boundingBox(), before);
+    assert.deepEqual(
+      calls.flatMap((r) => (r.action === "open" ? [r.jobId] : [])),
+      ["j", "job2", "job3"],
+    );
   },
 );

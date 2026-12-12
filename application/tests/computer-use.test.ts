@@ -5,6 +5,8 @@ import test from "node:test";
 import {
   ComputerViewer,
   activeWindowJob,
+  nextSurface,
+  observedSurface,
   windowPoint,
   type ComputerSource,
   type ViewerState,
@@ -129,6 +131,69 @@ test("only a successful observation after the last release enables viewing", () 
     undefined,
   );
   assert.equal(activeWindowJob([{ ...latest, tool_name: "read" }]), undefined);
+});
+
+test("tab and window previews follow a single authenticated task without changing node or route", () => {
+  const window = jobSchema.parse({
+    id: "win",
+    session_id: "s",
+    context_id: "c",
+    thread_id: "t",
+    target_id: "mac",
+    revision: 1,
+    tool_name: "computer_use",
+    computer_action: "observe",
+    computer_surface: "a".repeat(64),
+    status: "succeeded",
+    created_at: "2026-12-13T00:00:00Z",
+    updated_at: "2026-12-13T00:00:00Z",
+  });
+  const tab = jobSchema.parse({
+    ...window,
+    id: "tab",
+    tool_name: "browser_use",
+    computer_action: "tab",
+    computer_surface: "b".repeat(64),
+    created_at: "2026-12-13T00:00:01Z",
+  });
+  const initial = {
+    ...source,
+    jobId: "win",
+    observed: observedSurface(window),
+  };
+  assert.equal(activeWindowJob([window, tab]), tab);
+  assert.equal(nextSurface(initial, [tab])?.jobId, "tab");
+  const watching = nextSurface(initial, [tab])!;
+  const fresh = { ...tab, id: "fresh", created_at: "2026-12-13T00:00:02Z" };
+  assert.equal(nextSurface(watching, [fresh]), undefined);
+  assert.equal(nextSurface(watching, [fresh], true)?.jobId, "fresh");
+  assert.equal(
+    nextSurface(watching, [{ ...fresh, target_id: "other" }], true),
+    undefined,
+  );
+  assert.equal(nextSurface(nextSurface(initial, [tab])!, [window]), undefined);
+  assert.equal(
+    activeWindowJob([{ ...tab, target_id: "browser-edge-123" }]),
+    undefined,
+  );
+  for (const attr of [
+    "session_id",
+    "context_id",
+    "thread_id",
+    "target_id",
+    "tool_name",
+  ]) {
+    assert.equal(
+      nextSurface(initial, [{ ...tab, [attr]: "other" }]),
+      undefined,
+    );
+  }
+  assert.equal(
+    nextSurface(initial, [
+      { ...tab, computer_surface: window.computer_surface },
+    ]),
+    undefined,
+  );
 });
 
 test("click mapping removes letterboxing and rejects both margins", () => {

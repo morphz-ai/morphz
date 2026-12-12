@@ -8,6 +8,7 @@ import {
   Maximize2,
   Minimize2,
   MonitorPlay,
+  PanelsTopLeft,
   MousePointer2,
   RotateCcw,
   Square,
@@ -18,12 +19,15 @@ import type { ComputerInput } from "../../../packages/core/src/computer-use.js";
 import {
   ComputerViewer,
   connectViewer,
+  nextSurface,
   type ComputerSource,
   type ViewerState,
 } from "./features/execution/computer-viewer.js";
 
 import { listenComputerGestures } from "./features/execution/computer-gestures.js";
 import { bindComputerZoom } from "./features/execution/computer-zoom.js";
+import type { WorkspaceClient } from "./client.js";
+import { useObservedRead } from "./useObservedRead.js";
 
 const pictures = new EventTarget();
 export function showComputer(source: ComputerSource) {
@@ -136,7 +140,17 @@ function useInlinePosition(active: boolean) {
   return ref;
 }
 
-export function ComputerStage({ identity }: { identity: string }) {
+type ObservationClient = Pick<
+  WorkspaceClient,
+  "executionSnapshot" | "workspaceChangeRevision" | "online"
+>;
+export function ComputerStage({
+  identity,
+  client,
+}: {
+  identity: string;
+  client?: ObservationClient;
+}) {
   const [sources, setSources] = useState<ComputerSource[]>([]);
   const [external, setExternal] = useState<Window | null>(null);
   const [solo, setSolo] = useState<string>();
@@ -245,6 +259,10 @@ export function ComputerStage({ identity }: { identity: string }) {
       {sources.map((source) => (
         <ComputerTile
           key={source.jobId}
+          client={client}
+          follow={(next) =>
+            setSources((items) => items.map((v) => (v === source ? next : v)))
+          }
           identity={identity}
           source={source}
           host={host}
@@ -288,6 +306,8 @@ export function ComputerStage({ identity }: { identity: string }) {
 
 function ComputerTile({
   identity,
+  client,
+  follow,
   source,
   host,
   hidden,
@@ -299,6 +319,8 @@ function ComputerTile({
   close,
 }: {
   identity: string;
+  client?: ObservationClient;
+  follow: (source: ComputerSource) => void;
   source: ComputerSource;
   host: Window;
   hidden: boolean;
@@ -363,6 +385,28 @@ function ComputerTile({
     };
   }, [hidden, host, identity, source]);
   const { receipt: frame, mine, busy, error } = state;
+  const browser = source.observed?.tool_name === "browser_use";
+  const Icon = browser ? PanelsTopLeft : MonitorPlay;
+  useObservedRead({
+    scope: JSON.stringify([identity, source.jobId, source.scope, !!error]),
+    enabled:
+      !!client?.online &&
+      !!source.observed?.computer_surface &&
+      !hidden &&
+      !mine &&
+      !busy &&
+      frame?.controller !== "human" &&
+      frame?.controller !== "stopped" &&
+      frame?.controller !== "paused",
+    revision: client?.workspaceChangeRevision ?? 0,
+    invalidation: "coalesce",
+    read: (signal) => client!.executionSnapshot(source.scope, signal),
+    publish: (snapshot) => {
+      const next = nextSurface(source, snapshot.jobs, !!error);
+      if (next) follow(next);
+    },
+    failed: () => {}, // Keep the bound stream. Never guess a replacement.
+  });
   const url = frame?.jpeg ? "data:image/jpeg;base64," + frame.jpeg : undefined;
   useEffect(() => {
     const img = image.current;
@@ -487,7 +531,7 @@ function ComputerTile({
       data-mine={mine}
     >
       <header>
-        <MonitorPlay size={16} aria-hidden="true" />
+        <Icon size={16} aria-hidden="true" />
         <strong title={title}>{title}</strong>
         {title !== source.target && (
           <small title={source.target}>{source.target}</small>
@@ -673,7 +717,7 @@ function ComputerTile({
               if (e.metaKey || e.ctrlKey) {
                 if (e.key.toLowerCase() === "s") {
                   e.preventDefault();
-                  key("save");
+                  if (!browser) key("save");
                 }
               } else if (!text && e.key === "Enter") {
                 e.preventDefault();
@@ -699,15 +743,17 @@ function ComputerTile({
           >
             全选
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            type="button"
-            onClick={() => key("save")}
-            disabled={!available}
-          >
-            保存
-          </Button>
+          {!browser && (
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              onClick={() => key("save")}
+              disabled={!available}
+            >
+              保存
+            </Button>
+          )}
         </form>
       )}
       <footer>

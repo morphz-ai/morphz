@@ -482,7 +482,13 @@ impl MorphzRuntime {
                     | "exec_command"
                     | "terminal"
                     | crate::computer_use::TOOL
+                    | crate::host_tools::BROWSER_USE
             ) {
+                continue;
+            }
+            if tool_name == crate::host_tools::BROWSER_USE
+                && crate::browser_edge::is_browser_edge(&header.target_id)
+            {
                 continue;
             }
             let request = read_bounded_job_request_cached(
@@ -498,11 +504,33 @@ impl MorphzRuntime {
             let Some(request) = request.as_ref() else {
                 continue;
             };
-            if tool_name == crate::computer_use::TOOL {
-                header.computer_action = request["action"]
-                    .as_str()
-                    .filter(|a| matches!(*a, "observe" | "release"))
-                    .map(str::to_owned);
+            if matches!(
+                tool_name,
+                crate::computer_use::TOOL | crate::host_tools::BROWSER_USE
+            ) {
+                if let Some(surface) = crate::computer_use::surface(tool_name, request) {
+                    use sha2::{Digest, Sha256};
+                    header.computer_action = Some(
+                        if tool_name == crate::computer_use::TOOL {
+                            "observe"
+                        } else {
+                            "tab"
+                        }
+                        .to_string(),
+                    );
+                    let mut identity = Sha256::new();
+                    identity.update(surface.as_bytes());
+                    if tool_name == crate::host_tools::BROWSER_USE {
+                        // Same tab, new document. Its former capture handle is invalid.
+                        if let Some(epoch) = request["epoch"].as_str() {
+                            identity.update([0]);
+                            identity.update(epoch.as_bytes());
+                        }
+                    }
+                    header.computer_surface = Some(format!("{:x}", identity.finalize()));
+                } else if tool_name == crate::computer_use::TOOL && request["action"] == "release" {
+                    header.computer_action = Some("release".into());
+                }
                 continue;
             }
             let mut raw = extract_job_command_text(tool_name, request).map(str::to_owned);

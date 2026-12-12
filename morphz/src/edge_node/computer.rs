@@ -10,6 +10,7 @@ pub(crate) async fn run(
     credentials: EdgeNodeCredentials,
     target: String,
     runtime: MorphzRuntime,
+    mut available: tokio::sync::watch::Receiver<bool>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), EdgeNodeError> {
     let mut delay = 1;
@@ -17,9 +18,22 @@ pub(crate) async fn run(
         if *shutdown.borrow() {
             return Ok(());
         }
+        if !*available.borrow_and_update() {
+            tokio::select! {
+                change=available.changed()=>if change.is_err(){return Ok(())},
+                _=shutdown.changed()=>return Ok(()),
+            }
+            delay = 1;
+            continue;
+        }
         let stream = gateway.serve_computer(&runtime, &credentials, &target);
         let result = tokio::select! {
             result=stream=>result,
+            change=available.changed()=>{
+                runtime.computer().disconnect().await;
+                if change.is_err() { return Ok(()); }
+                continue;
+            },
             _=shutdown.changed()=>{
                 runtime.computer().disconnect().await;
                 return Ok(());
@@ -32,6 +46,7 @@ pub(crate) async fn run(
         }
         tokio::select! {
             _=tokio::time::sleep(Duration::from_secs(delay))=>{},
+            change=available.changed()=>if change.is_err(){return Ok(())},
             _=shutdown.changed()=>return Ok(()),
         }
     }

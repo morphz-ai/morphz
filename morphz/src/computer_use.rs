@@ -51,7 +51,11 @@ tokio::task_local! {
 
 impl Work {
     pub(crate) fn from_job(job: &ExecutionJobRecord) -> Result<Self> {
-        if job.tool_name != TOOL || job.cancel_requested_at.is_some() {
+        if !matches!(
+            job.tool_name.as_str(),
+            TOOL | crate::host_tools::BROWSER_USE
+        ) || job.cancel_requested_at.is_some()
+        {
             return Err("not an active computer operation".into());
         }
         Ok(Self {
@@ -121,6 +125,32 @@ fn digits(s: &str, delimiter: char, max: usize) -> bool {
 }
 fn window_key(s: &str) -> bool {
     digits(s, '-', 4) && s.split('-').count() == 4 && !s.starts_with('0')
+}
+
+// The caller only supplies a job ID. Derive the resource from its frozen
+// request; never allow a supplied window to select the other driver.
+pub(crate) fn surface(tool: &str, request: &Value) -> Option<String> {
+    match tool {
+        TOOL if request["action"] == "observe" => request["window"]
+            .as_str()
+            .filter(|s| window_key(s))
+            .map(str::to_owned),
+        crate::host_tools::BROWSER_USE
+            if request["command"]["type"] == "snapshot" && request.get("frame").is_none() =>
+        {
+            let id = request["pageId"].as_str()?;
+            crate::browser_use::page_id(id).then(|| format!("tab:{id}"))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn viewer_capability(window: &str) -> &'static str {
+    if window.starts_with("tab:") {
+        crate::host_tools::BROWSER_USE
+    } else {
+        TOOL
+    }
 }
 
 #[derive(Debug, Deserialize)]
