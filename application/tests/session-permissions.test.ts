@@ -31,7 +31,7 @@ type Policy = {
 type Internals = {
   stopped: boolean;
   config: { identityMode?: "trusted_gateway" };
-  identity?: { allows: () => boolean };
+  identity?: { allows: () => boolean; resolveHumanPrincipal(id: string): null };
   state: {
     sessions: Record<string, any>;
     deliveries: any[];
@@ -375,7 +375,7 @@ test("错误scope、Agent自扩权、团队写和撤销身份全部拒绝，不�
         .updateSessionPermissions({ ...request, projectId: "foreign-project" }),
     );
     t.internal.config.identityMode = "trusted_gateway";
-    t.internal.identity = { allows: () => true };
+    t.internal.identity = { allows: () => true, resolveHumanPrincipal: () => null };
     record.context_id +=
       "-" +
       createHash("sha256")

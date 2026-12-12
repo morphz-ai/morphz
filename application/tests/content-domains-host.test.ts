@@ -696,6 +696,7 @@ test("普通聊天的 Agent 凭 Runtime 原始输入和 Platform 成员资格访
       bindPlatformInputAuthority: () => {},
       bindPlatformReadAuthority: () => {},
       bindMessageAttachments: () => {},
+      bindSessionTitleResolver: () => {},
       bindPlatformAgentScope: (resolve: typeof platformAgentScope) => {
         platformAgentScope = resolve;
       },
@@ -1681,6 +1682,7 @@ test("Host 用 Platform 事项准入验证后台 Agent，不从旧 workspace 猜
       bindPlatformInputAuthority: () => {},
       bindPlatformReadAuthority: () => {},
       bindMessageAttachments: () => {},
+      bindSessionTitleResolver: () => {},
       bindPlatformAgentScope: (resolve: typeof platformAgentScope) => {
         platformAgentScope = resolve;
       },

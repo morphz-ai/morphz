@@ -169,6 +169,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           bindPlatformInputAuthority() {},
           bindPlatformReadAuthority() {},
           bindMessageAttachments() {},
+          bindSessionTitleResolver() {},
           bindPlatformAgentScope(resolve: typeof resolveScope) {
             resolveScope = resolve;
           },

@@ -13,9 +13,11 @@ import { updateScriptProduction } from "../packages/application/src/script-produ
 
 test("真实剧本交付卡片不预读正文，点击精确候选并采纳后刷新状态，返回保留草稿", async ({
   page,
+  baseURL,
 }) => {
+  if (!baseURL) throw new Error("A test server URL is required");
   const source = await PlatformClient.connect(
-    new HttpApplicationClient("http://127.0.0.1:65421"),
+    new HttpApplicationClient(baseURL),
   );
   const suffix = randomUUID().slice(0, 8);
   const projectId = randomUUID();

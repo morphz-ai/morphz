@@ -54,6 +54,25 @@ async function enter(page: Page) {
     .getByRole("button", { name: "对话", exact: true })
     .click();
 }
+async function enterWithoutWork(page: Page) {
+  expect(fixture.sql("SELECT id FROM sessions LIMIT 1")).toEqual([]);
+  await enter(page);
+  // Browser Edge binds the open conversation before any message is sent.
+  // Only this exact Session may exist, with no new Thread or model work.
+  const registeredSessions = () =>
+    fixture.sql<{ id: string }>(
+      "SELECT json_extract(metadata_json, '$.session_id') AS id FROM execution_targets WHERE id LIKE 'browser-edge-%' AND status='online' LIMIT 2",
+    );
+  await expect.poll(registeredSessions).toHaveLength(1);
+  const baseline = registeredSessions();
+  const assertIdle = () => {
+    expect(fixture.sql("SELECT id FROM sessions LIMIT 2")).toEqual(baseline);
+    expect(fixture.sql("SELECT id FROM threads LIMIT 1")).toEqual([]);
+    expect(fixture.requests).toHaveLength(0);
+  };
+  assertIdle();
+  return assertIdle;
+}
 async function agentEditor(page: Page) {
   const panel = page.locator(".subject-sidebar");
   const toggle = page.getByRole("button", { name: /^(显示|隐藏)右侧栏$/ });
@@ -445,7 +464,7 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
     )
       writes.push(profileUpdateSchema.parse(request.postDataJSON()));
   });
-  await enter(page);
+  const assertIdle = await enterWithoutWork(page);
   const editor = await agentEditor(page);
   await expect(editor).toHaveAttribute("data-profile-use", "false");
   await expect(
@@ -485,7 +504,7 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
     fixture.sql("SELECT command_id FROM agent_custom_command_receipts"),
   ).toHaveLength(0);
   expect(writes).toHaveLength(0);
-  expect(fixture.sql("SELECT id FROM sessions")).toHaveLength(0);
+  assertIdle();
   await editor.screenshot({
     path: testInfo.outputPath("actual-host-initial-unset.png"),
   });
@@ -884,7 +903,7 @@ test("实际Inplace名字/称呼结束空值写null且请求省略；临时空�
     )
       writes.push(profileUpdateSchema.parse(request.postDataJSON()));
   });
-  await enter(page);
+  const assertIdle = await enterWithoutWork(page);
   const agent = await agentEditor(page);
   const initialName = await editText(agent, "编辑智能体名字", "智能体的名字");
   await expect(initialName).toHaveValue("");
@@ -966,8 +985,7 @@ test("实际Inplace名字/称呼结束空值写null且请求省略；临时空�
     enabled: false,
     data: { preferredAddress: null },
   });
-  expect(fixture.sql("SELECT id FROM sessions")).toHaveLength(0);
-  expect(fixture.requests).toHaveLength(0);
+  assertIdle();
 
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   const agentNameMarker = "TEST_INPLACE_AGENT_NAME_REMOVED";

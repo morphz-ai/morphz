@@ -257,6 +257,7 @@ test("真实收藏 Host 每次核验 Agent 原始输入与当前 Human 权限", 
     bindPlatformInputAuthority: () => {},
     bindPlatformReadAuthority: () => {},
     bindMessageAttachments: () => {},
+    bindSessionTitleResolver: () => {},
     bindPlatformAgentScope: () => {},
     inputEvidenceReader: () => ({
       async readThreadInputSource(

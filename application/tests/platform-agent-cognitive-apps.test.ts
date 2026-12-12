@@ -389,6 +389,7 @@ async function fixture(backend: "sqlite" | "postgres") {
     bindPlatformInputAuthority() {},
     bindPlatformReadAuthority() {},
     bindMessageAttachments() {},
+    bindSessionTitleResolver() {},
     bindPlatformAgentScope(value: typeof resolveScope) {
       resolveScope = value;
     },

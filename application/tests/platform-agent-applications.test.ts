@@ -16,6 +16,8 @@ import type { RuntimeBridge } from "../packages/application/src/runtime.js";
 import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import {
   browserApplication,
+  cognitionApplication,
+  monitorApplication,
   scriptStudioApplication,
   writingApplication,
   type ApplicationInstance,
@@ -117,7 +119,14 @@ for (const backend of ["sqlite", "postgres"] as const) {
           action: "applications",
           applications: { action: "list" },
         });
-        assert.equal(headerList.total, 6);
+        assert.equal(headerList.total, 8);
+        for (const builtin of [monitorApplication, cognitionApplication]) {
+          assert.ok(
+            headerList.applications.some(
+              (app) => app.id === builtin.id && app.version === builtin.version,
+            ),
+          );
+        }
         assert.ok(
           headerList.applications.some(
             (app) =>
@@ -161,7 +170,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             parameters: { offset: headerList.total, limit: 1 },
           },
         });
-        assert.equal(installed.total, 7);
+        assert.equal(installed.total, headerList.total + 1);
         assert.equal(installed.applications[0]!.id, manifest.id);
         assert.equal(installed.hasMore, false);
         assert.doesNotMatch(
@@ -373,7 +382,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           action: "applications",
           applications: { action: "list" },
         });
-        assert.equal(restoredList.total, 7);
+        assert.equal(restoredList.total, installed.total);
         assert.equal(restoredList.instances.length, 2);
 
         // This is a genuine Platform task admission and a controlled Runtime
@@ -409,6 +418,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           bindPlatformInputAuthority() {},
           bindPlatformReadAuthority() {},
           bindMessageAttachments() {},
+          bindSessionTitleResolver() {},
           bindPlatformAgentScope(resolve: typeof resolveScope) {
             resolveScope = resolve;
           },

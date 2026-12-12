@@ -33,7 +33,7 @@ async function fixture() {
   const f = await platformRuntimeHostFixture();
   const internal = f.runtime as unknown as {
     config: { identityMode?: "trusted_gateway" };
-    identity?: { allows(): boolean };
+    identity?: { allows(): boolean; resolveHumanPrincipal(id: string): null };
     state: {
       namespace: string;
       sessions: Record<string, { runtimePrincipalId: string | null }>;
@@ -686,6 +686,8 @@ test("会话模型读取未开始范围不创建Session、Host账本或输入；
 test("持续模型按规范全局Session跨项目共享，命名范围独立，旧读写不固化输入", async () => {
   const t = await fixture();
   try {
+    const initial = structuredClone(t.internal.state);
+    assert.equal(t.f.store.runtimeState(), null);
     const record = await t.seed();
     const value = await t.update({
       model: "alternate-model",
@@ -724,7 +726,12 @@ test("持续模型按规范全局Session跨项目共享，命名范围独立，�
         .filter((c) => c.method !== "GET")
         .every((c) => c.method === "PATCH"),
     );
-    assert.equal(t.f.store.runtimeState(), null);
+    // The catalog persists only the observed Runtime model, not a Session,
+    // its override, a delivery, or any other input state.
+    assert.deepEqual(t.f.store.runtimeState(), {
+      ...initial,
+      model: "isolated-model",
+    });
   } finally {
     await t.f.close();
   }
@@ -941,7 +948,7 @@ test("团队模型设置只读；写后身份失效不把已经提交的结果�
     assert.deepEqual((await t.read()).defaults, defaults);
     assert.equal(t.calls.filter((c) => c.method === "PATCH").length, 1);
     t.internal.config.identityMode = "trusted_gateway";
-    t.internal.identity = { allows: () => true };
+    t.internal.identity = { allows: () => true, resolveHumanPrincipal: () => null };
     record.context_id +=
       "-" +
       createHash("sha256")

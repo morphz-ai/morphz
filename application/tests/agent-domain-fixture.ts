@@ -132,6 +132,7 @@ export async function agentDomainFixture(
     bindPlatformInputAuthority() {},
     bindPlatformReadAuthority() {},
     bindMessageAttachments() {},
+    bindSessionTitleResolver() {},
     async assertPlatformInputActive(inputId: string) {
       // The lifecycle is controlled, but use the production delivery gate.
       // Persistence here tests Host reopen, not a real Runtime cancel RPC.
