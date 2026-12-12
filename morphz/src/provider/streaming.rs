@@ -605,6 +605,17 @@ impl StreamAccumulator {
         event: Value,
         stream: &ModelStreamSender,
     ) -> Result<(), ProviderError> {
+        // A successful HTTP status does not rule out a provider error in
+        // the body. Gate data-only SSE errors before a later [DONE] or
+        // native terminal can promote the prefix to a successful response.
+        if let Some(error) = event.get("error").filter(|error| !error.is_null()) {
+            if protocol == ModelProtocol::OpenaiResponses
+                && self.accept_reasoning_only_missing_terminal(&event)
+            {
+                return Ok(());
+            }
+            return Err(provider_stream_error(protocol, &error.to_string()));
+        }
         match protocol {
             ModelProtocol::OpenaiChat => self.apply_openai_chat(event, stream),
             ModelProtocol::OpenaiResponses => self.apply_openai_responses(event, stream),

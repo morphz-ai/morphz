@@ -1222,6 +1222,9 @@ pub(in crate::provider) fn parse_response(
     protocol: ModelProtocol,
     value: Value,
 ) -> Result<Response, ProviderError> {
+    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+        return Err(provider_stream_error(protocol, &error.to_string()));
+    }
     match protocol {
         ModelProtocol::OpenaiChat => parse_openai_chat_response(value),
         ModelProtocol::OpenaiResponses => parse_openai_responses_response(value),

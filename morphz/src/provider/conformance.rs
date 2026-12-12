@@ -2224,6 +2224,112 @@ async fn named_sse_error_without_a_json_type_is_preserved() {
     assert!(failure.message.contains("gateway failed"));
 }
 
+async fn run_stream_fixture(
+    protocol: ModelProtocol,
+    wire: String,
+) -> (Result<Response, ProviderError>, Vec<ModelStreamEvent>) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
+    let app = Router::new().fallback(post(move || {
+        let observed = observed.clone();
+        let wire = wire.clone();
+        async move {
+            observed.fetch_add(1, Ordering::SeqCst);
+            AxumResponse::builder()
+                .header("content-type", "text/event-stream")
+                .body(Body::from(wire))
+                .unwrap()
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = client(protocol, format!("http://{address}"), 3);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = client
+        .create_completion_measured_stream(prompt(), vec![], None, tx)
+        .await;
+    server.abort();
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "{protocol:?}");
+    let events = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    (result, events)
+}
+
+#[tokio::test]
+async fn data_only_error_cannot_be_overwritten_by_a_success_terminal() {
+    for (protocol, first, terminal) in [
+        (
+            ModelProtocol::OpenaiChat,
+            json!({"choices":[{"delta":{"content":"partial","tool_calls":[{"index":0,"id":"c","function":{"name":"lookup","arguments":"{\"key\":"}}]}}]}),
+            "[DONE]",
+        ),
+        (
+            ModelProtocol::OpenaiResponses,
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+            r#"{"type":"response.completed","response":{}}"#,
+        ),
+        (
+            ModelProtocol::AnthropicMessages,
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}),
+            r#"{"type":"message_stop"}"#,
+        ),
+        (
+            ModelProtocol::GeminiContent,
+            json!({"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}),
+            r#"{"candidates":[{"finishReason":"STOP"}]}"#,
+        ),
+    ] {
+        let error =
+            json!({"error":{"code":"insufficient_balance","message":"Insufficient Balance"}});
+        let wire = format!("data: {first}\n\ndata: {error}\n\ndata: {terminal}\n\n");
+        let (result, events) = run_stream_fixture(protocol, wire).await;
+        let err = result.expect_err("a provider error invalidates an otherwise usable prefix");
+        let failure = err.downcast_ref::<ModelFailure>().unwrap();
+        assert_eq!(
+            failure.kind,
+            ModelFailureKind::QuotaExhausted,
+            "{protocol:?}"
+        );
+        assert_eq!(
+            failure.provider_code.as_deref(),
+            Some("insufficient_balance")
+        );
+        assert!(events.iter().any(|event| {
+            matches!(event, ModelStreamEvent::TextDelta { text } if text == "partial")
+        }));
+        assert!(matches!(
+            events.last(),
+            Some(ModelStreamEvent::Failed { .. })
+        ));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            ModelStreamEvent::Completed | ModelStreamEvent::ToolCallCompleted { .. }
+        )));
+    }
+}
+
+#[test]
+fn data_only_error_preserves_provider_failure_on_json_responses() {
+    for protocol in [
+        ModelProtocol::OpenaiChat,
+        ModelProtocol::OpenaiResponses,
+        ModelProtocol::AnthropicMessages,
+        ModelProtocol::GeminiContent,
+    ] {
+        let err = parse_response(
+            protocol,
+            json!({"error":{"code":"insufficient_balance","message":"Insufficient Balance"}}),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<ModelFailure>()
+                .map(|failure| failure.kind),
+            Some(ModelFailureKind::QuotaExhausted),
+            "{protocol:?}"
+        );
+    }
+}
+
 #[test]
 fn gemini_parallel_calls_preserve_native_ids_in_both_directions() {
     let parsed = parse_gemini_response(json!({
