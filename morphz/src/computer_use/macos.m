@@ -126,20 +126,37 @@ static BOOL belongs(id element,id root) {
     return root && parent && CFEqual((__bridge CFTypeRef)root,(__bridge CFTypeRef)parent);
 }
 
+static BOOL textRole(NSString *);
+static NSNumber *textLength(id);
+static BOOL supportsRangeEdit(id);
+
 static NSDictionary *describeElement(id el, NSString *path) {
     id enabled = attribute(el,@"AXEnabled");
-    return @{@"element":path, @"role":shortText(attribute(el,@"AXRole")),
+    NSString *role=shortText(attribute(el,@"AXRole"));
+    NSMutableDictionary *record=[@{@"element":path, @"role":role,
         @"label":shortText(attribute(el,@"AXTitle") ?: attribute(el,@"AXDescription")),
         @"identifier":shortText(attribute(el,@"AXIdentifier")),
         @"bounds":elementBounds(el) ?: @[], @"enabled":enabled ?: NSNull.null,
-        @"writable":@(canWrite(el))};
+        @"writable":@(canWrite(el))} mutableCopy];
+    if (textRole(role)) {
+        NSNumber *length=textLength(el);
+        if (length) {
+            record[@"text_length"]=length;
+            record[@"range_editable"]=@(supportsRangeEdit(el));
+        }
+    } else if ([role isEqual:@"AXScrollBar"]) {
+        record[@"orientation"]=shortText(attribute(el,@"AXOrientation"));
+        id position=attribute(el,@"AXValue");
+        if ([position isKindOfClass:NSNumber.class]) record[@"position"]=position;
+    }
+    return record;
 }
 
 static id resolvePath(id root, NSString *path) {
     if (!path.length) return root;
     for (NSString *part in [path componentsSeparatedByString:@"."]) {
         root = children(root,@"AXChildren",part.integerValue,1).firstObject;
-        if (!root) return nil;
+        if (!root || secure(root)) return nil;
     }
     return root;
 }
@@ -154,7 +171,7 @@ static NSDictionary *controls(id root, NSString *cursor) {
     for (NSString *part in parts) {
         if (indices.count) {
             id child = children(stack.lastObject,@"AXChildren",indices.lastObject.integerValue,1).firstObject;
-            if (!child) return failure(@"element_cursor_expired");
+            if (!child || secure(child)) return failure(@"element_cursor_expired");
             [stack addObject:child];
         }
         [indices addObject:@(part.integerValue)];
@@ -236,6 +253,7 @@ static BOOL front(id app, id root, pid_t pid) {
 
 #import "mac_events.h"
 #import "mac_operations.h"
+#import "mac_text.h"
 
 static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id app, id root) {
     pid_t pid=[win[@"pid"] intValue];
@@ -332,27 +350,8 @@ static NSDictionary *run(NSDictionary *request) {
         || !CGPreflightScreenCaptureAccess()) return failure(@"input_precondition_changed");
     if ([@[@"focus",@"move_window",@"resize_window",@"minimize",@"zoom"] containsObject:action])
         return manageWindow(request,root,[win[@"pid"] intValue]);
-    if ([action isEqual:@"press"] || [action isEqual:@"show_menu"] || [action isEqual:@"set_value"]) {
-        NSString *path = request[@"element"];
-        id el = resolvePath(root,path);
-        if (!el || secure(el) || ![describeElement(el,path) isEqual:request[@"expected_element"]]
-            || !belongs(el,root)
-            || ![lookup(win[@"window"]) isEqual:win] || !unlocked()) return failure(@"element_changed");
-        if ([action isEqual:@"set_value"] && !canWrite(el)) return failure(@"element_read_only");
-        if ([action isEqual:@"press"] && [attribute(el,@"AXEnabled") isEqual:@NO])
-            return failure(@"element_disabled");
-        AXError result;
-        if ([action isEqual:@"press"]) {
-            result=AXUIElementPerformAction((__bridge AXUIElementRef)el,kAXPressAction);
-        } else if ([action isEqual:@"show_menu"]) {
-            result=AXUIElementPerformAction((__bridge AXUIElementRef)el,kAXShowMenuAction);
-        } else {
-            result=AXUIElementSetAttributeValue((__bridge AXUIElementRef)el,kAXValueAttribute,
-                (__bridge CFTypeRef)request[@"text"]);
-        }
-        if (result == kAXErrorCannotComplete) return failure(@"outcome_unknown_inspect_before_retry");
-        return result == kAXErrorSuccess ? @{@"delivered":@YES} : failure(@"accessibility_action_unavailable");
-    }
+    if ([@[@"press",@"show_menu",@"set_value",@"read_text",@"replace_text",@"set_scroll"] containsObject:action])
+        return elementAction(request,win,root);
     return physicalInput(request,win,app,root);
 }
 

@@ -667,3 +667,119 @@ async fn eight_windows_can_be_watched_and_only_one_is_taken_over() {
     });
     futures_util::future::join_all(ops).await;
 }
+
+#[tokio::test]
+async fn editor_reads_are_bounded_and_retire_on_write_or_takeover() {
+    let host = Computer::testing(|args| match args["action"].as_str().unwrap() {
+        "observe" => fixture(args),
+        "read_text" => {
+            assert_eq!(args["expected_element"]["element"], "0.1");
+            assert_eq!(args["limit"], 32);
+            Ok(json!({"text":"文稿","offset":args["offset"]}))
+        }
+        "replace_text" | "set_scroll" => {
+            assert_eq!(args["expected_element"]["element"], "0.1");
+            Ok(json!({"delivered":true}))
+        }
+        _ => panic!("wrong driver"),
+    });
+    let who = owner();
+    let read = |frame: &str, path: &str, offset: u32| {
+        Action::Input(
+            WINDOW.into(),
+            frame.into(),
+            Input::ReadText {
+                element: path.into(),
+                offset,
+                limit: 32,
+            },
+        )
+    };
+    let a = host.agent(who.clone(), observe()).await.unwrap();
+    let frame = a["frame"].as_str().unwrap();
+    assert!(host
+        .agent(who.clone(), read(frame, "0.2", 0))
+        .await
+        .is_err());
+    for offset in [0, 32] {
+        let page = host
+            .agent(who.clone(), read(frame, "0.1", offset))
+            .await
+            .unwrap();
+        assert_eq!(page["offset"], offset);
+    }
+    let edit = Input::ReplaceText {
+        element: "0.1".into(),
+        offset: 0,
+        old_text: "文稿".into(),
+        text: "标题".into(),
+    };
+    assert!(!edit.controller_input());
+    host.agent(
+        who.clone(),
+        Action::Input(WINDOW.into(), frame.into(), edit),
+    )
+    .await
+    .unwrap();
+    assert!(host
+        .agent(who.clone(), read(frame, "0.1", 0))
+        .await
+        .is_err());
+    let a = host.agent(who.clone(), observe()).await.unwrap();
+    let frame = a["frame"].as_str().unwrap();
+    let take = host
+        .control(
+            &who,
+            WINDOW,
+            Control::Take {
+                epoch: a["epoch"].as_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(host
+        .agent(who.clone(), read(frame, "0.1", 0))
+        .await
+        .is_err());
+    host.control(
+        &who,
+        WINDOW,
+        Control::HandBack {
+            key: take["key"].as_str().unwrap().into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(host.agent(who, read(frame, "0.1", 0)).await.is_err());
+}
+
+#[test]
+fn background_actions_are_distinct_window_scoped_capabilities() {
+    for body in [
+        json!({"action":"read_text","element":"0.1"}),
+        json!({"action":"replace_text","element":"0.1","offset":1,"old_text":"旧","text":"新"}),
+        json!({"action":"set_scroll","element":"0.2","position":0.5}),
+    ] {
+        let (args, act) = Args::parse(&operation(body.clone())).unwrap();
+        let cap = args.approval(&act).unwrap().0.lease_capability();
+        assert_eq!(
+            cap,
+            format!("computer_use:{}:{WINDOW}", body["action"].as_str().unwrap())
+        );
+        let Action::Input(_, _, input) = act else {
+            panic!()
+        };
+        assert!(!input.controller_input());
+    }
+    for bad in [
+        json!({"action":"read_text","element":"0.1","limit":1}),
+        json!({"action":"read_text","element":"0.1","limit":2049}),
+        json!({"action":"read_text","element":"0.1","offset":-1}),
+        json!({"action":"read_text","element":"0.1","expected_element":{}}),
+        json!({"action":"replace_text","element":"0.1","offset":0,"old_text":"","text":"new"}),
+        json!({"action":"replace_text","element":"0.1","offset":0,"old_text":"🦋".repeat(1025),"text":"new"}),
+        json!({"action":"set_scroll","element":"0.1","position":1.25}),
+    ] {
+        assert!(Args::parse(&operation(bad)).is_err());
+    }
+}

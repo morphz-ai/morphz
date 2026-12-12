@@ -266,14 +266,16 @@ impl Tool for ComputerTool {
             description:concat!(
                 "Use a Mac execution node. status checks permissions. windows lists visible windows (after to continue); displays lists display bounds. ",
                 "launch an installed app by bundle_id without forcing focus. observe returns an image and controls (cursor for more). ",
-                "Prefer press, show_menu or set_value by element path. focus only on explicit need. move_window (left,top), resize_window (width,height) use global points. ",
+                "Prefer background operations by element path: press, show_menu, set_scroll (position 0..1), set_value (whole field). Avoid focusing or using the clipboard. ",
+                "For text editors read_text(element,offset=0,limit=2048) returns a live range in UTF-16 units. Only read what you need. Use next on the same frame. replace_text(element,offset,old_text,text) replaces an exact nonempty range without typing. Recheck any changed text. ",
+                "focus only on explicit need. move_window (left,top), resize_window (width,height) use global points. ",
                 "Foreground pointer x,y and drag end_x,end_y are window fractions in [0,1). Scroll delta in pixels. After right_click observe again; use menu_item with the observed index for visible menus (menu_next resumes via observe cursor menu.N), or menu_pick by exact application menu_path titles. ",
                 "type up to 256 UTF-16 units. shortcut takes a physical key (lowercase US layout, f1-f12 or navigation) and modifiers. ",
                 "cut/copy/paste use the node clipboard. clipboard_read returns plain text; continue with next offset and revision. clipboard_write replaces its contents. Only use clipboard when needed. ",
                 "Each window input needs window and a fresh observe frame. Verify results by observing. Never retry uncertain input, bypass denial or act during takeover. release when done."
             ).into(),
             parameters:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-                "action":{"type":"string","enum":["status","windows","displays","launch","observe","press","show_menu","set_value","click","double_click","right_click","long_press","hover","drag","scroll","horizontal_scroll","type","key","shortcut","focus","move_window","resize_window","minimize","zoom","menu_pick","menu_item","clipboard_read","clipboard_write","release"]},
+                "action":{"type":"string","enum":["status","windows","displays","launch","observe","press","show_menu","set_value","read_text","replace_text","set_scroll","click","double_click","right_click","long_press","hover","drag","scroll","horizontal_scroll","type","key","shortcut","focus","move_window","resize_window","minimize","zoom","menu_pick","menu_item","clipboard_read","clipboard_write","release"]},
                 "window":{"type":"string"},"frame":{"type":"string"},"element":{"type":"string"},
                 "after":{"type":"string"},"cursor":{"type":"string"},"text":{"type":"string"},
                 "bundle_id":{"type":"string"},
@@ -284,6 +286,8 @@ impl Tool for ComputerTool {
                 "left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"},
                 "menu_path":{"type":"array","items":{"type":"string"}},"index":{"type":"integer"},
                 "offset":{"type":"integer"},"revision":{"type":"integer"},
+                "limit":{"type":"integer","minimum":2,"maximum":2048},"old_text":{"type":"string"},
+                "position":{"type":"number","minimum":0,"maximum":1},
                 "justification":{"type":"string"},"approval_scope":{"type":"string","enum":["once","thread","objective","session"]}
             }}),
         }

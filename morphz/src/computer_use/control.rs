@@ -76,6 +76,9 @@ impl Frame {
         args["expected"] = self.source.clone();
         if let Input::Press { element }
         | Input::ShowMenu { element }
+        | Input::ReadText { element, .. }
+        | Input::ReplaceText { element, .. }
+        | Input::SetScroll { element, .. }
         | Input::SetValue { element, .. } = input
         {
             args["expected_element"] = self
@@ -296,7 +299,17 @@ impl Computer {
     ) -> Result<Value> {
         let foreground = !matches!(
             request["action"].as_str(),
-            Some("press" | "set_value" | "move_window" | "resize_window" | "zoom" | "minimize")
+            Some(
+                "press"
+                    | "set_value"
+                    | "read_text"
+                    | "replace_text"
+                    | "set_scroll"
+                    | "move_window"
+                    | "resize_window"
+                    | "zoom"
+                    | "minimize"
+            )
         );
         let front = if foreground {
             Some(
@@ -308,7 +321,12 @@ impl Computer {
         } else {
             None
         };
-        if agent && request["action"] != "clipboard_read" {
+        if agent
+            && !matches!(
+                request["action"].as_str(),
+                Some("clipboard_read" | "read_text")
+            )
+        {
             crate::tool::mark_physical_side_effect().await?;
         }
         let perform = self.perform;
@@ -435,6 +453,11 @@ impl Computer {
                     .filter(|f| f.token == token && f.at.elapsed() <= AGENT_FRAME)
                     .ok_or("stale frame; observe again")?;
                 let request = frame.prepare(&window, &input)?;
+                // A read keeps the observed element and its original expiry.
+                // Switching control still invalidates the entire frame.
+                if matches!(input, Input::ReadText { .. }) {
+                    return self.submit(state, request, true).await;
+                }
                 state.agent_frame = None;
                 self.submit(state, request, true).await
             }

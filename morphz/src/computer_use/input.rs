@@ -47,6 +47,23 @@ pub(crate) enum Input {
         element: String,
         text: String,
     },
+    ReadText {
+        element: String,
+        #[serde(default)]
+        offset: u32,
+        #[serde(default = "page_size")]
+        limit: u32,
+    },
+    ReplaceText {
+        element: String,
+        offset: u32,
+        old_text: String,
+        text: String,
+    },
+    SetScroll {
+        element: String,
+        position: f64,
+    },
     Click {
         x: f64,
         y: f64,
@@ -121,6 +138,10 @@ pub(crate) enum Input {
     },
 }
 
+fn page_size() -> u32 {
+    2048
+}
+
 pub(super) fn shortcut_key(key: &str) -> bool {
     matches!(
         key.as_bytes(),
@@ -185,6 +206,27 @@ impl Input {
         let valid = match self {
             Self::Press { element } | Self::ShowMenu { element } => digits(element, '.', 24),
             Self::SetValue { element, text } => digits(element, '.', 24) && text_ok(text),
+            Self::ReadText { element, limit, .. } => {
+                digits(element, '.', 24) && (2..=page_size()).contains(limit)
+            }
+            Self::ReplaceText {
+                element,
+                offset,
+                old_text,
+                text,
+            } => {
+                let length = old_text.encode_utf16().count();
+                digits(element, '.', 24)
+                    && length > 0
+                    && length <= page_size() as usize
+                    && old_text != text
+                    && text_ok(old_text)
+                    && text_ok(text)
+                    && offset.checked_add(length as u32).is_some()
+            }
+            Self::SetScroll { element, position } => {
+                digits(element, '.', 24) && (0.0..=1.0).contains(position)
+            }
             Self::Click { x, y }
             | Self::RightClick { x, y }
             | Self::DoubleClick { x, y }
