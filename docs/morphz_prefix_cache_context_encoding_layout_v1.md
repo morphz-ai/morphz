@@ -183,6 +183,9 @@ tool(tool_call_id, result)
 缓存而破坏标准调用因果链。Provider-specific continuation API 可以以后作为独立优化，
 不能进入通用 Context 语义。
 
+Full 保留触发本次激活的工具批次。工作段与多轮聊天共享可选的结构化 Delta 编码，
+不另建长链原生历史。见 [一个视图，两种编码](morphz_context_continuation_v1.md)。
+
 ## 5. Context Encoding 的三类物理区域
 
 ### 5.1 稳定前缀区

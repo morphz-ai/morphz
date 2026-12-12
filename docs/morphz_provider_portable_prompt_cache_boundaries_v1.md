@@ -249,6 +249,9 @@ Provider 在最终 outbound Responses body 上记录两类
 
 ### 2.3 Codex OAuth append-only transcript 的历史单题结果（未作为产品设计采用）
 
+> 当前决策见 [一个视图，两种编码](morphz_context_continuation_v1.md)：工作和聊天共用
+> 结构化 Delta；不保留第二条原生历史。下列数据仅属历史版本。
+
 修复版在不改变 Structured Context 权威结构和模型可见文本的前提下，保存第一轮完整 Context
 Message（包括不持久化到 Context 语义中的 hidden segmentation metadata），后续 activation
 重放同一 seed，并在其后追加原生 reasoning、tool call 和 tool output。Context transaction、
