@@ -1,5 +1,17 @@
 import type { Artifact, Workspace } from "../../../packages/core/src/model.js";
+import type { Publication } from "../../../packages/core/src/reader.js";
 import { documentExcerpt } from "./document-presentation.js";
+
+export const publicationLabels: Record<Publication["format"], string> = {
+  epub: "EPUB",
+  pdf: "PDF",
+  docx: "DOCX",
+  doc: "DOC",
+  rtf: "RTF",
+  html: "HTML",
+  markdown: "Markdown",
+  text: "TXT",
+};
 
 export const contentSorts = {
   updated: "最近修改",

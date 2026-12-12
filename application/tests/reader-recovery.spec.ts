@@ -75,6 +75,25 @@ async function openTestBook(page: Page, paragraphs = 80) {
   };
 }
 
+test("阅读导入的读物在内容库中显示格式和章节，避免被误认成空白文档", async ({
+  page,
+}) => {
+  const { title } = await openTestBook(page, 6);
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "内容库", exact: true })
+    .click();
+  await page.getByRole("button", { name: "卡片视图", exact: true }).click();
+  const card = page.getByRole("button", {
+    name: `打开内容：${title}`,
+    exact: true,
+  });
+  await expect(card.locator(".publication-preview")).toContainText("Markdown");
+  await expect(card).toContainText("第一章");
+  await expect(card).toContainText("导入副本");
+  await expect(card).not.toContainText("空白文档");
+});
+
 test("本机偏好保存失败提示不遮挡阅读工具，也不挤动原文画布", async ({
   page,
 }, info) => {

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Artifact } from "../../../packages/core/src/model.js";
-import { catalogExcerpt } from "./content-catalog.js";
+import { catalogExcerpt, publicationLabels } from "./content-catalog.js";
 const PdfPreview = lazy(() => import("./PdfPreview.js"));
 export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
   const root = useRef<HTMLDivElement>(null);
@@ -49,7 +49,7 @@ export function ContentPreview({ artifact: a }: { artifact: Artifact }) {
       ) : c.kind === "publication" ? (
         <div className="publication-preview">
           <strong>
-            {c.format.toUpperCase()} · {c.sections.length} 节
+            {publicationLabels[c.format]} · {c.sections.length} 节
           </strong>
           {c.author && <span>{c.author}</span>}
           <p>

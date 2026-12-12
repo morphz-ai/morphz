@@ -1,3 +1,4 @@
+import { publicationLabels } from "./content-catalog.js";
 import { CollectionSearch } from "./CollectionSearch.js";
 import {
   lazy,
@@ -300,16 +301,7 @@ export function Reader(props: ReaderProps) {
         {books.map((a) => {
           const label =
             "content" in a && a.content.kind === "publication"
-              ? {
-                  epub: "EPUB",
-                  pdf: "PDF",
-                  docx: "DOCX",
-                  doc: "DOC",
-                  rtf: "RTF",
-                  html: "HTML",
-                  markdown: "Markdown",
-                  text: "TXT",
-                }[a.content.format]
+              ? publicationLabels[a.content.format]
               : ("content" in a ? a.content.kind : a.kind) === "pdf"
                 ? "PDF"
                 : "content" in a
