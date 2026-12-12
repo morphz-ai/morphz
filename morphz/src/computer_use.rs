@@ -24,6 +24,42 @@ pub(crate) use native::installed;
 #[cfg(test)]
 mod tests;
 
+// Also used by bounded job headers. Only recognized action names may be projected.
+pub(crate) const ACTIONS: &[&str] = &[
+    "status",
+    "windows",
+    "displays",
+    "launch",
+    "observe",
+    "press",
+    "show_menu",
+    "set_value",
+    "read_text",
+    "replace_text",
+    "set_scroll",
+    "click",
+    "double_click",
+    "right_click",
+    "long_press",
+    "hover",
+    "drag",
+    "scroll",
+    "horizontal_scroll",
+    "type",
+    "key",
+    "shortcut",
+    "focus",
+    "move_window",
+    "resize_window",
+    "minimize",
+    "zoom",
+    "menu_pick",
+    "menu_item",
+    "clipboard_read",
+    "clipboard_write",
+    "release",
+];
+
 pub(crate) const TOOL: &str = "computer_use";
 type Result<T> = std::result::Result<T, PermissionError>;
 
@@ -136,7 +172,9 @@ pub(crate) fn surface(tool: &str, request: &Value) -> Option<String> {
             .filter(|s| window_key(s))
             .map(str::to_owned),
         crate::host_tools::BROWSER_USE
-            if request["command"]["type"] == "snapshot" && request.get("frame").is_none() =>
+            if request["command"]["type"] == "snapshot"
+                && request.get("frame").is_none()
+                && request["command"].get("cursor").is_none() =>
         {
             let id = request["pageId"].as_str()?;
             crate::browser_use::page_id(id).then(|| format!("tab:{id}"))
@@ -307,7 +345,7 @@ impl Tool for ComputerTool {
                 "Each window input needs window and a fresh observe frame. Verify results by observing. Never retry uncertain input, bypass denial or act during takeover. release when done."
             ).into(),
             parameters:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-                "action":{"type":"string","enum":["status","windows","displays","launch","observe","press","show_menu","set_value","read_text","replace_text","set_scroll","click","double_click","right_click","long_press","hover","drag","scroll","horizontal_scroll","type","key","shortcut","focus","move_window","resize_window","minimize","zoom","menu_pick","menu_item","clipboard_read","clipboard_write","release"]},
+                "action":{"type":"string","enum":ACTIONS},
                 "window":{"type":"string"},"frame":{"type":"string"},"element":{"type":"string"},
                 "after":{"type":"string"},"cursor":{"type":"string"},"text":{"type":"string"},
                 "bundle_id":{"type":"string"},

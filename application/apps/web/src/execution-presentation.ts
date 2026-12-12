@@ -241,9 +241,77 @@ export function executionJobPresentation(
   const fallback = executionPresentation(job.tool_name, job.request, state);
   return {
     ...fallback,
-    title: text(job.annotation?.intent) || fallback.title,
+    title:
+      text(job.annotation?.intent) ||
+      interactionTitle(job.tool_name, job.interaction_action) ||
+      fallback.title,
     result: job.result_event_id ? text(job.annotation?.result) || null : null,
   };
+}
+
+// These labels describe the requested action only. Paths, form values,
+// clipboard contents and page addresses stay out of the activity list.
+const tabActions = new Map(
+  Object.entries({
+    open: "打开任务页",
+    pages: "查看任务页列表",
+    claim: "接手标签页",
+    navigate: "访问网页",
+    snapshot: "查看网页内容",
+    frames: "查看内嵌页面",
+    wait: "等待网页内容",
+    close: "关闭任务页",
+    fill: "填写表单",
+    click: "点击网页控件",
+    key: "在网页按键",
+    scroll: "滚动网页",
+    drag: "拖动网页元素",
+    file: "核对下载状态",
+    download: "下载文件",
+    upload: "上传文件",
+    collect: "读取网页文件",
+  }),
+);
+const windowActions = new Map(
+  Object.entries({
+    status: "检查电脑权限",
+    windows: "查看窗口列表",
+    displays: "查看显示器",
+    launch: "打开应用",
+    observe: "查看窗口内容",
+    press: "按下控件",
+    show_menu: "打开控件菜单",
+    set_value: "填写内容",
+    read_text: "读取文字",
+    replace_text: "修改文字",
+    set_scroll: "调整滚动位置",
+    click: "点击",
+    double_click: "双击",
+    right_click: "右键点击",
+    long_press: "长按",
+    hover: "移动指针",
+    drag: "拖动",
+    scroll: "滚动",
+    horizontal_scroll: "横向滚动",
+    type: "输入文字",
+    key: "按键",
+    shortcut: "使用快捷键",
+    focus: "切换到窗口",
+    move_window: "移动窗口",
+    resize_window: "调整窗口大小",
+    minimize: "最小化窗口",
+    zoom: "缩放窗口",
+    menu_pick: "选择应用菜单项",
+    menu_item: "选择菜单项",
+    clipboard_read: "读取剪贴板",
+    clipboard_write: "写入剪贴板",
+    release: "交还窗口",
+  }),
+);
+function interactionTitle(tool: string, action?: string) {
+  if (!action) return;
+  if (tool === "browser_use") return tabActions.get(action);
+  if (tool === "computer_use") return windowActions.get(action);
 }
 
 /** Describe the observed request, not an invented outcome or a model summary.
@@ -254,6 +322,17 @@ export function executionPresentation(
   state: Workspace,
 ): { title: string; detail: string } {
   const args = record(request);
+  if (tool === "browser_use" || tool === "computer_use") {
+    const tab = tool === "browser_use";
+    return {
+      title:
+        interactionTitle(
+          tool,
+          text(tab ? record(args.command).type : args.action),
+        ) || (tab ? "操作浏览器" : "操作电脑"),
+      detail: "",
+    };
+  }
   if (tool === "terminal") {
     const action = text(args.action);
     const title =

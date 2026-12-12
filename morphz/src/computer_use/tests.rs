@@ -26,6 +26,7 @@ fn operator_surface_is_derived_only_from_the_observed_driver() {
         json!({"pageId":WINDOW}),
         json!({"pageId":format!("tab:{tab}")}),
         json!({"command":{"type":"click"}}),
+        json!({"command":{"type":"snapshot","cursor":"later"}}),
         json!({"frame":"other"}),
     ] {
         let mut v = page.clone();

@@ -20,6 +20,8 @@ import {
   ComputerViewer,
   connectViewer,
   nextSurface,
+  showSources,
+  tileIdentity,
   type ComputerSource,
   type ViewerState,
 } from "./features/execution/computer-viewer.js";
@@ -30,8 +32,12 @@ import type { WorkspaceClient } from "./client.js";
 import { useObservedRead } from "./useObservedRead.js";
 
 const pictures = new EventTarget();
-export function showComputer(source: ComputerSource) {
-  pictures.dispatchEvent(new CustomEvent("view", { detail: source }));
+export function showComputer(source: ComputerSource | ComputerSource[]) {
+  pictures.dispatchEvent(
+    new CustomEvent("view", {
+      detail: Array.isArray(source) ? source : [source],
+    }),
+  );
 }
 
 type PictureBrowser = Window & {
@@ -39,7 +45,7 @@ type PictureBrowser = Window & {
     requestWindow(options: { width: number; height: number }): Promise<Window>;
   };
 };
-async function floatingWindow() {
+async function floatingWindow(multiple: boolean) {
   let child: Window | null | undefined;
   try {
     const arm = window.morphzDesktop?.armComputerPicture;
@@ -47,7 +53,9 @@ async function floatingWindow() {
       ? window.open("about:blank", await arm(), "popup")
       : await (
           window as PictureBrowser
-        ).documentPictureInPicture?.requestWindow({ width: 480, height: 360 });
+        ).documentPictureInPicture?.requestWindow(
+          multiple ? { width: 840, height: 620 } : { width: 480, height: 360 },
+        );
     if (!child) return null;
     const doc = child.document;
     doc.title = "Morphz";
@@ -152,6 +160,9 @@ export function ComputerStage({
   client?: ObservationClient;
 }) {
   const [sources, setSources] = useState<ComputerSource[]>([]);
+  const [pinnedThreads, setPinnedThreads] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [external, setExternal] = useState<Window | null>(null);
   const [solo, setSolo] = useState<string>();
   const [full, setFull] = useState<string>();
@@ -160,9 +171,11 @@ export function ComputerStage({
   useEffect(() => {
     let live = true;
     const open = async (event: Event) => {
-      const source = (event as CustomEvent<ComputerSource>).detail;
+      const requested = (event as CustomEvent<ComputerSource[]>).detail;
+      const source = requested[0];
+      if (!source) return;
       if (!popup.current) {
-        popup.current = floatingWindow();
+        popup.current = floatingWindow(requested.length > 1);
         const picture = await popup.current;
         if (!live) {
           picture?.close();
@@ -175,6 +188,7 @@ export function ComputerStage({
             if (!live) return;
             popup.current = null;
             setSources([]);
+            setPinnedThreads(new Set());
             setExternal(null);
             setSolo(undefined);
             setFull(undefined);
@@ -187,14 +201,9 @@ export function ComputerStage({
       setSolo(undefined);
       setFull(undefined);
       setReveal(source);
-      setSources((prev) => {
-        const existing = prev.find((s) => s.thread === source.thread);
-        if (existing) {
-          if (existing.jobId === source.jobId) return prev;
-          return prev.map((item) => (item === existing ? source : item));
-        }
-        return [...prev, source];
-      });
+      if (requested.length > 1)
+        setPinnedThreads((prev) => new Set(prev).add(source.thread));
+      setSources((prev) => showSources(prev, requested));
     };
     pictures.addEventListener("view", open);
     return () => {
@@ -232,7 +241,7 @@ export function ComputerStage({
     const stage = position.current;
     if (!stage || !reveal || solo) return;
     const target = stage.children[
-      sources.findIndex((s) => s.thread === reveal.thread)
+      sources.findIndex((s) => tileIdentity(s) === tileIdentity(reveal))
     ] as HTMLElement | undefined;
     if (!target) return;
     if (target.offsetTop < stage.scrollTop) stage.scrollTop = target.offsetTop;
@@ -245,6 +254,11 @@ export function ComputerStage({
   }, [reveal, solo, external]);
   if (!sources.length) return null;
   const host = external ?? window;
+  const perThread = new Map<string, number>();
+  for (const source of sources)
+    perThread.set(source.thread, (perThread.get(source.thread) ?? 0) + 1);
+  const slot = (s: ComputerSource) =>
+    perThread.get(s.thread) === 1 ? s.thread : tileIdentity(s);
   const surface = (
     <aside
       ref={position}
@@ -260,34 +274,48 @@ export function ComputerStage({
         <ComputerTile
           key={source.jobId}
           client={client}
+          pinned={
+            pinnedThreads.has(source.thread) ||
+            (perThread.get(source.thread) ?? 0) > 1
+          }
           follow={(next) =>
-            setSources((items) => items.map((v) => (v === source ? next : v)))
+            setSources((items) =>
+              items.some(
+                (v) => v !== source && tileIdentity(v) === tileIdentity(next),
+              )
+                ? items
+                : items.map((v) => (v === source ? next : v)),
+            )
           }
           identity={identity}
           source={source}
           host={host}
           hidden={
-            full ? full !== source.thread : !!solo && solo !== source.thread
+            full ? full !== slot(source) : !!solo && solo !== slot(source)
           }
           thumbnail={!solo && !full && sources.length > 1}
           fullscreen={!!full}
           toggleFullscreen={() => {
             if (full) return setFull(undefined);
-            setFull(source.thread);
+            setFull(slot(source));
             // iPhone and some document-PiP hosts only allow filling the view.
             if (doc.fullscreenEnabled && !doc.fullscreenElement)
               void position.current?.requestFullscreen().catch(() => {});
           }}
           expand={
             !full && sources.length > 1
-              ? () => setSolo(solo ? undefined : source.thread)
+              ? () => setSolo(solo ? undefined : slot(source))
               : undefined
           }
           expanded={!!solo}
           close={() => {
-            setSources((items) =>
-              items.filter((item) => item.thread !== source.thread),
-            );
+            setSources((items) => items.filter((item) => item !== source));
+            if (perThread.get(source.thread) === 1)
+              setPinnedThreads((prev) => {
+                const next = new Set(prev);
+                next.delete(source.thread);
+                return next;
+              });
             setSolo(undefined);
             setFull(undefined);
             setReveal(undefined);
@@ -307,6 +335,7 @@ export function ComputerStage({
 function ComputerTile({
   identity,
   client,
+  pinned,
   follow,
   source,
   host,
@@ -320,6 +349,7 @@ function ComputerTile({
 }: {
   identity: string;
   client?: ObservationClient;
+  pinned: boolean;
   follow: (source: ComputerSource) => void;
   source: ComputerSource;
   host: Window;
@@ -392,6 +422,7 @@ function ComputerTile({
     enabled:
       !!client?.online &&
       !!source.observed?.computer_surface &&
+      (!pinned || !!error) &&
       !hidden &&
       !mine &&
       !busy &&
@@ -402,7 +433,7 @@ function ComputerTile({
     invalidation: "coalesce",
     read: (signal) => client!.executionSnapshot(source.scope, signal),
     publish: (snapshot) => {
-      const next = nextSurface(source, snapshot.jobs, !!error);
+      const next = nextSurface(source, snapshot.jobs, !!error, pinned);
       if (next) follow(next);
     },
     failed: () => {}, // Keep the bound stream. Never guess a replacement.

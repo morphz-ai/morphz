@@ -11,6 +11,7 @@ import type {
 } from "../../../../../packages/core/src/execution.js";
 import { applicationCall } from "../../application-transport.js";
 import { ComputerPeer } from "./computer-peer.js";
+import { executionJobsInReadingOrder } from "../../execution-presentation.js";
 
 export type ComputerSource = {
   jobId: string;
@@ -24,6 +25,7 @@ export type ComputerSource = {
     | "target_id"
     | "created_at"
     | "computer_surface"
+    | "computer_tab"
     | "tool_name"
   >;
 };
@@ -42,17 +44,45 @@ function observation(job: Job) {
   if (action === "observe" || action === "release") return action;
 }
 export function activeWindowJob(jobs: Job[]) {
-  let last: Job | undefined;
-  for (const job of jobs) {
+  const retired = new Set<string>();
+  for (const job of executionJobsInReadingOrder(jobs)) {
+    if (job.status !== "succeeded" || job.cancel_requested_at) continue;
     if (
-      !observation(job) ||
-      job.status !== "succeeded" ||
-      job.cancel_requested_at
+      job.computer_tab &&
+      (job.interaction_action === "close" ||
+        job.interaction_action === "navigate")
+    ) {
+      retired.add(job.computer_tab);
+    }
+    const action = observation(job);
+    if (!action || (job.computer_tab && retired.has(job.computer_tab)))
+      continue;
+    return action === "release" ? undefined : job;
+  }
+}
+
+/** Only the already loaded, authorized activity page. Never list the browser profile. */
+export function siblingTabs(current: Job, jobs: Job[]) {
+  if (observation(current) !== "tab" || !current.computer_tab) return [];
+  const seen = new Set<string>();
+  const result: Job[] = [];
+  for (const j of executionJobsInReadingOrder(jobs)) {
+    const page = j.computer_tab;
+    if (
+      !page ||
+      seen.has(page) ||
+      j.status !== "succeeded" ||
+      j.cancel_requested_at ||
+      j.thread_id !== current.thread_id ||
+      j.session_id !== current.session_id ||
+      j.target_id !== current.target_id ||
+      j.context_id !== current.context_id
     )
       continue;
-    if (!last || job.created_at > last.created_at) last = job;
+    seen.add(page);
+    if (observation(j) === "tab" && j.computer_surface) result.push(j);
   }
-  return last && observation(last) !== "release" ? last : undefined;
+  return result;
 }
 
 export function observedSurface({
@@ -61,6 +91,7 @@ export function observedSurface({
   target_id,
   created_at,
   computer_surface,
+  computer_tab,
   tool_name,
 }: Job) {
   return {
@@ -69,13 +100,46 @@ export function observedSurface({
     target_id,
     created_at,
     computer_surface,
+    computer_tab,
     tool_name,
   };
 }
 
+export function tileIdentity(source: ComputerSource) {
+  const route = source.observed;
+  return JSON.stringify([
+    source.thread,
+    route?.session_id,
+    route?.context_id,
+    route?.target_id,
+    route?.computer_tab,
+  ]);
+}
+
+// Keep existing connections, including human leases, when adding peer tabs.
+export function showSources(
+  current: ComputerSource[],
+  requested: ComputerSource[],
+) {
+  const result = [...current];
+  const existing = new Set(result.map(tileIdentity));
+  for (const source of requested) {
+    const key = tileIdentity(source);
+    if (existing.has(key)) continue;
+    existing.add(key);
+    result.push(source);
+  }
+  return result;
+}
+
 // Follow only verifiable observations in the already selected route. The
 // server independently resolves every new job and checks the original actor.
-export function nextSurface(source: ComputerSource, jobs: Job[], lost = false) {
+export function nextSurface(
+  source: ComputerSource,
+  jobs: Job[],
+  lost = false,
+  pinned = false,
+) {
   const prev = source.observed;
   if (!prev?.computer_surface) return;
   const job = activeWindowJob(
@@ -84,6 +148,7 @@ export function nextSurface(source: ComputerSource, jobs: Job[], lost = false) {
         j.session_id === prev.session_id &&
         j.context_id === prev.context_id &&
         j.target_id === prev.target_id &&
+        (!pinned || j.computer_tab === prev.computer_tab) &&
         j.thread_id === source.thread,
     ),
   );

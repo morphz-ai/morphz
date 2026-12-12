@@ -71,6 +71,12 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  /* Balance the third page without reordering tiles during a takeover. */
+  @container (671px <= width < 1007px) {
+    .computer-stage[data-multiple="true"][data-count="3"] > .computer-tile:last-child {
+      grid-column: 1 / -1;
+    }
+  }
   .computer-stage[data-external="false"][data-multiple="true"]:has(
       > :nth-child(5)
     ) {

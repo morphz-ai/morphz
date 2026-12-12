@@ -30,13 +30,23 @@ const cli = (...args) =>
   execFileSync(binary, ["browser", ...args], { encoding: "utf8", env }).trim();
 const content = Buffer.from("month,total\n12,126\n" + "23,445\n".repeat(16032));
 const remote = process.env.MZ_REMOTE === "1";
-const throughUI = process.env.MZ_VIEW_TAB === "ui";
+const parallel = process.env.MZ_VIEW_TAB === "parallel";
+const throughUI = parallel || process.env.MZ_VIEW_TAB === "ui";
 const view = throughUI || process.env.MZ_VIEW_TAB === "1";
 const marker = "MZ_EXTENSION_MAC";
 let round;
 const sales = remote ? salesFixture(content, approved) : null;
 let hits = 0;
 const server = createServer((req, res) => {
+  if (parallel && /^\/task-[123]$/.test(req.url)) {
+    res.setHeader("content-type", "text/html;charset=UTF-8");
+    const n = Number(req.url.at(-1));
+    const region = ["华北", "华东", "华南"][n - 1];
+    return res.end(`<title>${region} · 订单核对</title>
+      <style>body{margin:9%;font:22px system-ui;color:#16374a;background:#f7fafb}h1{font-size:38px}input{width:100%;padding:20px;font-size:24px}b{color:#04778d}</style>
+      销售月报 / 十二月 <h1>${region} · 订单核对</h1>
+      <p>待确认 <b>${36 + n * 5}</b> 份</p><input aria-label="备注" placeholder="填写核对结果">`);
+  }
   if (sales) return sales.respond(req, res);
   if (req.url === "/report.csv") {
     hits++;
@@ -130,6 +140,32 @@ try {
         console.log("step", stage, JSON.stringify(r)?.slice(0, 157));
         if (stage > 0 && (!r || r.unknown || r.rejected))
           return { text: "MZ_MAC_STOP" };
+        if (parallel) {
+          if (stage === 6) return { text: "MZ_MAC_DONE" };
+          if (stage === 5) {
+            round = fixture.requests.length;
+            fixture.hold(marker);
+          }
+          const opening = stage % 2 === 0;
+          const path = "/task-" + (Math.floor(stage / 2) + 1);
+          stage++;
+          return {
+            name: "browser_use",
+            arguments: {
+              site,
+              purpose: "核对各区订单",
+              mode: "interact",
+              ...(opening
+                ? { command: { type: "open", url: site + path } }
+                : {
+                    pageId: r.page.pageId,
+                    epoch: r.page.epoch,
+                    profile: r.profile,
+                    command: { type: "snapshot" },
+                  }),
+            },
+          };
+        }
         if (sales) {
           if (view && stage === 13) {
             round = fixture.requests.length;
@@ -324,10 +360,14 @@ try {
     const observed = list.jobs.find((j) => j.id === job.id);
     assert.equal(observed?.computer_action, "tab");
     assert.match(observed.computer_surface, /^[0-9a-f]{64}$/);
+    assert.match(observed.computer_tab, /^[0-9a-f]{64}$/);
     if (throughUI) {
       await front.getByText(marker, { exact: true }).last().click();
       await front
-        .getByRole("button", { name: "查看任务页", exact: true })
+        .getByRole("button", {
+          name: parallel ? "并排查看 3 页" : "查看任务页",
+          exact: true,
+        })
         .first()
         .click({ timeout: 8000 });
       // Chromium may open a separate document picture-in-picture window.
@@ -336,7 +376,7 @@ try {
         .poll(
           async () => {
             for (const page of context.pages()) {
-              const candidate = page.locator(".computer-tile");
+              const candidate = page.locator(".computer-tile").first();
               if (await candidate.isVisible()) tile = candidate;
             }
             return !!tile;
@@ -345,8 +385,66 @@ try {
         )
         .toBe(true);
       await tile.locator("img").waitFor({ timeout: 9500 });
+      const tiles = tile.page().locator(".computer-tile");
+      if (parallel) {
+        await expect(tiles).toHaveCount(3);
+        for (const region of ["华北", "华东", "华南"]) {
+          await tiles
+            .filter({ hasText: region })
+            .locator("img")
+            .waitFor({ timeout: 6500 });
+        }
+        tile = tiles.filter({ hasText: "华东" });
+      }
       await tile.getByRole("button", { name: "接管", exact: true }).click();
       await tile.getByText("由我控制").waitFor({ timeout: 9000 });
+      if (parallel) {
+        assert.equal(await tiles.getByText("由 Agent 控制").count(), 2);
+        const task = (id) =>
+          context.pages().find((p) => p.url() === site + "/task-" + id);
+        const box = await task(2)
+          .locator("input")
+          .evaluate((input) => {
+            const rect = input.getBoundingClientRect();
+            return {
+              width: innerWidth,
+              height: innerHeight,
+              x: rect.x + rect.width / 2,
+              y: rect.y + rect.height / 2,
+            };
+          });
+        await expect(tile.getByRole("button", { name: "交还" })).toBeEnabled();
+        const img = tile.locator("img[tabindex]");
+        const rect = await img.boundingBox();
+        const scale = Math.min(
+          rect.width / box.width,
+          rect.height / box.height,
+        );
+        // Click the actual pixels and type through the operator form.
+        await img.click({
+          position: {
+            x: (rect.width - box.width * scale) / 2 + box.x * scale,
+            y: (rect.height - box.height * scale) / 2 + box.y * scale,
+          },
+        });
+        await expect
+          .poll(() => task(2).evaluate(() => document.activeElement.tagName), {
+            timeout: 5500,
+          })
+          .toBe("INPUT");
+        await tile.getByRole("textbox").fill("已核对 46 份");
+        await tile
+          .getByRole("button", { name: "输入文字", exact: true })
+          .click({ timeout: 5000 });
+        await expect(task(2).locator("input")).toHaveValue("已核对 46 份");
+        for (const n of [1, 3])
+          await expect(task(n).locator("input")).toHaveValue("");
+        await expect(tile.getByRole("button", { name: "交还" })).toBeEnabled();
+        if (process.env.MZ_EVIDENCE)
+          await tile.page().screenshot({
+            path: join(process.env.MZ_EVIDENCE, "tabs-" + engine + ".png"),
+          });
+      }
       assert.equal(
         await tile.getByRole("button", { name: "保存", exact: true }).count(),
         0,
@@ -360,6 +458,16 @@ try {
         .getByRole("button", { name: "接管", exact: true })
         .waitFor({ timeout: 9000 });
       await tile.getByRole("button", { name: "关闭画面", exact: true }).click();
+      if (parallel) {
+        await expect(tiles).toHaveCount(2);
+        await tiles.first().getByRole("button", { name: "放大画面" }).click();
+        await expect(tile.page().locator(".computer-tile:visible")).toHaveCount(
+          1,
+        );
+        await tiles.first().getByRole("button", { name: "缩小画面" }).click();
+        await tiles.first().getByRole("button", { name: "关闭画面" }).click();
+        await tiles.first().getByRole("button", { name: "关闭画面" }).click();
+      }
       console.log(
         "PASS visible human controls from the original message to the paired task tab",
       );
@@ -412,7 +520,7 @@ try {
   );
   assert.equal(
     rows().filter((r) => r.status === "succeeded").length,
-    sales ? sales.verify() : 5,
+    parallel ? 6 : sales ? sales.verify() : 5,
   );
   if (remote) assert.ok(rows().every((row) => row.target_id === targetId));
   if (!sales) {
@@ -426,7 +534,10 @@ try {
     );
     assert.equal(hits, 1);
   }
-  assert.equal(await worker.evaluate(() => qa.calls()), view ? 1 : 0);
+  assert.equal(
+    await worker.evaluate(() => qa.calls()),
+    parallel ? 3 : view ? 1 : 0,
+  );
   await popup.bringToFront();
   await popup.locator("summary").click();
   await popup.locator("#forget").click();
@@ -438,9 +549,11 @@ try {
   console.log(
     "PASS",
     engine,
-    remote
-      ? "real native Edge, verified document revision"
-      : "local, multipacket CSV roundtrip",
+    parallel
+      ? "three page views on the same thread"
+      : remote
+        ? "real native Edge, verified document revision"
+        : "local, multipacket CSV roundtrip",
     view ? "on-demand tab view, unpair" : "zero debugger, unpair",
   );
 } catch (err) {

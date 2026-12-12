@@ -97,6 +97,8 @@ export const jobSchema = z.object({
   command_preview: z.string().nullable().optional(),
   computer_action: z.enum(["observe","release","tab"]).optional(),
   computer_surface: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  computer_tab: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  interaction_action: z.string().regex(/^[a-z_]{1,32}$/).optional(),
   result_event_id: z.string().nullable().default(null),
   approval_ref: z.string().nullable().optional(),
   /** Runtime-verified display metadata; actual Job facts remain unchanged. */

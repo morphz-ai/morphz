@@ -7,6 +7,8 @@ import {
   activeWindowJob,
   nextSurface,
   observedSurface,
+  showSources,
+  siblingTabs,
   windowPoint,
   type ComputerSource,
   type ViewerState,
@@ -161,6 +163,55 @@ test("tab and window previews follow a single authenticated task without changin
     jobId: "win",
     observed: observedSurface(window),
   };
+  const first = { ...tab, computer_tab: "d".repeat(64) };
+  const second = {
+    ...first,
+    id: "two",
+    computer_tab: "e".repeat(64),
+    computer_surface: "f".repeat(64),
+  };
+  const old = { ...first, id: "prior", created_at: "2026-12-13T00:00:00Z" };
+  const visible = [
+    first,
+    second,
+    old,
+    { ...second, id: "x", computer_tab: "0".repeat(64), target_id: "another" },
+  ];
+  assert.deepEqual(
+    new Set(siblingTabs(first, visible).map((j) => j.id)),
+    new Set(["tab", "two"]),
+  );
+  for (const interaction_action of ["navigate", "close"]) {
+    const retired = {
+      ...first,
+      id: "closed",
+      interaction_action,
+      computer_action: undefined,
+      computer_surface: undefined,
+      created_at: "2026-12-13T00:00:04Z",
+    };
+    assert.equal(activeWindowJob([old, first, retired]), undefined);
+    assert.deepEqual(siblingTabs(second, [...visible, retired]), [second]);
+  }
+  const sources = [first, second].map((j) => ({
+    ...initial,
+    jobId: j.id,
+    observed: observedSurface(j),
+  }));
+  assert.ok(sources[0] && sources[1]);
+  const tiles = showSources([sources[1]], sources);
+  assert.equal(tiles.length, 2);
+  assert.equal(tiles[0], sources[1]);
+  assert.equal(showSources(tiles, [sources[0]]).length, 2);
+  assert.equal(
+    nextSurface(
+      sources[0],
+      [{ ...second, created_at: "2026-12-13T00:00:03Z" }],
+      true,
+      true,
+    ),
+    undefined,
+  );
   assert.equal(activeWindowJob([window, tab]), tab);
   assert.equal(nextSurface(initial, [tab])?.jobId, "tab");
   const watching = nextSurface(initial, [tab])!;

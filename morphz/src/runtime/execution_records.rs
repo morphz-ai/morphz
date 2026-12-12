@@ -486,11 +486,6 @@ impl MorphzRuntime {
             ) {
                 continue;
             }
-            if tool_name == crate::host_tools::BROWSER_USE
-                && crate::browser_edge::is_browser_edge(&header.target_id)
-            {
-                continue;
-            }
             let request = read_bounded_job_request_cached(
                 &*self.inner.store,
                 &mut cache,
@@ -508,6 +503,14 @@ impl MorphzRuntime {
                 tool_name,
                 crate::computer_use::TOOL | crate::host_tools::BROWSER_USE
             ) {
+                header.interaction_action =
+                    interaction_action(tool_name, request).map(str::to_owned);
+                if crate::browser_edge::is_browser_edge(&header.target_id) {
+                    continue;
+                }
+                if tool_name == crate::host_tools::BROWSER_USE {
+                    header.computer_tab = observed_tab_key(request);
+                }
                 if let Some(surface) = crate::computer_use::surface(tool_name, request) {
                     use sha2::{Digest, Sha256};
                     header.computer_action = Some(
@@ -605,6 +608,36 @@ async fn read_bounded_job_request_cached(
     };
     cache.insert(job_id.to_owned(), request.clone());
     Ok(request)
+}
+
+fn interaction_action(tool: &str, request: &Value) -> Option<&'static str> {
+    let (name, allowed) = match tool {
+        crate::host_tools::BROWSER_USE => (
+            request["command"]["type"].as_str()?,
+            crate::browser_use::ACTIONS,
+        ),
+        crate::computer_use::TOOL => (request["action"].as_str()?, crate::computer_use::ACTIONS),
+        _ => return None,
+    };
+    allowed.iter().copied().find(|&action| action == name)
+}
+
+// The tab is stable across navigation, the displayed document is not.
+// Retire prior observations on close or navigation until a fresh capture.
+fn observed_tab_key(request: &Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if request.get("frame").is_some()
+        || request["command"].get("cursor").is_some()
+        || !matches!(
+            request["command"]["type"].as_str()?,
+            "snapshot" | "navigate" | "close"
+        )
+    {
+        return None;
+    }
+    let id = request["pageId"].as_str()?;
+    crate::browser_use::page_id(id)
+        .then(|| format!("{:x}", Sha256::digest(format!("tab:{id}").as_bytes())))
 }
 
 fn extract_job_command_text<'a>(tool_name: &str, request: &'a Value) -> Option<&'a str> {
@@ -876,6 +909,33 @@ mod tests {
                 tool_calls: Vec::new(),
             })
         }
+    }
+
+    #[test]
+    fn tab_header_groups_observations_without_disclosing_input_or_control_handles() {
+        let id = "b1b4ece3-9ed1-4be8-bfcb-6901967ac3d9";
+        let mut req = serde_json::json!({"pageId":id,"command":{"type":"snapshot"},"epoch":"v1"});
+        let k = super::observed_tab_key(&req).unwrap();
+        assert_eq!(k.len(), 64);
+        assert!(!k.contains(id));
+        req["epoch"] = "v2".into();
+        assert_eq!(super::observed_tab_key(&req), Some(k.clone()));
+        for name in ["navigate", "close"] {
+            req["command"]["type"] = name.into();
+            assert_eq!(super::observed_tab_key(&req), Some(k.clone()));
+        }
+        req["command"]["type"] = "fill".into();
+        assert!(super::observed_tab_key(&req).is_none());
+        assert_eq!(
+            super::interaction_action(crate::host_tools::BROWSER_USE, &req),
+            Some("fill")
+        );
+        req["command"]["type"] = "private".into();
+        assert!(super::interaction_action(crate::host_tools::BROWSER_USE, &req).is_none());
+        assert!(super::interaction_action(crate::computer_use::TOOL, &req).is_none());
+        req["command"]["type"] = "snapshot".into();
+        req["frame"] = "child".into();
+        assert!(super::observed_tab_key(&req).is_none());
     }
 
     #[test]

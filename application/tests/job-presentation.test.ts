@@ -35,6 +35,46 @@ function freeze<T>(value: T): T {
   return value;
 }
 const state = freeze(initialWorkspace(stamp));
+
+test("operator steps use safe labels for a header or a live argument, with no copied input", () => {
+  for (const [tool, action, label] of [
+    ["browser_use", "fill", "填写表单"],
+    ["computer_use", "clipboard_read", "读取剪贴板"],
+  ]) {
+    const header = job({
+      tool_name: tool,
+      interaction_action: action,
+      request: undefined,
+    });
+    assert.equal(executionJobPresentation(header, state).title, label);
+    const request = {
+      action,
+      command: { type: action },
+      path: "not for display",
+      text: "not for display",
+    };
+    const result = executionJobPresentation(
+      job({ tool_name: tool, request }),
+      state,
+    );
+    assert.equal(result.title, label);
+    assert.equal(result.detail, "");
+    assert.equal(
+      executionJobPresentation(
+        { ...header, annotation: { intent: "意图" } },
+        state,
+      ).title,
+      "意图",
+    );
+  }
+  assert.equal(
+    executionJobPresentation(
+      job({ tool_name: "browser_use", interaction_action: "constructor" }),
+      state,
+    ).title,
+    "操作浏览器",
+  );
+});
 const live = (tool: Tool, workspace: Workspace = state) => {
   const before = structuredClone(tool),
     result = liveToolPresentation(freeze(tool), workspace);

@@ -1,10 +1,14 @@
-import { MonitorPlay, PanelsTopLeft } from "lucide-react";
+import { Columns2, MonitorPlay, PanelsTopLeft } from "lucide-react";
 import type { ExecutionReadScope } from "../../../../../packages/core/src/execution.js";
 import { Button } from "../../components/ui/index.js";
 import { showComputer } from "../../ComputerView.js";
 import { executionTargetLabel } from "../../execution-target.js";
 import type { ExecutionThreadGroup } from "../../execution-thread-groups.js";
-import { activeWindowJob, observedSurface } from "./computer-viewer.js";
+import {
+  activeWindowJob,
+  observedSurface,
+  siblingTabs,
+} from "./computer-viewer.js";
 
 export function ComputerViewButton({
   group,
@@ -27,32 +31,49 @@ export function ComputerViewButton({
   if (!job || job.thread_id !== thread.id) return null;
   const browser = job.tool_name === "browser_use";
   const Icon = browser ? PanelsTopLeft : MonitorPlay;
+  const tabs = siblingTabs(job, group.jobs);
+  const source = (entry: (typeof group.jobs)[number]) => ({
+    scope: {
+      ...scope,
+      threadId: thread.id,
+      jobCursor: undefined,
+      approvalCursor: undefined,
+    },
+    jobId: entry.id,
+    observed: observedSurface(entry),
+    thread: thread.id,
+    target:
+      executionTargetLabel(entry.execution_target ?? thread.executionTarget) ||
+      "执行节点",
+  });
   return (
-    <Button
-      variant="ghost"
-      className="computer-open"
-      disabled={disabled}
-      onClick={() => {
-        showComputer({
-          scope: {
-            ...scope,
-            threadId: thread.id,
-            jobCursor: undefined,
-            approvalCursor: undefined,
-          },
-          jobId: job.id,
-          observed: observedSurface(job),
-          thread: thread.id,
-          target:
-            executionTargetLabel(
-              job.execution_target ?? thread.executionTarget,
-            ) || "执行节点",
-        });
-        onOpen?.();
-      }}
-    >
-      <Icon size={16} aria-hidden="true" />
-      {browser ? "查看任务页" : "查看电脑画面"}
-    </Button>
+    <>
+      <Button
+        variant="ghost"
+        className="computer-open"
+        disabled={disabled}
+        onClick={() => {
+          showComputer(source(job));
+          onOpen?.();
+        }}
+      >
+        <Icon size={16} aria-hidden="true" />
+        {browser ? "查看任务页" : "查看电脑画面"}
+      </Button>
+      {tabs.length > 1 && (
+        <Button
+          variant="ghost"
+          className="computer-open"
+          disabled={disabled}
+          onClick={() => {
+            showComputer(tabs.map(source));
+            onOpen?.();
+          }}
+        >
+          <Columns2 size={16} aria-hidden="true" />
+          并排查看 {tabs.length} 页
+        </Button>
+      )}
+    </>
   );
 }

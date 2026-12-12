@@ -4182,7 +4182,7 @@ export class ApplicationSession {
         z.object({
           pageId: z.uuid(),
           frame: z.undefined().optional(),
-          command: z.object({ type: z.literal("snapshot") }),
+          command: z.object({ type: z.literal("snapshot"), cursor: z.undefined().optional() }),
         }).safeParse(job.request).success;
       if (
         job.status !== "succeeded" ||

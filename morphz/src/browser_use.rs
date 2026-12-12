@@ -13,6 +13,12 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 pub(crate) mod native;
 
+// Also used by bounded job headers. Only recognized action names may be projected.
+pub(crate) const ACTIONS: &[&str] = &[
+    "open", "pages", "claim", "frames", "navigate", "snapshot", "click", "fill", "scroll", "drag",
+    "key", "wait", "download", "collect", "upload", "file", "close",
+];
+
 pub(crate) struct BrowserTool(pub(crate) Arc<PermissionBroker>);
 type Result<T> = std::result::Result<T, PermissionError>;
 
@@ -153,7 +159,7 @@ impl Tool for BrowserTool {
               "pageId":{"type":"string"},"epoch":{"type":"string"},"frame":{"type":"string"},"precise":{"type":"boolean"},
               "approvalScope":{"enum":["once","thread","objective","session"]},
               "command":{"type":"object","required":["type"],"additionalProperties":false,"properties":{
-               "type":{"enum":["open","pages","claim","frames","navigate","snapshot","click","fill","scroll","drag","key","wait","download","collect","upload","file","close"]},
+               "type":{"enum":ACTIONS},
                "handoff":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"},"url":{"type":"string"},"key":{"enum":["Enter","Escape","Tab","Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]},
                "timeoutMs":{"type":"integer"},"content":{"enum":["controls","text","all"]},"limit":{"type":"integer"},"cursor":{"type":"string"},
                "snapshotId":{"type":"string"},"ref":{"type":"string"},"value":{"type":"string"},"toRef":{"type":"string"},"file":{"type":"string"},"version":{"type":"string"}
