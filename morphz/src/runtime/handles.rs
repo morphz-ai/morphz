@@ -864,12 +864,31 @@ impl SessionHandle {
                 return Err(error);
             }
         };
+        // A conditional interrupt may become a parallel input under the
+        // store lock. Report the committed route, not the caller's intent.
+        let committed_mode = |accepted: &Event| {
+            if accepted
+                .payload
+                .get("dispatch_mode")
+                .and_then(serde_json::Value::as_str)
+                == Some(MessageDispatchMode::Parallel.as_str())
+            {
+                MessageDispatchMode::Parallel
+            } else {
+                dispatch_mode
+            }
+        };
         match claim {
             MessageClaim::Existing {
                 event_id: existing_event_id,
             } => {
                 self.runtime.inner.observability.discard_turn(&event_id);
                 discard_message_attachments(prepared_attachments, &event_id).await;
+                let dispatch_mode = if crate::session_io::interruption::handle(&event).is_some() {
+                    committed_mode(&self.io_input_event(&existing_event_id).await?)
+                } else {
+                    dispatch_mode
+                };
                 Ok(MessageReceipt {
                     event_id: existing_event_id,
                     client_message_id,
@@ -956,6 +975,7 @@ impl SessionHandle {
                 )))
             }
             MessageClaim::Accepted { event, interrupted } => {
+                let dispatch_mode = committed_mode(&event);
                 if let Err(error) = prepared_attachments.commit().await {
                     // The immutable Event owns the Event-specific links now.
                     // Startup reconciliation can safely remove a leftover
@@ -995,9 +1015,7 @@ impl SessionHandle {
                     if let Some(reply_id) = interrupted.reply_event_id.as_deref() {
                         if let Err(error) = async {
                             let reply = self.io_input_event(reply_id).await?;
-                            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
-                                self.runtime.inner.bus.dispatch_persisted(reply).await?,
-                            )
+                            self.runtime.inner.bus.dispatch_persisted(reply).await
                         }
                         .await
                         {

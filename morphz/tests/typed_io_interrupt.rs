@@ -216,6 +216,22 @@ async fn conditional_interruption_is_scoped(
         .await?;
     assert_eq!(stale.payload["dispatch_mode"], "parallel");
     assert_eq!(
+        stale.payload["session_io"]["binding"]["execution"]["dispatch_mode"],
+        "parallel"
+    );
+    assert_eq!(
+        stale.payload["session_io"]["request"]["activation"]["dispatch_mode"],
+        "interrupt"
+    );
+    let replay = session
+        .send_io_as_principal(
+            conditional("conditional-stale", "conditional-a1", None),
+            PRINCIPAL,
+        )
+        .await?;
+    assert_eq!(replay.id, stale.id);
+    assert_eq!(replay.payload["session_io"], stale.payload["session_io"]);
+    assert_eq!(
         store
             .get_thread_activation(&activation)
             .await?
@@ -278,6 +294,15 @@ async fn conditional_interruption_is_scoped(
         )
         .await?;
     assert_eq!(after.payload["interrupted_assistant_reply"]["text"], prefix);
+    assert_eq!(after.payload["dispatch_mode"], "parallel");
+    assert_eq!(
+        after.payload["session_io"]["binding"]["execution"]["dispatch_mode"],
+        "parallel"
+    );
+    assert_eq!(
+        after.payload["session_io"]["request"]["activation"]["dispatch_mode"],
+        "interrupt"
+    );
     let outputs = store
         .query(QueryFilter {
             session_id: Some(session.id().into()),
@@ -294,6 +319,27 @@ async fn conditional_interruption_is_scoped(
         store.get_thread(&replacement.id).await?.unwrap().lifecycle,
         ThreadLifecycle::Cancelled
     );
+    for duplicate in [false, true] {
+        let receipt = session
+            .send_as_principal_with_options(
+                "new independent turn",
+                "User",
+                PRINCIPAL,
+                Some("conditional-receipt".into()),
+                morphz::runtime::SessionMessageOptions {
+                    dispatch_mode: Some(MessageDispatchMode::Interrupt),
+                    interrupt_if_pending: Some(ConditionalInterrupt {
+                        client_message_id: "conditional-a1".into(),
+                        visible_reply: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(receipt.duplicate, duplicate);
+        assert!(!receipt.interrupted);
+        assert_eq!(receipt.dispatch_mode, MessageDispatchMode::Parallel);
+    }
     Ok(())
 }
 

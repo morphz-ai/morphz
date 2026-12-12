@@ -72,6 +72,16 @@ pub(crate) fn admit(
         event
             .payload
             .insert("dispatch_mode".into(), json!("parallel"));
+        // The transaction decides whether the requested interrupt applies.
+        // Freeze its decision without rewriting the idempotent caller request.
+        if let Some(execution) = event
+            .payload
+            .get_mut("session_io")
+            .and_then(|io| io.pointer_mut("/binding/execution"))
+            .and_then(Value::as_object_mut)
+        {
+            execution.insert("dispatch_mode".into(), json!("parallel"));
+        }
         MessageDispatchMode::Parallel
     } else {
         mode
