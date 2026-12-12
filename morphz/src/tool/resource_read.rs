@@ -279,26 +279,14 @@ impl ReadRequest {
         if input.cursor.is_some() && input.offset.is_some() {
             return Err("READ_INVALID: offset cannot override a continuation".into());
         }
-        let legacy_file_select = input.offset.is_some()
-            || input.expected_sha256.is_some()
-            || input.start_line.is_some()
-            || input.end_line.is_some()
-            || input.query.is_some()
-            || input.context_lines.is_some()
-            || input.max_matches.is_some();
-        if legacy_file_select
-            && (!matches!(reference.source.as_str(), "file" | "attachment")
-                && !reference.source.starts_with("workspace:")
-                || input.view != ReadView::Auto
-                || input.reference.is_some())
-        {
-            return Err("READ_INVALID: use file selectors only with a legacy path read".into());
-        }
         if let Some(limit) = input.limit {
             if input.select.limit.is_some() {
                 return Err("READ_INVALID: provide the limit in one place".into());
             }
             input.select.limit = Some(limit);
+        }
+        if input.has_file_selectors() && (!input.file() || !input.legacy()) {
+            return Err("READ_INVALID: use file selectors only with a legacy path read".into());
         }
         Ok(input)
     }
@@ -325,11 +313,30 @@ impl ReadRequest {
         }
     }
 
+    pub(super) fn has_file_selectors(&self) -> bool {
+        self.offset.is_some()
+            || self.expected_sha256.is_some()
+            || self.start_line.is_some()
+            || self.end_line.is_some()
+            || self.query.is_some()
+            || self.context_lines.is_some()
+            || self.max_matches.is_some()
+    }
+
     pub(super) fn legacy(&self) -> bool {
         self.path.is_some()
             && self.view == ReadView::Auto
             && self.cursor.is_none()
             && self.select.only(&["limit"]).is_ok()
+    }
+
+    pub(super) fn legacy_for(&self, kind: Format) -> bool {
+        self.legacy()
+            && (matches!(
+                kind,
+                Format::Text | Format::Json | Format::Image | Format::Unknown
+            ) || self.has_file_selectors()
+                && matches!(kind, Format::Csv | Format::Tsv | Format::Transcript))
     }
 
     pub(crate) fn file(&self) -> bool {

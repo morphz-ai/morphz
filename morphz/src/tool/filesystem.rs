@@ -351,7 +351,7 @@ impl From<super::resource_read::ReadRequest> for ReadFileArgs {
         Self {
             path: request.reference().id,
             offset: request.offset,
-            limit: request.limit,
+            limit: request.select.limit,
             expected_sha256: request.expected_sha256.clone(),
             start_line: request.start_line,
             end_line: request.end_line,
@@ -697,15 +697,9 @@ pub(crate) async fn format_read_bytes_result(
     runtime_attachment_hint: Option<&str>,
     decoders: super::resource_read::Decoders,
 ) -> Result<Box<ToolExecutionResult>, Box<dyn std::error::Error + Send + Sync>> {
-    use super::resource_read::{self, Format};
+    use super::resource_read;
     let format = resource_read::format(display_name, &data[..data.len().min(512)], None);
-    if args.request.legacy()
-        && !decoders.has(display_name, format)
-        && matches!(
-            format,
-            Format::Text | Format::Json | Format::Image | Format::Unknown
-        )
-    {
+    if args.request.legacy_for(format) && !decoders.has(display_name, format) {
         return legacy_bytes_result(
             &args.request,
             display_name,
@@ -713,6 +707,9 @@ pub(crate) async fn format_read_bytes_result(
             max_model_input_attachment_bytes,
             runtime_attachment_hint,
         );
+    }
+    if args.request.has_file_selectors() {
+        return Err("READ_INVALID: use file selectors only with a legacy path read".into());
     }
     let request = args.request.clone();
     let reference = request.reference();

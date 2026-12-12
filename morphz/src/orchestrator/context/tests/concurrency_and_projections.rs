@@ -3371,7 +3371,7 @@ async fn custom_guard_uses_exact_persisted_scope_even_when_current_thread_is_not
 }
 
 #[test]
-fn message_attachment_observation_exposes_only_the_agent_workspace_copy() {
+fn message_attachment_observation_exposes_public_reference_and_workspace_copy_only() {
     let event = Event::new(
         "message-with-docx".to_string(),
         "User-API".to_string(),
@@ -3385,6 +3385,7 @@ fn message_attachment_observation_exposes_only_the_agent_workspace_copy() {
                 "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 "size_bytes": 42,
                 "sha256": "digest",
+                "content": "private document contents must not be inlined",
                 "storage_path": "/runtime-private/message-inputs-v2/events/digest",
                 "workspace_path": "/workspace/.morphz/attachments/event/digest/report.docx"
             }]
@@ -3398,6 +3399,9 @@ fn message_attachment_observation_exposes_only_the_agent_workspace_copy() {
     assert!(rendered.contains("Please inspect this document."));
     assert!(rendered.contains("report.docx"));
     assert!(rendered.contains("/workspace/.morphz/attachments/event/digest/report.docx"));
-    assert!(rendered.contains("no document content was pre-extracted"));
+    assert!(rendered.contains("morphz://attachment/message-with-docx/attachment_digest"));
+    assert!(rendered.contains("No attachment content was pre-extracted"));
+    assert!(!rendered.contains("private document contents must not be inlined"));
+    assert!(!rendered.contains("storage_path"));
     assert!(!rendered.contains("/runtime-private/message-inputs-v2"));
 }

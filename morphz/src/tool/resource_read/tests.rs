@@ -295,6 +295,87 @@ async fn office_table_json_and_archive_views_are_structured_and_do_not_open_embe
 }
 
 #[tokio::test]
+async fn read_regression_file_selectors_are_not_lost_on_structured_files() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    let bytes = b"one,1\ntwo,2\n";
+    std::fs::write(root.path().join("table.csv"), bytes).unwrap();
+    let stale = json!({"path":"table.csv", "expected_sha256":"0".repeat(64)});
+    assert!(reader.execute_result(&stale.to_string()).await.is_err());
+    let lines = json!({"path":"table.csv","start_line":2,"expected_sha256":digest(bytes)});
+    let result = reader.execute_result(&lines.to_string()).await.unwrap();
+    assert!(result.text.contains("two,2") && !result.text.contains("one,1"));
+    std::fs::write(root.path().join("note.txt"), b"abcdef").unwrap();
+    for args in [
+        json!({"path":"note.txt","offset":1,"limit":2}),
+        json!({"path":"note.txt","select":{"limit":2}}),
+    ] {
+        let text = reader
+            .execute_result(&args.to_string())
+            .await
+            .unwrap()
+            .text
+            .clone();
+        assert!(!text.contains("def"));
+    }
+    let attachment =
+        json!({"path":"morphz://attachment/event/test","expected_sha256":"0".repeat(64)});
+    let args = crate::tool::parse_file_read_args(&attachment.to_string()).unwrap();
+    assert!(crate::tool::format_read_bytes_result(
+        &args,
+        "table.csv",
+        bytes.to_vec(),
+        4096,
+        None,
+        Decoders::default(),
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn read_regression_csv_next_can_continue_past_the_initial_seek_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    let mut data = "a\n".repeat(250_000);
+    data.push_str("b\nc\n");
+    std::fs::write(root.path().join("large.csv"), data).unwrap();
+    let first = observation(
+        &reader,
+        json!({"path":"large.csv", "view":"rows",
+        "select":{"offset":250000,"limit":1}}),
+    )
+    .await;
+    assert_eq!(first["content"]["rows"][0]["values"], json!(["b"]));
+    let second = observation(&reader, first["next"].clone()).await;
+    assert_eq!(
+        second["content"]["rows"][0],
+        json!({"row":250002,"values":["c"]})
+    );
+    assert_eq!(second["complete"], true);
+}
+
+#[tokio::test]
+async fn read_regression_sheet_implicit_coordinates_and_empty_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = tool(root.path());
+    zip_file(&root.path().join("sheet.xlsx"), &[
+        ("xl/workbook.xml","<workbook xmlns:r='urn:r'><sheets><sheet name='Data' r:id='s1'/></sheets></workbook>"),
+        ("xl/_rels/workbook.xml.rels","<Relationships><Relationship Id='s1' Target='worksheets/sheet1.xml'/></Relationships>"),
+        ("xl/worksheets/sheet1.xml","<worksheet><sheetData><row r='3'/><row><c/><c><v>9</v></c><c r='D4' t='b'><v>1</v></c><c><v>2</v></c></row></sheetData></worksheet>"),
+    ]);
+    let sheet = observation(
+        &reader,
+        json!({"path":"sheet.xlsx","view":"rows","select":{"offset":3}}),
+    )
+    .await;
+    assert_eq!(
+        sheet["content"]["rows"],
+        json!([{"row":4,"values":[null,9,null,true,2]}])
+    );
+}
+
+#[tokio::test]
 async fn large_csv_continuation_reads_only_the_next_record_window() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("large.csv");

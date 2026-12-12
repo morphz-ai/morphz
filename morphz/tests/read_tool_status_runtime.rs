@@ -82,6 +82,7 @@ enum ReadCase {
     Missing,
     PolicyDenied,
     IoFailure,
+    Directory,
     Success,
 }
 
@@ -94,8 +95,29 @@ async fn assert_read_status(case: ReadCase) {
             std::fs::write(&path, "actual file contents\n").unwrap();
             path
         }
-        ReadCase::IoFailure => temp.path().to_path_buf(),
+        ReadCase::IoFailure => temp.path().join("socket"),
+        ReadCase::Directory => {
+            let path = temp.path().join("folder");
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("entry.txt"), "fixture").unwrap();
+            path
+        }
     };
+    // Directories are now readable. Use a real existing path which cannot
+    // be opened as a file, even by a privileged CI runner.
+    #[cfg(unix)]
+    let _guard = matches!(case, ReadCase::IoFailure)
+        .then(|| std::os::unix::net::UnixListener::bind(&path).unwrap());
+    #[cfg(windows)]
+    let _guard = matches!(case, ReadCase::IoFailure).then(|| {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap()
+    });
     let mut tool_permissions = PermissionConfig {
         mode: PermissionMode::FullAccess,
         workspace_root: temp.path().to_string_lossy().into_owned(),
@@ -106,14 +128,24 @@ async fn assert_read_status(case: ReadCase) {
         tool_permissions.protected_paths = vec!["fixture.txt".into()];
     }
     let read = Arc::new(ReadFileTool::new(Arc::new(tool_permissions)));
-    let actual_output = read
+    let actual = read
         .execute_result(&json!({"path": path}).to_string())
-        .await
-        .unwrap();
-    let expected_text = actual_output.text;
-    let expected_status = if matches!(case, ReadCase::Success) {
+        .await;
+    let expected_text = if matches!(case, ReadCase::IoFailure) {
+        let error = actual.err().expect("opening the fixture must fail");
+        assert!(!error.to_string().is_empty());
+        format!("Tool execution failed: {error}")
+    } else {
+        actual.unwrap().text
+    };
+    let expected_status = if matches!(case, ReadCase::Directory) {
+        assert_directory(&expected_text);
+        "success"
+    } else if matches!(case, ReadCase::Success) {
         assert!(expected_text.ends_with("\nactual file contents\n"));
         "success"
+    } else if matches!(case, ReadCase::IoFailure) {
+        "error"
     } else {
         assert!(
             expected_text.starts_with("System error:"),
@@ -122,8 +154,7 @@ async fn assert_read_status(case: ReadCase) {
         let cause = match case {
             ReadCase::Missing => "does not exist",
             ReadCase::PolicyDenied => "permission policy rejected the read path",
-            ReadCase::IoFailure => "failed to read file",
-            ReadCase::Success => unreachable!(),
+            ReadCase::IoFailure | ReadCase::Success | ReadCase::Directory => unreachable!(),
         };
         assert!(expected_text.contains(cause), "{expected_text}");
         "error"
@@ -197,7 +228,12 @@ async fn assert_read_status(case: ReadCase) {
         .unwrap();
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].payload["tool_status"], expected_status);
-    assert_eq!(outputs[0].payload["text"], expected_text);
+    if matches!(case, ReadCase::Directory) {
+        // The observation time and execution-node namespace vary per read.
+        assert_directory(outputs[0].payload["text"].as_str().unwrap());
+    } else {
+        assert_eq!(outputs[0].payload["text"], expected_text);
+    }
     let jobs = runtime
         .list_execution_jobs(ExecutionJobFilter {
             session_id: Some(session.id().into()),
@@ -261,4 +297,16 @@ async fn read_io_failure_is_error_in_receipt_and_failed_in_durable_job() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_read_remains_success_in_receipt_and_durable_job() {
     assert_read_status(ReadCase::Success).await;
+}
+
+fn assert_directory(text: &str) {
+    let page: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(page["view"], "entries");
+    assert_eq!(page["complete"], true);
+    assert_eq!(page["content"]["entries"][0]["name"], "entry.txt");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn directory_read_succeeds_in_receipt_and_durable_job() {
+    assert_read_status(ReadCase::Directory).await;
 }

@@ -328,6 +328,16 @@ fn preflight_zip(tail: &[u8], base: u64) -> Result<(u64, usize), ReadError> {
     Ok((start, count))
 }
 
+fn valid_row_position(byte: u64, ordinal: usize) -> bool {
+    // Limit unindexed skips, not the absolute row number of an indexed resume.
+    // Each completed record consumes at least one byte.
+    if byte == 0 {
+        ordinal <= 250_000
+    } else {
+        ordinal > 0 && ordinal as u64 <= byte
+    }
+}
+
 pub(super) fn read_seekable_rows(
     reference: &ResourceRef,
     kind: Format,
@@ -340,7 +350,7 @@ pub(super) fn read_seekable_rows(
         .only(&["offset", "byte_offset", "limit", "columns"])?;
     let byte = request.select.byte_offset.unwrap_or(0);
     let ordinal = request.select.offset.unwrap_or(0);
-    if byte > size || byte > 0 && ordinal == 0 || ordinal > 250_000 {
+    if byte > size || !valid_row_position(byte, ordinal) {
         return Err("READ_RANGE: use the returned row continuation".into());
     }
     if byte > 0 {
@@ -809,8 +819,7 @@ fn csv_rows(
     let delimiter = if kind == Format::Csv { b',' } else { b'\t' };
     let offset = request.select.offset.unwrap_or(0);
     let position = request.select.byte_offset.unwrap_or(0);
-    if offset > 250_000
-        || (position != 0 && offset == 0)
+    if !valid_row_position(position, offset)
         || position > bytes.len() as u64
         || position > 0 && !matches!(bytes[(position - 1) as usize], b'\n' | b'\r')
     {
@@ -932,6 +941,7 @@ fn xlsx(
         Vec::new()
     };
     let mut parser = Reader::from_reader(xml.as_slice());
+    parser.config_mut().expand_empty_elements = true;
     let start = request
         .select
         .offset
@@ -947,6 +957,7 @@ fn xlsx(
     let mut row = Vec::<Value>::new();
     let mut rows = Vec::<Value>::new();
     let mut column = None;
+    let mut last_column = 0;
     let mut cell_type = String::new();
     let mut visible = false;
     let mut value = String::new();
@@ -963,13 +974,23 @@ fn xlsx(
                 }
                 row_index = n;
                 row.clear();
+                last_column = 0;
                 if n >= start && rows.len() == limit {
                     next = Some(n - 1);
                     break;
                 }
             }
             Event::Start(e) if e.local_name().as_ref() == b"c" => {
-                column = xml_attribute(&e, b"r")?.and_then(|s| letter_column(&s));
+                let n = match xml_attribute(&e, b"r")? {
+                    Some(address) => letter_column(&address)
+                        .ok_or("READ_DECODE_FAILED: out-of-order worksheet row")?,
+                    None => last_column + 1,
+                };
+                if n > 16_384 {
+                    return Err("READ_RANGE: worksheet row exceeds XLSX coordinates".into());
+                }
+                last_column = n;
+                column = Some(n);
                 cell_type = xml_attribute(&e, b"t")?.unwrap_or_default();
                 value.clear();
             }
@@ -1003,6 +1024,7 @@ fn xlsx(
                             row.resize(pos + 1, Value::Null);
                         }
                         row[pos] = match cell_type.as_str() {
+                            _ if value.is_empty() => Value::Null,
                             "s" => json!(shared
                                 .get(value.parse::<usize>()?)
                                 .ok_or("READ_DECODE_FAILED: shared string index is missing")?),

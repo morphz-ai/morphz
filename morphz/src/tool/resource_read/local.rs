@@ -302,12 +302,7 @@ impl LocalReader {
             }
             return Err("READ_UNSUPPORTED_VIEW: read a directory with entries or metadata".into());
         }
-        if request.offset.is_some()
-            || request.query.is_some()
-            || request.start_line.is_some()
-            || request.end_line.is_some()
-            || request.expected_sha256.is_some()
-        {
+        if request.has_file_selectors() {
             return Err(
                 "READ_INVALID: use the directory's entries cursor, not file selectors".into(),
             );
@@ -460,14 +455,7 @@ fn regular(
                 "READ_INPUT_LIMIT: resource exceeds the format decoder input budget".into(),
             );
         }
-        if request.expected_sha256.is_some()
-            || request.start_line.is_some()
-            || request.end_line.is_some()
-            || request.query.is_some()
-            || request.offset.is_some()
-            || request.context_lines.is_some()
-            || request.max_matches.is_some()
-        {
+        if request.has_file_selectors() {
             return Err(
                 "READ_INVALID_SELECTION: use the registered decoder's view and select fields"
                     .into(),
@@ -485,6 +473,30 @@ fn regular(
         );
     }
     let text = matches!(kind, Format::Text | Format::Json);
+    if request.legacy_for(kind) && (kind == Format::Image || size <= LEGACY_BUDGET) {
+        let budget = if kind == Format::Image {
+            max_attachment.min(OUTPUT_MEDIA_BUDGET)
+        } else {
+            LEGACY_BUDGET as usize
+        };
+        if size > budget as u64 {
+            return Err(format!("Image '{}' is {} bytes, exceeding the current per-file model-input limit of {} bytes",request.reference().id,size,budget).into());
+        }
+        let bytes = read_span(file, 0, budget + 1)?;
+        if bytes.len() > budget {
+            return Err("READ_INPUT_LIMIT: resource exceeds the selected reader's budget".into());
+        }
+        return super::super::filesystem::legacy_bytes_result(
+            request,
+            name,
+            bytes,
+            max_attachment,
+            None,
+        );
+    }
+    if request.has_file_selectors() {
+        return Err("READ_INPUT_LIMIT: legacy character, line and digest selectors require a small UTF-8 file; use a byte-positioned next request to page a large file".into());
+    }
     if matches!(kind, Format::Csv | Format::Tsv)
         && matches!(request.view, ReadView::Auto | ReadView::Rows)
     {
@@ -521,37 +533,6 @@ fn regular(
             }}),
             None,
         ));
-    }
-    if request.legacy()
-        && ((text || kind == Format::Unknown) && size <= LEGACY_BUDGET || kind == Format::Image)
-    {
-        let budget = if kind == Format::Image {
-            max_attachment.min(OUTPUT_MEDIA_BUDGET)
-        } else {
-            LEGACY_BUDGET as usize
-        };
-        if size > budget as u64 {
-            return Err(format!("Image '{}' is {} bytes, exceeding the current per-file model-input limit of {} bytes",request.reference().id,size,budget).into());
-        }
-        let bytes = read_span(file, 0, budget + 1)?;
-        if bytes.len() > budget {
-            return Err("READ_INPUT_LIMIT: resource exceeds the selected reader's budget".into());
-        }
-        return super::super::filesystem::legacy_bytes_result(
-            request,
-            name,
-            bytes,
-            max_attachment,
-            None,
-        );
-    }
-    if request.expected_sha256.is_some()
-        || request.start_line.is_some()
-        || request.end_line.is_some()
-        || request.query.is_some()
-        || request.offset.is_some()
-    {
-        return Err("READ_INPUT_LIMIT: legacy character, line and digest selectors require a small UTF-8 file; use a byte-positioned next request to page a large file".into());
     }
     if request.view == ReadView::Metadata && kind == Format::Image {
         request.select.only(&[])?;
