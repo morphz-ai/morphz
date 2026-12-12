@@ -37,6 +37,7 @@ export type BrowserStateFrame = {
 declare global {
   interface Window {
     morphzDesktop?: {
+      armComputerPicture?: () => Promise<string>;
       application?: {
         invoke(
           request: import("../../../packages/core/src/application-api.js").ApplicationInvocation,

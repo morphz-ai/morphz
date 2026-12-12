@@ -128,6 +128,7 @@ import {
 import { quoteSource, revealTextQuote } from "./text-quote-dom.js";
 import { ExecutionSidebar } from "./ExecutionSidebar.js";
 import { SubjectSidebar } from "./SubjectSidebar.js";
+import { ComputerStage } from "./ComputerView.js";
 import {
   UserInputDialogHost,
   type UserInputDialogHandle,
@@ -6605,6 +6606,7 @@ function WorkspaceApp({
             onNotice={setNotice}
           />
         )}
+      {client.boot && <ComputerStage key={client.boot.csrfToken} identity={client.boot.csrfToken} />}
       <UserInputDialogHost
         client={client}
         ref={questionDialogs}

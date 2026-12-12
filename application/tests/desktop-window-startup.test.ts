@@ -432,7 +432,7 @@ function fixture({
         return { response: 0 };
       },
     },
-    require,
+    require: createRequire(join(desktopDirectory,"main.cjs")),
   }) as StartupState;
   const create = sourceSection(
     mainSource,

@@ -240,6 +240,7 @@ export const applicationMethods = [
   "execution.request",
   "execution.approval",
   "execution.control",
+  "execution.computer",
   "objective.read",
   "objective.control",
   "schedule.control",

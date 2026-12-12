@@ -185,6 +185,10 @@ else {
     getWindow: () => window,
   });
   let microphoneRequest = 0;
+  ipcMain.handle("computer:picture", (event) => {
+    requireMain(event);
+    return require("./computer-picture.cjs").armPicture(event.sender);
+  });
   function createWindow() {
     if (window && !window.isDestroyed()) return windowStartup;
     // Set translucency before Electron creates the native/compositor surfaces.
@@ -233,7 +237,10 @@ else {
       process.platform,
       appearanceOptions,
     );
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const closePicture = require("./computer-picture.cjs").computerPictureHost(
+      window,
+      uiURL,
+    );
     browser = new DesktopBrowser(
       createdWindow,
       uiURL,
@@ -249,6 +256,7 @@ else {
     // React cleanup cannot run reliably when the renderer is replaced.
     const releaseRenderer = () => {
       if (!isCurrent()) return;
+      closePicture();
       microphoneRequest++;
       microphone.cancel();
       capture.cancel();

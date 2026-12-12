@@ -10,6 +10,7 @@ import {
 } from "./execution-presentation.js";
 import { useRef } from "react";
 import { FileText, RefreshCw } from "lucide-react";
+import { ComputerViewButton } from "./features/execution/ComputerViewButton.js";
 import { executionThreadGroups } from "./execution-thread-groups.js";
 import { executionActivityStatus } from "./execution-activity.js";
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon.js";
@@ -244,6 +245,12 @@ export function ExecutionDialog({
                     }}
                   />
                 )}
+              <ComputerViewButton
+                group={group}
+                scope={scope}
+                disabled={!client.online || !!error}
+                onOpen={embedded ? undefined : onClose}
+              />
               <div
                 className={grouped ? "execution-thread-timeline" : undefined}
               >

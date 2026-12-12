@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld(
   Object.freeze({
     // Only an explicitly trusted application entry opts in. The main process
     // selects local business calls or the private remote HTTP adapter.
+    armComputerPicture: () => ipcRenderer.invoke("computer:picture"),
     application: process.argv.includes("--morphz-application-bridge")
       ? Object.freeze({
           invoke: (request) =>

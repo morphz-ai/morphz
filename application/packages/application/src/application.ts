@@ -13,6 +13,7 @@ import {
   sharedComposerPreferencesSchema,
 } from "../../core/src/composer-preferences.js";
 import { z, ZodError } from "zod";
+import { computerRequest } from "../../core/src/computer-use.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   commentDiscussionsRequestSchema,
@@ -4157,6 +4158,32 @@ export class ApplicationSession {
     this.active();
     return result;
   }
+  async executionComputer(raw: unknown) {
+    this.active();
+    if (!this.options.platformWork)
+      throw new ApplicationUnavailable("当前工作区无法连接电脑。");
+    const value = computerRequest.parse(raw);
+    const runtime = this.runtime();
+    if (value.action === "open") {
+      if ("runtime" in value.scope && value.scope.runtime.delegation)
+        throw new DomainError("forbidden", "委派记录无法接管电脑。");
+      const job = await this.executionRequest({
+        scope: value.scope,
+        jobId: value.jobId,
+      });
+      this.active();
+      if (
+        job.tool_name !== "computer_use" ||
+        job.status !== "succeeded" ||
+        !z.object({ action: z.literal("observe") }).safeParse(job.request)
+          .success
+      )
+        throw new DomainError("invalid", "这条执行记录没有可用的窗口。");
+    }
+    const result = await runtime.computerOperation(value, this.access);
+    this.active();
+    return result;
+  }
   async executionRequest(raw: unknown) {
     const runtime = this.runtime();
     const { scope, jobId } = z
@@ -5839,6 +5866,8 @@ export function invokeApplication(
       return session.terminalCommand(params);
     case "terminal.open":
       return session.terminalOpen(params);
+    case "execution.computer":
+      return session.executionComputer(params);
     case "execution.request":
       return session.executionRequest(params);
     case "execution.approval":

@@ -1,0 +1,387 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { setImmediate as flush } from "node:timers/promises";
+import test from "node:test";
+import {
+  ComputerViewer,
+  activeWindowJob,
+  windowPoint,
+  type ComputerSource,
+  type ViewerState,
+} from "../apps/web/src/features/execution/computer-viewer.js";
+import {
+  computerRequest,
+  type ComputerReceipt,
+  type ComputerRequest,
+} from "../packages/core/src/computer-use.js";
+import { jobSchema } from "../packages/core/src/execution.js";
+import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
+import { localAccess } from "../packages/core/src/model.js";
+import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
+
+const source: ComputerSource = {
+  jobId: "job-1",
+  scope: { projectId: "p", artifactId: null, threadId: "t" },
+  thread: "t",
+  target: "Mac",
+};
+const viewer = "a".repeat(32),
+  epoch = "b".repeat(32),
+  key = "c".repeat(32),
+  frame = "d".repeat(32);
+const open = {
+  action: "open",
+  jobId: source.jobId,
+  scope: source.scope,
+} as const;
+const view = { action: "view", thumbnail: false } as const;
+const agent = { epoch, controller: "agent", jpeg: "abc" } as const;
+const human = { epoch, controller: "human", jpeg: "abc", frame } as const;
+
+test("Web and remote Desktop send computer commands as authenticated, non-retryable POSTs", async () => {
+  const seen: Request[] = [];
+  const transport = new HttpApplicationClient(
+    "https://workspace.invalid",
+    async (input, init) => {
+      seen.push(new Request(input, init));
+      return new Response(JSON.stringify({ message: "lost acknowledgement" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  );
+  const data = {
+    action: "send",
+    viewer,
+    command: { action: "hand_back", key },
+  };
+  await assert.rejects(
+    transport.call("execution.computer", data, {
+      identityGeneration: "owner-csrf",
+    }),
+  );
+  assert.equal(seen.length, 1);
+  const req = seen[0]!;
+  assert.equal(req.url, "https://workspace.invalid/api/executions/computer");
+  assert.equal(req.method, "POST");
+  assert.equal(req.cache, "no-store");
+  assert.equal(req.redirect, "error");
+  assert.equal(req.credentials, "include");
+  assert.ok(Array.from(req.headers.values()).includes("owner-csrf"));
+  assert.deepEqual(await req.json(), data);
+});
+
+test("a viewer is bound to an existing execution, without self-declared targets or identity", () => {
+  assert.deepEqual(computerRequest.parse(open), open);
+  for (const obj of [
+    { ...open, target: "other" },
+    { ...open, principal: "owner" },
+    { ...open, scope: { ...source.scope, jobId: "j" } },
+    { action: "close", viewer: "old" },
+    { action: "send", viewer, command: { action: "take", epoch, force: true } },
+  ]) {
+    assert.equal(computerRequest.safeParse(obj).success, false);
+  }
+  const send = (sequence: number, x: number) =>
+    computerRequest.safeParse({
+      action: "send",
+      viewer,
+      command: {
+        action: "input",
+        key,
+        frame,
+        sequence,
+        input: { action: "click", x, y: 0.3 },
+      },
+    }).success;
+  assert.equal(send(1, 0), true);
+  for (const x of [-1, 1, NaN, Infinity]) assert.equal(send(1, x), false);
+  assert.equal(send(0, 0.2), false);
+});
+
+test("only a successful observation after the last release enables viewing", () => {
+  const job = (action: string, n: number, status = "succeeded") =>
+    jobSchema.parse({
+      id: "j" + n,
+      revision: 1,
+      session_id: "s",
+      context_id: "c",
+      thread_id: "t",
+      target_id: "mac",
+      status,
+      tool_name: "computer_use",
+      computer_action: action,
+      created_at: String(n),
+      updated_at: String(n),
+    });
+  const first = job("observe", 1),
+    release = job("release", 2),
+    latest = job("observe", 3);
+  assert.equal(activeWindowJob([first, release]), undefined);
+  assert.equal(activeWindowJob([release, first]), undefined);
+  assert.equal(activeWindowJob([latest, first, release]), latest);
+  assert.equal(
+    activeWindowJob([job("observe", 4, "waiting_approval")]),
+    undefined,
+  );
+  assert.equal(
+    activeWindowJob([{ ...latest, cancel_requested_at: "now" }]),
+    undefined,
+  );
+  assert.equal(activeWindowJob([{ ...latest, tool_name: "read" }]), undefined);
+});
+
+test("click mapping removes letterboxing and rejects both margins", () => {
+  const rect = { left: 50, top: 20, width: 200, height: 200 };
+  const image = { width: 800, height: 400 };
+  assert.deepEqual(windowPoint(rect, image, 150, 120), { x: 0.5, y: 0.5 });
+  assert.equal(windowPoint(rect, image, 150, 21), undefined);
+  assert.equal(windowPoint(rect, image, 150, 171), undefined);
+  assert.equal(
+    windowPoint(rect, { width: 400, height: 800 }, 60, 120),
+    undefined,
+  );
+  assert.equal(windowPoint(rect, image, 250, 120), undefined);
+});
+
+function client(
+  send: (
+    request: Extract<ComputerRequest, { action: "send" }>["command"],
+  ) => Promise<ComputerReceipt>,
+) {
+  const requests: ComputerRequest[] = [];
+  let latest: ViewerState = { mine: false, busy: false };
+  const stream = new ComputerViewer(
+    source,
+    async (request) => {
+      requests.push(request);
+      if (request.action === "open") return { viewer };
+      if (request.action === "close") return {};
+      return send(request.command);
+    },
+    (state) => (latest = state),
+  );
+  return { stream, requests, state: () => latest };
+}
+const names = (requests: ComputerRequest[]) =>
+  requests.map((r) => (r.action === "send" ? r.command.action : r.action));
+
+test("one visible frame at a time, stop on hide and discard late pixels", async () => {
+  let finish!: (receipt: ComputerReceipt) => void;
+  const deferred = new Promise<ComputerReceipt>((resolve) => {
+    finish = resolve;
+  });
+  const { stream, requests, state } = client(async (command) => {
+    assert.deepEqual(command, {
+      action: "view",
+      thumbnail: true,
+      key: undefined,
+    });
+    return deferred;
+  });
+  stream.thumbnail = true;
+  try {
+    assert.deepEqual(requests, []);
+    stream.setVisible(true);
+    stream.setVisible(true);
+    await flush();
+    assert.deepEqual(names(requests), ["open", "view"]);
+    stream.setVisible(false);
+    finish(agent);
+    await flush();
+    assert.equal(state().receipt, undefined);
+    assert.deepEqual(names(requests), ["open", "view", "close"]);
+  } finally {
+    stream.close();
+  }
+});
+
+test("closing in control pauses the window, never silently hands it back", async () => {
+  const { stream, requests, state } = client(async (command) => {
+    if (command.action === "take") return { controller: "human", epoch, key };
+    if (command.action === "pause") return { controller: "paused", epoch };
+    assert.equal(command.action, "view");
+    return command.key ? human : agent;
+  });
+  try {
+    stream.setVisible(true);
+    await flush();
+    assert.equal(await stream.control({ action: "key", key: "save" }), false);
+    assert.equal(await stream.control("take"), true);
+    await flush();
+    assert.equal(state().mine, true);
+    stream.close();
+    await flush();
+    assert.deepEqual(names(requests), [
+      "open",
+      "view",
+      "take",
+      "view",
+      "pause",
+      "close",
+    ]);
+  } finally {
+    stream.close();
+  }
+});
+
+test("an ambiguous write is issued once only, against the displayed frame", async () => {
+  const { stream, requests, state } = client(async (command) => {
+    if (command.action === "take") return { controller: "human", epoch, key };
+    if (command.action === "view") return command.key ? human : agent;
+    if (command.action === "input") throw new Error("delivery unknown");
+    return {};
+  });
+  try {
+    stream.setVisible(true);
+    await flush();
+    await stream.control("take");
+    await flush();
+    const shown = "4".repeat(32);
+    assert.equal(
+      await stream.control({ action: "click", x: 0.5, y: 0.5 }, shown),
+      false,
+    );
+    await flush();
+    assert.equal(state().mine, false);
+    assert.equal(state().error, "delivery unknown");
+    assert.deepEqual(requests[4], {
+      action: "send",
+      viewer,
+      command: {
+        action: "input",
+        key,
+        frame: shown,
+        sequence: 1,
+        input: { action: "click", x: 0.5, y: 0.5 },
+      },
+    });
+    assert.deepEqual(names(requests).slice(4), ["input", "pause", "close"]);
+  } finally {
+    stream.close();
+  }
+});
+
+test("explicit handback requires an acknowledgement and immediately disables input", async () => {
+  const { stream, requests, state } = client(async (command) => {
+    if (command.action === "take") return { controller: "human", epoch, key };
+    if (command.action === "view") return command.key ? human : agent;
+    if (command.action === "hand_back") return { controller: "agent", epoch };
+    if (command.action === "stop") return { controller: "stopped", epoch };
+    throw new Error("unexpected command");
+  });
+  try {
+    stream.setVisible(true);
+    await flush();
+    await stream.control("take");
+    await flush();
+    assert.equal(await stream.control("hand_back"), true);
+    assert.equal(state().mine, false);
+    await flush();
+    assert.equal(await stream.control({ action: "key", key: "save" }), false);
+    assert.equal(await stream.control("stop"), true);
+    await flush();
+    assert.equal(state().receipt?.controller, "stopped");
+    assert.deepEqual(names(requests), [
+      "open",
+      "view",
+      "take",
+      "view",
+      "hand_back",
+      "view",
+      "stop",
+      "close",
+    ]);
+  } finally {
+    stream.close();
+  }
+});
+
+test("application viewers cannot cross human identities or outlive their close", async () => {
+  const f = await platformRuntimeHostFixture();
+  try {
+    const other = { ...localAccess, principalId: "other-owner" };
+    const result = await f.runtime.computerOperation(open, localAccess);
+    assert.ok(result.viewer);
+    const close = { action: "close", viewer: result.viewer } as const;
+    await assert.rejects(
+      f.runtime.computerOperation(close, other),
+      /连接已结束/,
+    );
+    await assert.rejects(
+      f.runtime.computerOperation(close, {
+        ...localAccess,
+        actantId: "other-human",
+      }),
+      /连接已结束/,
+    );
+    await f.runtime.computerOperation(close, localAccess);
+    await assert.rejects(
+      f.runtime.computerOperation(
+        { action: "send", viewer: result.viewer, command: view },
+        localAccess,
+      ),
+      /连接已结束/,
+    );
+    await assert.rejects(
+      f.session().executionComputer({
+        ...open,
+        scope: {
+          artifactId: null,
+          threadId: "child",
+          runtime: {
+            sessionId: "s",
+            contextId: "c",
+            delegation: {
+              id: "d",
+              requestEventId: "event",
+              parentSessionId: "parent",
+              parentContextId: "pc",
+              parentThreadId: "pt",
+            },
+          },
+        },
+      }),
+      /委派/,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("the native floating picture accepts exactly one armed, blank child from its owner", () => {
+  const { computerPictureOptions, armPicture } = createRequire(import.meta.url)(
+    "../apps/desktop/computer-picture.cjs",
+  );
+  const origin = "morphz://app";
+  const owner = { getURL: () => origin + "/index.html" };
+  const request = {
+    url: "about:blank",
+    frameName: armPicture(owner),
+    features: "popup",
+    disposition: "new-window",
+  };
+  const options = (overrides: Record<string, unknown> = {}, contents = owner) =>
+    computerPictureOptions({ ...request, ...overrides }, contents, origin);
+  for (const override of [
+    { features: "popup,foo" },
+    { disposition: "foreground-tab" },
+    { postBody: {} },
+    { frameName: "not-armed" },
+    { url: origin + "/" },
+  ])
+    assert.equal(options(override).action, "deny");
+  assert.equal(options({}, { ...owner }).action, "deny");
+  const allowed = options();
+  assert.equal(allowed.action, "allow");
+  assert.equal(allowed.overrideBrowserWindowOptions.alwaysOnTop, true);
+  assert.equal(
+    allowed.overrideBrowserWindowOptions.webPreferences.nodeIntegration,
+    false,
+  );
+  assert.equal(
+    allowed.overrideBrowserWindowOptions.webPreferences.sandbox,
+    true,
+  );
+  assert.equal(options().action, "deny");
+});

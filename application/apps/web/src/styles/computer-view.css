@@ -1,0 +1,261 @@
+/* Desktop and Web share the same document surface, including the detached window. */
+.computer-open {
+  color: var(--studio-accent);
+  margin-block: 4px 10px;
+}
+body.computer-surface {
+  margin: 0;
+  overflow: hidden;
+  background: var(--studio-canvas);
+}
+.computer-stage,
+.computer-stage * {
+  box-sizing: border-box;
+}
+.computer-stage {
+  position: fixed;
+  z-index: var(--z-popover);
+  inset: auto max(18px, env(safe-area-inset-right))
+    max(18px, env(safe-area-inset-bottom)) auto;
+  inline-size: min(480px, calc(100vw - 36px));
+  block-size: min(368px, calc(100dvh - 60px));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 1px;
+  color: var(--studio-ink);
+  font: var(--text-base)/1.4 var(--font-ui);
+  background: var(--studio-border-strong);
+  border: 1px solid var(--studio-border-strong);
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--studio-elevation-floating);
+  overflow: hidden;
+  isolation: isolate;
+  container-type: size;
+}
+.computer-stage[data-multiple="true"],
+.computer-stage[data-expanded="true"] {
+  inline-size: min(960px, calc(100vw - 36px));
+  block-size: min(720px, calc(100dvh - 60px));
+}
+@media (min-width: 720px) {
+  .computer-stage[data-external="false"][data-count="2"][data-multiple="true"] {
+    block-size: min(414px, calc(100dvh - 60px));
+  }
+}
+.computer-stage[data-external="true"] {
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+}
+.computer-stage[data-multiple="true"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 335px), 1fr));
+  grid-auto-rows: minmax(230px, 1fr);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.computer-stage > div[role="status"] {
+  position: absolute;
+  z-index: 1;
+  inset: 46px 8px auto;
+  text-align: center;
+  pointer-events: none;
+  background: var(--studio-surface-menu);
+  border-radius: var(--radius-control);
+  padding: 6px;
+}
+.computer-tile:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--studio-surface-raised);
+  container-type: inline-size;
+}
+.computer-tile[hidden] {
+  display: none;
+}
+.computer-tile :is(header, footer, form) {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  padding: 5px 10px 5px 14px;
+  background: var(--studio-surface-glass);
+  -webkit-app-region: no-drag;
+}
+.computer-stage[data-external="false"] .computer-tile header {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.computer-stage[data-external="true"] .computer-tile header {
+  -webkit-app-region: drag;
+}
+.computer-tile header > svg {
+  flex: none;
+  color: var(--studio-muted);
+  margin-inline-end: 3px;
+}
+.computer-tile header strong,
+.computer-tile header small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.computer-tile header strong {
+  min-inline-size: 0;
+  flex: 1;
+  font-weight: 550;
+}
+.computer-tile header small {
+  flex-shrink: 0;
+  max-inline-size: 34%;
+  color: var(--studio-muted);
+  font-size: var(--text-sm);
+  margin-inline: 4px;
+}
+.computer-tile button {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--studio-ink-secondary);
+  font: inherit;
+  min-inline-size: 30px;
+  min-block-size: 30px;
+  flex-shrink: 0;
+  padding: 0 6px;
+  cursor: pointer;
+}
+.computer-tile button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.computer-tile button svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.75;
+}
+.computer-tile button:hover:not(:disabled) {
+  background: var(--studio-hover);
+  color: var(--studio-ink);
+}
+.computer-tile button:focus-visible,
+.computer-tile input:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: -2px;
+}
+.computer-tile button.computer-handoff {
+  background: var(--studio-accent-soft);
+  color: var(--studio-accent-strong);
+  font-weight: 550;
+  padding-inline: 11px;
+}
+.computer-tile button.computer-handoff:hover:not(:disabled) {
+  background: var(--studio-accent);
+  color: var(--on-accent);
+}
+.computer-tile button.computer-stop:hover:not(:disabled) {
+  color: var(--studio-danger);
+}
+.computer-tile footer span {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--studio-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.computer-tile footer i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.computer-tile [data-live="true"] i {
+  color: var(--studio-success-ink);
+}
+.computer-tile[data-mine="true"] [data-live="true"] i {
+  color: var(--studio-accent);
+}
+.computer-pixels {
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-block-size: 0;
+  border-block: 1px solid var(--studio-hairline);
+  background: var(--studio-shell);
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.computer-pixels img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  display: block;
+  object-fit: contain;
+  user-select: none;
+}
+.computer-tile[data-mine="true"] img {
+  cursor: crosshair;
+}
+.computer-pixels > div {
+  max-width: 90%;
+  color: var(--studio-ink-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.computer-pixels button {
+  display: flex;
+  margin: 6px auto 0;
+  color: var(--studio-accent-strong);
+}
+.computer-tile form {
+  margin: 0;
+  padding-block-end: 1px;
+}
+.computer-tile input {
+  font: inherit;
+  min-inline-size: 0;
+  flex: 1;
+  padding: 7px 9px;
+  background: var(--studio-canvas);
+  color: inherit;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: var(--radius-control);
+}
+@container (width < 355px) {
+  .computer-tile :is(header, footer, form) {
+    gap: 2px;
+    padding-inline: 8px;
+  }
+  .computer-tile header > svg {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  .computer-tile button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .computer-tile input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .computer-stage[data-external="false"] {
+    inset: auto 8px max(8px, env(safe-area-inset-bottom));
+    inline-size: auto;
+  }
+}

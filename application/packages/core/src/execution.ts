@@ -95,6 +95,7 @@ export const jobSchema = z.object({
   request_loaded: z.boolean().optional(),
   execution_target: executionTargetSummarySchema.nullable().optional(),
   command_preview: z.string().nullable().optional(),
+  computer_action: z.enum(["observe","release"]).optional(),
   result_event_id: z.string().nullable().default(null),
   approval_ref: z.string().nullable().optional(),
   /** Runtime-verified display metadata; actual Job facts remain unchanged. */

@@ -1078,6 +1078,10 @@ export class HttpApplicationClient {
           query({ ...executionReadQuery(p.scope), jobId: p.jobId });
         break;
       }
+      case "execution.computer":
+        path = "/api/executions/computer";
+        post(params);
+        break;
       case "execution.control":
         path = "/api/executions/control";
         post(params);

@@ -1,3 +1,5 @@
+import { randomBytes as computerTokenBytes } from "node:crypto";
+import { computerReceipt, type ComputerRequest } from "../../core/src/computer-use.js";
 import { discussionTimelinePage } from "../../core/src/native-comment-discussions.js";
 import {
   ActivityReadPages,
@@ -5198,6 +5200,76 @@ export class RuntimeBridge {
         return receipt;
       },
     };
+  }
+
+  // Hold the already verified Job reference, never the user image or input.
+  // Each frame still crosses Runtime's live principal, task and target fences.
+  private readonly computerViewers = new Map<
+    string,
+    {
+      actor: string;
+      endpoint: string;
+      jobId: string;
+      touched: number;
+    }
+  >();
+  async computerOperation(value: ComputerRequest, access: AccessContext) {
+    const actor = JSON.stringify([access.principalId, access.actantId]);
+    const endpoint = this.attentionEndpointKey();
+    const now = Date.now();
+    if (value.action === "open") {
+      for (const [key, row] of this.computerViewers)
+        if (now - row.touched > 30000) this.computerViewers.delete(key);
+      if (this.computerViewers.size >= 64)
+        throw new DomainError("invalid", "同时查看的窗口过多，请先关闭一个。");
+      const viewer = computerTokenBytes(16).toString("hex");
+      this.computerViewers.set(viewer, {
+        actor,
+        endpoint,
+        jobId: value.jobId,
+        touched: now,
+      });
+      return { viewer };
+    }
+    const session = this.computerViewers.get(value.viewer);
+    if (
+      !session ||
+      session.actor !== actor ||
+      session.endpoint !== endpoint ||
+      now - session.touched > 30000
+    )
+      throw new DomainError("forbidden", "连接已结束，请重新打开任务窗口。");
+    if (value.action === "close") {
+      this.computerViewers.delete(value.viewer);
+      return {};
+    }
+    session.touched = now;
+    let result: unknown;
+    try {
+      result = await this.request(
+        "/api/execution-jobs/" +
+          encodeURIComponent(session.jobId) +
+          "/computer",
+        "POST",
+        value.command,
+        access,
+      );
+    } catch (e) {
+      if (e instanceof UpstreamError && (e.status === 403 || e.status === 404))
+        throw new DomainError("forbidden", "任务已结束或执行节点已不可用。");
+      throw new DomainError(
+        "conflict",
+        value.command.action === "input"
+          ? "无法确认输入结果，请先核对画面。"
+          : "连接已暂停，请确认电脑已解锁且窗口仍在。",
+      );
+    }
+    if (
+      this.attentionEndpointKey() !== endpoint ||
+      this.computerViewers.get(value.viewer) !== session
+    )
+      throw new DomainError("forbidden", "查看已结束。");
+    return computerReceipt.parse(result);
   }
 
   /** Read authority for an unassociated execution is its immutable owner and

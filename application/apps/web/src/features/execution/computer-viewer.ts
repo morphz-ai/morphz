@@ -1,0 +1,269 @@
+import {
+  computerReceipt,
+  type ComputerCommand,
+  type ComputerInput,
+  type ComputerReceipt,
+  type ComputerRequest,
+} from "../../../../../packages/core/src/computer-use.js";
+import type {
+  ExecutionReadScope,
+  ExecutionSnapshot,
+} from "../../../../../packages/core/src/execution.js";
+import { applicationCall } from "../../application-transport.js";
+
+export type ComputerSource = {
+  jobId: string;
+  scope: ExecutionReadScope;
+  target: string;
+  thread: string;
+};
+type Job = ExecutionSnapshot["jobs"][number];
+export function activeWindowJob(jobs: Job[]) {
+  let last: Job | undefined;
+  for (const job of jobs) {
+    if (
+      job.tool_name !== "computer_use" ||
+      job.status !== "succeeded" ||
+      job.cancel_requested_at
+    )
+      continue;
+    const action =
+      job.computer_action ??
+      (job.request as { action?: unknown } | undefined)?.action;
+    if (action !== "observe" && action !== "release") continue;
+    if (!last || job.created_at > last.created_at) last = job;
+  }
+  return last &&
+    (last.computer_action ??
+      (last.request as { action?: unknown } | undefined)?.action) === "observe"
+    ? last
+    : undefined;
+}
+
+export function windowPoint(
+  rect: Pick<DOMRect, "width" | "height" | "left" | "top">,
+  image: { width: number; height: number },
+  clientX: number,
+  clientY: number,
+) {
+  const scale = Math.min(rect.width / image.width, rect.height / image.height);
+  const width = scale * image.width,
+    height = scale * image.height;
+  const x = (clientX - rect.left - (rect.width - width) / 2) / width;
+  const y = (clientY - rect.top - (rect.height - height) / 2) / height;
+  if (x >= 0 && x < 1 && y >= 0 && y < 1) return { x, y };
+}
+
+export type ViewerState = {
+  receipt?: ComputerReceipt;
+  mine: boolean;
+  busy: boolean;
+  error?: string;
+};
+type Call = (request: ComputerRequest) => Promise<ComputerReceipt>;
+
+export const connectViewer =
+  (identity: string): Call =>
+  async (request) =>
+    computerReceipt.parse(
+      await applicationCall("execution.computer", request, {
+        identityGeneration: identity,
+        signal: AbortSignal.timeout(9000),
+      }),
+    );
+
+/** A live view owns one request at a time. Stop pulling pixels when hidden.
+ * Never retry input, infer delivery, or resume the Agent on window close. */
+export class ComputerViewer {
+  private viewer?: string;
+  private key?: string;
+  private sequence = 0;
+  private version = 0;
+  private closed = false;
+  private visible = false;
+  private timer?: ReturnType<typeof setTimeout>;
+  private painting = false;
+  private state: ViewerState = { mine: false, busy: false };
+  thumbnail = false;
+  constructor(
+    private readonly source: ComputerSource,
+    private readonly call: Call,
+    private readonly update: (state: ViewerState) => void,
+  ) {}
+  private emit(patch: Partial<ViewerState>) {
+    if (this.closed) return;
+    this.state = { ...this.state, ...patch, mine: !!this.key };
+    this.update(this.state);
+  }
+  private async release(viewer: string, key?: string) {
+    if (key)
+      await this.call({
+        action: "send",
+        viewer,
+        command: { action: "pause", key },
+      }).catch(() => {});
+    await this.call({ action: "close", viewer }).catch(() => {});
+  }
+  private clear() {
+    clearTimeout(this.timer);
+    this.version++;
+    const { viewer, key } = this;
+    this.viewer = undefined;
+    this.key = undefined;
+    this.sequence = 0;
+    this.painting = false;
+    if (viewer) void this.release(viewer, key);
+  }
+  setVisible(visible: boolean) {
+    if (this.closed || visible === this.visible) return;
+    this.visible = visible;
+    if (visible) void this.open();
+    else {
+      this.clear();
+      this.emit({ receipt: undefined, busy: false });
+    }
+  }
+  close() {
+    this.closed = true;
+    this.clear();
+  }
+  private fail(error: unknown) {
+    this.clear();
+    this.emit({
+      receipt: undefined,
+      busy: false,
+      error: error instanceof Error ? error.message : "已与执行节点断开。",
+    });
+  }
+  async open() {
+    if (this.closed || !this.visible) return;
+    this.clear();
+    const version = this.version;
+    this.emit({ busy: true, receipt: undefined, error: undefined });
+    try {
+      const { viewer } = await this.call({
+        action: "open",
+        jobId: this.source.jobId,
+        scope: this.source.scope,
+      });
+      if (!viewer) throw new Error("窗口已不可用。");
+      if (version !== this.version) return void this.release(viewer);
+      this.viewer = viewer;
+      this.emit({ busy: false });
+      await this.paint();
+    } catch (e) {
+      if (version === this.version) this.fail(e);
+    }
+  }
+  private async paint() {
+    if (
+      !this.viewer ||
+      this.painting ||
+      this.state.busy ||
+      !this.visible ||
+      this.closed
+    )
+      return;
+    const start = performance.now();
+    const version = this.version;
+    this.painting = true;
+    try {
+      const receipt = await this.call({
+        action: "send",
+        viewer: this.viewer,
+        command: {
+          action: "view",
+          key: this.key,
+          thumbnail: this.thumbnail && !this.key,
+        },
+      });
+      if (version !== this.version) return;
+      if (
+        !receipt.epoch ||
+        !receipt.controller ||
+        (this.key && (!receipt.frame || receipt.controller !== "human"))
+      )
+        throw new Error("控制状态已变化，请重新连接。");
+      if (!receipt.jpeg && receipt.controller === "agent")
+        throw new Error("未收到窗口画面。");
+      this.emit({ receipt });
+      if (receipt.jpeg) {
+        const delay = this.thumbnail && !this.key ? 450 : 145;
+        this.timer = setTimeout(
+          () => void this.paint(),
+          Math.max(0, delay - (performance.now() - start)),
+        );
+      }
+    } catch (e) {
+      if (version === this.version) this.fail(e);
+    } finally {
+      if (version === this.version) this.painting = false;
+    }
+  }
+  async control(
+    action: "take" | "hand_back" | "stop" | ComputerInput,
+    displayedFrame?: string,
+  ) {
+    const { receipt, busy } = this.state;
+    const viewer = this.viewer;
+    if (this.closed || !this.visible || !viewer || busy || !receipt?.epoch)
+      return false;
+    let command: ComputerCommand;
+    if (action === "take" || action === "stop")
+      command = { action, epoch: receipt.epoch };
+    else if (action === "hand_back") {
+      if (!this.key) return false;
+      command = { action, key: this.key };
+    } else {
+      // Click coordinates belong to the decoded pixels on screen. An
+      // in-flight preview can already hold the token for a later image.
+      const frame = displayedFrame ?? receipt.frame;
+      if (!this.key || !frame) return false;
+      command = {
+        action: "input",
+        key: this.key,
+        frame,
+        sequence: ++this.sequence,
+        input: action,
+      };
+    }
+    clearTimeout(this.timer);
+    const version = ++this.version;
+    this.painting = false;
+    this.emit({ busy: true });
+    try {
+      const reply = await this.call({ action: "send", viewer, command });
+      if (version !== this.version) {
+        if (reply.key) void this.release(viewer, reply.key);
+        return false;
+      }
+      if (action === "take") {
+        if (!reply.key || reply.controller !== "human")
+          throw new Error("接管未确认。");
+        this.key = reply.key;
+        this.sequence = 0;
+      } else if (action === "stop") {
+        if (reply.controller !== "stopped") throw new Error("停止未确认。");
+        this.clear();
+        this.emit({ busy: false, receipt: reply });
+        return true;
+      } else if (action === "hand_back") {
+        if (reply.controller !== "agent") throw new Error("交还未确认。");
+        this.key = undefined;
+      } else if (!reply.delivered)
+        throw new Error("未能确认输入结果，请核对画面。");
+      this.emit({
+        receipt:
+          command.action === "input"
+            ? receipt
+            : { ...receipt, ...reply, frame: undefined, key: undefined },
+        busy: false,
+      });
+      void this.paint();
+      return true;
+    } catch (e) {
+      if (version === this.version) this.fail(e);
+      return false;
+    }
+  }
+}

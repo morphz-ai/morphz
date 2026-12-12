@@ -3262,6 +3262,19 @@ export function createAppServer(
             res.off("close", abort);
           }
         }
+        if (url.pathname === "/api/executions/computer") {
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          res.setHeader("Cache-Control", "no-store");
+          json(
+            res,
+            200,
+            await business.executionComputer(await jsonBody(req, 32768)),
+          );
+          return;
+        }
         if (url.pathname === "/api/executions/control") {
           if (req.headers["content-type"] !== "application/json") {
             json(res, 415, { message: "需要 JSON 请求。" });
