@@ -881,9 +881,28 @@ function ownership(contents = sources, historical = false) {
       property(closeOptions, "onClosedFocus"),
       variable(expected, "focus").initializer,
     );
+    const draft = variable(
+      app,
+      historical ? "surfaceDraft" : "draft",
+      workspace,
+    );
+    if (!historical) {
+      const reads = calls(
+        app,
+        "./host/work-surface.js",
+        "readWorkSurfaceDraft",
+      );
+      assert.equal(reads.length, 1);
+      assert.equal(draft.initializer, reads[0]);
+      assert.ok(isObjectBindingPattern(draft.name));
+      assert.deepEqual(
+        reads[0]!.arguments.map((arg) => arg.getText()),
+        ["workSurface", "drafts", "emptyDraft"],
+      );
+    }
     assert.ok(
       oneCall(app, "useSubjectInspectorCommit").end < close.pos &&
-        close.end < variable(app, historical ? "surfaceDraft" : "draft", workspace).pos,
+        close.end < draft.pos,
     );
     const startup = within(app, workspace)
       .filter(isIfStatement)
@@ -1333,6 +1352,16 @@ function changed(source: string, from: string, to: string) {
   return source.replace(from, to);
 }
 test("subject inspector gate rejects actual binding, mirror and side-effect counterfactuals", () => {
+  assert.ok(
+    ownership({
+      ...sources,
+      App: changed(
+        sources.App,
+        "const { draft } = readWorkSurfaceDraft(",
+        "const { draft } = foreignRead(",
+      ),
+    }).includes("synchronous-command-ports-original-captures-and-focus-in-app"),
+  );
   const cases: [string, keyof typeof sources, string, string][] = [
     [
       "four-original-hook-seams-and-unique-call-bindings",

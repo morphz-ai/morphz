@@ -383,7 +383,7 @@ function verify(values: typeof sources) {
     .replace(
       "):view==='writing'?",
       `):view==='monitor'?(
-        <ActivityMonitor client={client} projectId={workspaceId} conversationId={conversationId} active={activeView} onNotice={onNotice} />
+        <ActivityMonitor key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, conversationId])} client={client} projectId={workspaceId} conversationId={conversationId} active={activeView} onNotice={onNotice} />
       ):view==='cognition'?(
         <CognitionView client={client} projectId={workspaceId} active={activeView} onNotice={onNotice} />
       ):view==='writing'?`,
@@ -721,6 +721,13 @@ test("actual builtin adapter recipes, captured ports, stable Host and App consum
   verify(sources));
 test("finite owner recipe/source counterfactuals reject their specified rules", () => {
   const cases: [string, keyof typeof sources, string, string, RegExp][] = [
+    [
+      "monitor loses its principal scope",
+      "Owner",
+      "key={JSON.stringify([client.boot?.centerId, client.boot?.principalId, workspaceId, conversationId])}",
+      "key={JSON.stringify([client.boot?.centerId, workspaceId, conversationId])}",
+      /builtin-complete-render-recipes/,
+    ],
     [
       "writing loses the exact window identity",
       "Owner",
