@@ -8,8 +8,10 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { chromium } from "@playwright/test";
 import { launchTestMac, openTestAssignment } from "./browser-test-mac.mjs";
 import { salesFixture } from "./browser-sales-fixture.mjs";
+import { openSalesView } from "./browser-sales-view.mjs";
 import {
   profileActualTransportFixture,
   profileFixtureObservationResult,
@@ -36,7 +38,7 @@ const sales = salesFixture(csv, preview, () =>
   ),
 );
 const server = createServer(sales.respond);
-let fixture, child;
+let fixture, child, viewerBrowser;
 try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -55,8 +57,23 @@ try {
     deterministicTool: () => ({ text: "MZ_SALES_END" }),
   });
   await mac.pair(fixture, target, "验收 Mac");
+  let ui;
+  if (!filesOnly && process.argv.includes("--ui")) {
+    const narrow = process.argv.includes("--narrow");
+    // A different browser process and account storage from the paired node.
+    viewerBrowser = await chromium.launch({
+      channel: "chromium",
+      headless: true,
+      args: ["--use-mock-keychain"],
+    });
+    const controller = await viewerBrowser.newContext({
+      isMobile: narrow,
+      hasTouch: narrow,
+    });
+    ui = await openSalesView(controller, fixture, narrow);
+  }
   const { pending, projectId, conversationId, inputId, marker, send } =
-    await openTestAssignment(fixture, target, 1);
+    ui ?? (await openTestAssignment(fixture, target, 1));
   if (!filesOnly)
     assert.ok(JSON.stringify(pending.tools).includes("computer_use"));
   const jobs = () =>
@@ -161,29 +178,35 @@ try {
         text: "12 月销售额为 " + total,
       });
       assert.ok(set.delivered);
-      const operator = (req) => send("execution.computer", req);
-      const { viewer } = await operator({ action: "open", scope, jobId });
-      const cmd = (command) => operator({ action: "send", viewer, command });
-      try {
-        const frame = await cmd({ action: "view", thumbnail: false });
-        assert.equal(frame.source.window, window);
-        const { key } = await cmd({ action: "take", epoch: frame.epoch });
+      async function changeTitle() {
+        child.stdin.write("check\n");
+        assert.equal(await line(), "state/1/0/0");
+        child.stdin.write("edit\n");
+        assert.equal(await line(), "state/1/1/0");
+      }
+      if (ui) await ui.takeover(changeTitle);
+      else {
+        const operator = (req) => send("execution.computer", req);
+        const { viewer } = await operator({ action: "open", scope, jobId });
+        const cmd = (command) => operator({ action: "send", viewer, command });
         try {
-          const v = await cmd({ action: "view", thumbnail: false, key });
-          assert.equal(v.controller, "human");
-          assert.match(v.jpeg, /^\/9j/);
-          child.stdin.write("check\n");
-          assert.equal(await line(), "state/1/0/0");
-          child.stdin.write("edit\n");
-          assert.equal(await line(), "state/1/1/0");
+          const frame = await cmd({ action: "view", thumbnail: false });
+          assert.equal(frame.source.window, window);
+          const { key } = await cmd({ action: "take", epoch: frame.epoch });
+          try {
+            const v = await cmd({ action: "view", thumbnail: false, key });
+            assert.equal(v.controller, "human");
+            assert.match(v.jpeg, /^\/9j/);
+            await changeTitle();
+          } finally {
+            assert.equal(
+              (await cmd({ action: "hand_back", key })).controller,
+              "agent",
+            );
+          }
         } finally {
-          assert.equal(
-            (await cmd({ action: "hand_back", key })).controller,
-            "agent",
-          );
+          await operator({ action: "close", viewer });
         }
-      } finally {
-        await operator({ action: "close", viewer });
       }
       const after = await inspect();
       assert.notEqual(after.frame, before.frame);
@@ -233,6 +256,8 @@ try {
       break;
     }
     response = await step(tool.name, tool.arguments);
+    if (i === 1) await ui?.watch();
+    if (i === 5) await ui?.back();
     if (tool.arguments.command.type === "collect")
       await edit(response.artifact);
   }
@@ -247,6 +272,7 @@ try {
   );
 } finally {
   child?.stdin.end();
+  await viewerBrowser?.close();
   await mac.close();
   await fixture?.close();
   server.close();

@@ -535,7 +535,9 @@ Mac 上在 application 中运行 `npm run test:browser-mac-fleet`。一次启动
 
 - 进入 application，运行 `npm run test:browser-mac-handoff -- --files`。这条用例用一个临时 Runtime、一个原生执行节点和一个配对浏览器。测试按受控顺序发起真实的工具调用。先从月报后台导出 CSV，核对下载摘要，使用同节点 `read` 返回的结构化行计算 12 月合计，再用 `write` 生成预览。校验写入和上传的 SHA-256、原标签、会话和线程，验证保存后的读取结果。Chrome for Testing 测试中共 16 次工具调用，草稿保存一次、核对一次、发布零次。
 - 加上 `MZ_ENGINE=edge MZ_DROP_FULL=1` 使用 Microsoft Edge 并模拟丢失整个响应。实测一次提交产生三次 HTTP 请求，测试站点用同一幂等键去重，只保存一次。客户端不主动重提，不能保证未实现去重的第三方服务只处理一次。
-- 真实窗口版省略 `--files`，指定 `MZ_TEST_COMPUTER_EDGE` 为测试用、保持路径和签名稳定的 morphz-edge 绝对路径。仅在明确允许该程序连接 Morphz Computer Use 时使用。它额外启动一个临时 AppKit 窗口，在接管期间由测试窗口自身改标题。当前已用已授权的本机 Runtime 单独验证该窗口的填写、接管、交还与保存。新节点首次连接等待人工确认超时，尚未在同一线程通过完整的窗口版流程。
+- 真实窗口版省略 `--files`，指定 `MZ_TEST_COMPUTER_EDGE` 为测试用、保持路径和签名稳定的 morphz-edge 绝对路径。仅在明确允许该程序连接 Morphz Computer Use 时使用。它额外启动一个临时 AppKit 窗口，在接管期间由测试窗口自身改标题。首次连接超时，随后核对原路径与原签名的连接许可已生效，未更换辅助应用签名。用同一个测试节点完成 Microsoft Edge 和 Chrome for Testing 两轮实测，每轮在同一线程完成 22 次操作，包含查看窗口、接管、核对人的修改、交还和保存，回原页上传核对。Edge 中断响应体，Chrome 丢失整个响应，分别记录一次和三次 POST。两次都只有一个提交标识，一份存档，一次核对，未发布。该流程使用受控模型步骤，实际模型分别在浏览器和文稿上的自主操作单独验收。
+
+另用 `npm run test:browser-mac-handoff -- --ui` 验证实际应用的任务入口和独立画中画。加 `--narrow` 使用 393 × 852 触屏视口，关闭测试页的独立画中画接口，检查内嵌窗口。观看端使用独立 Chromium 进程，执行端分别用 Chrome for Testing 和 Microsoft Edge。两轮均只打开一次窗口，核对销售表、Mac 文稿、原销售表三次画面及接管、交还。标题由测试文稿在接管后写入，画面更新后再交还。窄屏模拟不代表 iOS 实机验收。
 
 ### 两台 Mac 上的四路实测
 
