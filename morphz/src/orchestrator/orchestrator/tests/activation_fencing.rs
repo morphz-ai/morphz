@@ -65,6 +65,19 @@ async fn replacement_stays_active(late_completion: bool) {
     let next_model = Arc::new(WaitingModel(Notify::new()));
     let old = worker_with_client(&store, first_model.clone());
     let new = worker_with_client(&store, next_model.clone());
+    let (late_tx, mut late_rx) = tokio::sync::mpsc::unbounded_channel();
+    old.bus.subscribe(
+        "runtime/model_stream".into(),
+        Arc::new(move |event| {
+            if event.payload["stream"]["text"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+            {
+                late_tx.send(event).unwrap();
+            }
+            Box::pin(async { Ok(()) })
+        }),
+    );
     for worker in [&old, &new] {
         let sink = store.clone();
         worker.bus.subscribe_durable(
@@ -158,6 +171,10 @@ async fn replacement_stays_active(late_completion: bool) {
         assert_eq!(
             visible.event.id, "replacement_draft",
             "late model overwrote the new owner's public progress"
+        );
+        assert!(
+            late_rx.try_recv().is_err(),
+            "old worker still published live text after detecting takeover"
         );
     }
     result.unwrap();
@@ -1080,7 +1097,7 @@ async fn recovered_off_native_wait_reuses_the_committed_timer() {
     }
 
     let (_dir, store, input, thread, boundary) =
-        interrupt_scheduled_execution(Arc::new(Wait), "runtime/thread_waiting").await;
+        interrupt_scheduled_execution(Arc::new(Wait), "runtime/thread_waiting", false).await;
     assert_eq!(
         boundary.payload["tool_calls"][0]["function"]["name"],
         "no_reply"
@@ -1102,18 +1119,24 @@ async fn recovered_off_native_wait_reuses_the_committed_timer() {
 
 #[tokio::test]
 async fn recovered_user_execution_with_future_schedule_keeps_direct_reply() {
-    assert_scheduled_execution_reply(false).await;
+    assert_scheduled_execution_reply(false, false).await;
 }
 
 #[tokio::test]
 async fn earlier_scheduled_user_reply_remains_direct_after_upgrade() {
-    assert_scheduled_execution_reply(true).await;
+    assert_scheduled_execution_reply(true, false).await;
 }
 
-async fn assert_scheduled_execution_reply(before_upgrade: bool) {
+#[tokio::test]
+async fn earlier_reply_after_a_tool_remains_direct_after_upgrade() {
+    assert_scheduled_execution_reply(true, true).await;
+}
+
+async fn assert_scheduled_execution_reply(before_upgrade: bool, after_tool: bool) {
     let (_dir, store, input, thread, boundary) = interrupt_scheduled_execution(
         Arc::new(NamedReply("saved direct reply", None)),
         "chat/assistant_call",
+        after_tool,
     )
     .await;
     assert_eq!(boundary.payload["terminal_outcome"], true);
@@ -1163,12 +1186,31 @@ async fn assert_scheduled_execution_reply(before_upgrade: bool) {
 async fn interrupt_scheduled_execution(
     client: Arc<dyn Client>,
     topic: &'static str,
+    after_tool: bool,
 ) -> (TempDir, Arc<SqliteStore>, Event, ThreadRecord, Event) {
     use crate::memory::{NewSchedule, ScheduleStore};
 
     let (dir, store, _, _) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
     let original = worker_with_client(&store, client);
-    let input = input(&store).await;
+    let root = input(&store).await;
+    let input = if after_tool {
+        let trigger = Event::new(
+            "interrupted-after-tool".into(),
+            "System-Executor".into(),
+            TYPE_TOOL_OUTPUT.into(),
+            "chat/tool_output".into(),
+            json!({"context_id":"group-context", "session_id":"group-session",
+                "root_turn_id":root.id,"tool_call_id":"prior-tool","tool_name":"route_probe",
+                "text":"prior tool result"})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        store.append(trigger.clone()).await.unwrap();
+        trigger
+    } else {
+        root.clone()
+    };
     let admitted = original
         .claim_thread_activation(&input)
         .await
@@ -1179,7 +1221,7 @@ async fn interrupt_scheduled_execution(
         row.id.clone(),
         Arc::new(ActivationAdmissionSlot::new(admitted._permit)),
     );
-    let initial = store.get_thread_by_root(&input.id).await.unwrap().unwrap();
+    let initial = store.get_thread_by_root(&root.id).await.unwrap().unwrap();
     let ThreadMutation::Updated(thread) = store
         .update_thread(
             &initial.id,
@@ -1201,7 +1243,7 @@ async fn interrupt_scheduled_execution(
         .ensure_schedule(NewSchedule {
             id: "future-followup".into(),
             thread_id: thread.id.clone(),
-            source_turn_id: input.id.clone(),
+            source_turn_id: root.id.clone(),
             intent: "future follow-up".into(),
             model_alias: None,
             reasoning_effort: None,

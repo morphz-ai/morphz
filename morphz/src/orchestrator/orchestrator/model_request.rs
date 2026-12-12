@@ -666,6 +666,7 @@ impl Orchestrator {
             let mut provider_started_recorded = false;
             let mut first_output_recorded = false;
             let mut observed_stream_phase = None;
+            let mut lost_claim = false;
             while let Some(stream_event) = stream_rx.recv().await {
                 let normalized = if let Some(native) = &mut native_stream {
                     let events = native.push(stream_event.clone());
@@ -686,6 +687,9 @@ impl Orchestrator {
                     normalized.clone()
                 };
                 for projection_event in &projection_events {
+                    if lost_claim {
+                        break;
+                    }
                     if let Some((projector, route)) = &mut projected {
                         let (text, replace) = match projection_event {
                             crate::llm::ModelStreamEvent::TextDelta { text } => (text, false),
@@ -817,7 +821,10 @@ impl Orchestrator {
                         | crate::llm::ModelStreamEvent::ReasoningSummaryCompleted => {
                             Some("waiting_final_output")
                         }
-                        crate::llm::ModelStreamEvent::TextDelta { text } if !text.is_empty() => {
+                        crate::llm::ModelStreamEvent::TextDelta { text }
+                        | crate::llm::ModelStreamEvent::TextSnapshot { text }
+                            if !text.is_empty() =>
+                        {
                             Some("streaming_text")
                         }
                         crate::llm::ModelStreamEvent::ToolCallStarted { .. } => {
@@ -843,6 +850,7 @@ impl Orchestrator {
                         )
                         .await
                         {
+                            lost_claim |= error.is::<LostActivationClaim>();
                             tracing::warn!(event_code = "orchestrator.model_stream.phase_persist_failed", %error, "Failed to persist observed model phase");
                         }
                     }
@@ -908,6 +916,7 @@ impl Orchestrator {
                         )
                         .await
                         {
+                            lost_claim |= error.is::<LostActivationClaim>();
                             tracing::warn!(event_code = "orchestrator.model_stream.incomplete_persist_failed", %error, "Failed to persist model-response incomplete state");
                         }
                             tracing::info!(
@@ -936,6 +945,7 @@ impl Orchestrator {
                             )
                             .await
                             {
+                                lost_claim |= error.is::<LostActivationClaim>();
                                 tracing::warn!(event_code = "orchestrator.model_stream.response_completion_persist_failed", %error, "Failed to persist model-response completion state");
                             }
                             tracing::info!(
@@ -991,6 +1001,11 @@ impl Orchestrator {
                             }
                         }
                         _ => {}
+                    }
+                    // Continue collecting accounting evidence, never forward
+                    // a superseded attempt's text after confirming revocation.
+                    if lost_claim {
+                        continue;
                     }
                     let mut payload = vec![
                         ("context_id".to_string(), json!(&forward_context_id)),
@@ -2107,7 +2122,6 @@ impl Orchestrator {
                         Some(value) => value.as_bool().ok_or("Invalid recovery reply route")?,
                         None => {
                             thread.kind == crate::memory::ThreadKind::Execution
-                                && activation.trigger_event_id == activation.root_turn_id
                                 && self
                                     .context_engine
                                     .find_event(&activation.context_id, &activation.root_turn_id)
