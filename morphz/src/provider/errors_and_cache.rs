@@ -146,9 +146,10 @@ pub(in crate::provider) fn provider_stream_error(
     let classified = ModelFailure::classify_message(message.clone());
     let kind = provider_failure_kind_from_code(provider_code.as_deref()).unwrap_or(
         match classified.kind {
-            // A native response.failed can carry only the structured rate
-            // limit code and a localized message, with no HTTP 429 status.
-            ModelFailureKind::Unknown
+            // Native response.failed can lack HTTP status. Do not let
+            // incidental 401/403 digits in request IDs invalidate an
+            // account; explicit quota and other specific failures still win.
+            ModelFailureKind::Unknown | ModelFailureKind::Authentication
                 if provider_code.as_deref() == Some("rate_limit_exceeded") =>
             {
                 ModelFailureKind::RateLimited

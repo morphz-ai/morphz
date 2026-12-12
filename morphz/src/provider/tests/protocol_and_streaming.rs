@@ -53,6 +53,31 @@ fn balance_failure_fix_preserves_unrelated_http_classifications() {
 }
 
 #[test]
+fn rate_limit_code_beats_incidental_status_digits_but_preserves_quota_exhaustion() {
+    for (text, expected) in [
+        ("slow down", ModelFailureKind::RateLimited),
+        ("slow down; request 40125", ModelFailureKind::RateLimited),
+        ("slow down; request 40361", ModelFailureKind::RateLimited),
+        (
+            "Insufficient Balance; request 40125",
+            ModelFailureKind::QuotaExhausted,
+        ),
+        ("Individual quota reached", ModelFailureKind::QuotaExhausted),
+    ] {
+        let err = provider_stream_error(
+            ModelProtocol::OpenaiResponses,
+            &json!({"code":"rate_limit_exceeded","message":text}).to_string(),
+        );
+        let failure = err.downcast_ref::<ModelFailure>().unwrap();
+        assert_eq!(failure.kind, expected, "{text}");
+        assert_eq!(
+            failure.provider_code.as_deref(),
+            Some("rate_limit_exceeded")
+        );
+    }
+}
+
+#[test]
 fn native_stream_balance_failure_does_not_become_a_provider_outage() {
     let error = provider_stream_error(
         ModelProtocol::OpenaiResponses,

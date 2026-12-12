@@ -1886,6 +1886,9 @@ pub(in crate::provider) fn health_response_schema_valid(
     protocol: ModelProtocol,
     value: &Value,
 ) -> bool {
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return false;
+    }
     match protocol {
         ModelProtocol::OpenaiChat => value
             .get("choices")
@@ -1893,10 +1896,11 @@ pub(in crate::provider) fn health_response_schema_valid(
             .and_then(|choices| choices.first())
             .and_then(|choice| choice.get("message"))
             .is_some_and(Value::is_object),
-        ModelProtocol::OpenaiResponses => {
-            value.get("output").is_some_and(Value::is_array)
-                || value.get("status").is_some_and(Value::is_string)
-        }
+        ModelProtocol::OpenaiResponses => match value.get("status").and_then(Value::as_str) {
+            Some("completed" | "incomplete") => true,
+            Some(_) => false,
+            None => value.get("output").is_some_and(Value::is_array),
+        },
         ModelProtocol::AnthropicMessages => value.get("content").is_some_and(Value::is_array),
         ModelProtocol::GeminiContent => value.get("candidates").is_some_and(Value::is_array),
     }

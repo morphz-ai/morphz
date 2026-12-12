@@ -2483,7 +2483,20 @@ impl Client for RoutedClient {
         // a subsequent Evaluation can perform ordinary failover with its real
         // Context and Session.
         let _lease = AccountLease::acquire(&binding.auth_account_id, Arc::clone(&self.state))?;
-        self.protocol_client(binding).await?.probe_health().await
+        let result = self.protocol_client(binding).await?.probe_health().await;
+        if let Err(error) = &result {
+            if error
+                .downcast_ref::<ModelFailure>()
+                .is_some_and(|failure| failure.kind == ModelFailureKind::RateLimited)
+            {
+                // A probe consumes the same account quota as application
+                // traffic. Persist its throttle, but don't let a successful
+                // probe clear an application's active cooldown.
+                self.record_binding_observation(binding, None, Err(error))
+                    .await;
+            }
+        }
+        result
     }
 }
 
@@ -3435,6 +3448,91 @@ mod tests {
         assert!(!state.accounts.contains_key("account-b"));
     }
 
+    async fn assert_probe_throttle_fences_normal_binding(http_ok: bool) {
+        use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        let app = Router::new().route("/responses", post(move || {
+            let observed = observed.clone();
+            async move {
+                if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let body = Json(json!({"status":"failed","error":{
+                        "code":"rate_limit_exceeded","message":"slow down"
+                    }}));
+                    if http_ok {
+                        return body.into_response();
+                    }
+                    return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After","3600")], body).into_response();
+                }
+                Json(json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}})).into_response()
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = routed_config();
+        config
+            .provider_instances
+            .get_mut("direct")
+            .unwrap()
+            .base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let client = RoutedClient::new(&config, "coding".into()).unwrap();
+        client.attach_provider_account_state_store(store.clone());
+        let request = ModelRequestContext {
+            context_id: "probe-throttle".into(),
+            session_id: "probe-throttle".into(),
+            attempt_id: "original".into(),
+            objective_id: None,
+            required_capabilities: vec![],
+        };
+        let first = client.bind_model_attempt(&request).await.unwrap();
+        let earliest = Utc::now() + ChronoDuration::seconds(if http_ok { 60 } else { 3600 });
+        let error = client.probe_health_bound(&first).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ModelFailure>().unwrap().kind,
+            ModelFailureKind::RateLimited
+        );
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "next".into(),
+                ..request
+            })
+            .await
+            .unwrap();
+        assert_ne!(first.auth_account_id, next.auth_account_id);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        // A late success from a second already-bound monitor is not an
+        // application request and cannot release the route's active fence.
+        client.probe_health_bound(&first).await.unwrap();
+        let state = store
+            .get_provider_route_account_state(&first.route_id, &first.auth_account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.status, ProviderAccountStatus::RateLimited);
+        assert!(state.cooldown_until.unwrap() >= earliest);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn bound_probe_http_throttle_fences_normal_binding() {
+        assert_probe_throttle_fences_normal_binding(false).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_embedded_failure_is_not_a_healthy_response() {
+        assert_probe_throttle_fences_normal_binding(true).await;
+    }
+
     fn cross_model_fallback_config(fallback: bool) -> AppConfig {
         let mut config = routed_config();
         config
@@ -3766,7 +3864,7 @@ mod tests {
                             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
                             "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"read\"}}\n\n",
                             "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\"}\n\n",
-                            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}}}\n\n"
+                            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"slow down; request 40125\"}}}\n\n"
                         )
                     } else {
                         concat!(
