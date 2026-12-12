@@ -39,10 +39,13 @@ def extract_licenses(archive, identity: dict) -> list[tuple[str, bytes]]:
     files = []
     metadata = None
     versions = None
+    # DefinitelyTyped publishes @types packages under the unscoped package
+    # name. Keep metadata and notices in that same, exact archive root.
+    root = identity["name"].removeprefix("@types/") if identity["name"].startswith("@types/") else "package"
     with tarfile.open(fileobj=archive, mode="r:gz") as tar:
         for member in tar:
             path = PurePosixPath(member.name)
-            if not member.isfile() or not path.parts or path.parts[0] != "package" or ".." in path.parts:
+            if not member.isfile() or not path.parts or path.parts[0] != root or ".." in path.parts:
                 continue
             is_license = path.name.lower().startswith(bundle.LICENSE_PREFIXES)
             # Sharp publishes its actual author/third-party notices here, not
@@ -50,12 +53,12 @@ def extract_licenses(archive, identity: dict) -> list[tuple[str, bytes]]:
             # SPDX template or a platform-independent notice subset.
             sharp_readme = identity["name"].startswith("@img/sharp-") and member.name == "package/README.md"
             wasm_versions = identity["name"] == "@img/sharp-wasm32" and member.name == "package/versions.json"
-            if member.name != "package/package.json" and not is_license and not sharp_readme and not wasm_versions:
+            if member.name != f"{root}/package.json" and not is_license and not sharp_readme and not wasm_versions:
                 continue
             if member.size > bundle.MAX_LICENSE_BYTES:
                 raise RuntimeError(f"oversized archive metadata/license: {member.name}")
             content = tar.extractfile(member).read()
-            if member.name == "package/package.json":
+            if member.name == f"{root}/package.json":
                 metadata = json.loads(content)
             elif wasm_versions:
                 versions = json.loads(content)

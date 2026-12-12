@@ -164,6 +164,26 @@ class ArchiveVerificationTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unsupported SRI"):
             refresh.verify_integrity(digest, "sha256-" + base64.b64encode(digest).decode())
 
+    def test_definitely_typed_notices_require_the_matching_package_root(self):
+        identity = {"name": "@types/trusted-types", "version": "2.0.7", "license": "MIT"}
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w:gz") as tar:
+            for name, content in (
+                ("trusted-types/package.json", json.dumps(identity).encode()),
+                ("trusted-types/LICENSE", b"MIT attribution"),
+                ("package/LICENSE", b"other root"),
+                ("trusted-types/../NOTICE", b"outside"),
+            ):
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                tar.addfile(member, io.BytesIO(content))
+        raw = output.getvalue()
+        self.assertEqual(refresh.extract_licenses(io.BytesIO(raw), identity), [
+            ("trusted-types/LICENSE", b"MIT attribution"),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "metadata differs"):
+            refresh.extract_licenses(io.BytesIO(raw), {**identity, "name": "@types/another"})
+
     def test_archive_reader_retains_nested_notices_without_extracting_binaries(self):
         identity = {"name": "fixture", "version": "1.0.0", "license": "Apache-2.0 AND MIT"}
         output = io.BytesIO()
