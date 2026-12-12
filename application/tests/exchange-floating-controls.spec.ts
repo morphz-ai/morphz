@@ -1152,6 +1152,9 @@ test.describe("粗指针悬浮操作层", () => {
       });
       await expect(launcher).toBeInViewport();
       for (const button of await launcher.getByRole("button").all()) {
+        // Narrow launchers scroll within their own popover. The management
+        // action follows the catalog and must be reachable just like the tiles.
+        await button.scrollIntoViewIfNeeded();
         await expect(button).toBeInViewport();
         await expect
           .poll(() =>

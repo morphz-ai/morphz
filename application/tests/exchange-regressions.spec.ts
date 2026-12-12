@@ -17,6 +17,7 @@ import {
   openInput,
   composerAction,
   openComposerMedia,
+  openExchangeReading,
   openWorkspaceDesk,
 } from "./interaction-helpers.js";
 
@@ -481,7 +482,7 @@ test("真实组件的明暗视觉样例保留消息、表格、输入和全部�
   );
   await page.reload();
   const input = await openInput(page);
-  await composerAction(page, "查看交流记录");
+  await openExchangeReading(page);
   await expect(page.locator(".conversation")).toContainText("确认交付时间");
   await input.fill("再帮我整理需要向供应商确认的问题。");
   await composerAction(page, "固定输入框");
