@@ -252,6 +252,45 @@ async fn claims_and_terminal_postgres() {
     let store = crate::memory::postgres::PostgresStore::new(&scoped, 4)
         .await
         .unwrap();
+    // An existing installation may have callers bound to these exact
+    // functions. A body-only upgrade must preserve both signatures and
+    // object identities, even if a dependent view would block a DROP.
+    let definition = "SELECT pg_get_functiondef('morphz_update_thread_activation_v1(text,bigint,text,text,text,bigint,text)'::regprocedure)";
+    let fixed = sqlx::query_scalar::<_, String>(definition)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let old = fixed.replace("AND status IN ('queued', 'running')", "AND TRUE");
+    assert_ne!(old, fixed);
+    sqlx::query(&old).execute(store.pool()).await.unwrap();
+    sqlx::query("CREATE VIEW activation_update_signature AS SELECT * FROM morphz_update_thread_activation_v1('unused', 1, 'running', NULL, NULL, NULL, NULL) WHERE FALSE")
+        .execute(store.pool()).await.unwrap();
+    let identities = "SELECT oid::bigint FROM pg_proc WHERE pronamespace = current_schema()::regnamespace AND proname IN ('morphz_update_thread_activation_v1', 'morphz_try_claim_fresh_dialogue_activation_v1') ORDER BY proname";
+    let previous = sqlx::query_scalar::<_, i64>(identities)
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(previous.len(), 2);
+    sqlx::query("DELETE FROM schema_migrations WHERE version='20261212_01_activation_terminal_and_live_lease_fences'")
+        .execute(store.pool()).await.unwrap();
+    store.pool().close().await;
+    let store = crate::memory::postgres::PostgresStore::new(&scoped, 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(definition)
+            .fetch_one(store.pool())
+            .await
+            .unwrap(),
+        fixed
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(identities)
+            .fetch_all(store.pool())
+            .await
+            .unwrap(),
+        previous
+    );
     live_lease(&store).await;
     terminal_is_final(&store).await;
     late_outcome(Arc::new(store)).await;
