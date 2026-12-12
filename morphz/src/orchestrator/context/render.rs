@@ -1716,7 +1716,25 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
         &observation.io_resources
     };
     let content = if let Some(page) = &observation.io_page {
-        list("typed-page", vec![page.expression()])
+        if observation.truncated {
+            // A Recall page fits its original read budget, not necessarily
+            // this recovery projection. Reopen the immutable tool receipt
+            // itself: its text is a page envelope, not a typed message.
+            let reference = crate::session_io::Data::from_value(&serde_json::json!({
+                "complete": false, "reason": "context_budget",
+                "event_id": observation.reference,
+                "read": {"tool": "recall", "event_id": observation.reference, "offset": 0},
+            }));
+            list(
+                "content",
+                vec![
+                    pair("complete", atom("false")),
+                    list("immutable-resource", vec![reference.expression()]),
+                ],
+            )
+        } else {
+            list("typed-page", vec![page.expression()])
+        }
     } else if let Some(io) = &observation.session_io {
         let definitions = crate::session_io::projection::input_overhead(&io.binding)
             .saturating_sub(crate::session_io::projection::resource_bytes(
