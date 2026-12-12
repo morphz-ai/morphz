@@ -942,6 +942,7 @@ async fn running_runtime_reclaims_an_import_deferred_during_startup() {
 
 #[test]
 fn model_usage_cost_requires_explicit_versioned_rates() {
+    use crate::runtime::types::calculate_model_usage_cost;
     let usage = ModelUsage {
         input_tokens: Some(1_000_000),
         uncached_input_tokens: Some(600_000),

@@ -281,6 +281,17 @@ pub struct AcknowledgeAttentionCommand {
 pub(in crate::runtime) fn model_usage_record_from_event(event: Event) -> Option<ModelUsageRecord> {
     let payload = &event.payload;
     Some(ModelUsageRecord {
+        root_turn_id: payload
+            .get("root_turn_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        charge_recorded: payload.contains_key("charge"),
+        charge: payload
+            .get("charge")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        context_shadow: payload
+            .get("context_shadow")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
         event_id: event.id,
         sequence: event.sequence,
         timestamp: event.timestamp,
@@ -325,42 +336,22 @@ pub(in crate::runtime) fn model_usage_record_from_event(event: Event) -> Option<
     })
 }
 
+fn currency_cost(charge: &crate::context_economics::Charge) -> Option<ModelUsageCost> {
+    let crate::context_economics::Unit::Currency(currency) = &charge.unit else {
+        return None;
+    };
+    Some(ModelUsageCost {
+        amount: charge.amount,
+        currency: currency.clone(),
+        pricing_version: charge.version.clone(),
+    })
+}
 pub(in crate::runtime) fn calculate_model_usage_cost(
     pricing: &crate::config::UsagePricingConfig,
     model: Option<&str>,
     usage: &ModelUsage,
 ) -> Option<ModelUsageCost> {
-    let price = pricing.models.get(model?)?;
-    if price.version.trim().is_empty() || pricing.currency.trim().is_empty() {
-        return None;
-    }
-    let cached = usage.cached_input_tokens.unwrap_or(0);
-    let cache_write = usage.cache_write_input_tokens.unwrap_or(0);
-    let uncached = usage.uncached_input_tokens.unwrap_or_else(|| {
-        usage
-            .input_tokens
-            .unwrap_or(0)
-            .saturating_sub(cached)
-            .saturating_sub(cache_write)
-    });
-    let output = usage.output_tokens.unwrap_or(0);
-    let priced = |tokens: u64, rate: Option<f64>| -> Option<f64> {
-        if tokens == 0 {
-            Some(0.0)
-        } else {
-            rate.filter(|rate| rate.is_finite() && *rate >= 0.0)
-                .map(|rate| tokens as f64 * rate / 1_000_000.0)
-        }
-    };
-    let amount = priced(uncached, price.input_per_million)?
-        + priced(cached, price.cached_input_per_million)?
-        + priced(cache_write, price.cache_write_input_per_million)?
-        + priced(output, price.output_per_million)?;
-    Some(ModelUsageCost {
-        amount,
-        currency: pricing.currency.clone(),
-        pricing_version: price.version.clone(),
-    })
+    currency_cost(&pricing.charge("", model?, usage)?)
 }
 
 /// Bounded, authoritative summary used by every Context-level product surface.
@@ -569,6 +560,14 @@ pub struct ContextOverviewQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelUsageRecord {
+    #[serde(default)]
+    pub root_turn_id: Option<String>,
+    #[serde(default)]
+    pub charge_recorded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charge: Option<crate::context_economics::Charge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_shadow: Option<crate::context_economics::Decision>,
     pub event_id: String,
     pub sequence: Option<u64>,
     pub timestamp: chrono::DateTime<chrono::Utc>,
@@ -589,6 +588,24 @@ pub struct ModelUsageRecord {
     pub activation_id: Option<String>,
     pub objective_id: Option<String>,
     pub cost: Option<ModelUsageCost>,
+}
+
+impl ModelUsageRecord {
+    pub(super) fn price(&mut self, pricing: &crate::config::UsagePricingConfig) {
+        self.cost = if self.charge_recorded {
+            self.charge
+                .as_ref()
+                .filter(|charge| charge.verify(&self.usage))
+                .and_then(currency_cost)
+        } else {
+            let model = self
+                .model_binding
+                .as_ref()
+                .map(|b| b.physical_model.as_str())
+                .or(self.model.as_deref());
+            calculate_model_usage_cost(pricing, model, &self.usage)
+        };
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

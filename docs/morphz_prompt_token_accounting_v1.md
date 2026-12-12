@@ -109,6 +109,47 @@ output_per_million = 8.0
 4. reasoning Token 通常是 output 的子集，不重复收费；
 5. API 返回所使用的 `pricing_version`，明确金额是基于哪版目录推导的，不冒充 Provider 账单。
 
+同名模型走不同 Provider、按长请求分档，或需要用订阅额度而非货币时，可传入
+`AppConfig.usage_pricing` 中的 Provider 级价格表。例如，下面是虚构的额度权重：
+
+```toml
+[usage_pricing]
+shadow = true
+
+[usage_pricing.providers."example-provider"."example-model"]
+quota_unit = "example-credits"
+
+[[usage_pricing.providers."example-provider"."example-model".tiers]]
+from_input = 0
+[usage_pricing.providers."example-provider"."example-model".tiers.price]
+version = "example-v1"
+input_per_million = 1.0
+cached_input_per_million = 0.1
+cache_write_input_per_million = 1.0
+output_per_million = 4.0
+
+[[usage_pricing.providers."example-provider"."example-model".tiers]]
+from_input = 200000
+[usage_pricing.providers."example-provider"."example-model".tiers.price]
+version = "example-v1"
+input_per_million = 2.0
+cached_input_per_million = 0.2
+cache_write_input_per_million = 2.0
+output_per_million = 4.0
+```
+
+按实际绑定的 `provider_instance_id` 和 `physical_model` 精确匹配，无对应表才使用全局
+`models`。档位最多 64 个，按包含下界严格升序；按每次物理请求的**总输入**选一档，
+对整次请求计价，不按累计 Token 或超出部分计。去掉 `quota_unit` 则按 `currency` 计价。
+价格来自部署方，不能识别代理背后的真实账户。未提供可比价格、非零桶缺费率或分桶自相矛盾时拒绝给出总价。
+没有缓存归属时仅在读价与普通价相同等无歧义条件下计价。
+
+新用量事件的 `charge` 固化单位、档位、费率、版本及金额；显式 `null` 表示当时不可计价。
+用量页中旧事件仍可按已有全局表估算货币 `cost`，以 `charge_recorded` 区分；
+任务账本不把这种事后估算伪装成当时的价格。额度只进入 `charge`，不进入货币汇总。
+`shadow` 默认为 true，只计算建议。设为 false 不影响用量与核算，详见
+[任务成本与影子决策](morphz_adaptive_context_maintenance_v1.md)。
+
 ## 4. PromptPressure：真实锚点加本地增量
 
 ### 4.1 算法

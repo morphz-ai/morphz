@@ -628,6 +628,7 @@ impl crate::sexpr_eval::RuntimeInference for OrchestratorInference {
                     &self.session_id,
                     &format!("{infer_id}_round_{round}"),
                     ModelCompletionInput {
+                        cost_view: None,
                         messages: messages.clone(),
                         tools: tools.clone(),
                         prompt_measurement: None,

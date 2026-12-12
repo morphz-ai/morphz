@@ -99,6 +99,8 @@ impl<'a> FailedModelRequest<'a> {
 
 #[derive(Debug, Default)]
 pub(in crate::orchestrator::orchestrator) struct ModelReasoningSummaryAccumulator {
+    pub(super) economics: Option<Arc<crate::context_economics::Monitor>>,
+    pub(super) ticket: Option<crate::context_economics::Ticket>,
     pub(in crate::orchestrator::orchestrator) text: String,
     pub(in crate::orchestrator::orchestrator) public_text: String,
     pub(in crate::orchestrator::orchestrator) public_text_started_at: Option<DateTime<Utc>>,
@@ -128,6 +130,7 @@ pub(in crate::orchestrator::orchestrator) struct InternalInferReturn<'a> {
 }
 
 pub(in crate::orchestrator::orchestrator) struct ModelCompletionInput<'a> {
+    pub(super) cost_view: Option<crate::context_economics::View>,
     pub(in crate::orchestrator::orchestrator) messages: Vec<Message>,
     pub(in crate::orchestrator::orchestrator) tools: Vec<crate::llm::ToolDefinition>,
     pub(in crate::orchestrator::orchestrator) prompt_measurement: Option<PromptTokenCount>,
@@ -1150,13 +1153,17 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
     accumulator: &Arc<Mutex<ModelReasoningSummaryAccumulator>>,
     measurement: Option<&PromptTokenCount>,
 ) -> Result<(), DynError> {
-    let usage = {
+    let (usage, economics, ticket) = {
         let mut accumulator = accumulator.lock().await;
         if accumulator.usage_persist_started || !accumulator.usage.has_usage() {
             return Ok(());
         }
         accumulator.usage_persist_started = true;
-        accumulator.usage.clone()
+        (
+            accumulator.usage.clone(),
+            accumulator.economics.clone(),
+            accumulator.ticket.clone(),
+        )
     };
 
     let mut payload = vec![
@@ -1170,6 +1177,24 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
         .iter()
         .find(|(key, _)| key == "model_binding")
         .and_then(|(_, value)| serde_json::from_value::<ModelAttemptBinding>(value.clone()).ok());
+    let charge = model_binding.as_ref().and_then(|b| {
+        economics
+            .as_ref()?
+            .pricing
+            .charge(&b.provider_instance_id, &b.physical_model, &usage)
+    });
+    if economics.is_some() {
+        // Null is an explicit, unpriced observation; don't reprice on restart.
+        payload.push((
+            "charge".into(),
+            serde_json::to_value(&charge).unwrap_or_default(),
+        ));
+    }
+    if let Some(decision) = ticket.as_ref().and_then(|t| t.decision.as_ref()) {
+        if let Ok(value) = serde_json::to_value(decision) {
+            payload.push(("context_shadow".into(), value));
+        }
+    }
     if let Some(binding) = model_binding.as_ref() {
         payload.extend([
             ("model".to_string(), json!(&binding.physical_model)),
@@ -1220,6 +1245,9 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_usage(
     if let Err(error) = bus.publish(event).await {
         accumulator.lock().await.usage_persist_started = false;
         return Err(error);
+    }
+    if let Some(ticket) = ticket {
+        ticket.settle(&usage, charge.as_ref());
     }
     let model_binding = route
         .iter()

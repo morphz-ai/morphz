@@ -22,6 +22,7 @@ mod context_ast;
 pub mod context_db;
 pub(crate) mod context_db_postgres_runtime;
 pub(crate) mod context_db_runtime;
+pub mod context_economics;
 pub mod context_state;
 pub mod context_store;
 pub mod context_tools;

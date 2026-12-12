@@ -162,6 +162,7 @@ mod inspection_and_overview;
 mod scheduler_view;
 mod sessions_and_objectives;
 mod streams_and_ingress;
+mod task_cost_watch;
 mod threads_and_history;
 mod types;
 
@@ -171,6 +172,7 @@ pub use self::streams_and_ingress::{
     DialogueTurnRetryReceipt, MessageIngressError, MessageIngressErrorKind, MessageReceipt,
     RuntimeEventStream, SessionMessageOptions,
 };
+pub use self::task_cost_watch::TaskCostWatch;
 pub(crate) use self::types::EdgeSecretMaterializationError;
 pub use self::types::{
     AcknowledgeAttentionCommand, AttentionAcknowledgement, AttentionAcknowledgementsPage,
@@ -197,14 +199,13 @@ pub(in crate::runtime) use self::streams_and_ingress::{
 #[cfg(test)]
 pub(in crate::runtime) use self::types::prepare_message_attachments;
 pub(in crate::runtime) use self::types::{
-    artifact_transfer_execution_identity, calculate_model_usage_cost,
-    common_supported_reasoning_efforts, discard_message_attachments, input_matches_thread_scope,
-    model_usage_record_from_event, resolve_model_context_capacities,
-    resolve_model_context_capacity, ThreadOrigin, ARTIFACT_TRANSFER_CANCELLED_TOPIC,
-    ARTIFACT_TRANSFER_COMPLETED_TOPIC, ARTIFACT_TRANSFER_EXECUTOR_KIND,
-    ARTIFACT_TRANSFER_FAILED_TOPIC, ARTIFACT_TRANSFER_PROGRESS_TOPIC,
-    ARTIFACT_TRANSFER_REQUEST_TOPIC, ARTIFACT_TRANSFER_WORKER_LEASE_SECS,
-    RUNTIME_DEFAULT_IDENTITY_PROVIDER_ID, RUNTIME_ID_COUNTER,
+    artifact_transfer_execution_identity, common_supported_reasoning_efforts,
+    discard_message_attachments, input_matches_thread_scope, model_usage_record_from_event,
+    resolve_model_context_capacities, resolve_model_context_capacity, ThreadOrigin,
+    ARTIFACT_TRANSFER_CANCELLED_TOPIC, ARTIFACT_TRANSFER_COMPLETED_TOPIC,
+    ARTIFACT_TRANSFER_EXECUTOR_KIND, ARTIFACT_TRANSFER_FAILED_TOPIC,
+    ARTIFACT_TRANSFER_PROGRESS_TOPIC, ARTIFACT_TRANSFER_REQUEST_TOPIC,
+    ARTIFACT_TRANSFER_WORKER_LEASE_SECS, RUNTIME_DEFAULT_IDENTITY_PROVIDER_ID, RUNTIME_ID_COUNTER,
     SCHEDULER_TERMINAL_ACTIVATIONS_PER_THREAD,
 };
 

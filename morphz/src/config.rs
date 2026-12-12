@@ -1010,6 +1010,11 @@ impl Default for LlmConfig {
 pub struct UsagePricingConfig {
     pub currency: String,
     pub models: BTreeMap<String, ModelUsagePrice>,
+    /// Optional provider -> physical model overrides. No implicit vendor prices.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, BTreeMap<String, crate::context_economics::RateCard>>,
+    /// Diagnostic predictions only. Never changes the Context or the request.
+    pub shadow: bool,
 }
 
 impl Default for UsagePricingConfig {
@@ -1017,6 +1022,8 @@ impl Default for UsagePricingConfig {
         Self {
             currency: "USD".to_string(),
             models: BTreeMap::new(),
+            providers: BTreeMap::new(),
+            shadow: true,
         }
     }
 }

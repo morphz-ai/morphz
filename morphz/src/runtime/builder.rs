@@ -991,6 +991,11 @@ impl MorphzRuntimeBuilder {
             Some(Arc::clone(&harness_registry)),
             message_attachment_root,
         )?;
+        let _ = orchestrator
+            .economics
+            .set(Arc::new(crate::context_economics::Monitor::new(
+                self.config.usage_pricing.clone(),
+            )));
         thread_control.bind(&orchestrator);
         let runtime = MorphzRuntime {
             inner: Arc::new(RuntimeInner {

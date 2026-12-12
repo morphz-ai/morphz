@@ -269,6 +269,7 @@ impl Orchestrator {
         admission_resource: &str,
     ) -> Result<ModelCompletion, ModelCompletionError> {
         let ModelCompletionInput {
+            cost_view,
             messages,
             tools,
             prompt_measurement,
@@ -467,7 +468,7 @@ impl Orchestrator {
         let effective_model_input_limits =
             host_model_input_limits.stricter(model_binding.model_input_limits);
         stream_route.push(("model_binding".to_string(), json!(&model_binding)));
-        let model_input_attributes = [
+        let mut model_input_attributes = vec![
             (
                 "model_input_attachment_count".to_string(),
                 json!(model_input_usage.attachment_count),
@@ -523,6 +524,23 @@ impl Orchestrator {
             .map_err(ModelCompletionError::persistence)?;
             return Err(ModelCompletionError::input(error));
         }
+        let ticket = self.economics.get().and_then(|m| {
+            let r = trace_route.as_ref()?;
+            let principal = r.initiating_principal_id.as_deref().unwrap_or(session_id);
+            m.begin(
+                (&stream_context_id, principal),
+                (&r.thread_id, &r.root_turn_id, r.thread_generation),
+                &model_binding,
+                &configured_reasoning_effort,
+                cost_view?,
+            )
+        });
+        // Audit the prediction at admission, before seeing any provider usage.
+        if let Some(decision) = ticket.as_ref().and_then(|t| t.decision.as_ref()) {
+            if let Ok(value) = serde_json::to_value(decision) {
+                model_input_attributes.push(("context_shadow".into(), value));
+            }
+        }
         persist_model_attempt_state(
             &stream_bus,
             (
@@ -550,7 +568,11 @@ impl Orchestrator {
                 "ok",
             );
         }
-        let reasoning_summary = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator::default()));
+        let reasoning_summary = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+            economics: self.economics.get().cloned(),
+            ticket,
+            ..Default::default()
+        }));
         let forward_bus = Arc::clone(&stream_bus);
         let forward_store = self.context_engine.session_store();
         let forward_claimant = self.runtime_claimant_id.clone();
