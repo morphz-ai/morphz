@@ -70,7 +70,7 @@ pub(super) fn read_local(
         file,
         size,
     } = source;
-    let input = IsolatedInput::from_file(file)?;
+    let input = IsolatedInput::from_file(file, format)?;
     match format {
         Format::Pdf => pdf(reference, request, &input, size, limit),
         Format::Video | Format::Audio => av(
@@ -387,10 +387,11 @@ fn chosen_track<'a>(
 }
 
 fn probe(input: &IsolatedInput, demuxer: &str) -> Result<Value, ReadError> {
-    let bytes=input.command("ffprobe",&["-v","error","-max_alloc","67108864","-protocol_whitelist","file",
+    let (protocol, source) = input.av_source();
+    let bytes=input.command("ffprobe",&["-v","error","-max_alloc","67108864","-protocol_whitelist",protocol,
         "-format_whitelist",demuxer,"-show_entries",
         "format=format_name,start_time,duration:stream=index,codec_type,codec_name,start_time,time_base,width,height,channels,sample_rate:stream_disposition=attached_pic:stream_tags=language:stream_side_data=rotation",
-        "-of","json","input"],PROBE_BYTES)?.stdout;
+        "-of","json",source],PROBE_BYTES)?.stdout;
     let probe: Value = serde_json::from_slice(&bytes)?;
     let tracks = probe["streams"]
         .as_array()
@@ -445,6 +446,7 @@ fn av(
 ) -> Result<Box<ToolExecutionResult>, ReadError> {
     let select = &request.select;
     let info = probe(input, demuxer)?;
+    let (protocol, source) = input.av_source();
     let duration = duration_ms(&info);
     match request.view {
         ReadView::Auto | ReadView::Metadata => {
@@ -554,13 +556,13 @@ fn av(
                 "-threads",
                 "1",
                 "-protocol_whitelist",
-                "file",
+                protocol,
                 "-format_whitelist",
                 demuxer,
                 "-ss",
                 &start,
                 "-i",
-                "input",
+                source,
                 "-t",
                 &length,
                 "-map_metadata",
@@ -664,11 +666,11 @@ fn av(
                         "-v",
                         "error",
                         "-protocol_whitelist",
-                        "file",
+                        protocol,
                         "-format_whitelist",
                         demuxer,
                         "-i",
-                        "input",
+                        source,
                         "-map",
                         &map,
                         "-f",
@@ -721,6 +723,7 @@ fn frame_at(
     let scan_start = (t - 1.5).max(origin);
     let seek = format!("{scan_start:.6}%{:.6}", t + 0.250);
     let selector = index.to_string();
+    let (protocol, source) = input.av_source();
     let timestamps = input
         .command(
             "ffprobe",
@@ -732,7 +735,7 @@ fn frame_at(
                 "-threads",
                 "1",
                 "-protocol_whitelist",
-                "file",
+                protocol,
                 "-format_whitelist",
                 demuxer,
                 "-select_streams",
@@ -744,7 +747,7 @@ fn frame_at(
                 "frame=best_effort_timestamp,best_effort_timestamp_time",
                 "-of",
                 "json",
-                "input",
+                source,
             ],
             PROBE_BYTES,
         )?
@@ -780,7 +783,7 @@ fn frame_at(
                 "-filter_threads",
                 "1",
                 "-protocol_whitelist",
-                "file",
+                protocol,
                 "-format_whitelist",
                 demuxer,
                 "-ss",
@@ -788,7 +791,7 @@ fn frame_at(
                 "-noaccurate_seek",
                 "-copyts",
                 "-i",
-                "input",
+                source,
                 "-map",
                 &map,
                 "-an",
@@ -851,7 +854,9 @@ impl IsolatedInput {
             file: None,
         })
     }
-    fn from_file(file: &File) -> Result<Self, ReadError> {
+    fn from_file(file: &File, format: Format) -> Result<Self, ReadError> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = format;
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = file;
@@ -864,7 +869,9 @@ impl IsolatedInput {
         {
             let directory = tempfile::Builder::new().prefix("morphz-read-").tempdir()?;
             #[cfg(target_os = "macos")]
-            std::os::unix::fs::symlink("/dev/fd/0", directory.path().join("input"))?;
+            if format == Format::Pdf {
+                std::os::unix::fs::symlink("/dev/fd/0", directory.path().join("input"))?;
+            }
             #[cfg(target_os = "linux")]
             std::os::unix::fs::symlink("/proc/self/fd/0", directory.path().join("input"))?;
             Ok(Self {
@@ -873,6 +880,17 @@ impl IsolatedInput {
             })
         }
     }
+    fn av_source(&self) -> (&'static str, &'static str) {
+        // macOS can deny reopening /dev/fd/0 for protected folders. FFmpeg's
+        // fd: reads the inherited stdin directly and keeps regular files seekable.
+        // Authorize just that protocol, never a second file or network resource.
+        if cfg!(target_os = "macos") && self.file.is_some() {
+            ("fd", "fd:")
+        } else {
+            ("file", "input")
+        }
+    }
+
     fn command(&self, tool: &str, args: &[&str], limit: usize) -> Result<ChildOutput, ReadError> {
         let binary = trusted_binary(tool)?;
         let cwd = std::fs::canonicalize(self.directory.path())?;
@@ -929,6 +947,12 @@ impl IsolatedInput {
                             .into(),
                     );
                 }
+                if decoder_access_denied(&diagnostic) {
+                    return Err(
+                        "READ_FORBIDDEN: the operating system denied decoder access to the input"
+                            .into(),
+                    );
+                }
                 return Err(
                     "READ_DECODE_FAILED: the isolated decoder could not read the selected content"
                         .into(),
@@ -942,6 +966,14 @@ impl IsolatedInput {
                 .map_err(|_| "READ_MEDIA_TIMEOUT: decoder deadline expired")?
         })
     }
+}
+
+fn decoder_access_denied(diagnostic: &str) -> bool {
+    // Decoder subprocesses run with LC_ALL=C. Do not expose raw stderr.
+    diagnostic.lines().any(|line| {
+        let line = line.trim_end();
+        line.ends_with(": Operation not permitted") || line.ends_with(": Permission denied")
+    })
 }
 
 async fn bounded<R: AsyncRead + Unpin>(reader: R, limit: usize) -> Result<Vec<u8>, ReadError> {
@@ -1076,4 +1108,72 @@ fn isolated_command(cwd: &Path, binary: &Path) -> Result<(PathBuf, Vec<OsString>
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn isolated_command(_cwd: &Path, _binary: &Path) -> Result<(PathBuf, Vec<OsString>), ReadError> {
     Err("READ_DECODER_UNAVAILABLE: this node does not provide the isolated native decoder".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoder_access_errors_are_distinct_from_invalid_data() {
+        assert!(decoder_access_denied("input: Operation not permitted\n"));
+        assert!(decoder_access_denied(
+            "Error opening input file input.\nError opening input files: Permission denied\n"
+        ));
+        assert!(!decoder_access_denied(
+            "input: Invalid data found when processing input"
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires locally installed, isolated FFmpeg decoders"]
+    async fn blocked_decoder_input_is_not_reported_as_corrupt_media() {
+        run_blocking(|| {
+            let outside = tempfile::NamedTempFile::new()?;
+            let directory = tempfile::tempdir()?;
+            std::os::unix::fs::symlink(outside.path(), directory.path().join("input"))?;
+            let denied = IsolatedInput {
+                directory,
+                file: None,
+            };
+            let error = probe(&denied, "wav").unwrap_err().to_string();
+            assert!(error.starts_with("READ_FORBIDDEN:"), "{error}");
+            let malformed = IsolatedInput::new(b"not a wave file")?;
+            let error = probe(&malformed, "wav").unwrap_err().to_string();
+            assert!(error.starts_with("READ_DECODE_FAILED:"), "{error}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires locally installed, isolated FFmpeg decoders"]
+    async fn local_av_needs_only_the_authorized_descriptor() {
+        run_blocking(|| {
+            // No input pathname exists. Seeking and re-probing must both use
+            // the inherited descriptor, just as when macOS denies a reopen.
+            let mut wav = b"RIFF\x64\x06\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x40\x06\0\0".to_vec();
+            wav.resize(44 + 1600, 0);
+            let mut file = tempfile::tempfile()?;
+            std::io::Write::write_all(&mut file, &wav)?;
+            let input = IsolatedInput::from_file(&file, Format::Audio)?;
+            assert!(!input.directory.path().join("input").is_symlink());
+            assert_eq!(input.av_source(), ("fd", "fd:"));
+            assert_eq!(IsolatedInput::new(&wav)?.av_source(), ("file", "input"));
+            let info = probe(&input, "wav")?;
+            assert_eq!(duration_ms(&info), Some(100));
+            let request = serde_json::from_value(json!({
+                "path":"sample.wav","view":"clip","select":{"start_ms":25,"end_ms":75}
+            }))?;
+            let result = av(&ResourceRef::new("file", "sample.wav"), Format::Audio,
+                &request, &input, "wav", wav.len() as u64, OUTPUT_MEDIA_BUDGET)?;
+            assert_eq!(result.model_attachments[0].media_type, "audio/wav");
+            let output: Value = serde_json::from_str(&result.text)?;
+            assert_eq!(output["content"]["output_duration_ms"], 50);
+            Ok(())
+        }).await.unwrap();
+    }
 }
