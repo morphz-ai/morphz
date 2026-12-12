@@ -217,22 +217,30 @@ test("cancel, corruption, revocation and wrong target never overwrite a destinat
     }),
     /revoked/,
   );
-  const controller = new AbortController();
-  const body = new ReadableStream<Uint8Array>({
-    pull(c) {
-      c.enqueue(block);
-      controller.abort();
-    },
-  });
-  await assert.rejects(
-    open(
-      {},
-      { ...metadata, sizeBytes: 2 * block.length, body },
-      () => {},
-      false,
-      controller.signal,
-    ),
-  );
+  // An already aborted read and an abort racing the opening of the output
+  // file used to leave a part file behind intermittently.
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const controller = new AbortController();
+    if (attempt === 0) controller.abort();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(c) {
+          c.enqueue(block);
+          controller.abort();
+        },
+      },
+      { highWaterMark: attempt % 2 },
+    );
+    await assert.rejects(
+      open(
+        {},
+        { ...metadata, sizeBytes: 2 * block.length, body },
+        () => {},
+        false,
+        controller.signal,
+      ),
+    );
+  }
   assert.equal(await readFile(filePath, "utf8"), "unchanged");
   assert.deepEqual(await readdir(dir), ["saved.mp4"]);
   const wrong = new Response(makeBody(1), {

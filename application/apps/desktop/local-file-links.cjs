@@ -344,12 +344,11 @@ function createRemoteFileOpener({
 // sibling of the chosen destination. A failed transfer never replaces it.
 async function saveRemoteStream(file, chooseDestination, check, signal) {
   const { createHash, randomUUID } = require("node:crypto");
-  const { createWriteStream } = require("node:fs");
-  const { rename, unlink } = require("node:fs/promises");
+  const { open, rename, unlink } = require("node:fs/promises");
   const { dirname, join } = require("node:path");
   const { pipeline } = require("node:stream/promises");
   const { Readable } = require("node:stream");
-  let stage;
+  let stage, handle;
   try {
     if (
       !Number.isSafeInteger(file.sizeBytes) ||
@@ -364,7 +363,15 @@ async function saveRemoteStream(file, chooseDestination, check, signal) {
     check();
     if (destination.canceled || !destination.filePath)
       return { action: "cancelled" };
-    stage = join(dirname(destination.filePath), `.morphz-${randomUUID()}.part`);
+    // pipeline can reject on an immediate abort before a lazy writable
+    // has opened its file. Own the descriptor before starting the reader.
+    signal?.throwIfAborted();
+    const candidate = join(
+      dirname(destination.filePath),
+      `.morphz-${randomUUID()}.part`,
+    );
+    handle = await open(candidate, "wx", 0o600);
+    stage = candidate;
     const hash = createHash("sha256");
     let size = 0;
     await pipeline(
@@ -378,7 +385,7 @@ async function saveRemoteStream(file, chooseDestination, check, signal) {
           yield chunk;
         }
       },
-      createWriteStream(stage, { flags: "wx", mode: 0o600 }),
+      handle.createWriteStream(),
       { signal },
     );
     if (size !== file.sizeBytes || hash.digest("hex") !== file.sha256)
@@ -388,6 +395,7 @@ async function saveRemoteStream(file, chooseDestination, check, signal) {
     stage = undefined;
     return { action: "saved" };
   } finally {
+    await handle?.close().catch(() => {});
     if (stage) await unlink(stage).catch(() => {});
     if (file.body && !file.body.locked)
       await file.body.cancel().catch(() => {});
