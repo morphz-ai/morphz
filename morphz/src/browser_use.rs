@@ -121,12 +121,26 @@ fn parse(arguments: &str) -> Result<(Value, Access)> {
             return Err("browser URL outside the requested site".into());
         }
     }
-    if !matches!(op, "open" | "pages" | "claim")
-        && ["pageId", "epoch"]
+    // Match the receiving extension before asking for a grant. A recovery
+    // request must not inherit the tab the model was just working on.
+    if matches!(op, "open" | "pages" | "claim") {
+        if ["pageId", "epoch", "frame"]
             .iter()
-            .any(|f| t[*f].as_str().is_none_or(str::is_empty))
+            .any(|f| t.get(*f).is_some())
+        {
+            return Err("omit pageId, epoch and frame for open, pages or claim".into());
+        }
+    } else if ["pageId", "epoch"]
+        .iter()
+        .any(|f| t[*f].as_str().is_none_or(str::is_empty))
     {
-        return Err("missing page or epoch".into());
+        return Err(
+            "use the current pageId and epoch for this tab, or list pages without either field"
+                .into(),
+        );
+    }
+    if matches!(op, "navigate" | "close" | "frames" | "file") && t.get("frame").is_some() {
+        return Err("omit frame for tab-level commands".into());
     }
     let driver = json!({"profile":profile,"precise":precise});
     let requested = access(&t, Some(&driver))?;
@@ -144,7 +158,8 @@ impl Tool for BrowserTool {
             description:concat!(
               "Operate an authorized Chrome or Edge extension on this execution node. No shell or arbitrary script. ",
               "Keep site (exact origin), purpose, account and profile unchanged across calls. Start with open(url) in a new task tab or pages to find handed-off tabs, then claim(handoff). ",
-              "Use pageId and latest epoch for each action. snapshot(role?,name?,content?,limit?) returns snapshotId and elements. Continue pages/snapshot/frames with cursor=nextCursor. ",
+              "Omit pageId, epoch and frame for open, pages and claim. Other actions need that tab's pageId and latest epoch. Parallelize independent tabs, sequence actions on one tab or shared record. After page_busy, wait for the prior result and observe before editing. ",
+              "snapshot(role?,name?,content?,limit?) returns snapshotId and elements. Continue pages/snapshot/frames with cursor=nextCursor. ",
               "Use snapshotId and ref from the latest snapshot for click,fill(value),scroll,key,drag(toRef),download,upload(file). Observe after acting or handback. ",
               "Only on a paired Mac, upload.file may instead be an authorized absolute path to the reviewed document, with optional version (SHA-256). The upload receipt identifies the immutable version sent. ",
               "navigate(url), wait(name,role?,timeoutMs?), close. Frame is optional and document-bound. Commands are objects with a type field. ",
@@ -204,6 +219,36 @@ impl Tool for BrowserTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listing_or_opening_tabs_does_not_reuse_a_previous_page() {
+        let page = "e81bda32-48ca-4dad-ad28-735b96ed9387";
+        let epoch = "1ed50da1-20eb-4e08-9737-497c67c42cb4";
+        let frame = "D240201135ED4F25B923B919CEC1A073";
+        let base = json!({"site":"https://example.org","purpose":"compare","mode":"interact"});
+        for command in [
+            json!({"type":"open","url":"https://example.org/orders"}),
+            json!({"type":"pages"}),
+            json!({"type":"claim","handoff":"72c3c574-28c1-4f15-b02b-0d520b0288a9"}),
+        ] {
+            let mut request = base.clone();
+            request["command"] = command;
+            assert!(parse(&request.to_string()).is_ok());
+            for (field, value) in [("pageId", page), ("epoch", epoch), ("frame", frame)] {
+                let mut old = request.clone();
+                old[field] = json!(value);
+                assert!(parse(&old.to_string()).is_err(), "{field}");
+            }
+        }
+        let mut task = base;
+        task["command"] = json!({"type":"snapshot"});
+        assert!(parse(&task.to_string()).is_err());
+        task["pageId"] = json!(page);
+        task["epoch"] = json!(epoch);
+        task["frame"] = json!(frame);
+        assert!(parse(&task.to_string()).is_ok());
+        task["command"] = json!({"type":"frames"});
+        assert!(parse(&task.to_string()).is_err());
+    }
     #[test]
     fn browser_permissions_are_separate_by_profile_and_input_method() {
         let mut t = json!({"site":"https://abc.test","purpose":"edit","mode":"interact","pageId":"p","epoch":"v","command":{"type":"click","ref":"e1","snapshotId":"s"}});

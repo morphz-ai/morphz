@@ -92,6 +92,26 @@ try {
     );
   };
   let tab = await open();
+  const held = crypto.randomUUID();
+  const write = { type: "click", ...(await controls("Save")) };
+  const waiting = run(
+    { type: "wait", name: "Ready", timeoutMs: 6000 },
+    {},
+    held,
+  );
+  await expect
+    .poll(() => worker.evaluate((t) => qa.forTab(t).then((p) => p?.busy), tab))
+    .toBe(held);
+  assert.equal((await run(write)).reason, "page_busy");
+  const current = context.pages().find((p) => p.url() === site + "/");
+  assert.ok(current);
+  await current.evaluate(() => {
+    document.body.appendChild(document.createElement("button")).textContent =
+      "Ready";
+  });
+  assert.equal((await waiting).matched, true);
+  assert.equal(await current.title(), "Start");
+  console.log("PASS", engine, "overlapping write refused while task page busy");
   const id = crypto.randomUUID();
   const snapshot = await run({ type: "snapshot", name: "CSV" }, {}, id);
   assert.equal((await run({ type: "snapshot" }, {}, id)).unknown, true);

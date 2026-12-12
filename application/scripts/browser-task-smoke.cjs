@@ -244,6 +244,40 @@ const run = async () => {
       }),
     );
     assert.equal(together.size, 3);
+    // Keep a real observation open. A second operation on this tab must
+    // never end up typing on whichever of the other two pages has focus.
+    const held = parallel[0];
+    const waiting = held.call({ type: "wait", name: "Ready", timeoutMs: 6000 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(held.tab.busy);
+    const overlap = await Promise.all(
+      parallel.map(({ call, fill }, i) =>
+        call({ ...fill, value: "busy-" + i }),
+      ),
+    );
+    assert.equal(overlap[0].reason, "page_busy");
+    check(overlap[1]);
+    check(overlap[2]);
+    assert.ok(held.tab.busy);
+    const values = () =>
+      Promise.all(
+        parallel.map(({ tab }) =>
+          tab.web.executeJavaScript("document.querySelector('input').value"),
+        ),
+      );
+    assert.deepEqual(await values(), ["", "busy-1", "busy-2"]);
+    await held.tab.web.executeJavaScript(
+      "document.body.appendChild(document.createElement('button')).textContent='Ready'",
+    );
+    assert.equal((await waiting).matched, true);
+    await Promise.all(
+      parallel.map(async ({ call, fill }) => {
+        const fresh = await call({ type: "snapshot", name: "sku" });
+        check(fresh);
+        fill.snapshotId = fresh.snapshotId;
+        fill.ref = fresh.elements[0].ref;
+      }),
+    );
     parallel[0].tab.pause("human");
     const writes = await Promise.all(
       parallel.map(({ call, fill }) => call(fill)),
@@ -251,16 +285,9 @@ const run = async () => {
     assert.ok(writes[0].rejected);
     check(writes[1]);
     check(writes[2]);
-    assert.deepEqual(
-      await Promise.all(
-        parallel.map(({ tab }) =>
-          tab.web.executeJavaScript("document.querySelector('input').value"),
-        ),
-      ),
-      ["", "sku-1", "sku-2"],
-    );
+    assert.deepEqual(await values(), ["", "sku-1", "sku-2"]);
     console.log(
-      "PASS embedded browser: 3 simultaneous task tabs on one site, pause isolated",
+      "PASS embedded browser: same-tab write refused, two other tabs progress, pause isolated",
     );
     page = doc.state();
     await profile.cookies.set({

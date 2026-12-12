@@ -14,6 +14,24 @@ const base = {
   epoch: randomUUID(),
 };
 const ref = { ref: "e2", snapshotId: randomUUID() };
+test("the extension refuses stale tab and frame addresses on discovery", () => {
+  const { pageId, epoch, ...scope } = base;
+  const frame = "D240201135ED4F25B923B919CEC1A073";
+  for (const command of [
+    { type: "open", url: base.site + "/orders" },
+    { type: "pages" },
+    { type: "claim", handoff: randomUUID() },
+  ]) {
+    extensionTask.parse({ ...scope, command });
+    for (const stale of [{ pageId }, { epoch }, { frame }]) {
+      assert.equal(
+        extensionTask.safeParse({ ...scope, ...stale, command }).success,
+        false,
+        command.type,
+      );
+    }
+  }
+});
 test("extension uses browser document IDs without interpreting arbitrary page selectors", () => {
   const frame = "D240201135ED4F25B923B919CEC1A073";
   assert.ok(
