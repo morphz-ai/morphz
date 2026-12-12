@@ -50,7 +50,8 @@ import {
 } from "../../../packages/core/src/cognitive-app-view-resource.js";
 import { parseCognitiveAppDocumentResourceURL } from "../../../packages/core/src/cognitive-app-document-resource.js";
 import { cognitiveDocumentBootstrapPolicy } from "../../../packages/application/src/cognitive-document-bootstrap.js";
-import { browserEdgeProxyPath, pipeBrowserEdge } from "./browser-edge.js";
+import { BrowserTabViewers, browserEdgeProxyPath, pipeBrowserEdge } from "./browser-edge.js";
+import { mountTabSocket, tabOwner } from "./browser-view-socket.js";
 import { SessionFileDownloads, sendSessionFile } from "./session-file-downloads.js";
 
 async function body(req: IncomingMessage, limit: number) {
@@ -295,6 +296,8 @@ export function createAppServer(
     ...(options.cloudProxyAuth?.internalHosts ?? []),
   ]);
   const streams = new Set<() => void>();
+  const browserViewers = new BrowserTabViewers();
+  const localTabSocket = !options.cloudProxyAuth && !options.publicOrigin;
   const downloads = new SessionFileDownloads();
   const server = createServer(async (req, res) => {
     requestByResponse.set(res, req);
@@ -412,6 +415,7 @@ export function createAppServer(
           throw new DomainError("forbidden", "身份已失效，操作未执行。");
       };
       const business = application.session(access, assertIdentity);
+      const browserOwner = () => tabOwner(authentication, requestToken);
       if (url.pathname.startsWith("/api/platform/browser-edge/")) {
         if (
           !applicationTokenMatches(req.headers, requestToken) ||
@@ -439,11 +443,18 @@ export function createAppServer(
           json(res, 404, { message: "浏览器执行节点不可用。" });
           return;
         }
+        if (localTabSocket && path.endsWith("/heartbeat") &&
+            req.headers["x-morphz-tab-viewer"] === "1")
+          res.setHeader("x-morphz-tab-duplex", "1");
         await pipeBrowserEdge(
           req,
           res,
           (init) => options.runtime!.forwardBrowserEdge(path, init),
           assertIdentity,
+          streams,
+          browserViewers,
+          browserOwner(),
+          url,
         );
         return;
       }
@@ -3044,6 +3055,7 @@ export function createAppServer(
         if (url.pathname === "/api/identity/logout") {
           if (options.identity && authentication)
             await options.identity.logout(authentication.sessionHash);
+          browserViewers.close(browserOwner());
           if (options.identity)
             res.setHeader(
               "Set-Cookie",
@@ -3498,7 +3510,12 @@ export function createAppServer(
       });
     }
   });
-  server.once("close", () => downloads.close());
+  if (localTabSocket)
+    mountTabSocket(server, hosts, origins, browserViewers, streams, token, options);
+  server.once("close", () => {
+    downloads.close();
+    browserViewers.close();
+  });
   if (options.port === 0) {
     let localPort = 0;
     server.on("listening", () => {
@@ -3518,6 +3535,7 @@ export function createAppServer(
   return Object.assign(server, {
     closeStreams: () => {
       downloads.close();
+      browserViewers.close();
       for (const close of streams) close();
       application.speechStreams.close();
     },

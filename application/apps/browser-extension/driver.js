@@ -49,6 +49,12 @@ const views = bindViews({
   origin,
 });
 export const viewTab = views.handle;
+export function operatorDisconnected(target) {
+  for (const p of docs.values()) {
+    if (p.target === target && p.reason === "remote_control")
+      void views.pause(p);
+  }
+}
 function keep(p) {
   if (docs.get(p.pageId) !== p) return;
   const { busy, children, ...data } = p;
@@ -628,7 +634,12 @@ async function act(w, signal, stream) {
     if (result?.rejected) return result;
     if (c.type === "snapshot" && !c.cursor && epoch === p.epoch) {
       p.needsCheck = false;
-      if (!frame && !result.unknown && result.snapshotId && stream?.native)
+      if (
+        !frame &&
+        !result.unknown &&
+        result.snapshotId &&
+        (stream?.native || stream?.standalone)
+      )
         views.remember(p, w);
     }
     if (["fill", "key", "upload", "drag"].includes(c.type)) p.dirty = true;
@@ -703,7 +714,9 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   void forTab(sender.tab.id).then((p) => {
     if (
       p &&
-      (p.controller === "agent" || p.reason === "remote_control") &&
+      (p.controller === "agent" ||
+        p.reason === "remote_control" ||
+        p.reason === "viewer_disconnected") &&
       msg.epoch === p.epoch
     ) {
       p.dirty = true;
@@ -750,7 +763,8 @@ function navigated(evt) {
     return;
   }
   views.forget(p);
-  if (p.reason === "remote_control") void surrender(p, "navigation");
+  if (p.reason === "remote_control" || p.reason === "viewer_disconnected")
+    void surrender(p, "navigation");
   p.epoch = uuid();
   p.documentId = evt.documentId;
   p.needsCheck = true;

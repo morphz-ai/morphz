@@ -14,6 +14,7 @@ import {
 } from "../../core/src/composer-preferences.js";
 import { z, ZodError } from "zod";
 import { computerRequest } from "../../core/src/computer-use.js";
+import { browserNodeId } from "../../core/src/execution-files.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   commentDiscussionsRequestSchema,
@@ -4460,6 +4461,7 @@ export class ApplicationSession {
       throw new ApplicationUnavailable("当前工作区无法连接电脑。");
     const value = computerRequest.parse(raw);
     const runtime = this.runtime();
+    let viewingTab = false;
     if (value.action === "open") {
       if ("runtime" in value.scope && value.scope.runtime.delegation)
         throw new DomainError("forbidden", "委派记录无法接管电脑。");
@@ -4468,13 +4470,15 @@ export class ApplicationSession {
         jobId: value.jobId,
       });
       this.active();
+      const browserOnly = job.target_id.startsWith("browser-edge-");
       const window =
+        !browserOnly &&
         job.tool_name === "computer_use" &&
         z.object({ action: z.literal("observe") }).safeParse(job.request)
           .success;
       const tab =
         job.tool_name === "browser_use" &&
-        !job.target_id.startsWith("browser-edge-") &&
+        (!browserOnly || browserNodeId.safeParse(job.target_id).success) &&
         z.object({
           pageId: z.uuid(),
           frame: z.undefined().optional(),
@@ -4486,8 +4490,9 @@ export class ApplicationSession {
         (!window && !tab)
       )
         throw new DomainError("invalid", "这条执行记录没有可用的窗口。");
+      viewingTab = tab;
     }
-    const result = await runtime.computerOperation(value, this.access);
+    const result = await runtime.computerOperation(value, this.access, viewingTab);
     this.active();
     return result;
   }

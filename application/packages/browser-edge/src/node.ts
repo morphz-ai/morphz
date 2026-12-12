@@ -132,9 +132,27 @@ export class BrowserEdgeNode {
         ? ["run_program"]
         : [];
     if (web) capabilities.push("browser_use");
-    await this.json(
-      await this.authorized("/heartbeat", jsonPost({ capabilities })),
-    );
+    const heartbeat = jsonPost({ capabilities });
+    if (web) {
+      const headers = new Headers(heartbeat.headers);
+      headers.set("x-morphz-tab-viewer", "1");
+      heartbeat.headers = headers;
+    }
+    const reply = await this.authorized("/heartbeat", heartbeat);
+    await this.json(reply);
+    const ticket = web && reply.headers.get("x-morphz-tab-viewer");
+    // The extension receives a short-lived /computer ticket only. The
+    // general node bearer and the signing key stay in this worker.
+    return ticket
+      ? {
+          nodeId: this.binding.node_id,
+          csrfToken: this.csrfToken,
+          token: ticket,
+          ...(reply.headers.get("x-morphz-tab-duplex") === "1" && {
+            duplex: true,
+          }),
+        }
+      : null;
   }
 
   async claim() {

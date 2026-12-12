@@ -33,6 +33,36 @@ use crate::memory::{
 };
 use sha2::{Digest, Sha256};
 
+fn browser_viewer_route(
+    target: &ExecutionTargetRecord,
+    principal: &str,
+    session: &str,
+    window: &str,
+    command: &crate::computer_use::Control,
+) -> bool {
+    crate::browser_edge::is_browser_edge(&target.id)
+        && crate::browser_edge::accepts_session(target, session)
+        && target.owner_principal_id.as_deref() == Some(principal)
+        && target.metadata["node_class"] == "browser"
+        && target
+            .last_seen_at
+            .is_some_and(|at| at >= crate::browser_edge::freshness_cutoff())
+        && crate::computer_use::relay::tab_control(window, command)
+}
+
+fn browser_viewer_reply(window: &str, result: &serde_json::Value) -> bool {
+    // A browser cannot advertise a secondary desktop channel or redirect
+    // the displayed image to a different tab.
+    result.is_object()
+        && !["rtc_available", "answer", "peer", "ticket"]
+            .iter()
+            .any(|&key| result.get(key).is_some())
+        && ((result.get("jpeg").is_none()
+            && result.get("source").is_none()
+            && result["unchanged"] != true)
+            || result["source"]["window"].as_str() == Some(window))
+}
+
 impl MorphzSdk {
     pub(crate) fn can_rename_target(
         target: &ExecutionTargetRecord,
@@ -1494,11 +1524,16 @@ impl MorphzSdk {
         let surface =
             crate::computer_use::surface(&job.tool_name, &job.request).ok_or_else(deny)?;
         let window = surface.as_str();
-        self.authorize_session(principal, &job.session_id).await?;
+        let session = self.authorize_session(principal, &job.session_id).await?;
         let target = self
             .inspect_execution_target(principal, &job.target_id)
             .await?;
         let frozen = crate::execution_target::route_snapshot_from_job(&job).map_err(|_| deny())?;
+        let browser = crate::browser_edge::is_browser_edge(&target.id)
+            || target
+                .provider_node_id
+                .as_deref()
+                .is_some_and(crate::browser_edge::is_browser_edge);
         if target.status != ExecutionTargetStatus::Online
             || target.kind != frozen.backend_kind
             || target.provider_node_id != frozen.provider_node_id
@@ -1507,7 +1542,16 @@ impl MorphzSdk {
                 .capabilities
                 .iter()
                 .any(|c| c == crate::computer_use::viewer_capability(window))
-            || crate::browser_edge::is_browser_edge(&target.id)
+            || (browser
+                && (session.status != crate::memory::SessionStatus::Active
+                    || job.tool_name != crate::host_tools::BROWSER_USE
+                    || !browser_viewer_route(
+                        &target,
+                        principal,
+                        &job.session_id,
+                        window,
+                        &command,
+                    )))
         {
             return Err(deny());
         }
@@ -1532,7 +1576,13 @@ impl MorphzSdk {
             _ => return Err(deny()),
         }
         .map_err(|error| SdkError::new(SdkErrorCode::Conflict, error.to_string()))?;
-        self.authorize_session(principal, &job.session_id).await?;
+        let session = self.authorize_session(principal, &job.session_id).await?;
+        if browser
+            && (session.status != crate::memory::SessionStatus::Active
+                || !browser_viewer_reply(window, &result))
+        {
+            return Err(deny());
+        }
         Ok(result)
     }
 
@@ -1912,5 +1962,65 @@ impl MorphzSdk {
             ));
         }
         Ok((command, channel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn browser_edge_viewer_requires_an_owned_fresh_session_route_and_bound_reply() {
+        let id = "browser-edge-test".to_string();
+        let now = chrono::Utc::now();
+        let mut target = ExecutionTargetRecord {
+            id: id.clone(),
+            owner_principal_id: Some("alice".into()),
+            provider_node_id: Some(id),
+            kind: ExecutionTargetKind::EdgeNode,
+            name: "test".into(),
+            status: ExecutionTargetStatus::Online,
+            platform: Some("browser".into()),
+            workspace_root: Some("/workspace".into()),
+            capabilities: vec![crate::host_tools::BROWSER_USE.into()],
+            metadata: json!({"node_class":"browser","session_id":"session"}),
+            policy_digest: "browser-edge-v1".into(),
+            revision: 1,
+            created_at: now,
+            updated_at: now,
+            last_seen_at: Some(now),
+        };
+        let tab = "tab:fcd217d2-0dcf-4109-b914-4065dbcef2bc";
+        let view = crate::computer_use::Control::View {
+            previous: None,
+            thumbnail: true,
+            menu_offset: None,
+            key: None,
+        };
+        let allowed = |target: &ExecutionTargetRecord| {
+            browser_viewer_route(target, "alice", "session", tab, &view)
+        };
+        assert!(allowed(&target));
+        assert!(!browser_viewer_route(&target, "alice", "other", tab, &view));
+        assert!(!browser_viewer_route(&target, "bob", "session", tab, &view));
+        target.last_seen_at = Some(now - chrono::Duration::minutes(1));
+        assert!(!allowed(&target));
+        target.last_seen_at = Some(now);
+        target.provider_node_id = Some("other".into());
+        assert!(!allowed(&target));
+        assert!(browser_viewer_reply(
+            tab,
+            &json!({"source":{"window":tab},"jpeg":"test"})
+        ));
+        assert!(browser_viewer_reply(tab, &json!({"delivered":true})));
+        for reply in [
+            json!({"source":{"window":"tab:other"},"unchanged":true}),
+            json!({"jpeg":"test"}),
+            json!({"rtc_available":true}),
+            json!({"ticket":"other"}),
+        ] {
+            assert!(!browser_viewer_reply(tab, &reply));
+        }
     }
 }

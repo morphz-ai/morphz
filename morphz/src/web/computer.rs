@@ -32,14 +32,7 @@ async fn node_token(state: &AppState, node: &str, headers: &HeaderMap) -> Result
         .authenticate_node(node, token)
         .await
         .map_err(sdk_error_response)?;
-    if crate::browser_edge::is_browser_edge(node)
-        || !provider.capabilities.iter().any(|c| {
-            matches!(
-                c.as_str(),
-                crate::computer_use::TOOL | crate::host_tools::BROWSER_USE
-            )
-        })
-    {
+    if !crate::computer_use::relay::viewer_node(&provider) {
         return Err(StatusCode::FORBIDDEN.into_response());
     }
     Ok(token.to_string())
@@ -88,11 +81,7 @@ pub(super) async fn connect(
                     continue;
                 }
                 let auth = state.sdk.authenticate_node(&node, &token).await.ok()?;
-                if !auth
-                    .capabilities
-                    .iter()
-                    .any(|c| c == crate::computer_use::viewer_capability(&packet.window))
-                {
+                if !packet.allowed_for(&auth) {
                     return None;
                 }
                 if !state.runtime.computer().relay.waiting(&node, &packet.id) {

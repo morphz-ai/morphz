@@ -10,6 +10,7 @@ import {
 } from "./driver.js";
 import { extensionBinding } from "../../packages/core/src/browser-extension.ts";
 import { nativeLink } from "./native.js";
+import { operatorChannel } from "./operator.js";
 import {
   enqueueAccess,
   pendingAccess,
@@ -124,10 +125,15 @@ export function serve(port, provider, identity, center) {
       active.delete(provider);
       disconnect(provider);
     }
+    identity.operator?.close();
   }
   port.onDisconnect.addListener(cleanup);
   port.onMessage.addListener((msg) => {
     if (!live) return;
+    if (msg && Object.hasOwn(msg, "operatorCredential")) {
+      if (identity.active()) identity.operator?.update(msg.operatorCredential);
+      return;
+    }
     if (msg?.ready) {
       void db.set({ current: provider });
       return;
@@ -145,9 +151,14 @@ export function serve(port, provider, identity, center) {
       return;
     }
     if (!request || !identity.active()) return;
-    // Only our own authenticated Native Messaging port can request a
-    // viewer. Never route a center's page message to operator input.
+    // Standalone control uses a separate, extension-internal port.
+    // An external page can never send a viewer command or receive its frame.
     const native = provider === null && !!identity.accepts;
+    if (!native && Object.hasOwn(request, "viewer"))
+      return port.postMessage({
+        id,
+        result: { rejected: true, reason: "invalid_channel" },
+      });
     const viewer = native && request.viewer;
     if (
       (identity.accepts
@@ -179,6 +190,7 @@ export function serve(port, provider, identity, center) {
       });
     const stream = {
       native,
+      standalone: !!identity.operator,
       input: msg.input,
       pull: (n) => send({ pull: n }),
       write: (d) => send(d),
@@ -230,7 +242,8 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       disconnected ||
       !ticket ||
       sender.origin !== ticket.base ||
-      new URL(sender.url).pathname !== "/browser-connector.html" ||
+      sender.url !== connectorAddress(ticket) ||
+      !sender.documentId ||
       port.name !== "workspace-" + ticket.key
     )
       throw new Error();
@@ -244,7 +257,10 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     const close = serve(
       port,
       target,
-      { active: () => active.get(target)?.port === port },
+      {
+        active: () => active.get(target)?.port === port,
+        operator: operatorChannel(target, sender, ticket.key),
+      },
       ticket.base,
     );
     active.set(target, { port, close, tabId: tab.id });

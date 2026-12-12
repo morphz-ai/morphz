@@ -505,7 +505,9 @@ impl MorphzRuntime {
             ) {
                 header.interaction_action =
                     interaction_action(tool_name, request).map(str::to_owned);
-                if crate::browser_edge::is_browser_edge(&header.target_id) {
+                if tool_name == crate::computer_use::TOOL
+                    && crate::browser_edge::is_browser_edge(&header.target_id)
+                {
                     continue;
                 }
                 if tool_name == crate::host_tools::BROWSER_USE {

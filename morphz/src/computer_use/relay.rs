@@ -1,6 +1,7 @@
 //! Ephemeral one-shot call/reply bridge. No history, persistent screenshots,
 //! queued keystroke replay, new Edge listener, or ambient desktop access.
-use super::{control::nonce, Control, Result, Work};
+use super::{control::nonce, Control, Input, Result, Work};
+use crate::memory::{ExecutionNodeRecord, ExecutionNodeStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -17,6 +18,78 @@ pub(crate) struct Packet {
     pub(crate) command: Control,
 }
 
+// An extension only handles input inside the observed tab. It has no native
+// menu, desktop focus, direct WebRTC stream, or OS clipboard endpoint.
+pub(crate) fn tab_control(window: &str, command: &Control) -> bool {
+    if !window
+        .strip_prefix("tab:")
+        .is_some_and(crate::browser_use::page_id)
+    {
+        return false;
+    }
+    let token = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    match command {
+        Control::View {
+            previous,
+            key,
+            menu_offset: None,
+            ..
+        } => previous.as_deref().is_none_or(token) && key.as_deref().is_none_or(token),
+        Control::Take { epoch } | Control::Stop { epoch } => token(epoch),
+        Control::Pause { key } | Control::HandBack { key } => token(key),
+        Control::Input {
+            input,
+            frame,
+            key,
+            sequence,
+        } => {
+            token(key)
+                && token(frame)
+                && (1..=9_007_199_254_740_991).contains(sequence)
+                && input.controller_input()
+                && !matches!(input, Input::Focus {} | Input::MenuItem { .. })
+                && input.validate().is_ok()
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn viewer_node(node: &ExecutionNodeRecord) -> bool {
+    let browser = crate::browser_edge::is_browser_edge(&node.id);
+    if browser
+        && (node.status != ExecutionNodeStatus::Online
+            || node.metadata["node_class"] != "browser"
+            || node
+                .last_seen_at
+                .is_none_or(|at| at < crate::browser_edge::freshness_cutoff()))
+    {
+        return false;
+    }
+    node.capabilities
+        .iter()
+        .any(|c| c == crate::host_tools::BROWSER_USE || (!browser && c == super::TOOL))
+}
+
+impl Packet {
+    // Recheck on delivery, including after a credential or capability change
+    // while this SSE connection was waiting. No caller supplies this owner.
+    pub(crate) fn allowed_for(&self, node: &ExecutionNodeRecord) -> bool {
+        let browser = crate::browser_edge::is_browser_edge(&node.id);
+        let owner = &self.work.owner;
+        viewer_node(node)
+            && node
+                .capabilities
+                .iter()
+                .any(|c| c == super::viewer_capability(&self.window))
+            && browser == crate::browser_edge::is_browser_edge(&owner.target)
+            && (!browser
+                || (owner.target == node.id
+                    && owner.principal == node.owner_principal_id
+                    && node.metadata["session_id"].as_str() == Some(owner.session.as_str())
+                    && tab_control(&self.window, &self.command)))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reply {
@@ -26,7 +99,14 @@ pub(crate) struct Reply {
 
 struct Waiting {
     node: String,
+    stream: mpsc::WeakSender<Packet>,
     reply: oneshot::Sender<Reply>,
+}
+
+impl Waiting {
+    fn current(&self, node: &str) -> bool {
+        self.node == node && self.stream.upgrade().is_some_and(|tx| !tx.is_closed())
+    }
 }
 
 #[derive(Default)]
@@ -56,9 +136,10 @@ impl Relay {
             return Err("computer relay is busy".into());
         }
         let (tx, rx) = mpsc::channel(8);
-        if connections.insert(node.to_string(), tx).is_some() {
-            self.cancel_pending(node);
-        }
+        // A previous reader may already have closed and been pruned above.
+        // A new stream can never acknowledge commands sent over the old one.
+        connections.insert(node.to_string(), tx);
+        self.cancel_pending(node);
         self.connected.notify_waiters();
         Ok(rx)
     }
@@ -97,7 +178,7 @@ impl Relay {
     pub(crate) fn waiting(&self, node: &str, id: &str) -> bool {
         self.waiting
             .lock()
-            .is_ok_and(|pending| pending.get(id).is_some_and(|w| w.node == node))
+            .is_ok_and(|pending| pending.get(id).is_some_and(|w| w.current(node)))
     }
 
     pub(crate) async fn send(
@@ -133,6 +214,7 @@ impl Relay {
                 id.clone(),
                 Waiting {
                     node: node.into(),
+                    stream: connection.downgrade(),
                     reply: tx,
                 },
             );
@@ -153,7 +235,10 @@ impl Relay {
 
     pub(crate) fn answer(&self, node: &str, reply: Reply) -> Result<()> {
         let mut pending = self.waiting.lock().map_err(|_| "relay unavailable")?;
-        if pending.get(&reply.id).is_none_or(|wait| wait.node != node) {
+        if pending
+            .get(&reply.id)
+            .is_none_or(|wait| !wait.current(node))
+        {
             return Err("unknown or expired computer receipt".into());
         }
         pending
@@ -168,6 +253,106 @@ impl Relay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn browser_edge_viewer_sse_needs_this_device_owner_and_session() {
+        let mut work = crate::computer_use::tests::owner();
+        work.owner.target = "browser-edge-test".into();
+        let now = chrono::Utc::now();
+        let mut node = ExecutionNodeRecord {
+            id: work.owner.target.clone(),
+            revision: 1,
+            owner_principal_id: work.owner.principal.clone(),
+            name: "test".into(),
+            status: ExecutionNodeStatus::Online,
+            device_key_fingerprint: String::new(),
+            device_public_key: String::new(),
+            protocol_version: 1,
+            platform: Some("browser".into()),
+            capabilities: vec![crate::host_tools::BROWSER_USE.into()],
+            metadata: json!({"node_class":"browser","session_id":work.owner.session}),
+            created_at: now,
+            updated_at: now,
+            last_seen_at: Some(now),
+        };
+        let mut packet = Packet {
+            id: nonce().unwrap(),
+            window: "tab:fcd217d2-0dcf-4109-b914-4065dbcef2bc".into(),
+            work,
+            command: Control::View {
+                previous: None,
+                thumbnail: false,
+                key: None,
+                menu_offset: None,
+            },
+        };
+        assert!(packet.allowed_for(&node));
+        node.capabilities.push(super::super::TOOL.into());
+        packet.window = "811-41-678-8".into();
+        assert!(!packet.allowed_for(&node));
+        packet.window = "tab:fcd217d2-0dcf-4109-b914-4065dbcef2bc".into();
+        packet.work.owner.session = "another".into();
+        assert!(!packet.allowed_for(&node));
+        packet.work.owner.session = "session".into();
+        packet.work.owner.principal = "other".into();
+        assert!(!packet.allowed_for(&node));
+        packet.work.owner.principal = "principal".into();
+        packet.work.owner.target = "browser-edge-other".into();
+        assert!(!packet.allowed_for(&node));
+        node.capabilities.remove(0);
+        assert!(!viewer_node(&node));
+    }
+
+    #[test]
+    fn browser_edge_viewer_accepts_tab_gestures_but_never_rtc_or_mac_controls() {
+        let tab = "tab:fcd217d2-0dcf-4109-b914-4065dbcef2bc";
+        let token = nonce().unwrap();
+        let input = |input| Control::Input {
+            key: token.clone(),
+            frame: token.clone(),
+            sequence: 1,
+            input,
+        };
+        assert!(tab_control(
+            tab,
+            &input(Input::Type {
+                text: "你好".into()
+            })
+        ));
+        assert!(!tab_control(tab, &input(Input::Click { x: 1.5, y: 0.1 })));
+        assert!(!tab_control(tab, &input(Input::MenuItem { index: 0 })));
+        assert!(!tab_control(tab, &input(Input::Focus {})));
+        assert!(!tab_control(
+            tab,
+            &input(Input::ClipboardWrite {
+                text: "private".into()
+            })
+        ));
+        assert!(!tab_control(
+            tab,
+            &Control::Renew {
+                peer: token.clone(),
+                input: true
+            }
+        ));
+        assert!(!tab_control(
+            tab,
+            &Control::Offer {
+                epoch: token.clone(),
+                key: None,
+                offer: "offer".into()
+            }
+        ));
+        assert!(!tab_control(
+            tab,
+            &Control::Hangup {
+                peer: token.clone()
+            }
+        ));
+        assert!(!tab_control("tab:invalid", &Control::Take { epoch: token }));
+    }
+
     #[tokio::test]
     async fn rotation_drops_old_stream_and_never_resubmits_pending_control() {
         let relay = Relay::default();
@@ -220,6 +405,34 @@ mod tests {
                 .unwrap();
         });
         assert_eq!(res.unwrap(), Value::Bool(true));
+    }
+
+    #[tokio::test]
+    async fn receipt_expires_on_natural_disconnect_before_or_after_reconnect() {
+        let relay = Relay::default();
+        let mut old = relay.connect("mac").unwrap();
+        let call = relay.send(
+            "mac",
+            crate::computer_use::tests::owner(),
+            "window".into(),
+            Control::Take {
+                epoch: "epoch".into(),
+            },
+        );
+        let (result, ()) = tokio::join!(call, async {
+            let id = old.recv().await.unwrap().id;
+            let late = || Reply {
+                id: id.clone(),
+                result: Ok(Value::Bool(true)),
+            };
+            drop(old);
+            assert!(!relay.waiting("mac", &id));
+            assert!(relay.answer("mac", late()).is_err());
+            let mut replacement = relay.connect("mac").unwrap();
+            assert!(relay.answer("mac", late()).is_err());
+            assert!(replacement.try_recv().is_err());
+        });
+        assert!(result.is_err());
     }
 
     #[tokio::test]

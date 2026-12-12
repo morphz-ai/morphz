@@ -236,6 +236,21 @@ test("tab and window previews follow a single authenticated task without changin
     activeWindowJob([{ ...tab, target_id: "browser-edge-123" }]),
     undefined,
   );
+  const standalone = { ...first, target_id: "browser-edge-" + "f".repeat(64) };
+  assert.equal(activeWindowJob([standalone]), standalone);
+  assert.equal(
+    activeWindowJob([{ ...standalone, computer_tab: undefined }]),
+    undefined,
+  );
+  assert.equal(
+    activeWindowJob([{ ...standalone, computer_surface: undefined }]),
+    undefined,
+  );
+  assert.equal(
+    activeWindowJob([{ ...window, target_id: standalone.target_id }]),
+    undefined,
+  );
+  assert.equal(nextSurface(initial, [standalone]), undefined);
   for (const attr of [
     "session_id",
     "context_id",

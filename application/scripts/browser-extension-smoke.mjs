@@ -10,6 +10,9 @@ import {
   verifyParallelQuotes,
 } from "./browser-model-probe.mjs";
 const model = process.argv.includes("--model") && liveBrowserProvider();
+const standalone = process.argv.includes("--standalone-view");
+assert.ok(!standalone || !model);
+let viewAt;
 const path = resolve("dist/browser-extension-qa");
 const root = mkdtempSync(join(tmpdir(), "browser-extension-qa-"));
 const engine = process.env.MZ_ENGINE === "edge" ? "msedge" : "chromium";
@@ -31,14 +34,27 @@ const context = await chromium.launchPersistentContext(root, {
 const { profileActualTransportFixture } =
   await import("../tests/profile-actual-transport-fixture.ts");
 let exports = 0;
-const parallel = !!model || process.argv.includes("--parallel");
+const parallel = standalone || !!model || process.argv.includes("--parallel");
 const arrivals = new Map();
 
 function releasePages() {
   for (const [amount, response] of arrivals) {
     if (!response.writableEnded)
       response.end(
-        '<title>独立报价</title><input aria-label="品类"><output></output>' +
+        (standalone
+          ? `<title>独立报价 ${amount}</title>
+            <style>
+              body{padding:12vh 10vw;font:36px system-ui;color:#183041}
+              small{font-size:32px;color:#546979}
+              h2{font-size:84px;margin:22px 0 56px}
+              input{display:block;margin-top:16px;padding:20px 26px;font:inherit;width:90%;
+                color:inherit;border:2px solid #9baeba;border-radius:14px}
+              input:focus{outline:4px solid #018c93}
+            </style>
+            <small>供应商 ${String.fromCharCode(amount + 24)}</small>
+            <h2>¥ ${amount}.00</h2>品类`
+          : "<title>独立报价</title>") +
+          '<input aria-label="品类"><output></output>' +
           (model ? "<button>当前报价 " + amount + "</button>" : ""),
       );
   }
@@ -107,6 +123,57 @@ try {
         return { text: "MZ_EXT_READY" };
       if (parallel) {
         const calls = rows();
+        if (standalone && (stage === 1 || stage === 2)) {
+          viewAt = fixture.requests.length;
+          fixture.hold("MZ_EXTENSION_PURCHASE");
+        }
+        if (standalone && stage === 2) {
+          stage++;
+          return [0, 2].map((i) => {
+            const site = sites[i];
+            const observed = JSON.parse(
+              calls.filter((r) => JSON.parse(r.arguments).site === site).at(-1)
+                .output,
+            );
+            return {
+              name: "browser_use",
+              arguments: {
+                site,
+                purpose: "并行核价",
+                mode: "interact",
+                pageId: observed.page.pageId,
+                epoch: observed.page.epoch,
+                command: {
+                  type: "fill",
+                  snapshotId: observed.snapshotId,
+                  ref: observed.elements[0].ref,
+                  value: "自动核对 " + (41 + i),
+                },
+              },
+            };
+          });
+        }
+        if (standalone && stage >= 3) {
+          const last = JSON.parse(calls.at(-1).output);
+          const next = stage++;
+          if (next > 4) return { text: "MZ_VIEW_DONE" };
+          const page = last.pages?.[0];
+          return {
+            name: "browser_use",
+            arguments: {
+              site: sites[1],
+              purpose: "并行核价",
+              mode: "interact",
+              ...(next === 3
+                ? { command: { type: "pages" } }
+                : {
+                    pageId: page.pageId,
+                    epoch: page.epoch,
+                    command: { type: "snapshot", name: "品类" },
+                  }),
+            },
+          };
+        }
         if (
           stage > 0 &&
           calls.filter((r) => r.output).length <
@@ -341,7 +408,7 @@ try {
     await expect
       .poll(() => rows().length, { timeout: 15000 })
       .toBeGreaterThan(0);
-    await front.close();
+    if (!standalone) await front.close();
   }
   if (model) {
     await verifyParallelQuotes({
@@ -359,6 +426,49 @@ try {
       engine,
       model.model,
       "concurrent tasks, three quotes, correct form values and total 126",
+    );
+  } else if (standalone) {
+    await expect.poll(() => arrivals.size, { timeout: 8000 }).toBe(3);
+    releasePages();
+    await expect.poll(() => viewAt, { timeout: 18000 }).toBeDefined();
+    await fixture.waitRequest("MZ_EXTENSION_PURCHASE", viewAt);
+    assert.equal(rows().filter((r) => r.status === "succeeded").length, 6);
+    assert.equal(await service.evaluate(() => globalThis.debugAttempts), 0);
+    const tabs = sites.map((s) =>
+      context.pages().find((p) => p.url() === s + "/"),
+    );
+    const { runStandaloneView } = await import("./browser-standalone-view.mjs");
+    await runStandaloneView({
+      context,
+      front,
+      tabs,
+      engine,
+      async continueOtherTabs() {
+        const since = fixture.requests.length;
+        fixture.release("MZ_EXTENSION_PURCHASE");
+        await fixture.waitRequest("MZ_EXTENSION_PURCHASE", since);
+        assert.equal(rows().filter((r) => r.status === "succeeded").length, 8);
+      },
+    });
+    fixture.release("MZ_EXTENSION_PURCHASE");
+    await expect(
+      front.getByText("MZ_VIEW_DONE", { exact: true }).last(),
+    ).toBeVisible({ timeout: 25000 });
+    const history = rows();
+    assert.equal(history.filter((r) => r.status === "succeeded").length, 10);
+    const resumed = JSON.parse(history.at(-1).output);
+    const before = JSON.parse(
+      history.filter((r) => JSON.parse(r.arguments).site === sites[1])[1]
+        .output,
+    );
+    assert.equal(resumed.page.pageId, before.page.pageId);
+    assert.notEqual(resumed.page.epoch, before.page.epoch);
+    assert.equal(resumed.page.controller, "agent");
+    assert.equal(await tabs[1].locator("input").inputValue(), "人工核对 42");
+    console.log(
+      "PASS",
+      engine,
+      "three standalone tabs, two autonomous fills during operator takeover, returned to same task with fresh observation",
     );
   } else if (parallel) {
     await expect.poll(() => arrivals.size, { timeout: 7000 }).toBe(3);

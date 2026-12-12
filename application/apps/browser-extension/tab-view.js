@@ -204,13 +204,43 @@ export function bindViews({
     clearTimeout(state.timer);
     sessions.delete(p);
     if (state.ownAttachment && attached.delete(p.tabId))
-      void chrome.debugger.detach({ tabId: p.tabId }).catch(() => {});
+      return chrome.debugger.detach({ tabId: p.tabId }).catch(() => {});
+  }
+  const paused = (p) =>
+    p.controller === "human" && p.reason === "viewer_disconnected";
+
+  // A connection loss retires the entire input lease synchronously, including
+  // commands already waiting on this tab's lock. Keep only the observation
+  // binding. The existing page guard must still detect a local user's input.
+  async function pause(p) {
+    const prior = sessions.get(p);
+    if (
+      !prior?.key ||
+      p.controller !== "human" ||
+      p.reason !== "remote_control" ||
+      prior.doc !== p.documentId
+    )
+      return;
+    const detached = forget(p);
+    const next = {
+      owner: prior.owner,
+      doc: prior.doc,
+      jobs: prior.jobs,
+      epoch: token(),
+      frames: [],
+      detached,
+    };
+    sessions.set(p, next);
+    p.reason = "viewer_disconnected";
+    p.needsCheck = true;
+    await keep(p);
+    return next.epoch;
   }
   function arm(p, state) {
     clearTimeout(state.timer);
     state.timer = setTimeout(() => {
       if (sessions.get(p) !== state) return;
-      if (state.key) void surrender(p, "viewer_disconnected");
+      if (state.key) void pause(p);
       else {
         state.shown = false;
         if (state.ownAttachment && attached.delete(p.tabId))
@@ -262,7 +292,7 @@ export function bindViews({
               p.documentId === s.doc &&
               (s.key
                 ? p.controller === "human" && p.reason === "remote_control"
-                : p.controller === "agent"),
+                : p.controller === "agent" || paused(p)),
           );
         };
         const send = (method, params) => {
@@ -282,8 +312,12 @@ export function bindViews({
           );
           assert();
         };
-        const reply = () => ({ epoch: s.epoch, controller: p.controller });
+        const reply = () => ({
+          epoch: s.epoch,
+          controller: paused(p) ? "paused" : p.controller,
+        });
         const mine = !!s.key && s.key === c.key;
+        await s.detached;
         await check();
         if (c.action === "stop") {
           requireState(c.epoch === s.epoch);
@@ -296,6 +330,7 @@ export function bindViews({
           p.needsCheck = true;
           p.controller = "human";
           p.reason = "remote_control";
+          p.handback = false;
           s.epoch = token();
           s.key = token();
           s.sequence = 0;
@@ -303,22 +338,31 @@ export function bindViews({
           arm(p, s);
           await keep(p);
           await check();
-          requireState(await inject(p, s.doc, protect, p.epoch, p.site, false));
+          const accepted = await inject(
+            p,
+            s.doc,
+            protect,
+            p.epoch,
+            p.site,
+            false,
+          );
+          if (!accepted && sessions.get(p) === s)
+            await surrender(p, "human_input");
+          requireState(accepted);
           assert();
           return { ...reply(), key: s.key };
         }
         if (c.action === "hand_back" || c.action === "pause") {
           requireState(mine);
-          s.epoch = token();
           if (c.action === "pause") {
-            await surrender(p, "viewer_disconnected");
-            return reply();
+            return { epoch: await pause(p), controller: "paused" };
           }
           // Never reinterpret a local takeover as a remote handback.
           requireState(
             await inject(p, s.doc, viewport, p.site, p.epoch, false),
           );
           assert();
+          s.epoch = token();
           delete s.key;
           s.frames = [];
           s.shown = false;
@@ -447,5 +491,5 @@ export function bindViews({
       },
     );
   }
-  return { remember, forget, handle };
+  return { remember, forget, handle, pause };
 }

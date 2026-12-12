@@ -34,6 +34,17 @@ const manifest = {
   optional_permissions: ["cookies", "downloads"],
   optional_host_permissions: ["https://*/*", "http://*/*"],
   externally_connectable: { matches: centers },
+  content_scripts: [
+    {
+      matches: centers.map(
+        (site) => site.slice(0, -1) + "browser-connector.html",
+      ),
+      all_frames: false,
+      world: "ISOLATED",
+      run_at: "document_start",
+      js: ["operator-stream.js"],
+    },
+  ],
   background: { service_worker: "background.js" },
 };
 if (test) {
@@ -50,6 +61,7 @@ await build({
       ? "scripts/browser-extension-fixture.mjs"
       : join(source, "background.js"),
     popup: join(source, "popup.js"),
+    "operator-stream": join(source, "operator-stream.js"),
   },
   bundle: true,
   format: "iife",

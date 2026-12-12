@@ -11,6 +11,7 @@ import type {
 } from "../../../../../packages/core/src/execution.js";
 import { applicationCall } from "../../application-transport.js";
 import { ComputerPeer } from "./computer-peer.js";
+import { browserNodeId } from "../../../../../packages/core/src/execution-files.js";
 import {
   executionJobsInReadingOrder,
   isNewerObservation,
@@ -34,11 +35,16 @@ export type ComputerSource = {
 };
 type Job = ExecutionSnapshot["jobs"][number];
 function observation(job: Job) {
+  const standalone = job.target_id?.startsWith("browser-edge-");
   if (
-    job.tool_name === "browser_use" &&
-    job.computer_action === "tab" &&
-    !job.target_id?.startsWith("browser-edge-")
+    standalone &&
+    (!browserNodeId.safeParse(job.target_id).success ||
+      !job.computer_surface ||
+      !job.computer_tab ||
+      job.tool_name !== "browser_use")
   )
+    return;
+  if (job.tool_name === "browser_use" && job.computer_action === "tab")
     return "tab";
   if (job.tool_name !== "computer_use") return;
   const action =

@@ -5379,10 +5379,11 @@ export class RuntimeBridge {
       actor: string;
       endpoint: string;
       jobId: string;
+      viewingTab: boolean;
       touched: number;
     }
   >();
-  async computerOperation(value: ComputerRequest, access: AccessContext) {
+  async computerOperation(value: ComputerRequest, access: AccessContext, viewingTab = false) {
     const actor = JSON.stringify([access.principalId, access.actantId]);
     const endpoint = this.attentionEndpointKey();
     const now = Date.now();
@@ -5396,6 +5397,7 @@ export class RuntimeBridge {
         actor,
         endpoint,
         jobId: value.jobId,
+        viewingTab,
         touched: now,
       });
       return { viewer };
@@ -5430,7 +5432,9 @@ export class RuntimeBridge {
         "conflict",
         value.command.action === "input"
           ? "无法确认输入结果，请先核对画面。"
-          : "连接已暂停，请确认电脑已解锁且窗口仍在。",
+          : session.viewingTab
+            ? "任务页连接已暂停，请确认浏览器在线，原标签页仍然打开。"
+            : "连接已暂停，请确认电脑已解锁且窗口仍在。",
       );
     }
     if (

@@ -157,17 +157,22 @@ async function runBrowserWorker({
         );
         let heartbeatFailed: unknown;
         let heartbeat: ReturnType<typeof setTimeout> | undefined;
+        const announce = async () => {
+          const operatorCredential = await node.announce(!!extension);
+          if (!connection.signal.aborted && !handoff.signal.aborted)
+            extension?.postMessage({ operatorCredential });
+        };
         const scheduleHeartbeat = () => {
           if (connection.signal.aborted) return;
           heartbeat = setTimeout(() => {
-            void node.announce(!!extension).then(scheduleHeartbeat, (error) => {
+            void announce().then(scheduleHeartbeat, (error) => {
               heartbeatFailed = error;
               connection.abort();
             });
           }, 15_000);
         };
         try {
-          await node.announce(!!extension);
+          await announce();
           const response = await node.authorized("/jobs/wakeups", {
             headers: { Accept: "text/event-stream" },
           });
@@ -200,6 +205,7 @@ async function runBrowserWorker({
             throw failure;
         } finally {
           online = false;
+          extension?.postMessage({ operatorCredential: null });
           setStatus("offline");
           clearTimeout(heartbeat);
           connection.abort();
