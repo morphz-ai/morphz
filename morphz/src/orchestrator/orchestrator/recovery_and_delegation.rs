@@ -1214,7 +1214,13 @@ impl Orchestrator {
         self.store
             .append_to_thread(event.clone(), &route.thread_id)
             .await?;
-        self.bus.dispatch_persisted(event).await?;
+        if session_store
+            .thread_signal_for_event(&thread.context_id, &event.id)
+            .await?
+            .is_some_and(|signal| signal.status != crate::memory::ThreadSignalStatus::Acknowledged)
+        {
+            self.bus.dispatch_persisted(event).await?;
+        }
         Ok(())
     }
 
@@ -1294,7 +1300,12 @@ impl Orchestrator {
                     )
                     .into());
                 }
-                if thread.lifecycle.is_terminal() {
+                if thread.lifecycle.is_terminal()
+                    || session_store
+                        .get_thread_activation(&route.activation_id)
+                        .await?
+                        .is_none_or(|parent| parent.generation != thread.generation)
+                {
                     continue;
                 }
                 let recovery_event_id =
@@ -2220,8 +2231,13 @@ impl Orchestrator {
         if let Some(principal_id) = &delegation.initiating_principal_id {
             result_payload.insert("principal_id".to_string(), json!(principal_id));
         }
-        if let Some(route) = return_route.as_ref() {
+        let return_generation = if let Some(route) = return_route.as_ref() {
             route.apply(result_payload);
+            let generation = session_store
+                .get_thread_activation(&route.activation_id)
+                .await?
+                .ok_or("Attached Delegation return Activation does not exist")?
+                .generation;
             if let Some(parent) = session_store.get_thread(&route.thread_id).await? {
                 crate::memory::stamp_thread_event_visibility(result_payload, &parent);
                 if !parent.response_annotations.is_off() {
@@ -2229,11 +2245,13 @@ impl Orchestrator {
                         "response_annotations".to_string(),
                         json!(parent.response_annotations),
                     );
-                    result_payload
-                        .insert("thread_generation".to_string(), json!(parent.generation));
+                    result_payload.insert("thread_generation".to_string(), json!(generation));
                 }
             }
-        }
+            Some(generation)
+        } else {
+            None
+        };
         if !session_store
             .commit_delegation_result(&delegation.id, &result_event)
             .await?
@@ -2244,7 +2262,9 @@ impl Orchestrator {
             Some(route) => session_store
                 .get_thread(&route.thread_id)
                 .await?
-                .is_some_and(|thread| !thread.lifecycle.is_terminal()),
+                .is_some_and(|thread| {
+                    !thread.lifecycle.is_terminal() && Some(thread.generation) == return_generation
+                }),
             None => true,
         };
         if should_dispatch {

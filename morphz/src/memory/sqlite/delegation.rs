@@ -92,12 +92,12 @@ impl DelegationStore for SqliteStore {
         .bind(&now)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
+        let row = sqlx::query(
             r#"INSERT INTO delegations
                (id, agent_id, parent_context_id, parent_session_id, child_context_id, child_session_id,
                 initiating_principal_id, task, success_when, context_scope, status, result_event_id,
                 created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, ?)"#,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, ?) RETURNING *"#,
         )
         .bind(&delegation.id)
         .bind(&delegation.agent_id)
@@ -111,12 +111,11 @@ impl DelegationStore for SqliteStore {
         .bind(&delegation.context_scope)
         .bind(&now)
         .bind(&now)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+        let created = delegation_from_row(&row);
         tx.commit().await?;
-        self.get_delegation(&delegation.id)
-            .await?
-            .ok_or_else(|| "Delegation scaffold 创建后无法读取".into())
+        Ok(created)
     }
 
     async fn create_delegation(
@@ -426,7 +425,7 @@ impl DelegationStore for SqliteStore {
                 .into());
             }
             let activation = sqlx::query(
-                "SELECT context_id, session_id, root_turn_id FROM thread_activations WHERE id = ?",
+                "SELECT context_id, session_id, root_turn_id, generation FROM thread_activations WHERE id = ?",
             )
             .bind(return_activation_id)
             .fetch_optional(&mut *tx)
@@ -449,8 +448,13 @@ impl DelegationStore for SqliteStore {
             append_event_idempotent_in_transaction(&mut tx, event).await?;
             let thread_status: String = thread.get("status");
             if !matches!(thread_status.as_str(), "completed" | "failed" | "cancelled") {
-                append_direct_thread_signal_in_transaction(&mut tx, event, return_thread_id)
-                    .await?;
+                super::tx_helpers::append_direct_signal_at_generation(
+                    &mut tx,
+                    event,
+                    return_thread_id,
+                    Some(activation.get("generation")),
+                )
+                .await?;
             }
             tx.commit().await?;
             return Ok(true);

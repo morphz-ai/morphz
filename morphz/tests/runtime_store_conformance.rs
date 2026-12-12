@@ -7108,6 +7108,85 @@ where
         .unwrap()
         .unwrap();
     assert_eq!(returned.thread_id, return_thread.id);
+
+    // Even with an open parent and the same causal root, this receipt still
+    // belongs to the superseded physical generation that requested it.
+    let late_child = store
+        .create_session(NewSession {
+            id: "conformance-stale-delegation-child".into(),
+            agent_id: routed.agent_id.clone(),
+            context_id: routed.child_context_id.clone(),
+            parent_session_id: None,
+            title: "Superseded return".into(),
+            mount_kind: SessionMountKind::DelegationProjection,
+        })
+        .await
+        .unwrap();
+    let late = store
+        .create_delegation(NewDelegation {
+            id: "conformance-stale-delegation".into(),
+            agent_id: routed.agent_id.clone(),
+            parent_context_id: routed.parent_context_id.clone(),
+            parent_session_id: routed.parent_session_id.clone(),
+            child_context_id: late_child.context_id,
+            child_session_id: late_child.id,
+            initiating_principal_id: None,
+            task: "return after parent correction".into(),
+            success_when: None,
+            context_scope: "current_session".into(),
+        })
+        .await
+        .unwrap();
+    let owner = store.get_thread(&return_thread.id).await.unwrap().unwrap();
+    let correction =
+        thread_supersede_event(&owner, "new intent", "correction", "Store-Conformance");
+    assert!(matches!(
+        store
+            .supersede_thread(&owner.id, owner.revision, &correction)
+            .await
+            .unwrap(),
+        ThreadMutation::Updated(next) if next.generation > return_activation.generation
+    ));
+    let mut cancelled = failure;
+    cancelled.id = "conformance-stale-delegation-cancellation".into();
+    cancelled
+        .payload
+        .insert("delegation_id".into(), json!(late.id));
+    cancelled
+        .payload
+        .insert("tool_status".into(), json!("cancelled"));
+    assert!(store
+        .commit_delegation_result(&late.id, &cancelled)
+        .await
+        .unwrap());
+    assert!(!store
+        .commit_delegation_result(&late.id, &cancelled)
+        .await
+        .unwrap());
+    let settled = store.get_delegation(&late.id).await.unwrap().unwrap();
+    assert_eq!(settled.status, DelegationStatus::Cancelled);
+    assert_eq!(settled.result_event_id.as_ref(), Some(&cancelled.id));
+    assert_eq!(
+        store
+            .query(QueryFilter {
+                event_id: Some(cancelled.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(store
+        .thread_signal_for_event(&owner.context_id, &cancelled.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .get_thread_by_root(&cancelled.id)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// Database-independent contract for the Context transaction boundary. A new
