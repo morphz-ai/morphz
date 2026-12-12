@@ -580,7 +580,7 @@ fn configured_codex_message_transport_preserves_context_role_and_text() {
 }
 
 #[test]
-fn structured_delta_cache_transport_requires_explicit_model_opt_in() {
+fn structured_delta_cache_transport_requires_explicit_opt_in_on_unknown_endpoints() {
     let mut provider = ProviderConfig {
         protocol: ModelProtocol::OpenaiResponses,
         base_url: "https://provider.invalid/v1".to_string(),

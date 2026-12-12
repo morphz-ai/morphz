@@ -923,7 +923,7 @@ pub(super) fn oauth_provider_setup(
             provider_id: "codex-subscription".to_string(),
             provider_adapter: "openai-codex".to_string(),
             protocol: ModelProtocol::OpenaiResponses,
-            base_url: "https://chatgpt.com/backend-api/codex".to_string(),
+            base_url: crate::provider::auth::CODEX_SUBSCRIPTION_ENDPOINT.to_string(),
             account_id,
             auth_adapter: "codex-oauth".to_string(),
             login_adapter: Some(if service.trim() == "codex-device" {

@@ -4,7 +4,9 @@
 //! provider+credential input format and the authoritative routed model. Once
 //! normalized, evaluation never consults both representations.
 
-use super::auth::ProviderAuthManager;
+use super::auth::{
+    ProviderAuthManager, CODEX_ADAPTER_ID, CODEX_DEVICE_ADAPTER_ID, CODEX_SUBSCRIPTION_ENDPOINT,
+};
 use super::{resolve_credential, DiscoveredProviderModel, ProtocolClient, ProviderError};
 use crate::config::{
     AppConfig, AuthAccountConfig, CredentialConfig, CredentialSource, LlmConfig, ModelProtocol,
@@ -259,6 +261,66 @@ impl EffectiveProviderCatalog {
                 .get(route_id)
                 .expect("alias map must reference an existing route"),
         ))
+    }
+
+    // The Context is encoded before account selection and may survive failover.
+    // Never infer a gateway's upstream from a model name or a compatible protocol.
+    fn route_prefers_delta(&self, route: &ModelRouteConfig) -> bool {
+        !route.candidates.is_empty()
+            && route.candidates.iter().all(|candidate| {
+                let Some(provider) = self.provider_instances.get(&candidate.provider) else {
+                    return false;
+                };
+                let strategy = provider
+                    .models
+                    .get(&candidate.model)
+                    .map(|profile| profile.prompt_cache_strategy)
+                    .unwrap_or_default();
+                if strategy != PromptCacheStrategy::Auto {
+                    return strategy == PromptCacheStrategy::Delta;
+                }
+                let accounts = candidate
+                    .account
+                    .as_ref()
+                    .map(std::slice::from_ref)
+                    .unwrap_or(&provider.accounts);
+                provider.adapter == "openai-codex"
+                    && provider.base_url.trim_end_matches('/') == CODEX_SUBSCRIPTION_ENDPOINT
+                    && !accounts.is_empty()
+                    && accounts.iter().all(|id| {
+                        self.auth_accounts.get(id).is_some_and(|account| {
+                            matches!(
+                                account.auth_adapter.as_str(),
+                                CODEX_ADAPTER_ID | CODEX_DEVICE_ADAPTER_ID
+                            )
+                        })
+                    })
+            })
+    }
+
+    // Use the same decision for token measurement and serialization. Keep Auto
+    // in the catalog so that edits, route changes and exports retain user intent.
+    fn request_profiles(
+        &self,
+        route_id: &str,
+        provider: &ProviderInstanceConfig,
+        model: &str,
+    ) -> BTreeMap<String, crate::config::ProviderModelConfig> {
+        let mut profiles = provider.models.clone();
+        if profiles
+            .get(model)
+            .is_none_or(|profile| profile.prompt_cache_strategy == PromptCacheStrategy::Auto)
+            && self
+                .model_routes
+                .get(route_id)
+                .is_some_and(|route| self.route_prefers_delta(route))
+        {
+            profiles
+                .entry(model.to_string())
+                .or_default()
+                .prompt_cache_strategy = PromptCacheStrategy::Delta;
+        }
+        profiles
     }
 }
 
@@ -547,7 +609,7 @@ impl RoutedClient {
             base_url: provider.base_url.clone(),
             chat_token_limit_parameter: provider.chat_token_limit_parameter,
             credential: None,
-            models: provider.models.clone(),
+            models: catalog.request_profiles(&binding.route_id, provider, &binding.physical_model),
             headers: provider.headers.clone(),
             env_headers: provider.env_headers.clone(),
         };
@@ -788,7 +850,7 @@ impl RoutedClient {
             base_url: provider.base_url.clone(),
             chat_token_limit_parameter: provider.chat_token_limit_parameter,
             credential: None,
-            models: provider.models.clone(),
+            models: catalog.request_profiles(route_id, provider, &candidate.model),
             headers: provider.headers.clone(),
             // Sensitive transport headers are unnecessary for local request
             // serialization and resolving them here would violate the Client
@@ -1765,7 +1827,7 @@ impl RoutedClient {
             base_url: provider.base_url.clone(),
             chat_token_limit_parameter: provider.chat_token_limit_parameter,
             credential: None,
-            models: provider.models.clone(),
+            models: catalog.request_profiles(&binding.route_id, provider, &binding.physical_model),
             headers,
             env_headers: provider.env_headers.clone(),
         };
@@ -2041,18 +2103,7 @@ impl Client for RoutedClient {
         let Ok((_, route)) = catalog.resolve_route(&alias) else {
             return false;
         };
-        !route.candidates.is_empty()
-            && route.candidates.iter().all(|candidate| {
-                let Some(provider) = catalog.provider_instances.get(&candidate.provider) else {
-                    return false;
-                };
-                let strategy = provider
-                    .models
-                    .get(&candidate.model)
-                    .map(|profile| profile.prompt_cache_strategy)
-                    .unwrap_or_default();
-                strategy == PromptCacheStrategy::Delta
-            })
+        catalog.route_prefers_delta(route)
     }
 
     fn supports_async_cancellation(&self) -> bool {
@@ -2701,6 +2752,178 @@ mod tests {
 
         assert_eq!(count.model, "physical-model-review");
         assert!(count.tokens > 0);
+    }
+
+    fn codex_auto_config() -> AppConfig {
+        let mut app = routed_config();
+        let provider = app.provider_instances.get_mut("direct").unwrap();
+        provider.adapter = "openai-codex".into();
+        provider.base_url = format!("{CODEX_SUBSCRIPTION_ENDPOINT}/");
+        for (id, adapter) in [
+            ("account-a", CODEX_ADAPTER_ID),
+            ("account-b", CODEX_DEVICE_ADAPTER_ID),
+        ] {
+            let account = app.auth_accounts.get_mut(id).unwrap();
+            account.auth_adapter = adapter.into();
+            account.credential_ref = "MORPHZ_TEST_CODEX_AUTO".into();
+        }
+        app
+    }
+
+    #[test]
+    fn auto_context_follows_direct_codex_oauth_without_rewriting_the_catalog() {
+        use crate::provider::PromptCacheWireMode;
+
+        let mut app = codex_auto_config();
+        let model = "physical-model-alpha";
+        let client = RoutedClient::new(&app, "coding".into()).unwrap();
+        let check = |delta| {
+            assert_eq!(client.prefers_structured_delta_cache_transport(None), delta);
+            let counter = client.local_prompt_counter(Some("coding"), "test").unwrap();
+            assert_eq!(
+                counter.prefers_structured_delta_cache_transport(None),
+                delta
+            );
+            assert_eq!(
+                counter.prompt_cache_wire_mode(model),
+                if delta {
+                    PromptCacheWireMode::ImplicitContentBoundaries
+                } else {
+                    PromptCacheWireMode::ImplicitText
+                }
+            );
+        };
+        check(true);
+        assert_eq!(
+            client.catalog().unwrap().provider_instances["direct"].models[model]
+                .prompt_cache_strategy,
+            PromptCacheStrategy::Auto
+        );
+        let provider = app.provider_instances.get_mut("direct").unwrap();
+        provider.models.clear();
+        client.replace_provider_catalog(&app).unwrap();
+        check(true);
+        assert!(client.catalog().unwrap().provider_instances["direct"]
+            .models
+            .is_empty());
+        for (strategy, delta) in [
+            (PromptCacheStrategy::Full, false),
+            (PromptCacheStrategy::Disabled, false),
+            (PromptCacheStrategy::ImplicitPrefix, false),
+            (PromptCacheStrategy::Auto, true),
+        ] {
+            let provider = app.provider_instances.get_mut("direct").unwrap();
+            provider
+                .models
+                .entry(model.into())
+                .or_default()
+                .prompt_cache_strategy = strategy;
+            client.replace_provider_catalog(&app).unwrap();
+            check(delta);
+        }
+        for url in [
+            "http://localhost:8317/v1",
+            "https://chatgpt.com/backend-api/codex/proxy",
+            "https://api.openai.com/v1",
+        ] {
+            app.provider_instances.get_mut("direct").unwrap().base_url = url.into();
+            client.replace_provider_catalog(&app).unwrap();
+            check(false);
+        }
+        let provider = app.provider_instances.get_mut("direct").unwrap();
+        provider.base_url = CODEX_SUBSCRIPTION_ENDPOINT.into();
+        provider.adapter = "openai-compatible".into();
+        client.replace_provider_catalog(&app).unwrap();
+        check(false);
+    }
+
+    #[test]
+    fn auto_context_respects_pinned_accounts_and_mixed_failover() {
+        let mut app = codex_auto_config();
+        app.auth_accounts.get_mut("account-b").unwrap().auth_adapter = "api-key".into();
+        let mut pinned = app.model_routes["coding-primary"].clone();
+        pinned.aliases.clear();
+        pinned.candidates[0].account = Some("account-a".into());
+        app.model_routes.insert("pinned".into(), pinned.clone());
+        let mut fallback = pinned.candidates[0].clone();
+        fallback.account = Some("account-b".into());
+        fallback.priority = 20;
+        pinned.candidates.push(fallback);
+        app.model_routes.insert("fallback".into(), pinned);
+        let client = RoutedClient::new(&app, "coding".into()).unwrap();
+        for (alias, delta) in [("coding", false), ("pinned", true), ("fallback", false)] {
+            assert_eq!(
+                client.prefers_structured_delta_cache_transport(Some(alias)),
+                delta
+            );
+            let counter = client.local_prompt_counter(Some(alias), "test").unwrap();
+            assert_eq!(
+                counter.prefers_structured_delta_cache_transport(None),
+                delta
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_context_codex_oauth_serializes_the_same_blocks_as_local_measurement() {
+        use crate::provider::tests::incremental_context_message;
+        use crate::secret_store::{HostEnvFileSecretBackend, SecretScopeKind, SecretStore};
+
+        let app = codex_auto_config();
+        let client = RoutedClient::new(&app, "coding".into()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(
+            SecretStore::new(
+                dir.path().join("secrets.json"),
+                Arc::new(HostEnvFileSecretBackend::new(dir.path().join("test.env"))),
+            )
+            .unwrap(),
+        );
+        let token = serde_json::json!({
+            "adapter_id": CODEX_ADAPTER_ID,
+            "adapter_version": "test",
+            "access_token": "synthetic",
+            "account_id": "test-codex-account"
+        });
+        secrets
+            .put(
+                "MORPHZ_TEST_CODEX_AUTO",
+                &token.to_string(),
+                SecretScopeKind::Runtime,
+                None,
+            )
+            .unwrap();
+        let store = SqliteStore::new(dir.path().join("accounts.db").to_str().unwrap())
+            .await
+            .unwrap();
+        client.attach_provider_auth_manager(Arc::new(ProviderAuthManager::new(
+            app.auth_accounts.clone(),
+            secrets,
+            Arc::new(store),
+        )));
+        let mut binding = client.primary_binding().unwrap();
+        let serialize = |client: &ProtocolClient| {
+            let model = "physical-model-alpha";
+            let message = incremental_context_message("test", &["one", "two"]);
+            let prepared = client
+                .prepare_prompt_cache_messages(model, vec![message], &[], None, true)
+                .unwrap();
+            client.request_for_model(model, &prepared, &[])
+        };
+        let counter = client.local_prompt_counter(None, "test").unwrap();
+        let measured = serialize(&counter);
+        for id in ["account-a", "account-b"] {
+            binding.auth_account_id = id.into();
+            let physical = client.protocol_client(&binding).await.unwrap();
+            let request = serialize(&physical);
+            assert_eq!(request, measured);
+            assert_eq!(request["input"].as_array().unwrap().len(), 1);
+            assert_eq!(request["input"][0]["role"], "user");
+            assert!(request["input"][0]["content"].as_array().unwrap().len() > 1);
+            assert!(request["prompt_cache_key"].is_string());
+            assert!(request.get("prompt_cache_options").is_none());
+            assert!(!request.to_string().contains("prompt_cache_breakpoint"));
+        }
     }
 
     #[test]

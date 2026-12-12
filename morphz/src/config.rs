@@ -1044,9 +1044,8 @@ pub enum ModelProtocol {
 
 /// Prompt-cache behavior declared for one physical Provider/model pair.
 ///
-/// Auto retains the native full projection until an endpoint has passed
-/// paired correctness and cost checks. A model name alone does not identify
-/// the physical endpoint behind an OpenAI-compatible gateway.
+/// Auto prefers Delta for direct Codex OAuth routes and the native full
+/// projection otherwise. A model name cannot identify a gateway's upstream.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PromptCacheStrategy {

@@ -282,4 +282,4 @@ stateDiagram-v2
 1. **`[已拍板]` 姿态官方命名选型**：**`Chat` ↔ `Work`**（总体概念 `SessionPosture`，动作 `escalate` ↔ `settle`）。
 2. **`[已拍板]` Phase 0/1/2/3 Live Eval 基线模型组合**：**`gpt-6.2-sol`** + **`deepseek-flash`**（均通过本机 CLIProxyAPI / `openai-responses` 实测，后续评测通过 `MORPHZ_LLM_MODEL` 分别切换，不改动默认 `[llm].model`）。
 3. **`provider/claude_oauth.rs` 订阅通道缓存修复策略**：是否单列一笔独立顺手修复，还是暂不处理？
-4. **已有决策**：保留可选 Delta；是否由 Auto 启用取决于当前端点的配对结果。
+4. **已有决策**：Runtime 默认 Auto，直连 Codex OAuth 优先 Delta，其余默认 Full，显式设置优先。

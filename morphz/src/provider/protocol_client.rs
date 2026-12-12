@@ -535,13 +535,8 @@ impl ProtocolClient {
                 PromptCacheStrategy::ImplicitMessageBoundaries => {
                     PromptCacheWireMode::ImplicitMessageBoundaries
                 }
-                // The Codex backend rejects public explicit-breakpoint fields.
-                // Content/message splitting without those fields did not
-                // create a deeper cache boundary in the real multi-step run,
-                // and message splitting is not a strict item extension while
-                // the canonical Context still has a trailing closing segment.
-                // Keep Auto semantically minimal until a wire-audited run
-                // proves a stronger endpoint-specific strategy.
+                // Routing resolves direct Codex OAuth Auto to Delta. Without
+                // that evidence keep one text item and no public breakpoints.
                 PromptCacheStrategy::Auto
                 | PromptCacheStrategy::Full
                 | PromptCacheStrategy::Disabled
