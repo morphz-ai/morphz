@@ -2406,15 +2406,17 @@ impl Orchestrator {
         let assistant_call_event_id = format!("call_{durable_attempt_id}");
         if options.record_assistant_call {
             self.append_activation_route(attempt_id, &mut assistant_call_payload);
-            self.bus
-                .publish(Event::new(
+            self.publish_recovery_boundary(
+                Event::new(
                     assistant_call_event_id.clone(),
                     "Agent-Morphz".to_string(),
                     TYPE_AGENT_CALL.to_string(),
                     "chat/assistant_call".to_string(),
                     assistant_call_payload.into_iter().collect(),
-                ))
-                .await?;
+                ),
+                None,
+            )
+            .await?;
         }
         let mut selected_payload = vec![
             ("context_id".to_string(), json!(context_id)),

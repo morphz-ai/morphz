@@ -16,8 +16,8 @@ use morphz::{
         annotations_from_authorized_event, AnnotationKind, ExecutionScope, Protocol,
         BUNDLE_PAYLOAD_KEY,
     },
-    runtime::{MorphzRuntime, RuntimeToolPolicy, SchedulerQuery},
-    session_io::{Limits, Request},
+    runtime::{MorphzRuntime, RuntimeEventStream, RuntimeToolPolicy, SchedulerQuery},
+    session_io::{response::ANNOTATIONS_FORMAT, Limits, Request},
     sexpr::{parse, SExpr},
 };
 use serde_json::json;
@@ -130,6 +130,7 @@ async fn assert_later_request_receipts(
     store: &SqliteStore,
     client: &GroupWaitClient,
     waiting: &[Event],
+    mut publications: RuntimeEventStream,
 ) {
     let requests = client.requests.lock().unwrap().clone();
     let session = "group-wait-session";
@@ -276,6 +277,52 @@ async fn assert_later_request_receipts(
             let call_id = format!("group-{}-{count}", request.role);
             let source = raw_call_source(&events, &call_id);
             let sequence = source.sequence.unwrap();
+            if request.role == "parent" && count == 1 {
+                // The Activation boundary persists both rows atomically. A
+                // durable companion alone does not prove live redispatch.
+                let outputs = runtime
+                    .query_events(QueryFilter {
+                        context_id: Some(thread.context_id.clone()),
+                        session_id: Some(thread.session_id.clone()),
+                        root_turn_id: Some(thread.root_turn_id.clone()),
+                        topic: Some("session/io_output".into()),
+                        top_k: Some(8),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                let mut matches = outputs.iter().filter(|output| {
+                    output
+                        .payload
+                        .get("source_event_id")
+                        .and_then(|id| id.as_str())
+                        == Some(source.id.as_str())
+                });
+                let stored = matches.next().expect("missing durable annotation output");
+                assert!(matches.next().is_none());
+                assert!(stored.sequence.unwrap() > sequence);
+                assert_eq!(
+                    stored.payload["io_message"]["format"]["id"],
+                    ANNOTATIONS_FORMAT
+                );
+                assert_eq!(
+                    stored.payload["io_message"],
+                    source.payload[BUNDLE_PAYLOAD_KEY]["annotation_messages"][0]
+                );
+                let live = tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let event = publications.recv().await.expect("output stream closed");
+                        if event.id == stored.id {
+                            break event;
+                        }
+                    }
+                })
+                .await
+                .expect("committed assistant call did not notify its live annotation subscriber");
+                assert_eq!(live.payload["source_event_id"], source.id);
+                assert_eq!(live.payload["wake_policy"], "none");
+                assert_eq!(live.payload["io_message"], stored.payload["io_message"]);
+            }
             assert!(sequence <= manifest.event_sequence_upper_bound);
             assert_eq!(source.payload["context_id"], thread.context_id);
             assert_eq!(source.payload["session_id"], thread.session_id);
@@ -667,6 +714,7 @@ async fn run_group_wait(read_before_spawn: bool, singleton: bool) {
         "message":{"format":{"id":"morphz.chat","version":"1"},"content":{"encoding":"json","value":{"text":"GROUP_WAIT_PARENT: create attached A and B; A creates attached A1; await the owned Groups."}}}
     }).to_string().as_bytes(),&Limits::default()).unwrap();
     input.activation.response_annotations = Some(Protocol::On);
+    let publications = read_before_spawn.then(|| runtime.subscribe("session/io_output", 16));
     session
         .send_io_as_principal(input, &identity.principal_id)
         .await
@@ -929,7 +977,7 @@ async fn run_group_wait(read_before_spawn: bool, singleton: bool) {
         assert!(text.contains("WaitEcho") && text.contains("(custom "));
         assert!(!text.contains("NEVER_PROJECT_WAIT_AUTHORING"));
     }
-    if read_before_spawn {
-        assert_later_request_receipts(&runtime, &store, &client, &waiting).await;
+    if let Some(publications) = publications {
+        assert_later_request_receipts(&runtime, &store, &client, &waiting, publications).await;
     }
 }

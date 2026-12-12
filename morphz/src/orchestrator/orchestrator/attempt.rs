@@ -293,6 +293,26 @@ impl Orchestrator {
             .await?;
         let mut persisted_assistant_call = boundary.get(&assistant_call_event_id).cloned();
         let persisted_final_response = boundary.get(&final_response_event_id).cloned();
+        // After a retry or takeover a work call is named for its physical
+        // request. Recover the exact accepted call, never a Session neighbour.
+        if persisted_assistant_call.is_none()
+            && persisted_final_response.is_none()
+            && activation.context_snapshot_version.is_some()
+            && assistant_call_event_id == format!("call_{}", activation.id)
+        {
+            persisted_assistant_call = self
+                .store
+                .query(QueryFilter {
+                    activation_id: Some(activation.id.clone()),
+                    context_id: Some(activation.context_id.clone()),
+                    session_id: Some(activation.session_id.clone()),
+                    topic: Some("chat/assistant_call".into()),
+                    latest_k: Some(1),
+                    ..Default::default()
+                })
+                .await?
+                .pop();
+        }
         let trigger_event = boundary.get(&activation.trigger_event_id).cloned();
         // Preserve this Activation's own recovery boundary before resolving a
         // parent assistant plan for continuation semantics. Recovery used to
@@ -815,6 +835,7 @@ impl Orchestrator {
             && Box::pin(self.resume_persisted_activation(
                 session_id,
                 activation,
+                &thread,
                 persisted_current_boundary.as_ref(),
             ))
             .await?
@@ -2107,7 +2128,11 @@ impl Orchestrator {
             }
             let request_index = model_request_index;
             model_request_index = model_request_index.saturating_add(1);
-            let model_attempt_id = if request_index == 0 {
+            let model_attempt_id = if activation.context_snapshot_version.is_some() {
+                // A prior claim reached the request boundary. Preserve its
+                // immutable usage, draft and reasoning under their own IDs.
+                format!("{attempt_id}_response_retry_claim_{}_{}", activation.revision, request_index)
+            } else if request_index == 0 {
                 attempt_id.clone()
             } else {
                 format!("{attempt_id}_response_retry_{request_index}")
@@ -2340,7 +2365,7 @@ impl Orchestrator {
                 "ok",
                 None,
             );
-            if let Some(mut route) = self.activation_routes.get_mut(&model_attempt_id) {
+            if let Some(mut route) = self.activation_routes.get_mut(&attempt_id) {
                 route.native_calls_allowed = !allowed_tool_names.is_empty();
             }
             let completion = self
@@ -3638,7 +3663,7 @@ impl Orchestrator {
                         provider_continuation: terminal_provider_continuation.as_ref(),
                         prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
                         prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
-                    }).await?;
+                    }, false).await?;
                 let call = self.context_engine.find_event(&activation.context_id, &call_id).await?
                     .ok_or("Question native-call boundary is not durable")?;
                 // Keep the question outcome's state machine off the already
@@ -3739,6 +3764,7 @@ impl Orchestrator {
                                     prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
                                     prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
                                 },
+                                true,
                             )
                             .await?;
                             // Delivery may leave an attached child Group open.
@@ -3801,6 +3827,7 @@ impl Orchestrator {
                     prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
                     prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
                 },
+                false,
             )
             .await?;
             let result = match decision {

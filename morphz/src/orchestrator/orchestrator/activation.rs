@@ -262,6 +262,9 @@ impl Orchestrator {
                 } => (Some(result), None, None),
             };
             if let (Some(Err(error)), _, _) = &attempt {
+                if error.is::<LostActivationClaim>() {
+                    break (None, None, Some(error.to_string()));
+                }
                 if let Some(batch) = error.downcast_ref::<ReadyToSuspendApprovalBatch>() {
                     // The evaluation future has returned and every started sibling
                     // has joined. Commit outside the cancellation select so our own
@@ -985,7 +988,7 @@ impl Orchestrator {
         // Startup redispatch of an already owned input is not a fresh signal.
         // In particular it must not cancel the fallback clock durably armed
         // by that same Activation immediately before the process exited.
-        let recovering_owned_input = if !thread.response_annotations.is_off() {
+        let recovering_owned_input = {
             if let Some(recovery_id) = event
                 .payload
                 .get("runtime_recovery_activation_id")
@@ -1020,8 +1023,6 @@ impl Orchestrator {
             } else {
                 false
             }
-        } else {
-            false
         };
         // Cancellation and durable signal claim are independent operations.
         // Start both immediately: the real signal still races the fallback

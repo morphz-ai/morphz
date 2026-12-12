@@ -374,6 +374,16 @@ impl Orchestrator {
         let mut stream_route = Vec::new();
         stream_route.push(("model_attempt_id".to_string(), json!(attempt_id)));
         self.append_activation_route(trace_attempt_id, &mut stream_route);
+        if internal_return.is_none() {
+            if let Some(route) = trace_route.as_ref().filter(|route| {
+                attempt_id
+                    .strip_prefix(&route.activation_id)
+                    .is_some_and(|suffix| suffix.starts_with("_response_retry_claim_"))
+            }) {
+                // New physical request, same user-facing publication as the final reply.
+                stream_route.push(("publication_key".into(), json!(route.activation_id)));
+            }
+        }
         if internal_return.is_some() {
             // Keep the real parent causal route, but never publish an infer
             // business value as the parent's user-facing draft.
@@ -495,6 +505,10 @@ impl Orchestrator {
             let detail = error.to_string();
             persist_model_attempt_state(
                 &stream_bus,
+                (
+                    self.context_engine.session_store(),
+                    &self.runtime_claimant_id,
+                ),
                 &stream_context_id,
                 &stream_session_id,
                 &stream_attempt_id,
@@ -511,6 +525,10 @@ impl Orchestrator {
         }
         persist_model_attempt_state(
             &stream_bus,
+            (
+                self.context_engine.session_store(),
+                &self.runtime_claimant_id,
+            ),
             &stream_context_id,
             &stream_session_id,
             &stream_attempt_id,
@@ -534,6 +552,8 @@ impl Orchestrator {
         }
         let reasoning_summary = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator::default()));
         let forward_bus = Arc::clone(&stream_bus);
+        let forward_store = self.context_engine.session_store();
+        let forward_claimant = self.runtime_claimant_id.clone();
         let forward_session_id = stream_session_id.clone();
         let forward_context_id = stream_context_id.clone();
         let forward_attempt_id = stream_attempt_id.clone();
@@ -810,6 +830,7 @@ impl Orchestrator {
                         observed_stream_phase = Some(phase);
                         if let Err(error) = persist_model_attempt_state(
                             &forward_bus,
+                            (forward_store.clone(), &forward_claimant),
                             &forward_context_id,
                             &forward_session_id,
                             &forward_attempt_id,
@@ -872,6 +893,7 @@ impl Orchestrator {
                         crate::llm::ModelStreamEvent::Incomplete { reason } => {
                             if let Err(error) = persist_model_attempt_state(
                             &forward_bus,
+                            (forward_store.clone(), &forward_claimant),
                             &forward_context_id,
                             &forward_session_id,
                             &forward_attempt_id,
@@ -901,6 +923,7 @@ impl Orchestrator {
                             forward_reasoning_summary.lock().await.complete = true;
                             if let Err(error) = persist_model_attempt_state(
                                 &forward_bus,
+                                (forward_store.clone(), &forward_claimant),
                                 &forward_context_id,
                                 &forward_session_id,
                                 &forward_attempt_id,
@@ -1008,6 +1031,7 @@ impl Orchestrator {
             if let Some((_, route)) = projected.as_ref() {
                 persist_model_public_output(
                     &forward_bus,
+                    (forward_store.clone(), &forward_claimant),
                     &forward_context_id,
                     &forward_session_id,
                     &forward_attempt_id,
@@ -1019,6 +1043,7 @@ impl Orchestrator {
             }
             persist_model_public_output(
                 &forward_bus,
+                (forward_store.clone(), &forward_claimant),
                 &forward_context_id,
                 &forward_session_id,
                 &forward_attempt_id,
@@ -1078,6 +1103,10 @@ impl Orchestrator {
                         if let Some(route) = projected_route.as_ref() {
                             persist_model_public_output(
                                 &stream_bus,
+                                (
+                                    self.context_engine.session_store(),
+                                    &self.runtime_claimant_id,
+                                ),
                                 &stream_context_id,
                                 &stream_session_id,
                                 &stream_attempt_id,
@@ -1090,6 +1119,10 @@ impl Orchestrator {
                         }
                         persist_model_public_output(
                             &stream_bus,
+                            (
+                                self.context_engine.session_store(),
+                                &self.runtime_claimant_id,
+                            ),
                             &stream_context_id,
                             &stream_session_id,
                             &stream_attempt_id,
@@ -1197,6 +1230,10 @@ impl Orchestrator {
                         if let Some(route) = projected_route.as_ref() {
                             persist_model_public_output(
                                 &stream_bus,
+                                (
+                                    self.context_engine.session_store(),
+                                    &self.runtime_claimant_id,
+                                ),
                                 &stream_context_id,
                                 &stream_session_id,
                                 &stream_attempt_id,
@@ -1209,6 +1246,10 @@ impl Orchestrator {
                         }
                         persist_model_public_output(
                             &stream_bus,
+                            (
+                                self.context_engine.session_store(),
+                                &self.runtime_claimant_id,
+                            ),
                             &stream_context_id,
                             &stream_session_id,
                             &stream_attempt_id,
@@ -1838,6 +1879,7 @@ impl Orchestrator {
         &self,
         session_id: &str,
         activation: &ThreadActivationRecord,
+        thread: &ThreadRecord,
         persisted_boundary: Option<&Event>,
     ) -> Result<bool, DynError> {
         let assistant_event_id = format!("call_{}", activation.id);
@@ -1978,10 +2020,9 @@ impl Orchestrator {
             let route = self
                 .activation_route(&activation.id)
                 .ok_or("annotated wait recovery lacks its Execution route")?;
-            if route.response_annotations.is_off()
-                || !assistant_call
-                    .payload
-                    .contains_key(response_annotations::BUNDLE_PAYLOAD_KEY)
+            if !assistant_call
+                .payload
+                .contains_key(response_annotations::BUNDLE_PAYLOAD_KEY)
                 || assistant_call
                     .payload
                     .get("wait_timer_id")
@@ -2059,12 +2100,43 @@ impl Orchestrator {
                         .payload
                         .get("model_attempt_id")
                         .and_then(|value| value.as_str());
-                    self.publish_reply_for_model_attempt(
+                    // Before the route was stored, a user-rooted Execution
+                    // could answer directly while its scheduled work remained.
+                    // Never turn an attached child into a public reply.
+                    let direct_reply = match assistant_call.payload.get("direct_reply") {
+                        Some(value) => value.as_bool().ok_or("Invalid recovery reply route")?,
+                        None => {
+                            thread.kind == crate::memory::ThreadKind::Execution
+                                && activation.trigger_event_id == activation.root_turn_id
+                                && self
+                                    .context_engine
+                                    .find_event(&activation.context_id, &activation.root_turn_id)
+                                    .await?
+                                    .is_some_and(|event| crate::event::is_input_event(&event))
+                        }
+                    };
+                    if direct_reply
+                        && thread.executor_kind != "plan_infer"
+                        && !thread.supervision.supervisor_kind.returns_to_parent()
+                    {
+                        self.publish_reply_for_model_attempt(
+                            session_id,
+                            &activation.id,
+                            model_attempt_id,
+                            content,
+                            parent.as_deref(),
+                        )
+                        .await?;
+                        return Ok(true);
+                    }
+                    self.publish_evaluation_result(
                         session_id,
-                        &activation.id,
+                        activation,
+                        thread,
                         model_attempt_id,
                         content,
                         parent.as_deref(),
+                        Vec::new(),
                     )
                     .await?;
                 }

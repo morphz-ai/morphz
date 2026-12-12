@@ -2482,6 +2482,15 @@ async fn runtime_start_resumes_unfinished_dialogue_activations() {
 
 #[tokio::test]
 async fn runtime_restart_reuses_persisted_tool_plan_without_reasking_model() {
+    assert_restart_reuses_tool_plan(false).await;
+}
+
+#[tokio::test]
+async fn second_restart_reuses_a_reclaimed_physical_tool_plan() {
+    assert_restart_reuses_tool_plan(true).await;
+}
+
+async fn assert_restart_reuses_tool_plan(reclaimed: bool) {
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("persisted-tool-plan-recovery.db");
     let bus = Arc::new(InMemoryEventBus::new());
@@ -2613,9 +2622,14 @@ async fn runtime_restart_reuses_persisted_tool_plan_without_reasking_model() {
             "arguments": json!({"value": "execute-exactly-once"}).to_string()
         }
     }]);
+    let physical = if reclaimed {
+        format!("{}_response_retry_claim_{}_0", running.id, running.revision)
+    } else {
+        running.id.clone()
+    };
     store
         .append(Event::new(
-            format!("call_{}", running.id),
+            format!("call_{physical}"),
             "Agent-Morphz".to_string(),
             "agent_call".to_string(),
             "chat/assistant_call".to_string(),
@@ -2642,6 +2656,7 @@ async fn runtime_restart_reuses_persisted_tool_plan_without_reasking_model() {
                 ("context_snapshot_version".to_string(), json!(7)),
             ]
             .into_iter()
+            .chain(reclaimed.then(|| ("model_attempt_id".to_string(), json!(physical))))
             .collect(),
         ))
         .await

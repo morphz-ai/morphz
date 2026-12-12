@@ -946,6 +946,7 @@ impl Orchestrator {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::orchestrator::orchestrator) async fn arm_thread_wait(
         &self,
         context_id: &str,
@@ -955,6 +956,27 @@ impl Orchestrator {
         wait_secs: u64,
         explicitly_requested: bool,
     ) -> Result<RuntimeTimerRecord, DynError> {
+        self.timer_engine
+            .schedule(self.prepare_thread_wait(
+                context_id,
+                session_id,
+                thread_id,
+                activation_id,
+                wait_secs,
+                explicitly_requested,
+            )?)
+            .await
+    }
+
+    pub(super) fn prepare_thread_wait(
+        &self,
+        context_id: &str,
+        session_id: &str,
+        thread_id: &str,
+        activation_id: &str,
+        wait_secs: u64,
+        explicitly_requested: bool,
+    ) -> Result<NewRuntimeTimer, DynError> {
         let now = Utc::now();
         let wait_duration_secs = i64::try_from(wait_secs)
             .map_err(|_| "no_reply.wait_secs exceeds the Runtime clock range")?;
@@ -980,16 +1002,14 @@ impl Orchestrator {
             payload["response_annotations"] = json!(route.response_annotations);
             payload["thread_generation"] = json!(route.thread_generation);
         }
-        self.timer_engine
-            .schedule(NewRuntimeTimer {
-                id: thread_wait_timer_id(thread_id),
-                generation,
-                kind: RuntimeTimerKind::ThreadWait,
-                owner_id: thread_id.to_string(),
-                due_at,
-                payload,
-            })
-            .await
+        Ok(NewRuntimeTimer {
+            id: thread_wait_timer_id(thread_id),
+            generation,
+            kind: RuntimeTimerKind::ThreadWait,
+            owner_id: thread_id.to_string(),
+            due_at,
+            payload,
+        })
     }
 
     pub(in crate::orchestrator::orchestrator) async fn cancel_thread_wait(
