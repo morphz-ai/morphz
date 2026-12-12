@@ -2,6 +2,8 @@
 // to or borrow a reference from the Human's visible webview.
 const { BrowserWindow } = require("electron");
 const { randomUUID } = require("node:crypto");
+const { join } = require("node:path");
+const { createAccountCookieTracker } = require("./browser-cookie.cjs");
 const { browserURL } = require("./browser.cjs");
 const { profileFor } = require("./browser-profile.cjs");
 const { pageAction } = require("./browser-page.cjs");
@@ -68,6 +70,7 @@ class TaskPage {
       autoHideMenuBar: true,
       webPreferences: {
         ...webPreferences,
+        preload: join(__dirname, "browser-task-edits.cjs"),
         partition: settings.partition,
         backgroundThrottling: false,
         disableDialogs: true,
@@ -76,6 +79,10 @@ class TaskPage {
       },
     });
     const web = (this.web = this.window.webContents);
+    web.ipc.on("browser:task-edited", (event) => {
+      if (!this.disposed && event.senderFrame === web.mainFrame)
+        this.dirty = true;
+    });
     const id = web.id;
     settings.routes.set(id, this);
     const accept = (url) => sameSite(url, this.site, manager.center);
@@ -132,16 +139,15 @@ class TaskPage {
       } else this.reason = "new_window_needs_review";
       return { action: "deny" };
     });
+    this.hostname = new URL(site).hostname;
+    this.account = createAccountCookieTracker((_domain, removed) => {
+      if (removed || this.loaded) this.pause("account_changed");
+    });
     this.cookieChanged = (_event, cookie, cause, removed) => {
       const domain = cookie.domain?.replace(/^\./, "");
-      const host = new URL(site).hostname;
+      const host = this.hostname;
       if (!domain || (domain !== host && !host.endsWith("." + domain))) return;
-      if (
-        (cookie.httpOnly ||
-          /session|account|auth|login|user.?id|token/i.test(cookie.name)) &&
-        (removed || cause === "overwrite" || this.loaded)
-      )
-        this.pause("account_changed");
+      this.account.observe({ cookie, cause, removed });
     };
     settings.profile.cookies.on("changed", this.cookieChanged);
     this.window.on("close", (e) => {
@@ -155,6 +161,7 @@ class TaskPage {
       manager.files.revoke(this);
       settings.routes.delete(id);
       settings.profile.cookies.removeListener("changed", this.cookieChanged);
+      this.account.dispose();
       manager.remove(this);
     });
     web.debugger.on("detach", () => {
@@ -173,6 +180,7 @@ class TaskPage {
     if (this.status !== "agent") return false;
     const write = !["GET", "HEAD", "OPTIONS"].includes(details.method);
     if (write) {
+      if (this.account.pending(this.hostname)) return false;
       if (
         !sameSite(details.url, this.site, this.manager.center) ||
         !["interact", "submit", "publish", "upload"].includes(this.mode) ||
@@ -208,7 +216,12 @@ class TaskPage {
     }
   }
   authorized() {
-    return !this.disposed && this.status === "agent" && this.manager.live;
+    return (
+      !this.disposed &&
+      this.status === "agent" &&
+      this.manager.live &&
+      !this.account.pending(this.hostname)
+    );
   }
   pause(reason) {
     if (this.disposed) return;
@@ -230,6 +243,7 @@ class TaskPage {
         this.status !== "human" ||
         this.stopped ||
         this.changedAccount ||
+        this.account.pending(this.hostname) ||
         this.busy ||
         this.web.isLoadingMainFrame() ||
         !sameSite(this.web.getURL(), this.site, this.manager.center)
@@ -256,19 +270,19 @@ class TaskPage {
   }
   state() {
     const url = this.web.getURL();
+    const readable = this.authorized();
     return {
       pageId: this.pageId,
       epoch: this.epoch,
       parent: this.parent,
       controller: this.status,
       url:
-        this.status === "agent" &&
+        readable &&
         url.length <= 4000 &&
         sameSite(url, this.site, this.manager.center)
           ? url
           : undefined,
-      title:
-        this.status === "agent" ? this.web.getTitle().slice(0, 300) : undefined,
+      title: readable ? this.web.getTitle().slice(0, 300) : undefined,
       loading: this.web.isLoadingMainFrame(),
       reason: this.reason,
       popup: this.popup,
@@ -310,6 +324,8 @@ class TaskPage {
   async run(task, requestId) {
     const command = task.command,
       type = command.type;
+    if (this.account.pending(this.hostname))
+      await this.account.settled(this.hostname);
     if (this.busy) return rejection("page_busy");
     if (!this.authorized() || this.epoch !== task.epoch)
       return rejection("page_or_control_changed");
@@ -370,6 +386,8 @@ class TaskPage {
         result = await this.manager.files.upload(this, command.file, code);
       else result = await this.evaluate(code);
       if (this.dispatching) await this.settle();
+      if (this.account.pending(this.hostname))
+        await this.account.settled(this.hostname);
       if (
         !this.authorized() ||
         (task.epoch !== this.epoch && ["snapshot", "wait"].includes(type))
@@ -496,6 +514,8 @@ class BrowserTasks {
         return { unknown: true, reason: "timeout" };
       }
     }
+    if (page.account.pending(page.hostname))
+      await page.account.settled(page.hostname);
     if (!this.live || identity(await this.boot()) !== identity(boot)) {
       page.pause("account_changed");
       return { unknown: true, reason: "account_changed" };

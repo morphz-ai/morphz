@@ -1019,7 +1019,10 @@ export async function profileActualTransportFixture(
             body: JSON.stringify({ permission_mode: mode }),
           },
         ),
-      decideApproval: (approvalId: string, decision: "allow_once" | "deny") =>
+      decideApproval: (
+        approvalId: string,
+        decision: "allow_once" | "allow_thread" | "deny",
+      ) =>
         fetch(
           runtimeUrl + "/api/admin/approvals/" + encodeURIComponent(approvalId),
           {

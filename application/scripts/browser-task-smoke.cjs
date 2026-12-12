@@ -48,6 +48,10 @@ const server = createServer((req, res) => {
     return res.end("published");
   }
   res.setHeader("Content-Type", "text/html; charset=utf-8");
+  if (req.url === "/options")
+    return res.end(
+      '<input type="checkbox" aria-label="保留修改"><a href="/next">下一页</a>',
+    );
   res.end(
     req.url === "/next"
       ? '<title>明细</title><button id="load" onclick="setTimeout(()=>this.textContent=\'列表就绪\',140)">载入列表</button><a href="/file" download>导出表格</a><input aria-label="上传表格" type=file onchange="document.title=this.files[0].name"><form method="post" action="/publish"><button>发布</button></form><a href="/terms" target="_blank">新标签</a>'
@@ -73,12 +77,27 @@ const run = async () => {
   await once(server, "listening");
   const site = "http://127.0.0.1:" + server.address().port;
   const { profile } = profileFor(boot, "morphz://app");
-  await profile.cookies.set({
-    url: site,
-    name: "session",
-    value: "test-one",
-    httpOnly: true,
-  });
+  const session = async (value, expirationDate) => {
+    const { promise, resolve } = Promise.withResolvers();
+    const inserted = (_, cookie, _cause, removed) => {
+      if (!removed && cookie.name === "session" && cookie.value === value)
+        resolve();
+    };
+    profile.cookies.on("changed", inserted);
+    try {
+      await profile.cookies.set({
+        url: site,
+        name: "session",
+        value,
+        httpOnly: true,
+        ...(expirationDate ? { expirationDate } : {}),
+      });
+      await promise;
+    } finally {
+      profile.cookies.removeListener("changed", inserted);
+    }
+  };
+  await session("test-one");
   const task = { site, mode: "interact", purpose: "导出五月订单" };
   let page;
   const go = async (command, mode = "interact", actor = owner) => {
@@ -111,6 +130,15 @@ const run = async () => {
   try {
     check(await go({ type: "open", url: site + "/" }));
     const first = page.pageId;
+    const renewed = page.epoch;
+    await session("test-one", Date.now() / 1000 + 3600);
+    const firstTab = manager.pages.get(first);
+    await firstTab.account.settled(firstTab.hostname);
+    assert.equal(firstTab.status, "agent");
+    assert.equal(firstTab.epoch, renewed);
+    console.log(
+      "PASS embedded browser: renewal retains account and page epoch",
+    );
     assert.equal(
       (await go({ type: "pages" }, "interact", { ...owner, threadId: "other" }))
         .pages.length,
@@ -289,15 +317,58 @@ const run = async () => {
     console.log(
       "PASS embedded browser: same-tab write refused, two other tabs progress, pause isolated",
     );
-    page = doc.state();
-    await profile.cookies.set({
-      url: site,
-      name: "session",
-      value: "test-two",
-      httpOnly: true,
+    // A mouse edit during manual takeover must survive handback and stop.
+    const options = await manager.perform(owner, {
+      ...task,
+      command: { type: "open", url: site + "/options" },
     });
-    await new Promise((resolve) => setImmediate(resolve));
+    const option = manager.pages.get(options.page.pageId);
+    assert.equal(option.dirty, false);
+    option.web.debugger.attach("1.3");
+    const point = await option.web.executeJavaScript(
+      '(()=>{const r=document.querySelector("input").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()',
+    );
+    option.pause("human_input");
+    const edited = once(option.web.ipc, "browser:task-edited");
+    for (const type of ["mousePressed", "mouseReleased"])
+      await option.web.debugger.sendCommand("Input.dispatchMouseEvent", {
+        ...point,
+        type,
+        button: "left",
+        clickCount: 1,
+      });
+    await edited;
+    assert.equal(option.human("return"), true);
+    assert.equal(option.dirty, true);
+    assert.equal(option.human("stop"), true);
+    assert.equal(option.window.isDestroyed(), false);
+    assert.equal(
+      await option.web.executeJavaScript(
+        'document.querySelector("input").checked',
+      ),
+      true,
+    );
+    option.window.close();
+    const clean = await manager.perform(owner, {
+      ...task,
+      command: { type: "open", url: site + "/options" },
+    });
+    const cleanTab = manager.pages.get(clean.page.pageId);
+    cleanTab.pause("human_input");
+    const arrived = once(cleanTab.web, "did-finish-load");
+    await cleanTab.web.executeJavaScript('document.querySelector("a").click()');
+    await arrived;
+    assert.equal(cleanTab.dirty, false);
+    assert.equal(cleanTab.human("stop"), true);
+    assert.equal(cleanTab.window.isDestroyed(), true);
+    console.log(
+      "PASS embedded browser: mouse edit retained and ordinary navigation remains closable",
+    );
+    page = doc.state();
+    await session("test-two");
     assert.equal(manager.pages.get(first).status, "human");
+    assert.equal(firstTab.human("return"), false);
+    assert.equal(firstTab.state().title, undefined);
     assert.ok((await go({ type: "snapshot" })).rejected);
     assert.equal(published, 0);
     console.log(

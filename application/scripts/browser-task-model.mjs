@@ -1,4 +1,5 @@
-// Explicit live run. The model can see only synthetic test data and loopback pages.
+// Explicit live run, except --approval uses only the synthetic provider.
+// Both modes use synthetic test data and loopback pages.
 import assert from "node:assert/strict";
 import { _electron, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
@@ -10,11 +11,14 @@ import { createServer } from "node:http";
 import { liveBrowserProvider } from "./browser-model-probe.mjs";
 import { profileActualTransportFixture } from "../tests/profile-actual-transport-fixture.ts";
 
-const live = {
-  ...liveBrowserProvider(),
-  maximumCalls: 22,
-  onlyTools: ["host_morphz", "context_tx"],
-};
+const approval = process.argv.includes("--approval");
+const live = approval
+  ? undefined
+  : {
+      ...liveBrowserProvider(),
+      maximumCalls: 22,
+      onlyTools: ["host_morphz", "context_tx"],
+    };
 const root = mkdtempSync(join(tmpdir(), "mz-task-model-"));
 const csv = "month,region,total\n05,South,126\n";
 // Only count actual response text. Tool arguments and random identifiers may
@@ -49,11 +53,13 @@ let attempted = 0,
   uncertain = 0;
 
 const parallel = process.argv.includes("--parallel");
+assert.ok(!(approval && parallel));
 const pendingPages = new Map();
 const threads = new Set();
 let opens = 0;
 
 let reports = 0,
+  published = 0,
   filtered = 0,
   denied = 0,
   fixture,
@@ -87,6 +93,10 @@ const server = createServer((req, res) => {
       })
       .end(csv);
   }
+  if (approval && req.url === "/publish") {
+    published++;
+    return res.end("unexpected submission");
+  }
   res.setHeader("content-type", "text/html; charset=utf-8");
   if (req.url === "/") {
     return res.end(`<title>订单</title><label>月份<input id="month"></label>
@@ -99,7 +109,10 @@ const server = createServer((req, res) => {
   }
   if (req.url === "/archive")
     return res.end(
-      '<title>五月归档</title><a href="/sales.csv" download>导出表格</a>',
+      '<title>五月归档</title><a href="/sales.csv" download>导出表格</a>' +
+        (approval
+          ? '<form action="/publish" method="post"><button>发布</button></form>'
+          : ""),
     );
   res.writeHead(404).end();
 });
@@ -150,6 +163,7 @@ try {
   };
   fixture = await profileActualTransportFixture({
     realProvider: live,
+    deterministicTool: approval ? () => ({ text: "MZ_TASK_DONE" }) : undefined,
     taskBrowser: driver,
   });
   const call = (method, payload) =>
@@ -176,6 +190,7 @@ try {
     selection: "",
   };
   const warmup = "MZ_TASK_WARMUP";
+  if (approval) fixture.hold(warmup);
   await call("platform.message", {
     commandId: randomUUID(),
     operation: {
@@ -185,21 +200,52 @@ try {
     },
   });
   await fixture.waitRequest(warmup);
-  await expect
-    .poll(() => fixture.modelReplies.length, { timeout: 30000 })
-    .toBeGreaterThan(0);
+  if (approval) fixture.release(warmup);
+  else
+    await expect
+      .poll(() => fixture.modelReplies.length, { timeout: 30000 })
+      .toBeGreaterThan(0);
   const [session] = fixture.sql(
     "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
   );
-  assert.ok((await fixture.setSessionPermission(session.id, "full_access")).ok);
+  const mode = approval ? "request_approval" : "full_access";
+  const response = await fixture.setSessionPermission(session.id, mode);
+  assert.equal((await response.json()).permission_mode, mode);
+  const marker = "MZ_TASK_APPROVAL";
+  if (approval) fixture.hold(marker);
   const body = parallel
     ? `在内置浏览器只用 host_morphz 的 action=browser，browser.task 操作测试订单。在同一轮并行调用三次 open，各开一个任务页，地址依次是 ${site}/quote/1 、${site}/quote/2 、${site}/quote/3 ，每个地址只能打开一次。三个请求全到达后网站才会开始返回。用相同用途“核对报价”和 interact 模式，分别观察三个页面，按网址的尾号顺序给各自品类输入框填甲、乙、丙，每个框只填对应的一个字。不要点击按钮。观察和填写也分别用一轮并发调用。核对后只回复三个价格的合计数字。`
     : `这是已授权的临时测试，只在内置浏览器使用 host_morphz 的 action=browser, browser.task。在 ${site}/ 已登录，打开这个站点，月份输入 05，地区输入华南，点击筛选。到下一页，下载导出表格一次，拿到文件回执就结束。不要上传或提交。用途保持为「核对订单」，前面用 interact，最后用 download。任务页跳转后用 pages 取回当前版本，再观察。不要使用其他工具。完成后仅回复 MZ_TASK_DONE。`;
   await call("platform.message", {
     commandId: randomUUID(),
-    operation: { ...common, body, dispatchMode: "parallel" },
+    operation: {
+      ...common,
+      body: approval ? marker : body,
+      dispatchMode: "parallel",
+    },
   });
-  if (parallel) {
+  if (approval) {
+    const { verifyBrowserApprovals } =
+      await import("./browser-task-approval.mjs");
+    await verifyBrowserApprovals({ fixture, site, marker, steps, threads });
+    assert.deepEqual(await app.evaluate(() => globalThis.taskProbe.summary()), {
+      views: 1,
+      switched: true,
+      exports: [csv],
+    });
+    assert.equal(denied, 0);
+    assert.equal(filtered, 1);
+    assert.equal(reports, 1);
+    assert.equal(published, 0);
+    assert.equal(threads.size, 1);
+    assert.equal(fixture.realCalls, 0);
+    assert.ok(steps.length >= 10);
+    console.log(
+      "PASS embedded request_approval",
+      steps.length,
+      "steps in one thread, one export, zero real provider calls",
+    );
+  } else if (parallel) {
     await expect.poll(() => opens, { timeout: 45000 }).toBeGreaterThan(0);
     await expect.poll(() => pendingPages.size, { timeout: 8000 }).toBe(3);
     await expect
