@@ -11,6 +11,11 @@ if (
   throw new Error("A generated isolated fixture is required");
 process.env.MORPHZ_APP_PROFILE = join(fixture, "profile");
 process.env.MORPHZ_APP_DATA_DIR = join(fixture, "data");
+// This fixture forbids TCP listeners, including the managed Runtime's
+// temporary port probe. A preceding cargo build must not change the test
+// topology. Explicit runtime.json connections still use the real bridge;
+// scripts/managed-runtime-acceptance.test.mjs exercises spawning separately.
+process.env.MORPHZ_APP_DISABLE_MANAGED_RUNTIME = "1";
 // Most production smokes exercise an established workspace. Opt in to a
 // genuinely fresh profile only when the smoke drives the onboarding UI.
 if (process.env.MORPHZ_APP_E2E_FIRST_LAUNCH !== "1")
