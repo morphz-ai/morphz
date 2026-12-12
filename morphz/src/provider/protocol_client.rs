@@ -1,5 +1,34 @@
 use super::*;
 
+// A Codex health probe has one deadline across request attempts. Timing out
+// while handling a known HTTP failure is not a first-byte timeout.
+enum CodexProbePhase {
+    Pending,
+    ErrorBody(reqwest::StatusCode, Option<u64>),
+    ThrottleBackoff(ModelFailure, tokio::time::Instant),
+}
+
+impl CodexProbePhase {
+    fn timeout_failure(self) -> ModelFailure {
+        match self {
+            Self::Pending => ModelFailure::new(
+                ModelFailureKind::FirstByteTimeout,
+                "Codex health probe timed out",
+            ),
+            Self::ErrorBody(status, retry_after) => {
+                http_model_failure(status, String::new(), retry_after)
+            }
+            Self::ThrottleBackoff(mut failure, started) => {
+                let elapsed = started.elapsed().as_secs();
+                failure.retry_after_secs = failure
+                    .retry_after_secs
+                    .map(|seconds| seconds.saturating_sub(elapsed));
+                failure
+            }
+        }
+    }
+}
+
 impl ProtocolClient {
     pub(crate) fn new(
         provider: &ProviderConfig,
@@ -856,6 +885,19 @@ impl ProtocolClient {
         stream: &ModelStreamSender,
         claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
     ) -> Result<Response, ProviderError> {
+        self.send_stream_with_probe(model, body, measurement, stream, claude_aliases, None)
+            .await
+    }
+
+    async fn send_stream_with_probe(
+        &self,
+        model: &str,
+        body: &Value,
+        measurement: Option<&PromptTokenCount>,
+        stream: &ModelStreamSender,
+        claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
+        mut probe: Option<&mut CodexProbePhase>,
+    ) -> Result<Response, ProviderError> {
         let protocol = self.protocol_for_model(model);
         let endpoint = self.endpoint_for(true, model)?;
         let mut streaming_body = body.clone();
@@ -875,6 +917,11 @@ impl ProtocolClient {
         let mut backoff = Duration::from_secs(self.initial_backoff_secs);
         let response = loop {
             attempt += 1;
+            // Once the next physical request begins, its outcome alone
+            // determines probe health, not the preceding attempt's headers.
+            if let Some(phase) = probe.as_deref_mut() {
+                *phase = CodexProbePhase::Pending;
+            }
             let mut retry_after = None;
             let request =
                 self.authorize_request(protocol, self.http.post(&endpoint), &streaming_body);
@@ -900,6 +947,9 @@ impl ProtocolClient {
                 Ok(response) => {
                     let status = response.status();
                     retry_after = retry_after_seconds(response.headers());
+                    if let Some(phase) = probe.as_deref_mut() {
+                        *phase = CodexProbePhase::ErrorBody(status, retry_after);
+                    }
                     let text = tokio::time::timeout(self.stream_idle_timeout, response.text())
                         .await
                         .ok()
@@ -929,6 +979,13 @@ impl ProtocolClient {
                         event_code = "provider.stream_open.retrying_status",
                         "Provider stream establishment failed; preparing to retry"
                     );
+                    if let Some(phase) = probe.as_deref_mut() {
+                        *phase = if failure.kind == ModelFailureKind::RateLimited {
+                            CodexProbePhase::ThrottleBackoff(failure, tokio::time::Instant::now())
+                        } else {
+                            CodexProbePhase::Pending
+                        };
+                    }
                     delay
                 }
                 Err(failure)
@@ -1822,17 +1879,13 @@ impl Client for ProtocolClient {
         );
         if self.adapter == "openai-codex" {
             let (stream, _events) = tokio::sync::mpsc::unbounded_channel();
+            let mut phase = CodexProbePhase::Pending;
             return tokio::time::timeout(
                 HEALTH_PROBE_TIMEOUT,
-                self.send_stream(&model, &body, None, &stream, None),
+                self.send_stream_with_probe(&model, &body, None, &stream, None, Some(&mut phase)),
             )
             .await
-            .map_err(|_| {
-                boxed_model_failure(ModelFailure::new(
-                    ModelFailureKind::FirstByteTimeout,
-                    "Codex health probe timed out",
-                ))
-            })?
+            .map_err(|_| boxed_model_failure(phase.timeout_failure()))?
             .map(|_| ());
         }
         let endpoint = self.endpoint_for(false, &model)?;
@@ -1854,7 +1907,13 @@ impl Client for ProtocolClient {
         let status = response.status();
         if !status.is_success() {
             let retry_after = retry_after_seconds(response.headers());
-            let text = response.text().await.unwrap_or_default();
+            // A stalled diagnostic body must not hide the HTTP status and
+            // Retry-After already received by the bound account probe.
+            let text = tokio::time::timeout(HEALTH_PROBE_TIMEOUT, response.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
             return Err(boxed_model_failure(http_model_failure(
                 status,
                 text,
@@ -1886,6 +1945,9 @@ pub(in crate::provider) fn health_response_schema_valid(
     protocol: ModelProtocol,
     value: &Value,
 ) -> bool {
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return false;
+    }
     match protocol {
         ModelProtocol::OpenaiChat => value
             .get("choices")
@@ -1893,10 +1955,11 @@ pub(in crate::provider) fn health_response_schema_valid(
             .and_then(|choices| choices.first())
             .and_then(|choice| choice.get("message"))
             .is_some_and(Value::is_object),
-        ModelProtocol::OpenaiResponses => {
-            value.get("output").is_some_and(Value::is_array)
-                || value.get("status").is_some_and(Value::is_string)
-        }
+        ModelProtocol::OpenaiResponses => match value.get("status").and_then(Value::as_str) {
+            Some("completed" | "incomplete") => true,
+            Some(_) => false,
+            None => value.get("output").is_some_and(Value::is_array),
+        },
         ModelProtocol::AnthropicMessages => value.get("content").is_some_and(Value::is_array),
         ModelProtocol::GeminiContent => value.get("candidates").is_some_and(Value::is_array),
     }

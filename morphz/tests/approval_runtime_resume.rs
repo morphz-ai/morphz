@@ -345,14 +345,16 @@ async fn approval_runtime_child() {
                 reply_to_request_id: None,
             }
         } else {
-            let threads = native
-                .list_context_threads(&held.context_id, false)
-                .await
-                .unwrap();
-            let parent = threads
+            let parked = before
                 .iter()
-                .find(|t| t.kind == ThreadKind::DialogueTurn)
+                .find(|job| job.status == ExecutionJobStatus::WaitingApproval)
                 .unwrap();
+            let parent = native.get_thread(&parked.thread_id).await.unwrap().unwrap();
+            assert!(before.iter().all(|job| job.thread_id == parent.id));
+            assert_eq!(parent.context_id, held.context_id);
+            assert_eq!(parent.session_id, held.coordinator_session_id);
+            assert_eq!(parent.lifecycle, ThreadLifecycle::Open);
+            assert_eq!(parent.kind, ThreadKind::Execution);
             morphz::steering::InputDestination::Thread {
                 thread_id: parent.id.clone(),
                 generation: parent.generation,

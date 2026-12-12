@@ -18,6 +18,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 CASES = (
     "memory::postgres::discussion_query_tests::discussion_scope_pages_use_indexed_keyset_postgres",
+    "memory::postgres::event_and_recall::activation_tail_tests::postgres_activation_assistant_tail_seeks_in_custom_and_generic_plans",
     "memory::postgres::tests::message_claim_locks_session_before_principal_binding_postgres",
     "memory::postgres::tests::product_read_pages_postgres",
     "memory::postgres::tests::runtime_directory_keyset_pages_postgres",
@@ -28,6 +29,7 @@ CASES = (
     "memory::prompt_cache_page::tests::postgres_prompt_cache_windows_seek_and_enforce_budget",
     "runtime::session_approval::tests::session_approval_postgres_contract",
     "runtime::tests::core_and_ingress::postgres_dialogue_interrupt_retains_exact_input_handoff",
+    "scheduler::activation_fencing::claims_and_terminal_postgres",
     "steering::tests::postgres_directed_input_and_question_race",
     "steering::tests::postgres_typed_natural_steering_preserves_input_protocol_and_parallel_owner",
     "terminal::tests::terminal_postgres_store_and_real_pty_contract",

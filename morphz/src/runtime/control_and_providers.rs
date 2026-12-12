@@ -1,5 +1,11 @@
 use super::*;
 
+impl Drop for RuntimeInner {
+    fn drop(&mut self) {
+        self.bus.release_runtime_handlers();
+    }
+}
+
 impl MorphzRuntime {
     pub fn active_terminal_count(&self) -> usize {
         self.inner.terminals.active_count()
@@ -951,9 +957,7 @@ impl MorphzRuntime {
                 }
             }
         });
-        let edge_store = Arc::clone(&self.inner.store);
-        let edge_execution_jobs = Arc::clone(&self.inner.execution_jobs);
-        let edge_background_scheduler = Arc::clone(&self.inner.background_scheduler);
+        let edge_runtime = Arc::downgrade(&self.inner);
         let edge_worker_coordination = self.inner.store.worker_coordination_mode();
         let reconcile_interval = std::time::Duration::from_secs(
             self.inner
@@ -978,6 +982,12 @@ impl MorphzRuntime {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
+                let Some(runtime) = edge_runtime.upgrade() else {
+                    break;
+                };
+                let edge_store = &runtime.store;
+                let edge_execution_jobs = &runtime.execution_jobs;
+                let edge_background_scheduler = &runtime.background_scheduler;
                 let now = chrono::Utc::now();
                 match edge_execution_jobs
                     .reconcile_abandoned_runtime_jobs(

@@ -524,6 +524,7 @@ macro_rules! plan_cases {
             ("live Activation recovery",crate::memory::recovery::scheduler_query!($db,crate::memory::SchedulerRecoverySource::LiveActivations,"dir-a","recovery-act-0100",7usize)),
             ("pending mailbox recovery",crate::memory::recovery::scheduler_query!($db,crate::memory::SchedulerRecoverySource::PendingSignalThreads,"dir-a","recovery-thread-0100",7usize)),
             ("open Thread recovery",crate::memory::recovery::scheduler_query!($db,crate::memory::SchedulerRecoverySource::OpenThreads,"dir-a","recovery-thread-0100",7usize)),
+            ("Thread recovery ownership",crate::memory::recovery::owned_threads_query!($db,"dir-a",&["recovery-thread-0001".to_string(),"recovery-thread-0100".to_string()])),
             ("deep scoped terminal catalog",crate::memory::terminal::terminal_catalog_query!($db,&crate::memory::terminal::TerminalSessionFilter {
                 session_id:"s-0004".into(),context_id:"dir-a".into(),principal_id:"dir-human-a".into(),root_ids:Some(vec![]),scope_ref:Some("catalog-owned".into()),cursor:Some(terminal_key),limit:8,
             }).unwrap()),

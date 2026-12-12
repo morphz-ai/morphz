@@ -36,6 +36,8 @@ pub(in crate::orchestrator::orchestrator) struct ActivationRoute {
     /// Events that continue an internal Plan infer Thread must not queue
     /// behind the parent handler that is synchronously waiting for that Plan.
     pub(in crate::orchestrator::orchestrator) internal_child_handoff: bool,
+    /// A supervised child returns its result to its parent, not to the Session.
+    pub(in crate::orchestrator::orchestrator) returns_to_parent: bool,
     /// Trusted infer call identity copied from its persisted request.
     pub(in crate::orchestrator::orchestrator) inference_source: Option<serde_json::Value>,
     /// Immutable completion batch that caused a Delivery Activation.  A
@@ -383,9 +385,9 @@ pub(in crate::orchestrator::orchestrator) struct ProviderCircuitState {
     pub(in crate::orchestrator::orchestrator) consecutive_failures: u32,
     pub(in crate::orchestrator::orchestrator) generation: u64,
     pub(in crate::orchestrator::orchestrator) retry_at: tokio::time::Instant,
-    /// Dedicated small health monitor ownership. Application requests never
-    /// acquire this flag and therefore never become recovery probes.
-    pub(in crate::orchestrator::orchestrator) health_probe_in_flight: bool,
+    /// The sole health monitor owns one binding. A route may also carry
+    /// other accounts, whose throttles must not defer this account's probe.
+    pub(in crate::orchestrator::orchestrator) health_probe_account: Option<String>,
     pub(in crate::orchestrator::orchestrator) waiting_contexts: HashSet<String>,
 }
 
@@ -872,6 +874,38 @@ impl ActivationCancellationRegistry {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct LostActivationClaim;
+
+impl std::fmt::Display for LostActivationClaim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Model response lost its Activation claim")
+    }
+}
+
+impl std::error::Error for LostActivationClaim {}
+
+pub(super) async fn append_claimed_event(
+    store: &dyn crate::memory::SessionStore,
+    event: &Event,
+    claimant: &str,
+    wait: Option<&NewRuntimeTimer>,
+) -> Result<Option<u64>, DynError> {
+    let mut delay = std::time::Duration::from_millis(10);
+    loop {
+        match store
+            .append_activation_boundary(event, claimant, wait)
+            .await
+        {
+            Err(error) if is_transient_storage_contention(error.as_ref()) => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(1));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Append one immutable transition of a physical Model Attempt. These Events
 /// form a tiny durable online projection: reconnecting observers fold the
 /// newest transition per `attempt_id` instead of depending on having seen the
@@ -879,6 +913,7 @@ impl ActivationCancellationRegistry {
 #[allow(clippy::too_many_arguments)]
 pub(in crate::orchestrator::orchestrator) async fn persist_model_attempt_state(
     bus: &Arc<InMemoryEventBus>,
+    owner: (Option<Arc<dyn crate::memory::SessionStore>>, &str),
     context_id: &str,
     session_id: &str,
     attempt_id: &str,
@@ -905,14 +940,27 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_attempt_state(
     }
     payload.extend_from_slice(attributes);
     payload.extend_from_slice(route);
-    bus.publish(Event::new(
+    let mut event = Event::new(
         new_publication_event_id("model_attempt_state")?,
         "Runtime-Orchestrator".to_string(),
         "runtime_control".to_string(),
         "runtime/model_attempt_state".to_string(),
         payload.into_iter().collect(),
-    ))
-    .await?;
+    );
+    // The active-attempt projection is keyed by logical Activation. A late
+    // worker must not mask the replacement's streaming state. Cancellation
+    // is the exception: its already committed terminal fence authorizes it.
+    if state != "cancelled" && event.payload.contains_key("activation_id") {
+        let store = owner.0.ok_or("Missing model Activation Store")?;
+        let Some(sequence) = append_claimed_event(store.as_ref(), &event, owner.1, None).await?
+        else {
+            return Err(Box::new(LostActivationClaim));
+        };
+        event.sequence = Some(sequence);
+        bus.dispatch_persisted(event).await?;
+    } else {
+        bus.publish(event).await?;
+    }
     tracing::info!(
         session_id,
         attempt_id,
@@ -1000,8 +1048,8 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_reasoning_summa
 /// future, so stopping an attempt must not erase words already shown to users.
 pub(in crate::orchestrator::orchestrator) async fn persist_model_public_output(
     bus: &Arc<InMemoryEventBus>,
-    context_id: &str,
-    session_id: &str,
+    owner: (Option<Arc<dyn crate::memory::SessionStore>>, &str),
+    (context_id, session_id): (&str, &str),
     attempt_id: &str,
     route: &[(String, serde_json::Value)],
     accumulator: &Arc<Mutex<ModelReasoningSummaryAccumulator>>,
@@ -1049,15 +1097,40 @@ pub(in crate::orchestrator::orchestrator) async fn persist_model_public_output(
     let publication = route
         .iter()
         .find_map(|(key, value)| (key == "publication_key").then(|| value.as_str()).flatten())
+        // Reclaimed workers share the timeline key, never immutable draft IDs.
+        .filter(|key| {
+            !attempt_id
+                .strip_prefix(*key)
+                .is_some_and(|suffix| suffix.starts_with("_response_retry_claim_"))
+        })
         .unwrap_or(attempt_id);
-    let event = Event::new(
+    let mut event = Event::new(
         format!("{output_kind}_{publication}"),
         "Model-Provider".to_string(),
         "runtime_control".to_string(),
         format!("runtime/{output_kind}"),
         payload.into_iter().collect(),
     );
-    if let Err(error) = bus.publish(event).await {
+    let persisted = async {
+        if event.payload.contains_key("activation_id") {
+            if let Some(store) = owner.0 {
+                if let Some(sequence) =
+                    append_claimed_event(store.as_ref(), &event, owner.1, None).await?
+                {
+                    event.sequence = Some(sequence);
+                    return bus.dispatch_persisted(event).await;
+                }
+                // Keep the physical attempt for diagnostics, but a lost lease
+                // cannot overwrite the replacement's live timeline entry.
+                event
+                    .payload
+                    .insert("model_output_visibility".into(), json!("internal"));
+            }
+        }
+        bus.publish(event).await
+    }
+    .await;
+    if let Err(error) = persisted {
         accumulator.lock().await.public_text_persist_started = false;
         return Err(error);
     }

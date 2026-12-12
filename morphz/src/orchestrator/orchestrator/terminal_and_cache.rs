@@ -32,6 +32,7 @@ pub(in crate::orchestrator::orchestrator) struct ThreadYieldState {
 /// Immutable provenance from the same model attempt as the terminal response.
 /// Keep these related inputs together without altering their Event projection.
 pub(in crate::orchestrator::orchestrator) struct TerminalResponseEvidence<'a> {
+    pub(in crate::orchestrator::orchestrator) direct_reply: bool,
     pub(in crate::orchestrator::orchestrator) model_attempt_id: &'a str,
     pub(in crate::orchestrator::orchestrator) annotation_bundle: Option<&'a PersistedAnnotations>,
     pub(in crate::orchestrator::orchestrator) context_view_manifest: &'a ContextViewManifest,

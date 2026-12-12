@@ -2578,6 +2578,7 @@ async fn postgres_thread_family_read_satisfies_bounded_scoped_conformance_when_c
 async fn assert_activation_store_conformance<S>(store: Arc<S>)
 where
     S: ActivationStore
+        + TimerStore
         + CognitiveClockStore
         + EventStore
         + ThreadGroupStore
@@ -3193,6 +3194,207 @@ where
     assert!(race_activation.status.is_terminal());
     assert!(race_activation.claimed_by.is_none());
     assert!(race_activation.lease_expires_at.is_none());
+
+    // The same result text is public for the independent Execution above,
+    // but an attached Execution has exactly one consumer: its parent.
+    let parent = store
+        .get_thread_by_root(&successor.root_turn_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let child = store
+        .ensure_thread(NewThread {
+            id: "conformance-joined".into(),
+            root_turn_id: "root-conformance-joined".into(),
+            agent_id: parent.agent_id.clone(),
+            context_id: parent.context_id.clone(),
+            session_id: parent.session_id.clone(),
+            kind: ThreadKind::Execution,
+            executor_kind: "self".into(),
+            executor_id: None,
+            target_id: None,
+            initiating_principal_id: None,
+            model_alias: None,
+            reasoning_effort: None,
+            response_annotations: morphz::response_annotations::Protocol::Off,
+            supervision: morphz::memory::ThreadSupervision::attached(
+                &parent.id,
+                parent.generation,
+                &successor.id,
+            ),
+        })
+        .await
+        .unwrap();
+    let activation = store
+        .ensure_thread_activation(NewThreadActivation {
+            id: "conformance-joined-activation".into(),
+            agent_id: child.agent_id.clone(),
+            context_id: child.context_id.clone(),
+            session_id: child.session_id.clone(),
+            initiating_principal_id: None,
+            trigger_event_id: "conformance-joined-trigger".into(),
+            trigger_sequence: 121,
+            trigger_kind: "chat/schedule_due".into(),
+            parent_activation_id: None,
+            root_turn_id: child.root_turn_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .update_thread_activation(
+                &activation.id,
+                activation.revision,
+                ThreadActivationStatus::Running,
+                Some("joined-worker"),
+                Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
+                Some(1)
+            )
+            .await
+            .unwrap(),
+        ThreadActivationMutation::Updated(_)
+    ));
+    let boundary = Event::new(
+        "conformance-joined-call".into(), "Agent-Morphz".into(), "agent_call".into(), "chat/assistant_call".into(),
+        json!({"context_id":child.context_id,"session_id":child.session_id,"thread_id":child.id,
+               "thread_generation":child.generation,"root_turn_id":child.root_turn_id,"activation_id":activation.id,
+               "text":"committed before the next claim"}).as_object().unwrap().clone());
+    assert!(store
+        .append_activation_boundary(&boundary, "prior-worker", None)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .query(QueryFilter {
+            event_id: Some(boundary.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty());
+    let committed_sequence = store
+        .append_activation_boundary(&boundary, "joined-worker", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .query(QueryFilter {
+                event_id: Some(boundary.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()[0]
+            .sequence,
+        Some(committed_sequence)
+    );
+    let timer = NewRuntimeTimer {
+        id: format!("thread-wait:{}", child.id),
+        generation: 12,
+        owner_id: child.id.clone(),
+        kind: RuntimeTimerKind::ThreadWait,
+        due_at: chrono::Utc::now() + chrono::Duration::hours(1),
+        payload: json!({"thread_id":child.id, "context_id":child.context_id,
+            "session_id":child.session_id, "activation_id":activation.id}),
+    };
+    let mut wait = boundary.clone();
+    wait.id = "conformance-joined-wait".into();
+    wait.topic = "runtime/thread_waiting".into();
+    wait.payload.insert("wait_timer_id".into(), json!(timer.id));
+    wait.payload
+        .insert("wait_timer_generation".into(), json!(timer.generation));
+    assert!(store
+        .append_activation_boundary(&wait, "prior-worker", Some(&timer))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store.get_runtime_timer(&timer.id).await.unwrap().is_none());
+    let mut conflict = wait.clone();
+    conflict.id = boundary.id.clone();
+    assert!(store
+        .append_activation_boundary(&conflict, "joined-worker", Some(&timer))
+        .await
+        .is_err());
+    assert!(
+        store.get_runtime_timer(&timer.id).await.unwrap().is_none(),
+        "conflicting wait must roll its timer back"
+    );
+    let first_wait = store
+        .append_activation_boundary(&wait, "joined-worker", Some(&timer))
+        .await
+        .unwrap();
+    assert!(first_wait.is_some());
+    let live = store.get_runtime_timer(&timer.id).await.unwrap().unwrap();
+    assert_eq!(live.generation, timer.generation);
+    assert_eq!(live.status, RuntimeTimerStatus::Pending);
+    let replay = store
+        .append_activation_boundary(&wait, "joined-worker", Some(&timer))
+        .await
+        .unwrap();
+    assert!(store.cancel_runtime_timer(&timer.id).await.unwrap());
+    let cancelled_replay = store
+        .append_activation_boundary(&wait, "joined-worker", Some(&timer))
+        .await
+        .unwrap();
+    let status = store
+        .get_runtime_timer(&timer.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .status;
+    assert_eq!(
+        (replay, cancelled_replay, status),
+        (first_wait, first_wait, RuntimeTimerStatus::Cancelled)
+    );
+    let mut result = outcome_event.clone();
+    result.id = "conformance-joined-result".into();
+    result.payload.insert("thread_id".into(), json!(child.id));
+    result
+        .payload
+        .insert("root_turn_id".into(), json!(child.root_turn_id));
+    let ActivationOutcomeCommit::Committed {
+        ready_signal_event_ids,
+        ..
+    } = store
+        .commit_activation_outcome(&activation.id, &result)
+        .await
+        .unwrap()
+    else {
+        panic!("joined child must commit")
+    };
+    assert_eq!(ready_signal_event_ids.len(), 1);
+    let mut late = boundary.clone();
+    late.id = "conformance-joined-after-completion".into();
+    assert!(store
+        .append_activation_boundary(&late, "joined-worker", None)
+        .await
+        .unwrap()
+        .is_none());
+    let signal = store
+        .thread_signal_for_event(&child.context_id, &ready_signal_event_ids[0])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(signal.thread_id, parent.id);
+    assert!(matches!(
+        store
+            .commit_activation_outcome(&activation.id, &result)
+            .await
+            .unwrap(),
+        ActivationOutcomeCommit::Existing { .. }
+    ));
+    let joined = store.get_thread(&child.id).await.unwrap().unwrap();
+    assert_eq!(joined.delivery_status, DeliveryStatus::None);
+    assert_eq!(joined.result_event_id.as_ref(), Some(&result.id));
+    assert_eq!(
+        store
+            .get_thread(&completed.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery_status,
+        DeliveryStatus::Pending
+    );
 }
 
 async fn assert_exact_terminal_proof<S>(store: &S, thread: &morphz::memory::ThreadRecord)
@@ -6970,6 +7172,121 @@ where
             .is_none(),
         "attached Delegation result must not create a detached delegation-router Thread"
     );
+    let mut failure = routed_result.clone();
+    failure.id = "conformance-attached-delegation-failure".into();
+    failure
+        .payload
+        .insert("delegation_id".into(), json!(scaffold.id));
+    failure
+        .payload
+        .insert("tool_name".into(), json!("delegate"));
+    failure.payload.insert("tool_status".into(), json!("error"));
+    assert!(store
+        .commit_delegation_result(&scaffold.id, &failure)
+        .await
+        .unwrap());
+    assert!(!store
+        .commit_delegation_result(&scaffold.id, &failure)
+        .await
+        .unwrap());
+    let failed = store.get_delegation(&scaffold.id).await.unwrap().unwrap();
+    assert_eq!(failed.status, DelegationStatus::Failed);
+    assert_eq!(failed.result_event_id.as_ref(), Some(&failure.id));
+    for late in [DelegationStatus::Running, DelegationStatus::Cancelled] {
+        assert!(store
+            .update_delegation_status(&scaffold.id, late, None)
+            .await
+            .unwrap()
+            .is_none());
+        let preserved = store.get_delegation(&scaffold.id).await.unwrap().unwrap();
+        assert_eq!(preserved.status, failed.status);
+        assert_eq!(preserved.result_event_id, failed.result_event_id);
+    }
+    let returned = store
+        .thread_signal_for_event("conformance-context", &failure.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(returned.thread_id, return_thread.id);
+
+    // Even with an open parent and the same causal root, this receipt still
+    // belongs to the superseded physical generation that requested it.
+    let late_child = store
+        .create_session(NewSession {
+            id: "conformance-stale-delegation-child".into(),
+            agent_id: routed.agent_id.clone(),
+            context_id: routed.child_context_id.clone(),
+            parent_session_id: None,
+            title: "Superseded return".into(),
+            mount_kind: SessionMountKind::DelegationProjection,
+        })
+        .await
+        .unwrap();
+    let late = store
+        .create_delegation(NewDelegation {
+            id: "conformance-stale-delegation".into(),
+            agent_id: routed.agent_id.clone(),
+            parent_context_id: routed.parent_context_id.clone(),
+            parent_session_id: routed.parent_session_id.clone(),
+            child_context_id: late_child.context_id,
+            child_session_id: late_child.id,
+            initiating_principal_id: None,
+            task: "return after parent correction".into(),
+            success_when: None,
+            context_scope: "current_session".into(),
+        })
+        .await
+        .unwrap();
+    let owner = store.get_thread(&return_thread.id).await.unwrap().unwrap();
+    let correction =
+        thread_supersede_event(&owner, "new intent", "correction", "Store-Conformance");
+    assert!(matches!(
+        store
+            .supersede_thread(&owner.id, owner.revision, &correction)
+            .await
+            .unwrap(),
+        ThreadMutation::Updated(next) if next.generation > return_activation.generation
+    ));
+    let mut cancelled = failure;
+    cancelled.id = "conformance-stale-delegation-cancellation".into();
+    cancelled
+        .payload
+        .insert("delegation_id".into(), json!(late.id));
+    cancelled
+        .payload
+        .insert("tool_status".into(), json!("cancelled"));
+    assert!(store
+        .commit_delegation_result(&late.id, &cancelled)
+        .await
+        .unwrap());
+    assert!(!store
+        .commit_delegation_result(&late.id, &cancelled)
+        .await
+        .unwrap());
+    let settled = store.get_delegation(&late.id).await.unwrap().unwrap();
+    assert_eq!(settled.status, DelegationStatus::Cancelled);
+    assert_eq!(settled.result_event_id.as_ref(), Some(&cancelled.id));
+    assert_eq!(
+        store
+            .query(QueryFilter {
+                event_id: Some(cancelled.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(store
+        .thread_signal_for_event(&owner.context_id, &cancelled.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .get_thread_by_root(&cancelled.id)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// Database-independent contract for the Context transaction boundary. A new

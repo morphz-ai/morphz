@@ -49,9 +49,16 @@ fn tool_receipt(messages: &[Message], id: &str) -> Value {
     serde_json::from_str(&message.content).unwrap()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttachmentCase {
+    Image,
+    LargeText,
+    QueryText,
+}
+
 struct AttachmentClient {
     workspace: PathBuf,
-    image: bool,
+    case: AttachmentCase,
     calls: AtomicUsize,
     requests: Mutex<Vec<Vec<Message>>>,
 }
@@ -80,7 +87,11 @@ impl Client for AttachmentClient {
             tools.iter().any(|tool| tool.name == "read"),
             "file size alone must not strand work in maintenance"
         );
-        let name = if self.image { "pixel.png" } else { "long.txt" };
+        let name = if self.case == AttachmentCase::Image {
+            "pixel.png"
+        } else {
+            "long.txt"
+        };
         let path = walkdir::WalkDir::new(self.workspace.join(".morphz/attachments"))
             .into_iter()
             .filter_map(Result::ok)
@@ -102,7 +113,7 @@ impl Client for AttachmentClient {
                 );
                 Ok(call("read-first", "read", json!({"path":path})))
             }
-            1 if self.image => {
+            1 if self.case == AttachmentCase::Image => {
                 let actual = messages
                     .iter()
                     .filter_map(model_attachments)
@@ -135,22 +146,69 @@ impl Client for AttachmentClient {
                     "default read is physically bounded"
                 );
                 assert!(!text.contains("TAIL_CONTENT_NOT_METADATA"));
-                assert!(text.contains("next_offset="));
                 assert!(
                     !prompt.contains("TAIL_CONTENT_NOT_METADATA"),
                     "later Context assembly must not refill the file"
                 );
+                if self.case == AttachmentCase::LargeText {
+                    let page: Value = serde_json::from_str(text).unwrap();
+                    assert_eq!(page["complete"], false);
+                    let body = &page["content"];
+                    assert_eq!(body["start_byte"], 0);
+                    assert_eq!(body["end_byte"], body["text"].as_str().unwrap().len());
+                    assert_eq!(page["next"]["select"]["byte_offset"], body["end_byte"]);
+                    return Ok(call("read-next", "read", page["next"].clone()));
+                }
+                assert!(text.contains("next_offset=8000, complete=false"));
                 Ok(call(
                     "read-query",
                     "read",
                     json!({"path":path, "query":"TAIL_CONTENT_NOT_METADATA", "context_lines":0}),
                 ))
             }
-            2 => {
+            2 if self.case == AttachmentCase::LargeText => {
                 assert!(messages
                     .iter()
                     .all(|message| model_attachments(message).is_none()));
-                let result = tool_receipt(&messages, "read-query");
+                let first = tool_receipt(&self.requests.lock().unwrap()[1], "read-first");
+                let first: Value = serde_json::from_str(first["result"].as_str().unwrap()).unwrap();
+                let result = tool_receipt(&messages, "read-next");
+                let page: Value = serde_json::from_str(result["result"].as_str().unwrap()).unwrap();
+                assert_eq!(page["ref"], first["ref"]);
+                assert_eq!(page["content"]["start_byte"], first["content"]["end_byte"]);
+                let text = page["content"]["text"].as_str().unwrap();
+                assert!(!text.is_empty() && text.chars().count() <= 8_000);
+                assert_eq!(
+                    page["content"]["end_byte"],
+                    page["content"]["start_byte"].as_u64().unwrap() + text.len() as u64
+                );
+                assert_eq!(page["complete"], false);
+                assert!(!prompt.contains("TAIL_CONTENT_NOT_METADATA"));
+                let mut tail = page["next"].clone();
+                let size = page["content"]["size_bytes"].as_u64().unwrap();
+                tail["select"] =
+                    json!({"byte_offset": size - "TAIL_CONTENT_NOT_METADATA\n".len() as u64});
+                Ok(call("read-tail", "read", tail))
+            }
+            2 | 3 => {
+                assert!(messages
+                    .iter()
+                    .all(|message| model_attachments(message).is_none()));
+                let result = tool_receipt(
+                    &messages,
+                    if self.case == AttachmentCase::LargeText {
+                        "read-tail"
+                    } else {
+                        "read-query"
+                    },
+                );
+                if self.case == AttachmentCase::LargeText {
+                    let page: Value =
+                        serde_json::from_str(result["result"].as_str().unwrap()).unwrap();
+                    assert_eq!(page["content"]["text"], "TAIL_CONTENT_NOT_METADATA\n");
+                    assert_eq!(page["complete"], true);
+                    assert!(page["next"].is_null());
+                }
                 assert!(result["result"]
                     .as_str()
                     .unwrap()
@@ -165,13 +223,14 @@ impl Client for AttachmentClient {
     }
 }
 
-async fn assert_attachment_is_read_only_on_request(image: bool, typed: bool) {
+async fn assert_attachment_is_read_only_on_request(case: AttachmentCase, typed: bool) {
+    let image = case == AttachmentCase::Image;
     let temp = TempDir::new().unwrap();
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let client = Arc::new(AttachmentClient {
         workspace: workspace.clone(),
-        image,
+        case,
         calls: AtomicUsize::new(0),
         requests: Mutex::new(vec![]),
     });
@@ -180,7 +239,11 @@ async fn assert_attachment_is_read_only_on_request(image: bool, typed: bool) {
     } else {
         format!(
             "HEAD_CONTENT_NOT_METADATA\n{}\nTAIL_CONTENT_NOT_METADATA\n",
-            "正文不是元数据。\n".repeat(40_000)
+            "正文不是元数据。\n".repeat(if case == AttachmentCase::LargeText {
+                40_000
+            } else {
+                4_000
+            })
         )
         .into_bytes()
     };
@@ -306,7 +369,11 @@ async fn assert_attachment_is_read_only_on_request(image: bool, typed: bool) {
     );
     assert_eq!(
         client.calls.load(Ordering::SeqCst),
-        if image { 2 } else { 3 }
+        match case {
+            AttachmentCase::Image => 2,
+            AttachmentCase::LargeText => 4,
+            AttachmentCase::QueryText => 3,
+        }
     );
     let root = runtime
         .query_events(QueryFilter {
@@ -345,22 +412,29 @@ async fn assert_attachment_is_read_only_on_request(image: bool, typed: bool) {
 
 #[tokio::test]
 async fn large_text_attachment_is_metadata_until_agent_reads_bounded_pages() {
-    assert_attachment_is_read_only_on_request(false, false).await;
+    assert_attachment_is_read_only_on_request(AttachmentCase::LargeText, false).await;
+}
+
+#[tokio::test]
+async fn bounded_legacy_text_query_works_for_both_attachment_ingress_paths() {
+    for typed in [false, true] {
+        assert_attachment_is_read_only_on_request(AttachmentCase::QueryText, typed).await;
+    }
 }
 
 #[tokio::test]
 async fn image_attachment_is_metadata_until_agent_explicitly_reads_image() {
-    assert_attachment_is_read_only_on_request(true, false).await;
+    assert_attachment_is_read_only_on_request(AttachmentCase::Image, false).await;
 }
 
 #[tokio::test]
 async fn typed_chat_text_stage_is_metadata_until_agent_reads_bounded_pages() {
-    assert_attachment_is_read_only_on_request(false, true).await;
+    assert_attachment_is_read_only_on_request(AttachmentCase::LargeText, true).await;
 }
 
 #[tokio::test]
 async fn typed_chat_image_stage_is_metadata_until_agent_explicitly_reads_image() {
-    assert_attachment_is_read_only_on_request(true, true).await;
+    assert_attachment_is_read_only_on_request(AttachmentCase::Image, true).await;
 }
 
 struct LargeOutputTool;

@@ -149,6 +149,7 @@ pub(super) async fn migrate_thread_signal_notifications(pool: &PgPool) -> Result
 /// ambiguity returns `handled = false` and the caller executes the full Rust
 /// path.
 pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), StoreError> {
+    let mut tx = pool.begin().await?;
     // `DROP FUNCTION` resolves an unqualified name through the whole
     // `search_path`. A newly-created tenant/test schema therefore used to
     // drop the same-named function from `public`, recreate it in the tenant
@@ -156,15 +157,35 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
     // both fast paths to the store's current schema so one Runtime can never
     // mutate another Runtime's executable storage contract.
     let schema = sqlx::query_scalar::<_, String>("SELECT quote_ident(current_schema())")
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
     let fresh_dialogue_function = format!("{schema}.morphz_try_claim_fresh_dialogue_activation_v1");
     let update_activation_function = format!("{schema}.morphz_update_thread_activation_v1");
-    sqlx::query(&format!(
-        "DROP FUNCTION IF EXISTS {fresh_dialogue_function}(TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT, TEXT)"
-    ))
-    .execute(pool)
+    // Older dialogue installations returned only two columns. PostgreSQL
+    // requires a DROP for that incompatible result, but a body-only update
+    // must keep object identities, dependent views and EXECUTE privileges.
+    // Publish both functions atomically, even on the legacy upgrade path.
+    let signature = format!(
+        "{fresh_dialogue_function}(TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT, TEXT)"
+    );
+    let incompatible = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_proc
+              WHERE oid = to_regprocedure($1)
+                AND (proargnames[pronargs + 1:] IS DISTINCT FROM
+                     ARRAY['handled','activation_snapshot','execution_path','server_duration_micros']
+                     OR proallargtypes[pronargs + 1:] IS DISTINCT FROM
+                     ARRAY['bool'::regtype,'jsonb'::regtype,'text'::regtype,'int8'::regtype]::oid[])
+           )"#,
+    )
+    .bind(&signature)
+    .fetch_one(&mut *tx)
     .await?;
+    if incompatible {
+        sqlx::query(&format!("DROP FUNCTION {signature}"))
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(&format!(
         r#"CREATE OR REPLACE FUNCTION {fresh_dialogue_function}(
              p_signal_id TEXT,
@@ -341,13 +362,7 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
            END;
            $function$"#
     ))
-    .execute(pool)
-    .await?;
-
-    sqlx::query(&format!(
-        "DROP FUNCTION IF EXISTS {update_activation_function}(TEXT, BIGINT, TEXT, TEXT, TEXT, BIGINT, TEXT)"
-    ))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     sqlx::query(&format!(
         r#"CREATE OR REPLACE FUNCTION {update_activation_function}(
@@ -540,6 +555,10 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
                     ),
                     updated_at = p_now
               WHERE id = p_id AND revision = p_expected_revision
+                AND status IN ('queued', 'running')
+                AND (p_status <> 'running' OR status = 'queued'
+                     OR claimed_by IS NOT DISTINCT FROM p_claimed_by
+                     OR lease_expires_at IS NULL OR lease_expires_at <= p_now)
                 AND (p_status <> 'running' OR NOT EXISTS (
                   SELECT 1 FROM activation_pending_approval_waits w
                   WHERE w.activation_id = p_id
@@ -589,8 +608,9 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
            END;
            $function$"#
     ))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -2795,10 +2815,71 @@ impl ActivationStore for PostgresStore {
         }
     }
 
+    async fn append_activation_boundary(
+        &self,
+        event: &Event,
+        claimant: &str,
+        wait: Option<&crate::memory::NewRuntimeTimer>,
+    ) -> Result<Option<u64>, StoreError> {
+        let field = |key: &str| {
+            event
+                .payload
+                .get(key)
+                .and_then(|v| v.as_str())
+                .ok_or("missing Activation boundary route")
+        };
+        let generation = event
+            .payload
+            .get("thread_generation")
+            .and_then(|v| v.as_u64())
+            .ok_or("missing Activation boundary generation")?;
+        let mut tx = self.pool.begin().await?;
+        let owner = sqlx::query(
+            r#"SELECT a.id FROM thread_activations a
+               JOIN threads t ON t.root_turn_id=a.root_turn_id AND t.generation=a.generation
+               WHERE a.id=$1 AND a.claimed_by=$2 AND a.status='running' AND t.status='open'
+                 AND t.id=$3 AND t.context_id=$4 AND t.session_id=$5 AND t.generation=$6 FOR UPDATE OF t, a"#,
+        )
+        .bind(field("activation_id")?)
+        .bind(claimant)
+        .bind(field("thread_id")?)
+        .bind(field("context_id")?)
+        .bind(field("session_id")?)
+        .bind(i64::try_from(generation)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owner.is_none() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let result = super::append_event_with_sequence_in_tx(&mut tx, event).await?;
+        if let Some(timer) = wait {
+            timer.validate_wait_boundary(event)?;
+            // An exact replay returns its original receipt, even if a later
+            // signal already cancelled or replaced this fallback clock.
+            if result.inserted && !Self::write_timer(&mut *tx, timer).await? {
+                tx.rollback().await?;
+                return Err("Another wait already owns the timer generation".into());
+            }
+        }
+        tx.commit().await?;
+        Ok(Some(u64::try_from(result.sequence)?))
+    }
+
     async fn commit_activation_outcome(
         &self,
         activation_id: &str,
         event: &Event,
+    ) -> Result<ActivationOutcomeCommit, StoreError> {
+        self.commit_activation_outcome_with_claim(activation_id, event, None)
+            .await
+    }
+
+    async fn commit_activation_outcome_with_claim(
+        &self,
+        activation_id: &str,
+        event: &Event,
+        expected_claimant: Option<&str>,
     ) -> Result<ActivationOutcomeCommit, StoreError> {
         let session_id = event
             .payload
@@ -2811,7 +2892,9 @@ impl ActivationStore for PostgresStore {
             .and_then(JsonValue::as_str)
             .unwrap_or("deliver");
         if disposition == crate::user_input::DISPOSITION {
-            return self.commit_user_input_request(activation_id, event).await;
+            return self
+                .commit_user_input_request(activation_id, event, expected_claimant)
+                .await;
         }
         let root_turn_id = event
             .payload
@@ -2825,9 +2908,12 @@ impl ActivationStore for PostgresStore {
             .ok_or("Evaluation outcome Event 缺少 thread_id")?;
         let now = now_text();
         let mut tx = self.pool.begin().await?;
+        // A lease takeover can update the Activation without touching the
+        // Thread. Lock both, in cancellation order, through outcome commit.
         let activation_route = sqlx::query(
             r#"SELECT activation.generation AS activation_generation,
                       activation.status AS activation_status,
+                      activation.claimed_by AS activation_claimant,
                       thread.generation AS thread_generation,
                       thread.parent_thread_id AS parent_thread_id,
                       thread.thread_group_id AS thread_group_id,
@@ -2836,10 +2922,10 @@ impl ActivationStore for PostgresStore {
                       thread.supervisor_kind AS supervisor_kind,
                       thread.supervisor_id AS supervisor_id,
                       thread.origin_evaluation_id AS origin_evaluation_id
-               FROM thread_activations activation
-               JOIN threads thread ON thread.root_turn_id = activation.root_turn_id
+               FROM threads thread
+               JOIN thread_activations activation ON thread.root_turn_id = activation.root_turn_id
                WHERE activation.id = $1 AND thread.id = $2
-               FOR UPDATE OF thread"#,
+               FOR UPDATE OF thread, activation"#,
         )
         .bind(activation_id)
         .bind(thread_id)
@@ -2907,6 +2993,11 @@ impl ActivationStore for PostgresStore {
             return Ok(ActivationOutcomeCommit::Existing { event_id });
         }
         let activation_status: String = activation_route.get("activation_status");
+        let claimant: Option<String> = activation_route.get("activation_claimant");
+        if expected_claimant.is_some() && claimant.as_deref() != expected_claimant {
+            tx.commit().await?;
+            return Ok(ActivationOutcomeCommit::StaleActivation);
+        }
         if activation_status != ThreadActivationStatus::Running.as_str() {
             let existing = sqlx::query_scalar::<_, String>(
                 "SELECT event_id FROM thread_outcomes WHERE root_turn_id = $1",
@@ -3401,7 +3492,7 @@ impl ActivationStore for PostgresStore {
         let thread_status = terminal_kind;
         let (delivery_status, delivery_event_id) = match event.topic.as_str() {
             "chat/reply" => ("delivered", Some(event.id.as_str())),
-            "runtime/thread_result" => ("pending", None),
+            "runtime/thread_result" if !supervisor_kind.returns_to_parent() => ("pending", None),
             _ => ("none", None),
         };
         let terminal = sqlx::query(

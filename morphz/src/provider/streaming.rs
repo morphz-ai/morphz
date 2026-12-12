@@ -48,6 +48,11 @@ pub(in crate::provider) struct StreamingToolCall {
     pub(in crate::provider) arguments: String,
     pub(in crate::provider) announced: bool,
     pub(in crate::provider) completed: bool,
+    // In Responses, item_id identifies the output item, while call_id
+    // correlates its eventual tool result. They are not interchangeable.
+    responses_item_id: Option<String>,
+    responses_arguments_final: bool,
+    responses_unfinished: bool,
 }
 
 pub(in crate::provider) fn append_native_block_string(block: &mut Value, key: &str, delta: &str) {
@@ -100,18 +105,26 @@ impl StreamAccumulator {
 
     pub(in crate::provider) fn tool(
         &mut self,
+        protocol: ModelProtocol,
         index: usize,
         id: Option<&str>,
         name: Option<&str>,
         stream: &ModelStreamSender,
-    ) {
+    ) -> Result<(), ProviderError> {
         let (started, buffered_arguments) = {
             let tool = self.tools.entry(index).or_default();
-            if let Some(id) = id.filter(|value| !value.is_empty()) {
-                tool.id = id.to_string();
-            }
-            if let Some(name) = name.filter(|value| !value.is_empty()) {
-                tool.name = name.to_string();
+            for (known, supplied) in [(&mut tool.id, id), (&mut tool.name, name)] {
+                if let Some(value) = supplied.filter(|value| !value.is_empty()) {
+                    if !known.is_empty() && known.as_str() != value {
+                        return Err(provider_protocol_failure(
+                            protocol,
+                            format!("conflicting tool identity at index {index}"),
+                        ));
+                    }
+                    if known.is_empty() {
+                        known.push_str(value);
+                    }
+                }
             }
 
             // OpenAI Chat-compatible endpoints are allowed to split the tool
@@ -142,6 +155,7 @@ impl StreamAccumulator {
         if let Some(delta) = buffered_arguments {
             let _ = stream.send(ModelStreamEvent::ToolArgumentsDelta { index, delta });
         }
+        Ok(())
     }
 
     pub(in crate::provider) fn arguments(
@@ -172,6 +186,63 @@ impl StreamAccumulator {
         }
     }
 
+    fn responses_tool_item_id(
+        &mut self,
+        index: usize,
+        item_id: Option<&str>,
+    ) -> Result<(), ProviderError> {
+        if self.responses_message_items.contains_key(&index)
+            || self.responses_reasoning_items.contains_key(&index)
+        {
+            return Err(provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                format!("function call replaces a different output item at index {index}"),
+            ));
+        }
+        if let Some(id) = item_id.filter(|id| !id.is_empty()) {
+            let tool = self.tools.entry(index).or_default();
+            let known = tool.responses_item_id.get_or_insert_with(|| id.to_owned());
+            if known.as_str() != id {
+                return Err(provider_protocol_failure(
+                    ModelProtocol::OpenaiResponses,
+                    format!("conflicting function item ID at output index {index}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // A terminal may carry bytes absent from the deltas, but it cannot
+    // change the published prefix or disagree with an earlier terminal.
+    fn responses_tool_arguments(
+        &mut self,
+        index: usize,
+        arguments: &str,
+        authoritative: bool,
+        stream: &ModelStreamSender,
+    ) -> Result<(), ProviderError> {
+        let tool = self.tools.entry(index).or_default();
+        let conflict = || {
+            provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                format!("conflicting function arguments at output index {index}"),
+            )
+        };
+        let suffix = if authoritative {
+            arguments
+                .strip_prefix(&tool.arguments)
+                .ok_or_else(conflict)?
+        } else {
+            arguments
+        };
+        if tool.responses_arguments_final && !suffix.is_empty() {
+            return Err(conflict());
+        }
+        tool.responses_arguments_final |= authoritative;
+        self.arguments(index, suffix, stream);
+        Ok(())
+    }
+
     pub(in crate::provider) fn apply_openai_responses_output_item(
         &mut self,
         index: usize,
@@ -179,7 +250,14 @@ impl StreamAccumulator {
         authoritative: bool,
         stream: &ModelStreamSender,
     ) -> Result<(), ProviderError> {
-        match item.get("type").and_then(Value::as_str) {
+        let kind = item.get("type").and_then(Value::as_str);
+        if kind != Some("function_call") && self.tools.contains_key(&index) {
+            return Err(provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                format!("output item replaces a streamed function call at index {index}"),
+            ));
+        }
+        match kind {
             Some("reasoning") => {
                 self.responses_reasoning_items.insert(index, item.clone());
             }
@@ -209,26 +287,25 @@ impl StreamAccumulator {
                 });
             }
             Some("function_call") => {
+                self.responses_tool_item_id(index, item.get("id").and_then(Value::as_str))?;
                 self.tool(
+                    ModelProtocol::OpenaiResponses,
                     index,
-                    item.get("call_id")
-                        .or_else(|| item.get("id"))
-                        .and_then(Value::as_str),
+                    item.get("call_id").and_then(Value::as_str),
                     item.get("name").and_then(Value::as_str),
                     stream,
-                );
-                if authoritative
-                    && self
-                        .tools
-                        .get(&index)
-                        .is_some_and(|tool| tool.arguments.is_empty())
-                {
-                    if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
-                        self.arguments(index, arguments, stream);
-                    }
-                }
+                )?;
                 if authoritative {
-                    self.complete_tool(index, stream);
+                    // An incomplete item can precede response.incomplete.
+                    // Let that native reason win, but never execute it on
+                    // an inconsistent outer response.completed.
+                    if wire_codecs::responses_tool_unfinished(item) {
+                        self.tools.entry(index).or_default().responses_unfinished = true;
+                        return Ok(());
+                    }
+                    if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
+                        self.responses_tool_arguments(index, arguments, true, stream)?;
+                    }
                 }
             }
             _ => {}
@@ -605,6 +682,17 @@ impl StreamAccumulator {
         event: Value,
         stream: &ModelStreamSender,
     ) -> Result<(), ProviderError> {
+        // A successful HTTP status does not rule out a provider error in
+        // the body. Gate data-only SSE errors before a later [DONE] or
+        // native terminal can promote the prefix to a successful response.
+        if let Some(error) = event.get("error").filter(|error| !error.is_null()) {
+            if protocol == ModelProtocol::OpenaiResponses
+                && self.accept_reasoning_only_missing_terminal(&event)
+            {
+                return Ok(());
+            }
+            return Err(provider_stream_error(protocol, &error.to_string()));
+        }
         match protocol {
             ModelProtocol::OpenaiChat => self.apply_openai_chat(event, stream),
             ModelProtocol::OpenaiResponses => self.apply_openai_responses(event, stream),
@@ -686,11 +774,12 @@ impl StreamAccumulator {
         {
             let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
             self.tool(
+                ModelProtocol::OpenaiChat,
                 index,
                 call.get("id").and_then(Value::as_str),
                 call.pointer("/function/name").and_then(Value::as_str),
                 stream,
-            );
+            )?;
             if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
                 self.arguments(index, arguments, stream);
             }
@@ -707,6 +796,20 @@ impl StreamAccumulator {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if self.responses_completed
+            && matches!(
+                kind,
+                "response.output_item.added"
+                    | "response.output_item.done"
+                    | "response.function_call_arguments.delta"
+                    | "response.function_call_arguments.done"
+            )
+        {
+            return Err(provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                "received output item or function arguments after response.completed",
+            ));
+        }
         match kind {
             "response.output_text.delta" => {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
@@ -795,30 +898,17 @@ impl StreamAccumulator {
                     .unwrap_or(0) as usize;
                 self.apply_openai_responses_output_item(index, item, false, stream)?;
             }
-            "response.function_call_arguments.delta" => {
+            "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
                 let index = event
                     .get("output_index")
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as usize;
-                if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                    self.arguments(index, delta, stream);
+                self.responses_tool_item_id(index, event.get("item_id").and_then(Value::as_str))?;
+                let done = kind == "response.function_call_arguments.done";
+                let key = if done { "arguments" } else { "delta" };
+                if let Some(value) = event.get(key).and_then(Value::as_str) {
+                    self.responses_tool_arguments(index, value, done, stream)?;
                 }
-            }
-            "response.function_call_arguments.done" => {
-                let index = event
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
-                if self
-                    .tools
-                    .get(&index)
-                    .is_some_and(|tool| tool.arguments.is_empty())
-                {
-                    if let Some(arguments) = event.get("arguments").and_then(Value::as_str) {
-                        self.arguments(index, arguments, stream);
-                    }
-                }
-                self.complete_tool(index, stream);
             }
             "response.output_item.done" => {
                 let item = event.get("item").unwrap_or(&Value::Null);
@@ -899,9 +989,32 @@ impl StreamAccumulator {
                         format!("response.completed carried incomplete_details: {details}"),
                     ));
                 }
-                self.responses_completed = true;
-                self.terminal = true;
                 if let Some(output) = event.pointer("/response/output").and_then(Value::as_array) {
+                    // Consistent duplicate terminals are idempotent. They
+                    // cannot introduce work absent from the first terminal.
+                    if self.responses_completed
+                        && output.iter().enumerate().any(|(index, item)| {
+                            item.get("type").and_then(Value::as_str) == Some("function_call")
+                                && !self.tools.contains_key(&index)
+                        })
+                    {
+                        return Err(provider_protocol_failure(
+                            ModelProtocol::OpenaiResponses,
+                            "repeated response.completed introduces another function call",
+                        ));
+                    }
+                    if self.tools.keys().any(|&index| {
+                        output
+                            .get(index)
+                            .and_then(|item| item.get("type"))
+                            .and_then(Value::as_str)
+                            != Some("function_call")
+                    }) {
+                        return Err(provider_protocol_failure(
+                            ModelProtocol::OpenaiResponses,
+                            "completed output omits or replaces a streamed function call",
+                        ));
+                    }
                     let parts = output
                         .iter()
                         .enumerate()
@@ -920,6 +1033,11 @@ impl StreamAccumulator {
                 }
                 self.resolve_unindexed_openai_responses_text()?;
                 self.reconcile_openai_responses_text(stream)?;
+                for tool in self.tools.values_mut() {
+                    tool.responses_arguments_final = true;
+                }
+                self.responses_completed = true;
+                self.terminal = true;
                 if let Some(usage) = event.pointer("/response/usage") {
                     self.responses_completed_output_tokens =
                         usage.get("output_tokens").and_then(Value::as_u64);
@@ -967,11 +1085,12 @@ impl StreamAccumulator {
                     }
                     Some("tool_use") => {
                         self.tool(
+                            ModelProtocol::AnthropicMessages,
                             index,
                             block.get("id").and_then(Value::as_str),
                             block.get("name").and_then(Value::as_str),
                             stream,
-                        );
+                        )?;
                     }
                     Some("thinking") => {
                         if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
@@ -1231,11 +1350,12 @@ impl StreamAccumulator {
                     },
                 );
                 self.tool(
+                    ModelProtocol::GeminiContent,
                     index,
                     Some(&id),
                     call.get("name").and_then(Value::as_str),
                     stream,
-                );
+                )?;
                 let arguments = serde_json::to_string(call.get("args").unwrap_or(&json!({})))?;
                 self.arguments(index, &arguments, stream);
                 self.complete_tool(index, stream);
@@ -1378,8 +1498,29 @@ impl StreamAccumulator {
                 text: Some(text),
             });
         }
+        // Keep previews immediate, but close Responses tools only after
+        // the native terminal: a done item alone can still be followed by
+        // response.incomplete, an error, or a contradictory snapshot.
+        if self.responses_completed && self.tools.values().any(|tool| tool.responses_unfinished) {
+            return Err(provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                "completed response contains an unfinished function call",
+            ));
+        }
         let indices = self.tools.keys().copied().collect::<Vec<_>>();
         for index in indices {
+            // Some compatible endpoints provide only the item ID. Wait
+            // until a later call_id is impossible before using it as such.
+            if self.responses_completed && self.tools[&index].id.is_empty() {
+                let id = self.tools[&index].responses_item_id.clone();
+                self.tool(
+                    ModelProtocol::OpenaiResponses,
+                    index,
+                    id.as_deref(),
+                    None,
+                    stream,
+                )?;
+            }
             self.complete_tool(index, stream);
         }
         let tool_calls: Vec<ToolCallRepr> = self

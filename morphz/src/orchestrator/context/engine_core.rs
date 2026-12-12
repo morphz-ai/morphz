@@ -1,5 +1,54 @@
 use super::*;
 
+impl ModelTransactionScope<'_> {
+    /// Tool selection admits at most one context_tx per assistant call.
+    /// Match that immutable call's identity, including physical retries. Do
+    /// not key by transaction contents: substitutions must conflict, not
+    /// silently acquire another command ID. Embedded calls have no such key.
+    fn command_id(self) -> Result<Option<String>, DynError> {
+        let (Some(_), Some(activation)) = (
+            self.view_manifest,
+            self.attribution.activation_id.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        let attempt = self
+            .attribution
+            .model_attempt_id
+            .as_deref()
+            .unwrap_or(activation);
+        if activation.trim().is_empty() || attempt.trim().is_empty() {
+            return Err(
+                "context_tx requires a nonempty Activation and Model Attempt identity".into(),
+            );
+        }
+        Ok(Some(format!(
+            "ctx_tx_model_{:x}",
+            Sha256::digest(attempt.as_bytes())
+        )))
+    }
+
+    /// Keep a compact proof of the exact Runtime-owned authority without
+    /// copying the full request manifest into the transaction log.
+    fn command_scope_hash(self) -> Result<String, DynError> {
+        let source = self.attribution;
+        let scope = (
+            "context_tx.scope.v1",
+            &source.activation_id,
+            &source.model_attempt_id,
+            &source.thread_id,
+            &source.root_turn_id,
+            &source.trigger_event_id,
+            source.trigger_sequence,
+            self.view_manifest,
+        );
+        Ok(format!(
+            "sha256:{:x}",
+            Sha256::digest(serde_json::to_vec(&scope)?)
+        ))
+    }
+}
+
 impl ContextEngine {
     pub fn new(store: Arc<dyn EventStore>, config: OrchestratorConfig) -> Self {
         let context_state_cache_capacity = config.context_state_cache_capacity;
@@ -49,6 +98,10 @@ impl ContextEngine {
     ) -> Self {
         self.observability = observability;
         self
+    }
+
+    pub(crate) fn model_context_transactions_enabled(&self) -> bool {
+        self.config.context_transactions_enabled
     }
 
     pub fn with_typed_chat(mut self, enabled: bool) -> Self {
@@ -686,7 +739,9 @@ impl ContextEngine {
                     event.id
                 )
             })?;
-            let observations = self.transaction_observations(context_id, &parsed).await?;
+            let observations = self
+                .transaction_observations(context_id, &parsed, None)
+                .await?;
             let transaction_sequence = event.sequence.ok_or_else(|| {
                 format!(
                     "Context transaction '{}' has no persisted Event sequence",
@@ -939,6 +994,30 @@ impl ContextEngine {
         causally_protected_ids: &BTreeSet<String>,
         attribution: &ContextTransactionAttribution,
     ) -> Result<ContextCommit, DynError> {
+        self.apply_model_context_transaction(
+            context_id,
+            acting_session_id,
+            acting_principal_id,
+            transaction,
+            causally_protected_ids,
+            ModelTransactionScope {
+                attribution,
+                view_manifest: None,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn apply_model_context_transaction(
+        &self,
+        context_id: &str,
+        acting_session_id: &str,
+        acting_principal_id: Option<&str>,
+        transaction: &str,
+        causally_protected_ids: &BTreeSet<String>,
+        scope: ModelTransactionScope<'_>,
+    ) -> Result<ContextCommit, DynError> {
+        let command_id = scope.command_id()?;
         self.apply_context_transaction_authorized(
             context_id,
             acting_session_id,
@@ -948,8 +1027,8 @@ impl ContextEngine {
                 allow_runtime_lifecycle_ops: false,
                 require_exact_base_version: false,
                 causally_protected_ids,
-                transaction_id: None,
-                attribution: Some(attribution),
+                transaction_id: command_id.as_deref(),
+                attribution: Some(scope),
             },
         )
         .await
@@ -984,6 +1063,41 @@ impl ContextEngine {
             },
         )
         .await
+    }
+
+    /// Yao may have a Context commit but no outer Host receipt after a crash.
+    /// Verify the original request against that immutable commit without
+    /// trying to submit it again or consulting the current Mind revision.
+    pub(crate) async fn recover_context_commit(
+        &self,
+        existing: &Event,
+        context_id: &str,
+        acting_session_id: &str,
+        acting_principal_id: Option<&str>,
+        transaction: &str,
+    ) -> Result<ContextCommit, DynError> {
+        let mut parsed = parse_transaction(transaction)?;
+        if transaction_reference_candidates(&parsed)?
+            .iter()
+            .any(|reference| reference.starts_with(EVENT_REFERENCE_PREFIX))
+        {
+            let observations = self
+                .transaction_observations(context_id, &parsed, None)
+                .await?;
+            resolve_transaction_references(
+                &mut parsed,
+                &ContextReferences::from_events(&observations),
+            )?;
+        }
+        existing_context_commit(
+            existing,
+            context_id,
+            acting_session_id,
+            acting_principal_id,
+            false,
+            None,
+            &parsed,
+        )
     }
 
     pub(in crate::orchestrator::context) async fn apply_context_transaction_authorized(
@@ -1032,6 +1146,16 @@ impl ContextEngine {
     ) -> Result<ContextCommit, DynError> {
         let transaction_started = std::time::Instant::now();
         let mut parsed = parse_transaction(transaction)?;
+        let view_manifest = authority.attribution.and_then(|scope| scope.view_manifest);
+        if let Some(manifest) = view_manifest {
+            manifest.validate_for_context(context_id)?;
+            if parsed.base_version > manifest.mind_version {
+                return Err(Box::new(RuntimeContextVersionConflict {
+                    requested: parsed.base_version,
+                    current: manifest.mind_version,
+                }));
+            }
+        }
         if !authority.allow_runtime_lifecycle_ops
             && parsed.operations.iter().any(|operation| {
                 as_list(operation, "context operation")
@@ -1049,6 +1173,7 @@ impl ContextEngine {
             self.store
                 .query(QueryFilter {
                     event_id: Some(transaction_id.to_string()),
+                    context_id: authority.attribution.map(|_| context_id.to_string()),
                     top_k: Some(1),
                     ..Default::default()
                 })
@@ -1059,7 +1184,9 @@ impl ContextEngine {
             None
         };
 
-        let referenced_observations = self.transaction_observations(context_id, &parsed).await?;
+        let referenced_observations = self
+            .transaction_observations(context_id, &parsed, view_manifest)
+            .await?;
         let references = ContextReferences::from_events(&referenced_observations);
         resolve_transaction_references(&mut parsed, &references)?;
         if let Some(unresolved) = transaction_reference_candidates(&parsed)?
@@ -1074,8 +1201,21 @@ impl ContextEngine {
             );
         }
         reject_causally_protected_retirements(&parsed, authority.causally_protected_ids)?;
+        let model_scope_hash = authority
+            .attribution
+            .filter(|_| authority.transaction_id.is_some())
+            .map(ModelTransactionScope::command_scope_hash)
+            .transpose()?;
         if let Some(existing) = existing {
-            return existing_context_commit(&existing, context_id, acting_session_id, &parsed);
+            return existing_context_commit(
+                &existing,
+                context_id,
+                acting_session_id,
+                authority.acting_principal_id,
+                authority.require_exact_base_version,
+                model_scope_hash.as_deref(),
+                &parsed,
+            );
         }
         let current = self.load_current_mind(context_id, None).await?;
         let requested_base_version = parsed.base_version;
@@ -1123,6 +1263,18 @@ impl ContextEngine {
             true,
         )?;
         let next = applied.next;
+        // A rollback can restore a retired set without an explicit retire
+        // operation. Fence the effective transition as well as the syntax.
+        if let Some(id) = authority
+            .causally_protected_ids
+            .iter()
+            .find(|id| next.retired.contains(*id) && !current.retired.contains(*id))
+        {
+            return Err(format!(
+                "'{id}' is causally protected by the Runtime until the current delivery completes"
+            )
+            .into());
+        }
         let mut changes = applied.changes;
         attach_context_change_token_effects(
             &mut changes,
@@ -1203,8 +1355,12 @@ impl ContextEngine {
         ]
         .into_iter()
         .collect::<serde_json::Map<_, _>>();
-        if let Some(attribution) = authority.attribution {
+        if let Some(scope) = authority.attribution {
+            let attribution = scope.attribution;
             payload.insert("attribution_schema_version".to_string(), json!(1));
+            if let Some(hash) = model_scope_hash {
+                payload.insert("model_command_scope_hash".to_string(), json!(hash));
+            }
             if let Some(model_attempt_id) = attribution.model_attempt_id.as_deref() {
                 payload.insert("model_attempt_id".to_string(), json!(model_attempt_id));
             }
@@ -1499,13 +1655,35 @@ impl ContextEngine {
         &self,
         context_id: &str,
         transaction: &ParsedTransaction,
+        view_manifest: Option<&ContextViewManifest>,
     ) -> Result<Vec<Event>, DynError> {
+        // New names must still be checked against the current namespace.
+        // Hiding a later Event here would allow a Frame with the same ID.
+        let mut new_ids = BTreeSet::new();
+        if view_manifest.is_some() {
+            for operation in &transaction.operations {
+                let items = as_list(operation, "context operation")?;
+                if matches!(
+                    atom_at(items, 0, "operation")?,
+                    "create" | "derive" | "checkpoint"
+                ) {
+                    new_ids.insert(atom_at(items, 1, "Context ID")?);
+                }
+            }
+        }
         let mut events = Vec::new();
         for reference in transaction_reference_candidates(transaction)? {
             if events.iter().any(|event: &Event| event.id == reference) {
                 continue;
             }
-            if let Some(event) = self.find_event(context_id, &reference).await? {
+            let event = match view_manifest {
+                Some(manifest) if !new_ids.contains(reference.as_str()) => {
+                    self.find_event_in_view(context_id, &reference, manifest)
+                        .await?
+                }
+                _ => self.find_event(context_id, &reference).await?,
+            };
+            if let Some(event) = event {
                 if is_observation(&event) {
                     events.push(event);
                 }

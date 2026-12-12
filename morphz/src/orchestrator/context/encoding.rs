@@ -167,6 +167,11 @@ impl ContextEngine {
     ) -> Result<ContextView, DynError> {
         let activation_record = options.activation_record;
         if let Some(activation) = activation_record {
+            if activation.context_id != context_id || activation.session_id != active_session_id {
+                return Err(
+                    "Activation does not belong to the requested Context and Session".into(),
+                );
+            }
             self.observability.record_turn_stage_since_boundary(
                 &activation.root_turn_id,
                 Some(context_id),

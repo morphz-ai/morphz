@@ -669,12 +669,26 @@ impl PlanExecutionCoordinator {
             .map_err(|error| error.to_string())?
             .into_iter()
             .next();
+        let (event_type, topic) = host_event_class(operation);
         if let Some(existing) = existing {
-            if existing
-                .payload
-                .get("plan_execution_id")
-                .and_then(JsonValue::as_str)
-                != Some(plan.id.as_str())
+            if existing.actor != "Runtime-Yao"
+                || existing.event_type != event_type
+                || existing.topic != topic
+                || existing
+                    .payload
+                    .get("session_id")
+                    .and_then(JsonValue::as_str)
+                    != Some(plan.session_id.as_str())
+                || existing
+                    .payload
+                    .get("principal_id")
+                    .and_then(JsonValue::as_str)
+                    != plan.initiating_principal_id.as_deref()
+                || existing
+                    .payload
+                    .get("plan_execution_id")
+                    .and_then(JsonValue::as_str)
+                    != Some(plan.id.as_str())
                 || existing
                     .payload
                     .get("effect_sequence")
@@ -701,7 +715,6 @@ impl PlanExecutionCoordinator {
             .execute_new_host_operation(plan, &event_id, operation, arguments)
             .await?;
         let value = normalize_host_result(result.clone(), raw)?;
-        let (event_type, topic) = host_event_class(operation);
         let mut payload = serde_json::Map::from_iter([
             (
                 "plan_execution_id".to_string(),
@@ -885,25 +898,29 @@ impl PlanExecutionCoordinator {
             .into_iter()
             .next()
         {
-            if existing.actor != "Agent-Context"
-                || existing.topic != "chat/context_tx_committed"
-                || existing
-                    .payload
-                    .get("context_id")
-                    .and_then(JsonValue::as_str)
-                    != Some(plan.context_id.as_str())
-                || existing
-                    .payload
-                    .get("session_id")
-                    .and_then(JsonValue::as_str)
-                    != Some(plan.session_id.as_str())
-            {
-                return Err(format!(
-                    "Yao Context transaction identity '{}' is already bound to different causal content",
-                    transaction_id
-                ));
-            }
-            return context_commit_event_result(proposal_id, &existing);
+            let commit = context_engine
+                .recover_context_commit(
+                    &existing,
+                    &plan.context_id,
+                    &plan.session_id,
+                    plan.initiating_principal_id.as_deref(),
+                    transaction,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut result = context_commit_result(proposal_id, &commit);
+            result["detail"]["replayed"] = JsonValue::Bool(true);
+            return Ok(result);
+        }
+
+        // eval remains available on read-only hosts. A matching durable
+        // commit above is a receipt, not permission for a new proposal.
+        if !context_engine.model_context_transactions_enabled() {
+            return Ok(context_noncommit_result(
+                proposal_id,
+                "rejected",
+                "Context transactions are disabled: Mind is read-only".into(),
+            ));
         }
 
         let mut protected = BTreeSet::new();
@@ -2492,29 +2509,6 @@ fn context_commit_result(proposal_id: &str, commit: &ContextCommit) -> JsonValue
     })
 }
 
-fn context_commit_event_result(proposal_id: &str, event: &Event) -> Result<JsonValue, String> {
-    let required = |name: &str| {
-        event
-            .payload
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("Context commit Event '{}' is missing '{name}'", event.id))
-    };
-    Ok(serde_json::json!({
-        "status": "committed",
-        "proposal_id": proposal_id,
-        "transaction_id": event.id,
-        "before_revision": required("before_version")?,
-        "after_revision": required("after_version")?,
-        "detail": {
-            "reason": event.payload.get("reason").cloned().unwrap_or(JsonValue::Null),
-            "token_effect": event.payload.get("token_effect").cloned().unwrap_or(JsonValue::Null),
-            "changes": event.payload.get("changes").cloned().unwrap_or_else(|| JsonValue::Array(Vec::new())),
-            "replayed": true,
-        },
-    }))
-}
-
 fn context_noncommit_result(proposal_id: &str, status: &str, message: String) -> JsonValue {
     serde_json::json!({
         "status": status,
@@ -3729,6 +3723,23 @@ mod tests {
         assert_eq!(recovered["after_revision"], 1);
         assert_eq!(recovered["detail"]["replayed"], true);
 
+        // Before the outer receipt exists, neither substituted content nor
+        // another principal on this Session can claim the original commit.
+        let mut changed_author = queued.clone();
+        changed_author.initiating_principal_id = Some("different-principal".to_string());
+        for (plan, request) in [
+            (&changed_author, transaction.canonical_source),
+            (
+                &queued,
+                "(context-tx (base-version 0) (create different-frame (fact substituted)))",
+            ),
+        ] {
+            coordinator
+                .apply_context_proposal(plan, &proposal_id, request)
+                .await
+                .expect_err("recovery must match the original Context request");
+        }
+
         let transaction_id = first["transaction_id"].as_str().unwrap();
         let events = store
             .query(QueryFilter {
@@ -3741,6 +3752,15 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].payload["after_version"], 1);
 
+        // A restart can change the host to read-only between the commit
+        // and its missing Host receipt. Recovery still reports the truth.
+        let coordinator = coordinator.with_context_engine(Arc::new(ContextEngine::new(
+            store.clone(),
+            crate::config::OrchestratorConfig {
+                context_transactions_enabled: false,
+                ..Default::default()
+            },
+        )));
         let normalized = coordinator
             .execute_host_effect(&queued, &effect)
             .await
@@ -3753,6 +3773,10 @@ mod tests {
             crate::yao::structural_record_field(&normalized, "after_revision"),
             Some(&JsonValue::from(1))
         );
+        coordinator
+            .execute_host_effect(&changed_author, &effect)
+            .await
+            .expect_err("the outer Host receipt must preserve the same principal fence");
     }
 
     #[tokio::test]

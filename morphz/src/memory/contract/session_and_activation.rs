@@ -953,3 +953,29 @@ pub struct NewRuntimeTimer {
     pub due_at: DateTime<Utc>,
     pub payload: serde_json::Value,
 }
+
+impl NewRuntimeTimer {
+    pub(crate) fn validate_wait_boundary(
+        &self,
+        event: &crate::event::Event,
+    ) -> Result<(), &'static str> {
+        if self.kind != RuntimeTimerKind::ThreadWait
+            || event.topic != "runtime/thread_waiting"
+            || self.id != format!("thread-wait:{}", self.owner_id)
+            || event.payload.get("thread_id").and_then(|v| v.as_str())
+                != Some(self.owner_id.as_str())
+            || event.payload.get("wait_timer_id").and_then(|v| v.as_str()) != Some(self.id.as_str())
+            || event
+                .payload
+                .get("wait_timer_generation")
+                .and_then(|v| v.as_u64())
+                != Some(self.generation)
+            || ["context_id", "session_id", "activation_id", "thread_id"]
+                .iter()
+                .any(|key| self.payload.get(*key) != event.payload.get(*key))
+        {
+            return Err("Thread wait timer does not match the Activation boundary");
+        }
+        Ok(())
+    }
+}

@@ -148,7 +148,10 @@ impl Orchestrator {
         let Some(parent) = self.activation_route(&plan.activation_id) else {
             return Ok(None);
         };
-        if parent.internal_child_handoff || parent.return_binding.format.id != "morphz.chat" {
+        if parent.internal_child_handoff
+            || parent.returns_to_parent
+            || parent.return_binding.format.id != "morphz.chat"
+        {
             return Ok(None);
         }
         let Some(thread) = store.get_thread(&parent.thread_id).await? else {
@@ -371,6 +374,16 @@ impl Orchestrator {
         let mut stream_route = Vec::new();
         stream_route.push(("model_attempt_id".to_string(), json!(attempt_id)));
         self.append_activation_route(trace_attempt_id, &mut stream_route);
+        if internal_return.is_none() {
+            if let Some(route) = trace_route.as_ref().filter(|route| {
+                attempt_id
+                    .strip_prefix(&route.activation_id)
+                    .is_some_and(|suffix| suffix.starts_with("_response_retry_claim_"))
+            }) {
+                // New physical request, same user-facing publication as the final reply.
+                stream_route.push(("publication_key".into(), json!(route.activation_id)));
+            }
+        }
         if internal_return.is_some() {
             // Keep the real parent causal route, but never publish an infer
             // business value as the parent's user-facing draft.
@@ -492,6 +505,10 @@ impl Orchestrator {
             let detail = error.to_string();
             persist_model_attempt_state(
                 &stream_bus,
+                (
+                    self.context_engine.session_store(),
+                    &self.runtime_claimant_id,
+                ),
                 &stream_context_id,
                 &stream_session_id,
                 &stream_attempt_id,
@@ -508,6 +525,10 @@ impl Orchestrator {
         }
         persist_model_attempt_state(
             &stream_bus,
+            (
+                self.context_engine.session_store(),
+                &self.runtime_claimant_id,
+            ),
             &stream_context_id,
             &stream_session_id,
             &stream_attempt_id,
@@ -531,6 +552,8 @@ impl Orchestrator {
         }
         let reasoning_summary = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator::default()));
         let forward_bus = Arc::clone(&stream_bus);
+        let forward_store = self.context_engine.session_store();
+        let forward_claimant = self.runtime_claimant_id.clone();
         let forward_session_id = stream_session_id.clone();
         let forward_context_id = stream_context_id.clone();
         let forward_attempt_id = stream_attempt_id.clone();
@@ -643,6 +666,7 @@ impl Orchestrator {
             let mut provider_started_recorded = false;
             let mut first_output_recorded = false;
             let mut observed_stream_phase = None;
+            let mut lost_claim = false;
             while let Some(stream_event) = stream_rx.recv().await {
                 let normalized = if let Some(native) = &mut native_stream {
                     let events = native.push(stream_event.clone());
@@ -663,6 +687,9 @@ impl Orchestrator {
                     normalized.clone()
                 };
                 for projection_event in &projection_events {
+                    if lost_claim {
+                        break;
+                    }
                     if let Some((projector, route)) = &mut projected {
                         let (text, replace) = match projection_event {
                             crate::llm::ModelStreamEvent::TextDelta { text } => (text, false),
@@ -794,7 +821,10 @@ impl Orchestrator {
                         | crate::llm::ModelStreamEvent::ReasoningSummaryCompleted => {
                             Some("waiting_final_output")
                         }
-                        crate::llm::ModelStreamEvent::TextDelta { text } if !text.is_empty() => {
+                        crate::llm::ModelStreamEvent::TextDelta { text }
+                        | crate::llm::ModelStreamEvent::TextSnapshot { text }
+                            if !text.is_empty() =>
+                        {
                             Some("streaming_text")
                         }
                         crate::llm::ModelStreamEvent::ToolCallStarted { .. } => {
@@ -807,6 +837,7 @@ impl Orchestrator {
                         observed_stream_phase = Some(phase);
                         if let Err(error) = persist_model_attempt_state(
                             &forward_bus,
+                            (forward_store.clone(), &forward_claimant),
                             &forward_context_id,
                             &forward_session_id,
                             &forward_attempt_id,
@@ -819,6 +850,7 @@ impl Orchestrator {
                         )
                         .await
                         {
+                            lost_claim |= error.is::<LostActivationClaim>();
                             tracing::warn!(event_code = "orchestrator.model_stream.phase_persist_failed", %error, "Failed to persist observed model phase");
                         }
                     }
@@ -869,6 +901,7 @@ impl Orchestrator {
                         crate::llm::ModelStreamEvent::Incomplete { reason } => {
                             if let Err(error) = persist_model_attempt_state(
                             &forward_bus,
+                            (forward_store.clone(), &forward_claimant),
                             &forward_context_id,
                             &forward_session_id,
                             &forward_attempt_id,
@@ -883,6 +916,7 @@ impl Orchestrator {
                         )
                         .await
                         {
+                            lost_claim |= error.is::<LostActivationClaim>();
                             tracing::warn!(event_code = "orchestrator.model_stream.incomplete_persist_failed", %error, "Failed to persist model-response incomplete state");
                         }
                             tracing::info!(
@@ -898,6 +932,7 @@ impl Orchestrator {
                             forward_reasoning_summary.lock().await.complete = true;
                             if let Err(error) = persist_model_attempt_state(
                                 &forward_bus,
+                                (forward_store.clone(), &forward_claimant),
                                 &forward_context_id,
                                 &forward_session_id,
                                 &forward_attempt_id,
@@ -910,6 +945,7 @@ impl Orchestrator {
                             )
                             .await
                             {
+                                lost_claim |= error.is::<LostActivationClaim>();
                                 tracing::warn!(event_code = "orchestrator.model_stream.response_completion_persist_failed", %error, "Failed to persist model-response completion state");
                             }
                             tracing::info!(
@@ -966,6 +1002,11 @@ impl Orchestrator {
                         }
                         _ => {}
                     }
+                    // Continue collecting accounting evidence, never forward
+                    // a superseded attempt's text after confirming revocation.
+                    if lost_claim {
+                        continue;
+                    }
                     let mut payload = vec![
                         ("context_id".to_string(), json!(&forward_context_id)),
                         ("session_id".to_string(), json!(&forward_session_id)),
@@ -1005,8 +1046,8 @@ impl Orchestrator {
             if let Some((_, route)) = projected.as_ref() {
                 persist_model_public_output(
                     &forward_bus,
-                    &forward_context_id,
-                    &forward_session_id,
+                    (forward_store.clone(), &forward_claimant),
+                    (&forward_context_id, &forward_session_id),
                     &forward_attempt_id,
                     route,
                     &forward_projected_accumulator,
@@ -1016,8 +1057,8 @@ impl Orchestrator {
             }
             persist_model_public_output(
                 &forward_bus,
-                &forward_context_id,
-                &forward_session_id,
+                (forward_store.clone(), &forward_claimant),
+                (&forward_context_id, &forward_session_id),
                 &forward_attempt_id,
                 &forward_route,
                 &forward_reasoning_summary,
@@ -1075,8 +1116,11 @@ impl Orchestrator {
                         if let Some(route) = projected_route.as_ref() {
                             persist_model_public_output(
                                 &stream_bus,
-                                &stream_context_id,
-                                &stream_session_id,
+                                (
+                                    self.context_engine.session_store(),
+                                    &self.runtime_claimant_id,
+                                ),
+                                (&stream_context_id, &stream_session_id),
                                 &stream_attempt_id,
                                 route,
                                 &projected_accumulator,
@@ -1087,8 +1131,11 @@ impl Orchestrator {
                         }
                         persist_model_public_output(
                             &stream_bus,
-                            &stream_context_id,
-                            &stream_session_id,
+                            (
+                                self.context_engine.session_store(),
+                                &self.runtime_claimant_id,
+                            ),
+                            (&stream_context_id, &stream_session_id),
                             &stream_attempt_id,
                             &stream_route,
                             &reasoning_summary,
@@ -1194,8 +1241,11 @@ impl Orchestrator {
                         if let Some(route) = projected_route.as_ref() {
                             persist_model_public_output(
                                 &stream_bus,
-                                &stream_context_id,
-                                &stream_session_id,
+                                (
+                                    self.context_engine.session_store(),
+                                    &self.runtime_claimant_id,
+                                ),
+                                (&stream_context_id, &stream_session_id),
                                 &stream_attempt_id,
                                 route,
                                 &projected_accumulator,
@@ -1206,8 +1256,11 @@ impl Orchestrator {
                         }
                         persist_model_public_output(
                             &stream_bus,
-                            &stream_context_id,
-                            &stream_session_id,
+                            (
+                                self.context_engine.session_store(),
+                                &self.runtime_claimant_id,
+                            ),
+                            (&stream_context_id, &stream_session_id),
                             &stream_attempt_id,
                             &stream_route,
                             &reasoning_summary,
@@ -1835,6 +1888,7 @@ impl Orchestrator {
         &self,
         session_id: &str,
         activation: &ThreadActivationRecord,
+        thread: &ThreadRecord,
         persisted_boundary: Option<&Event>,
     ) -> Result<bool, DynError> {
         let assistant_event_id = format!("call_{}", activation.id);
@@ -1975,10 +2029,9 @@ impl Orchestrator {
             let route = self
                 .activation_route(&activation.id)
                 .ok_or("annotated wait recovery lacks its Execution route")?;
-            if route.response_annotations.is_off()
-                || !assistant_call
-                    .payload
-                    .contains_key(response_annotations::BUNDLE_PAYLOAD_KEY)
+            if !assistant_call
+                .payload
+                .contains_key(response_annotations::BUNDLE_PAYLOAD_KEY)
                 || assistant_call
                     .payload
                     .get("wait_timer_id")
@@ -2056,12 +2109,42 @@ impl Orchestrator {
                         .payload
                         .get("model_attempt_id")
                         .and_then(|value| value.as_str());
-                    self.publish_reply_for_model_attempt(
+                    // Before the route was stored, a user-rooted Execution
+                    // could answer directly while its scheduled work remained.
+                    // Never turn an attached child into a public reply.
+                    let direct_reply = match assistant_call.payload.get("direct_reply") {
+                        Some(value) => value.as_bool().ok_or("Invalid recovery reply route")?,
+                        None => {
+                            thread.kind == crate::memory::ThreadKind::Execution
+                                && self
+                                    .context_engine
+                                    .find_event(&activation.context_id, &activation.root_turn_id)
+                                    .await?
+                                    .is_some_and(|event| crate::event::is_input_event(&event))
+                        }
+                    };
+                    if direct_reply
+                        && thread.executor_kind != "plan_infer"
+                        && !thread.supervision.supervisor_kind.returns_to_parent()
+                    {
+                        self.publish_reply_for_model_attempt(
+                            session_id,
+                            &activation.id,
+                            model_attempt_id,
+                            content,
+                            parent.as_deref(),
+                        )
+                        .await?;
+                        return Ok(true);
+                    }
+                    self.publish_evaluation_result(
                         session_id,
-                        &activation.id,
+                        activation,
+                        thread,
                         model_attempt_id,
                         content,
                         parent.as_deref(),
+                        Vec::new(),
                     )
                     .await?;
                 }

@@ -148,7 +148,7 @@ impl Orchestrator {
             ),
             (
                 "model_output_visibility".to_string(),
-                json!(if route.internal_child_handoff {
+                json!(if route.internal_child_handoff || route.returns_to_parent {
                     "internal"
                 } else {
                     "public"
@@ -714,8 +714,7 @@ impl Orchestrator {
                 self.activation_cancellations
                     .request(activation_id, &reason);
                 if let Some(activation) = store.get_thread_activation(activation_id).await? {
-                    self.finish_thread_activation(&activation, ThreadActivationStatus::Cancelled)
-                        .await?;
+                    self.cancel_objective_activation(&activation).await?;
                     self.activation_admission.forget(activation_id);
                 }
             }

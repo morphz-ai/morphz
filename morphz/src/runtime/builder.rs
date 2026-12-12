@@ -651,8 +651,8 @@ impl MorphzRuntimeBuilder {
         // Register eval only after the complete default and extension Registry
         // exists. Registry snapshots Tool definitions at registration time, so
         // this keeps its advertised callable surface identical to admission.
-        registry.register(Arc::new(crate::sexpr_eval::EvalTool::new(
-            Arc::clone(&registry),
+        registry.register(Arc::new(crate::sexpr_eval::EvalTool::registered(
+            &registry,
             eval_callable_tools,
         )));
         registry.register(Arc::new(crate::execution_target::ListTargetsTool::new(
@@ -1035,6 +1035,7 @@ impl MorphzRuntimeBuilder {
                 start_lock: tokio::sync::Mutex::new(()),
             }),
         };
+        runtime.inner.bus.bind_dispatch_owner(&runtime.inner);
         runtime.inner.terminals.bind_change_bus(&runtime.inner.bus);
         let weak = Arc::downgrade(&runtime.inner);
         runtime.inner.terminals.bind_source(Arc::new(move |caller| {

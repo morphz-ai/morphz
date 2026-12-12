@@ -422,6 +422,16 @@ pub trait ActivationStore: Send + Sync {
         &self,
         activation_id: &str,
     ) -> Result<Option<ActivationApprovalWaitCheckpoint>, Box<dyn std::error::Error + Send + Sync>>;
+    /// Persist a recoverable model step only while its worker still owns
+    /// this Activation. A later owner may replay an already committed step.
+    async fn append_activation_boundary(
+        &self,
+        _event: &crate::event::Event,
+        _claimant: &str,
+        _wait: Option<&crate::memory::NewRuntimeTimer>,
+    ) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+        Err("Store does not support claimant-fenced Activation boundaries".into())
+    }
     /// Commit the one authoritative outcome boundary for a Thread Activation.
     ///
     /// A terminal outcome marks both Activation and Thread terminal. A
@@ -434,6 +444,21 @@ pub trait ActivationStore: Send + Sync {
         activation_id: &str,
         event: &crate::event::Event,
     ) -> Result<ActivationOutcomeCommit, Box<dyn std::error::Error + Send + Sync>>;
+    /// A scheduler worker must prove it still owns this Activation in the
+    /// outcome transaction. Heartbeats change the revision, not the claimant.
+    /// The original entry point remains available to unleased Store callers;
+    /// never silently downgrade a worker commit on an older implementation.
+    async fn commit_activation_outcome_with_claim(
+        &self,
+        activation_id: &str,
+        event: &crate::event::Event,
+        expected_claimant: Option<&str>,
+    ) -> Result<ActivationOutcomeCommit, Box<dyn std::error::Error + Send + Sync>> {
+        if expected_claimant.is_some() {
+            return Err("Store does not support claimant-fenced Activation outcomes".into());
+        }
+        self.commit_activation_outcome(activation_id, event).await
+    }
     /// Atomically starts a new Evaluation generation for one failed logical
     /// DialogueTurn. The immutable user Event remains the causal root; the
     /// retry Event and its Signal Outbox are committed with the generation

@@ -4,7 +4,7 @@ use crate::memory::ExecutionRetrySafety;
 use crate::orchestrator::context::{
     context_tx_parameter_description, context_tx_tool_description, ContextEngine,
     ContextRecallService, ContextTransactionAttribution, FrameRecallDirection, FrameRecallRequest,
-    RecallSearchRequest,
+    ModelTransactionScope, RecallSearchRequest,
 };
 use crate::tool::{
     Tool, ToolExecutionClass, CURRENT_CAUSAL_ROUTE, CURRENT_CONTEXT_ID,
@@ -70,6 +70,18 @@ impl Tool for ContextTxTool {
         let context_id = CURRENT_CONTEXT_ID
             .try_with(Clone::clone)
             .map_err(|_| "context_tx is missing the Runtime-injected cognitive context")?;
+        // Embedded callers may execute directly, outside the Runtime's tool
+        // scope. A scoped model call must never recover with an empty View.
+        let view_manifest = match CURRENT_CONTEXT_VIEW_MANIFEST.try_with(Clone::clone) {
+            Ok(Some(manifest)) => {
+                manifest.validate_for_context(&context_id)?;
+                Some(manifest)
+            }
+            Ok(None) => {
+                return Err("context_tx has no Runtime-injected Context View manifest".into())
+            }
+            Err(_) => None,
+        };
         let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
         let delivery_protected = causal_route
             .as_ref()
@@ -90,14 +102,19 @@ impl Tool for ContextTxTool {
                 .and_then(|value| serde_json::from_value(value).ok()),
             None => None,
         };
-        let context_snapshot_version =
+        // The physical request remains authoritative across maintenance
+        // rebinds and recovery, even when a later commit is safely rebased.
+        let context_snapshot_version = if let Some(manifest) = view_manifest.as_ref() {
+            Some(manifest.mind_version)
+        } else {
             match (self.context_engine.session_store(), causal_route.as_ref()) {
                 (Some(session_store), Some(route)) => session_store
                     .get_thread_activation(&route.activation_id)
                     .await?
                     .and_then(|activation| activation.context_snapshot_version),
                 _ => None,
-            };
+            }
+        };
         let attribution = ContextTransactionAttribution {
             model_attempt_id,
             model_binding,
@@ -116,13 +133,16 @@ impl Tool for ContextTxTool {
         };
         let commit = self
             .context_engine
-            .apply_context_transaction_protecting_as_principal_with_attribution(
+            .apply_model_context_transaction(
                 &context_id,
                 &session_id,
                 principal_id.as_deref(),
                 &args.transaction,
                 &delivery_protected,
-                &attribution,
+                ModelTransactionScope {
+                    attribution: &attribution,
+                    view_manifest: view_manifest.as_deref(),
+                },
             )
             .await?;
         Ok(serde_json::to_string_pretty(&serde_json::json!({
@@ -226,7 +246,6 @@ impl Tool for RecallTool {
             .map_err(|_| "recall is missing the Runtime-injected Context View manifest")?
             .ok_or("recall has no Runtime-injected Context View manifest")?;
         view_manifest.validate_for_context(&context_id)?;
-        let view_manifest = Some(view_manifest);
         let search_selected = args.event_id.is_none()
             && (args.query.is_some()
                 || args.start_time.is_some()
@@ -279,49 +298,17 @@ impl Tool for RecallTool {
                     include_events: args.include_events.unwrap_or(false),
                     max_nodes: args.max_nodes.unwrap_or(32),
                     cursor: non_empty(args.cursor),
-                    view_manifest,
+                    view_manifest: Some(view_manifest),
                 })
                 .await?;
             return Ok(serde_json::to_string_pretty(&page)?);
         }
 
         if let Some(event_id) = args.event_id {
-            let through_sequence = view_manifest.as_ref().and_then(|manifest| {
-                (!manifest.resident_event_ids.contains(&event_id))
-                    .then_some(manifest.event_sequence_upper_bound)
-            });
-            let event_visibility_snapshot = through_sequence.and_then(|_| {
-                view_manifest
-                    .as_ref()
-                    .and_then(|manifest| manifest.event_visibility_snapshot.clone())
-            });
-            let mut event = self
+            let event = self
                 .context_engine
-                .find_event_through_sequence(
-                    &context_id,
-                    &event_id,
-                    through_sequence,
-                    event_visibility_snapshot,
-                )
+                .find_event_in_view(&context_id, &event_id, &view_manifest)
                 .await?;
-            // Resident identities are already part of the physical request's
-            // input even when they were routed after the base Context
-            // snapshot. A short @eN reference needs one exact lookup before
-            // that identity can be checked; non-resident future Events remain
-            // unavailable.
-            if event.is_none() && event_id.starts_with("@e") {
-                let candidate = self
-                    .context_engine
-                    .find_event_through_sequence(&context_id, &event_id, None, None)
-                    .await?;
-                if candidate.as_ref().is_some_and(|candidate| {
-                    view_manifest
-                        .as_ref()
-                        .is_some_and(|manifest| manifest.resident_event_ids.contains(&candidate.id))
-                }) {
-                    event = candidate;
-                }
-            }
             let event = event.ok_or_else(|| {
                 format!(
                     "event '{}' does not exist or is outside the current Context",
@@ -375,7 +362,7 @@ impl Tool for RecallTool {
                 end_time,
                 limit,
                 cursor: non_empty(args.cursor),
-                view_manifest,
+                view_manifest: Some(view_manifest),
             })
             .await?;
         let max_chunk_chars = self.context_engine.recall_chunk_chars();
@@ -635,6 +622,220 @@ mod tests {
                 CURRENT_CONTEXT_ID.scope(context_id.to_string(), tool.execute(&arguments)),
             )
             .await
+    }
+
+    async fn execute_model_transaction(
+        tool: &ContextTxTool,
+        manifest: ContextViewManifest,
+        transaction: &str,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let arguments = serde_json::json!({ "transaction": transaction }).to_string();
+        CURRENT_CONTEXT_VIEW_MANIFEST
+            .scope(
+                Some(Arc::new(manifest)),
+                CURRENT_CONTEXT_ID.scope(
+                    "shared".to_owned(),
+                    CURRENT_SESSION_ID.scope("active".to_owned(), tool.execute(&arguments)),
+                ),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn context_tx_replay_requires_the_original_model_command_and_view() {
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().join("model-command.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let engine = Arc::new(ContextEngine::new(store, OrchestratorConfig::default()));
+        let tool = ContextTxTool::new(engine.clone());
+        let route = crate::tool::ToolCausalRoute {
+            thread_id: "thread".into(),
+            activation_id: "activation".into(),
+            model_attempt_id: Some("attempt".into()),
+            root_turn_id: "root".into(),
+            trigger_event_id: "trigger".into(),
+            trigger_sequence: 1,
+        };
+        let view = ContextViewManifest::context_wide("shared", 0, 1, [], []);
+        let execute = |route, manifest, transaction| {
+            CURRENT_CAUSAL_ROUTE.scope(
+                Some(route),
+                execute_model_transaction(&tool, manifest, transaction),
+            )
+        };
+        let original = "(context-tx (base-version 0) (create first (fact one)))";
+        let other = "(context-tx (base-version 0) (create second (fact two)))";
+        let receipt = execute(route.clone(), view.clone(), original)
+            .await
+            .unwrap();
+        execute(route.clone(), view.clone(), other)
+            .await
+            .expect_err("disjoint content must not get another commit under the same request");
+        let mut crossed = route.clone();
+        crossed.thread_id = "other".into();
+        execute(crossed, view.clone(), original)
+            .await
+            .expect_err("the same attempt ID is not authority over another Thread");
+        let mut changed = view.clone();
+        changed.event_sequence_upper_bound += 1;
+        execute(route.clone(), changed, original)
+            .await
+            .expect_err("a broader View cannot claim a narrower View's receipt");
+        CURRENT_PRINCIPAL_ID
+            .scope(
+                Some("other".into()),
+                execute(route.clone(), view.clone(), original),
+            )
+            .await
+            .expect_err("a different Principal cannot claim a previous commit");
+        assert_eq!(engine.mind_version("shared").await.unwrap(), 1);
+
+        // A later physical request in the same Activation has its own
+        // command. Replaying either request returns the exact original
+        // receipt, including any automatic rebase, without advancing Mind.
+        let mut retry = route.clone();
+        retry.model_attempt_id = Some("attempt_response_retry_1".into());
+        let second = execute(retry.clone(), view.clone(), other).await.unwrap();
+        assert_eq!(execute(retry, view.clone(), other).await.unwrap(), second);
+        assert_eq!(execute(route, view, original).await.unwrap(), receipt);
+        assert_eq!(engine.mind_version("shared").await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn context_tx_tool_fences_unrouted_observations_at_the_physical_view() {
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().join("view-events.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let engine = Arc::new(ContextEngine::new(
+            Arc::clone(&store) as Arc<dyn EventStore>,
+            OrchestratorConfig::default(),
+        ));
+        let tool = ContextTxTool::new(Arc::clone(&engine));
+        for id in ["event:prior", "event:future", "event:routed"] {
+            store
+                .append(Event::new(
+                    id.to_owned(),
+                    "User".to_owned(),
+                    crate::event::TYPE_USER_MESSAGE.to_owned(),
+                    "chat/user_message".to_owned(),
+                    serde_json::from_value(serde_json::json!({
+                        "context_id": "shared", "session_id": "other-session",
+                        "principal_id": "other-principal", "text": id,
+                    }))
+                    .unwrap(),
+                ))
+                .await
+                .unwrap();
+        }
+        let manifest =
+            ContextViewManifest::context_wide("shared", 0, 1, ["event:routed".to_owned()], []);
+        let claimed = "(context-tx (base-version 0) (protect @e1))";
+        execute_model_transaction(
+            &tool,
+            ContextViewManifest::context_wide("different", 0, 1, [], []),
+            claimed,
+        )
+        .await
+        .expect_err("a manifest from another Context cannot authorize a write");
+        let arguments = serde_json::json!({ "transaction": claimed }).to_string();
+        CURRENT_CONTEXT_VIEW_MANIFEST
+            .scope(
+                None,
+                CURRENT_CONTEXT_ID.scope(
+                    "shared".to_owned(),
+                    CURRENT_SESSION_ID.scope("active".to_owned(), tool.execute(&arguments)),
+                ),
+            )
+            .await
+            .expect_err("a recovered call cannot silently lose its View");
+        for operation in [
+            "(retire @e2)",
+            "(derive forged (from event:future) (result unseen))",
+            "(relate event:prior supersedes @e2)",
+            "(create event:future (fact collision))",
+        ] {
+            execute_model_transaction(
+                &tool,
+                manifest.clone(),
+                &format!("(context-tx (base-version 0) (reason test) (protect @e1) {operation})"),
+            )
+            .await
+            .expect_err("a model cannot mutate or cite an observation outside its physical View");
+            assert_eq!(engine.mind_version("shared").await.unwrap(), 0);
+        }
+        execute_model_transaction(
+            &tool,
+            manifest,
+            "(context-tx (base-version 0) (derive visible (from @e1 @e3) (result known)))",
+        )
+        .await
+        .unwrap();
+        let frame = engine
+            .find_frame("shared", "visible")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.sources, ["event:prior", "event:routed"]);
+        assert_eq!(frame.provenance.source_principal_ids, ["other-principal"]);
+    }
+
+    #[tokio::test]
+    async fn context_tx_tool_cannot_claim_a_newer_mind_than_its_physical_view() {
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().join("view-mind.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let engine = Arc::new(ContextEngine::new(store, OrchestratorConfig::default()));
+        let tool = ContextTxTool::new(Arc::clone(&engine));
+        let manifest = ContextViewManifest::context_wide("shared", 0, 0, [], []);
+        engine
+            .apply_context_transaction(
+                "shared",
+                "other",
+                "(context-tx (base-version 0) (create concurrent (fact new)))",
+            )
+            .await
+            .unwrap();
+        execute_model_transaction(
+            &tool,
+            manifest.clone(),
+            "(context-tx (base-version 1) (revise concurrent (fact overwritten)))",
+        )
+        .await
+        .expect_err("claiming a guessed revision must not bypass MVCC");
+        let disjoint = execute_model_transaction(
+            &tool,
+            manifest,
+            "(context-tx (base-version 0) (create disjoint (fact ok)))",
+        )
+        .await
+        .unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&disjoint).unwrap();
+        let committed = engine
+            .find_event("shared", receipt["transaction_id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(committed.payload["before_version"], 1);
+        assert_eq!(
+            committed.payload.get("context_snapshot_version"),
+            Some(&serde_json::json!(0))
+        );
+        assert_eq!(engine.mind_version("shared").await.unwrap(), 2);
+        let frame = engine
+            .find_frame("shared", "concurrent")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.body, "(fact new)");
     }
 
     #[tokio::test]

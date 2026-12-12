@@ -358,7 +358,7 @@ impl DelegationStore for PostgresStore {
         let row = sqlx::query(&format!(
             r#"UPDATE delegations SET status = $1,
                result_event_id = COALESCE($2, result_event_id), updated_at = $3
-               WHERE id = $4 RETURNING {COLUMNS}"#
+               WHERE id = $4 AND status IN ('queued','running') RETURNING {COLUMNS}"#
         ))
         .bind(status.as_str())
         .bind(result_event_id)
@@ -372,7 +372,7 @@ impl DelegationStore for PostgresStore {
     async fn commit_delegation_result(&self, id: &str, event: &Event) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!(
-            r#"UPDATE delegations SET status = 'completed', result_event_id = $1,
+            r#"UPDATE delegations SET status = $4, result_event_id = $1,
                updated_at = $2
                WHERE id = $3 AND status IN ('queued', 'running')
                RETURNING {COLUMNS}"#
@@ -380,6 +380,7 @@ impl DelegationStore for PostgresStore {
         .bind(&event.id)
         .bind(now_text())
         .bind(id)
+        .bind(DelegationStatus::from_result_event(event).as_str())
         .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = row else {
@@ -441,7 +442,7 @@ impl DelegationStore for PostgresStore {
                 .into());
             }
             let activation = sqlx::query(
-                "SELECT context_id, session_id, root_turn_id FROM thread_activations WHERE id = $1 FOR SHARE",
+                "SELECT context_id, session_id, root_turn_id, generation FROM thread_activations WHERE id = $1 FOR SHARE",
             )
             .bind(return_activation_id)
             .fetch_optional(&mut *tx)
@@ -464,7 +465,13 @@ impl DelegationStore for PostgresStore {
             append_event_in_tx(&mut tx, event).await?;
             let thread_status: String = thread.get("status");
             if !matches!(thread_status.as_str(), "completed" | "failed" | "cancelled") {
-                append_direct_thread_signal_in_tx(&mut tx, event, return_thread_id).await?;
+                super::tx_helpers::append_direct_signal_at_generation(
+                    &mut tx,
+                    event,
+                    return_thread_id,
+                    Some(activation.get("generation")),
+                )
+                .await?;
             }
             tx.commit().await?;
             return Ok(true);

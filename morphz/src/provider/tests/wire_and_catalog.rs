@@ -1267,6 +1267,308 @@ fn responses_authoritative_text_preserves_indices_duplicates_and_tool_lifecycle(
 }
 
 #[test]
+fn chat_tool_identity_cannot_change_after_its_first_delta() {
+    for change in [
+        json!({"index":0,"id":"second","function":{"name":"read"}}),
+        json!({"index":0,"id":"first","function":{"name":"other"}}),
+    ] {
+        let mut accumulator = StreamAccumulator::default();
+        let (stream, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = [
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"read","arguments":"{}"}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[change]},"finish_reason":"tool_calls"}]}),
+        ];
+        let result = events
+            .into_iter()
+            .try_for_each(|event| accumulator.apply_openai_chat(event, &stream))
+            .and_then(|()| accumulator.finish(&stream));
+        assert!(result.is_err(), "accepted a renamed tool: {result:?}");
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_reconcile_only_the_missing_argument_suffix() {
+    let prefix = r#"{ "path":"资料"#;
+    let complete = r#"{ "path":"资料/测试.txt", "n": 1 }"#;
+    let identity = json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"read"});
+    let mut closed = identity.clone();
+    closed["arguments"] = json!(complete);
+    for source in ["arguments.done", "output_item.done", "response.completed"] {
+        let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        let mut events = vec![
+            json!({"type":"response.output_item.added","output_index":0,"item":identity}),
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":prefix}),
+        ];
+        let final_frame = match source {
+            "arguments.done" => {
+                json!({"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_1","arguments":complete})
+            }
+            "output_item.done" => {
+                json!({"type":"response.output_item.done","output_index":0,"item":closed})
+            }
+            _ => {
+                json!({"type":"response.completed","response":{"status":"completed","output":[closed]}})
+            }
+        };
+        events.extend([final_frame.clone(), final_frame]);
+        if source != "response.completed" {
+            events.push(json!({"type":"response.completed","response":{"status":"completed"}}));
+        }
+        for event in events {
+            accumulator.apply_openai_responses(event, &stream).unwrap();
+        }
+        let response = accumulator.finish(&stream).unwrap();
+        assert_eq!(response.tool_calls[0].arguments, complete, "{source}");
+        assert_eq!(response.tool_calls[0].id, "call_1");
+        let mut emitted = String::new();
+        let mut completed = 0;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                ModelStreamEvent::ToolArgumentsDelta { delta, .. } => {
+                    assert_eq!(completed, 0);
+                    emitted.push_str(&delta);
+                }
+                ModelStreamEvent::ToolCallCompleted { .. } => completed += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(emitted, complete, "{source}");
+        assert_eq!(completed, 1, "{source}");
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_reject_crossed_items_and_conflicting_snapshots() {
+    let original = json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"read"});
+    let args = r#"{"id":1}"#;
+    let mut closed = original.clone();
+    closed["arguments"] = json!(args);
+    let mut conflicts = vec![
+        json!({"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_2","arguments":args}),
+        json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_2","delta":" "}),
+        json!({"type":"response.function_call_arguments.done","output_index":0,"arguments":"{\"id\":2}"}),
+        json!({"type":"response.completed","response":{"output":[]}}),
+        json!({"type":"response.completed","response":{"output":[{"type":"message","content":[]}]}}),
+    ];
+    for (field, value) in [
+        ("call_id", "call_2"),
+        ("id", "fc_2"),
+        ("name", "different"),
+        ("arguments", r#"{"id":2}"#),
+        ("status", "incomplete"),
+    ] {
+        let mut conflicting = closed.clone();
+        conflicting[field] = json!(value);
+        conflicts
+            .push(json!({"type":"response.output_item.done","output_index":0,"item":conflicting}));
+        conflicts.push(json!({"type":"response.completed","response":{"output":[conflicting]}}));
+    }
+    for conflict in conflicts {
+        let (stream, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        let events = [
+            json!({"type":"response.output_item.added","output_index":0,"item":original}),
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":args}),
+            conflict.clone(),
+            json!({"type":"response.completed","response":{"status":"completed"}}),
+        ];
+        let result = events
+            .into_iter()
+            .try_for_each(|event| accumulator.apply_openai_responses(event, &stream))
+            .and_then(|()| accumulator.finish(&stream));
+        assert!(
+            result.is_err(),
+            "accepted inconsistent {conflict}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_cannot_appear_after_response_completed() {
+    let call =
+        json!({"type":"function_call","id":"fc","call_id":"c","name":"read","arguments":"{}"});
+    for late in [
+        json!({"type":"response.output_item.done","output_index":0,"item":call}),
+        json!({"type":"response.output_item.added","output_index":0,"item":call}),
+        json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}),
+        json!({"type":"response.function_call_arguments.done","output_index":0,"arguments":"{}"}),
+        json!({"type":"response.completed","response":{"status":"completed","output":[call]}}),
+    ] {
+        let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        accumulator
+            .apply_openai_responses(
+                json!({"type":"response.completed","response":{"status":"completed","output":[]}}),
+                &stream,
+            )
+            .unwrap();
+        let result = accumulator
+            .apply_openai_responses(late.clone(), &stream)
+            .and_then(|()| accumulator.finish(&stream));
+        assert!(result.is_err(), "accepted late tool {late}: {result:?}");
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
+                event,
+                ModelStreamEvent::ToolCallStarted { .. }
+                    | ModelStreamEvent::ToolCallCompleted { .. }
+            ))
+        );
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_cannot_share_an_output_index_with_another_kind() {
+    let tool = json!({"type":"function_call","id":"fc","call_id":"c","name":"read"});
+    for other in [
+        json!({"type":"message","id":"m","content":[{"type":"output_text","text":"done"}]}),
+        json!({"type":"reasoning","id":"r","summary":[]}),
+    ] {
+        for tool_first in [true, false] {
+            let (first, last) = if tool_first {
+                (&tool, &other)
+            } else {
+                (&other, &tool)
+            };
+            let events = [
+                json!({"type":"response.output_item.added","output_index":0,"item":first}),
+                json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{}"}),
+                json!({"type":"response.output_item.done","output_index":0,"item":last}),
+                json!({"type":"response.completed","response":{"status":"completed"}}),
+            ];
+            let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut accumulator = StreamAccumulator::default();
+            let result = events
+                .into_iter()
+                .try_for_each(|event| accumulator.apply_openai_responses(event, &stream))
+                .and_then(|()| accumulator.finish(&stream));
+            assert!(result.is_err(), "accepted crossed items: {result:?}");
+            assert!(!std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|event| matches!(event, ModelStreamEvent::ToolCallCompleted { .. })));
+        }
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_do_not_complete_on_truncation_or_after_done_rewrites() {
+    for tail in [
+        json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}),
+        json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":" "}),
+        json!({"type":"response.function_call_arguments.done","output_index":0,"arguments":"{} "}),
+    ] {
+        let mut accumulator = StreamAccumulator::default();
+        let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = [
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"read"}}),
+            json!({"type":"response.function_call_arguments.done","output_index":0,"arguments":"{}"}),
+            tail.clone(),
+        ];
+        let result = events
+            .into_iter()
+            .try_for_each(|event| accumulator.apply_openai_responses(event, &stream))
+            .and_then(|()| accumulator.finish(&stream));
+        let error = result.unwrap_err();
+        assert!(error.is::<ModelFailure>(), "untyped error: {error}");
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|event| matches!(event, ModelStreamEvent::ToolCallCompleted { .. })),
+            "{tail}"
+        );
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_keep_item_id_distinct_from_late_call_identity() {
+    for call_at_end in [true, false] {
+        let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        let mut item = json!({"type":"function_call","id":"fc_1","name":"read"});
+        accumulator
+            .apply_openai_responses(
+                json!({"type":"response.output_item.added","output_index":0,"item":item}),
+                &stream,
+            )
+            .unwrap();
+        accumulator
+            .apply_openai_responses(
+                json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"{}"}),
+                &stream,
+            )
+            .unwrap();
+        if call_at_end {
+            item["call_id"] = json!("call_1");
+        }
+        item["arguments"] = json!("{}");
+        accumulator
+            .apply_openai_responses(
+                json!({"type":"response.completed","response":{"status":"completed","output":[item]}}),
+                &stream,
+            )
+            .unwrap();
+        let response = accumulator.finish(&stream).unwrap();
+        let expected = if call_at_end { "call_1" } else { "fc_1" };
+        assert_eq!(response.tool_calls[0].id, expected);
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    ModelStreamEvent::ToolCallStarted { id, .. },
+                    ModelStreamEvent::ToolArgumentsDelta { delta, .. },
+                    ModelStreamEvent::ToolCallCompleted { .. },
+                ] if id == expected && delta == "{}"
+            ),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_keep_normal_previews_immediate() {
+    let mut accumulator = StreamAccumulator::default();
+    let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    accumulator.apply_openai_responses(
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc","call_id":"call","name":"read"}}),
+        &stream,
+    ).unwrap();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ModelStreamEvent::ToolCallStarted { index: 1, id, name } if id == "call" && name == "read"
+    ));
+    accumulator.apply_openai_responses(
+        json!({"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc","delta":"{"}),
+        &stream,
+    ).unwrap();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ModelStreamEvent::ToolArgumentsDelta { index: 1, delta } if delta == "{"
+    ));
+}
+
+#[test]
+fn responses_authoritative_tools_reject_unfinished_items_even_inside_completed_json() {
+    let call = json!({"type":"function_call","call_id":"call","name":"read","arguments":"{}","status":"incomplete"});
+    let actual = parse_openai_responses_response(json!({"status":"completed","output":[call]}));
+    assert!(actual.is_err(), "{actual:?}");
+
+    let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut accumulator = StreamAccumulator::default();
+    for event in [
+        json!({"type":"response.output_item.done","output_index":0,"item":call}),
+        json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[call]}}),
+    ] {
+        accumulator.apply_openai_responses(event, &stream).unwrap();
+    }
+    let error = accumulator.finish(&stream).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<ModelFailure>().unwrap().kind,
+        ModelFailureKind::OutputLimit
+    );
+    assert!(!std::iter::from_fn(|| rx.try_recv().ok())
+        .any(|event| matches!(event, ModelStreamEvent::ToolCallCompleted { .. })));
+}
+
+#[test]
 fn responses_authoritative_text_preserves_unindexed_compatibility_and_equal_text() {
     for prefix in ["\"准备完成。", "\"准备完成。\""] {
         let mut accumulator = StreamAccumulator::default();

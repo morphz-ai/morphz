@@ -553,11 +553,10 @@ impl Orchestrator {
     /// parent can occupy the last EventBus permit even after it releases its
     /// Activation admission slot. Event payload flags and approval state do
     /// not determine this lane: only the owning durable Thread does.
-    pub(in crate::orchestrator::orchestrator) async fn dispatch_recovered_activation(
+    async fn recovery_uses_child_handoff(
         &self,
         activation: &ThreadActivationRecord,
-        trigger: Event,
-    ) -> Result<(), DynError> {
+    ) -> Result<bool, DynError> {
         let thread = self
             .context_engine
             .session_store()
@@ -565,7 +564,15 @@ impl Orchestrator {
             .get_thread_by_root(&activation.root_turn_id)
             .await?
             .ok_or("Activation recovery is missing its durable Thread")?;
-        let child = plan_children::recovery_uses_child_handoff(activation, &thread)?;
+        plan_children::recovery_uses_child_handoff(activation, &thread)
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn dispatch_recovered_activation(
+        &self,
+        activation: &ThreadActivationRecord,
+        trigger: Event,
+    ) -> Result<(), DynError> {
+        let child = self.recovery_uses_child_handoff(activation).await?;
         dispatch_persisted_tool_handoff(self.bus.as_ref(), trigger, child).await
     }
 
@@ -613,17 +620,23 @@ impl Orchestrator {
                 );
                 continue;
             };
+            // A restored row is skipped on every subsequent refill. Finish
+            // the fallible reads before reserving a local position: there is
+            // no handler yet whose cancellation could release it on error.
+            let resuming_approval = session_store
+                .get_thread_activation_approval_wait(&activation.id)
+                .await?
+                .is_some();
+            let child = self.recovery_uses_child_handoff(&activation).await?;
             match self
                 .activation_admission
                 .restore_queued(activation_admission_key_for_class(&activation, class))?
             {
                 RestoreQueuedOutcome::Restored => {
                     let mut trigger = trigger;
-                    if session_store
-                        .get_thread_activation_approval_wait(&activation.id)
-                        .await?
-                        .is_some()
-                    {
+                    // A full admission window drops the in-memory recovery flags.
+                    // A frozen Context means this Activation had already run.
+                    if resuming_approval || activation.context_snapshot_version.is_some() {
                         trigger
                             .payload
                             .insert("runtime_force_evaluation".to_string(), json!(true));
@@ -632,8 +645,7 @@ impl Orchestrator {
                             json!(&activation.id),
                         );
                     }
-                    self.dispatch_recovered_activation(&activation, trigger)
-                        .await?;
+                    dispatch_persisted_tool_handoff(self.bus.as_ref(), trigger, child).await?;
                     dispatched = dispatched.saturating_add(1);
                 }
                 RestoreQueuedOutcome::AlreadyTracked | RestoreQueuedOutcome::DeferredWindowFull => {
@@ -737,6 +749,7 @@ impl Orchestrator {
                         let mut trigger = trigger;
                         if events.contains_key(&format!("call_{}", activation.id))
                             || events.contains_key(&format!("call_{}_final", activation.id))
+                            || activation.context_snapshot_version.is_some()
                             || session_store
                                 .get_thread_activation_approval_wait(&activation.id)
                                 .await?
@@ -761,6 +774,10 @@ impl Orchestrator {
                             }
                             ThreadActivationStatus::Running => {
                                 if recovery_owns_activation {
+                                    // A failed route read must leave the Running recovery
+                                    // boundary intact, including its forced redispatch.
+                                    let child =
+                                        self.recovery_uses_child_handoff(&activation).await?;
                                     tracing::warn!(
                                         activation_id = %activation.id,
                                         claimed_by = ?activation.claimed_by,
@@ -780,13 +797,17 @@ impl Orchestrator {
                                         .await?
                                     {
                                         ThreadActivationMutation::Updated(queued) => {
-                                            self.cancel_activation_lease(&activation.id).await?;
+                                            // A peer may already have claimed this row and armed
+                                            // its newer lease under the same timer ID. The old
+                                            // timer checks status and revision on dispatch.
                                             if self.activation_admission.restore_queued(
                                                 activation_admission_key(&queued, &trigger),
                                             )? == RestoreQueuedOutcome::Restored
                                             {
-                                                self.dispatch_recovered_activation(
-                                                    &queued, trigger,
+                                                dispatch_persisted_tool_handoff(
+                                                    self.bus.as_ref(),
+                                                    trigger,
+                                                    child,
                                                 )
                                                 .await?;
                                             }
@@ -1202,7 +1223,13 @@ impl Orchestrator {
         self.store
             .append_to_thread(event.clone(), &route.thread_id)
             .await?;
-        self.bus.dispatch_persisted(event).await?;
+        if session_store
+            .thread_signal_for_event(&thread.context_id, &event.id)
+            .await?
+            .is_some_and(|signal| signal.status != crate::memory::ThreadSignalStatus::Acknowledged)
+        {
+            self.bus.dispatch_persisted(event).await?;
+        }
         Ok(())
     }
 
@@ -1282,7 +1309,12 @@ impl Orchestrator {
                     )
                     .into());
                 }
-                if thread.lifecycle.is_terminal() {
+                if thread.lifecycle.is_terminal()
+                    || session_store
+                        .get_thread_activation(&route.activation_id)
+                        .await?
+                        .is_none_or(|parent| parent.generation != thread.generation)
+                {
                     continue;
                 }
                 let recovery_event_id =
@@ -1339,14 +1371,13 @@ impl Orchestrator {
     ) -> Result<(), DynError> {
         if let Some(thread) = self.delegation_task_thread(&delegation).await? {
             if !thread.lifecycle.is_terminal()
-                && session_store
-                    .list_thread_activations_by_root(
+                && !session_store
+                    .recovery_owned_threads(
                         &delegation.child_context_id,
-                        &thread.root_turn_id,
+                        std::slice::from_ref(&thread.id),
                     )
                     .await?
-                    .iter()
-                    .any(|activation| !activation.status.is_terminal())
+                    .is_empty()
             {
                 return Ok(());
             }
@@ -1389,10 +1420,7 @@ impl Orchestrator {
         }
 
         let failure_id = new_publication_event_id("delegation_recovery_failed")?;
-        session_store
-            .update_delegation_status(&delegation.id, DelegationStatus::Failed, Some(&failure_id))
-            .await?;
-        let mut failure_event = Event::new(
+        let failure_event = Event::new(
             failure_id,
             "System-Delegation".to_string(),
             TYPE_TOOL_OUTPUT.to_string(),
@@ -1422,13 +1450,7 @@ impl Orchestrator {
             .into_iter()
             .collect(),
         );
-        if let Some(principal_id) = &delegation.initiating_principal_id {
-            failure_event
-                .payload
-                .insert("principal_id".to_string(), json!(principal_id));
-        }
-        let return_route = self.delegation_return_route(&delegation).await?;
-        self.publish_delegation_return_event(failure_event, return_route.as_ref())
+        self.commit_delegation_return(&delegation, failure_event)
             .await?;
         Ok(())
     }
@@ -1437,8 +1459,9 @@ impl Orchestrator {
         &self,
         event: Event,
     ) -> Result<(), DynError> {
-        if let Err(error) = self.start_delegation(&event).await {
-            let return_route = attached_delegation_return_route(&event).ok().flatten();
+        let mut created = None;
+        if let Err(error) = self.start_delegation_tracked(&event, &mut created).await {
+            let return_route = attached_delegation_return_route(&event)?;
             let Some(parent_context_id) = event
                 .payload
                 .get("parent_context_id")
@@ -1458,38 +1481,6 @@ impl Orchestrator {
                 .get("delegation_id")
                 .and_then(|value| value.as_str())
                 .unwrap_or("unknown-delegation");
-            if let Some(session_store) = self.context_engine.session_store() {
-                if session_store.get_delegation(delegation_id).await?.is_some() {
-                    session_store
-                        .update_delegation_status(
-                            delegation_id,
-                            DelegationStatus::Failed,
-                            Some(&event.id),
-                        )
-                        .await?;
-                }
-                if let Some(child_session_id) = event
-                    .payload
-                    .get("child_session_id")
-                    .and_then(|value| value.as_str())
-                {
-                    let _ = session_store
-                        .update_session(
-                            child_session_id,
-                            SessionUpdate {
-                                title: None,
-                                status: Some(SessionStatus::Archived),
-                                model_alias: None,
-                                reasoning_effort: None,
-                                permission_mode: None,
-                                sandbox_mode: None,
-                                default_target_id: None,
-                                ..Default::default()
-                            },
-                        )
-                        .await?;
-                }
-            }
             let failure = Event::new(
                 new_publication_event_id("delegation_failed")?,
                 "System-Delegation".to_string(),
@@ -1515,15 +1506,47 @@ impl Orchestrator {
                 .into_iter()
                 .collect(),
             );
-            self.publish_delegation_return_event(failure, return_route.as_ref())
-                .await?;
+            if let Some(record) = created {
+                if self.commit_delegation_return(&record, failure).await? {
+                    if let Some(store) = self.context_engine.session_store() {
+                        store
+                            .update_session(
+                                &record.child_session_id,
+                                SessionUpdate {
+                                    status: Some(SessionStatus::Archived),
+                                    ..Default::default()
+                                },
+                            )
+                            .await?;
+                    }
+                }
+            } else {
+                // A competing starter can own the scaffold. Never archive
+                // another request's child or publish a second return for it.
+                if let Some(store) = self.context_engine.session_store() {
+                    if store.get_delegation(delegation_id).await?.is_some() {
+                        return Err(error);
+                    }
+                }
+                self.publish_delegation_return_event(failure, return_route.as_ref())
+                    .await?;
+            }
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(in crate::orchestrator::orchestrator) async fn start_delegation(
         &self,
         event: &Event,
+    ) -> Result<(), DynError> {
+        self.start_delegation_tracked(event, &mut None).await
+    }
+
+    async fn start_delegation_tracked(
+        &self,
+        event: &Event,
+        created: &mut Option<crate::memory::DelegationRecord>,
     ) -> Result<(), DynError> {
         // Limit checks and record creation form one Runtime-local critical section so concurrent
         // delegate requests cannot all observe the same stale capacity.
@@ -1550,6 +1573,19 @@ impl Orchestrator {
             .context_engine
             .session_store()
             .ok_or("delegate requires a persistent SessionStore")?;
+        if let Some(existing) = session_store.get_delegation(&delegation_id).await? {
+            if existing.parent_context_id == parent_context_id
+                && existing.parent_session_id == parent_session_id
+                && existing.child_context_id == child_context_id
+                && existing.child_session_id == child_session_id
+                && existing.task == task
+                && existing.context_scope == context_scope
+                && existing.success_when == success_when
+            {
+                return Ok(());
+            }
+            return Err(format!("Delegation '{delegation_id}' request identity conflict").into());
+        }
         if initiating_principal_id.is_none() {
             initiating_principal_id = match event
                 .payload
@@ -1727,39 +1763,41 @@ impl Orchestrator {
         // Seed/import remains a later semantic operation; if it fails, the
         // existing error path can now mark an actual Delegation failed and
         // archive its actual child Session.
-        session_store
-            .create_delegation_scaffold(
-                NewCognitiveContext {
-                    id: child_context_id.clone(),
-                    agent_id: parent.agent_id.clone(),
-                    title: format!("Delegation {}", delegation_id),
-                },
-                NewSession {
-                    id: child_session_id.clone(),
-                    agent_id: parent.agent_id.clone(),
-                    context_id: child_context_id.clone(),
-                    parent_session_id: None,
-                    title: format!("Sub Agent for {}", parent_session_id),
-                    mount_kind: if context_scope == "blank" {
-                        SessionMountKind::NewBlankContext
-                    } else {
-                        SessionMountKind::DelegationProjection
+        *created = Some(
+            session_store
+                .create_delegation_scaffold(
+                    NewCognitiveContext {
+                        id: child_context_id.clone(),
+                        agent_id: parent.agent_id.clone(),
+                        title: format!("Delegation {}", delegation_id),
                     },
-                },
-                NewDelegation {
-                    id: delegation_id.clone(),
-                    agent_id: parent.agent_id.clone(),
-                    parent_context_id: parent_context_id.clone(),
-                    parent_session_id: parent_session_id.clone(),
-                    child_context_id: child_context_id.clone(),
-                    child_session_id: child_session_id.clone(),
-                    initiating_principal_id: initiating_principal_id.clone(),
-                    task: task.clone(),
-                    success_when: success_when.clone(),
-                    context_scope: context_scope.clone(),
-                },
-            )
-            .await?;
+                    NewSession {
+                        id: child_session_id.clone(),
+                        agent_id: parent.agent_id.clone(),
+                        context_id: child_context_id.clone(),
+                        parent_session_id: None,
+                        title: format!("Sub Agent for {}", parent_session_id),
+                        mount_kind: if context_scope == "blank" {
+                            SessionMountKind::NewBlankContext
+                        } else {
+                            SessionMountKind::DelegationProjection
+                        },
+                    },
+                    NewDelegation {
+                        id: delegation_id.clone(),
+                        agent_id: parent.agent_id.clone(),
+                        parent_context_id: parent_context_id.clone(),
+                        parent_session_id: parent_session_id.clone(),
+                        child_context_id: child_context_id.clone(),
+                        child_session_id: child_session_id.clone(),
+                        initiating_principal_id: initiating_principal_id.clone(),
+                        task: task.clone(),
+                        success_when: success_when.clone(),
+                        context_scope: context_scope.clone(),
+                    },
+                )
+                .await?,
+        );
         // A delegated Sub Agent is a new cognitive Session, but it executes
         // inside the parent's physical permission boundary. Persist and
         // project the exact parent override before the child's first
@@ -1840,9 +1878,14 @@ impl Orchestrator {
                 "Created a bounded cognitive snapshot for the Sub Agent from the parent Session active Projection"
             );
         }
-        session_store
+        if session_store
             .update_delegation_status(&delegation_id, DelegationStatus::Running, None)
-            .await?;
+            .await?
+            .is_none()
+        {
+            // Cancellation may have won while importing the parent's view.
+            return Ok(());
+        }
         self.register_session_context(&child_session_id, &child_context_id);
         let mut start_payload = vec![
             ("model_alias".to_string(), json!(model_selection.model)),
@@ -2082,11 +2125,23 @@ impl Orchestrator {
         let Some(thread) = self.delegation_task_thread(&delegation).await? else {
             return Ok(false);
         };
-        if event.event_type != TYPE_AGENT_CALL
-            || !matches!(
+        let original_result = event.event_type == TYPE_AGENT_CALL
+            && matches!(
                 event.topic.as_str(),
                 "chat/reply" | "chat/no_reply" | "runtime/thread_result"
-            )
+            );
+        let operator_cancel = event.event_type == "runtime_control"
+            && event.topic == "runtime/thread_cancelled"
+            && thread.lifecycle == ThreadLifecycle::Cancelled
+            // Operator cancellation records the old generation's outcome,
+            // then advances the Thread generation in the same transaction.
+            && event
+                .payload
+                .get("thread_generation")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|generation| generation.checked_add(1))
+                == Some(thread.generation);
+        if !(original_result || operator_cancel)
             || event
                 .payload
                 .get("context_id")
@@ -2118,8 +2173,13 @@ impl Orchestrator {
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string();
-        let return_route = self.delegation_return_route(&delegation).await?;
-        let mut result_payload = vec![
+        let tool_status = match thread.lifecycle {
+            ThreadLifecycle::Completed => "success",
+            ThreadLifecycle::Failed => "error",
+            ThreadLifecycle::Cancelled => "cancelled",
+            ThreadLifecycle::Open => return Ok(false),
+        };
+        let result_payload = vec![
             (
                 "context_id".to_string(),
                 json!(delegation.parent_context_id),
@@ -2139,13 +2199,13 @@ impl Orchestrator {
             ),
             ("source_event_id".to_string(), json!(event.id)),
             ("tool_name".to_string(), json!("delegate")),
-            ("tool_status".to_string(), json!("success")),
+            ("tool_status".to_string(), json!(tool_status)),
             ("output_empty".to_string(), json!(result.trim().is_empty())),
             (
                 "text".to_string(),
                 json!(json!({
                     "delegation_id": delegation.id,
-                    "status": "completed",
+                    "status": thread.lifecycle.as_str(),
                     "subagent_session_id": delegation.child_session_id,
                     "result_event_id": event.id,
                     "result": result,
@@ -2154,46 +2214,387 @@ impl Orchestrator {
                 .to_string()),
             ),
         ];
-        if let Some(principal_id) = &delegation.initiating_principal_id {
-            result_payload.push(("principal_id".to_string(), json!(principal_id)));
-        }
-        let mut result_payload = result_payload.into_iter().collect();
-        if let Some(route) = return_route.as_ref() {
-            route.apply(&mut result_payload);
-            if let Some(parent) = session_store.get_thread(&route.thread_id).await? {
-                crate::memory::stamp_thread_event_visibility(&mut result_payload, &parent);
-                if !parent.response_annotations.is_off() {
-                    result_payload.insert(
-                        "response_annotations".to_string(),
-                        json!(parent.response_annotations),
-                    );
-                    result_payload
-                        .insert("thread_generation".to_string(), json!(parent.generation));
-                }
-            }
-        }
         let result_event = Event::new(
             new_publication_event_id("delegation_result")?,
             format!("Sub-Agent-{}", delegation.child_session_id),
             TYPE_TOOL_OUTPUT.to_string(),
             "chat/tool_output".to_string(),
-            result_payload,
+            result_payload.into_iter().collect(),
         );
-        if session_store
+        self.commit_delegation_return(&delegation, result_event)
+            .await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn commit_delegation_return(
+        &self,
+        delegation: &crate::memory::DelegationRecord,
+        mut result_event: Event,
+    ) -> Result<bool, DynError> {
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("delegate requires a persistent SessionStore")?;
+        let return_route = self.delegation_return_route(delegation).await?;
+        let result_payload = &mut result_event.payload;
+        if let Some(principal_id) = &delegation.initiating_principal_id {
+            result_payload.insert("principal_id".to_string(), json!(principal_id));
+        }
+        let return_generation = if let Some(route) = return_route.as_ref() {
+            route.apply(result_payload);
+            let generation = session_store
+                .get_thread_activation(&route.activation_id)
+                .await?
+                .ok_or("Attached Delegation return Activation does not exist")?
+                .generation;
+            if let Some(parent) = session_store.get_thread(&route.thread_id).await? {
+                crate::memory::stamp_thread_event_visibility(result_payload, &parent);
+                if !parent.response_annotations.is_off() {
+                    result_payload.insert(
+                        "response_annotations".to_string(),
+                        json!(parent.response_annotations),
+                    );
+                    result_payload.insert("thread_generation".to_string(), json!(generation));
+                }
+            }
+            Some(generation)
+        } else {
+            None
+        };
+        if !session_store
             .commit_delegation_result(&delegation.id, &result_event)
             .await?
         {
-            let should_dispatch = match return_route.as_ref() {
-                Some(route) => session_store
-                    .get_thread(&route.thread_id)
-                    .await?
-                    .is_some_and(|thread| !thread.lifecycle.is_terminal()),
-                None => true,
-            };
-            if should_dispatch {
-                self.bus.dispatch_persisted(result_event).await?;
-            }
+            return Ok(false);
+        }
+        let should_dispatch = match return_route.as_ref() {
+            Some(route) => session_store
+                .get_thread(&route.thread_id)
+                .await?
+                .is_some_and(|thread| {
+                    !thread.lifecycle.is_terminal() && Some(thread.generation) == return_generation
+                }),
+            None => true,
+        };
+        if should_dispatch {
+            self.bus.dispatch_persisted(result_event).await?;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod activation_recovery_tests {
+    use super::super::tests::*;
+
+    fn worker(store: &Arc<SqliteStore>, timers: Arc<SqliteStore>) -> Arc<Orchestrator> {
+        let config = OrchestratorConfig::default();
+        let context = ContextEngine::new(store.clone(), config.clone())
+            .with_session_store(store.clone())
+            .with_worker_coordination_mode(WorkerCoordinationMode::SharedLeases);
+        Orchestrator::new_test_with_context_engine(
+            Arc::new(InMemoryEventBus::new()),
+            store.clone(),
+            Some(store.clone()),
+            store.clone(),
+            Arc::new(NeverCalledClient),
+            Arc::new(Registry::new()),
+            config,
+            Arc::new(context),
+            Arc::new(TimerEngine::new(timers)),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn startup_requeue_cannot_cancel_the_replacement_lease() {
+        let (directory, store, _, row) =
+            group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        // Pause only the recovering worker's timer I/O. Its Activation CAS
+        // and a peer's claim and new timer use the same file via another pool.
+        let timers = Arc::new(
+            SqliteStore::new_with_config(
+                directory.path().join("group-scope.db").to_str().unwrap(),
+                &crate::config::SqliteStorageConfig {
+                    max_connections: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let blocked = timers.pool().acquire().await.unwrap();
+        let recovering = worker(&store, timers.clone());
+        let peer = worker(&store, store.clone());
+        assert!(matches!(
+            store
+                .update_thread_activation(
+                    &row.id,
+                    row.revision,
+                    ThreadActivationStatus::Running,
+                    Some("exited"),
+                    Some(Utc::now() - chrono::Duration::seconds(1)),
+                    None,
+                )
+                .await
+                .unwrap(),
+            ThreadActivationMutation::Updated(_)
+        ));
+        let startup = tokio::spawn(async move { recovering.recover_thread_activations().await });
+        let queued = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let current = store.get_thread_activation(&row.id).await.unwrap().unwrap();
+                if current.status == ThreadActivationStatus::Queued {
+                    break current;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("startup did not requeue expired work");
+        let ThreadActivationMutation::Updated(owner) = store
+            .update_thread_activation(
+                &row.id,
+                queued.revision,
+                ThreadActivationStatus::Running,
+                Some(&peer.runtime_claimant_id),
+                Some(Utc::now() + chrono::Duration::minutes(1)),
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("peer lost the queued claim");
+        };
+        peer.arm_activation_lease(&owner).await.unwrap();
+        drop(blocked);
+        startup.await.unwrap().unwrap();
+        let timer = store
+            .get_runtime_timer(&activation_lease_timer_id(&row.id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(timer.generation, owner.revision);
+        assert_eq!(timer.status, RuntimeTimerStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn live_lease_retry_dispatches_once_after_handoff_repair() {
+        assert_lease_retry_after_handoff_repair(false).await;
+    }
+
+    #[tokio::test]
+    async fn startup_lease_retry_preserves_recovery_after_handoff_repair() {
+        assert_lease_retry_after_handoff_repair(true).await;
+    }
+
+    async fn assert_lease_retry_after_handoff_repair(startup: bool) {
+        let (_dir, store, _, row) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        let recovery = worker(&store, store.clone());
+        let ThreadActivationMutation::Updated(running) = store
+            .update_thread_activation(
+                &row.id,
+                row.revision,
+                ThreadActivationStatus::Running,
+                Some("exited"),
+                Some(Utc::now() - chrono::Duration::seconds(1)),
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected an expired lease");
+        };
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        recovery.bus.subscribe(
+            "*".into(),
+            Arc::new(move |event| {
+                if event.id == "group-trigger" {
+                    sent.send(event).unwrap();
+                }
+                Box::pin(async { Ok(()) })
+            }),
+        );
+        let timer_id = activation_lease_timer_id(&row.id);
+        let wait_for_timer = async |status| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let timer = store.get_runtime_timer(&timer_id).await.unwrap().unwrap();
+                    if timer.status == status
+                        && (status == RuntimeTimerStatus::Fired || timer.last_error.is_some())
+                    {
+                        break timer;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap()
+        };
+        sqlx::query("UPDATE threads SET executor_kind='plan_infer' WHERE id='group-owner'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let error = if startup {
+            recovery
+                .recover_thread_activations()
+                .await
+                .unwrap_err()
+                .to_string()
+        } else {
+            recovery.arm_activation_lease(&running).await.unwrap();
+            wait_for_timer(RuntimeTimerStatus::Pending)
+                .await
+                .last_error
+                .unwrap()
+        };
+        assert!(
+            error.contains("missing its parent Plan identity"),
+            "{error}"
+        );
+        assert!(received.try_recv().is_err());
+        sqlx::query("UPDATE threads SET executor_kind='self' WHERE id='group-owner'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        if startup {
+            recovery.recover_thread_activations().await.unwrap();
+        } else {
+            wait_for_timer(RuntimeTimerStatus::Fired).await;
+        }
+        recovery.refill_activation_admission_queue().await.unwrap();
+        let trigger = received
+            .try_recv()
+            .expect("expired activation stranded after retry");
+        assert_eq!(
+            trigger.payload.get("runtime_recovery_activation_id"),
+            Some(&json!(row.id))
+        );
+        assert_eq!(
+            trigger.payload.get("runtime_force_evaluation"),
+            Some(&json!(true))
+        );
+        assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn refill_preserves_recovery_for_a_previously_running_activation() {
+        let (_dir, store, _, row) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        let recovery = worker(&store, store.clone());
+        let ThreadActivationMutation::Updated(running) = store
+            .update_thread_activation(
+                &row.id,
+                row.revision,
+                ThreadActivationStatus::Running,
+                Some("exited"),
+                Some(Utc::now() - chrono::Duration::seconds(1)),
+                Some(12),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expired claim")
+        };
+        // The admission window was full when recovery requeued this row.
+        // The next refill sees only the durable row, not the redispatch flags.
+        let ThreadActivationMutation::Updated(queued) = store
+            .update_thread_activation(
+                &row.id,
+                running.revision,
+                ThreadActivationStatus::Queued,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("requeue")
+        };
+        assert_eq!(queued.context_snapshot_version, Some(12));
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        recovery.bus.subscribe(
+            "*".into(),
+            Arc::new(move |event| {
+                if event.id == "group-trigger" {
+                    sent.send(event).unwrap();
+                }
+                Box::pin(async { Ok(()) })
+            }),
+        );
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            1
+        );
+        let trigger = received.try_recv().unwrap();
+        assert_eq!(
+            trigger.payload.get("runtime_recovery_activation_id"),
+            Some(&json!(row.id))
+        );
+        assert_eq!(
+            trigger.payload.get("runtime_force_evaluation"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn refill_retries_after_an_approval_read_fails() {
+        // SQLite rewrites the candidate view to the temporary table name.
+        // Only the subsequent exact checkpoint read loses its source.
+        assert_refill_retries(
+            "ALTER TABLE activation_approval_infer_waits RENAME TO hidden_infer_waits",
+            "activation_approval_infer_waits",
+            "ALTER TABLE hidden_infer_waits RENAME TO activation_approval_infer_waits",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn refill_retries_after_the_durable_handoff_route_is_repaired() {
+        assert_refill_retries(
+            "UPDATE threads SET executor_kind='plan_infer' WHERE id='group-owner'",
+            "missing its parent Plan identity",
+            "UPDATE threads SET executor_kind='self' WHERE id='group-owner'",
+        )
+        .await;
+    }
+
+    async fn assert_refill_retries(fault: &str, expected: &str, repair: &str) {
+        let (_dir, store, _, row) = group_wait_scope_fixture(ResponseAnnotationProtocol::Off).await;
+        let recovery = worker(&store, store.clone());
+        let dispatched = Arc::new(AtomicUsize::new(0));
+        recovery.bus.subscribe("*".into(), {
+            let dispatched = dispatched.clone();
+            Arc::new(move |event| {
+                if event.id == "group-trigger" {
+                    dispatched.fetch_add(1, Ordering::SeqCst);
+                }
+                Box::pin(async { Ok(()) })
+            })
+        });
+        sqlx::query(fault).execute(store.pool()).await.unwrap();
+        let error = recovery
+            .refill_activation_admission_queue()
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        sqlx::query(repair).execute(store.pool()).await.unwrap();
+        assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            1,
+            "a failed refill stranded {} in the local window",
+            row.id
+        );
+        assert_eq!(
+            recovery.refill_activation_admission_queue().await.unwrap(),
+            0
+        );
+        assert_eq!(dispatched.load(Ordering::SeqCst), 1);
     }
 }

@@ -456,6 +456,255 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn delegation_scaffold_returns_the_committed_receipt_without_an_extra_pool_checkout() {
+    let f = Fixture::new().await;
+    let writer = SqliteStore::new_with_config(
+        f._directory.path().join("delegation.db").to_str().unwrap(),
+        &crate::config::SqliteStorageConfig {
+            max_connections: 1,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // Allow this transaction to commit, but reject any subsequent checkout.
+    // A lost receipt here strands a queued child: a replay sees an existing
+    // scaffold and cannot safely start another copy of the task.
+    let pool = writer.pool().clone();
+    let mut connection = pool.acquire().await.unwrap();
+    connection
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_commit_hook(move || {
+            drop(pool.close());
+            true
+        });
+    drop(connection);
+    let receipt = writer
+        .create_delegation_scaffold(
+            NewCognitiveContext {
+                id: "next-context".into(),
+                agent_id: "agent".into(),
+                title: "Next".into(),
+            },
+            NewSession {
+                id: "next-session".into(),
+                agent_id: "agent".into(),
+                context_id: "next-context".into(),
+                parent_session_id: None,
+                title: "Next".into(),
+                mount_kind: SessionMountKind::DelegationProjection,
+            },
+            NewDelegation {
+                id: "delegation_next".into(),
+                agent_id: "agent".into(),
+                parent_context_id: "parent-context".into(),
+                parent_session_id: "parent-session".into(),
+                child_context_id: "next-context".into(),
+                child_session_id: "next-session".into(),
+                initiating_principal_id: None,
+                task: "Next task".into(),
+                success_when: None,
+                context_scope: "blank".into(),
+            },
+        )
+        .await;
+    assert!(writer.pool().is_closed());
+    let stored = f
+        .store
+        .get_delegation("delegation_next")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, DelegationStatus::Queued);
+    let receipt = receipt.expect("a committed scaffold must return its own receipt");
+    assert_eq!(receipt.id, stored.id);
+    assert_eq!(receipt.status, stored.status);
+    assert_eq!(receipt.created_at, stored.created_at);
+}
+
+async fn attached_parent(
+    f: &Fixture,
+    supersede: bool,
+) -> (ThreadRecord, ThreadActivationRecord, Event) {
+    let delegation = f.delegation().await;
+    let parent = f
+        .store
+        .ensure_thread(NewThread {
+            id: "parent-thread".into(),
+            root_turn_id: "parent-root".into(),
+            agent_id: delegation.agent_id.clone(),
+            context_id: delegation.parent_context_id.clone(),
+            session_id: delegation.parent_session_id.clone(),
+            initiating_principal_id: None,
+            kind: ThreadKind::Execution,
+            executor_kind: "self".into(),
+            executor_id: None,
+            target_id: None,
+            model_alias: None,
+            reasoning_effort: None,
+            response_annotations: crate::response_annotations::Protocol::On,
+            supervision: ThreadSupervision::runtime("test"),
+        })
+        .await
+        .unwrap();
+    let activation = f
+        .store
+        .ensure_thread_activation(NewThreadActivation {
+            id: "parent-activation".into(),
+            root_turn_id: parent.root_turn_id.clone(),
+            agent_id: parent.agent_id.clone(),
+            context_id: parent.context_id.clone(),
+            session_id: parent.session_id.clone(),
+            initiating_principal_id: None,
+            trigger_event_id: "parent-trigger".into(),
+            trigger_sequence: 1,
+            trigger_kind: "chat/schedule_due".into(),
+            parent_activation_id: None,
+        })
+        .await
+        .unwrap();
+    let request = Event::new(
+        "delegate_request_test".into(),
+        "Parent-Agent".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/delegate".into(),
+        json!({
+            "context_id":parent.context_id, "session_id":parent.session_id,
+            "parent_context_id":parent.context_id, "parent_session_id":parent.session_id,
+            "mode":"attached", "delegation_id":delegation.id,
+            "thread_id":parent.id, "root_turn_id":parent.root_turn_id, "activation_id":activation.id
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    f.store.append(request.clone()).await.unwrap();
+    if supersede {
+        let current = f.store.get_thread(&parent.id).await.unwrap().unwrap();
+        let correction = crate::memory::thread_supersede_event(
+            &current,
+            "Corrected intent",
+            "test fence",
+            "test-host",
+        );
+        assert!(matches!(
+            f.store.supersede_thread(&current.id, current.revision, &correction).await.unwrap(),
+            ThreadMutation::Updated(next) if next.generation > activation.generation
+        ));
+    }
+    (parent, activation, request)
+}
+
+#[tokio::test]
+async fn attached_delegation_retains_the_receipt_without_waking_a_superseding_parent() {
+    for supersede in [false, true] {
+        let f = Fixture::new().await;
+        let (parent, activation, _) = attached_parent(&f, supersede).await;
+        let deliveries = Arc::new(std::sync::atomic::AtomicUsize::default());
+        let observed = deliveries.clone();
+        f.orchestrator.bus.subscribe_ordered_observer(
+            "chat/tool_output".into(),
+            Arc::new(move |_| {
+                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }),
+        );
+        f.recover().await;
+        let failed = f.delegation().await;
+        assert_eq!(failed.status, DelegationStatus::Failed);
+        let receipts = f.results().await;
+        assert_eq!(receipts.len(), 1);
+        let receipt = &receipts[0];
+        assert_eq!(failed.result_event_id.as_ref(), Some(&receipt.id));
+        assert_eq!(receipt.payload["parent_activation_id"], activation.id);
+        let signal = f
+            .store
+            .thread_signal_for_event(&parent.context_id, &receipt.id)
+            .await
+            .unwrap();
+        let dispatched = deliveries.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            (signal.is_some(), dispatched),
+            (!supersede, usize::from(!supersede)),
+            "the old parent must not deliver into a later generation: {signal:?}"
+        );
+        assert_eq!(receipt.payload["thread_generation"], activation.generation);
+        assert!(f
+            .store
+            .get_thread_by_root(&receipt.id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[tokio::test]
+async fn attached_delegation_start_error_does_not_wake_a_superseding_parent() {
+    for supersede in [false, true] {
+        let f = Fixture::new().await;
+        let (parent, _, mut invalid) = attached_parent(&f, supersede).await;
+        // Reject before creating a scaffold, retaining the original return route.
+        invalid.id = "delegate_request_missing".into();
+        invalid
+            .payload
+            .insert("delegation_id".into(), json!("delegation_missing"));
+        f.orchestrator.handle_delegate_event(invalid).await.unwrap();
+        let receipts = f.results().await;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].payload["tool_status"], "error");
+        let signal = f
+            .store
+            .thread_signal_for_event(&parent.context_id, &receipts[0].id)
+            .await
+            .unwrap();
+        assert_eq!(signal.is_some(), !supersede, "{signal:?}");
+    }
+}
+
+#[tokio::test]
+async fn attached_delegation_legacy_repair_does_not_wake_a_superseding_parent() {
+    for supersede in [false, true] {
+        let f = Fixture::new().await;
+        let (parent, _, _) = attached_parent(&f, supersede).await;
+        let receipt = Event::new(
+            "legacy-receipt".into(),
+            "Sub-Agent".into(),
+            TYPE_TOOL_OUTPUT.into(),
+            "chat/tool_output".into(),
+            json!({"context_id":parent.context_id,"session_id":parent.session_id,
+                "delegation_id":"delegation_test","tool_name":"delegate","tool_status":"success"})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert!(f
+            .store
+            .commit_delegation_result("delegation_test", &receipt)
+            .await
+            .unwrap());
+        f.orchestrator
+            .recover_misrouted_attached_delegation_results(f.store.as_ref())
+            .await
+            .unwrap();
+        let signal = f
+            .store
+            .thread_signal_for_event(
+                &parent.context_id,
+                "delegation_result_route_recovery_delegation_test",
+            )
+            .await
+            .unwrap();
+        assert_eq!(signal.is_some(), !supersede, "{signal:?}");
+        assert_eq!(
+            f.delegation().await.result_event_id.as_ref(),
+            Some(&receipt.id)
+        );
+    }
+}
+
+#[tokio::test]
 async fn delegation_result_progress_reply_cannot_complete_original_task() {
     for topic in ["chat/reply", "chat/no_reply"] {
         let f = Fixture::new().await;
@@ -574,6 +823,312 @@ async fn delegation_result_recovery_without_original_task_cannot_claim_progress_
         .await
         .iter()
         .all(|event| event.payload.get("source_event_id").is_none()));
+}
+
+#[tokio::test]
+async fn restart_does_not_cancel_a_thread_waiting_on_a_paused_schedule() {
+    use crate::memory::{NewSchedule, ScheduleStatus, ScheduleStore};
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let id = stable_thread_id(&task.id);
+    let schedule = f
+        .store
+        .ensure_schedule(NewSchedule {
+            id: "paused".into(),
+            thread_id: id.clone(),
+            source_turn_id: task.id,
+            intent: "wait".into(),
+            model_alias: None,
+            reasoning_effort: None,
+            not_before: Some(Utc::now() + chrono::Duration::hours(1)),
+            interval_seconds: None,
+            dependency_thread_ids: Vec::new(),
+        })
+        .await
+        .unwrap();
+    f.store
+        .pause_schedule(&schedule.id, schedule.revision)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store
+            .get_schedule(&schedule.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        ScheduleStatus::Paused
+    );
+    f.orchestrator.reconcile_orphaned_threads().await.unwrap();
+    assert_eq!(
+        f.store.get_thread(&id).await.unwrap().unwrap().lifecycle,
+        ThreadLifecycle::Open
+    );
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Running);
+}
+
+#[tokio::test]
+async fn restart_does_not_cancel_a_thread_with_an_armed_wait() {
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let id = stable_thread_id(&task.id);
+    f.orchestrator
+        .arm_thread_wait(
+            "child-context",
+            "child-session",
+            &id,
+            "prior-attempt",
+            600,
+            true,
+        )
+        .await
+        .unwrap();
+    f.orchestrator.reconcile_orphaned_threads().await.unwrap();
+    assert_eq!(
+        f.store.get_thread(&id).await.unwrap().unwrap().lifecycle,
+        ThreadLifecycle::Open
+    );
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Running);
+}
+
+#[tokio::test]
+async fn delegation_result_recovery_keeps_an_original_task_with_a_committed_wake() {
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let thread_id = stable_thread_id(&task.id);
+    let wake = Event::new(
+        "queued-child-wake".into(),
+        "Runtime".into(),
+        TYPE_TOOL_OUTPUT.into(),
+        "chat/tool_output".into(),
+        json!({
+            "context_id": "child-context", "session_id": "child-session",
+            "thread_id": thread_id, "root_turn_id": task.id,
+            "tool_name":"read", "tool_status":"success", "text":"ready to resume"
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    f.store
+        .append_to_thread(wake.clone(), &thread_id)
+        .await
+        .unwrap();
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Running);
+    assert!(f.results().await.is_empty());
+    assert_eq!(
+        f.store
+            .next_pending_thread_signal(&thread_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .event_id,
+        wake.id
+    );
+}
+
+#[tokio::test]
+async fn delegation_result_recovery_keeps_the_original_operator_cancellation() {
+    let f = Fixture::new().await;
+    let task = f.root("delegation-start", true).await;
+    let thread = f.store.get_thread_by_root(&task.id).await.unwrap().unwrap();
+    let cancelled = f
+        .store
+        .control_thread(
+            &thread.id,
+            thread.revision,
+            ThreadControlAction::Cancel,
+            Some("operator"),
+            Some("test"),
+        )
+        .await
+        .unwrap();
+    let ThreadMutation::Updated(cancelled) = cancelled else {
+        panic!("cancellation must commit")
+    };
+    let source = cancelled.result_event_id.unwrap();
+    f.recover().await;
+    assert_eq!(f.delegation().await.status, DelegationStatus::Cancelled);
+    let results = f.results().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].payload["source_event_id"], source);
+    assert_eq!(results[0].payload["tool_status"], "cancelled");
+}
+
+#[tokio::test]
+async fn delegation_result_replayed_request_cannot_archive_a_live_or_finished_child() {
+    let f = Fixture::new().await;
+    let request = Event::new(
+        "delegate_request_replayed".into(),
+        "Parent-Agent".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/delegate".into(),
+        json!({
+            "parent_context_id":"parent-context", "parent_session_id":"parent-session",
+            "child_context_id":"replayed-context", "child_session_id":"replayed-session",
+            "delegation_id":"delegation_replayed", "task":"Review", "context_scope":"blank", "mode":"detached"
+        }).as_object().unwrap().clone(),
+    );
+    f.orchestrator
+        .handle_delegate_event(request.clone())
+        .await
+        .unwrap();
+    for status in [DelegationStatus::Running, DelegationStatus::Completed] {
+        if status == DelegationStatus::Completed {
+            f.store
+                .update_delegation_status("delegation_replayed", status.clone(), Some("original"))
+                .await
+                .unwrap();
+        }
+        f.orchestrator
+            .handle_delegate_event(request.clone())
+            .await
+            .unwrap();
+        let record = f
+            .store
+            .get_delegation("delegation_replayed")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.status, status);
+        assert_eq!(
+            record.result_event_id.as_deref(),
+            (status == DelegationStatus::Completed).then_some("original")
+        );
+        assert_eq!(
+            f.store
+                .get_session("replayed-session")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            SessionStatus::Active
+        );
+        assert!(f.results().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn delegation_result_recovers_failed_and_cancelled_original_outcomes_as_errors() {
+    for (lifecycle, status) in [
+        (ThreadLifecycle::Failed, DelegationStatus::Failed),
+        (ThreadLifecycle::Cancelled, DelegationStatus::Cancelled),
+    ] {
+        let f = Fixture::new().await;
+        let root = f.root("task", true).await;
+        let terminal = f
+            .reply(&root, "task-interrupted", "chat/reply", false)
+            .await;
+        let task = f.store.get_thread_by_root(&root.id).await.unwrap().unwrap();
+        assert!(matches!(
+            f.store
+                .update_thread(
+                    &task.id,
+                    task.revision,
+                    None,
+                    Some(lifecycle),
+                    Some("interrupted"),
+                    Some(&terminal.id),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap(),
+            ThreadMutation::Updated(_)
+        ));
+        f.recover().await;
+        let record = f.delegation().await;
+        assert_eq!(record.status, status);
+        let results = f.results().await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(record.result_event_id.as_ref(), Some(&results[0].id));
+        assert_eq!(results[0].payload["source_event_id"], terminal.id);
+        assert_eq!(
+            results[0].payload["tool_status"],
+            if status == DelegationStatus::Cancelled {
+                "cancelled"
+            } else {
+                "error"
+            }
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(results[0].payload["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["status"], status.as_str());
+    }
+}
+
+#[tokio::test]
+async fn delegation_result_recovery_retries_failed_receipt_write_atomically() {
+    let f = Fixture::new().await;
+    let snapshot = f.delegation().await;
+    let writer = f.store.clone();
+    f.orchestrator.bus.subscribe_durable(
+        "*".into(),
+        Arc::new(move |event| {
+            let writer = writer.clone();
+            Box::pin(async move { writer.append(event).await })
+        }),
+    );
+    sqlx::query(
+        "CREATE TRIGGER reject_return BEFORE INSERT ON events
+         WHEN NEW.topic = 'chat/tool_output'
+         BEGIN SELECT RAISE(ABORT, 'injected receipt fault'); END",
+    )
+    .execute(f.store.pool())
+    .await
+    .unwrap();
+    let error = f
+        .orchestrator
+        .recover_delegation(f.store.as_ref(), snapshot.clone())
+        .await
+        .expect_err("return Event insertion must be attempted");
+    assert!(
+        error.to_string().contains("injected receipt fault"),
+        "{error}"
+    );
+    let current = f.delegation().await;
+    assert_eq!(current.status, DelegationStatus::Running);
+    assert_eq!(current.result_event_id, None);
+    assert!(f.results().await.is_empty());
+
+    sqlx::query("DROP TRIGGER reject_return")
+        .execute(f.store.pool())
+        .await
+        .unwrap();
+    f.recover().await;
+    let failed = f.delegation().await;
+    assert_eq!(failed.status, DelegationStatus::Failed);
+    let result_id = failed.result_event_id.unwrap();
+    f.orchestrator
+        .recover_delegation(f.store.as_ref(), snapshot)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.delegation().await.result_event_id.as_ref(),
+        Some(&result_id)
+    );
+    let results = f.results().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].id, result_id);
+    assert_eq!(results[0].payload["tool_status"], "error");
+    let target = f
+        .store
+        .get_thread_by_root(&result_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        f.store
+            .next_pending_thread_signal(&target.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .event_id,
+        result_id
+    );
 }
 
 #[tokio::test]

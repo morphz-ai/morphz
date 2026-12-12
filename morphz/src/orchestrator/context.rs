@@ -324,7 +324,13 @@ pub(in crate::orchestrator::context) struct ContextTransactionAuthority<'a> {
     pub(in crate::orchestrator::context) require_exact_base_version: bool,
     pub(in crate::orchestrator::context) causally_protected_ids: &'a BTreeSet<String>,
     pub(in crate::orchestrator::context) transaction_id: Option<&'a str>,
-    pub(in crate::orchestrator::context) attribution: Option<&'a ContextTransactionAttribution>,
+    pub(in crate::orchestrator::context) attribution: Option<ModelTransactionScope<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ModelTransactionScope<'a> {
+    pub(crate) attribution: &'a ContextTransactionAttribution,
+    pub(crate) view_manifest: Option<&'a ContextViewManifest>,
 }
 
 /// Runtime-owned causal identity attached to one model-authored Context

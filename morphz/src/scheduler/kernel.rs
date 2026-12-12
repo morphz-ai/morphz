@@ -472,7 +472,11 @@ impl SchedulerKernel {
             KernelCommandPayload::CommitThreadOutcome(payload) => {
                 let outcome = self
                     .store
-                    .commit_activation_outcome(&payload.activation_id, &payload.event)
+                    .commit_activation_outcome_with_claim(
+                        &payload.activation_id,
+                        &payload.event,
+                        Some(&command.header.actor),
+                    )
                     .await
                     .map_err(store_error)?;
                 Ok(KernelResult::ThreadOutcomeCommitted(outcome))

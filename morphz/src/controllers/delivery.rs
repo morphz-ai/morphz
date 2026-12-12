@@ -35,6 +35,7 @@ impl DeliveryController {
         }
     }
 
+    /// For a worker outcome, `actor` is the exact durable Activation claimant.
     pub fn commit_thread_outcome(
         activation_id: &str,
         event: Event,

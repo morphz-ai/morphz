@@ -492,6 +492,32 @@ impl Orchestrator {
         .await
     }
 
+    pub(super) async fn publish_recovery_boundary(
+        &self,
+        mut event: Event,
+        wait: Option<&NewRuntimeTimer>,
+    ) -> Result<(), DynError> {
+        if !event.payload.contains_key("activation_id") {
+            if wait.is_some() {
+                return Err("Thread wait lacks an Activation".into());
+            }
+            return self.bus.publish(event).await;
+        }
+        let store = self
+            .context_engine
+            .session_store()
+            .ok_or("Missing Activation Store")?;
+        let sequence =
+            append_claimed_event(store.as_ref(), &event, &self.runtime_claimant_id, wait)
+                .await?
+                .ok_or(LostActivationClaim)?;
+        if wait.is_some() {
+            self.timer_engine.notify_schedule_changed();
+        }
+        event.sequence = Some(sequence);
+        self.bus.dispatch_persisted(event).await
+    }
+
     pub(in crate::orchestrator::orchestrator) async fn record_terminal_response(
         &self,
         session_id: &str,
@@ -502,6 +528,7 @@ impl Orchestrator {
         evidence: TerminalResponseEvidence<'_>,
     ) -> Result<String, DynError> {
         let TerminalResponseEvidence {
+            direct_reply,
             model_attempt_id,
             annotation_bundle,
             context_view_manifest,
@@ -536,6 +563,7 @@ impl Orchestrator {
                 json!(decision.disposition()),
             ),
         ];
+        payload.push(("direct_reply".into(), json!(direct_reply)));
         if let Some(bundle) = annotation_bundle {
             append_response_annotation_bundle(&mut payload, bundle, true);
             payload.push((
@@ -598,15 +626,17 @@ impl Orchestrator {
         } else {
             format!("call_{attempt_id}")
         };
-        self.bus
-            .publish(Event::new(
+        self.publish_recovery_boundary(
+            Event::new(
                 event_id.clone(),
                 "Agent-Morphz".to_string(),
                 TYPE_AGENT_CALL.to_string(),
                 "chat/assistant_call".to_string(),
                 payload.into_iter().collect(),
-            ))
-            .await?;
+            ),
+            None,
+        )
+        .await?;
         Ok(event_id)
     }
 
@@ -1060,13 +1090,15 @@ impl Orchestrator {
             )
         })?;
         let result_event_id = new_publication_event_id("thread_result")?;
+        let internal = thread.executor_kind == "plan_infer"
+            || thread.supervision.supervisor_kind.returns_to_parent();
         let mut payload = vec![
             ("context_id".to_string(), json!(context_id)),
             ("session_id".to_string(), json!(session_id)),
             ("attempt_id".to_string(), json!(attempt_id)),
             (
                 "disposition".to_string(),
-                json!(if thread.executor_kind == "plan_infer" {
+                json!(if internal {
                     "complete_internal_evaluation"
                 } else {
                     "complete_pending_delivery"
@@ -1101,6 +1133,8 @@ impl Orchestrator {
             return Ok(());
         }
 
+        // Ownership can transfer while the model runs. The store checks for
+        // committed pending results before arming, using current supervision.
         if thread.executor_kind != "plan_infer" {
             self.arm_delivery_flush(session_id).await?;
         }
@@ -1733,7 +1767,7 @@ impl Orchestrator {
                                 .get("context_id")
                                 .and_then(serde_json::Value::as_str)
                                 .unwrap_or("context-unknown"),
-                            "Orchestrator",
+                            &self.runtime_claimant_id,
                         ),
                     )
                     .await
@@ -1748,7 +1782,11 @@ impl Orchestrator {
                     .session_store()
                     .ok_or("Evaluation outcome requires a persistent SessionStore")?;
                 session_store
-                    .commit_activation_outcome(&route.activation_id, event)
+                    .commit_activation_outcome_with_claim(
+                        &route.activation_id,
+                        event,
+                        Some(&self.runtime_claimant_id),
+                    )
                     .await
             };
             match result {
@@ -2135,6 +2173,7 @@ impl Orchestrator {
         evidence: TerminalResponseEvidence<'_>,
     ) -> Result<(), DynError> {
         let TerminalResponseEvidence {
+            direct_reply: _,
             model_attempt_id,
             annotation_bundle,
             context_view_manifest,
@@ -2159,16 +2198,25 @@ impl Orchestrator {
             return Ok(());
         }
         let context_id = self.context_id_for_session(session_id)?;
-        let wait_timer = self
-            .arm_thread_wait(
-                &context_id,
-                session_id,
-                &route.thread_id,
-                attempt_id,
-                state.wait_secs,
-                state.wait_explicitly_requested,
-            )
-            .await?;
+        let mut wait_timer = self.prepare_thread_wait(
+            &context_id,
+            session_id,
+            &route.thread_id,
+            attempt_id,
+            state.wait_secs,
+            state.wait_explicitly_requested,
+        )?;
+        // Wall clocks are not monotonic across owners or restarts. Advance
+        // past the exact durable generation, even after cancellation; the
+        // transaction still rejects a concurrent owner or a newer timer.
+        if let Some(previous) = self.timer_engine.get(&wait_timer.id).await? {
+            wait_timer.generation = wait_timer.generation.max(
+                previous
+                    .generation
+                    .checked_add(1)
+                    .ok_or("Thread wait generation exhausted")?,
+            );
+        }
         let mut payload = vec![
             ("context_id".to_string(), json!(context_id)),
             ("session_id".to_string(), json!(session_id)),
@@ -2224,8 +2272,8 @@ impl Orchestrator {
             }
         }
         self.append_activation_route(attempt_id, &mut payload);
-        self.bus
-            .publish(Event::new(
+        self.publish_recovery_boundary(
+            Event::new(
                 if annotation_bundle.is_some() {
                     format!("call_{attempt_id}_final")
                 } else {
@@ -2235,8 +2283,10 @@ impl Orchestrator {
                 TYPE_AGENT_CALL.to_string(),
                 "runtime/thread_waiting".to_string(),
                 payload.into_iter().collect(),
-            ))
-            .await?;
+            ),
+            Some(&wait_timer),
+        )
+        .await?;
         Ok(())
     }
 
@@ -2948,6 +2998,10 @@ impl Orchestrator {
         }
         persist_model_attempt_state(
             &self.bus,
+            (
+                self.context_engine.session_store(),
+                &self.runtime_claimant_id,
+            ),
             &context_id,
             session_id,
             attempt_id,
@@ -2973,6 +3027,10 @@ impl Orchestrator {
         self.append_activation_route(attempt_id, &mut route);
         persist_model_attempt_state(
             &self.bus,
+            (
+                self.context_engine.session_store(),
+                &self.runtime_claimant_id,
+            ),
             &context_id,
             session_id,
             attempt_id,

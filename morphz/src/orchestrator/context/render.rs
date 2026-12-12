@@ -1702,6 +1702,10 @@ pub(crate) fn render_session_io_definitions(observations: &[ContextObservation])
 pub(in crate::orchestrator::context) fn render_inbox_observation(
     observation: &ContextObservation,
 ) -> SExpr {
+    // A preview has already lost its full-body budget. Typed projections
+    // must use the immutable reference and required fields in that case,
+    // not silently reinsert the source tree or emit sliced JSON.
+    let projection_limit = |limit| if observation.truncated { 0 } else { limit };
     let resources = if observation.io_resources.is_empty() {
         observation
             .session_io
@@ -1712,7 +1716,25 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
         &observation.io_resources
     };
     let content = if let Some(page) = &observation.io_page {
-        list("typed-page", vec![page.expression()])
+        if observation.truncated {
+            // A Recall page fits its original read budget, not necessarily
+            // this recovery projection. Reopen the immutable tool receipt
+            // itself: its text is a page envelope, not a typed message.
+            let reference = crate::session_io::Data::from_value(&serde_json::json!({
+                "complete": false, "reason": "context_budget",
+                "event_id": observation.reference,
+                "read": {"tool": "recall", "event_id": observation.reference, "offset": 0},
+            }));
+            list(
+                "content",
+                vec![
+                    pair("complete", atom("false")),
+                    list("immutable-resource", vec![reference.expression()]),
+                ],
+            )
+        } else {
+            list("typed-page", vec![page.expression()])
+        }
     } else if let Some(io) = &observation.session_io {
         let definitions = crate::session_io::projection::input_overhead(&io.binding)
             .saturating_sub(crate::session_io::projection::resource_bytes(
@@ -1723,10 +1745,7 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
             &io.request.message,
             &observation.reference,
             Some(&io.binding.input),
-            io.binding
-                .limits
-                .max_projection_bytes
-                .saturating_sub(definitions),
+            projection_limit(io.binding.limits.max_projection_bytes).saturating_sub(definitions),
         )
     } else if let Some(message) = &observation.io_message {
         let limits = observation.io_limits.clone().unwrap_or_default();
@@ -1734,8 +1753,7 @@ pub(in crate::orchestrator::context) fn render_inbox_observation(
             message,
             &observation.reference,
             observation.io_format_binding.as_ref(),
-            limits
-                .max_projection_bytes
+            projection_limit(limits.max_projection_bytes)
                 .saturating_sub(crate::session_io::projection::resource_bytes(
                     &observation.io_resources,
                 ))

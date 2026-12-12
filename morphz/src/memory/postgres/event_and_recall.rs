@@ -1,5 +1,75 @@
 use super::*;
 
+#[cfg(test)]
+mod activation_tail_tests;
+
+// Match only the takeover point read. New predicates must stay on the full
+// query builder unless explicitly accounted for here.
+fn activation_call_key(filter: &QueryFilter) -> Option<[&str; 4]> {
+    let QueryFilter {
+        context_id: Some(context),
+        session_id: Some(session),
+        topic: Some(topic),
+        activation_id: Some(activation),
+        latest_k: Some(1),
+        main_conversation_only: false,
+        main_presentation_only: false,
+        lane_id: None,
+        event_id: None,
+        event_ids,
+        excluded_event_ids,
+        sequence: None,
+        session_ids,
+        include_context_wide: false,
+        after_sequence: None,
+        before_sequence: None,
+        through_sequence: None,
+        event_visibility_snapshot: None,
+        start_time: None,
+        end_time: None,
+        actors,
+        types,
+        topics,
+        excluded_topics,
+        thread_id: None,
+        root_turn_id: None,
+        attempt_id: None,
+        objective_id: None,
+        top_k: None,
+    } = filter
+    else {
+        return None;
+    };
+    if topic != "chat/assistant_call"
+        || !event_ids.is_empty()
+        || !excluded_event_ids.is_empty()
+        || !session_ids.is_empty()
+        || !actors.is_empty()
+        || !types.is_empty()
+        || !topics.is_empty()
+        || !excluded_topics.is_empty()
+    {
+        return None;
+    }
+    Some([context, session, topic, activation])
+}
+
+fn event_from_row(row: PgRow) -> Result<Event, StoreError> {
+    let payload = row.get::<JsonValue, _>("payload");
+    Ok(Event {
+        id: row.get("id"),
+        sequence: u64::try_from(row.get::<i64, _>("sequence")).ok(),
+        timestamp: parse_time(&row.get::<String, _>("timestamp"))?,
+        actor: row.get("actor"),
+        event_type: row.get("type"),
+        topic: row.get("topic"),
+        payload: payload
+            .as_object()
+            .cloned()
+            .ok_or("PostgreSQL Event payload 必须是 JSON object")?,
+    })
+}
+
 #[async_trait::async_trait]
 impl EventStore for PostgresStore {
     async fn event_input_previews(
@@ -178,6 +248,28 @@ impl EventStore for PostgresStore {
     }
 
     async fn query(&self, filter: QueryFilter) -> Result<Vec<Event>, StoreError> {
+        if let Some([context, session, topic, activation]) = activation_call_key(&filter) {
+            // OFFSET 0 prevents a generic plan from pushing the Session
+            // predicates into the Activation seek and sorting a long Session.
+            // Scope is still applied in PostgreSQL before the single-row limit.
+            return sqlx::query(
+                "SELECT sequence,id,timestamp,actor,type,topic,payload
+                 FROM (SELECT sequence,id,timestamp,actor,type,topic,payload,context_id,session_id
+                       FROM events WHERE activation_id=$4 AND topic=$3
+                       ORDER BY sequence DESC OFFSET 0) AS scoped
+                 WHERE context_id=$1 AND session_id=$2 ORDER BY sequence DESC LIMIT $5",
+            )
+            .bind(context)
+            .bind(session)
+            .bind(topic)
+            .bind(activation)
+            .bind(1_i64)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(event_from_row)
+            .collect();
+        }
         let forward_by_sequence = filter.after_sequence.is_some();
         let mut builder = QueryBuilder::<Postgres>::new(
             "SELECT sequence, id, timestamp, actor, type, topic, payload FROM events WHERE TRUE",
@@ -352,21 +444,7 @@ impl EventStore for PostgresStore {
         let rows = builder.build().fetch_all(&self.pool).await?;
         let mut events = rows
             .into_iter()
-            .map(|row| {
-                let payload = row.get::<JsonValue, _>("payload");
-                Ok(Event {
-                    id: row.get("id"),
-                    sequence: u64::try_from(row.get::<i64, _>("sequence")).ok(),
-                    timestamp: parse_time(&row.get::<String, _>("timestamp"))?,
-                    actor: row.get("actor"),
-                    event_type: row.get("type"),
-                    topic: row.get("topic"),
-                    payload: payload
-                        .as_object()
-                        .cloned()
-                        .ok_or("PostgreSQL Event payload 必须是 JSON object")?,
-                })
-            })
+            .map(event_from_row)
             .collect::<Result<Vec<_>, StoreError>>()?;
         if latest_k.is_some() {
             events.reverse();

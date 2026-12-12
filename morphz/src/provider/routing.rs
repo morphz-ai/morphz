@@ -1081,11 +1081,16 @@ impl RoutedClient {
                     | ProviderAccountStatus::Refreshing
             )
         });
+        let now = Utc::now();
+        let route_healthy = route_state
+            .as_ref()
+            .is_none_or(|state| state.status.is_selectable(state.cooldown_until, now));
         let recoverable_static_failure = config.enabled
             && !account_fenced_by_operator_or_refresh
             && !config.auth_adapter.ends_with("-oauth")
             && (account_state.as_ref().is_some_and(|state| {
-                state.status == ProviderAccountStatus::Invalid
+                route_healthy
+                    && state.status == ProviderAccountStatus::Invalid
                     && state.last_error_kind.as_deref()
                         == Some(ModelFailureKind::Authentication.as_str())
             }) || route_state.as_ref().is_some_and(|state| {
@@ -1094,7 +1099,6 @@ impl RoutedClient {
                         == Some(ModelFailureKind::Authentication.as_str()))
                     || state.status == ProviderAccountStatus::QuotaExhausted
             }));
-        let now = Utc::now();
         let account_healthy = account_state.as_ref().is_none_or(|state| {
             match state.status {
                 ProviderAccountStatus::Ready => true,
@@ -1111,9 +1115,6 @@ impl RoutedClient {
                 | ProviderAccountStatus::Cooldown => true,
             }
         });
-        let route_healthy = route_state
-            .as_ref()
-            .is_none_or(|state| state.status.is_selectable(state.cooldown_until, now));
         let diagnostic_state = route_state.as_ref().filter(|state| {
             state.status != ProviderAccountStatus::Ready || state.last_error_kind.is_some()
         });
@@ -1352,11 +1353,22 @@ impl RoutedClient {
         Option<&'static str>,
     ) {
         match failure.map(|value| value.kind) {
-            Some(ModelFailureKind::RateLimited) => (
-                ProviderAccountStatus::RateLimited,
-                Some(Utc::now() + ChronoDuration::seconds(60)),
-                Some(ModelFailureKind::RateLimited.as_str()),
-            ),
+            Some(ModelFailureKind::RateLimited) => {
+                // Keep the existing route cooldown as a floor. An oversized
+                // delay must neither overflow chrono nor write a timestamp
+                // outside the durable store's four-digit RFC 3339 years.
+                let now = Utc::now();
+                let last_second = 253_402_300_799; // 9999-12-31T23:59:59Z
+                let seconds = failure
+                    .and_then(|failure| failure.retry_after_secs)
+                    .unwrap_or_default()
+                    .clamp(60, (last_second - now.timestamp()) as u64);
+                (
+                    ProviderAccountStatus::RateLimited,
+                    Some(now + ChronoDuration::seconds(seconds as i64)),
+                    Some(ModelFailureKind::RateLimited.as_str()),
+                )
+            }
             Some(ModelFailureKind::Authentication)
                 if account.is_some_and(|config| config.auth_adapter.ends_with("-oauth")) =>
             {
@@ -1471,6 +1483,17 @@ impl RoutedClient {
                     return;
                 }
             };
+            // Concurrent attempts can return out of order. No new attempt
+            // could have bound this route during its cooldown, so an older
+            // response cannot cancel or shorten that fence, even on CAS retry.
+            if current.as_ref().is_some_and(|state| {
+                state.status == ProviderAccountStatus::RateLimited
+                    && state.cooldown_until.is_some_and(|until| {
+                        until > Utc::now() && cooldown_until.is_none_or(|next| next <= until)
+                    })
+            }) {
+                return;
+            }
             let expected_revision = current.as_ref().map(|state| state.revision);
             match store
                 .compare_and_set_provider_route_account_state(
@@ -2460,7 +2483,20 @@ impl Client for RoutedClient {
         // a subsequent Evaluation can perform ordinary failover with its real
         // Context and Session.
         let _lease = AccountLease::acquire(&binding.auth_account_id, Arc::clone(&self.state))?;
-        self.protocol_client(binding).await?.probe_health().await
+        let result = self.protocol_client(binding).await?.probe_health().await;
+        if let Err(error) = &result {
+            if error
+                .downcast_ref::<ModelFailure>()
+                .is_some_and(|failure| failure.kind == ModelFailureKind::RateLimited)
+            {
+                // A probe consumes the same account quota as application
+                // traffic. Persist its throttle, but don't let a successful
+                // probe clear an application's active cooldown.
+                self.record_binding_observation(binding, None, Err(error))
+                    .await;
+            }
+        }
+        result
     }
 }
 
@@ -3412,6 +3448,217 @@ mod tests {
         assert!(!state.accounts.contains_key("account-b"));
     }
 
+    #[derive(Clone, Copy)]
+    enum ProbeThrottle {
+        Http,
+        Embedded,
+        StalledBody,
+        CodexHttp,
+        CodexStalledBody,
+        CodexStalledRetry,
+        CodexBackoff(u64),
+    }
+
+    async fn assert_probe_throttle_fences_normal_binding(throttle: ProbeThrottle) {
+        use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        let codex = matches!(
+            throttle,
+            ProbeThrottle::CodexHttp
+                | ProbeThrottle::CodexStalledBody
+                | ProbeThrottle::CodexStalledRetry
+                | ProbeThrottle::CodexBackoff(_)
+        );
+        let retry = matches!(throttle, ProbeThrottle::CodexStalledRetry);
+        let app = Router::new().route("/responses", post(move || {
+            let observed = observed.clone();
+            async move {
+                if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let body = Json(json!({"status":"failed","error":{
+                        "code":"rate_limit_exceeded","message":"slow down"
+                    }}));
+                    let body = match throttle {
+                        ProbeThrottle::Embedded => return body.into_response(),
+                        ProbeThrottle::CodexStalledRetry => {
+                            return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After","1")], body).into_response();
+                        }
+                        ProbeThrottle::CodexBackoff(seconds) => {
+                            return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After", seconds.to_string())], body).into_response();
+                        }
+                        ProbeThrottle::Http | ProbeThrottle::CodexHttp => body.into_response(),
+                        ProbeThrottle::StalledBody | ProbeThrottle::CodexStalledBody => crate::provider::tests::gated_sse(
+                            vec!["{", "}"],
+                            Arc::new(tokio::sync::Semaphore::new(0)),
+                        ),
+                    };
+                    return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After","3600")], body).into_response();
+                }
+                if retry {
+                    // A different attempt has already returned HTTP 200.
+                    return crate::provider::tests::gated_first_sse(
+                        vec!["data: [DONE]\n\n"],
+                        Arc::new(tokio::sync::Semaphore::new(0)),
+                    );
+                }
+                if codex {
+                    return crate::provider::tests::sse(concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"MORPHZ_OK\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+                    ));
+                }
+                Json(json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}})).into_response()
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = routed_config();
+        let provider = config.provider_instances.get_mut("direct").unwrap();
+        provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+        if codex {
+            provider.adapter = "openai-codex".into();
+        }
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let client = RoutedClient::new(&config, "coding".into()).unwrap();
+        client.attach_provider_account_state_store(store.clone());
+        let request = ModelRequestContext {
+            context_id: "probe-throttle".into(),
+            session_id: "probe-throttle".into(),
+            attempt_id: "original".into(),
+            objective_id: None,
+            required_capabilities: vec![],
+        };
+        let first = client.bind_model_attempt(&request).await.unwrap();
+        let delay = match throttle {
+            ProbeThrottle::Embedded => 60,
+            ProbeThrottle::CodexBackoff(seconds) => (seconds as i64 - 32).max(60),
+            _ => 3600,
+        };
+        let earliest = Utc::now() + ChronoDuration::seconds(delay);
+        let probe = client.probe_health_bound(&first);
+        let error = if matches!(
+            throttle,
+            ProbeThrottle::StalledBody
+                | ProbeThrottle::CodexStalledBody
+                | ProbeThrottle::CodexStalledRetry
+                | ProbeThrottle::CodexBackoff(_)
+        ) {
+            tokio::time::timeout(Duration::from_secs(36), async {
+                let advance_deadline = async {
+                    // Deliver real loopback headers before advancing only
+                    // the probe deadline; SQLite uses wall time.
+                    let expected_requests = if retry { 2 } else { 1 };
+                    while requests.load(Ordering::SeqCst) < expected_requests {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(31)).await;
+                    tokio::time::resume();
+                };
+                tokio::join!(probe, advance_deadline).0
+            })
+            .await
+            .expect("the probe failed to stop at its deadline")
+            .unwrap_err()
+        } else {
+            probe.await.unwrap_err()
+        };
+        let kind = error.downcast_ref::<ModelFailure>().unwrap().kind;
+        if retry {
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+            assert_eq!(kind, ModelFailureKind::FirstByteTimeout);
+            assert!(store
+                .get_provider_route_account_state(&first.route_id, &first.auth_account_id)
+                .await
+                .unwrap()
+                .is_none_or(|state| state.status != ProviderAccountStatus::RateLimited));
+            server.abort();
+            return;
+        }
+        assert_eq!(kind, ModelFailureKind::RateLimited);
+        if let ProbeThrottle::CodexBackoff(seconds) = throttle {
+            let failure = error.downcast_ref::<ModelFailure>().unwrap();
+            assert_eq!(failure.http_status, Some(429));
+            assert_eq!(
+                failure.provider_code.as_deref(),
+                Some("rate_limit_exceeded")
+            );
+            let remaining = failure.retry_after_secs.unwrap();
+            assert!(
+                (seconds - 32..=seconds - 30).contains(&remaining),
+                "{failure:?}"
+            );
+        }
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "next".into(),
+                ..request
+            })
+            .await
+            .unwrap();
+        assert_ne!(first.auth_account_id, next.auth_account_id);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        // A late success from a second already-bound monitor is not an
+        // application request and cannot release the route's active fence.
+        client.probe_health_bound(&first).await.unwrap();
+        let state = store
+            .get_provider_route_account_state(&first.route_id, &first.auth_account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.status, ProviderAccountStatus::RateLimited);
+        assert!(state.cooldown_until.unwrap() >= earliest);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn bound_probe_http_throttle_fences_normal_binding() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::Http).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_stalled_throttle_body_preserves_retry_after() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::StalledBody).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_http_throttle_fences_normal_binding() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexHttp).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_stalled_throttle_body_preserves_retry_after() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexStalledBody).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_timeout_does_not_reuse_a_previous_throttle() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexStalledRetry).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_deadline_during_backoff_preserves_remaining_throttle() {
+        for seconds in [90, 180] {
+            assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexBackoff(seconds)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn bound_probe_embedded_failure_is_not_a_healthy_response() {
+        assert_probe_throttle_fences_normal_binding(ProbeThrottle::Embedded).await;
+    }
+
     fn cross_model_fallback_config(fallback: bool) -> AppConfig {
         let mut config = routed_config();
         config
@@ -3723,6 +3970,231 @@ mod tests {
                 .status,
             ProviderAccountStatus::Ready
         );
+    }
+
+    #[tokio::test]
+    async fn rate_limit_after_partial_tool_never_replays_the_bound_attempt() {
+        use crate::llm::ModelStreamEvent;
+        use axum::{routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        let app = Router::new().route(
+            "/responses",
+            post(move || {
+                let observed = observed.clone();
+                async move {
+                    let wire = if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                        concat!(
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+                            "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"read\"}}\n\n",
+                            "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\"}\n\n",
+                            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"slow down; request 40125\"}}}\n\n"
+                        )
+                    } else {
+                        concat!(
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"next\"}\n\n",
+                            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+                        )
+                    };
+                    ([("content-type", "text/event-stream")], wire)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = routed_config();
+        config.llm.max_retries = 4;
+        config.llm.initial_backoff_secs = 0;
+        config
+            .provider_instances
+            .get_mut("direct")
+            .unwrap()
+            .base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let client = RoutedClient::new(&config, "coding".into()).unwrap();
+        client.attach_provider_account_state_store(store);
+        let request = ModelRequestContext {
+            context_id: "context-stream".into(),
+            session_id: "session-stream".into(),
+            attempt_id: "first".into(),
+            objective_id: None,
+            required_capabilities: vec![],
+        };
+        let binding = client.bind_model_attempt(&request).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let failure = client
+            .create_completion_bound_stream(&binding, vec![], vec![], None, tx)
+            .await
+            .unwrap_err();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(matches!(
+            events.last(),
+            Some(ModelStreamEvent::Failed { .. })
+        ));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, ModelStreamEvent::ToolArgumentsDelta { .. })));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            ModelStreamEvent::ToolCallCompleted { .. } | ModelStreamEvent::Completed
+        )));
+        assert_eq!(
+            failure.downcast_ref::<ModelFailure>().unwrap().kind,
+            ModelFailureKind::RateLimited
+        );
+
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "next".into(),
+                ..request
+            })
+            .await
+            .unwrap();
+        assert_ne!(binding.auth_account_id, next.auth_account_id);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let response = client
+            .create_completion_bound_stream(&next, vec![], vec![], None, tx)
+            .await
+            .unwrap();
+        assert_eq!(response.content, "next");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn route_retry_after_fences_late_success_and_shorter_throttles() {
+        let tmp_file = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp_file.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let client = RoutedClient::new(&routed_config(), "coding".to_string()).unwrap();
+        client.attach_provider_account_state_store(store.clone());
+        let request = ModelRequestContext {
+            context_id: "context-rate-limit".into(),
+            session_id: "session-rate-limit".into(),
+            attempt_id: "first".into(),
+            objective_id: None,
+            required_capabilities: Vec::new(),
+        };
+        let older = client.bind_model_attempt(&request).await.unwrap();
+        let second = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "second".into(),
+                ..request.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(older.auth_account_id, second.auth_account_id);
+        let throttled = |seconds| -> Result<Response, ProviderError> {
+            Err(Box::new(
+                ModelFailure::new(ModelFailureKind::RateLimited, "rate limit")
+                    .with_retry_after(Some(seconds)),
+            ))
+        };
+        let earliest = Utc::now() + ChronoDuration::hours(1);
+        client
+            .record_account_result(&second, &throttled(3600))
+            .await;
+        for late in [
+            Ok(Response {
+                content: "finished earlier work".into(),
+                tool_calls: vec![],
+            }),
+            throttled(120),
+        ] {
+            client.record_account_result(&older, &late).await;
+            let state = store
+                .get_provider_route_account_state(&second.route_id, &second.auth_account_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(state.status, ProviderAccountStatus::RateLimited);
+            assert!(state.cooldown_until.unwrap() >= earliest);
+        }
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "third".into(),
+                ..request
+            })
+            .await
+            .unwrap();
+        assert_ne!(next.auth_account_id, second.auth_account_id);
+    }
+
+    #[test]
+    fn route_retry_after_keeps_the_provider_floor_and_handles_overflow() {
+        for seconds in [None, Some(0), Some(600), Some(u64::MAX)] {
+            let failure = ModelFailure::new(ModelFailureKind::RateLimited, "throttled")
+                .with_retry_after(seconds);
+            let now = Utc::now();
+            let (status, until, _) =
+                RoutedClient::account_state_after_failure(None, Some(&failure));
+            assert_eq!(status, ProviderAccountStatus::RateLimited);
+            let expected = seconds.unwrap_or(60).clamp(60, 600);
+            assert!(until.unwrap() >= now + ChronoDuration::seconds(expected as i64));
+        }
+    }
+
+    #[tokio::test]
+    async fn route_retry_after_cannot_be_bypassed_by_stale_static_auth_recovery() {
+        let tmp_file = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp_file.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let mut config = routed_config();
+        config
+            .model_routes
+            .get_mut("coding-primary")
+            .unwrap()
+            .candidates[0]
+            .account = Some("account-a".to_string());
+        let client = RoutedClient::new(&config, "coding".to_string()).unwrap();
+        client.attach_provider_account_state_store(store.clone());
+        let request = ModelRequestContext {
+            context_id: "context-old-auth".into(),
+            session_id: "session-old-auth".into(),
+            attempt_id: "first".into(),
+            objective_id: None,
+            required_capabilities: Vec::new(),
+        };
+        let first = client.bind_model_attempt(&request).await.unwrap();
+        store
+            .put_provider_account_state(
+                "account-a",
+                None,
+                ProviderAccountStatus::Invalid,
+                None,
+                Some(ModelFailureKind::Authentication.as_str()),
+                false,
+            )
+            .await
+            .unwrap();
+        let failure = ModelFailure::new(ModelFailureKind::RateLimited, "rate limit");
+        client
+            .record_account_result(&first, &Err(Box::new(failure)))
+            .await;
+        let next = client
+            .bind_model_attempt(&ModelRequestContext {
+                attempt_id: "second".into(),
+                ..request
+            })
+            .await;
+        assert!(matches!(
+            next,
+            Err(ModelAttemptBindingError::AccountUnavailable(_))
+        ));
     }
 
     #[tokio::test]

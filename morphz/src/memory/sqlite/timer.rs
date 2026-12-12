@@ -1,11 +1,10 @@
 use super::*;
 
-#[async_trait::async_trait]
-impl TimerStore for SqliteStore {
-    async fn upsert_runtime_timer(
-        &self,
-        timer: NewRuntimeTimer,
-    ) -> Result<RuntimeTimerRecord, Box<dyn std::error::Error + Send + Sync>> {
+impl SqliteStore {
+    pub(super) async fn write_timer<'e>(
+        executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+        timer: &NewRuntimeTimer,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         if timer.id.trim().is_empty() || timer.owner_id.trim().is_empty() {
             return Err("Runtime Timer id/owner_id 不能为空".into());
         }
@@ -16,7 +15,7 @@ impl TimerStore for SqliteStore {
             .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let payload_json = serde_json::to_string(&timer.payload)?;
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        sqlx::query(
+        let written = sqlx::query(
             r#"INSERT INTO runtime_timers
                (id, generation, kind, owner_id, due_at, status, payload_json,
                 created_at, updated_at)
@@ -45,8 +44,19 @@ impl TimerStore for SqliteStore {
         .bind(payload_json)
         .bind(&now)
         .bind(&now)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
+        Ok(written.rows_affected() == 1)
+    }
+}
+
+#[async_trait::async_trait]
+impl TimerStore for SqliteStore {
+    async fn upsert_runtime_timer(
+        &self,
+        timer: NewRuntimeTimer,
+    ) -> Result<RuntimeTimerRecord, Box<dyn std::error::Error + Send + Sync>> {
+        Self::write_timer(&self.pool, &timer).await?;
         self.get_runtime_timer(&timer.id)
             .await?
             .ok_or_else(|| format!("Runtime Timer '{}' upsert 后不存在", timer.id).into())
@@ -133,8 +143,9 @@ impl TimerStore for SqliteStore {
         if !due {
             return Ok(Vec::new());
         }
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        // Return precisely this bounded claim. Looking up every row for the
+        // token can re-deliver outstanding leases and exceed the batch limit.
+        let rows = sqlx::query(
             r#"UPDATE runtime_timers
                SET status = 'claimed', claimed_by = ?, claim_expires_at = ?, updated_at = ?
                WHERE id IN (
@@ -145,7 +156,8 @@ impl TimerStore for SqliteStore {
                  LIMIT ?
                )
                AND ((status = 'pending' AND due_at <= ?)
-                 OR (status = 'claimed' AND claim_expires_at <= ?))"#,
+                 OR (status = 'claimed' AND claim_expires_at <= ?))
+               RETURNING *"#,
         )
         .bind(claim_token)
         .bind(&claim_expires_at)
@@ -155,16 +167,15 @@ impl TimerStore for SqliteStore {
         .bind(limit)
         .bind(&now)
         .bind(&now)
-        .execute(&mut *tx)
+        .fetch_all(&self.pool)
         .await?;
-        let rows = sqlx::query(
-            "SELECT * FROM runtime_timers WHERE status = 'claimed' AND claimed_by = ? ORDER BY due_at, id",
-        )
-        .bind(claim_token)
-        .fetch_all(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        rows.iter().map(runtime_timer_from_row).collect()
+        let mut timers = rows
+            .iter()
+            .map(runtime_timer_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        // RETURNING does not guarantee the input order, just as on PostgreSQL.
+        timers.sort_by(|a, b| a.due_at.cmp(&b.due_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(timers)
     }
 
     async fn complete_runtime_timer(

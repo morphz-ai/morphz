@@ -2277,6 +2277,9 @@ impl ActivationStore for SqliteStore {
                    context_snapshot_version = COALESCE(?, context_snapshot_version),
                    updated_at = ?
                WHERE id = ? AND revision = ?
+                 AND status IN ('queued', 'running')
+                 AND (? <> 'running' OR status = 'queued' OR claimed_by IS ?
+                      OR lease_expires_at IS NULL OR lease_expires_at <= ?)
                  AND (? <> 'running' OR NOT EXISTS (
                    SELECT 1 FROM activation_pending_approval_waits w
                    WHERE w.activation_id = thread_activations.id
@@ -2289,6 +2292,9 @@ impl ActivationStore for SqliteStore {
         .bind(&now)
         .bind(id)
         .bind(expected_revision)
+        .bind(thread_activation_status_storage(status))
+        .bind(claimed_by)
+        .bind(&now)
         .bind(thread_activation_status_storage(status))
         .execute(&mut *tx)
         .await?;
@@ -2333,10 +2339,76 @@ impl ActivationStore for SqliteStore {
         })
     }
 
+    async fn append_activation_boundary(
+        &self,
+        event: &Event,
+        claimant: &str,
+        wait: Option<&crate::memory::NewRuntimeTimer>,
+    ) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+        let field = |key: &str| {
+            event
+                .payload
+                .get(key)
+                .and_then(|v| v.as_str())
+                .ok_or("missing Activation boundary route")
+        };
+        let generation = event
+            .payload
+            .get("thread_generation")
+            .and_then(|v| v.as_u64())
+            .ok_or("missing Activation boundary generation")?;
+        let mut tx = begin_immediate_sqlite_transaction(&self.pool).await?;
+        let owner = sqlx::query(
+            r#"SELECT a.id FROM thread_activations a
+               JOIN threads t ON t.root_turn_id=a.root_turn_id AND t.generation=a.generation
+               WHERE a.id=? AND a.claimed_by=? AND a.status='running' AND t.status='open'
+                 AND t.id=? AND t.context_id=? AND t.session_id=? AND t.generation=?"#,
+        )
+        .bind(field("activation_id")?)
+        .bind(claimant)
+        .bind(field("thread_id")?)
+        .bind(field("context_id")?)
+        .bind(field("session_id")?)
+        .bind(i64::try_from(generation)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owner.is_none() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let inserted = append_event_idempotent_in_transaction(&mut tx, event).await?;
+        if let Some(timer) = wait {
+            timer.validate_wait_boundary(event)?;
+            // An exact replay returns its original receipt, even if a later
+            // signal already cancelled or replaced this fallback clock.
+            if inserted && !Self::write_timer(&mut *tx, timer).await? {
+                tx.rollback().await?;
+                return Err("Another wait already owns the timer generation".into());
+            }
+        }
+        let sequence = sqlx::query_scalar::<_, i64>("SELECT rowid FROM events WHERE id=?")
+            .bind(&event.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        self.committed_event_hint();
+        Ok(Some(u64::try_from(sequence)?))
+    }
+
     async fn commit_activation_outcome(
         &self,
         activation_id: &str,
         event: &Event,
+    ) -> Result<ActivationOutcomeCommit, Box<dyn std::error::Error + Send + Sync>> {
+        self.commit_activation_outcome_with_claim(activation_id, event, None)
+            .await
+    }
+
+    async fn commit_activation_outcome_with_claim(
+        &self,
+        activation_id: &str,
+        event: &Event,
+        expected_claimant: Option<&str>,
     ) -> Result<ActivationOutcomeCommit, Box<dyn std::error::Error + Send + Sync>> {
         let session_id = event
             .payload
@@ -2349,7 +2421,9 @@ impl ActivationStore for SqliteStore {
             .and_then(JsonValue::as_str)
             .unwrap_or("deliver");
         if disposition == crate::user_input::DISPOSITION {
-            return self.commit_user_input_request(activation_id, event).await;
+            return self
+                .commit_user_input_request(activation_id, event, expected_claimant)
+                .await;
         }
         let root_turn_id = event
             .payload
@@ -2386,6 +2460,7 @@ impl ActivationStore for SqliteStore {
         let activation_route = sqlx::query(
             r#"SELECT activation.generation AS activation_generation,
                       activation.status AS activation_status,
+                      activation.claimed_by AS activation_claimant,
                       thread.generation AS thread_generation,
                       thread.parent_thread_id AS parent_thread_id,
                       thread.thread_group_id AS thread_group_id,
@@ -2442,6 +2517,11 @@ impl ActivationStore for SqliteStore {
             return Ok(ActivationOutcomeCommit::Existing { event_id });
         }
         let activation_status: String = activation_route.get("activation_status");
+        let claimant: Option<String> = activation_route.get("activation_claimant");
+        if expected_claimant.is_some() && claimant.as_deref() != expected_claimant {
+            tx.commit().await?;
+            return Ok(ActivationOutcomeCommit::StaleActivation);
+        }
         if activation_status != ThreadActivationStatus::Running.as_str() {
             let existing = sqlx::query_scalar::<_, String>(
                 "SELECT event_id FROM thread_outcomes WHERE root_turn_id = ?",
@@ -2929,7 +3009,7 @@ impl ActivationStore for SqliteStore {
         let thread_status = terminal_kind;
         let (delivery_status, delivery_event_id) = match event.topic.as_str() {
             "chat/reply" => ("delivered", Some(event.id.as_str())),
-            "runtime/thread_result" => ("pending", None),
+            "runtime/thread_result" if !supervisor_kind.returns_to_parent() => ("pending", None),
             _ => ("none", None),
         };
         let terminal = sqlx::query(

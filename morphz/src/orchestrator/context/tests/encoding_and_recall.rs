@@ -663,6 +663,122 @@ fn attribution_weight_is_additive_across_ascii_and_non_ascii_text() {
 }
 
 #[tokio::test]
+async fn typed_preview_projection_does_not_reinsert_the_full_body_in_context_or_delta() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("typed-preview.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let text = format!("{}MIDDLE-MARKER{}", "a".repeat(512), "b".repeat(512));
+    let input = crate::session_io::Registry::default()
+        .bind(
+            crate::session_io::Request::parse(
+                &serde_json::to_vec(&json!({
+                    "io_version": "1",
+                    "client_message_id": "preview",
+                    "message": {
+                        "format": {"id": "morphz.chat", "version": "1"},
+                        "content": {"encoding": "json", "value": {"text": text}},
+                    },
+                }))
+                .unwrap(),
+                &crate::session_io::Limits::default(),
+            )
+            .unwrap(),
+            "principal",
+        )
+        .unwrap();
+    for (id, payload) in [
+        ("adapted", json!({"text": text, "session_id": "s"})),
+        (
+            "accepted",
+            json!({"text": "", "session_id": "s", "session_io": input}),
+        ),
+    ] {
+        store
+            .append(Event::new(
+                id.into(),
+                "User".into(),
+                TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                serde_json::from_value(payload).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+    let page = crate::session_io::projection::page(
+        &input.request.message,
+        "@e2",
+        "/text",
+        0,
+        2_000,
+        8_192,
+    )
+    .unwrap();
+    let chunk = json!({
+        "context_delivery": "full-event-chunk", "event_id": "@e2", "typed_page": page
+    })
+    .to_string();
+    store
+        .append(Event::new(
+            "recalled-page".into(),
+            "System-Executor".into(),
+            TYPE_TOOL_OUTPUT.into(),
+            "chat/tool_output".into(),
+            serde_json::from_value(json!({
+                "session_id": "s", "tool_name": "recall", "text": chunk,
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let engine = ContextEngine::new(store, OrchestratorConfig::default()).with_typed_chat(true);
+    let full = engine
+        .build_context_encoding("s", "s", &HashSet::new())
+        .await
+        .unwrap();
+    assert_eq!(full.observations.len(), 3);
+    assert_eq!(full.sexpr.matches("MIDDLE-MARKER").count(), 3);
+    assert!(full.sexpr.contains("(typed-page "));
+    for critical in [true, false] {
+        let mut view = full.clone();
+        if critical {
+            engine.apply_critical_maintenance_projection(&mut view, 3, 128);
+        } else {
+            engine.apply_safety_refusal_recovery_projection(&mut view, 3, 128);
+        }
+        assert_eq!(view.observations.len(), 3);
+        for observation in &view.observations {
+            assert!(observation.truncated && observation.visible_chars <= 128);
+            let delta = render_context_delta_observation(observation).to_string();
+            assert!(!delta.contains("MIDDLE-MARKER"), "{}", observation.id);
+            assert!(delta.contains("(complete false)"));
+            assert!(delta.contains("(immutable-resource "));
+            assert!(delta.contains(&observation.reference));
+            assert!(view.sexpr.contains(&delta));
+            if observation.id == "recalled-page" {
+                let read = crate::session_io::Data::from_value(&json!({
+                    "tool": "recall", "event_id": observation.reference, "offset": 0,
+                }));
+                assert!(delta.contains(&read.expression().to_string()));
+            }
+        }
+        assert!(!view.sexpr.contains("MIDDLE-MARKER"));
+        assert!(!view.sexpr.contains("(typed-page "));
+        let manifest = ContextViewManifest::from_view(&view, []);
+        assert!(manifest.resident_event_ids.is_empty());
+        let recalled = engine
+            .find_event_in_view("s", "@e3", &manifest)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recalled.payload["text"], chunk);
+    }
+    assert_eq!(full.sexpr.matches("MIDDLE-MARKER").count(), 3);
+}
+
+#[tokio::test]
 async fn typed_observation_delta_replay_and_full_recall_preserve_one_data_tree() {
     use crate::session_io::{Limits, Registry, Request};
     let temp = tempfile::TempDir::new().unwrap();

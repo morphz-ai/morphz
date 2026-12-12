@@ -1294,12 +1294,47 @@ pub(super) async fn append_direct_thread_signal_in_transaction(
     event: &Event,
     thread_id: &str,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    // Pre-scaffold failures and legacy Delegation repairs bypass the normal
+    // result transaction, but still belong to the original parent Activation.
+    let generation = if let Some(parent) = event
+        .payload
+        .get("parent_activation_id")
+        .and_then(JsonValue::as_str)
+        .filter(|_| event.payload.contains_key("delegation_id"))
+    {
+        let Some(generation) =
+            sqlx::query_scalar::<_, i64>("SELECT generation FROM thread_activations WHERE id = ?")
+                .bind(parent)
+                .fetch_optional(&mut **tx)
+                .await?
+        else {
+            return Ok(false);
+        };
+        Some(generation)
+    } else {
+        None
+    };
+    append_direct_signal_at_generation(tx, event, thread_id, generation).await
+}
+
+pub(super) async fn append_direct_signal_at_generation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    event: &Event,
+    thread_id: &str,
+    expected_generation: Option<i64>,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let thread =
         sqlx::query("SELECT generation, initiating_principal_id, status FROM threads WHERE id = ?")
             .bind(thread_id)
             .fetch_optional(&mut **tx)
             .await?
             .ok_or_else(|| format!("Direct Thread Signal 目标 Thread '{thread_id}' 不存在"))?;
+    if expected_generation
+        .is_some_and(|generation| generation != thread.get::<i64, _>("generation"))
+    {
+        // Persist the immutable receipt without waking the superseding intent.
+        return Ok(false);
+    }
     let status: String = thread.get("status");
     let signal_id = crate::memory::stable_thread_signal_id(&event.id);
     let explicit_parent_activation_id = event

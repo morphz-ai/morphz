@@ -3765,6 +3765,7 @@ dependencies = [
  "glob",
  "hmac",
  "http-body",
+ "httpdate",
  "iana-time-zone",
  "icu_segmenter",
  "image",

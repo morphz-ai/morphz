@@ -1,16 +1,15 @@
 use super::*;
 
-#[async_trait::async_trait]
-impl TimerStore for PostgresStore {
-    async fn upsert_runtime_timer(
-        &self,
-        timer: NewRuntimeTimer,
-    ) -> Result<RuntimeTimerRecord, StoreError> {
+impl PostgresStore {
+    pub(super) async fn write_timer<'e>(
+        executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        timer: &NewRuntimeTimer,
+    ) -> Result<bool, StoreError> {
         if timer.id.trim().is_empty() || timer.owner_id.trim().is_empty() {
             return Err("Runtime Timer id/owner_id 不能为空".into());
         }
         let now = now_text();
-        sqlx::query(
+        let written = sqlx::query(
             r#"INSERT INTO runtime_timers
                (id, generation, kind, owner_id, due_at, status, payload_json,
                 created_at, updated_at)
@@ -42,8 +41,19 @@ impl TimerStore for PostgresStore {
         )
         .bind(&timer.payload)
         .bind(&now)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
+        Ok(written.rows_affected() == 1)
+    }
+}
+
+#[async_trait::async_trait]
+impl TimerStore for PostgresStore {
+    async fn upsert_runtime_timer(
+        &self,
+        timer: NewRuntimeTimer,
+    ) -> Result<RuntimeTimerRecord, StoreError> {
+        Self::write_timer(&self.pool, &timer).await?;
         self.get_runtime_timer(&timer.id)
             .await?
             .ok_or_else(|| format!("Runtime Timer '{}' upsert 后不存在", timer.id).into())

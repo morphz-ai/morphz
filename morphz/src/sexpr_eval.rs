@@ -3157,13 +3157,28 @@ pub fn effective_callable_tools(registry: &Registry, configured: &[String]) -> V
 }
 
 pub struct EvalTool {
-    registry: Arc<Registry>,
+    registry: std::sync::Weak<Registry>,
+    // A standalone tool owns its Registry. A tool installed into that same
+    // Registry must borrow it instead, or it pins every tool and its Runtime.
+    _owner: Option<Arc<Registry>>,
     callable: Vec<String>,
 }
 
 impl EvalTool {
     pub fn new(registry: Arc<Registry>, callable: Vec<String>) -> Self {
-        Self { registry, callable }
+        Self {
+            registry: Arc::downgrade(&registry),
+            _owner: Some(registry),
+            callable,
+        }
+    }
+
+    pub(crate) fn registered(registry: &Arc<Registry>, callable: Vec<String>) -> Self {
+        Self {
+            registry: Arc::downgrade(registry),
+            _owner: None,
+            callable,
+        }
     }
 
     /// Construction for callers with no configuration of their own, such as
@@ -3179,7 +3194,10 @@ impl EvalTool {
     }
 
     fn effective_callable_tools(&self) -> Vec<String> {
-        effective_callable_tools(&self.registry, &self.callable)
+        self.registry
+            .upgrade()
+            .map(|registry| effective_callable_tools(&registry, &self.callable))
+            .unwrap_or_default()
     }
 
     /// Deployment-specific boundary only. The language surface itself is
@@ -3239,7 +3257,11 @@ impl crate::tool::Tool for EvalTool {
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let args: EvalArgs = serde_json::from_str(arguments)?;
-        let gate = AllowList::new(self.effective_callable_tools());
+        let registry = self
+            .registry
+            .upgrade()
+            .ok_or("eval Registry is no longer available")?;
+        let gate = AllowList::new(effective_callable_tools(&registry, &self.callable));
         let function_sources = CURRENT_HARNESS_FUNCTIONS
             .try_with(Clone::clone)
             .ok()
@@ -3257,7 +3279,7 @@ impl crate::tool::Tool for EvalTool {
             CURRENT_HARNESS_ENTRY_SOURCE
                 .try_with(|entry| entry.as_deref() == Some(args.program.as_str()))
                 .unwrap_or(false),
-            &self.registry,
+            &registry,
             &gate,
         )?;
         if program.owner() != EvaluationOwner::Runtime {
@@ -3272,7 +3294,7 @@ impl crate::tool::Tool for EvalTool {
             .ok()
             .flatten()
             .ok_or("eval is missing the Runtime-injected model invocation channel")?;
-        let value = evaluate(&program, Arc::clone(&self.registry), inference).await?;
+        let value = evaluate(&program, registry, inference).await?;
         Ok(serde_json::to_string(&value)?)
     }
 }

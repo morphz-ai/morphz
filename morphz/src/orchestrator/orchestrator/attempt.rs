@@ -293,6 +293,26 @@ impl Orchestrator {
             .await?;
         let mut persisted_assistant_call = boundary.get(&assistant_call_event_id).cloned();
         let persisted_final_response = boundary.get(&final_response_event_id).cloned();
+        // After a retry or takeover a work call is named for its physical
+        // request. Recover the exact accepted call, never a Session neighbour.
+        if persisted_assistant_call.is_none()
+            && persisted_final_response.is_none()
+            && activation.context_snapshot_version.is_some()
+            && assistant_call_event_id == format!("call_{}", activation.id)
+        {
+            persisted_assistant_call = self
+                .store
+                .query(QueryFilter {
+                    activation_id: Some(activation.id.clone()),
+                    context_id: Some(activation.context_id.clone()),
+                    session_id: Some(activation.session_id.clone()),
+                    topic: Some("chat/assistant_call".into()),
+                    latest_k: Some(1),
+                    ..Default::default()
+                })
+                .await?
+                .pop();
+        }
         let trigger_event = boundary.get(&activation.trigger_event_id).cloned();
         // Preserve this Activation's own recovery boundary before resolving a
         // parent assistant plan for continuation semantics. Recovery used to
@@ -777,6 +797,7 @@ impl Orchestrator {
                 context_token_budget: None,
                 thread_kind,
                 internal_child_handoff: thread.executor_kind == "plan_infer",
+                returns_to_parent: thread.supervision.supervisor_kind.returns_to_parent(),
                 inference_source: if thread.executor_kind == "plan_infer" {
                     root_event.as_ref().and_then(|root| {
                         Some(json!({
@@ -814,6 +835,7 @@ impl Orchestrator {
             && Box::pin(self.resume_persisted_activation(
                 session_id,
                 activation,
+                &thread,
                 persisted_current_boundary.as_ref(),
             ))
             .await?
@@ -2106,7 +2128,11 @@ impl Orchestrator {
             }
             let request_index = model_request_index;
             model_request_index = model_request_index.saturating_add(1);
-            let model_attempt_id = if request_index == 0 {
+            let model_attempt_id = if activation.context_snapshot_version.is_some() {
+                // A prior claim reached the request boundary. Preserve its
+                // immutable usage, draft and reasoning under their own IDs.
+                format!("{attempt_id}_response_retry_claim_{}_{}", activation.revision, request_index)
+            } else if request_index == 0 {
                 attempt_id.clone()
             } else {
                 format!("{attempt_id}_response_retry_{request_index}")
@@ -2339,7 +2365,7 @@ impl Orchestrator {
                 "ok",
                 None,
             );
-            if let Some(mut route) = self.activation_routes.get_mut(&model_attempt_id) {
+            if let Some(mut route) = self.activation_routes.get_mut(&attempt_id) {
                 route.native_calls_allowed = !allowed_tool_names.is_empty();
             }
             let completion = self
@@ -3631,6 +3657,7 @@ impl Orchestrator {
             if let TerminalDecision::UserInput(request) = &decision {
                 let call_id = self.record_terminal_response(session_id, &attempt_id, &effective_phase,
                     &response, &decision, TerminalResponseEvidence {
+                        direct_reply: false,
                         model_attempt_id: &terminal_model_attempt_id,
                         annotation_bundle: terminal_response_annotations.as_ref(),
                         context_view_manifest: &terminal_context_view_manifest,
@@ -3731,6 +3758,7 @@ impl Orchestrator {
                                 &response,
                                 &decision,
                                 TerminalResponseEvidence {
+                                    direct_reply: true,
                                     model_attempt_id: &terminal_model_attempt_id,
                                     annotation_bundle: terminal_response_annotations.as_ref(),
                                     context_view_manifest: &terminal_context_view_manifest,
@@ -3772,6 +3800,7 @@ impl Orchestrator {
                     },
                     &response,
                     TerminalResponseEvidence {
+                        direct_reply: false,
                         model_attempt_id: &terminal_model_attempt_id,
                         annotation_bundle: waiting_annotations,
                         context_view_manifest: &terminal_context_view_manifest,
@@ -3793,6 +3822,7 @@ impl Orchestrator {
                 &response,
                 &decision,
                 TerminalResponseEvidence {
+                    direct_reply: false,
                     model_attempt_id: &terminal_model_attempt_id,
                     annotation_bundle: terminal_response_annotations.as_ref(),
                     context_view_manifest: &terminal_context_view_manifest,

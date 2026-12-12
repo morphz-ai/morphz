@@ -1928,6 +1928,7 @@ async fn parallel_response_protocol_errors_keep_independent_persisted_scope_and_
                 context_token_budget: None,
                 thread_kind: "execution",
                 internal_child_handoff: false,
+                returns_to_parent: false,
                 inference_source: None,
                 delivery_thread_ids: vec![],
             },
@@ -2813,6 +2814,7 @@ fn round7_stamp_response_annotation_route_sets_visibility_and_thread_kind() {
         context_token_budget: None,
         thread_kind: "dialogue_turn",
         internal_child_handoff: false,
+        returns_to_parent: false,
         inference_source: None,
         delivery_thread_ids: Vec::new(),
     };

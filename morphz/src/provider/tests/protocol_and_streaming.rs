@@ -53,6 +53,31 @@ fn balance_failure_fix_preserves_unrelated_http_classifications() {
 }
 
 #[test]
+fn rate_limit_code_beats_incidental_status_digits_but_preserves_quota_exhaustion() {
+    for (text, expected) in [
+        ("slow down", ModelFailureKind::RateLimited),
+        ("slow down; request 40125", ModelFailureKind::RateLimited),
+        ("slow down; request 40361", ModelFailureKind::RateLimited),
+        (
+            "Insufficient Balance; request 40125",
+            ModelFailureKind::QuotaExhausted,
+        ),
+        ("Individual quota reached", ModelFailureKind::QuotaExhausted),
+    ] {
+        let err = provider_stream_error(
+            ModelProtocol::OpenaiResponses,
+            &json!({"code":"rate_limit_exceeded","message":text}).to_string(),
+        );
+        let failure = err.downcast_ref::<ModelFailure>().unwrap();
+        assert_eq!(failure.kind, expected, "{text}");
+        assert_eq!(
+            failure.provider_code.as_deref(),
+            Some("rate_limit_exceeded")
+        );
+    }
+}
+
+#[test]
 fn native_stream_balance_failure_does_not_become_a_provider_outage() {
     let error = provider_stream_error(
         ModelProtocol::OpenaiResponses,
@@ -626,6 +651,79 @@ async fn long_retry_after_returns_to_runtime_without_sleeping_in_a_model_attempt
     assert_eq!(failure.kind, ModelFailureKind::RateLimited);
     assert_eq!(failure.retry_after_secs, Some(393_782));
     assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn retry_after_http_date_prevents_early_replay_for_stream_and_json() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
+    let app = Router::new().route(
+        "/responses",
+        post(move || {
+            let observed = observed.clone();
+            async move {
+                observed.fetch_add(1, Ordering::SeqCst);
+                let retry_at = chrono::Utc::now() + chrono::Duration::hours(1);
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(
+                        "Retry-After",
+                        retry_at.format("%a, %d %b %Y %T GMT").to_string(),
+                    )],
+                    "rate limited",
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = ProtocolClient::new(
+        &ProviderConfig {
+            protocol: ModelProtocol::OpenaiResponses,
+            base_url: format!("http://{address}"),
+            ..ProviderConfig::default()
+        },
+        "test-model".to_string(),
+        None,
+        &LlmConfig {
+            max_retries: 3,
+            initial_backoff_secs: 0,
+            ..LlmConfig::default()
+        },
+    )
+    .unwrap();
+    let (stream, _events) = tokio::sync::mpsc::unbounded_channel();
+    let (streamed, ordinary) = tokio::time::timeout(Duration::from_secs(3), async {
+        let body = json!({});
+        tokio::join!(
+            client.send_stream("test-model", &body, None, &stream, None),
+            client.send("test-model", &body),
+        )
+    })
+    .await
+    .expect("the provider deadline exceeds the local retry budget");
+    server.abort();
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    for err in [streamed.unwrap_err(), ordinary.unwrap_err()] {
+        let failure = err.downcast_ref::<ModelFailure>().unwrap();
+        assert_eq!(failure.kind, ModelFailureKind::RateLimited);
+        assert!(matches!(failure.retry_after_secs, Some(3597..=3600)));
+    }
+}
+
+#[test]
+fn retry_after_http_date_handles_past_and_invalid_values() {
+    let mut headers = HeaderMap::new();
+    for (raw, expected) in [
+        ("Sun, 06 Nov 1994 08:49:37 GMT", Some(0)),
+        ("not an HTTP date", None),
+        ("900", Some(900)),
+        ("0", Some(0)),
+    ] {
+        headers.insert(RETRY_AFTER, HeaderValue::from_static(raw));
+        assert_eq!(retry_after_seconds(&headers), expected, "{raw}");
+    }
 }
 
 #[tokio::test]

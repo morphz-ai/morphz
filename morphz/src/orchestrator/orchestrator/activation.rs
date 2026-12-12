@@ -262,6 +262,9 @@ impl Orchestrator {
                 } => (Some(result), None, None),
             };
             if let (Some(Err(error)), _, _) = &attempt {
+                if error.is::<LostActivationClaim>() {
+                    break (None, None, Some(error.to_string()));
+                }
                 if let Some(batch) = error.downcast_ref::<ReadyToSuspendApprovalBatch>() {
                     // The evaluation future has returned and every started sibling
                     // has joined. Commit outside the cancellation select so our own
@@ -292,14 +295,14 @@ impl Orchestrator {
             break attempt;
         };
         active_counter.fetch_sub(1, Ordering::SeqCst);
-        let (result, final_status) = match attempt {
+        let (mut result, final_status, cancel_reason) = match attempt {
             (Some(result), _, _) => {
                 let status = if result.is_ok() {
                     ThreadActivationStatus::Succeeded
                 } else {
                     ThreadActivationStatus::Failed
                 };
-                (result, status)
+                (result, status, None)
             }
             (None, Some(cancelled), _) => {
                 let reason = format!(
@@ -314,13 +317,7 @@ impl Orchestrator {
                     event_code = "orchestrator.objective_evaluation.cancelled",
                     "Current Objective Evaluation was cancelled; the Session and other Evaluations continue"
                 );
-                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
-                    .await;
-                let result = self
-                    .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
-                    .await
-                    .map(|_| ());
-                (result, ThreadActivationStatus::Cancelled)
+                (Ok(()), ThreadActivationStatus::Cancelled, Some(reason))
             }
             (None, None, Some(reason)) => {
                 tracing::info!(
@@ -330,13 +327,7 @@ impl Orchestrator {
                     event_code = "orchestrator.activation.runtime_cancelled",
                     "Current Thread Activation was cancelled by Runtime control"
                 );
-                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
-                    .await;
-                let result = self
-                    .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
-                    .await
-                    .map(|_| ());
-                (result, ThreadActivationStatus::Cancelled)
+                (Ok(()), ThreadActivationStatus::Cancelled, Some(reason))
             }
             (None, None, None) => {
                 let reason = format!("Session '{session_id}' was cancelled by the user");
@@ -345,13 +336,7 @@ impl Orchestrator {
                     session_id,
                     "Current Session execution was cancelled by the user"
                 );
-                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
-                    .await;
-                let result = self
-                    .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
-                    .await
-                    .map(|_| ());
-                (result, ThreadActivationStatus::Cancelled)
+                (Ok(()), ThreadActivationStatus::Cancelled, Some(reason))
             }
         };
         if let Err(error) = &result {
@@ -395,53 +380,65 @@ impl Orchestrator {
             self.release_dialogue_thread(&session_id, &activation.root_turn_id)
                 .await;
         }
-        if final_status == ThreadActivationStatus::Failed {
-            let reason = format!(
+        // Worker revocation also fires on requeue and peer takeover. Its
+        // local model future must stop, but the same Activation ID can now
+        // own the replacement worker's Jobs and first model attempt. Only a
+        // durable terminal fence can authorize closing those children.
+        let finished = self
+            .finish_thread_activation(&activation, final_status)
+            .await;
+        if let Err(error) = &finished {
+            tracing::warn!(
+                activation_id = %activation.id,
+                error = %error,
+                event_code = "orchestrator.activation.terminal_commit_failed",
+                "Thread Activation terminal-state commit failed"
+            );
+        }
+        if finished
+            .as_ref()
+            .is_ok_and(|row| row.status == final_status)
+            && matches!(
+                final_status,
+                ThreadActivationStatus::Cancelled | ThreadActivationStatus::Failed
+            )
+        {
+            let reason = cancel_reason.unwrap_or_else(|| format!(
                 "Activation '{}' evaluation failed; unfinished physical Actions no longer have a causal Owner that can receive their results",
                 activation.id
-            );
-            if let Err(cancellation_error) = self
+            ));
+            if final_status == ThreadActivationStatus::Cancelled {
+                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
+                    .await;
+            }
+            if let Err(error) = self
                 .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
                 .await
             {
                 tracing::error!(
                     activation_id = %activation.id,
-                    error = %cancellation_error,
+                    %error,
                     event_code = "orchestrator.activation.execution_jobs_close_failed",
-                    "Activation failed but its non-terminal Execution Jobs could not be fully closed"
+                    "Terminal Activation's non-terminal Execution Jobs could not be fully closed"
                 );
+                result = result.and(Err(error));
             }
-        }
-        if let Err(error) = self
-            .finish_thread_activation(&activation, final_status)
-            .await
-        {
-            self.activation_routes.remove(&activation.id);
-            self.objective_evaluations.remove_activation(&activation.id);
-            if result.is_ok() {
-                self.activation_admission_slots.remove(&activation.id);
-                return Err(error);
-            }
-            tracing::warn!(
-                activation_id = %activation.id,
-                error = %error,
-                event_code = "orchestrator.activation.terminal_commit_failed",
-                "Thread Activation terminal-state commit failed; preserving the original execution error"
-            );
         }
         self.activation_cancellations.clear(&activation.id);
         self.active_model_attempts.remove(&activation.id);
         self.activation_routes.remove(&activation.id);
         self.objective_evaluations.remove_activation(&activation.id);
         self.activation_admission_slots.remove(&activation.id);
-        if matches!(
-            final_status,
-            ThreadActivationStatus::Succeeded | ThreadActivationStatus::Failed
-        ) {
+        if finished.as_ref().is_ok_and(|row| row.status.is_terminal())
+            && matches!(
+                final_status,
+                ThreadActivationStatus::Succeeded | ThreadActivationStatus::Failed
+            )
+        {
             self.dispatch_next_pending_thread_signal(&activation.root_turn_id)
                 .await?;
         }
-        result
+        result.and(finished.map(|_| ()))
     }
 
     pub(in crate::orchestrator::orchestrator) async fn publish_activation_evaluation_failure(
@@ -991,7 +988,7 @@ impl Orchestrator {
         // Startup redispatch of an already owned input is not a fresh signal.
         // In particular it must not cancel the fallback clock durably armed
         // by that same Activation immediately before the process exited.
-        let recovering_owned_input = if !thread.response_annotations.is_off() {
+        let recovering_owned_input = {
             if let Some(recovery_id) = event
                 .payload
                 .get("runtime_recovery_activation_id")
@@ -1026,8 +1023,6 @@ impl Orchestrator {
             } else {
                 false
             }
-        } else {
-            false
         };
         // Cancellation and durable signal claim are independent operations.
         // Start both immediately: the real signal still races the fallback
@@ -1181,7 +1176,9 @@ impl Orchestrator {
             &activation.root_turn_id,
             crate::observability::TurnTraceStatus::InFlight,
         );
-        let lease_expires_at = now + self.activation_lease_duration();
+        // Admission can wait longer than an entire lease. Only the worker
+        // leaving that queue is about to own physical execution.
+        let lease_expires_at = Utc::now() + self.activation_lease_duration();
         let transition_started = Instant::now();
         match self
             .transition_thread_activation(
@@ -1270,6 +1267,26 @@ impl Orchestrator {
         activation: &ThreadActivationRecord,
         status: ThreadActivationStatus,
     ) -> Result<ThreadActivationRecord, DynError> {
+        self.finish_activation_with_authority(activation, status, Some(&self.runtime_claimant_id))
+            .await
+    }
+
+    // Objective control addresses the exact registered Activation even when
+    // it is parked on approval or held by another worker.
+    pub(in crate::orchestrator::orchestrator) async fn cancel_objective_activation(
+        &self,
+        activation: &ThreadActivationRecord,
+    ) -> Result<ThreadActivationRecord, DynError> {
+        self.finish_activation_with_authority(activation, ThreadActivationStatus::Cancelled, None)
+            .await
+    }
+
+    async fn finish_activation_with_authority(
+        &self,
+        activation: &ThreadActivationRecord,
+        status: ThreadActivationStatus,
+        expected_claimant: Option<&str>,
+    ) -> Result<ThreadActivationRecord, DynError> {
         let session_store = self
             .context_engine
             .session_store()
@@ -1298,6 +1315,15 @@ impl Orchestrator {
                 if let Err(error) = self.cancel_activation_lease(&current.id).await {
                     tracing::warn!(event_code = "orchestrator.activation.lease_timer_cancel_failed", activation_id = %current.id, %error, "Activation is terminal but its lease Timer could not be cancelled");
                 }
+                return Ok(current);
+            }
+            if expected_claimant.is_some()
+                && (current.status != ThreadActivationStatus::Running
+                    || current.claimed_by.as_deref() != expected_claimant
+                    || current.generation != activation.generation)
+            {
+                // Recovery retained the Activation ID, not this worker's
+                // authority. Leave the replacement's lease timer armed.
                 return Ok(current);
             }
             match self
@@ -1367,6 +1393,19 @@ impl Orchestrator {
         .into())
     }
 
+    fn ensure_snapshot_claim(&self, current: &ThreadActivationRecord) -> Result<(), DynError> {
+        if current.status != ThreadActivationStatus::Running
+            || current.claimed_by.as_deref() != Some(self.runtime_claimant_id.as_str())
+        {
+            return Err(format!(
+                "Thread Activation '{}' lost its claim before recording the Context snapshot",
+                current.id
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     pub(in crate::orchestrator::orchestrator) async fn record_activation_context_snapshot(
         &self,
         activation: &ThreadActivationRecord,
@@ -1375,9 +1414,8 @@ impl Orchestrator {
         let mut last_conflict = None;
         let mut current = activation.clone();
         for retry in 0..5u64 {
-            if current.status.is_terminal()
-                || current.context_snapshot_version == Some(context_version)
-            {
+            self.ensure_snapshot_claim(&current)?;
+            if current.context_snapshot_version == Some(context_version) {
                 return Ok(());
             }
             if let Some(recorded_version) = current.context_snapshot_version {
@@ -1403,24 +1441,13 @@ impl Orchestrator {
                     self.arm_activation_lease(&updated).await?;
                     return Ok(());
                 }
-                ThreadActivationMutation::Conflict { current }
-                    if current.status.is_terminal()
-                        || current.context_snapshot_version == Some(context_version) =>
-                {
-                    return Ok(());
-                }
-                ThreadActivationMutation::Conflict { current }
-                    if current.context_snapshot_version.is_some() =>
-                {
-                    return Err(format!(
-                        "Thread Activation '{}' Context snapshot version conflict: recorded version={:?} but attempted version={}",
-                        current.id, current.context_snapshot_version, context_version
-                    )
-                    .into());
-                }
                 ThreadActivationMutation::Conflict {
                     current: conflict_current,
                 } => {
+                    self.ensure_snapshot_claim(&conflict_current)?;
+                    if conflict_current.context_snapshot_version == Some(context_version) {
+                        return Ok(());
+                    }
                     // Lease heartbeats and concurrent tool-result wakes advance
                     // the Activation revision without changing the Context
                     // snapshot. Reload the latest record and retry the CAS
@@ -1476,9 +1503,8 @@ impl Orchestrator {
                 )
             })?;
         for retry in 0..5u64 {
-            if current.status.is_terminal()
-                || current.context_snapshot_version == Some(context_version)
-            {
+            self.ensure_snapshot_claim(&current)?;
+            if current.context_snapshot_version == Some(context_version) {
                 return Ok(());
             }
             let Some(recorded_version) = current.context_snapshot_version else {
@@ -1509,15 +1535,13 @@ impl Orchestrator {
                     self.arm_activation_lease(&updated).await?;
                     return Ok(());
                 }
-                ThreadActivationMutation::Conflict { current }
-                    if current.status.is_terminal()
-                        || current.context_snapshot_version == Some(context_version) =>
-                {
-                    return Ok(());
-                }
                 ThreadActivationMutation::Conflict {
                     current: conflict_current,
                 } => {
+                    self.ensure_snapshot_claim(&conflict_current)?;
+                    if conflict_current.context_snapshot_version == Some(context_version) {
+                        return Ok(());
+                    }
                     last_conflict = Some(conflict_current.revision);
                     current = conflict_current;
                 }

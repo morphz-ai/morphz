@@ -72,6 +72,10 @@ pub enum ThreadSupervisorKind {
 }
 
 impl ThreadSupervisorKind {
+    pub(crate) fn returns_to_parent(self) -> bool {
+        matches!(self, Self::Thread | Self::Evaluation)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Thread => "thread",
@@ -678,6 +682,14 @@ pub enum DelegationStatus {
 }
 
 impl DelegationStatus {
+    pub(crate) fn from_result_event(event: &crate::event::Event) -> Self {
+        match event.payload.get("tool_status").and_then(JsonValue::as_str) {
+            Some("error") => Self::Failed,
+            Some("cancelled") => Self::Cancelled,
+            _ => Self::Completed,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Queued => "queued",
