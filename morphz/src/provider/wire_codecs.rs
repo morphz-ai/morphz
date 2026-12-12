@@ -1468,23 +1468,19 @@ pub(in crate::provider) fn parse_anthropic_response(
 }
 
 pub(in crate::provider) fn parse_gemini_response(value: Value) -> Result<Response, ProviderError> {
+    gemini_finish_failure(&value)?;
     let candidate = value
         .get("candidates")
         .and_then(Value::as_array)
         .and_then(|candidates| candidates.first())
         .ok_or("Gemini response is missing candidates[0]")?;
-    let finish_reason = candidate.get("finishReason").and_then(Value::as_str);
-    if let Some(reason) = gemini_finish_failure(finish_reason) {
-        return Err(format!("Gemini response did not complete: {reason}").into());
-    }
     let mut content = Vec::new();
     let mut tool_calls = Vec::new();
-    for (index, part) in candidate
+    for part in candidate
         .pointer("/content/parts")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .enumerate()
     {
         if part.get("thought").and_then(Value::as_bool) != Some(true) {
             if let Some(text) = part.get("text").and_then(Value::as_str) {
@@ -1492,6 +1488,7 @@ pub(in crate::provider) fn parse_gemini_response(value: Value) -> Result<Respons
             }
         }
         if let Some(call) = part.get("functionCall") {
+            let index = tool_calls.len();
             tool_calls.push(ToolCallRepr {
                 id: call
                     .get("id")
@@ -1515,6 +1512,33 @@ pub(in crate::provider) fn parse_gemini_response(value: Value) -> Result<Respons
     })
 }
 
-pub(in crate::provider) fn gemini_finish_failure(reason: Option<&str>) -> Option<&str> {
-    reason.filter(|reason| !reason.is_empty() && *reason != "STOP")
+pub(in crate::provider) fn gemini_finish_failure(value: &Value) -> Result<(), ProviderError> {
+    // A blocked prompt has no candidate. Do not misclassify it as a broken
+    // stream or retry it against a different provider account.
+    let blocked = value
+        .pointer("/promptFeedback/blockReason")
+        .and_then(Value::as_str)
+        .filter(|reason| !matches!(*reason, "" | "BLOCK_REASON_UNSPECIFIED"));
+    let Some(reason) = blocked.or_else(|| {
+        value
+            .pointer("/candidates/0/finishReason")
+            .and_then(Value::as_str)
+            .filter(|reason| !matches!(*reason, "" | "STOP"))
+    }) else {
+        return Ok(());
+    };
+    let kind = match reason {
+        "MAX_TOKENS" => ModelFailureKind::OutputLimit,
+        "SAFETY"
+        | "BLOCKLIST"
+        | "PROHIBITED_CONTENT"
+        | "SPII"
+        | "IMAGE_SAFETY"
+        | "IMAGE_PROHIBITED_CONTENT" => ModelFailureKind::SafetyRefusal,
+        _ => ModelFailureKind::IncompleteResponse,
+    };
+    Err(boxed_model_failure(
+        ModelFailure::new(kind, format!("Gemini response did not complete: {reason}"))
+            .with_provider_code(Some(reason.to_owned())),
+    ))
 }

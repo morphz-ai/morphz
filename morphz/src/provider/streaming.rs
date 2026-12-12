@@ -1147,6 +1147,29 @@ impl StreamAccumulator {
                 stream,
             );
         }
+        if let Err(error) = gemini_finish_failure(&event) {
+            // Gemini can put the last visible text in the MAX_TOKENS event
+            // itself. Preserve that prefix for continuation, never a partial
+            // tool call, thought or blocked candidate.
+            if error
+                .downcast_ref::<ModelFailure>()
+                .is_some_and(|failure| failure.kind == ModelFailureKind::OutputLimit)
+            {
+                for part in event
+                    .pointer("/candidates/0/content/parts")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if part.get("thought").and_then(Value::as_bool) != Some(true) {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            self.text(text, stream);
+                        }
+                    }
+                }
+            }
+            return Err(error);
+        }
         let Some(candidate) = event
             .get("candidates")
             .and_then(Value::as_array)
@@ -1155,9 +1178,6 @@ impl StreamAccumulator {
             return Ok(());
         };
         let finish = candidate.get("finishReason").and_then(Value::as_str);
-        if let Some(reason) = gemini_finish_failure(finish) {
-            return Err(format!("Gemini stream did not complete: {reason}").into());
-        }
         if finish == Some("STOP") {
             self.terminal = true;
         }

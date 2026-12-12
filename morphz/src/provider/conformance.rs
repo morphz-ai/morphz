@@ -2791,6 +2791,82 @@ fn gemini_never_exposes_thought_parts_as_assistant_text() {
 }
 
 #[test]
+fn gemini_non_success_terminals_are_typed_for_stream_and_json() {
+    for (body, expected) in [
+        (
+            json!({"candidates":[{"finishReason":"MAX_TOKENS"}]}),
+            ModelFailureKind::OutputLimit,
+        ),
+        (
+            json!({"candidates":[{"finishReason":"SAFETY"}]}),
+            ModelFailureKind::SafetyRefusal,
+        ),
+        (
+            json!({"promptFeedback":{"blockReason":"SAFETY"}}),
+            ModelFailureKind::SafetyRefusal,
+        ),
+    ] {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut stream = StreamAccumulator::default();
+        let plain = parse_gemini_response(body.clone()).unwrap_err();
+        let streamed = stream
+            .apply(ModelProtocol::GeminiContent, body, &tx)
+            .and_then(|()| stream.finish(&tx))
+            .unwrap_err();
+        for error in [plain, streamed] {
+            let failure = error
+                .downcast_ref::<ModelFailure>()
+                .expect("typed Gemini terminal");
+            assert_eq!(failure.kind, expected);
+            assert!(!failure.kind.uses_provider_recovery());
+        }
+    }
+}
+
+#[test]
+fn gemini_only_preserves_visible_terminal_text_for_output_continuation() {
+    for (reason, visible) in [("MAX_TOKENS", "tail"), ("SAFETY", "")] {
+        let event = json!({"candidates":[{"finishReason":reason,"content":{"parts":[
+            {"text":"hidden", "thought":true}, {"text":"tail"},
+            {"functionCall":{"name":"fetch","args":{}}}
+        ]}}]});
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut stream = StreamAccumulator::default();
+        stream
+            .apply(ModelProtocol::GeminiContent, event, &tx)
+            .unwrap_err();
+        assert!(stream.tools.is_empty());
+        let text = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                ModelStreamEvent::TextDelta { text } => Some(text),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(text, visible);
+    }
+}
+
+#[test]
+fn gemini_text_parts_do_not_shift_synthetic_call_ids() {
+    let body = json!({"candidates":[{"finishReason":"STOP","content":{"parts":[
+        {"text":"reason", "thought":true}, {"text":"prefix"},
+        {"functionCall":{"name":"fetch","args":{}}},
+        {"text":"suffix"}, {"functionCall":{"name":"fetch","args":{}}}
+    ]}}]});
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut stream = StreamAccumulator::default();
+    let json = parse_gemini_response(body.clone()).unwrap();
+    stream
+        .apply(ModelProtocol::GeminiContent, body, &tx)
+        .unwrap();
+    let sse = stream.finish(&tx).unwrap();
+    assert_eq!(json.content, sse.content);
+    assert_eq!(json.tool_calls.len(), 2);
+    assert_eq!(json.tool_calls[0].id, sse.tool_calls[0].id);
+    assert_eq!(json.tool_calls[1].id, sse.tool_calls[1].id);
+}
+
+#[test]
 fn gemini_reports_every_non_success_finish_reason() {
     for reason in ["SAFETY", "RECITATION", "UNEXPECTED_TOOL_CALL"] {
         let error = parse_gemini_response(json!({
