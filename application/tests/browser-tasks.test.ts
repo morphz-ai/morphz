@@ -37,6 +37,26 @@ const task: BrowserTask = {
   command: { type: "open", url: access.site + "/report" },
 };
 
+test("listing task pages after navigation takes no stale page reference", () => {
+  const pages: BrowserTask = { ...task, command: { type: "pages" } };
+  const current = { pageId: randomUUID(), epoch: randomUUID() };
+  checkedBrowserTask(pages, access);
+  for (const params of [task, pages]) {
+    for (const extra of [
+      { pageId: current.pageId },
+      { epoch: current.epoch },
+      current,
+    ])
+      assert.throws(
+        () => checkedBrowserTask({ ...params, ...extra }, access),
+        /不指定已有任务页/,
+      );
+  }
+  const snapshot: BrowserTask = { ...task, command: { type: "snapshot" } };
+  assert.throws(() => checkedBrowserTask(snapshot, access), /当前页面版本/);
+  checkedBrowserTask({ ...snapshot, ...current }, access);
+});
+
 test("the private invocation must authorize this origin, effect, task and exact file", () => {
   assert.throws(() => checkedBrowserTask(task));
   assert.throws(() =>

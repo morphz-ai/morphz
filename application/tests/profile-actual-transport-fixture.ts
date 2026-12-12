@@ -27,6 +27,11 @@ import {
   runtimeAgentTools,
 } from "../packages/application/src/agent-tools.js";
 import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
+import {
+  BrowserBroker,
+  platformBrowserPageAuthority,
+} from "../packages/application/src/browser.js";
+import type { BrowserTaskDriver } from "../packages/core/src/browser-task.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import type { CognitiveAppHostOptions } from "../packages/application/src/cognitive-app-host.js";
@@ -282,6 +287,8 @@ export async function profileActualTransportFixture(
     evalCallableTools?: readonly string[];
     /** Disable the in-process node in the isolated Runtime. */
     browserOnly?: boolean;
+    /** Isolated Electron task pages only, never a running user's profile. */
+    taskBrowser?: BrowserTaskDriver;
     /** Override only with a new temporary Native Messaging test home. */
     browserHome?: string;
     /** Exercise the real personal Cloud owner HTTP policy with a fixture token. */
@@ -646,6 +653,11 @@ export async function profileActualTransportFixture(
     domains = await openApplicationDomainsHost(directory, store, undefined, {
       ...(cognitiveApps ? { cognitiveApps } : {}),
     });
+    const browser = options.taskBrowser
+      ? new BrowserBroker(store, platformBrowserPageAuthority(domains))
+      : undefined;
+    if (options.taskBrowser)
+      store.browserControlJournal().tasks.bind(options.taskBrowser);
     const hostOptions: Parameters<typeof createAppServer>[1] = {
       port: 0,
       webRoot: resolve("dist/web"),
@@ -904,14 +916,19 @@ export async function profileActualTransportFixture(
       );
     }
     hostOptions.platformTaskRuns = domains.taskRuns(runtime);
-    hostOptions.agentTools = runtimeAgentTools(runtime, manifest.token, {
-      authority: bindingAuthority.authority,
-      work: domains.work.service,
-      content: domains.content,
-      profile: domains.profiles.service,
-      reader: domains.reader.service,
-      cognitiveApps: domains.cognitiveApps.service,
-    });
+    hostOptions.agentTools = runtimeAgentTools(
+      runtime,
+      manifest.token,
+      {
+        authority: bindingAuthority.authority,
+        work: domains.work.service,
+        content: domains.content,
+        profile: domains.profiles.service,
+        reader: domains.reader.service,
+        cognitiveApps: domains.cognitiveApps.service,
+      },
+      browser ? { browser } : {},
+    );
     runtime.start();
     if (options.startTaskDispatcher) bindingAuthority.dispatcher.start();
     const client = new HttpApplicationClient(origin, (request, init) => {

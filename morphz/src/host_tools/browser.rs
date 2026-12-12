@@ -26,6 +26,24 @@ fn task(args: &Value) -> Option<&Value> {
 }
 fn parse(args: &Value) -> Result<Option<Access>, Error> {
     let Some(t) = task(args) else { return Ok(None) };
+    // The embedded broker lists only pages belonging to this task. An old
+    // epoch identifies one particular view and cannot scope a list request.
+    match t.pointer("/command/type").and_then(Value::as_str) {
+        Some("open" | "pages") => {
+            if t.get("pageId").is_some() || t.get("epoch").is_some() {
+                return Err("browser.task: omit both pageId and epoch for open or pages. After navigation, list pages without either field, then use the returned pageId and epoch for a new snapshot.".into());
+            }
+        }
+        Some(_) => {
+            if ["pageId", "epoch"]
+                .iter()
+                .any(|key| t[*key].as_str().is_none_or(str::is_empty))
+            {
+                return Err("browser.task: use the current pageId and epoch. To recover them, send pages without pageId or epoch.".into());
+            }
+        }
+        None => {}
+    }
     access(t, None).map(Some)
 }
 
@@ -178,9 +196,46 @@ mod tests {
         }
     }
     #[test]
+    fn page_listing_cannot_reuse_a_navigation_epoch() {
+        let mut a = request();
+        for kind in ["open", "pages", "snapshot"] {
+            a["browser"]["task"]["command"]["type"] = json!(kind);
+            for with_id in [false, true] {
+                for with_epoch in [false, true] {
+                    let mut params = a["browser"].clone();
+                    if with_id {
+                        params["task"]["pageId"] = json!("p");
+                    }
+                    if with_epoch {
+                        params["task"]["epoch"] = json!("v");
+                    }
+                    let expected = if kind == "snapshot" {
+                        with_id && with_epoch
+                    } else {
+                        !with_id && !with_epoch
+                    };
+                    for request in [
+                        json!({"action":"browser","browser":params}),
+                        json!({"action":"operations","operations":{"action":"invoke","operationId":"browser.control","parameters":{"browser":params}}}),
+                    ] {
+                        let result = parse(&request);
+                        if expected {
+                            assert!(matches!(result, Ok(Some(_))));
+                        } else {
+                            let message = result.err().unwrap().to_string();
+                            assert!(message.contains("pageId") && message.contains("epoch"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn upload_and_commit_are_bound_to_concrete_objects() {
         let mut a = request();
         let t = &mut a["browser"]["task"];
+        t["pageId"] = json!("page");
+        t["epoch"] = json!("version");
         t["mode"] = json!("upload");
         t["command"] = json!({"type":"upload","file":"A"});
         let old = parse(&a).unwrap().unwrap();

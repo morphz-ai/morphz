@@ -105,7 +105,7 @@ export const browserToolSchema = z
   .object({
     task: browserTaskSchema
       .describe(
-        "Open with site (exact origin without path), stable purpose, mode and command {type:'open',url}. Reuse the same purpose/site/account. Then pass pageId+epoch from the latest result. Use pages to resume after navigation. browse reads, interact includes field edits and possible auto-save. download returns a task file. Upload binds a specific file. Use submit/publish only with explicit authorization for that effect. No automatic retries.",
+        "Keep site (origin without path), purpose and account unchanged. Omit pageId and epoch for {type:'open',url} and {type:'pages'}. After navigation list pages without either field, find the original page, then snapshot again. All other commands require that pageId and its latest epoch. browse reads, interact includes field edits and possible auto-save. download returns a task file. Upload binds a specific file. Use submit/publish only with explicit authorization for that effect. No automatic retries.",
       )
       .optional(),
     taskReceipt: z.uuid().optional(),
