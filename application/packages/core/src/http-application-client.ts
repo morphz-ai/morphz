@@ -1252,6 +1252,22 @@ export class HttpApplicationClient {
         path = "/api/platform/monitor/control";
         post(params);
         break;
+      case "cognition.read":
+        path = "/api/platform/cognition/read";
+        post(params);
+        break;
+      case "cognition.frame":
+        path = "/api/platform/cognition/frame";
+        post(params);
+        break;
+      case "cognition.search":
+        path = "/api/platform/cognition/search";
+        post(params);
+        break;
+      case "cognition.mutate":
+        path = "/api/platform/cognition/mutate";
+        post(params);
+        break;
       default:
         throw new Error("不支持这个应用操作。");
     }

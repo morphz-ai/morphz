@@ -11,6 +11,7 @@ use crate::context_state::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Computes the one backend-independent commitment for an authoritative
 /// Context state.
@@ -91,6 +92,21 @@ pub struct ContextStateHead {
     pub state_hash: String,
     pub head_event_id: Option<String>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Bounded read model of only the Frame graph (`morphz/frames`,
+/// `morphz/relations`, `morphz/retiring`, and retired flags for active/retiring
+/// Frames), omitting multi-megabyte `morphz/checkpoints`, `morphz/clocks`, and
+/// retired Observation records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextFrameGraphRecord {
+    pub context_id: String,
+    pub revision: u64,
+    pub state_hash: String,
+    pub frames: Vec<ContextFrame>,
+    pub relations: Vec<ContextRelation>,
+    pub retiring: BTreeMap<String, FrameRetirement>,
+    pub retired_frame_ids: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

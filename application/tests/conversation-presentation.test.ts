@@ -6,6 +6,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ResponseWaiting } from "../apps/web/src/ResponseWaiting.js";
 import { ExecutionProgress } from "../apps/web/src/ExecutionProgress.js";
 import {
+  executionLivePhaseLabel,
+  liveToolCallSummary,
+} from "../apps/web/src/ExecutionSidebar.js";
+import {
   conversationDate,
   responseAnswered,
   responseWaitingPresentation,
@@ -532,4 +536,89 @@ test("代码、转义与未完成流片段不被正则改写，HTML 和远程图
   );
   assert.doesNotMatch(html, /<script|<img|href="javascript:/);
   assert.match(html, /查看外部图片/);
+});
+
+test("executionLivePhaseLabel 精确映射当前实时阶段且在非运行或已有实时工具时不重复展示", () => {
+  assert.equal(
+    executionLivePhaseLabel({
+      running: true,
+      hasLiveTools: false,
+      runningContextTx: true,
+      modelActivity: "generating_tool_call",
+    }),
+    "正在整理认知上下文…",
+  );
+  assert.equal(
+    executionLivePhaseLabel({
+      running: true,
+      hasLiveTools: false,
+      runningContextTx: false,
+      modelActivity: "generating_tool_call",
+    }),
+    "正在准备工具调用…",
+  );
+  assert.equal(
+    executionLivePhaseLabel({
+      running: true,
+      hasLiveTools: false,
+      runningContextTx: false,
+    }),
+    "等待下一步响应…",
+  );
+  assert.equal(
+    executionLivePhaseLabel({
+      running: false,
+      hasLiveTools: false,
+      runningContextTx: false,
+      modelActivity: "streaming_text",
+    }),
+    null,
+  );
+  assert.equal(
+    executionLivePhaseLabel({
+      running: true,
+      hasLiveTools: true,
+      runningContextTx: false,
+      modelActivity: "streaming_text",
+    }),
+    null,
+  );
+});
+
+test("liveToolCallSummary 在有已校验 intent 注解时优先展示注解标题，否则回退到工具默认文案", () => {
+  const workspace = {
+    artifacts: [],
+    scriptProductions: [],
+  } as unknown as Workspace;
+  assert.deepEqual(
+    liveToolCallSummary(
+      {
+        name: "exec",
+        arguments: '{"command":"ls","cwd":"/tmp/demo"}',
+        status: "running",
+        intent: "核对高清主图的打包路径。",
+      },
+      workspace,
+    ),
+    {
+      title: "核对高清主图的打包路径。",
+      detail: "/tmp/demo",
+      statusLabel: "执行中",
+    },
+  );
+  assert.deepEqual(
+    liveToolCallSummary(
+      {
+        name: "exec",
+        arguments: '{"command":"ls","cwd":"/tmp/demo"}',
+        status: "running",
+      },
+      workspace,
+    ),
+    {
+      title: "执行命令",
+      detail: "/tmp/demo",
+      statusLabel: "执行中",
+    },
+  );
 });

@@ -41,6 +41,7 @@ import { createHash } from "node:crypto";
 import {
   browserApplication,
   monitorApplication,
+  cognitionApplication,
   terminalApplication,
   objectsApplication,
   readerApplication,
@@ -62,7 +63,10 @@ import {
 } from "../../core/src/session-evaluation.js";
 import type { WorkspaceChangeDomain } from "../../core/src/workspace-changes.js";
 import type { RuntimeStatusFrame } from "../../core/src/runtime-status-stream.js";
-import { sessionContextBudgetUpdateSchema } from "../../core/src/session-context-budget.js";
+import {
+  sessionContextBudgetReadSchema,
+  sessionContextBudgetUpdateSchema,
+} from "../../core/src/session-context-budget.js";
 import {
   renameSessionTargetSchema,
   sessionPermissionsReadSchema,
@@ -1320,6 +1324,38 @@ export class ApplicationSession {
       () => this.active(),
       emit,
       close,
+      signal,
+    );
+  }
+  cognitionRead(raw: unknown, signal?: AbortSignal) {
+    return this.runtime().readCognitionGraph(
+      raw,
+      this.access,
+      () => this.active(),
+      signal,
+    );
+  }
+  cognitionFrame(raw: unknown, signal?: AbortSignal) {
+    return this.runtime().readCognitionFrame(
+      raw,
+      this.access,
+      () => this.active(),
+      signal,
+    );
+  }
+  cognitionSearch(raw: unknown, signal?: AbortSignal) {
+    return this.runtime().searchCognitionRecall(
+      raw,
+      this.access,
+      () => this.active(),
+      signal,
+    );
+  }
+  cognitionMutate(raw: unknown, signal?: AbortSignal) {
+    return this.runtime().mutateCognitionFrame(
+      raw,
+      this.access,
+      () => this.active(),
       signal,
     );
   }
@@ -2861,8 +2897,10 @@ export class ApplicationSession {
           }
         : op.application &&
             !(
-              op.application.id === monitorApplication.id &&
-              op.application.version === monitorApplication.version
+              (op.application.id === monitorApplication.id &&
+                op.application.version === monitorApplication.version) ||
+              (op.application.id === cognitionApplication.id &&
+                op.application.version === cognitionApplication.version)
             )
           ? await this.document(async (domain, actor) => {
               const manifest = [
@@ -3733,10 +3771,10 @@ export class ApplicationSession {
   }
   async readSessionContextBudget(raw: unknown) {
     this.active();
-    const scope = sessionEvaluationScopeSchema.parse(raw);
+    const request = sessionContextBudgetReadSchema.parse(raw);
     const runtime = this.runtime();
     const result = await runtime.as(this.access, () =>
-      runtime.readSessionContextBudget(scope, this.access, () => this.active()),
+      runtime.readSessionContextBudget(request, this.access, () => this.active()),
     );
     this.active();
     return result;
@@ -5869,6 +5907,14 @@ export function invokeApplication(
       return session.monitorRead(params, signal);
     case "monitor.control":
       return session.monitorControl(params, signal);
+    case "cognition.read":
+      return session.cognitionRead(params, signal);
+    case "cognition.frame":
+      return session.cognitionFrame(params, signal);
+    case "cognition.search":
+      return session.cognitionSearch(params, signal);
+    case "cognition.mutate":
+      return session.cognitionMutate(params, signal);
     default:
       throw new DomainError("invalid", "不支持这个应用操作。");
   }

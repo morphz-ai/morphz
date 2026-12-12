@@ -28,6 +28,7 @@ import {
   browserApplication,
   terminalApplication,
   monitorApplication,
+  cognitionApplication,
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
@@ -523,6 +524,7 @@ type AppViewRow = {
 const builtinViewApps = [
   terminalApplication,
   monitorApplication,
+  cognitionApplication,
   objectsApplication,
   browserApplication,
   readerApplication,

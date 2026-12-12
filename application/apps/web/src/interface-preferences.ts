@@ -18,6 +18,7 @@ export type InterfacePreferences = {
   backdropIntensity: number;
   sendShortcut: "enter" | "mod-enter";
   developerMode: boolean;
+  activityListCompact?: boolean;
   sidebarApplications?: string[];
   sidebarExpandedApps?: Record<string, boolean>;
 };
@@ -98,6 +99,9 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
     backdropIntensity,
     sendShortcut: p.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
     developerMode: p.developerMode === true,
+    ...(typeof p.activityListCompact === "boolean"
+      ? { activityListCompact: p.activityListCompact }
+      : {}),
     ...(sidebarApplications !== undefined ? { sidebarApplications } : {}),
     ...(sidebarExpandedApps !== undefined ? { sidebarExpandedApps } : {}),
   };

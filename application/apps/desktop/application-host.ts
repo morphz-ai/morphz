@@ -319,6 +319,20 @@ export async function openEmbeddedApplication(
         principalId: string;
         actantId: string;
       }) => runtime?.localFileExecutionNode(access),
+      localRuntimeUrl: () => runtime?.runtimeEndpointUrl() ?? null,
+      createLocalEdgePairingCode: (
+        access: { principalId: string; actantId: string },
+        expiresInSeconds?: number,
+      ) => runtime?.createLocalEdgePairingCode(access, expiresInSeconds),
+      listLocalEdgeNodes: (
+        access: { principalId: string; actantId: string },
+        cursor?: string,
+      ) => runtime?.listLocalEdgeNodes(access, cursor),
+      revokeLocalEdgeNode: (
+        access: { principalId: string; actantId: string },
+        nodeId: string,
+        expectedRevision: number,
+      ) => runtime?.revokeLocalEdgeNode(access, nodeId, expectedRevision),
       get manifestPath() {
         return manifest?.path;
       },

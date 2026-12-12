@@ -252,6 +252,7 @@ pub(super) async fn handle_recall_frame(
             direction: query.direction.unwrap_or_default(),
             include_bodies: query.include_bodies.unwrap_or(true),
             include_events: query.include_events.unwrap_or(false),
+            frames_only: query.frames_only.unwrap_or(false),
             max_nodes: query.max_nodes.unwrap_or(32),
             cursor: query.cursor.filter(|cursor| !cursor.trim().is_empty()),
             view_manifest: None,

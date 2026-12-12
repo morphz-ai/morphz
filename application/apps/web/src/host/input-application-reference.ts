@@ -14,7 +14,11 @@ export function inputApplicationReference(
   cognitive: boolean,
 ): Input["application"] {
   if (!instance || cognitive) return undefined;
-  if (instance.applicationId === "morphz.monitor") return undefined;
+  if (
+    instance.applicationId === "morphz.monitor" ||
+    instance.applicationId === "morphz.cognition"
+  )
+    return undefined;
   return {
     id: instance.applicationId,
     version: instance.applicationVersion,

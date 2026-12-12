@@ -1398,15 +1398,30 @@ pub(super) async fn handle_get_context_token_budget(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(query): Query<ContextTokenBudgetQuery>,
 ) -> impl IntoResponse {
     if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let budget = if let Some(session_id) = query.session_id.as_deref() {
+    let model = query
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(model) = model {
+        if model.len() > 256 || model.chars().any(char::is_control) {
+            return error_response(StatusCode::BAD_REQUEST, "invalid model");
+        }
+    }
+    let budget = if let Some(session_id) = query.auth.session_id.as_deref() {
         state
             .sdk
-            .context_token_budget_for_session(&context_id, session_id)
+            .context_token_budget_for_session_model(&context_id, session_id, model)
+            .await
+    } else if model.is_some() {
+        state
+            .sdk
+            .context_token_budget_for_model(&context_id, model)
             .await
     } else {
         state.sdk.context_token_budget(&context_id).await

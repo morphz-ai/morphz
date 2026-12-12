@@ -238,7 +238,10 @@ macro_rules! live_job_route_query {
         query.push(
             "EXISTS (SELECT 1 FROM thread_activations a, threads t \
                     WHERE a.id = j.activation_id AND t.id = j.thread_id \
-                      AND a.status IN ('queued','running') AND t.status = 'open' \
+                      AND ((a.status IN ('queued','running') AND t.status = 'open') \
+                           OR (j.tool_name = 'exec/background' \
+                               AND a.status IN ('queued','running','completed','succeeded') \
+                               AND t.status IN ('open','completed'))) \
                       AND t.context_id = j.context_id AND t.session_id = j.session_id \
                       AND a.context_id = j.context_id AND a.session_id = j.session_id \
                       AND a.root_turn_id = t.root_turn_id)",

@@ -235,7 +235,11 @@ export function collapsedComposerState({
           result(
             "running",
             stage,
-            detail(id, liveToolPresentation(message.tool, workspace).title),
+            detail(
+              id,
+              message.tool.intent?.trim() ||
+                liveToolPresentation(message.tool, workspace).title,
+            ),
             message.tool.status !== "pending",
             1,
           ),

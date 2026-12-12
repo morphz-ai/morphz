@@ -358,6 +358,14 @@ impl MorphzSdk {
     }
 
     pub async fn context_token_budget(&self, context_id: &str) -> SdkResult<ContextTokenBudget> {
+        self.context_token_budget_for_model(context_id, None).await
+    }
+
+    pub async fn context_token_budget_for_model(
+        &self,
+        context_id: &str,
+        model: Option<&str>,
+    ) -> SdkResult<ContextTokenBudget> {
         if self
             .runtime
             .get_context(context_id)
@@ -371,7 +379,7 @@ impl MorphzSdk {
             ));
         }
         self.runtime
-            .context_token_budget(context_id)
+            .context_token_budget_for_model(context_id, model)
             .await
             .map_err(SdkError::internal)
     }
@@ -381,8 +389,18 @@ impl MorphzSdk {
         context_id: &str,
         session_id: &str,
     ) -> SdkResult<ContextTokenBudget> {
+        self.context_token_budget_for_session_model(context_id, session_id, None)
+            .await
+    }
+
+    pub async fn context_token_budget_for_session_model(
+        &self,
+        context_id: &str,
+        session_id: &str,
+        model_override: Option<&str>,
+    ) -> SdkResult<ContextTokenBudget> {
         self.runtime
-            .context_token_budget_for_session(context_id, session_id)
+            .context_token_budget_for_session_model(context_id, session_id, model_override)
             .await
             .map_err(SdkError::internal)
     }

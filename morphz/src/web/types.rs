@@ -100,6 +100,13 @@ pub(crate) struct AuthQuery {
     pub(crate) observe_model_requests: bool,
 }
 
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct ContextTokenBudgetQuery {
+    #[serde(flatten)]
+    pub(crate) auth: AuthQuery,
+    pub(crate) model: Option<String>,
+}
+
 #[derive(Default, serde::Deserialize)]
 pub(super) struct ThreadFamilyHttpQuery {
     #[serde(flatten)]
@@ -694,6 +701,7 @@ pub(super) struct FrameRecallHttpQuery {
     pub(super) direction: Option<FrameRecallDirection>,
     pub(super) include_bodies: Option<bool>,
     pub(super) include_events: Option<bool>,
+    pub(super) frames_only: Option<bool>,
     pub(super) max_nodes: Option<usize>,
     pub(super) cursor: Option<String>,
 }

@@ -61,6 +61,10 @@ const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
 const { CloudSessionManager } = require("./cloud-session.cjs");
 const { CloudEdgeManager } = require("./cloud-edge-manager.cjs");
 const {
+  LocalEdgeRelayManager,
+  buildLocalEdgeServerUrl,
+} = require("./local-edge-relay.cjs");
+const {
   ManagedRuntimeManager,
   devRuntimeBinaryCandidates,
 } = require("./managed-runtime.cjs");
@@ -128,6 +132,7 @@ else {
   let connection;
   let cloudSession;
   let cloudEdgeManager;
+  let localEdgeRelay;
   let managedRuntime;
   let preferences;
   let scriptExports;
@@ -483,6 +488,14 @@ else {
         onStateChanged: (snapshot) => pushCloudState(snapshot),
       });
 
+      const pushLocalEdgeState = (snapshot) => {
+        if (!window || window.isDestroyed()) return;
+        try {
+          if (!trustedMainURL(window.webContents.getURL(), uiURL)) return;
+          window.webContents.send("local-edge:changed", snapshot);
+        } catch {}
+      };
+
       cloudEdgeManager = new CloudEdgeManager({
         session: cloudSession,
         dialog,
@@ -490,6 +503,17 @@ else {
           pushCloudState(cloudSession.getState(edgeState));
         },
       });
+      localEdgeRelay =
+        !lockedToRemoteCenter && localDirectory
+          ? new LocalEdgeRelayManager({
+              directory: localDirectory,
+              getRuntimeUrl: () =>
+                connection?.mode === "local"
+                  ? (host?.localRuntimeUrl?.() ?? null)
+                  : null,
+              onStateChanged: (snapshot) => pushLocalEdgeState(snapshot),
+            })
+          : null;
       managedRuntime = new ManagedRuntimeManager({
         resourcesPath: process.resourcesPath,
         env: process.env,
@@ -623,6 +647,7 @@ else {
         host = await openLocalRuntimeHost(localDirectory, {
           waitForRuntime: !cloudSession.isWelcomePending(),
         });
+        await localEdgeRelay?.reconcile().catch(() => {});
         initialTarget = host.connection;
       }
 
@@ -674,6 +699,7 @@ else {
 
           if (targetMode === "cloud") {
             await cloudEdgeManager.stopForAccountSwitch();
+            await localEdgeRelay?.stop().catch(() => {});
             const nextRemote = await createRemoteConnection(
               cloudSession.workspaceOrigin,
               cloudSession.createAuthedFetch(cloudFetch, targetAccountId),
@@ -729,6 +755,7 @@ else {
             application.replace(nextHost.connection);
             host = nextHost;
             connection = { mode: "local", directory: localDirectory };
+            await localEdgeRelay?.reconcile().catch(() => {});
             cloudSession.setMode("local", cloudEdgeManager.getEdgeState());
             if (reload && window && !window.isDestroyed()) {
               await window.loadURL(uiURL + "/");
@@ -1192,6 +1219,114 @@ else {
         requireMain(event);
         return cloudEdgeManager.revokeLocalLease(leaseId);
       });
+      const unavailableLocalEdgeState = () => ({
+        available: false,
+        enabled: false,
+        running: false,
+        port: null,
+        listeningPort: null,
+        preferredHost: null,
+        selectedHost: null,
+        serverUrl: null,
+        hosts: [],
+        error: null,
+      });
+      const requireLocalEdgeHost = () => {
+        if (!localEdgeRelay || connection?.mode !== "local" || !host) {
+          throw new Error("当前未运行本机智能体工作区。");
+        }
+        return { relay: localEdgeRelay, localHost: host };
+      };
+      ipcMain.handle("local-edge:state", (event) => {
+        requireMain(event);
+        if (!localEdgeRelay || connection?.mode !== "local") {
+          return unavailableLocalEdgeState();
+        }
+        return localEdgeRelay.getState();
+      });
+      ipcMain.handle("local-edge:set-enabled", async (event, enabled) => {
+        requireMain(event);
+        const { relay } = requireLocalEdgeHost();
+        return relay.setEnabled(Boolean(enabled));
+      });
+      ipcMain.handle("local-edge:set-preferred-host", async (event, hostValue) => {
+        requireMain(event);
+        const { relay } = requireLocalEdgeHost();
+        return relay.setPreferredHost(hostValue);
+      });
+      ipcMain.handle("local-edge:refresh-hosts", async (event) => {
+        requireMain(event);
+        const { relay } = requireLocalEdgeHost();
+        return relay.refreshHosts();
+      });
+      ipcMain.handle("local-edge:create-pairing", async (event, options) => {
+        requireMain(event);
+        const { relay, localHost } = requireLocalEdgeHost();
+        const relayState = await relay.ensureRunning();
+        const explicitUrl =
+          typeof options?.serverUrl === "string" && options.serverUrl.trim()
+            ? buildLocalEdgeServerUrl(options.serverUrl, relayState.port)
+            : "";
+        const serverUrl = explicitUrl || relayState.serverUrl || "";
+        if (!serverUrl) {
+          throw new Error(
+            "未检测到可用局域网地址，请手动填写本机 IP 或可达地址。",
+          );
+        }
+        const expiresInSeconds =
+          typeof options?.expires_in_seconds === "number" &&
+          Number.isInteger(options.expires_in_seconds)
+            ? options.expires_in_seconds
+            : 600;
+        const boot = await application.call("platform.bootstrap");
+        if (typeof localHost.createLocalEdgePairingCode !== "function") {
+          throw new Error("当前桌面版本暂不支持本机节点配对，请重新启动应用。");
+        }
+        const pairing = await localHost.createLocalEdgePairingCode(
+          { principalId: boot.principalId, actantId: boot.actantId },
+          expiresInSeconds,
+        );
+        if (!pairing) {
+          throw new Error("内置本地智能体尚未就绪，请稍后重试。");
+        }
+        return {
+          code: pairing.code,
+          expiresAt: pairing.expiresAt,
+          serverUrl,
+          agentId: "local",
+          installScriptUrl: "https://morphz.cloud/edge/install",
+        };
+      });
+      ipcMain.handle("local-edge:list-nodes", async (event, cursor) => {
+        requireMain(event);
+        const { localHost } = requireLocalEdgeHost();
+        const boot = await application.call("platform.bootstrap");
+        if (typeof localHost.listLocalEdgeNodes !== "function") {
+          return { nextCursor: null, nodes: [] };
+        }
+        const page = await localHost.listLocalEdgeNodes(
+          { principalId: boot.principalId, actantId: boot.actantId },
+          typeof cursor === "string" ? cursor : undefined,
+        );
+        return page ?? { nextCursor: null, nodes: [] };
+      });
+      ipcMain.handle(
+        "local-edge:revoke-node",
+        async (event, nodeId, expectedRevision) => {
+          requireMain(event);
+          const { localHost } = requireLocalEdgeHost();
+          const boot = await application.call("platform.bootstrap");
+          if (typeof localHost.revokeLocalEdgeNode !== "function") {
+            throw new Error("当前桌面版本暂不支持移除执行节点。");
+          }
+          const result = await localHost.revokeLocalEdgeNode(
+            { principalId: boot.principalId, actantId: boot.actantId },
+            nodeId,
+            expectedRevision,
+          );
+          return result ?? { removed: false, nodeId };
+        },
+      );
       ipcMain.handle("open-external", async (event, value) => {
         requireMain(event);
         if (typeof value !== "string" || value.length > 8192)
@@ -1315,6 +1450,7 @@ else {
       return createWindow();
     })
     .catch(async (error) => {
+      await localEdgeRelay?.shutdown().catch(() => {});
       await managedRuntime?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown().catch(() => {});
       if (host) await host.close();
@@ -1349,6 +1485,7 @@ else {
     app,
     hasApplication: () => Boolean(application),
     close: async () => {
+      await localEdgeRelay?.shutdown().catch(() => {});
       await cloudEdgeManager?.shutdown();
       if (host) await host.close();
       else await application?.close();

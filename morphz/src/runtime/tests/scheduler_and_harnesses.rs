@@ -3658,3 +3658,255 @@ async fn structured_context_delta_rebases_on_context_tx_commit() {
         assert_eq!(t3.parts[..1], t2_post_tx.parts[..]);
     }
 }
+
+#[tokio::test]
+async fn running_background_exec_job_with_completed_activation_is_not_an_orphan() {
+    let database = TempSqliteDb::new().unwrap();
+    let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(ReplyClient))
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: true,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+    runtime
+        .ensure_agent(NewAgent {
+            id: runtime.identity().agent_id.clone(),
+            title: "Background route agent".to_string(),
+            root_context_id: runtime.identity().context_id.clone(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(NewCognitiveContext {
+            id: runtime.identity().context_id.clone(),
+            agent_id: runtime.identity().agent_id.clone(),
+            title: "Background route context".to_string(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_session(NewSession {
+            id: "session-bg-route".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Background route".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    let mut cases = Vec::new();
+    for (label, thread_status, activation_status, tool_name, expect_orphan) in [
+        (
+            "bg-completed-open",
+            crate::memory::ThreadLifecycle::Open,
+            crate::memory::ThreadActivationStatus::Succeeded,
+            "exec/background",
+            false,
+        ),
+        (
+            "bg-completed-keep-running",
+            crate::memory::ThreadLifecycle::Completed,
+            crate::memory::ThreadActivationStatus::Succeeded,
+            "exec/background",
+            false,
+        ),
+        (
+            "bg-cancelled-thread",
+            crate::memory::ThreadLifecycle::Cancelled,
+            crate::memory::ThreadActivationStatus::Succeeded,
+            "exec/background",
+            true,
+        ),
+        (
+            "bg-failed-activation",
+            crate::memory::ThreadLifecycle::Open,
+            crate::memory::ThreadActivationStatus::Failed,
+            "exec/background",
+            true,
+        ),
+        (
+            "fg-completed-activation",
+            crate::memory::ThreadLifecycle::Open,
+            crate::memory::ThreadActivationStatus::Succeeded,
+            "exec",
+            true,
+        ),
+    ] {
+        let root_turn_id = format!("root-{label}");
+        let event = Event::new(
+            format!("event-{label}"),
+            "User-Test".to_string(),
+            crate::event::TYPE_USER_MESSAGE.to_string(),
+            "chat/user_message".to_string(),
+            serde_json::json!({
+                "context_id": runtime.identity().context_id,
+                "session_id": "session-bg-route",
+                "root_turn_id": root_turn_id,
+                "text": label,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        runtime.inner.store.append(event.clone()).await.unwrap();
+        let sequence = runtime
+            .inner
+            .store
+            .query(QueryFilter {
+                event_id: Some(event.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()[0]
+            .sequence
+            .unwrap();
+        let thread = runtime
+            .inner
+            .store
+            .ensure_thread(crate::memory::NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: format!("thread-{label}"),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: "session-bg-route".to_string(),
+                initiating_principal_id: None,
+                root_turn_id: root_turn_id.clone(),
+                kind: crate::memory::ThreadKind::Execution,
+                executor_kind: "self".to_string(),
+                executor_id: None,
+                target_id: Some(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()),
+                supervision: crate::memory::ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        let activation = runtime
+            .inner
+            .store
+            .claim_thread_signal_batch(
+                crate::memory::NewThreadSignal {
+                    id: format!("signal-{label}"),
+                    thread_id: thread.id.clone(),
+                    thread_generation: thread.generation,
+                    event_id: event.id.clone(),
+                    principal_id: None,
+                    sequence,
+                    kind: event.topic,
+                    parent_activation_id: None,
+                },
+                crate::memory::NewThreadActivation {
+                    id: format!("activation-{label}"),
+                    agent_id: runtime.identity().agent_id.clone(),
+                    context_id: runtime.identity().context_id.clone(),
+                    session_id: "session-bg-route".to_string(),
+                    initiating_principal_id: None,
+                    trigger_event_id: event.id,
+                    trigger_sequence: sequence,
+                    trigger_kind: "chat/user_message".to_string(),
+                    parent_activation_id: None,
+                    root_turn_id,
+                },
+                32,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let job = runtime
+            .inner
+            .store
+            .create_execution_job(crate::memory::NewExecutionJob {
+                id: format!("job-{label}"),
+                activation_id: activation.id.clone(),
+                thread_id: thread.id.clone(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: "session-bg-route".to_string(),
+                initiating_principal_id: None,
+                target_id: crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string(),
+                tool_call_id: format!("call-{label}"),
+                tool_name: tool_name.to_string(),
+                request: json!({"command": "echo background"}),
+                retry_safety: crate::memory::ExecutionRetrySafety::AtMostOnce,
+                requires_approval: false,
+            })
+            .await
+            .unwrap();
+        runtime
+            .inner
+            .store
+            .update_thread_activation(
+                &activation.id,
+                activation.revision,
+                activation_status,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        if thread_status != crate::memory::ThreadLifecycle::Open {
+            runtime
+                .inner
+                .store
+                .update_thread(
+                    &thread.id,
+                    thread.revision,
+                    None,
+                    Some(thread_status),
+                    Some("bg route fixture"),
+                    Some(&format!("outcome-{label}")),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        cases.push((label, job.id, expect_orphan));
+    }
+
+    for include_job_details in [false, true] {
+        for include_terminal in [false, true] {
+            let snapshot = runtime
+                .scheduler_snapshot(
+                    runtime.identity().context_id.as_str(),
+                    SchedulerQuery {
+                        include_job_details,
+                        include_terminal,
+                        limit: 100,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            for (label, job_id, expect_orphan) in &cases {
+                if include_job_details && include_terminal && *expect_orphan {
+                    // When terminal activations are loaded into the Thread tree,
+                    // jobs attached to an already-loaded activation belong to that subtree.
+                    continue;
+                }
+                let is_orphan_job = snapshot
+                    .orphan_jobs
+                    .iter()
+                    .any(|entry| &entry.job.id == job_id);
+                let has_violation = snapshot.invariant_violations.iter().any(|violation| {
+                    violation.code == crate::scheduler::SchedulerInvariantCode::OrphanExecutionJob
+                        && &violation.entity_id == job_id
+                });
+                assert_eq!(
+                    is_orphan_job, *expect_orphan,
+                    "include_job_details={include_job_details}, include_terminal={include_terminal}, case={label}, orphan_jobs={is_orphan_job}"
+                );
+                assert_eq!(
+                    has_violation, *expect_orphan,
+                    "include_job_details={include_job_details}, include_terminal={include_terminal}, case={label}, violation={has_violation}"
+                );
+            }
+        }
+    }
+}

@@ -270,6 +270,10 @@ export const applicationMethods = [
   "channels.deliveries.retry",
   "monitor.read",
   "monitor.control",
+  "cognition.read",
+  "cognition.frame",
+  "cognition.search",
+  "cognition.mutate",
 ] as const;
 export type ApplicationMethod = (typeof applicationMethods)[number];
 export type ApplicationFailure = {

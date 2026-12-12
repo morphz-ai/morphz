@@ -15,6 +15,30 @@ impl ContextStore for SqliteStore {
         Ok(state)
     }
 
+    async fn get_context_state_head(
+        &self,
+        context_id: &str,
+    ) -> Result<Option<crate::context_store::ContextStateHead>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        Ok(self.context_db.load_context_state_head(context_id).await?)
+    }
+
+    async fn get_context_frame_graph(
+        &self,
+        context_id: &str,
+    ) -> Result<
+        Option<crate::context_store::ContextFrameGraphRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        let mut transaction = self.pool.begin().await?;
+        let graph = self
+            .context_db
+            .load_context_frame_graph_in_transaction(&mut transaction, context_id)
+            .await?;
+        transaction.commit().await?;
+        Ok(graph)
+    }
+
     async fn list_context_state_summaries(
         &self,
         context_ids: &[String],

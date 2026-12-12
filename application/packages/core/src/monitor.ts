@@ -7,6 +7,7 @@ export const monitorReadRequestSchema = z
   .object({
     tab: monitorTabSchema,
     projectId: z.string().min(1).max(160).optional(),
+    conversationId: z.string().min(1).max(160).optional(),
     limit: z.number().int().min(1).max(50).optional(),
     beforeSequence: z.number().int().positive().optional(),
   })
@@ -113,6 +114,7 @@ export type MonitorThreadItem = {
   title: string | null;
   status: string;
   kind: string | null;
+  model?: string | null;
   updatedAt: string | null;
 };
 
@@ -122,6 +124,7 @@ export type MonitorObjectiveItem = {
   status: string;
   readiness: string | null;
   sessionId: string | null;
+  model?: string | null;
   updatedAt: string | null;
   canPause: boolean;
   canResume: boolean;
@@ -384,6 +387,7 @@ export const monitorLiveEventSchema = z.discriminatedUnion("type", [
     exactReasoningTokens: z.number().optional(),
     phase: z.string().optional(),
     toolName: z.string().optional(),
+    model: z.string().nullable().optional(),
     at: z.string(),
   }),
   z.object({
@@ -394,6 +398,7 @@ export const monitorLiveEventSchema = z.discriminatedUnion("type", [
     activationId: z.string().nullable(),
     attemptId: z.string(),
     phase: z.string(),
+    model: z.string().nullable().optional(),
     at: z.string(),
   }),
   z.object({
@@ -414,3 +419,87 @@ export const monitorLiveEventSchema = z.discriminatedUnion("type", [
 ]);
 
 export type MonitorLiveEvent = z.infer<typeof monitorLiveEventSchema>;
+
+const INVARIANT_CODE_LABELS: Record<string, string> = {
+  terminal_thread_missing_outcome: "已结束线程缺少结果记录",
+  open_thread_has_outcome: "进行中线程已写入结果",
+  terminal_thread_has_live_activation: "已结束线程仍存在活跃激活",
+  activation_generation_ahead_of_thread: "激活代次超前于线程状态",
+  group_count_mismatch: "并发组成员计数不一致",
+  terminal_group_has_pending_member: "已结束并发组仍有待完成成员",
+  satisfied_group_missing_barrier: "已满足并发组缺少汇合屏障",
+  terminal_group_barrier_event_missing: "并发组汇合事件缺失",
+  group_supervisor_missing: "并发组缺少监督线程",
+  pending_dependency_targets_terminal_group: "待决依赖指向已结束并发组",
+  objective_wait_disagrees_with_dependencies: "目标等待状态与依赖不一致",
+  objective_primary_execution_owner_mismatch: "目标主执行线程归属不匹配",
+  objective_child_execution_owner_mismatch: "目标子执行线程归属不匹配",
+  duplicate_objective_primary_execution_thread: "目标存在重复主执行线程",
+  orphan_activation: "孤立激活批次",
+  orphan_signal: "孤立待处理信号",
+  orphan_execution_job: "孤立执行任务",
+  orphan_approval: "孤立待审批请求",
+};
+
+const INVARIANT_ENTITY_KIND_LABELS: Record<string, string> = {
+  execution_job: "任务",
+  thread_activation: "激活",
+  thread_signal: "信号",
+  approval: "审批",
+  thread: "线程",
+  objective: "目标",
+  thread_group: "并发组",
+};
+
+function shortenInvariantEntityId(id: string): string {
+  const trimmed = id.trim();
+  if (trimmed.length <= 20) return trimmed;
+  return `${trimmed.slice(0, 16)}…`;
+}
+
+function summarizeInvariantDetail(detail: string): string {
+  const trimmed = detail.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("has no live Activation route")) {
+    return "未关联有效激活批次";
+  }
+  if (trimmed.includes("has no selected Thread")) {
+    return "未关联所属线程";
+  }
+  if (trimmed.includes("has no live Thread route")) {
+    return "未关联活跃线程路由";
+  }
+  if (trimmed.includes("has no live Execution Job route")) {
+    return "未关联有效执行任务";
+  }
+  return trimmed.length > 120 ? `${trimmed.slice(0, 117)}…` : trimmed;
+}
+
+export function formatMonitorInvariantViolation(raw: unknown): string {
+  if (typeof raw === "string") {
+    return raw.trim() || "检测到调度状态异常";
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return "检测到调度状态异常";
+  }
+  const obj = raw as Record<string, unknown>;
+  const code = typeof obj.code === "string" ? obj.code.trim() : "";
+  const title = INVARIANT_CODE_LABELS[code] ?? (code || "调度状态告警");
+  const entityKindRaw =
+    typeof obj.entity_kind === "string" ? obj.entity_kind.trim() : "";
+  const entityKind =
+    INVARIANT_ENTITY_KIND_LABELS[entityKindRaw] ?? entityKindRaw;
+  const entityId =
+    typeof obj.entity_id === "string" && obj.entity_id.trim()
+      ? shortenInvariantEntityId(obj.entity_id)
+      : "";
+  const target = entityId
+    ? entityKind
+      ? `${entityKind} ${entityId}`
+      : entityId
+    : "";
+  const detail =
+    typeof obj.detail === "string" ? summarizeInvariantDetail(obj.detail) : "";
+  const head = target ? `${title}（${target}）` : title;
+  return detail ? `${head}：${detail}` : head;
+}

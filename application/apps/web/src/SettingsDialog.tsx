@@ -5,6 +5,7 @@ import {
   Cloud,
   Globe,
   Keyboard,
+  Laptop,
   MessageSquare,
   Palette,
   Plug,
@@ -26,6 +27,7 @@ import { WebSearchSettings } from "./WebSearchSettings.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
 import { CloudWorkspaceSettings } from "./CloudWorkspaceSettings.js";
+import { LocalExecutionNodesSettings } from "./LocalExecutionNodesSettings.js";
 import type { InterfacePreferences } from "./interface-preferences.js";
 import {
   Button,
@@ -47,6 +49,7 @@ export type SettingsSection =
   | "channels"
   | "web-search"
   | "connection"
+  | "execution-nodes"
   | "cloud";
 
 export function SettingsDialog({
@@ -79,6 +82,12 @@ export function SettingsDialog({
     account?: ChannelAccountView;
   }) => void;
 }) {
+  const canManageLocalExecutionNodes = Boolean(
+    !client.boot?.capabilities.cloudWorkspaceProjection &&
+      typeof window !== "undefined" &&
+      window.morphzDesktop?.localEdge &&
+      client.boot?.capabilities.runtime,
+  );
   const sections = [
     ...(profile
       ? [{ id: "profile" as const, label: "个人资料", icon: UserRound }]
@@ -94,6 +103,9 @@ export function SettingsDialog({
       ? [{ id: "web-search" as const, label: "网页搜索", icon: Globe }]
       : []),
     { id: "connection" as const, label: "智能体连接", icon: Plug },
+    ...(canManageLocalExecutionNodes
+      ? [{ id: "execution-nodes" as const, label: "执行节点", icon: Laptop }]
+      : []),
     ...(typeof window !== "undefined" &&
     (window.morphzDesktop?.cloud ||
       client.boot?.capabilities.cloudWorkspaceProjection)
@@ -113,6 +125,7 @@ export function SettingsDialog({
   const [visited, setVisited] = useState<SettingsSection[]>([first]);
   const [modelBusy, setModelBusy] = useState(false);
   const [connectionBusy, setConnectionBusy] = useState(false);
+  const [localNodesBusy, setLocalNodesBusy] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [channelsBusy, setChannelsBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
@@ -121,6 +134,7 @@ export function SettingsDialog({
   const busy =
     modelBusy ||
     connectionBusy ||
+    localNodesBusy ||
     notificationBusy ||
     channelsBusy ||
     cloudBusy ||
@@ -481,6 +495,16 @@ export function SettingsDialog({
               />
             </div>
           )}
+          {canManageLocalExecutionNodes &&
+            visited.includes("execution-nodes") && (
+              <div hidden={active !== "execution-nodes"}>
+                <LocalExecutionNodesSettings
+                  active={active === "execution-nodes"}
+                  onBusy={setLocalNodesBusy}
+                  onAddExecutionNode={onAddExecutionNode}
+                />
+              </div>
+            )}
           {typeof window !== "undefined" &&
             (window.morphzDesktop?.cloud ||
               client.boot?.capabilities.cloudWorkspaceProjection) &&

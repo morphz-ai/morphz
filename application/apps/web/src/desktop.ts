@@ -305,9 +305,68 @@ declare global {
         listEdgeLocalLeases(): Promise<DesktopEdgeLocalLease[]>;
         revokeEdgeLocalLease(leaseId: string): Promise<DesktopEdgeLocalLease[]>;
       };
+      localEdge?: {
+        state(): Promise<DesktopLocalEdgeState>;
+        onState(callback: (state: DesktopLocalEdgeState) => void): () => void;
+        setEnabled(enabled: boolean): Promise<DesktopLocalEdgeState>;
+        setPreferredHost(host: string | null): Promise<DesktopLocalEdgeState>;
+        refreshHosts(): Promise<DesktopLocalEdgeState>;
+        createPairing(options?: {
+          expires_in_seconds?: number;
+          serverUrl?: string;
+        }): Promise<{
+          code: string;
+          expiresAt: string;
+          serverUrl: string;
+          agentId: string;
+          installScriptUrl?: string;
+        }>;
+        listNodes(cursor?: string): Promise<LocalEdgeNodesPage>;
+        revokeNode(
+          nodeId: string,
+          expectedRevision: number,
+        ): Promise<{ removed: boolean; nodeId: string }>;
+      };
     };
   }
 }
+
+export type DesktopLocalEdgeHost = {
+  address: string;
+  interfaceName: string;
+  kind: "lan" | "tailscale" | "vpn" | "other";
+  label: string;
+  recommended: boolean;
+};
+
+export type DesktopLocalEdgeState = {
+  available: boolean;
+  enabled: boolean;
+  running: boolean;
+  port: number | null;
+  listeningPort: number | null;
+  preferredHost: string | null;
+  selectedHost: string | null;
+  serverUrl: string | null;
+  hosts: DesktopLocalEdgeHost[];
+  error: string | null;
+};
+
+export type LocalEdgeNodeSummary = {
+  id: string;
+  revision?: number;
+  name?: string | null;
+  status?: string | null;
+  platform?: string | null;
+  last_seen_at?: string | null;
+  created_at?: string | null;
+  revoked_at?: string | null;
+};
+
+export type LocalEdgeNodesPage = {
+  nextCursor: string | null;
+  nodes: LocalEdgeNodeSummary[];
+};
 
 export type DesktopEdgeStateKind =
   | "off"

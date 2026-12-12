@@ -209,6 +209,32 @@ contextBridge.exposeInMainWorld(
             ipcRenderer.invoke("cloud:revoke-edge-local-lease", leaseId),
         })
       : undefined,
+    localEdge: hasApplicationBridge
+      ? Object.freeze({
+          state: () => ipcRenderer.invoke("local-edge:state"),
+          onState: (callback) => {
+            const receive = (_event, state) => callback(state);
+            ipcRenderer.on("local-edge:changed", receive);
+            return () =>
+              ipcRenderer.removeListener("local-edge:changed", receive);
+          },
+          setEnabled: (enabled) =>
+            ipcRenderer.invoke("local-edge:set-enabled", enabled),
+          setPreferredHost: (host) =>
+            ipcRenderer.invoke("local-edge:set-preferred-host", host),
+          refreshHosts: () => ipcRenderer.invoke("local-edge:refresh-hosts"),
+          createPairing: (options) =>
+            ipcRenderer.invoke("local-edge:create-pairing", options),
+          listNodes: (cursor) =>
+            ipcRenderer.invoke("local-edge:list-nodes", cursor),
+          revokeNode: (nodeId, expectedRevision) =>
+            ipcRenderer.invoke(
+              "local-edge:revoke-node",
+              nodeId,
+              expectedRevision,
+            ),
+        })
+      : undefined,
     signalStartupReady: hasApplicationBridge
       ? () => ipcRenderer.send("desktop:startup-ready")
       : undefined,

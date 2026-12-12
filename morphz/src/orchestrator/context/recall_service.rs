@@ -1,5 +1,47 @@
 use super::*;
 
+enum FrameRecallGraphSource {
+    Mind(Arc<MindState>),
+    Compact(crate::context_store::ContextFrameGraphRecord),
+}
+
+impl FrameRecallGraphSource {
+    fn version(&self) -> u64 {
+        match self {
+            Self::Mind(state) => state.version,
+            Self::Compact(graph) => graph.revision,
+        }
+    }
+
+    fn frames(&self) -> &[ContextFrame] {
+        match self {
+            Self::Mind(state) => &state.frames,
+            Self::Compact(graph) => &graph.frames,
+        }
+    }
+
+    fn relations(&self) -> &[ContextRelation] {
+        match self {
+            Self::Mind(state) => &state.relations,
+            Self::Compact(graph) => &graph.relations,
+        }
+    }
+
+    fn is_retired(&self, frame_id: &str) -> bool {
+        match self {
+            Self::Mind(state) => state.retired.contains(frame_id),
+            Self::Compact(graph) => graph.retired_frame_ids.contains(frame_id),
+        }
+    }
+
+    fn is_retiring(&self, frame_id: &str) -> bool {
+        match self {
+            Self::Mind(state) => state.retiring.contains_key(frame_id),
+            Self::Compact(graph) => graph.retiring.contains_key(frame_id),
+        }
+    }
+}
+
 impl ContextEngine {
     /// Resolve a small, exact set of durable Event identities in one Store
     /// snapshot. Runtime recovery uses physical IDs, not model-facing @e
@@ -133,12 +175,100 @@ impl ContextEngine {
         context_id: &str,
         frame_id: &str,
     ) -> Result<Option<ContextFrame>, DynError> {
-        Ok(self
-            .load_current_mind(context_id, None)
-            .await?
+        let state = self.load_current_mind_arc(context_id, None).await?;
+        Ok(state
             .frames
-            .into_iter()
-            .find(|frame| frame.id == frame_id))
+            .iter()
+            .find(|frame| frame.id == frame_id)
+            .cloned())
+    }
+
+    async fn load_frame_recall_graph(
+        &self,
+        context_id: &str,
+    ) -> Result<FrameRecallGraphSource, DynError> {
+        let Some(store) = &self.context_store else {
+            return Ok(FrameRecallGraphSource::Mind(
+                self.load_current_mind_arc(context_id, None).await?,
+            ));
+        };
+        if let Some(state) = self.cached_context_state_arc(context_id) {
+            return Ok(FrameRecallGraphSource::Mind(state));
+        }
+        if self.worker_coordination_mode != WorkerCoordinationMode::ExclusiveProcess {
+            if let Some(resident) = self.resident_context_state_entry(context_id) {
+                if let Some(resident_hash) = resident.state_hash.as_deref() {
+                    if let Some(head) = store.get_context_state_head(context_id).await? {
+                        if head.context_id == context_id
+                            && head.revision == resident.state.version
+                            && head.state_hash == resident_hash
+                        {
+                            return Ok(FrameRecallGraphSource::Mind(resident.state));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(graph) = store.get_context_frame_graph(context_id).await? {
+            return Ok(FrameRecallGraphSource::Compact(graph));
+        }
+        Ok(FrameRecallGraphSource::Mind(
+            self.load_current_mind_arc(context_id, None).await?,
+        ))
+    }
+
+    async fn resolve_recall_events_batch(
+        &self,
+        context_id: &str,
+        event_keys: &[String],
+        through_sequence: Option<u64>,
+        event_visibility_snapshot: Option<&str>,
+    ) -> Result<HashMap<String, Event>, DynError> {
+        let mut resolved = HashMap::with_capacity(event_keys.len());
+        let mut physical_ids = Vec::new();
+        let mut short_refs = Vec::new();
+        for key in event_keys {
+            if key.starts_with(EVENT_REFERENCE_PREFIX) {
+                short_refs.push(key.as_str());
+            } else {
+                physical_ids.push(key.clone());
+            }
+        }
+        physical_ids.sort();
+        physical_ids.dedup();
+        if !physical_ids.is_empty() {
+            let events = self
+                .store
+                .query(QueryFilter {
+                    context_id: Some(context_id.to_string()),
+                    event_ids: physical_ids.clone(),
+                    through_sequence,
+                    event_visibility_snapshot: event_visibility_snapshot.map(str::to_string),
+                    top_k: Some(physical_ids.len()),
+                    ..Default::default()
+                })
+                .await?;
+            for event in events {
+                resolved.insert(event.id.clone(), event);
+            }
+        }
+        for short_ref in short_refs {
+            if resolved.contains_key(short_ref) {
+                continue;
+            }
+            if let Some(event) = self
+                .find_event_through_sequence(
+                    context_id,
+                    short_ref,
+                    through_sequence,
+                    event_visibility_snapshot.map(str::to_string),
+                )
+                .await?
+            {
+                resolved.insert(short_ref.to_string(), event);
+            }
+        }
+        Ok(resolved)
     }
 
     pub async fn recall_frame_graph(
@@ -148,10 +278,11 @@ impl ContextEngine {
         let started = std::time::Instant::now();
         request.depth = request.depth.min(4);
         request.max_nodes = request.max_nodes.clamp(1, 128);
-        let state = self.load_current_mind(&request.context_id, None).await?;
+        let graph = self.load_frame_recall_graph(&request.context_id).await?;
+        let mind_version = graph.version();
         if let Some(manifest) = request.view_manifest.as_ref() {
             manifest.validate_for_context(&request.context_id)?;
-            if state.version != manifest.mind_version {
+            if mind_version != manifest.mind_version {
                 return Err(
                     "Mind changed after the physical Context View was built; retry Frame Recall from a fresh Evaluation"
                         .into(),
@@ -166,11 +297,12 @@ impl ContextEngine {
                 || cursor.direction != request.direction
                 || cursor.include_bodies != request.include_bodies
                 || cursor.include_events != request.include_events
+                || cursor.frames_only != request.frames_only
                 || cursor.max_nodes != request.max_nodes
             {
                 return Err("Recall cursor does not match the current query parameters".into());
             }
-            if cursor.mind_version != state.version {
+            if cursor.mind_version != mind_version {
                 return Err(
                     "the Mind revision associated with the Recall cursor has changed; restart from the first page"
                         .into(),
@@ -187,14 +319,54 @@ impl ContextEngine {
             Event(String),
         }
 
-        let frames = state
-            .frames
+        let all_frames = graph.frames();
+        let all_relations = graph.relations();
+        let frames = all_frames
             .iter()
             .map(|frame| (frame.id.as_str(), frame))
             .collect::<HashMap<_, _>>();
         if !frames.contains_key(request.frame_id.as_str()) {
             return Err(format!("frame '{}' does not exist", request.frame_id).into());
         }
+
+        let need_ancestors = matches!(
+            request.direction,
+            FrameRecallDirection::Ancestors | FrameRecallDirection::Both
+        );
+        let need_descendants = matches!(
+            request.direction,
+            FrameRecallDirection::Descendants | FrameRecallDirection::Both
+        );
+        let mut outgoing_relations: HashMap<&str, Vec<&ContextRelation>> = HashMap::new();
+        let mut incoming_relations: HashMap<&str, Vec<&ContextRelation>> = HashMap::new();
+        for relation in all_relations {
+            if need_ancestors {
+                outgoing_relations
+                    .entry(relation.subject.as_str())
+                    .or_default()
+                    .push(relation);
+            }
+            if need_descendants {
+                incoming_relations
+                    .entry(relation.object.as_str())
+                    .or_default()
+                    .push(relation);
+            }
+        }
+        let mut descendant_sources: HashMap<&str, Vec<&str>> = HashMap::new();
+        if need_descendants {
+            for candidate in all_frames {
+                for source in &candidate.sources {
+                    if frames.contains_key(source.as_str()) {
+                        descendant_sources
+                            .entry(source.as_str())
+                            .or_default()
+                            .push(candidate.id.as_str());
+                    }
+                }
+            }
+        }
+
         let mut queue = VecDeque::from([(NodeKey::Frame(request.frame_id.clone()), 0_usize)]);
         let mut visited = HashSet::new();
         let mut ordered = Vec::new();
@@ -211,66 +383,58 @@ impl ContextEngine {
                 continue;
             };
             let mut neighbors = BTreeSet::new();
-            if matches!(
-                request.direction,
-                FrameRecallDirection::Ancestors | FrameRecallDirection::Both
-            ) {
+            if need_ancestors {
                 for source in &frame.sources {
-                    let key = if frames.contains_key(source.as_str()) {
-                        NodeKey::Frame(source.clone())
-                    } else {
-                        NodeKey::Event(source.clone())
-                    };
-                    neighbors.insert(key);
-                    edges.insert(FrameRecallEdge {
-                        subject: frame_id.clone(),
-                        relation: "source".to_string(),
-                        object: source.clone(),
-                    });
-                }
-                for relation in state
-                    .relations
-                    .iter()
-                    .filter(|relation| relation.subject == frame_id)
-                {
-                    if frames.contains_key(relation.object.as_str()) {
-                        neighbors.insert(NodeKey::Frame(relation.object.clone()));
+                    if frames.contains_key(source.as_str()) {
+                        neighbors.insert(NodeKey::Frame(source.clone()));
                         edges.insert(FrameRecallEdge {
-                            subject: relation.subject.clone(),
-                            relation: relation.relation.clone(),
-                            object: relation.object.clone(),
+                            subject: frame_id.clone(),
+                            relation: "source".to_string(),
+                            object: source.clone(),
+                        });
+                    } else if !request.frames_only {
+                        neighbors.insert(NodeKey::Event(source.clone()));
+                        edges.insert(FrameRecallEdge {
+                            subject: frame_id.clone(),
+                            relation: "source".to_string(),
+                            object: source.clone(),
                         });
                     }
                 }
-            }
-            if matches!(
-                request.direction,
-                FrameRecallDirection::Descendants | FrameRecallDirection::Both
-            ) {
-                for descendant in state
-                    .frames
-                    .iter()
-                    .filter(|candidate| candidate.sources.iter().any(|source| source == &frame_id))
-                {
-                    neighbors.insert(NodeKey::Frame(descendant.id.clone()));
-                    edges.insert(FrameRecallEdge {
-                        subject: descendant.id.clone(),
-                        relation: "source".to_string(),
-                        object: frame_id.clone(),
-                    });
+                if let Some(rels) = outgoing_relations.get(frame_id.as_str()) {
+                    for relation in rels {
+                        if frames.contains_key(relation.object.as_str()) {
+                            neighbors.insert(NodeKey::Frame(relation.object.clone()));
+                            edges.insert(FrameRecallEdge {
+                                subject: relation.subject.clone(),
+                                relation: relation.relation.clone(),
+                                object: relation.object.clone(),
+                            });
+                        }
+                    }
                 }
-                for relation in state
-                    .relations
-                    .iter()
-                    .filter(|relation| relation.object == frame_id)
-                {
-                    if frames.contains_key(relation.subject.as_str()) {
-                        neighbors.insert(NodeKey::Frame(relation.subject.clone()));
+            }
+            if need_descendants {
+                if let Some(descendants) = descendant_sources.get(frame_id.as_str()) {
+                    for descendant_id in descendants {
+                        neighbors.insert(NodeKey::Frame((*descendant_id).to_string()));
                         edges.insert(FrameRecallEdge {
-                            subject: relation.subject.clone(),
-                            relation: relation.relation.clone(),
-                            object: relation.object.clone(),
+                            subject: (*descendant_id).to_string(),
+                            relation: "source".to_string(),
+                            object: frame_id.clone(),
                         });
+                    }
+                }
+                if let Some(rels) = incoming_relations.get(frame_id.as_str()) {
+                    for relation in rels {
+                        if frames.contains_key(relation.subject.as_str()) {
+                            neighbors.insert(NodeKey::Frame(relation.subject.clone()));
+                            edges.insert(FrameRecallEdge {
+                                subject: relation.subject.clone(),
+                                relation: relation.relation.clone(),
+                                object: relation.object.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -287,6 +451,35 @@ impl ContextEngine {
             return Err("Recall cursor offset exceeds the stable traversal result".into());
         }
         let hard_end = offset.saturating_add(request.max_nodes).min(ordered.len());
+        let event_keys = if request.frames_only {
+            Vec::new()
+        } else {
+            ordered[offset..hard_end]
+                .iter()
+                .filter_map(|(key, _)| match key {
+                    NodeKey::Event(id) => Some(id.clone()),
+                    NodeKey::Frame(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let events_by_key = if event_keys.is_empty() {
+            HashMap::new()
+        } else {
+            self.resolve_recall_events_batch(
+                &request.context_id,
+                &event_keys,
+                request
+                    .view_manifest
+                    .as_ref()
+                    .map(|manifest| manifest.event_sequence_upper_bound),
+                request
+                    .view_manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.event_visibility_snapshot.as_deref()),
+            )
+            .await?
+        };
+
         let mut nodes = Vec::with_capacity(hard_end.saturating_sub(offset));
         let mut rendered_chars = 0_usize;
         let mut end = offset;
@@ -299,9 +492,9 @@ impl ContextEngine {
                     FrameRecallNode::Frame {
                         id: id.clone(),
                         revision: frame.revision,
-                        lifecycle: if state.retired.contains(id) {
+                        lifecycle: if graph.is_retired(id) {
                             "retired".to_string()
-                        } else if state.retiring.contains_key(id) {
+                        } else if graph.is_retiring(id) {
                             "retiring".to_string()
                         } else {
                             "active".to_string()
@@ -313,27 +506,13 @@ impl ContextEngine {
                     }
                 }
                 NodeKey::Event(id) => {
-                    let event = self
-                        .find_event_through_sequence(
-                            &request.context_id,
-                            id,
-                            request
-                                .view_manifest
-                                .as_ref()
-                                .map(|manifest| manifest.event_sequence_upper_bound),
-                            request
-                                .view_manifest
-                                .as_ref()
-                                .and_then(|manifest| manifest.event_visibility_snapshot.clone()),
-                        )
-                        .await?
-                        .ok_or_else(|| {
-                            format!("frame source event '{id}' does not exist or is unauthorized")
-                        })?;
-                    let body = event_text(&event);
+                    let event = events_by_key.get(id).ok_or_else(|| {
+                        format!("frame source event '{id}' does not exist or is unauthorized")
+                    })?;
+                    let body = event_text(event);
                     FrameRecallNode::Event {
                         id: id.clone(),
-                        reference: self.event_reference(&event),
+                        reference: self.event_reference(event),
                         depth: *depth,
                         preview: body.chars().take(500).collect(),
                         body: request.include_events.then_some(body),
@@ -367,11 +546,12 @@ impl ContextEngine {
             Some(self.encode_frame_recall_cursor(&FrameRecallCursor {
                 context_id: request.context_id.clone(),
                 frame_id: request.frame_id.clone(),
-                mind_version: state.version,
+                mind_version,
                 depth: request.depth,
                 direction: request.direction,
                 include_bodies: request.include_bodies,
                 include_events: request.include_events,
+                frames_only: request.frames_only,
                 max_nodes: request.max_nodes,
                 offset: end,
             })?)
@@ -380,7 +560,7 @@ impl ContextEngine {
         };
         let page = FrameRecallPage {
             root_frame_id: request.frame_id,
-            mind_version: state.version,
+            mind_version,
             nodes,
             edges,
             truncated,
@@ -463,7 +643,12 @@ impl ContextEngine {
     }
 
     pub async fn mind_version(&self, context_id: &str) -> Result<u64, DynError> {
-        Ok(self.load_current_mind(context_id, None).await?.version)
+        if let Some(store) = &self.context_store {
+            if let Some(head) = store.get_context_state_head(context_id).await? {
+                return Ok(head.revision);
+            }
+        }
+        Ok(self.load_current_mind_arc(context_id, None).await?.version)
     }
 
     /// Explicit integrity audit: replay immutable Events and compare the result

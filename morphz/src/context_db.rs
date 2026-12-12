@@ -352,6 +352,10 @@ impl SqliteContextDb {
         Ok(store)
     }
 
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     pub async fn close(&self) {
         self.pool.close().await;
     }

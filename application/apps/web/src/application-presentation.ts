@@ -1,5 +1,6 @@
 import {
   browserApplication,
+  cognitionApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -58,6 +59,7 @@ function isBundledApplication(
     app === browserApplication ||
     app === terminalApplication ||
     app === monitorApplication ||
+    app === cognitionApplication ||
     app === readerApplication ||
     app === scriptStudioApplication ||
     app === writingApplication ||

@@ -23,6 +23,44 @@ export function sanitizePairingOption(value: string, maxLength: number): string 
   return value.replaceAll(/[\r\n\0]/gu, "").trim().slice(0, maxLength);
 }
 
+export function buildLocalServerUrlPreview(
+  hostInput: string,
+  port?: number | null,
+): string {
+  const trimmed = hostInput.trim();
+  if (!trimmed || /[\s\r\n\0]/u.test(trimmed)) return "";
+  let candidate = trimmed;
+  if (!/^https?:\/\//iu.test(candidate)) {
+    if (candidate.includes("://") || candidate.includes("/")) return "";
+    const hasExplicitPort = /(?:\]|[^:]):[1-9]\d{0,4}$/u.test(candidate);
+    if (!hasExplicitPort) {
+      if (!port || !Number.isInteger(port) || port < 1 || port > 65535) {
+        return "";
+      }
+      candidate = `http://${candidate}:${port}`;
+    } else {
+      candidate = `http://${candidate}`;
+    }
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      !parsed.hostname
+    ) {
+      return "";
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/u, "");
+    return cleanPath ? `${parsed.origin}${cleanPath}` : parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
 export function deriveInstallScriptUrl(serverUrl?: string): string {
   const trimmed = serverUrl?.trim() ?? "";
   if (!trimmed) return "";

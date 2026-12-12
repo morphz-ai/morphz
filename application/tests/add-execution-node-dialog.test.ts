@@ -186,7 +186,11 @@ window.fetch = async (input, init) => {
 
 function Fixture() {
   const [open, setOpen] = useState(false);
-  window.__pairingFixture.openDialog = () => setOpen(true);
+  const [mode, setMode] = useState("cloud");
+  window.__pairingFixture.openDialog = (nextMode = "cloud") => {
+    setMode(nextMode);
+    setOpen(true);
+  };
   window.__pairingFixture.closeDialog = () => setOpen(false);
   return (
     <div
@@ -195,11 +199,15 @@ function Fixture() {
       data-appearance="dark"
       style={{ minHeight: "100vh", padding: 16 }}
     >
-      <button type="button" onClick={() => setOpen(true)}>
+      <button type="button" onClick={() => { setMode("cloud"); setOpen(true); }}>
         打开弹窗
+      </button>
+      <button type="button" onClick={() => { setMode("local"); setOpen(true); }}>
+        打开本机弹窗
       </button>
       <AddExecutionNodeDialog
         open={open}
+        mode={mode}
         initialTab="device"
         onClose={() => setOpen(false)}
       />
@@ -478,6 +486,79 @@ test(
         overflow.scrollWidth <= overflow.clientWidth + 1,
         `mobile dialog overflowed: scrollWidth=${overflow.scrollWidth}, clientWidth=${overflow.clientWidth}`,
       );
+
+      // Verify local mode: hides cloud sandbox tab, displays detected local host chips,
+      // requests localEdge.createPairing once, and live-updates --server-url without extra pairing requests.
+      const pageLocal = await context.newPage();
+      await pageLocal.addInitScript(`(() => {
+        const localCalls = [];
+        let preferredHost = "192.168.1.42";
+        const stateSnapshot = () => ({
+          available: true,
+          enabled: true,
+          running: true,
+          port: 48220,
+          listeningPort: 48220,
+          preferredHost,
+          selectedHost: preferredHost || "192.168.1.42",
+          serverUrl: "http://" + (preferredHost || "192.168.1.42") + ":48220",
+          hosts: [
+            { address: "192.168.1.42", interfaceName: "en0", kind: "lan", label: "局域网 · en0", recommended: true },
+            { address: "100.88.12.3", interfaceName: "utun4", kind: "tailscale", label: "Tailscale · utun4", recommended: false },
+          ],
+          error: null,
+        });
+        window.__localEdgeCalls = localCalls;
+        window.morphzDesktop = {
+          localEdge: {
+            state: async () => stateSnapshot(),
+            onState: () => () => {},
+            setEnabled: async () => stateSnapshot(),
+            setPreferredHost: async (h) => {
+              preferredHost = h;
+              localCalls.push({ type: "setPreferredHost", value: h });
+              return stateSnapshot();
+            },
+            refreshHosts: async () => stateSnapshot(),
+            createPairing: async (opts) => {
+              localCalls.push({ type: "createPairing", value: opts });
+              return {
+                code: "pair_local_001",
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                serverUrl: "http://192.168.1.42:48220",
+                agentId: "local",
+                installScriptUrl: "https://morphz.cloud/edge/install",
+              };
+            },
+            listNodes: async () => ({ nextCursor: null, nodes: [] }),
+            revokeNode: async () => ({ removed: true, nodeId: "n1" }),
+          },
+        };
+      })();`);
+      await pageLocal.goto(`http://127.0.0.1:${address.port}/__add-node-fixture`);
+      await pageLocal.getByRole("button", { name: "打开本机弹窗", exact: true }).click();
+      const localDlg = pageLocal.locator(".add-node-dialog");
+      await expect(localDlg).toBeVisible();
+      await expect(localDlg.getByRole("tab", { name: /云端沙盒/ })).toHaveCount(0);
+      await expect(localDlg.getByText("监听中 :48220")).toBeVisible();
+      await expect(localDlg.locator("pre").first()).toContainText(
+        "--server-url 'http://192.168.1.42:48220' --code 'pair_local_001'",
+      );
+
+      // Click Tailscale host chip: updates --server-url immediately without triggering another createPairing call.
+      await localDlg.getByRole("button", { name: /Tailscale · utun4/ }).click();
+      await expect(localDlg.locator("pre").first()).toContainText(
+        "--server-url 'http://100.88.12.3:48220' --code 'pair_local_001'",
+      );
+      await localDlg.getByLabel("本机接入地址").fill("https://my-mac.ts.net");
+      await expect(localDlg.locator("pre").first()).toContainText(
+        "--server-url 'https://my-mac.ts.net' --code 'pair_local_001'",
+      );
+      const localPairingCount = await pageLocal.evaluate(() => {
+        const calls = (window as unknown as { __localEdgeCalls?: Array<{ type: string }> }).__localEdgeCalls ?? [];
+        return calls.filter((c) => c.type === "createPairing").length;
+      });
+      assert.equal(localPairingCount, 1);
     } finally {
       await browser?.close().catch(() => {});
       await server?.close().catch(() => {});

@@ -3,6 +3,7 @@ import type {
   MonitorControlAction,
   MonitorLiveEvent,
   MonitorTokenAttempt,
+  MonitorTurnTiming,
 } from "../../../../../packages/core/src/monitor.js";
 
 export type LiveRateSample = {
@@ -20,6 +21,7 @@ export type LiveThreadTelemetry = {
   rootTurnId: string | null;
   phase: string;
   toolName: string | null;
+  model: string | null;
   startedAtMs: number;
   lastEventMs: number;
   estimatedOutputTokens: number;
@@ -151,6 +153,7 @@ export function applyLiveMonitorEvent(
         exactInputTokens: event.attempt.inputTokens,
         exactCachedTokens: event.attempt.cachedInputTokens,
         exactReasoningTokens: event.attempt.reasoningTokens,
+        ...(event.attempt.model ? { model: event.attempt.model } : {}),
         lastEventMs: nowMs,
       });
     }
@@ -176,6 +179,7 @@ export function applyLiveMonitorEvent(
           rootTurnId: null,
           phase: event.phase,
           toolName: null,
+          model: event.model ?? null,
           startedAtMs: nowMs,
           lastEventMs: nowMs,
           estimatedOutputTokens: 0,
@@ -190,6 +194,7 @@ export function applyLiveMonitorEvent(
           historyTps: [],
         };
     entry.phase = event.phase;
+    if (event.model) entry.model = event.model;
     entry.lastEventMs = nowMs;
     if (event.phase === "completed" || event.phase === "failed") {
       entry.active = false;
@@ -220,6 +225,7 @@ export function applyLiveMonitorEvent(
           rootTurnId: event.rootTurnId,
           phase: event.phase ?? "starting",
           toolName: null,
+          model: event.model ?? null,
           startedAtMs: nowMs,
           lastEventMs: nowMs,
           estimatedOutputTokens: 0,
@@ -244,6 +250,7 @@ export function applyLiveMonitorEvent(
             rootTurnId: event.rootTurnId,
             phase: event.phase ?? "starting",
             toolName: null,
+            model: event.model ?? null,
             startedAtMs: nowMs,
             lastEventMs: nowMs,
             estimatedOutputTokens: 0,
@@ -265,6 +272,7 @@ export function applyLiveMonitorEvent(
   if (event.rootTurnId) entry.rootTurnId = event.rootTurnId;
   if (event.phase) entry.phase = event.phase;
   if (event.toolName) entry.toolName = event.toolName;
+  if (event.model) entry.model = event.model;
   entry.lastEventMs = nowMs;
 
   let scopeBucketsDelta: { sec: number; output: number; reasoning: number; tool: number } | null = null;
@@ -315,39 +323,69 @@ export function buildOscilloscopeSeries(
   bucketMap: ReadonlyMap<number, { output: number; reasoning: number; tool: number }>,
   attempts: readonly MonitorTokenAttempt[],
   nowMs: number,
+  recentTurns: readonly MonitorTurnTiming[] = [],
 ): OscilloscopeBucket[] {
   const endSec = Math.floor(nowMs / 1000);
   const startSec = endSec - OSCILLOSCOPE_SECONDS + 1;
   const historical = new Map<number, { output: number; reasoning: number; tool: number }>();
+  const usedTurnIds = new Set<string>();
 
   for (const a of attempts) {
     const ms = Date.parse(a.timestamp);
-    if (!Number.isFinite(ms)) continue;
-    const sec = Math.floor(ms / 1000);
-    if (sec < startSec || sec > endSec) continue;
-    if (bucketMap.has(sec)) continue;
-    const prev = historical.get(sec) ?? { output: 0, reasoning: 0, tool: 0 };
-    const reasoning = Math.max(0, a.reasoningTokens);
-    const output = Math.max(0, a.outputTokens - reasoning);
-    historical.set(sec, {
-      output: prev.output + output,
-      reasoning: prev.reasoning + reasoning,
-      tool: prev.tool,
+    if (!Number.isFinite(ms) || a.outputTokens <= 0) continue;
+    const attemptEndSec = Math.floor(ms / 1000);
+    if (attemptEndSec < startSec || attemptEndSec - OSCILLOSCOPE_SECONDS > endSec) continue;
+
+    // 匹配该次调用的实际耗时（与 runtime.ts 吞吐统计同口径），无耗时数据时不将整次输出总额伪造成单秒 tok/s 峰值
+    const match = recentTurns.find((turn) => {
+      if (usedTurnIds.has(turn.rootTurnId)) return false;
+      if (a.sessionId && turn.sessionId !== a.sessionId) return false;
+      const msDur = turn.streamMs ?? turn.requestMs;
+      if (!msDur || msDur < 50) return false;
+      const turnMs = Date.parse(turn.updatedAt);
+      return Number.isFinite(turnMs) && Math.abs(turnMs - ms) <= 30_000;
     });
+    if (!match) continue;
+    usedTurnIds.add(match.rootTurnId);
+
+    const durationMs = (match.streamMs ?? match.requestMs)!;
+    const durationSecExact = durationMs / 1000;
+    const reasoningTokens = Math.max(0, a.reasoningTokens);
+    const textOutputTokens = Math.max(0, a.outputTokens - reasoningTokens);
+    const reasoningRate = reasoningTokens / durationSecExact;
+    const outputRate = textOutputTokens / durationSecExact;
+
+    const spanSecs = Math.min(
+      OSCILLOSCOPE_SECONDS,
+      Math.max(1, Math.round(durationSecExact)),
+    );
+    const attemptStartSec = attemptEndSec - spanSecs + 1;
+    const fromSec = Math.max(startSec, attemptStartSec);
+    const toSec = Math.min(endSec, attemptEndSec);
+    for (let sec = fromSec; sec <= toSec; sec++) {
+      if (bucketMap.has(sec)) continue;
+      const prev = historical.get(sec) ?? { output: 0, reasoning: 0, tool: 0 };
+      historical.set(sec, {
+        output: prev.output + outputRate,
+        reasoning: prev.reasoning + reasoningRate,
+        tool: prev.tool,
+      });
+    }
   }
 
+  const round1 = (v: number) => Math.round(v * 10) / 10;
   const series: OscilloscopeBucket[] = [];
   for (let sec = startSec; sec <= endSec; sec++) {
     const src = bucketMap.get(sec) ?? historical.get(sec);
-    const out = src?.output ?? 0;
-    const reas = src?.reasoning ?? 0;
-    const tool = src?.tool ?? 0;
+    const out = round1(src?.output ?? 0);
+    const reas = round1(src?.reasoning ?? 0);
+    const tool = round1(src?.tool ?? 0);
     series.push({
       sec,
       outputTps: out,
       reasoningTps: reas,
       toolTps: tool,
-      totalTps: out + reas + tool,
+      totalTps: round1(out + reas + tool),
     });
   }
   return series;
@@ -365,20 +403,40 @@ export function phasePresentation(
   }
   if (p === "starting") return { label: "连接模型", tone: "streaming" };
   if (p === "settling" || p === "waiting_final_output") return { label: "收尾中", tone: "streaming" };
-  if (p === "running" || p === "open" || p === "in_progress" || p === "active") {
+  if (p === "running" || p === "open" || p === "in_progress" || p === "active" || p === "leased") {
     return { label: "执行中", tone: "streaming" };
   }
   if (p === "queued" || p === "runnable" || p === "pending" || p === "scheduled") {
     return { label: "排队中", tone: "queued" };
   }
-  if (p === "paused" || p === "waiting" || p === "waiting_approval" || p === "deferred") {
+  if (p === "waiting") {
+    return { label: "等待中", tone: "paused" };
+  }
+  if (p === "suspended") {
+    return { label: "已挂起", tone: "paused" };
+  }
+  if (p === "blocked") {
+    return { label: "已阻塞", tone: "paused" };
+  }
+  if (p === "paused" || p === "waiting_approval" || p === "deferred") {
     return { label: p === "waiting_approval" ? "待审批" : "已暂停", tone: "paused" };
+  }
+  if (p === "idle") {
+    return { label: "空闲", tone: "idle" };
   }
   if (p.includes("fail") || p.includes("error") || p.includes("cancel")) {
     return { label: "已中断", tone: "warn" };
   }
   if (p === "completed") return { label: "已完成", tone: "idle" };
   return { label: phase, tone: "idle" };
+}
+
+export function formatThreadKindLabel(kind: string | null): string {
+  if (!kind) return "线程";
+  if (kind === "dialogue_turn") return "对话线程";
+  if (kind === "execution") return "执行线程";
+  if (kind === "objective_evaluation") return "目标评估";
+  return kind;
 }
 
 export function buildUnifiedProcessRows(
@@ -438,7 +496,7 @@ export function buildUnifiedProcessRows(
           : null,
       elapsedMs: Math.max(0, (isActive ? nowMs : live.lastEventMs) - live.startedAtMs),
       updatedAt: new Date(live.lastEventMs).toISOString(),
-      model: cockpit?.processes.model ?? cockpit?.context.budget.model ?? null,
+      model: live.model ?? matchingThread?.model ?? cockpit?.processes.model ?? cockpit?.context.budget.model ?? null,
       requestMs: null,
       streamMs: null,
       ...(matchingJob
@@ -478,7 +536,7 @@ export function buildUnifiedProcessRows(
         totalTokens: null,
         elapsedMs: null,
         updatedAt: obj.updatedAt,
-        model: cockpit.processes.model,
+        model: obj.model ?? cockpit.processes.model,
         requestMs: null,
         streamMs: null,
         ...(obj.canPause
@@ -492,18 +550,24 @@ export function buildUnifiedProcessRows(
     // 3. Scheduler threads & activations not yet represented by live telemetry
     for (const thread of cockpit.processes.threads) {
       if (coveredThreadIds.has(thread.id)) continue;
-      const pres = phasePresentation(thread.status);
       const act = cockpit.processes.activations.find((a) => a.threadId === thread.id);
-      const isLive = pres.tone === "streaming" || act?.status === "running";
+      const effectivePhase = act?.status ?? thread.status;
+      const effectivePres = phasePresentation(effectivePhase);
+      const isLive =
+        effectivePres.tone === "streaming" ||
+        effectivePres.tone === "reasoning" ||
+        effectivePres.tone === "tool";
+      const threadModel = thread.model ?? null;
+      const kindLabel = formatThreadKindLabel(thread.kind);
       rows.push({
         id: `thread:${thread.id}`,
         tier: isLive ? 1 : 2,
         kind: "thread",
         title: thread.title || (thread.sessionId ? sessionTitles.get(thread.sessionId) : null) || thread.id,
-        subtitle: thread.kind ?? "线程",
-        phase: act?.status ?? thread.status,
-        phaseLabel: act ? phasePresentation(act.status).label : pres.label,
-        phaseTone: act ? phasePresentation(act.status).tone : pres.tone,
+        subtitle: threadModel ? `${kindLabel} · ${threadModel}` : kindLabel,
+        phase: effectivePhase,
+        phaseLabel: effectivePres.label,
+        phaseTone: effectivePres.tone,
         live: isLive,
         estimated: false,
         tokensPerSec: null,
@@ -515,7 +579,7 @@ export function buildUnifiedProcessRows(
         totalTokens: null,
         elapsedMs: null,
         updatedAt: thread.updatedAt,
-        model: cockpit.processes.model,
+        model: threadModel ?? cockpit.processes.model,
         requestMs: null,
         streamMs: null,
       });
@@ -784,7 +848,7 @@ export function buildUnifiedProcessRows(
   }
 
   const filtered = activeOnly ? rows.filter((r) => r.tier === 1 || r.live) : rows;
-  return filtered.sort((a, b) => {
+  const sorted = filtered.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     const rateA = a.tokensPerSec ?? -1;
     const rateB = b.tokensPerSec ?? -1;
@@ -792,5 +856,11 @@ export function buildUnifiedProcessRows(
     const tA = a.updatedAt ? Date.parse(a.updatedAt) : 0;
     const tB = b.updatedAt ? Date.parse(b.updatedAt) : 0;
     return (Number.isFinite(tB) ? tB : 0) - (Number.isFinite(tA) ? tA : 0);
+  });
+  const seenRowIds = new Set<string>();
+  return sorted.filter((row) => {
+    if (seenRowIds.has(row.id)) return false;
+    seenRowIds.add(row.id);
+    return true;
   });
 }

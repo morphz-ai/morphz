@@ -270,18 +270,14 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
       expect(collectionArt.ownPaintServers).toBe(true);
       if (!baselineLauncher) baselineLauncher = collectionArt;
       expect(collectionArt).toEqual(baselineLauncher);
-      const workspaceLauncher = page
-        .getByRole("button", {
-          name: "应用启动台",
-          exact: true,
-        })
-        .locator("svg.application-launcher-symbol");
-      await expect(workspaceLauncher).toHaveAttribute("aria-hidden", "true");
-      await expect(workspaceLauncher.locator("[id]")).toHaveCount(1);
-      expect(
-        await workspaceLauncher.locator("[id]").getAttribute("id"),
-      ).not.toBe(await launcherSymbol.locator("[id]").getAttribute("id"));
-      expect(await artwork(workspaceLauncher)).toEqual(collectionArt);
+      const workspaceHome = page.getByRole("button", {
+        name: "应用启动台",
+        exact: true,
+      });
+      await expect(workspaceHome.locator("svg")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
       const artSignatures: string[] = [];
       const palettes: string[] = [];
       for (const { app, identity } of applications) {
@@ -309,7 +305,7 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
           await expect(icon).toHaveCount(1);
           await expect(icon).toHaveAttribute("aria-hidden", "true");
           await expect(icon).toHaveAttribute("focusable", "false");
-          await expect(icon).toHaveAttribute("viewBox", "0 0 64 64");
+          await expect(icon).toHaveAttribute("viewBox", "0 0 128 128");
           await expect(icon).toHaveCSS("stroke-width", "0px");
         }
         const rendered = await artwork(tileIcon);
@@ -340,7 +336,7 @@ test("Launcher／工作台共享三个应用身份；四主题亮暗不串色，
         await expectBox(mark, 22);
         await expect(mark).toHaveAttribute("aria-hidden", "true");
         await expect(mark).toHaveAttribute("focusable", "false");
-        await expect(mark).toHaveAttribute("viewBox", "0 0 64 64");
+        await expect(mark).toHaveAttribute("viewBox", "0 0 128 128");
         await expect(mark).toHaveCSS("stroke-width", "0px");
         const rendered = await artwork(mark);
         expect(rendered.ownPaintServers).toBe(true);

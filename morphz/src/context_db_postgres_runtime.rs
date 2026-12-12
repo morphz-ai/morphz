@@ -6,18 +6,18 @@
 
 use super::context_db::{AuthorityDomain, ContextDbError, ContextDbResult, ContextNodeRecord};
 use super::context_db_runtime::{
-    apply_runtime_operations_to_basis, backfill_runtime_heads, compile_runtime_operations,
-    decode_context_state, decode_retired_event_id, diff_nodes,
-    expected_runtime_root_hash_from_commitment, materialize_context_state_snapshot,
-    runtime_collection_spec, runtime_node_id, validate_runtime_snapshot, ProjectionMeta,
-    RuntimeContextSnapshot, RuntimeMutationBasis, RuntimeStoragePatch, FRAMES_NODE_ID,
-    META_NODE_ID, NEEDS_RUNTIME_HEAD_BACKFILL, RELATIONS_NODE_ID, RETIRED_NODE_ID,
-    RETIRING_NODE_ID, ROOT_NODE_ID,
+    apply_runtime_operations_to_basis, backfill_runtime_heads, collect_verified_retired_frame_ids,
+    compile_runtime_operations, decode_context_state, decode_frame_graph_collections,
+    decode_retired_event_id, diff_nodes, expected_runtime_root_hash_from_commitment,
+    materialize_context_state_snapshot, runtime_collection_spec, runtime_node_id,
+    validate_runtime_snapshot, ProjectionMeta, RuntimeContextSnapshot, RuntimeMutationBasis,
+    RuntimeStoragePatch, FRAMES_NODE_ID, META_NODE_ID, NEEDS_RUNTIME_HEAD_BACKFILL,
+    RELATIONS_NODE_ID, RETIRED_NODE_ID, RETIRING_NODE_ID, ROOT_NODE_ID,
 };
 use crate::context_ast::{decode_context_head, decode_context_value};
 use crate::context_store::{
-    ContextCollection, ContextMutationPlan, ContextNodeValue, ContextStateCommitment,
-    ContextStateHead, ContextStateMutation, ContextStateRecord,
+    ContextCollection, ContextFrameGraphRecord, ContextMutationPlan, ContextNodeValue,
+    ContextStateCommitment, ContextStateHead, ContextStateMutation, ContextStateRecord,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::postgres::PgRow;
@@ -447,6 +447,89 @@ impl PostgresContextDbRuntimeAdapter {
             .transpose()
     }
 
+    pub(crate) async fn load_context_state_head(
+        &self,
+        context_id: &str,
+    ) -> ContextDbResult<Option<ContextStateHead>> {
+        let row = sqlx::query(
+            r#"SELECT context_id, revision, state_hash, head_event_id, updated_at
+               FROM contextdb_runtime_heads
+               WHERE context_id = $1"#,
+        )
+        .bind(context_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(parse_pg_runtime_head_row).transpose()
+    }
+
+    pub(crate) async fn load_context_frame_graph(
+        &self,
+        context_id: &str,
+    ) -> ContextDbResult<Option<ContextFrameGraphRecord>> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let head_row = sqlx::query(
+            r#"SELECT context_id, revision, state_hash, head_event_id, updated_at
+               FROM contextdb_runtime_heads
+               WHERE context_id = $1"#,
+        )
+        .bind(context_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some(head_row) = head_row else {
+            transaction.commit().await?;
+            return Ok(None);
+        };
+        let head = parse_pg_runtime_head_row(&head_row)?;
+
+        let collection_parents = [FRAMES_NODE_ID, RELATIONS_NODE_ID, RETIRING_NODE_ID];
+        let collection_rows = sqlx::query_as::<_, (String, String, String, String)>(
+            r#"SELECT node_id, parent_id, body_sexpr, content_hash
+               FROM contextdb_nodes
+               WHERE context_id = $1 AND parent_id = ANY($2)
+               ORDER BY parent_id, order_key, node_id"#,
+        )
+        .bind(context_id)
+        .bind(&collection_parents[..])
+        .fetch_all(&mut *transaction)
+        .await?;
+
+        let (frames, relations, retiring) = decode_frame_graph_collections(context_id, collection_rows)?;
+        let mut retired_frame_ids = BTreeSet::new();
+        if !frames.is_empty() {
+            let mut retired_node_ids = Vec::with_capacity(frames.len());
+            for frame in &frames {
+                retired_node_ids.push(runtime_node_id(ContextCollection::Retired, &frame.id)?);
+            }
+            for chunk in retired_node_ids.chunks(500) {
+                let retired_rows = sqlx::query_as::<_, (String, String, String)>(
+                    r#"SELECT node_id, body_sexpr, content_hash
+                       FROM contextdb_nodes
+                       WHERE context_id = $1 AND parent_id = $2 AND node_id = ANY($3)"#,
+                )
+                .bind(context_id)
+                .bind(RETIRED_NODE_ID)
+                .bind(chunk)
+                .fetch_all(&mut *transaction)
+                .await?;
+                collect_verified_retired_frame_ids(context_id, retired_rows, &mut retired_frame_ids)?;
+            }
+        }
+        transaction.commit().await?;
+
+        Ok(Some(ContextFrameGraphRecord {
+            context_id: head.context_id,
+            revision: head.revision,
+            state_hash: head.state_hash,
+            frames,
+            relations,
+            retiring,
+            retired_frame_ids,
+        }))
+    }
+
     pub(crate) async fn load_context_state_heads_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Postgres>,
@@ -464,20 +547,8 @@ impl PostgresContextDbRuntimeAdapter {
         .fetch_all(&mut **transaction)
         .await?;
         let mut heads = rows
-            .into_iter()
-            .map(|row| {
-                Ok(ContextStateHead {
-                    context_id: row.get("context_id"),
-                    revision: u64::try_from(row.get::<i64, _>("revision")).map_err(|_| {
-                        ContextDbError::Corrupt("invalid Runtime Context revision".to_string())
-                    })?,
-                    state_hash: row.get("state_hash"),
-                    head_event_id: row.get("head_event_id"),
-                    updated_at: DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))
-                        .map_err(|error| ContextDbError::Corrupt(error.to_string()))?
-                        .with_timezone(&Utc),
-                })
-            })
+            .iter()
+            .map(parse_pg_runtime_head_row)
             .collect::<ContextDbResult<Vec<_>>>()?;
         heads.sort_by(|left, right| {
             right
@@ -1394,4 +1465,17 @@ fn validate_schema_version(row: &PgRow, context_id: &str) -> ContextDbResult<()>
 fn positive_u64(row: &PgRow, column: &str, label: &str) -> ContextDbResult<u64> {
     u64::try_from(row.get::<i64, _>(column))
         .map_err(|_| ContextDbError::Corrupt(format!("invalid {label}")))
+}
+
+fn parse_pg_runtime_head_row(row: &PgRow) -> ContextDbResult<ContextStateHead> {
+    Ok(ContextStateHead {
+        context_id: row.get("context_id"),
+        revision: u64::try_from(row.get::<i64, _>("revision"))
+            .map_err(|_| ContextDbError::Corrupt("invalid Runtime Context revision".to_string()))?,
+        state_hash: row.get("state_hash"),
+        head_event_id: row.get("head_event_id"),
+        updated_at: DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))
+            .map_err(|error| ContextDbError::Corrupt(error.to_string()))?
+            .with_timezone(&Utc),
+    })
 }

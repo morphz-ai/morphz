@@ -11,6 +11,7 @@ import { BrowserHost } from "../BrowserHost.js";
 import { WritingWorkspace } from "../features/writing/WritingWorkspace.js";
 import { Terminal } from "../features/terminal/Terminal.js";
 import { ActivityMonitor } from "../features/monitor/ActivityMonitor.js";
+import { CognitionView } from "../features/cognition/CognitionView.js";
 import type { TerminalContext } from "../features/terminal/terminal-context.js";
 import { Reader, type ReadingCompose } from "../Reader.js";
 import type { ReadingContextChange } from "../ReadingContext.js";
@@ -121,6 +122,14 @@ export function createBuiltinApplicationAdapters({
       />
     ) : view === "monitor" ? (
       <ActivityMonitor
+        client={client}
+        projectId={workspaceId}
+        conversationId={conversationId}
+        active={activeView}
+        onNotice={onNotice}
+      />
+    ) : view === "cognition" ? (
+      <CognitionView
         client={client}
         projectId={workspaceId}
         active={activeView}

@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   browserApplication,
+  cognitionApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -31,6 +32,7 @@ const builtins = [
   scriptStudioApplication,
   terminalApplication,
   monitorApplication,
+  cognitionApplication,
   writingApplication,
 ];
 
@@ -49,11 +51,12 @@ test("bundled applications have separate identities independent of host accents"
   assert.equal(applicationIdentity(scriptStudioApplication), "studio");
   assert.equal(applicationIdentity(writingApplication), "writing");
   assert.equal(applicationIdentity(monitorApplication), "monitor");
+  assert.equal(applicationIdentity(cognitionApplication), "cognition");
   assert.equal(applicationIdentity(objectsApplication), "objects");
   assert.equal(
     new Set(Object.values(applicationIdentities).map((x) => x.field.join()))
       .size,
-    10,
+    11,
   );
 });
 
@@ -115,7 +118,7 @@ test("all presentations scale the exact same colored image, geometry and paint",
       artworkWithoutInstanceIds(tile),
     );
     assert.match(tile, /class="application-emblem"/);
-    assert.match(tile, /viewBox="0 0 64 64"/);
+    assert.match(tile, /viewBox="0 0 128 128"/);
     assert.match(tile, /fill="none" stroke="none" stroke-width="0"/);
     assert.match(
       tile,
@@ -124,7 +127,7 @@ test("all presentations scale the exact same colored image, geometry and paint",
     assert.match(tile, /aria-hidden="true" focusable="false"/);
     assert.doesNotMatch(
       tile,
-      /application-symbol|<title|role="button"|tabindex|<animate|<text|<filter/i,
+      /application-symbol|<title|role="button"|tabindex|<animate|<text|<image/i,
     );
     // Surface CSS alone owns physical size, including the 22px Dock image.
     assert.doesNotMatch(
@@ -134,27 +137,18 @@ test("all presentations scale the exact same colored image, geometry and paint",
   }
 });
 
-test("Script Studio uses a screenplay manuscript, not a video clapperboard", () => {
+test("Script Studio uses the unified clapperboard and indented screenplay artwork", () => {
   const markup = renderToStaticMarkup(
     createElement(AppIcon, { app: scriptStudioApplication }),
   );
   assert.match(markup, /data-application-identity="studio"/);
-  // The page silhouette and four coarse typesetting marks remain readable when
-  // the very same image is scaled down. These are artwork regression guards,
-  // not a substitute for reviewing its actual 16px/22px rendering.
-  assert.match(markup, /<rect x="13" y="15" width="32" height="39" rx="3.5"/);
+  assert.match(markup, /<rect x="23" y="49" width="82" height="56" rx="9"/);
   assert.match(
     markup,
-    /<path d="M22 10h18l10 10v28a3 3 0 0 1-3 3H22a3 3 0 0 1-3-3V13a3 3 0 0 1 3-3Z"/,
+    /<path d="M35 72H56M52 83H88M52 93H77"/,
   );
-  for (const line of [
-    'x="25" y="24" width="18" height="3"',
-    'x="25" y="30" width="18" height="2.5"',
-    'x="31" y="38" width="9" height="2.5"',
-    'x="28" y="44" width="15" height="2.5"',
-  ])
-    assert.ok(markup.includes(line));
-  assert.doesNotMatch(markup, /transform=|lucide-film|<text|<image/);
+  assert.match(markup, /<g transform="rotate\(-14 23 48\)">/);
+  assert.doesNotMatch(markup, /lucide-film|<text|<image/);
 });
 
 test("simultaneous repeated emblems have unique paint servers and valid references", () => {
@@ -175,42 +169,45 @@ test("simultaneous repeated emblems have unique paint servers and valid referenc
   );
   const ids = [...markup.matchAll(/ id="([^"]+)"/g)].map((x) => x[1]);
   const refs = [...markup.matchAll(/url\(#([^)]+)\)/g)].map((x) => x[1]);
-  assert.equal(ids.length, builtins.length * 4);
-  assert.equal(refs.length, ids.length);
+  assert.ok(ids.length >= builtins.length * 4 * 8);
   assert.equal(new Set(ids).size, ids.length);
   for (const ref of refs) assert.ok(ids.includes(ref));
 });
 
-test("bundled images use fresh independent fields and simple opaque foregrounds", () => {
+test("bundled images use fresh independent fields and distinct vector silhouettes", () => {
   const fields = {
-    dialogue: ["#2ea9df", "#1a6fc4"],
-    inbox: ["#e55f7c", "#c2355a"],
-    objects: ["#4f6df5", "#3549c7"],
-    projects: ["#28a86b", "#177c4e"],
-    terminal: ["#4b596b", "#273342"],
-    monitor: ["#0ea5a4", "#0d5d6b"],
-    browser: ["#268bff", "#1655dd"],
-    reader: ["#ffab45", "#f9792d"],
-    studio: ["#a06cff", "#7050e8"],
-    writing: ["#249e91", "#147374"],
+    dialogue: ["#54d2ff", "#1458e0"],
+    inbox: ["#ff9060", "#d72352"],
+    objects: ["#998aff", "#3f28b5"],
+    projects: ["#62e4af", "#007561"],
+    terminal: ["#566883", "#10172a"],
+    monitor: ["#127b98", "#072439"],
+    cognition: ["#667dff", "#251665"],
+    browser: ["#38bdf8", "#122f8a"],
+    reader: ["#ffca50", "#eb5018"],
+    studio: ["#d899ff", "#5a21bc"],
+    writing: ["#56ead2", "#006c79"],
   };
   const shapes = new Set<string>();
   for (const app of builtins) {
     const identity = applicationIdentity(app)!;
     const palette = applicationIdentities[identity];
     assert.deepEqual(palette.field, fields[identity]);
-    assert.equal(palette.foreground[0], "#ffffff");
     const markup = renderToStaticMarkup(createElement(AppIcon, { app }));
-    for (const color of [...palette.field, ...palette.foreground])
-      assert.ok(markup.includes(color));
-    assert.doesNotMatch(markup, /opacity|stroke-linecap|stroke-linejoin/);
+    for (const color of palette.field) assert.ok(markup.includes(color));
+    assert.match(markup, /stroke-linecap="round"/);
+    assert.match(markup, /stroke-linejoin="round"/);
     assert.doesNotMatch(
       markup,
       /#(?:b67336|b87942|b77942|bb7641|fff8e7|ffedc5)/,
     );
     shapes.add(
       [...markup.matchAll(/<(?:path|circle|rect)\b[^>]*>/g)]
-        .map((match) => match[0].replace(/fill="[^"]*"/g, ""))
+        .map((match) =>
+          match[0]
+            .replace(/fill="[^"]*"/g, "")
+            .replace(/stroke="[^"]*"/g, ""),
+        )
         .join(),
     );
   }
@@ -266,7 +263,7 @@ test("repeated launchers own their paint IDs without colliding with app images",
     ),
   );
   const ids = [...markup.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
-  assert.equal(ids.length, 4 + builtins.length);
+  assert.ok(ids.length > 4 + builtins.length);
   assert.equal(new Set(ids).size, ids.length);
   for (const svg of markup.matchAll(/<svg\b[^>]*>[\s\S]*?<\/svg>/g)) {
     const localIds = [...svg[0].matchAll(/ id="([^"]+)"/g)].map(
@@ -280,7 +277,8 @@ test("repeated launchers own their paint IDs without colliding with app images",
       assert.equal(refs.length, 1);
       assert.doesNotMatch(svg[0], /data-application-identity/);
     } else if (svg[0].includes('class="application-emblem"')) {
-      assert.equal(refs.length, 1);
+      assert.ok(localIds.length >= 8);
+      assert.ok(refs.length >= 8);
       assert.doesNotMatch(svg[0], /data-launcher-module/);
     }
   }

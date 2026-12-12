@@ -1544,10 +1544,12 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/session-context-budget") {
-          const query = platformQuery(url, ["projectId", "conversationId"]);
+          const query = platformQuery(url, ["projectId", "conversationId", "model"]);
+          const model = query.value("model");
           const result = await business.readSessionContextBudget({
             projectId: query.value("projectId"),
             conversationId: query.value("conversationId"),
+            ...(model ? { model } : {}),
           });
           json(
             res,
@@ -2315,6 +2317,40 @@ export function createAppServer(
               url.pathname === "/api/platform/monitor/read"
                 ? await business.monitorRead(request, controller.signal)
                 : await business.monitorControl(request, controller.signal);
+            if (!controller.signal.aborted) json(res, 200, payload);
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
+          return;
+        }
+        if (
+          url.pathname === "/api/platform/cognition/read" ||
+          url.pathname === "/api/platform/cognition/frame" ||
+          url.pathname === "/api/platform/cognition/search" ||
+          url.pathname === "/api/platform/cognition/mutate"
+        ) {
+          platformQuery(url, []);
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const request = await jsonBody(req, 8192);
+          const controller = new AbortController();
+          const abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            const payload =
+              url.pathname === "/api/platform/cognition/read"
+                ? await business.cognitionRead(request, controller.signal)
+                : url.pathname === "/api/platform/cognition/frame"
+                  ? await business.cognitionFrame(request, controller.signal)
+                  : url.pathname === "/api/platform/cognition/search"
+                    ? await business.cognitionSearch(request, controller.signal)
+                    : await business.cognitionMutate(request, controller.signal);
             if (!controller.signal.aborted) json(res, 200, payload);
           } finally {
             req.off("aborted", abort);

@@ -296,6 +296,7 @@ impl Tool for RecallTool {
                     direction: args.direction.unwrap_or_default(),
                     include_bodies: args.include_bodies.unwrap_or(true),
                     include_events: args.include_events.unwrap_or(false),
+                    frames_only: false,
                     max_nodes: args.max_nodes.unwrap_or(32),
                     cursor: non_empty(args.cursor),
                     view_manifest: Some(view_manifest),

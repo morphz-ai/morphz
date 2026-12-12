@@ -2530,10 +2530,31 @@ impl MorphzRuntime {
             .await
     }
 
+    pub async fn context_token_budget_for_model(
+        &self,
+        context_id: &str,
+        model: Option<&str>,
+    ) -> Result<ContextTokenBudget, RuntimeError> {
+        self.inner
+            .context_engine
+            .context_token_budget_for_model(context_id, model)
+            .await
+    }
+
     pub async fn context_token_budget_for_session(
         &self,
         context_id: &str,
         session_id: &str,
+    ) -> Result<ContextTokenBudget, RuntimeError> {
+        self.context_token_budget_for_session_model(context_id, session_id, None)
+            .await
+    }
+
+    pub async fn context_token_budget_for_session_model(
+        &self,
+        context_id: &str,
+        session_id: &str,
+        model_override: Option<&str>,
     ) -> Result<ContextTokenBudget, RuntimeError> {
         let session = self
             .inner
@@ -2547,7 +2568,12 @@ impl MorphzRuntime {
             )
             .into());
         }
-        let model = session.model_alias.unwrap_or_else(|| self.model());
+        let model = model_override
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(ToOwned::to_owned)
+            .or(session.model_alias)
+            .unwrap_or_else(|| self.model());
         self.inner
             .context_engine
             .context_token_budget_for_model(context_id, Some(&model))

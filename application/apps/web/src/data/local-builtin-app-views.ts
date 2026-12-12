@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   applicationInstanceSchema,
   browserApplication,
+  cognitionApplication,
   monitorApplication,
   objectsApplication,
   parseApplicationViewState,
@@ -23,6 +24,7 @@ const builtinApplications = [
   writingApplication,
   terminalApplication,
   monitorApplication,
+  cognitionApplication,
   readerApplication,
   scriptStudioApplication,
 ] as const;

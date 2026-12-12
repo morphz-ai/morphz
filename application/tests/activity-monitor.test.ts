@@ -5,6 +5,7 @@ import test from "node:test";
 import { WebSocketServer } from "ws";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 import {
+  formatMonitorInvariantViolation,
   monitorControlRequestSchema,
   monitorLiveEventSchema,
   type MonitorControlReceipt,
@@ -16,6 +17,8 @@ import {
   buildOscilloscopeSeries,
   buildUnifiedProcessRows,
   computeLiveRate,
+  formatThreadKindLabel,
+  phasePresentation,
   type LiveThreadTelemetry,
 } from "../apps/web/src/features/monitor/monitor-live-state.js";
 import { type AccessContext } from "../packages/core/src/model.js";
@@ -23,6 +26,7 @@ import { deriveRuntimePrincipalId } from "../packages/application/src/runtime-pr
 import { formatRuntimeSessionTitle } from "../packages/platform/src/store.js";
 import {
   browserApplication,
+  cognitionApplication,
   monitorApplication,
   objectsApplication,
   readerApplication,
@@ -36,11 +40,18 @@ async function startMonitorMockRuntime(
   namespace: string,
   options: {
     extraRejectedSchedule?: boolean;
+    invariantViolations?: unknown[];
     mountedSessionEntries?: Array<{
       id: string;
       title: string;
       projection?: string;
     }>;
+    customSchedulerPatch?: Record<string, unknown>;
+    customActivationsPayload?: unknown;
+    customJobsPayload?: unknown;
+    customDelegationsPayload?: unknown;
+    tokenBudgetBySession?: Record<string, { model: string; provider?: string }>;
+    defaultTokenBudget?: { model: string; provider?: string };
   } = {},
 ) {
   const gatewayToken = "gw-" + randomUUID();
@@ -212,15 +223,19 @@ async function startMonitorMockRuntime(
             created_at: "2026-12-12T08:00:00Z",
           },
         ],
-        invariant_violations: [],
+        invariant_violations: options.invariantViolations ?? [],
         has_more_threads: false,
         has_more_objectives: false,
         has_more_schedules: false,
         has_more_approvals: false,
+        ...(options.customSchedulerPatch ?? {}),
       });
     }
 
     if (path === `/api/admin/contexts/${defaultCtx}/activations`) {
+      if (options.customActivationsPayload !== undefined) {
+        return reply(200, options.customActivationsPayload);
+      }
       return reply(200, {
         activations: [
           {
@@ -239,6 +254,9 @@ async function startMonitorMockRuntime(
     }
 
     if (path === "/api/execution-jobs") {
+      if (options.customJobsPayload !== undefined) {
+        return reply(200, options.customJobsPayload);
+      }
       return reply(200, {
         jobs: [
           {
@@ -255,6 +273,9 @@ async function startMonitorMockRuntime(
     }
 
     if (path === "/api/admin/delegations") {
+      if (options.customDelegationsPayload !== undefined) {
+        return reply(200, options.customDelegationsPayload);
+      }
       return reply(200, {
         delegations: [
           {
@@ -270,14 +291,18 @@ async function startMonitorMockRuntime(
     }
 
     if (path === `/api/admin/contexts/${defaultCtx}/token-budget`) {
+      const requestedSid = parsed.searchParams.get("session_id");
+      const override = requestedSid
+        ? (options.tokenBudgetBySession?.[requestedSid] ?? options.tokenBudgetBySession?.["*"])
+        : undefined;
       return reply(200, {
         context_id: defaultCtx,
         effective_hard_token_limit: 262144,
         soft_token_limit: 196608,
         critical_token_limit: 235929,
         maintenance_reserve_tokens: 16384,
-        provider: "development",
-        model: "gpt-6.2-sol",
+        provider: override?.provider ?? options.defaultTokenBudget?.provider ?? "development",
+        model: override?.model ?? options.defaultTokenBudget?.model ?? "gpt-6.2-sol",
         capacity_source: "provider_model_profile",
       });
     }
@@ -936,6 +961,51 @@ test("monitor-live-state 并发计算单线程实时速率、示波器序列及�
   assert.equal(series.length, 60);
   assert.equal(series.at(-1)!.outputTps, 30);
 
+  // 历史回填：整次输出 3460 token（含 2000 reasoning），持续 40 秒，示波器必须按实际耗时换算成约 86.5 tok/s 并平摊到持续秒区间，而非在单秒显示 3460/s
+  const endMs = t0 + 50_000;
+  const isoEnd = new Date(endMs).toISOString();
+  const attempt = {
+    eventId: "att_hist_1",
+    sequence: 1,
+    timestamp: isoEnd,
+    sessionId: "sess_hist",
+    threadId: "thread_hist",
+    activationId: null,
+    objectiveId: null,
+    model: "gpt-6.3-astra",
+    providerInstanceId: null,
+    inputTokens: 1000,
+    uncachedInputTokens: 200,
+    cachedInputTokens: 800,
+    cacheWriteInputTokens: 0,
+    outputTokens: 3460,
+    reasoningTokens: 2000,
+    totalTokens: 4460,
+    costUsd: null,
+  };
+  const recentTurn = {
+    rootTurnId: "turn_hist_1",
+    sessionId: "sess_hist",
+    status: "completed",
+    startedAt: new Date(endMs - 40_000).toISOString(),
+    updatedAt: isoEnd,
+    admissionMs: null,
+    requestMs: 41_000,
+    streamMs: 40_000,
+    stagesCount: 2,
+  };
+  const spreadSeries = buildOscilloscopeSeries(new Map(), [attempt], endMs, [recentTurn]);
+  const peakSpread = Math.max(...spreadSeries.map((b) => b.totalTps));
+  assert.equal(peakSpread, 86.5);
+  const nonZeroBuckets = spreadSeries.filter((b) => b.totalTps > 0);
+  assert.equal(nonZeroBuckets.length, 40);
+  assert.equal(nonZeroBuckets[0]!.reasoningTps, 50);
+  assert.equal(nonZeroBuckets[0]!.outputTps, 36.5);
+
+  // 若历史 attempt 无匹配 recentTurns 耗时记录，不得伪造成单秒 3460/s 峰值
+  const noTimingSeries = buildOscilloscopeSeries(new Map(), [attempt], endMs, []);
+  assert.equal(Math.max(...noTimingSeries.map((b) => b.totalTps)), 0);
+
   const rows = buildUnifiedProcessRows(null, map, t0 + 1000);
   assert.equal(rows.length, 2);
   assert.equal(rows[0]!.id, "live:thread_a");
@@ -953,6 +1023,7 @@ test("纯观测内置应用不附带到新消息，且后端兼容旧失败草�
     readerApplication,
     scriptStudioApplication,
     monitorApplication,
+    cognitionApplication,
   ];
   for (const app of builtinApps) {
     const ref = inputApplicationReference(
@@ -1185,5 +1256,861 @@ test("Runtime 会话创建携带真实名称、改名同步 PATCH、监视器自
   } finally {
     await fixture.close();
     await mock.close();
+  }
+});
+
+test("RuntimeBridge 在 trusted_gateway 模式下使用 operatorToken 建立 /ws?changes_only=true 全量订阅", async () => {
+  const namespace = randomUUID();
+  const gatewayToken = "gw-" + randomUUID();
+  const operatorToken = "op-" + randomUUID();
+  const changesOnlyUpgrades: Array<{
+    authorization?: string;
+    principal?: string;
+  }> = [];
+  let wsRejections = 0;
+  let adminStatusCalls = 0;
+  const sessions = new Map<string, { id: string; context_id: string }>();
+
+  const server = createServer(async (req, res) => {
+    const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = parsed.pathname;
+    const method = req.method ?? "GET";
+    let parsedBody: unknown;
+    if (method === "POST" || method === "PATCH") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (raw) {
+        try {
+          parsedBody = JSON.parse(raw);
+        } catch {
+          parsedBody = raw;
+        }
+      }
+    }
+    const reply = (status: number, body: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+
+    if (path === "/api/admin/status") {
+      if (req.headers.authorization !== `Bearer ${operatorToken}`) {
+        return reply(401, { error: "unauthorized" });
+      }
+      adminStatusCalls++;
+      return reply(200, { model: "gpt-6.2-sol" });
+    }
+    if (path === "/api/session-io/capabilities") {
+      return reply(200, {
+        enabled: true,
+        directed_input: false,
+        client_metadata: true,
+        lanes: false,
+        browser_edge: false,
+        formats: [],
+      });
+    }
+    if (path === "/api/sessions" && method === "POST") {
+      const rec = parsedBody as {
+        id: string;
+        mount?: { context_id?: string };
+        initial_evaluation?: { model_alias?: string | null; reasoning_effort?: string | null };
+      };
+      const ctxId = rec.mount?.context_id ?? `mw-context-${namespace}`;
+      const entry = {
+        id: rec.id,
+        context_id: ctxId,
+        permission_mode: "auto_review",
+        sandbox_mode: "workspace-write",
+        model_alias: rec.initial_evaluation?.model_alias ?? null,
+        reasoning_effort: rec.initial_evaluation?.reasoning_effort ?? null,
+      };
+      sessions.set(rec.id, entry);
+      return reply(200, entry);
+    }
+    const policyMatch = /^\/api\/sessions\/([^/]+)\/policy$/.exec(path);
+    if (policyMatch && method === "PATCH") {
+      const sid = decodeURIComponent(policyMatch[1]!);
+      const body = parsedBody as Record<string, unknown>;
+      const existing = sessions.get(sid) ?? {
+        id: sid,
+        context_id: `mw-context-${namespace}`,
+        permission_mode: "auto_review",
+        sandbox_mode: "workspace-write",
+      };
+      const updated = { ...existing, ...body };
+      sessions.set(sid, updated);
+      return reply(200, updated);
+    }
+    const principalMatch = /^\/api\/sessions\/([^/]+)\/principal$/.exec(path);
+    if (principalMatch) {
+      return reply(200, {
+        principal_id: deriveRuntimePrincipalId(namespace, "morphz-service"),
+        session_id: decodeURIComponent(principalMatch[1]!),
+        context_id: `mw-context-${namespace}`,
+        capabilities: ["session_turn_control", "session_schedules"],
+      });
+    }
+    const contextThreadsMatch = /^\/api\/admin\/contexts\/([^/]+)\/scheduler$/.exec(path);
+    if (contextThreadsMatch) {
+      return reply(200, {
+        context_id: decodeURIComponent(contextThreadsMatch[1]!),
+        summary: {},
+        threads: [],
+        objectives: [],
+        schedules: [],
+      });
+    }
+    if (path === "/api/admin/attention") {
+      return reply(200, { items: [], has_more: false, next_cursor: null });
+    }
+    if (path === "/api/admin/inference") {
+      return reply(200, { model: "gpt-6.2-sol", models: ["gpt-6.2-sol"] });
+    }
+    if (path === "/api/admin/execution-targets") {
+      return reply(200, { targets: [] });
+    }
+    if (path === "/api/sessions" && method === "GET") {
+      return reply(200, { sessions: [...sessions.values()], has_more: false, next_cursor: null });
+    }
+    const singleSessionMatch = /^\/api\/sessions\/([^/]+)$/.exec(path);
+    if (singleSessionMatch && method === "GET") {
+      const sid = decodeURIComponent(singleSessionMatch[1]!);
+      const found = sessions.get(sid);
+      if (!found) return reply(404, { error: "not_found" });
+      return reply(200, found);
+    }
+    return reply(200, {});
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const wss = new WebSocketServer({ noServer: true });
+  const wsClients = new Set<import("ws").WebSocket>();
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/ws" && url.searchParams.get("changes_only") === "true") {
+      changesOnlyUpgrades.push({
+        authorization: req.headers.authorization,
+        principal:
+          typeof req.headers["x-morphz-principal"] === "string"
+            ? req.headers["x-morphz-principal"]
+            : undefined,
+      });
+      if (req.headers.authorization !== `Bearer ${operatorToken}`) {
+        wsRejections++;
+        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wsClients.add(ws);
+        ws.on("close", () => wsClients.delete(ws));
+        wss.emit("connection", ws, req);
+      });
+      return;
+    }
+    socket.destroy();
+  });
+
+  const fixture = await platformRuntimeHostFixture(
+    {
+      url: `http://127.0.0.1:${port}`,
+      token: gatewayToken,
+      operatorToken,
+      identityMode: "trusted_gateway",
+      namespace,
+    },
+    { paused: false },
+  );
+
+  try {
+    // 注册一个 WorkspaceChange 监听以启动 RuntimeBridge 的 SharedRuntimeChangeObserver，
+    // 再触发一次 reconcile / session 注册。
+    const unsub = fixture.runtime.observeWorkspaceChanges(() => {});
+    try {
+      fixture.runtime.start();
+      const sid = await fixture.runtime.preparePlatformTaskSession(
+        fixture.projectId,
+      );
+      const deadline = Date.now() + 3000;
+      while ((wsClients.size === 0 || adminStatusCalls === 0) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(wsRejections, 0, "changes_only 订阅不应因误传 gateway token 被 400 拒绝");
+      assert.ok(changesOnlyUpgrades.length >= 1);
+      assert.equal(
+        changesOnlyUpgrades[0]?.authorization,
+        `Bearer ${operatorToken}`,
+      );
+      assert.equal(changesOnlyUpgrades[0]?.principal, undefined);
+      assert.ok(wsClients.size >= 1);
+
+      // 推送一条执行状态变更提示，验证能实时唤醒 reconcile
+      const statusCallsBefore = adminStatusCalls;
+      const hintPayload = JSON.stringify({
+        id: "evt-ws-hint-1",
+        topic: "runtime/thread_phase_changed",
+        payload: {
+          session_id: sid,
+          context_id: `mw-context-${namespace}`,
+        },
+      });
+      for (const client of wsClients) {
+        if (client.readyState === client.OPEN) client.send(hintPayload);
+      }
+      const wakeDeadline = Date.now() + 3000;
+      while (adminStatusCalls === statusCallsBefore && Date.now() < wakeDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(
+        adminStatusCalls > statusCallsBefore,
+        "收到 changes_only WebSocket 事件后应自动触发 reconcile",
+      );
+    } finally {
+      unsub();
+    }
+  } finally {
+    for (const c of wsClients) c.terminate();
+    wss.close();
+    server.closeAllConnections();
+    await fixture.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("formatMonitorInvariantViolation 将结构化告警格式化为可读中文而非原始 JSON", async () => {
+  assert.equal(
+    formatMonitorInvariantViolation({
+      severity: "error",
+      code: "orphan_execution_job",
+      entity_kind: "execution_job",
+      entity_id: "job_6189f9971789e91046455424c722885ba7358e08bbeac8bfefbce5b3dbd5e1e1",
+      detail: "Execution Job 'job_6189...' has no live Activation route 'work_c3f5'",
+    }),
+    "孤立执行任务（任务 job_6189f9971789…）：未关联有效激活批次",
+  );
+  assert.equal(
+    formatMonitorInvariantViolation({
+      severity: "error",
+      code: "orphan_activation",
+      entity_kind: "thread_activation",
+      entity_id: "act_short",
+      detail: "Activation 'act_short' has no selected Thread for root 'r1'",
+    }),
+    "孤立激活批次（激活 act_short）：未关联所属线程",
+  );
+  assert.equal(
+    formatMonitorInvariantViolation("已有字符串告警"),
+    "已有字符串告警",
+  );
+  assert.equal(
+    formatMonitorInvariantViolation({ code: "custom_check", detail: "detail info" }),
+    "custom_check：detail info",
+  );
+
+  const namespace = randomUUID();
+  const mock = await startMonitorMockRuntime(namespace, {
+    invariantViolations: [
+      {
+        severity: "error",
+        code: "orphan_execution_job",
+        entity_kind: "execution_job",
+        entity_id: "job_6189f9971789e91046455424c722885ba7358e08bbeac8bfefbce5b3dbd5e1e1",
+        detail: "Execution Job 'job_6189...' has no live Activation route 'work_c3f5'",
+      },
+    ],
+  });
+  const fixture = await platformRuntimeHostFixture({
+    url: mock.url,
+    token: mock.gatewayToken,
+    operatorToken: mock.operatorToken,
+    identityMode: "trusted_gateway",
+    namespace,
+  });
+  try {
+    const cockpit = (await fixture.session().monitorRead({
+      tab: "cockpit",
+      limit: 10,
+    })) as MonitorSnapshot;
+    assert.equal(cockpit.tab, "cockpit");
+    assert.deepEqual(cockpit.processes.invariantViolations, [
+      "孤立执行任务（任务 job_6189f9971789…）：未关联有效激活批次",
+    ]);
+    assert.equal(
+      cockpit.processes.invariantViolations[0]!.includes('"severity"'),
+      false,
+    );
+  } finally {
+    await mock.close();
+    await fixture.close();
+  }
+});
+
+test("RuntimeBridge 正确解包嵌套 SchedulerSnapshot 并关联激活批次到真实线程", async () => {
+  const namespace = randomUUID();
+  const mock = await startMonitorMockRuntime(namespace, {
+    customSchedulerPatch: {
+      threads: [
+        {
+          phase: "running",
+          intent: "原始意图一",
+          response_annotations: { title: "重绘应用图标" },
+          thread: {
+            id: "thread_real_alpha",
+            session_id: "sess_1",
+            root_turn_id: "root_alpha",
+            lifecycle: "open",
+            kind: "execution",
+            updated_at: "2026-12-12T09:10:00Z",
+          },
+          activations: [
+            {
+              activation: { id: "work_alpha_1" },
+            },
+          ],
+        },
+        {
+          phase: "waiting",
+          intent: "等待用户确认的任务",
+          thread: {
+            id: "thread_real_beta",
+            session_id: "sess_2",
+            root_turn_id: "root_beta",
+            lifecycle: "open",
+            kind: "dialogue_turn",
+            updated_at: "2026-12-12T09:11:00Z",
+          },
+          activations: [],
+        },
+        {
+          phase: "idle",
+          intent: "已结束对话线程",
+          thread: {
+            id: "thread_real_gamma",
+            session_id: "sess_1",
+            root_turn_id: "root_gamma",
+            lifecycle: "completed",
+            kind: "dialogue_turn",
+            updated_at: "2026-12-12T09:05:00Z",
+          },
+          activations: [],
+        },
+      ],
+      objectives: [
+        {
+          objective: {
+            id: "obj_nested_1",
+            stated_objective: "生成高分辨图标资产",
+            status: "active",
+            delivery_session_id: "sess_1",
+            coordinator_session_id: "sess_coord",
+            updated_at: "2026-12-12T09:12:00Z",
+          },
+          readiness: {
+            state: "waiting",
+            dependency_ids: ["dep_1"],
+          },
+          source: {
+            session_id: "sess_1",
+          },
+        },
+      ],
+      pending_approvals: [
+        {
+          approval: {
+            id: "appr_nested_1",
+            status: "pending_human",
+            action: { kind: "shell" },
+            created_at: "2026-12-12T09:13:00Z",
+          },
+          session_id: "sess_1",
+          tool_name: "exec",
+        },
+      ],
+    },
+    customActivationsPayload: {
+      activations: [
+        {
+          id: "work_alpha_1",
+          session_id: "sess_1",
+          root_turn_id: "root_alpha",
+          status: "running",
+          created_at: "2026-12-12T09:09:50Z",
+          updated_at: "2026-12-12T09:10:01Z",
+        },
+        {
+          id: "work_beta_1",
+          session_id: "sess_2",
+          root_turn_id: "root_beta",
+          status: "queued",
+          created_at: "2026-12-12T09:10:50Z",
+          updated_at: "2026-12-12T09:11:01Z",
+        },
+      ],
+      has_more: false,
+    },
+    customJobsPayload: {
+      jobs: [
+        {
+          id: "job_nested_1",
+          tool_name: "exec/background",
+          status: "running",
+          target_id: "target-default",
+          session_id: "sess_1",
+          updated_at: "2026-12-12T09:12:30Z",
+        },
+      ],
+      has_more: false,
+    },
+    customDelegationsPayload: {
+      delegations: [
+        {
+          id: "del_nested_1",
+          task: "整理图标配色方案",
+          status: "running",
+          child_context_id: "ctx-child",
+          updated_at: "2026-12-12T09:12:40Z",
+        },
+      ],
+      has_more: false,
+    },
+  });
+  const fixture = await platformRuntimeHostFixture({
+    url: mock.url,
+    token: mock.gatewayToken,
+    operatorToken: mock.operatorToken,
+    identityMode: "trusted_gateway",
+    namespace,
+  });
+
+  try {
+    const cockpit = (await fixture.session().monitorRead({
+      tab: "cockpit",
+      limit: 10,
+    })) as MonitorSnapshot;
+    assert.equal(cockpit.tab, "cockpit");
+
+    const threads = cockpit.processes.threads;
+    assert.equal(threads.length, 3);
+    assert.deepEqual(
+      threads.map((t) => t.id),
+      ["thread_real_alpha", "thread_real_beta", "thread_real_gamma"],
+    );
+    assert.equal(threads[0]!.title, "重绘应用图标");
+    assert.equal(threads[0]!.status, "running");
+    assert.equal(threads[0]!.kind, "execution");
+    assert.equal(threads[0]!.sessionId, "sess_1");
+    assert.equal(threads[0]!.updatedAt, "2026-12-12T09:10:00Z");
+
+    assert.equal(threads[1]!.status, "waiting");
+    assert.equal(threads[1]!.kind, "dialogue_turn");
+    assert.equal(threads[1]!.sessionId, "sess_2");
+
+    assert.equal(threads[2]!.status, "completed");
+
+    assert.equal(cockpit.processes.activations[0]!.threadId, "thread_real_alpha");
+    assert.equal(cockpit.processes.activations[1]!.threadId, "thread_real_beta");
+
+    assert.equal(cockpit.processes.objectives.length, 1);
+    assert.equal(cockpit.processes.objectives[0]!.id, "obj_nested_1");
+    assert.equal(cockpit.processes.objectives[0]!.title, "生成高分辨图标资产");
+    assert.equal(cockpit.processes.objectives[0]!.readiness, "waiting");
+    assert.equal(cockpit.processes.objectives[0]!.sessionId, "sess_1");
+
+    assert.equal(cockpit.processes.pendingApprovals[0]!.id, "appr_nested_1");
+    assert.equal(cockpit.processes.pendingApprovals[0]!.kind, "shell");
+    assert.equal(cockpit.processes.pendingApprovals[0]!.status, "pending_human");
+
+    assert.equal(cockpit.processes.jobs[0]!.kind, "exec/background");
+    assert.equal(cockpit.processes.delegations[0]!.title, "整理图标配色方案");
+  } finally {
+    await mock.close();
+    await fixture.close();
+  }
+});
+
+test("buildUnifiedProcessRows 保证实时流与快照线程去重、唯一行 key 与阶段/类型映射", () => {
+  assert.deepEqual(phasePresentation("waiting"), { label: "等待中", tone: "paused" });
+  assert.deepEqual(phasePresentation("idle"), { label: "空闲", tone: "idle" });
+  assert.deepEqual(phasePresentation("leased"), { label: "执行中", tone: "streaming" });
+  assert.deepEqual(phasePresentation("suspended"), { label: "已挂起", tone: "paused" });
+  assert.deepEqual(phasePresentation("blocked"), { label: "已阻塞", tone: "paused" });
+  assert.equal(formatThreadKindLabel("dialogue_turn"), "对话线程");
+  assert.equal(formatThreadKindLabel("execution"), "执行线程");
+  assert.equal(formatThreadKindLabel("objective_evaluation"), "目标评估");
+  assert.equal(formatThreadKindLabel(null), "线程");
+
+  const nowMs = Date.parse("2026-12-12T09:20:00Z");
+  const liveThreads = new Map<string, LiveThreadTelemetry>([
+    [
+      "thread_a",
+      {
+        key: "thread_a",
+        attemptId: "att_a",
+        sessionId: "sess_1",
+        threadId: "thread_a",
+        activationId: "act_a",
+        rootTurnId: "root_a",
+        phase: "streaming_text",
+        toolName: null,
+        model: null,
+        startedAtMs: nowMs - 2000,
+        lastEventMs: nowMs - 200,
+        estimatedOutputTokens: 20,
+        estimatedReasoningTokens: 0,
+        exactOutputTokens: null,
+        exactInputTokens: null,
+        exactCachedTokens: null,
+        exactReasoningTokens: null,
+        active: true,
+        failed: false,
+        samples: [{ ts: nowMs - 500, tokens: 20, kind: "text" }],
+        historyTps: [10],
+      },
+    ],
+  ]);
+
+  const rows = buildUnifiedProcessRows(
+    {
+      tab: "cockpit",
+      generatedAt: "2026-12-12T09:20:00Z",
+      contextId: "ctx-1",
+      processes: {
+        tab: "processes",
+        generatedAt: "2026-12-12T09:20:00Z",
+        contextId: "ctx-1",
+        model: "gpt-6.3-astra",
+        provider: "dev",
+        summary: {
+          openThreads: 2,
+          pendingSignals: 0,
+          queuedActivations: 0,
+          runningActivations: 1,
+          activeJobs: 0,
+          waitingApprovalJobs: 0,
+          pendingApprovals: 0,
+          activeSchedules: 0,
+          rejectedSchedules: 0,
+          deferredActivations: 0,
+          runnableObjectives: 0,
+          waitingObjectives: 0,
+          invariantViolations: 0,
+        },
+        admission: {
+          totalSlots: 8,
+          dialogueDeliverySlots: 4,
+          maxQueued: 64,
+          queuedCount: 0,
+          inFlightCount: 1,
+          suspendedCount: 0,
+          waiterCount: 0,
+          contextInFlight: 1,
+          contextDeferred: 0,
+          queuedByClass: {},
+          inFlightByClass: {},
+        },
+        modelProvider: { maxInFlight: 4, queued: 0, inFlight: 1, acquiredTotal: 1 },
+        eventWriter: {
+          queueDepth: 0,
+          committedEvents: 10,
+          committedBatches: 2,
+          failedBatches: 0,
+          contentionRetries: 0,
+          largestBatch: 5,
+        },
+        contextCapacity: {
+          contextTransactionsTotal: 0,
+          contextCommitsTotal: 0,
+          contextTxConflictsTotal: 0,
+          contextTxAutoRebasesTotal: 0,
+          contextCommitLatencyMicrosMax: 0,
+          mindProjectionLoadsTotal: 0,
+          mindProjectionLoadLatencyMicrosMax: 0,
+          contextEncodingsTotal: 0,
+          eventsScannedTotal: 0,
+        },
+        activations: [
+          {
+            id: "act_b",
+            sessionId: "sess_1",
+            threadId: "thread_b",
+            status: "waiting",
+            priority: null,
+            className: null,
+            createdAt: "2026-12-12T09:19:00Z",
+            updatedAt: "2026-12-12T09:19:30Z",
+          },
+        ],
+        threads: [
+          {
+            id: "thread_a",
+            sessionId: "sess_1",
+            title: "实时线程 A",
+            status: "running",
+            kind: "execution",
+            updatedAt: "2026-12-12T09:19:50Z",
+          },
+          {
+            id: "thread_b",
+            sessionId: "sess_1",
+            title: "等待中线程 B",
+            status: "open",
+            kind: "dialogue_turn",
+            updatedAt: "2026-12-12T09:19:30Z",
+          },
+          {
+            // 故意制造重复 ID 以验证兜底去重
+            id: "thread_b",
+            sessionId: "sess_1",
+            title: "重复线程 B",
+            status: "open",
+            kind: "dialogue_turn",
+            updatedAt: "2026-12-12T09:19:30Z",
+          },
+          {
+            id: "thread_c",
+            sessionId: "sess_1",
+            title: "已完成线程 C",
+            status: "completed",
+            kind: "dialogue_turn",
+            updatedAt: "2026-12-12T09:18:00Z",
+          },
+        ],
+        objectives: [],
+        schedules: [],
+        jobs: [],
+        delegations: [],
+        pendingApprovals: [],
+        invariantViolations: [],
+        bounds: {
+          limit: 25,
+          hasMoreThreads: false,
+          hasMoreObjectives: false,
+          hasMoreSchedules: false,
+          hasMoreActivations: false,
+          hasMoreJobs: false,
+          hasMoreApprovals: false,
+          hasMoreDelegations: false,
+        },
+      },
+      context: {
+        tab: "context",
+        generatedAt: "2026-12-12T09:20:00Z",
+        contextId: "ctx-1",
+        contextVersion: 1,
+        activeSessionId: "sess_1",
+        budget: {
+          effectiveHardLimit: 256000,
+          softLimit: 192000,
+          criticalLimit: 230000,
+          maintenanceReserve: 16000,
+          model: "gpt-6.3-astra",
+          provider: "dev",
+          capacitySource: "profile",
+        },
+        pressure: {
+          estimatedTokens: 1000,
+          level: "normal",
+          activeFrames: 1,
+          activeObservations: 1,
+          tokenAccuracy: "exact",
+          tokenModel: "gpt-6.3-astra",
+        },
+        workingSet: {
+          activeWindowSecs: 3600,
+          maxSessions: 16,
+          fullSessionCount: 1,
+          metadataOnlySessionCount: 0,
+          excluded: {
+            archived: 0,
+            isolated: 0,
+            outsideWindow: 0,
+            overCount: 0,
+            retired: 0,
+            tokenBudget: 0,
+          },
+        },
+        sessions: [],
+      },
+      tokens: {
+        tab: "tokens",
+        generatedAt: "2026-12-12T09:20:00Z",
+        contextId: "ctx-1",
+        windowLimit: 50,
+        hasMore: false,
+        nextBeforeSequence: null,
+        totals: {
+          attempts: 0,
+          inputTokens: 0,
+          uncachedInputTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          cacheHitRatio: 0,
+          costUsd: 0,
+        },
+        throughput: {
+          measuredTurns: 0,
+          avgTokensPerSec: 0,
+          latestTokensPerSec: 0,
+          medianRequestMs: null,
+          medianStreamMs: null,
+        },
+        byModel: [],
+        attempts: [],
+        recentTurns: [],
+      },
+    },
+    liveThreads,
+    nowMs,
+  );
+
+  assert.equal(rows.length, 3);
+  assert.equal(new Set(rows.map((r) => r.id)).size, rows.length);
+  assert.equal(rows[0]!.id, "live:thread_a");
+  assert.equal(rows[0]!.live, true);
+
+  const rowB = rows.find((r) => r.id === "thread:thread_b")!;
+  assert.equal(rowB.phaseLabel, "等待中");
+  assert.equal(rowB.subtitle, "对话线程");
+  assert.equal(rowB.live, false);
+  assert.equal(rowB.tier, 2);
+
+  const rowC = rows.find((r) => r.id === "thread:thread_c")!;
+  assert.equal(rowC.phaseLabel, "已完成");
+  assert.equal(rowC.live, false);
+});
+
+test("活动监视器优先显示当前执行模型或会话选中模型，而非未使用的上下文默认模型", async () => {
+  const namespace = randomUUID();
+  const mock = await startMonitorMockRuntime(namespace, {
+    defaultTokenBudget: { model: "gpt-6.2-sol", provider: "development" },
+    customSchedulerPatch: {
+      threads: [
+        {
+          phase: "running",
+          intent: "当前正在执行的线程",
+          execution_model: {
+            model: "gpt-6.3-astra",
+            requested_alias: "gpt-6.3-astra",
+            reasoning_effort: "high",
+          },
+          thread: {
+            id: "thread_exec_1",
+            session_id: "sess_1",
+            lifecycle: "open",
+            kind: "execution",
+            model_alias: "gpt-6.3-astra",
+            updated_at: "2026-12-12T09:30:00Z",
+          },
+          activations: [],
+        },
+      ],
+      sessions: [
+        {
+          id: "sess_1",
+          title: "主对话",
+          model_alias: "deepseek-flash",
+          updated_at: "2026-12-12T09:29:00Z",
+        },
+      ],
+    },
+  });
+  const fixture = await platformRuntimeHostFixture({
+    url: mock.url,
+    token: mock.gatewayToken,
+    operatorToken: mock.operatorToken,
+    identityMode: "trusted_gateway",
+    namespace,
+  });
+
+  try {
+    const withRunning = (await fixture.session().monitorRead({
+      tab: "cockpit",
+      limit: 10,
+    })) as MonitorSnapshot;
+    assert.equal(withRunning.tab, "cockpit");
+    assert.equal(withRunning.processes.model, "gpt-6.3-astra");
+    assert.equal(withRunning.processes.threads[0]!.model, "gpt-6.3-astra");
+
+    // 无执行中线程时，传入 conversationId 应精确使用当前会话选中的模型而非上下文默认 gpt-6.2-sol
+    const ns2 = randomUUID();
+    const mockIdle = await startMonitorMockRuntime(ns2, {
+      defaultTokenBudget: { model: "gpt-6.2-sol", provider: "development" },
+      tokenBudgetBySession: {
+        "*": { model: "deepseek-flash", provider: "deepseek-native" },
+      },
+      customSchedulerPatch: {
+        threads: [],
+        sessions: [
+          {
+            id: "sess_other",
+            title: "其他会话",
+            model_alias: null,
+            updated_at: "2026-12-12T09:31:00Z",
+          },
+        ],
+      },
+    });
+    const fixtureIdle = await platformRuntimeHostFixture({
+      url: mockIdle.url,
+      token: mockIdle.gatewayToken,
+      operatorToken: mockIdle.operatorToken,
+      identityMode: "trusted_gateway",
+      namespace: ns2,
+    });
+    try {
+      const boundSid = await fixtureIdle.runtime.preparePlatformTaskSession(fixtureIdle.projectId);
+      assert.ok(boundSid.length > 0);
+      const idleSnap = (await fixtureIdle.session().monitorRead({
+        tab: "cockpit",
+        projectId: fixtureIdle.projectId,
+        conversationId: fixtureIdle.projectId,
+        limit: 10,
+      })) as MonitorSnapshot;
+      assert.equal(idleSnap.tab, "cockpit");
+      assert.equal(idleSnap.processes.model, "deepseek-flash");
+      assert.equal(idleSnap.context.budget.model, "deepseek-flash");
+      assert.ok(
+        mockIdle.requests.some(
+          (r) =>
+            r.path.endsWith("/token-budget") &&
+            r.query.includes(`session_id=${encodeURIComponent(boundSid)}`),
+        ),
+        "传入 conversationId 时 /token-budget 请求应携带对应 session_id",
+      );
+    } finally {
+      await mockIdle.close();
+      await fixtureIdle.close();
+    }
+
+    // 实时流 model 透传到 LiveThreadTelemetry 与行视图
+    const nowMs = Date.parse("2026-12-12T09:35:00Z");
+    const step1 = applyLiveMonitorEvent(
+      new Map(),
+      {
+        type: "stream-delta",
+        contextId: "ctx-1",
+        sessionId: "sess_1",
+        threadId: "thread_exec_1",
+        activationId: "act_1",
+        rootTurnId: "root_1",
+        attemptId: "att_1",
+        kind: "text",
+        estimatedTokens: 12,
+        phase: "streaming_text",
+        model: "gpt-6.3-astra",
+        at: "2026-12-12T09:35:00Z",
+      },
+      nowMs,
+    );
+    const liveRow = buildUnifiedProcessRows(null, step1.threads, nowMs)[0]!;
+    assert.equal(liveRow.model, "gpt-6.3-astra");
+  } finally {
+    await mock.close();
+    await fixture.close();
   }
 });

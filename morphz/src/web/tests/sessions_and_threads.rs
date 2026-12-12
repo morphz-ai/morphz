@@ -91,7 +91,7 @@ async fn context_token_budget_http_control_is_revision_fenced_and_reversible() {
         State(Arc::clone(&state)),
         Path("context-test".to_string()),
         HeaderMap::new(),
-        Query(AuthQuery::default()),
+        Query(ContextTokenBudgetQuery::default()),
     )
     .await
     .into_response();
@@ -107,7 +107,7 @@ async fn context_token_budget_http_control_is_revision_fenced_and_reversible() {
         State(Arc::clone(&state)),
         Path("context-missing".to_string()),
         HeaderMap::new(),
-        Query(AuthQuery::default()),
+        Query(ContextTokenBudgetQuery::default()),
     )
     .await
     .into_response();
@@ -181,6 +181,106 @@ async fn context_token_budget_http_control_is_revision_fenced_and_reversible() {
         json!(null)
     );
     assert_eq!(automatic_json["budget"]["token_budget_revision"], json!(2));
+}
+
+#[tokio::test]
+async fn context_token_budget_http_read_honors_session_model_override() {
+    let tmp = TempSqliteDb::new().unwrap();
+    let database_path = tmp.path().to_path_buf();
+    let config: AppConfig = toml::from_str(
+        r#"
+[llm]
+model = "deepseek-flash"
+
+[services.dev]
+adapter = "protocol-compatible"
+protocol = "openai-responses"
+base_url = "http://localhost:8317/v1"
+accounts = ["dev-acc"]
+
+[services.dev.models."deepseek-flash"]
+max_input_tokens = 131072
+
+[services.dev.models."gpt-6.3-astra"]
+max_input_tokens = 262144
+
+[accounts.dev-acc]
+auth_adapter = "none"
+provider = "dev"
+
+[models."deepseek-flash"]
+service = "dev"
+physical_model = "deepseek-flash"
+account = "dev-acc"
+
+[models."gpt-6.3-astra"]
+service = "dev"
+physical_model = "gpt-6.3-astra"
+account = "dev-acc"
+"#,
+    )
+    .unwrap();
+    let (state, runtime) =
+        test_state_at_with_config_auth_and_secrets(&database_path, true, config, None, None).await;
+    runtime
+        .ensure_session(NewSession {
+            id: "session-override-test".to_string(),
+            agent_id: "agent-test".to_string(),
+            context_id: "context-test".to_string(),
+            parent_session_id: None,
+            title: "Budget Override Test".to_string(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    let default_resp = handle_get_context_token_budget(
+        State(Arc::clone(&state)),
+        Path("context-test".to_string()),
+        HeaderMap::new(),
+        Query(ContextTokenBudgetQuery {
+            auth: AuthQuery {
+                session_id: Some("session-override-test".to_string()),
+                ..AuthQuery::default()
+            },
+            model: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(default_resp.status(), StatusCode::OK);
+    let default_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(default_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(default_json["model"], json!("deepseek-flash"));
+    assert_eq!(default_json["physical_prompt_token_limit"], json!(131072));
+
+    let overridden = handle_get_context_token_budget(
+        State(state),
+        Path("context-test".to_string()),
+        HeaderMap::new(),
+        Query(ContextTokenBudgetQuery {
+            auth: AuthQuery {
+                session_id: Some("session-override-test".to_string()),
+                ..AuthQuery::default()
+            },
+            model: Some("gpt-6.3-astra".to_string()),
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(overridden.status(), StatusCode::OK);
+    let overridden_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(overridden.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(overridden_json["model"], json!("gpt-6.3-astra"));
+    assert_eq!(overridden_json["physical_prompt_token_limit"], json!(262144));
 }
 
 #[cfg(feature = "experimental-cognitive-coordination")]
@@ -2583,6 +2683,7 @@ async fn recall_http_endpoints_share_the_runtime_domain_service() {
             direction: Some(FrameRecallDirection::Both),
             include_bodies: Some(true),
             include_events: Some(false),
+            frames_only: None,
             max_nodes: Some(10),
             cursor: None,
         }),

@@ -25,12 +25,14 @@ import { Button, Input, Slider } from "./components/ui/index.js";
 
 export function ComposerContextCapacity({
   scope,
+  model,
   identityGeneration,
   policyFingerprint,
   online,
   liveUsages = [],
 }: {
   scope?: SessionEvaluationScope;
+  model?: string | null;
   identityGeneration: string;
   policyFingerprint?: string | null;
   online: boolean;
@@ -44,6 +46,8 @@ export function ComposerContextCapacity({
     scope,
     policyFingerprint,
   ]);
+  const selectedModelRef = useRef(model ?? null);
+  selectedModelRef.current = model ?? null;
   const current = useRef({ key, mounted: true });
   current.current.key = key;
   const [retry, setRetry] = useState(0);
@@ -92,10 +96,19 @@ export function ComposerContextCapacity({
       value: previous.key === expected ? previous.value : cached,
       loading: !cached,
     }));
-    void applicationCall("session-context-budget.read", scope, {
-      identityGeneration,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-    })
+    void applicationCall(
+      "session-context-budget.read",
+      {
+        ...scope,
+        ...(selectedModelRef.current
+          ? { model: selectedModelRef.current }
+          : {}),
+      },
+      {
+        identityGeneration,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+      },
+    )
       .then((raw) => {
         if (controller.signal.aborted || current.current.key !== expected)
           return;
@@ -223,6 +236,9 @@ export function ComposerContextCapacity({
             requestedTokens: requested,
             expectedRevision: actual.revision,
             expectedModel: actual.model,
+            ...(selectedModelRef.current
+              ? { model: selectedModelRef.current }
+              : {}),
           },
           { identityGeneration, signal: AbortSignal.timeout(15000) },
         ),

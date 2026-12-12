@@ -21,6 +21,7 @@ import {
   type TextQuoteSource,
 } from "../../core/src/text-quotes.js";
 import {
+  formatMonitorInvariantViolation,
   monitorControlRequestSchema,
   monitorReadRequestSchema,
   type MonitorActivationItem,
@@ -42,6 +43,22 @@ import {
   type MonitorTokensSnapshot,
   type MonitorTurnTiming,
 } from "../../core/src/monitor.js";
+import {
+  cognitionFrameRequestSchema,
+  cognitionMutateRequestSchema,
+  cognitionReadRequestSchema,
+  cognitionSearchRequestSchema,
+  parseCognitionFrameBody,
+  type CognitionFrameDetail,
+  type CognitionGraphEdge,
+  type CognitionGraphNode,
+  type CognitionGraphSessionSummary,
+  type CognitionGraphSnapshot,
+  type CognitionMutateReceipt,
+  type CognitionNeighborItem,
+  type CognitionSearchHit,
+  type CognitionSearchPage,
+} from "../../core/src/cognition.js";
 import type { MonitorEventsScope } from "../../core/src/workspace-changes.js";
 import WebSocket from "ws";
 import { terminalCatalogPage } from "./terminal-catalog-page.js";
@@ -92,10 +109,12 @@ import { runtimeStatusFrameBytes, runtimeStatusPageRows } from "../../core/src/r
 import { executionModelSchema } from "../../core/src/inference.js";
 import { executionTargetSummarySchema } from "../../core/src/execution.js";
 import {
+  sessionContextBudgetReadSchema,
   sessionContextBudgetSnapshotSchema,
   sessionContextBudgetUpdateSchema,
   contextUsageFromEvent,
   latestContextUsage,
+  type SessionContextBudgetRead,
   type SessionContextBudgetUpdate,
 } from "../../core/src/session-context-budget.js";
 import {
@@ -1932,11 +1951,16 @@ export class RuntimeBridge {
   }
   /** Independent read: capacity display never gates input or changes policy. */
   async readSessionContextBudget(
-    raw: SessionEvaluationScope,
+    raw: SessionContextBudgetRead | SessionEvaluationScope,
     access: AccessContext,
     active: () => void = () => {},
   ) {
-    const scope = sessionEvaluationScopeSchema.parse(raw);
+    const parsed = sessionContextBudgetReadSchema.parse(raw);
+    const scope: SessionEvaluationScope = {
+      projectId: parsed.projectId,
+      conversationId: parsed.conversationId,
+    };
+    const requestedModel = parsed.model ?? undefined;
     active();
     // Reuse the established Session/principal binding checks, including team
     // read grants. This read remains separate from model edits and input.
@@ -1965,6 +1989,8 @@ export class RuntimeBridge {
       shared ? scope.conversationId : scope.projectId,
     );
     active();
+    const budgetQuery = new URLSearchParams({ session_id: sessionId });
+    if (requestedModel) budgetQuery.set("model", requestedModel);
     const budget = z
       .object({
         context_id: z.literal(contextId),
@@ -1989,7 +2015,7 @@ export class RuntimeBridge {
       })
       .parse(
         await this.request(
-          `/api/admin/contexts/${contextId}/token-budget?session_id=${encodeURIComponent(sessionId)}`,
+          `/api/admin/contexts/${contextId}/token-budget?${budgetQuery}`,
           "GET",
           undefined,
           access,
@@ -2060,7 +2086,11 @@ export class RuntimeBridge {
       conversationId: request.conversationId,
     };
     await authorizeWrite();
-    const before = await this.readSessionContextBudget(scope, access, active);
+    const readScope = {
+      ...scope,
+      ...(request.model ? { model: request.model } : {}),
+    };
+    const before = await this.readSessionContextBudget(readScope, access, active);
     if (!before.canUpdate || !before.contextId || before.revision === null)
       throw new DomainError("forbidden", "此处无法调整共享上下文容量。");
     if (
@@ -2106,7 +2136,7 @@ export class RuntimeBridge {
         "容量写入回执不匹配，请重新读取；不会自动重试。",
       );
     await authorizeWrite();
-    const actual = await this.readSessionContextBudget(scope, access, active);
+    const actual = await this.readSessionContextBudget(readScope, access, active);
     if (
       actual.requestedTokens !== request.requestedTokens ||
       actual.revision !== receipt.budget.token_budget_revision
@@ -4370,12 +4400,15 @@ export class RuntimeBridge {
             id: session.id,
             contextId: this.contextId(session.projectId),
           })),
-        headers: () => ({
-          Authorization: "Bearer " + this.config.token,
-          ...(this.usesTrustedGateway
-            ? { "X-Morphz-Principal": this.principalId(access.principalId) }
-            : {}),
-        }),
+        headers: () =>
+          this.hasOwnerOperatorAdmin
+            ? { Authorization: "Bearer " + this.config.operatorToken! }
+            : {
+                Authorization: "Bearer " + this.config.token,
+                ...(this.usesTrustedGateway
+                  ? { "X-Morphz-Principal": this.principalId(access.principalId) }
+                  : {}),
+              },
         changed: (sessionIds, topic, hint) => {
           if (topic === "runtime/terminal_changed" || topic === undefined) {
             for (const listener of this.terminalChangeListeners) listener(hint);
@@ -4591,6 +4624,26 @@ export class RuntimeBridge {
     targets: ReadonlyArray<{ projectId: string; conversationId?: string }>,
   ) => Promise<Map<string, string>>;
   private readonly syncedSessionTitles = new Map<string, string>();
+  private readonly cognitionGraphCache = new Map<
+    string,
+    {
+      mindVersion: number;
+      activeSessionId: string;
+      cognitiveTick: number;
+      totalActiveFrames: number;
+      protectedCount: number;
+      retiringCount: number;
+      coolingCount: number;
+      retiredCount: number;
+      messageObservations: number;
+      otherObservations: number;
+      totalRelations: number;
+      allFrames: CognitionGraphNode[];
+      allObservations: CognitionGraphNode[];
+      allEdges: CognitionGraphEdge[];
+      sessions: CognitionGraphSessionSummary[];
+    }
+  >();
   private pendingTrustedGatewayUpgrade = false;
   private trustedGatewayUpgrade?: Promise<void>;
   constructor(
@@ -13692,6 +13745,114 @@ export class RuntimeBridge {
     return byId;
   }
 
+  runtimeEndpointUrl() {
+    return this.config.url;
+  }
+
+  async createLocalEdgePairingCode(
+    access: AccessContext = localAccess,
+    expiresInSeconds = 600,
+  ) {
+    const ttl = Math.max(
+      60,
+      Math.min(
+        900,
+        Number.isFinite(expiresInSeconds) ? Math.floor(expiresInSeconds) : 600,
+      ),
+    );
+    const schema = z.object({
+      code: z.string().min(1),
+      expires_at: z.string().min(1),
+    });
+    const parsed = schema.parse(
+      await this.request(
+        "/api/edge/pairing-codes",
+        "POST",
+        { expires_in_seconds: ttl },
+        access,
+      ),
+    );
+    return {
+      code: parsed.code,
+      expiresAt: parsed.expires_at,
+    };
+  }
+
+  async listLocalEdgeNodes(
+    access: AccessContext = localAccess,
+    cursor?: string,
+  ) {
+    const cleanCursor =
+      typeof cursor === "string" && cursor.trim() ? cursor.trim() : undefined;
+    const path = cleanCursor
+      ? `/api/edge/nodes?limit=50&cursor=${encodeURIComponent(cleanCursor)}`
+      : "/api/edge/nodes?limit=50";
+    const schema = z.object({
+      nodes: z.array(
+        z.object({
+          id: z.string(),
+          revision: z.number().int().nonnegative().optional(),
+          name: z.string().nullable().optional(),
+          status: z.string().nullable().optional(),
+          platform: z.string().nullable().optional(),
+          last_seen_at: z.string().nullable().optional(),
+          created_at: z.string().nullable().optional(),
+          revoked_at: z.string().nullable().optional(),
+        }),
+      ),
+      has_more: z.boolean().optional(),
+      next_cursor: z.string().nullable().optional(),
+    });
+    const parsed = schema.parse(
+      await this.request(path, "GET", undefined, access),
+    );
+    const nodes = parsed.nodes.filter(
+      (node) =>
+        !node.id.startsWith("browser-edge-") &&
+        node.status !== "revoked" &&
+        !node.revoked_at,
+    );
+    return {
+      nodes,
+      nextCursor:
+        parsed.has_more && parsed.next_cursor ? parsed.next_cursor : null,
+    };
+  }
+
+  async revokeLocalEdgeNode(
+    access: AccessContext = localAccess,
+    nodeId: string,
+    expectedRevision: number,
+  ) {
+    const cleanId = typeof nodeId === "string" ? nodeId.trim() : "";
+    if (!/^[a-zA-Z0-9._-]{1,200}$/u.test(cleanId)) {
+      throw new DomainError("invalid", "执行节点标识无效。");
+    }
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+      throw new DomainError("invalid", "执行节点版本信息无效，请刷新后重试。");
+    }
+    try {
+      await this.request(
+        `/api/edge/nodes/${encodeURIComponent(cleanId)}`,
+        "DELETE",
+        { expected_revision: expectedRevision },
+        access,
+      );
+      return { removed: true, nodeId: cleanId };
+    } catch (error) {
+      if (error instanceof UpstreamError && error.status === 409) {
+        throw new DomainError(
+          "conflict",
+          "执行节点状态已变化，请刷新后重试。",
+        );
+      }
+      if (error instanceof UpstreamError && error.status === 404) {
+        return { removed: false, nodeId: cleanId };
+      }
+      throw error;
+    }
+  }
+
   start() {
     if (this.started || this.stopped) return;
     this.started = true;
@@ -14969,24 +15130,59 @@ export class RuntimeBridge {
       ? this.contextId(request.projectId)
       : `mw-context-${this.config.namespace}`;
     const encodedCtx = encodeURIComponent(contextId);
+    let selectedSessionId: string | null = null;
+    if (request.conversationId) {
+      for (const [sid, binding] of Object.entries(this.state.sessions)) {
+        if (request.projectId && binding.projectId !== request.projectId) {
+          continue;
+        }
+        if (
+          binding.conversationId === request.conversationId ||
+          (!binding.conversationId &&
+            request.projectId &&
+            request.conversationId === request.projectId)
+        ) {
+          selectedSessionId = sid;
+          break;
+        }
+      }
+    }
+    const budgetPath = selectedSessionId
+      ? `/api/admin/contexts/${encodedCtx}/token-budget?session_id=${encodeURIComponent(selectedSessionId)}`
+      : `/api/admin/contexts/${encodedCtx}/token-budget`;
     const nowIso = new Date().toISOString();
 
     if (request.tab === "cockpit") {
       const [processes, context, tokens] = await Promise.all([
         this.readMonitorSnapshot(
-          { tab: "processes", ...(request.projectId ? { projectId: request.projectId } : {}), ...(request.limit !== undefined ? { limit: request.limit } : {}) },
+          {
+            tab: "processes",
+            ...(request.projectId ? { projectId: request.projectId } : {}),
+            ...(request.conversationId ? { conversationId: request.conversationId } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
           access,
           active,
           signal,
         ) as Promise<MonitorProcessesSnapshot>,
         this.readMonitorSnapshot(
-          { tab: "context", ...(request.projectId ? { projectId: request.projectId } : {}), ...(request.limit !== undefined ? { limit: request.limit } : {}) },
+          {
+            tab: "context",
+            ...(request.projectId ? { projectId: request.projectId } : {}),
+            ...(request.conversationId ? { conversationId: request.conversationId } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
           access,
           active,
           signal,
         ) as Promise<MonitorContextSnapshot>,
         this.readMonitorSnapshot(
-          { tab: "tokens", ...(request.projectId ? { projectId: request.projectId } : {}), ...(request.limit !== undefined ? { limit: request.limit } : {}) },
+          {
+            tab: "tokens",
+            ...(request.projectId ? { projectId: request.projectId } : {}),
+            ...(request.conversationId ? { conversationId: request.conversationId } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
           access,
           active,
           signal,
@@ -15028,7 +15224,7 @@ export class RuntimeBridge {
             signal,
           ),
           this.monitorAdminFetchJson<Record<string, unknown>>(
-            `/api/admin/contexts/${encodedCtx}/token-budget`,
+            budgetPath,
             undefined,
             signal,
           ).catch(() => null),
@@ -15097,54 +15293,119 @@ export class RuntimeBridge {
       const cc = rec(schedRaw.context_capacity);
       const bounds = rec(schedRaw.detail_bounds);
 
-      const activations: MonitorActivationItem[] = arr(
-        activationsRaw.activations,
-      )
+      const threadIdByRootTurnId = new Map<string, string>();
+      const threadIdByActivationId = new Map<string, string>();
+      const seenThreadIds = new Set<string>();
+      const threads: MonitorThreadItem[] = [];
+      for (const [idx, item] of arr(schedRaw.threads)
         .slice(0, limit)
-        .map((item) => {
-          const r = rec(item);
-          return {
-            id: str(r.id) ?? str(r.activation_id) ?? "activation",
-            sessionId: str(r.session_id),
-            threadId: str(r.thread_id),
-            status: str(r.status) ?? "unknown",
-            priority: str(r.priority),
-            className: str(r.class) ?? str(r.class_name),
-            createdAt: str(r.created_at),
-            updatedAt: str(r.updated_at),
-          };
+        .entries()) {
+        const r = rec(item);
+        const t = rec(r.thread);
+        const ann = rec(r.response_annotations);
+        const id =
+          str(t.id) ?? str(r.id) ?? str(r.thread_id) ?? `thread-${idx}`;
+        const rootTurnId = str(t.root_turn_id) ?? str(r.root_turn_id);
+        if (rootTurnId) threadIdByRootTurnId.set(rootTurnId, id);
+        for (const rawAct of arr(r.activations)) {
+          const actWrap = rec(rawAct);
+          const actInner = rec(actWrap.activation);
+          const actId = str(actInner.id) ?? str(actWrap.id);
+          if (actId) threadIdByActivationId.set(actId, id);
+        }
+        if (seenThreadIds.has(id)) continue;
+        seenThreadIds.add(id);
+        const lifecycle = str(t.lifecycle) ?? str(t.status) ?? str(r.status);
+        const phase = str(r.phase);
+        const status =
+          lifecycle && lifecycle !== "open"
+            ? lifecycle
+            : (phase ?? lifecycle ?? "open");
+        const execModel = rec(r.execution_model);
+        const threadModel =
+          str(execModel.model) ??
+          str(execModel.requested_alias) ??
+          str(t.model_alias) ??
+          str(r.model);
+        threads.push({
+          id,
+          sessionId: str(t.session_id) ?? str(r.session_id),
+          title:
+            str(ann.title) ?? str(r.title) ?? str(r.intent) ?? str(t.title),
+          status,
+          kind: str(t.kind) ?? str(r.kind),
+          model: threadModel,
+          updatedAt: str(t.updated_at) ?? str(r.updated_at),
         });
+      }
 
-      const threads: MonitorThreadItem[] = arr(schedRaw.threads)
+      const seenActivationIds = new Set<string>();
+      const activations: MonitorActivationItem[] = [];
+      for (const [idx, item] of arr(activationsRaw.activations)
         .slice(0, limit)
-        .map((item) => {
-          const r = rec(item);
-          return {
-            id: str(r.id) ?? str(r.thread_id) ?? "thread",
-            sessionId: str(r.session_id),
-            title: str(r.title) ?? str(r.intent),
-            status: str(r.status) ?? "open",
-            kind: str(r.kind),
-            updatedAt: str(r.updated_at),
-          };
+        .entries()) {
+        const r = rec(item);
+        const id =
+          str(r.id) ?? str(r.activation_id) ?? `activation-${idx}`;
+        if (seenActivationIds.has(id)) continue;
+        seenActivationIds.add(id);
+        const rootTurnId = str(r.root_turn_id);
+        const threadId =
+          str(r.thread_id) ??
+          threadIdByActivationId.get(id) ??
+          (rootTurnId ? (threadIdByRootTurnId.get(rootTurnId) ?? null) : null);
+        activations.push({
+          id,
+          sessionId: str(r.session_id),
+          threadId,
+          status: str(r.status) ?? "unknown",
+          priority: str(r.priority),
+          className:
+            str(r.class) ?? str(r.class_name) ?? str(r.activation_class),
+          createdAt: str(r.created_at),
+          updatedAt: str(r.updated_at),
         });
+      }
 
-      const objectives: MonitorObjectiveItem[] = arr(schedRaw.objectives)
+      const seenObjectiveIds = new Set<string>();
+      const objectives: MonitorObjectiveItem[] = [];
+      for (const [idx, item] of arr(schedRaw.objectives)
         .slice(0, limit)
-        .map((item) => {
-          const r = rec(item);
-          const status = str(r.status) ?? "active";
-          return {
-            id: str(r.id) ?? "objective",
-            title: str(r.title) ?? "(未命名目标)",
-            status,
-            readiness: str(r.readiness),
-            sessionId: str(r.session_id),
-            updatedAt: str(r.updated_at),
-            canPause: status === "active" || status === "running",
-            canResume: status === "paused",
-          };
+        .entries()) {
+        const r = rec(item);
+        const o = rec(r.objective);
+        const id = str(o.id) ?? str(r.id) ?? `objective-${idx}`;
+        if (seenObjectiveIds.has(id)) continue;
+        seenObjectiveIds.add(id);
+        const status = str(o.status) ?? str(r.status) ?? "active";
+        const readinessObj = rec(r.readiness);
+        const innerReadinessObj = rec(o.readiness);
+        const readiness =
+          str(readinessObj.state) ??
+          str(r.readiness) ??
+          str(innerReadinessObj.state) ??
+          str(o.readiness);
+        const sourceObj = rec(r.source);
+        objectives.push({
+          id,
+          title:
+            str(o.stated_objective) ??
+            str(o.title) ??
+            str(r.title) ??
+            "(未命名目标)",
+          status,
+          readiness,
+          sessionId:
+            str(o.delivery_session_id) ??
+            str(o.coordinator_session_id) ??
+            str(sourceObj.session_id) ??
+            str(r.session_id),
+          model: str(o.model_alias) ?? str(r.model),
+          updatedAt: str(o.updated_at) ?? str(r.updated_at),
+          canPause: status === "active" || status === "running",
+          canResume: status === "paused",
         });
+      }
 
       const schedules: MonitorScheduleItem[] = rawSchedules.map((item) => {
         const r = rec(item);
@@ -15187,12 +15448,16 @@ export class RuntimeBridge {
       const rawJobs = arr(jobsRaw.jobs);
       const jobs: MonitorExecutionJobItem[] = rawJobs
         .slice(0, limit)
-        .map((item) => {
+        .map((item, idx) => {
           const r = rec(item);
           const status = str(r.status) ?? "queued";
           return {
-            id: str(r.id) ?? str(r.job_id) ?? "job",
-            kind: str(r.kind) ?? str(r.command_kind) ?? "execution",
+            id: str(r.id) ?? str(r.job_id) ?? `job-${idx}`,
+            kind:
+              str(r.tool_name) ??
+              str(r.kind) ??
+              str(r.command_kind) ??
+              "execution",
             status,
             targetId: str(r.target_id),
             sessionId: str(r.session_id),
@@ -15206,12 +15471,12 @@ export class RuntimeBridge {
       const rawDelegations = arr(delegationsRaw.delegations);
       const delegations: MonitorDelegationItem[] = rawDelegations
         .slice(0, limit)
-        .map((item) => {
+        .map((item, idx) => {
           const r = rec(item);
           const status = str(r.status) ?? "running";
           return {
-            id: str(r.id) ?? str(r.delegation_id) ?? "delegation",
-            title: str(r.title) ?? str(r.agent_id),
+            id: str(r.id) ?? str(r.delegation_id) ?? `delegation-${idx}`,
+            title: str(r.task) ?? str(r.title) ?? str(r.agent_id),
             status,
             childContextId: str(r.child_context_id),
             updatedAt: str(r.updated_at) ?? str(r.created_at),
@@ -15223,30 +15488,70 @@ export class RuntimeBridge {
         schedRaw.pending_approvals,
       )
         .slice(0, limit)
-        .map((item) => {
+        .map((item, idx) => {
           const r = rec(item);
+          const a = rec(r.approval);
+          const action = rec(a.action);
           return {
-            id: str(r.id) ?? str(r.approval_id) ?? "approval",
-            kind: str(r.kind),
+            id:
+              str(a.id) ??
+              str(r.id) ??
+              str(r.approval_id) ??
+              `approval-${idx}`,
+            kind: str(action.kind) ?? str(r.kind),
             toolName: str(r.tool_name),
-            status: str(r.status) ?? "pending",
+            status: str(a.status) ?? str(r.status) ?? "pending",
             sessionId: str(r.session_id),
-            createdAt: str(r.created_at),
+            createdAt: str(a.created_at) ?? str(r.created_at),
           };
         });
 
-      const invariantViolations = arr(schedRaw.invariant_violations).map(
-        (v) =>
-          typeof v === "string"
-            ? v
-            : JSON.stringify(v).slice(0, 240),
+      const invariantViolations = arr(schedRaw.invariant_violations).map((v) =>
+        formatMonitorInvariantViolation(v),
       );
+
+      const sessionModelById = new Map<string, string>();
+      let latestSessionModel: string | null = null;
+      let latestSessionTs = -Infinity;
+      for (const rawSession of arr(schedRaw.sessions)) {
+        const s = rec(rawSession);
+        const sid = str(s.id);
+        const sModel = str(s.model_alias);
+        if (sid && sModel) {
+          sessionModelById.set(sid, sModel);
+          const ts = Date.parse(str(s.updated_at) ?? str(s.created_at) ?? "");
+          const score = Number.isFinite(ts) ? ts : 0;
+          if (latestSessionModel === null || score >= latestSessionTs) {
+            latestSessionTs = score;
+            latestSessionModel = sModel;
+          }
+        }
+      }
+      const activeThreadModel =
+        threads.find(
+          (th) =>
+            th.model &&
+            ["running", "open", "queued", "runnable", "waiting"].includes(
+              th.status.toLowerCase(),
+            ),
+        )?.model ?? null;
+      const selectedSessionModel = selectedSessionId
+        ? (sessionModelById.get(selectedSessionId) ?? null)
+        : null;
+      const resolvedProcessModel =
+        activeThreadModel ??
+        selectedSessionModel ??
+        (selectedSessionId
+          ? str(budgetRaw?.model)
+          : (latestSessionModel ?? str(budgetRaw?.model))) ??
+        this.state.model ??
+        null;
 
       const snapshot: MonitorProcessesSnapshot = {
         tab: "processes",
         generatedAt: str(schedRaw.generated_at) ?? nowIso,
         contextId,
-        model: str(budgetRaw?.model) ?? this.state.model ?? null,
+        model: resolvedProcessModel,
         provider: str(budgetRaw?.provider),
         summary: {
           openThreads: num(summary.open_threads),
@@ -15335,7 +15640,7 @@ export class RuntimeBridge {
       const limit = request.limit ?? 30;
       const [budgetRaw, wsRaw] = await Promise.all([
         this.monitorAdminFetchJson<Record<string, unknown>>(
-          `/api/admin/contexts/${encodedCtx}/token-budget`,
+          budgetPath,
           undefined,
           signal,
         ),
@@ -15766,6 +16071,956 @@ export class RuntimeBridge {
     };
   }
 
+  private async cognitionAdminFetchJson<T>(
+    path: string,
+    init?: RequestInit,
+    signal?: AbortSignal,
+    timeoutMs = 15000,
+  ): Promise<T> {
+    const authToken = this.usesTrustedGateway
+      ? this.config.operatorToken!
+      : this.config.token;
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const requestSignal = signal
+      ? AbortSignal.any([signal, timeoutSignal])
+      : timeoutSignal;
+    let res: Response;
+    try {
+      res = await this.runtimeFetch(`${this.config.url}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          ...(init?.body ? { "Content-Type": "application/json" } : {}),
+          ...(init?.headers ?? {}),
+        },
+        redirect: "error",
+        signal: requestSignal,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new UpstreamError(503, "暂时无法读取智能体认知状态。");
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new DomainError("forbidden", "当前凭据无权查看或调整认知状态。");
+    }
+    if (res.status === 404) {
+      throw new DomainError("not_found", "目标认知节点或会话不存在。");
+    }
+    if (res.status === 409) {
+      throw new DomainError("conflict", "认知状态刚刚更新，正在同步最新版本，请重试。");
+    }
+    if (res.status === 400 || res.status === 422) {
+      let detail = "请求参数无效。";
+      try {
+        const body = (await res.json()) as Record<string, unknown>;
+        if (typeof body.error === "string" && body.error.trim()) detail = body.error.trim();
+        else if (typeof body.message === "string" && body.message.trim()) detail = body.message.trim();
+      } catch {
+        // 忽略非 JSON 错误体
+      }
+      throw new DomainError("invalid", detail);
+    }
+    if (!res.ok) {
+      throw new UpstreamError(res.status);
+    }
+    return (await res.json()) as T;
+  }
+
+  private async resolveCognitionSessionLabels(
+    sessionIds: Iterable<string>,
+    directoryTitles: Map<string, string>,
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set([...sessionIds].filter((id) => id.length > 0))];
+    const targets: Array<{ projectId: string; conversationId?: string }> = [];
+    for (const sid of unique) {
+      const binding = this.state.sessions[sid];
+      if (binding) {
+        targets.push({
+          projectId: binding.projectId,
+          conversationId: binding.conversationId,
+        });
+      }
+    }
+    const resolvedMap = await this.resolveSessionTitlesMap(targets);
+    const result = new Map<string, string>();
+    for (const sid of unique) {
+      const binding = this.state.sessions[sid];
+      const platformTitle = binding
+        ? resolvedMap.get(
+            `${binding.projectId}:${binding.conversationId ?? binding.projectId}`,
+          )
+        : undefined;
+      const dirTitle = directoryTitles.get(sid);
+      const cleanDirTitle =
+        dirTitle && dirTitle !== "Morphz" && dirTitle !== sid ? dirTitle : undefined;
+      result.set(
+        sid,
+        platformTitle ??
+          cleanDirTitle ??
+          (sid.length > 18 ? `${sid.slice(0, 14)}…` : sid),
+      );
+    }
+    return result;
+  }
+
+  async readCognitionGraph(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void,
+    signal?: AbortSignal,
+  ): Promise<CognitionGraphSnapshot> {
+    const request = cognitionReadRequestSchema.parse(raw ?? {});
+    this.assertMonitorAdmin(access, active);
+    const contextId = request.projectId
+      ? this.contextId(request.projectId)
+      : `mw-context-${this.config.namespace}`;
+    const encodedCtx = encodeURIComponent(contextId);
+    const limit = request.limit ?? 240;
+    const nowIso = new Date().toISOString();
+
+    const rec = (v: unknown): Record<string, unknown> =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {};
+    const str = (v: unknown): string | null =>
+      typeof v === "string" && v.length > 0 ? v : null;
+    const num = (v: unknown, fallback = 0): number =>
+      typeof v === "number" && Number.isFinite(v) ? v : fallback;
+    const optNum = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
+    const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+    const [wsRaw, budgetRaw] = await Promise.all([
+      this.cognitionAdminFetchJson<Record<string, unknown>>(
+        `/api/admin/contexts/${encodedCtx}/working-set?limit=8`,
+        undefined,
+        signal,
+      ),
+      this.cognitionAdminFetchJson<Record<string, unknown>>(
+        `/api/admin/contexts/${encodedCtx}/token-budget`,
+        undefined,
+        signal,
+      ).catch(() => null),
+    ]);
+
+    const directoryTitles = new Map<string, string>();
+    for (const entry of arr(wsRaw.session_directory)) {
+      const r = rec(entry);
+      const s = rec(r.session);
+      const sid = str(s.id);
+      const stitle = str(s.title);
+      if (sid && stitle) directoryTitles.set(sid, stitle);
+    }
+
+    const activeSessionId =
+      str(wsRaw.active_session_id) ??
+      [...directoryTitles.keys()][0] ??
+      null;
+    const wsVersion = optNum(wsRaw.context_version);
+    const pressureRaw = rec(wsRaw.pressure);
+    const budget = rec(budgetRaw);
+
+    const pressure = {
+      estimatedTokens: optNum(pressureRaw.estimated_tokens),
+      level: str(pressureRaw.level) ?? "normal",
+      softLimit: optNum(budget.soft_token_limit),
+      hardLimit: optNum(budget.effective_hard_token_limit),
+    };
+
+    if (!activeSessionId) {
+      return {
+        generatedAt: nowIso,
+        contextId,
+        activeSessionId: null,
+        mindVersion: wsVersion ?? 0,
+        cognitiveTick: 0,
+        stats: {
+          activeFrames: 0,
+          protectedFrames: 0,
+          retiringFrames: 0,
+          coolingFrames: 0,
+          retiredFrames: 0,
+          messageObservations: 0,
+          otherObservations: 0,
+          totalRelations: 0,
+          displayedNodes: 0,
+          displayedEdges: 0,
+          truncated: false,
+          limit,
+        },
+        pressure,
+        sessions: [],
+        nodes: [],
+        edges: [],
+      };
+    }
+
+    let cached = this.cognitionGraphCache.get(contextId);
+    if (!cached || wsVersion === null || cached.mindVersion !== wsVersion) {
+      // 传入不带 principal_id 的 operatorToken，只读编译投影且不触发会话成员副作用；
+      // 立即抽取精简图结构并丢弃 checkpoints 与 retired 明细及大观测正文以控制内存与传输体积。
+      const ctxView = await this.cognitionAdminFetchJson<Record<string, unknown>>(
+        `/api/sessions/${encodeURIComponent(activeSessionId)}/context`,
+        undefined,
+        signal,
+        20000,
+      );
+      const state = rec(ctxView.state);
+      const mindVersion = num(state.version, wsVersion ?? 0);
+      const clock = rec(ctxView.cognitive_clock);
+      const cognitiveTick = num(clock.tick, 0);
+
+      const protectedSet = new Set(
+        arr(state.protected).filter((id): id is string => typeof id === "string"),
+      );
+      const retiringRaw = rec(state.retiring);
+      const retiringReasons = new Map<string, string | null>();
+      for (const [fid, val] of Object.entries(retiringRaw)) {
+        const entry = rec(val);
+        retiringReasons.set(fid, str(entry.reason));
+      }
+      const retiredCount = arr(state.retired).length;
+
+      const rawFrames = arr(state.frames);
+      const activeIds = new Set<string>();
+      const sessionIdsToResolve = new Set<string>([activeSessionId]);
+
+      type TempFrame = {
+        id: string;
+        title: string;
+        preview: string;
+        clusterKey: string;
+        status: "active" | "retiring";
+        protected: boolean;
+        retiringReason: string | null;
+        revision: number;
+        createdVersion: number;
+        updatedVersion: number;
+        formedSessionId: string | null;
+        sources: string[];
+      };
+
+      const tempFrames: TempFrame[] = [];
+      for (const item of rawFrames) {
+        const f = rec(item);
+        const fid = str(f.id);
+        if (!fid) continue;
+        activeIds.add(fid);
+        const prov = rec(f.provenance);
+        const formedSessionId =
+          str(prov.formed_session_id) ??
+          (arr(prov.source_session_ids).find(
+            (x): x is string => typeof x === "string" && x.length > 0,
+          ) ??
+            null);
+        if (formedSessionId) sessionIdsToResolve.add(formedSessionId);
+        const parsed = parseCognitionFrameBody(
+          typeof f.body === "string" ? f.body : "",
+          fid,
+        );
+        const isRetiring = retiringReasons.has(fid);
+        tempFrames.push({
+          id: fid,
+          title: parsed.title,
+          preview: parsed.preview,
+          clusterKey: parsed.clusterKey,
+          status: isRetiring ? "retiring" : "active",
+          protected: protectedSet.has(fid),
+          retiringReason: retiringReasons.get(fid) ?? null,
+          revision: num(f.revision, 1),
+          createdVersion: num(f.created_version, 0),
+          updatedVersion: num(f.updated_version, 0),
+          formedSessionId,
+          sources: arr(f.sources).filter(
+            (x): x is string => typeof x === "string" && x.length > 0,
+          ),
+        });
+      }
+
+      // 计算非保护活跃帧的沉静(cooling)阈值：较早版本且未近期更新的记为沉静节点
+      const unprotVersions = tempFrames
+        .filter((f) => !f.protected && f.status !== "retiring")
+        .map((f) => f.updatedVersion)
+        .sort((a, b) => a - b);
+      const coolingCutoff =
+        unprotVersions.length >= 4
+          ? unprotVersions[Math.floor(unprotVersions.length * 0.45)]!
+          : -1;
+
+      // 抽取并分类 ctxView.observations (Message 对话消息 vs Observation 环境观测)
+      const rawObservations = arr(ctxView.observations);
+      type TempObs = {
+        id: string;
+        reference: string | null;
+        nodeKind: "message" | "observation";
+        title: string;
+        preview: string;
+        protected: boolean;
+        sequence: number;
+        sessionId: string | null;
+        causedBy: string | null;
+        topic: string | null;
+        actor: string | null;
+        timestamp: string | null;
+        toolName: string | null;
+        referencedCount: number;
+      };
+      const allTempObs: TempObs[] = [];
+      let messageObsTotal = 0;
+      let otherObsTotal = 0;
+
+      for (const item of rawObservations) {
+        const o = rec(item);
+        const oid = str(o.id);
+        if (!oid) continue;
+        const topic = str(o.topic);
+        const kind = (str(o.kind) ?? "").toLowerCase();
+        const isMessage =
+          topic === "chat/user_message" ||
+          topic === "chat/reply" ||
+          topic === "chat/steering" ||
+          topic === "chat/outbound_message" ||
+          kind.includes("message") ||
+          kind.includes("reply") ||
+          kind === "user" ||
+          kind === "assistant";
+        const nodeKind: "message" | "observation" = isMessage
+          ? "message"
+          : "observation";
+        if (nodeKind === "message") messageObsTotal += 1;
+        else otherObsTotal += 1;
+
+        const sid = str(o.session_id);
+        if (sid) sessionIdsToResolve.add(sid);
+        const ref = str(o.reference);
+        const toolName = str(o.tool_name);
+        const rawPreview = (str(o.preview) ?? "").replace(/\s+/g, " ").trim();
+        const titleBase =
+          rawPreview ||
+          toolName ||
+          (topic ? topic.replace(/^chat\/|^runtime\//, "") : ref) ||
+          oid;
+        const title =
+          titleBase.length > 48
+            ? `${titleBase.slice(0, 47).trimEnd()}…`
+            : titleBase;
+        const preview =
+          rawPreview.length > 140
+            ? `${rawPreview.slice(0, 139).trimEnd()}…`
+            : rawPreview;
+        const usage = rec(o.usage);
+        allTempObs.push({
+          id: oid,
+          reference: ref,
+          nodeKind,
+          title,
+          preview,
+          protected: o.protected === true,
+          sequence: num(o.sequence, 0),
+          sessionId: sid,
+          causedBy: str(o.caused_by),
+          topic,
+          actor: str(o.actor),
+          timestamp: str(o.timestamp),
+          toolName,
+          referencedCount: num(usage.referenced_by_active_frames, 0),
+        });
+      }
+
+      // 优先保留受保护、被认知引用以及最近的观测，有界进入缓存（最多 160 条）
+      allTempObs.sort((a, b) => {
+        if (a.protected !== b.protected) return a.protected ? -1 : 1;
+        if ((a.referencedCount > 0) !== (b.referencedCount > 0)) {
+          return a.referencedCount > 0 ? -1 : 1;
+        }
+        return b.sequence - a.sequence;
+      });
+      const boundedObs = allTempObs.slice(0, 160);
+      const obsLookup = new Map<string, TempObs>();
+      for (const obs of boundedObs) {
+        obsLookup.set(obs.id, obs);
+        if (obs.reference) obsLookup.set(obs.reference, obs);
+      }
+
+      const rawRelations = arr(state.relations);
+      const allEdges: CognitionGraphEdge[] = [];
+      const degreeMap = new Map<string, number>();
+      const edgeSeen = new Set<string>();
+      const addEdge = (subject: string, relation: string, object: string) => {
+        if (!subject || !object || subject === object) return;
+        const edgeId = `${subject}|${relation}|${object}`;
+        if (edgeSeen.has(edgeId)) return;
+        edgeSeen.add(edgeId);
+        allEdges.push({ id: edgeId, subject, relation, object });
+        degreeMap.set(subject, (degreeMap.get(subject) ?? 0) + 1);
+        degreeMap.set(object, (degreeMap.get(object) ?? 0) + 1);
+      };
+
+      for (const rel of rawRelations) {
+        const r = rec(rel);
+        const subject = str(r.subject);
+        const relation = str(r.relation) ?? "relates";
+        const object = str(r.object);
+        if (!subject || !object) continue;
+        if (!activeIds.has(subject) || !activeIds.has(object)) continue;
+        addEdge(subject, relation, object);
+      }
+
+      // 真实关联边：Observation/Message --(derived)--> Frame 与 caused_by 因果边
+      for (const f of tempFrames) {
+        for (const src of f.sources) {
+          const hit = obsLookup.get(src);
+          if (hit) addEdge(hit.id, "derived", f.id);
+        }
+      }
+      for (const obs of boundedObs) {
+        if (obs.causedBy) {
+          const parent = obsLookup.get(obs.causedBy);
+          if (parent) addEdge(parent.id, "caused", obs.id);
+        }
+      }
+
+      const sessionLabels = await this.resolveCognitionSessionLabels(
+        sessionIdsToResolve,
+        directoryTitles,
+      );
+
+      const sessionCounts = new Map<string, { title: string; count: number }>();
+      const allFrames: CognitionGraphNode[] = tempFrames.map((f) => {
+        const sid = f.formedSessionId;
+        const stitle = sid ? (sessionLabels.get(sid) ?? sid) : null;
+        if (sid && stitle) {
+          const prev = sessionCounts.get(sid);
+          if (prev) prev.count += 1;
+          else sessionCounts.set(sid, { title: stitle, count: 1 });
+        }
+        const activity: "active" | "cooling" | "retiring" =
+          f.status === "retiring"
+            ? "retiring"
+            : !f.protected &&
+                coolingCutoff >= 0 &&
+                mindVersion - f.updatedVersion > 10 &&
+                f.updatedVersion <= coolingCutoff
+              ? "cooling"
+              : "active";
+        return {
+          id: f.id,
+          nodeKind: "frame",
+          activity,
+          title: f.title,
+          preview: f.preview,
+          status: f.status,
+          protected: f.protected,
+          retiringReason: f.retiringReason,
+          revision: f.revision,
+          createdVersion: f.createdVersion,
+          updatedVersion: f.updatedVersion,
+          formedSessionId: sid,
+          formedSessionTitle: stitle,
+          degree: degreeMap.get(f.id) ?? 0,
+          clusterKey: f.clusterKey,
+        };
+      });
+
+      const recentObsSeqThreshold =
+        boundedObs.length > 20 ? boundedObs[19]!.sequence : 0;
+      const allObservations: CognitionGraphNode[] = boundedObs.map((obs) => {
+        const stitle = obs.sessionId
+          ? (sessionLabels.get(obs.sessionId) ?? obs.sessionId)
+          : null;
+        const deg = degreeMap.get(obs.id) ?? 0;
+        const activity: "active" | "cooling" =
+          obs.protected ||
+          obs.referencedCount > 0 ||
+          deg > 0 ||
+          obs.sequence >= recentObsSeqThreshold
+            ? "active"
+            : "cooling";
+        return {
+          id: obs.id,
+          nodeKind: obs.nodeKind,
+          activity,
+          title: obs.title,
+          preview: obs.preview,
+          status: "active",
+          protected: obs.protected,
+          retiringReason: null,
+          revision: 1,
+          createdVersion: obs.sequence,
+          updatedVersion: obs.sequence,
+          formedSessionId: obs.sessionId,
+          formedSessionTitle: stitle,
+          degree: deg,
+          clusterKey: obs.nodeKind === "message" ? "dialogue" : (obs.toolName ?? obs.topic ?? "obs"),
+          reference: obs.reference,
+          topic: obs.topic,
+          actor: obs.actor,
+          timestamp: obs.timestamp,
+          toolName: obs.toolName,
+        };
+      });
+
+      // 优先展示核心锚定星、即将沉淀节点、近期高频或高关联节点，保证截断时最有价值的结构完整呈现
+      allFrames.sort((a, b) => {
+        if (a.protected !== b.protected) return a.protected ? -1 : 1;
+        if ((a.status === "retiring") !== (b.status === "retiring")) {
+          return a.status === "retiring" ? -1 : 1;
+        }
+        const degreeDelta = b.degree - a.degree;
+        const versionDelta = b.updatedVersion - a.updatedVersion;
+        if (degreeDelta !== 0 && Math.abs(versionDelta) <= 20) return degreeDelta;
+        if (versionDelta !== 0) return versionDelta;
+        return b.degree - a.degree;
+      });
+
+      const sessions: CognitionGraphSessionSummary[] = [...sessionCounts.entries()]
+        .map(([id, info]) => ({ id, title: info.title, nodeCount: info.count }))
+        .sort((a, b) => b.nodeCount - a.nodeCount);
+
+      const nextCached = {
+        mindVersion,
+        activeSessionId,
+        cognitiveTick,
+        totalActiveFrames: allFrames.length,
+        protectedCount: allFrames.filter((n) => n.protected).length,
+        retiringCount: allFrames.filter((n) => n.status === "retiring").length,
+        coolingCount: allFrames.filter((n) => n.activity === "cooling").length,
+        retiredCount,
+        messageObservations: messageObsTotal,
+        otherObservations: otherObsTotal,
+        totalRelations: rawRelations.length,
+        allFrames,
+        allObservations,
+        allEdges,
+        sessions,
+      };
+      if (this.cognitionGraphCache.size >= 2 && !this.cognitionGraphCache.has(contextId)) {
+        const oldestKey = this.cognitionGraphCache.keys().next().value;
+        if (oldestKey) this.cognitionGraphCache.delete(oldestKey);
+      }
+      this.cognitionGraphCache.set(contextId, nextCached);
+      cached = nextCached;
+    }
+
+    const displayedFrames = cached.allFrames.slice(0, limit);
+    const obsBudget = Math.min(
+      cached.allObservations.length,
+      Math.max(20, Math.round(limit * 0.35)),
+    );
+    const displayedObservations = cached.allObservations.slice(0, obsBudget);
+    const displayedNodes = [...displayedFrames, ...displayedObservations];
+    const displayedIds = new Set(displayedNodes.map((n) => n.id));
+    const displayedEdges = cached.allEdges.filter(
+      (e) => displayedIds.has(e.subject) && displayedIds.has(e.object),
+    );
+
+    return {
+      generatedAt: nowIso,
+      contextId,
+      activeSessionId: cached.activeSessionId,
+      mindVersion: cached.mindVersion,
+      cognitiveTick: cached.cognitiveTick,
+      stats: {
+        activeFrames: cached.totalActiveFrames,
+        protectedFrames: cached.protectedCount,
+        retiringFrames: cached.retiringCount,
+        coolingFrames: cached.coolingCount,
+        retiredFrames: cached.retiredCount,
+        messageObservations: cached.messageObservations,
+        otherObservations: cached.otherObservations,
+        totalRelations: cached.totalRelations,
+        displayedNodes: displayedFrames.length,
+        displayedEdges: displayedEdges.length,
+        truncated: cached.totalActiveFrames > displayedFrames.length,
+        limit,
+      },
+      pressure,
+      sessions: cached.sessions,
+      nodes: displayedNodes,
+      edges: displayedEdges,
+    };
+  }
+
+  async readCognitionFrame(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void,
+    signal?: AbortSignal,
+  ): Promise<CognitionFrameDetail> {
+    const request = cognitionFrameRequestSchema.parse(raw);
+    this.assertMonitorAdmin(access, active);
+    const contextId = request.projectId
+      ? this.contextId(request.projectId)
+      : `mw-context-${this.config.namespace}`;
+    const encodedCtx = encodeURIComponent(contextId);
+    const depth = request.depth ?? 2;
+    const maxNodes = request.maxNodes ?? 48;
+
+    const cached = this.cognitionGraphCache.get(contextId);
+
+    const page = await this.cognitionAdminFetchJson<Record<string, unknown>>(
+      `/api/admin/contexts/${encodedCtx}/frames/${encodeURIComponent(request.frameId)}/recall?depth=${depth}&direction=both&include_bodies=true&frames_only=true&max_nodes=${maxNodes}`,
+      undefined,
+      signal,
+    );
+
+    const rec = (v: unknown): Record<string, unknown> =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {};
+    const str = (v: unknown): string | null =>
+      typeof v === "string" && v.length > 0 ? v : null;
+    const optNum = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
+    const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+    const rootId = str(page.root_frame_id) ?? request.frameId;
+    const mindVersion = optNum(page.mind_version) ?? cached?.mindVersion ?? 0;
+
+    type RecallRawNode = {
+      id: string;
+      lifecycle: string;
+      revision: number | null;
+      depth: number;
+      sources: string[];
+      formedSessionId: string | null;
+      sourceSessionIds: string[];
+      body: string;
+    };
+
+    const rawNodes: RecallRawNode[] = [];
+    const sessionIdsToResolve = new Set<string>();
+    for (const entry of arr(page.nodes)) {
+      const r = rec(entry);
+      if (str(r.kind) !== "frame") continue;
+      const fid = str(r.id);
+      if (!fid) continue;
+      const prov = rec(r.provenance);
+      const formedSessionId = str(prov.formed_session_id);
+      if (formedSessionId) sessionIdsToResolve.add(formedSessionId);
+      const sourceSessionIds = arr(prov.source_session_ids).filter(
+        (x): x is string => typeof x === "string" && x.length > 0,
+      );
+      for (const sid of sourceSessionIds) sessionIdsToResolve.add(sid);
+      rawNodes.push({
+        id: fid,
+        lifecycle: str(r.lifecycle) ?? "active",
+        revision: optNum(r.revision),
+        depth: optNum(r.depth) ?? 0,
+        sources: arr(r.sources).filter(
+          (x): x is string => typeof x === "string" && x.length > 0,
+        ),
+        formedSessionId,
+        sourceSessionIds,
+        body: typeof r.body === "string" ? r.body : "",
+      });
+    }
+
+    const sessionLabels = await this.resolveCognitionSessionLabels(
+      sessionIdsToResolve,
+      new Map((cached?.sessions ?? []).map((s) => [s.id, s.title])),
+    );
+
+    const cachedById = new Map(
+      (cached?.allFrames ?? []).map((n) => [n.id, n]),
+    );
+
+    const mapStatus = (
+      lifecycle: string,
+      fid: string,
+    ): { status: "active" | "retiring" | "retired"; protected: boolean } => {
+      if (lifecycle === "retired") return { status: "retired", protected: false };
+      if (lifecycle === "retiring") {
+        return {
+          status: "retiring",
+          protected: cachedById.get(fid)?.protected ?? false,
+        };
+      }
+      if (lifecycle === "protected") return { status: "active", protected: true };
+      return {
+        status: "active",
+        protected: cachedById.get(fid)?.protected ?? false,
+      };
+    };
+
+    const rootRaw = rawNodes.find((n) => n.id === rootId) ?? rawNodes[0];
+    if (!rootRaw) {
+      throw new DomainError("not_found", "未找到该认知节点。");
+    }
+    const activeSessionId =
+      cached?.activeSessionId ??
+      rootRaw.formedSessionId ??
+      rootRaw.sourceSessionIds[0] ??
+      null;
+
+    const rootParsed = parseCognitionFrameBody(rootRaw.body, rootRaw.id);
+    const rootLifecycle = mapStatus(rootRaw.lifecycle, rootRaw.id);
+    const cachedRoot = cachedById.get(rootRaw.id);
+
+    const rawEdges = arr(page.edges).map((e) => {
+      const r = rec(e);
+      return {
+        subject: str(r.subject) ?? "",
+        relation: str(r.relation) ?? "relates",
+        object: str(r.object) ?? "",
+      };
+    });
+
+    const nodeMap = new Map(rawNodes.map((n) => [n.id, n]));
+    const neighbors: CognitionNeighborItem[] = [];
+    const seenNeighborKeys = new Set<string>();
+
+    for (const edge of rawEdges) {
+      if (!edge.subject || !edge.object) continue;
+      let targetId: string | null = null;
+      let direction: "incoming" | "outgoing" = "outgoing";
+      if (edge.subject === rootId && edge.object !== rootId) {
+        targetId = edge.object;
+        direction = "outgoing";
+      } else if (edge.object === rootId && edge.subject !== rootId) {
+        targetId = edge.subject;
+        direction = "incoming";
+      }
+      if (!targetId) continue;
+      const dedupeKey = `${direction}|${edge.relation}|${targetId}`;
+      if (seenNeighborKeys.has(dedupeKey)) continue;
+      seenNeighborKeys.add(dedupeKey);
+      const targetNode = nodeMap.get(targetId);
+      const targetParsed = parseCognitionFrameBody(
+        targetNode?.body ?? "",
+        targetId,
+      );
+      const targetCached = cachedById.get(targetId);
+      const life = targetNode
+        ? mapStatus(targetNode.lifecycle, targetId)
+        : targetCached
+          ? { status: targetCached.status, protected: targetCached.protected }
+          : { status: "active" as const, protected: false };
+      neighbors.push({
+        id: targetId,
+        title: targetCached?.title ?? targetParsed.title,
+        preview: targetCached?.preview ?? targetParsed.preview,
+        status: life.status,
+        protected: life.protected,
+        relation: edge.relation,
+        direction,
+        depth: targetNode?.depth ?? 1,
+        updatedVersion: targetCached?.updatedVersion ?? null,
+      });
+    }
+
+    // 补充未与根节点直连的 2-hop 邻接节点
+    for (const n of rawNodes) {
+      if (n.id === rootId) continue;
+      if (neighbors.some((existing) => existing.id === n.id)) continue;
+      const edge = rawEdges.find(
+        (e) => e.subject === n.id || e.object === n.id,
+      );
+      const parsed = parseCognitionFrameBody(n.body, n.id);
+      const life = mapStatus(n.lifecycle, n.id);
+      neighbors.push({
+        id: n.id,
+        title: cachedById.get(n.id)?.title ?? parsed.title,
+        preview: cachedById.get(n.id)?.preview ?? parsed.preview,
+        status: life.status,
+        protected: life.protected,
+        relation: edge?.relation ?? "relates",
+        direction: edge?.object === n.id ? "outgoing" : "incoming",
+        depth: n.depth || 2,
+        updatedVersion: cachedById.get(n.id)?.updatedVersion ?? null,
+      });
+    }
+
+    return {
+      generatedAt: new Date().toISOString(),
+      contextId,
+      mindVersion,
+      activeSessionId,
+      frame: {
+        id: rootRaw.id,
+        title: rootParsed.title,
+        preview: rootParsed.preview,
+        body: rootRaw.body,
+        fields: rootParsed.fields,
+        status: rootLifecycle.status,
+        protected: rootLifecycle.protected,
+        retiringReason: cachedRoot?.retiringReason ?? null,
+        revision: rootRaw.revision,
+        createdVersion: cachedRoot?.createdVersion ?? null,
+        updatedVersion: cachedRoot?.updatedVersion ?? null,
+        formedSessionId: rootRaw.formedSessionId,
+        formedSessionTitle: rootRaw.formedSessionId
+          ? (sessionLabels.get(rootRaw.formedSessionId) ??
+              rootRaw.formedSessionId)
+          : null,
+        sourceSessionTitles: rootRaw.sourceSessionIds.map(
+          (sid) => sessionLabels.get(sid) ?? sid,
+        ),
+        sources: rootRaw.sources,
+      },
+      neighbors,
+      truncated: page.truncated === true,
+      nextCursor: str(page.next_cursor),
+    };
+  }
+
+  async searchCognitionRecall(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void,
+    signal?: AbortSignal,
+  ): Promise<CognitionSearchPage> {
+    const request = cognitionSearchRequestSchema.parse(raw);
+    this.assertMonitorAdmin(access, active);
+    const contextId = request.projectId
+      ? this.contextId(request.projectId)
+      : `mw-context-${this.config.namespace}`;
+    const encodedCtx = encodeURIComponent(contextId);
+    const limit = request.limit ?? 20;
+    const statusFilter = request.status ?? "all";
+    const fetchLimit =
+      statusFilter === "all" ? Math.min(50, limit + 10) : Math.min(50, limit * 2);
+
+    const params = new URLSearchParams({
+      query: request.query,
+      limit: String(fetchLimit),
+    });
+    if (request.cursor) params.set("cursor", request.cursor);
+
+    const page = await this.cognitionAdminFetchJson<Record<string, unknown>>(
+      `/api/admin/contexts/${encodedCtx}/recall/search?${params.toString()}`,
+      undefined,
+      signal,
+    );
+
+    const rec = (v: unknown): Record<string, unknown> =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : {};
+    const str = (v: unknown): string | null =>
+      typeof v === "string" && v.length > 0 ? v : null;
+    const num = (v: unknown, fallback = 0): number =>
+      typeof v === "number" && Number.isFinite(v) ? v : fallback;
+    const optNum = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
+    const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+    const cached = this.cognitionGraphCache.get(contextId);
+    const cachedById = new Map((cached?.allFrames ?? []).map((n) => [n.id, n]));
+
+    const hits: CognitionSearchHit[] = [];
+    for (const item of arr(page.matches)) {
+      const m = rec(item);
+      const kind = (str(m.document_kind) ?? "").toLowerCase();
+      if (kind && kind !== "frame") continue;
+      const frameId = str(m.document_id);
+      if (!frameId) continue;
+      const retired = m.retired === true;
+      if (statusFilter === "active" && retired) continue;
+      if (statusFilter === "retired" && !retired) continue;
+
+      const previewRaw = str(m.preview) ?? "";
+      const cachedNode = cachedById.get(frameId);
+      const parsed = parseCognitionFrameBody(previewRaw, frameId);
+      const title =
+        cachedNode?.title ??
+        (parsed.title !== frameId && parsed.title ? parsed.title : frameId);
+      const snippet =
+        parsed.preview && parsed.preview !== title
+          ? parsed.preview
+          : previewRaw.replace(/\s+/g, " ").trim().slice(0, 140);
+
+      hits.push({
+        frameId,
+        title,
+        snippet,
+        retired,
+        score: num(m.score, 0),
+        updatedVersion:
+          cachedNode?.updatedVersion ?? optNum(m.updated_sequence),
+        documentKind: kind || "frame",
+      });
+      if (hits.length >= limit) break;
+    }
+
+    const nextCursor = str(page.next_cursor);
+    return {
+      generatedAt: new Date().toISOString(),
+      contextId,
+      query: request.query,
+      hits,
+      nextCursor,
+      hasMore: nextCursor !== null,
+    };
+  }
+
+  async mutateCognitionFrame(
+    raw: unknown,
+    access: AccessContext,
+    active: () => void,
+    signal?: AbortSignal,
+  ): Promise<CognitionMutateReceipt> {
+    const request = cognitionMutateRequestSchema.parse(raw);
+    this.assertMonitorAdmin(access, active);
+    const contextId = request.projectId
+      ? this.contextId(request.projectId)
+      : `mw-context-${this.config.namespace}`;
+    const encodedCtx = encodeURIComponent(contextId);
+
+    const cached = this.cognitionGraphCache.get(contextId);
+    let sessionId = request.sessionId ?? cached?.activeSessionId ?? null;
+    if (!sessionId) {
+      const wsRaw = await this.cognitionAdminFetchJson<Record<string, unknown>>(
+        `/api/admin/contexts/${encodedCtx}/working-set?limit=1`,
+        undefined,
+        signal,
+      );
+      if (typeof wsRaw.active_session_id === "string" && wsRaw.active_session_id) {
+        sessionId = wsRaw.active_session_id;
+      } else if (Array.isArray(wsRaw.session_directory) && wsRaw.session_directory.length > 0) {
+        const first = wsRaw.session_directory[0] as Record<string, unknown> | undefined;
+        const sessionObj = first?.session as Record<string, unknown> | undefined;
+        if (typeof sessionObj?.id === "string" && sessionObj.id) {
+          sessionId = sessionObj.id;
+        }
+      }
+    }
+    if (!sessionId) {
+      throw new DomainError("invalid", "当前上下文尚无可用会话，无法执行认知变更。");
+    }
+
+    const commit = await this.cognitionAdminFetchJson<Record<string, unknown>>(
+      `/api/admin/contexts/${encodedCtx}/frames/${encodeURIComponent(request.frameId)}/lifecycle`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: sessionId,
+          expected_version: request.expectedVersion,
+          action: request.action,
+          ...(request.reason ? { reason: request.reason } : {}),
+        }),
+      },
+      signal,
+    );
+
+    const nextVersion =
+      typeof commit.after_version === "number" &&
+      Number.isFinite(commit.after_version)
+        ? commit.after_version
+        : request.expectedVersion + 1;
+
+    this.cognitionGraphCache.delete(contextId);
+
+    return {
+      ok: true,
+      frameId: request.frameId,
+      action: request.action,
+      mindVersion: nextVersion,
+      protected: request.action === "protect",
+      status: "active",
+    };
+  }
+
   observeMonitorEvents(
     scope: MonitorEventsScope,
     access: AccessContext,
@@ -15795,6 +17050,7 @@ export class RuntimeBridge {
       kind: "text" | "reasoning" | "tool";
       phase?: string;
       toolName?: string;
+      model?: string | null;
       estimatedTokens: number;
       timer: ReturnType<typeof setTimeout>;
     };
@@ -15834,6 +17090,7 @@ export class RuntimeBridge {
         estimatedTokens: batch.estimatedTokens,
         ...(batch.phase ? { phase: batch.phase } : {}),
         ...(batch.toolName ? { toolName: batch.toolName } : {}),
+        ...(batch.model ? { model: batch.model } : {}),
         at: new Date().toISOString(),
       });
     };
@@ -15850,6 +17107,7 @@ export class RuntimeBridge {
       deltaTokens: number,
       phase?: string,
       toolName?: string,
+      model?: string | null,
     ) => {
       const existing = batches.get(ids.attemptId);
       if (existing && existing.kind !== kind) {
@@ -15860,6 +17118,7 @@ export class RuntimeBridge {
         current.estimatedTokens += deltaTokens;
         if (phase) current.phase = phase;
         if (toolName) current.toolName = toolName;
+        if (model) current.model = model;
         if (!current.sessionId && ids.sessionId) current.sessionId = ids.sessionId;
         if (!current.threadId && ids.threadId) current.threadId = ids.threadId;
         if (!current.activationId && ids.activationId) current.activationId = ids.activationId;
@@ -15875,6 +17134,7 @@ export class RuntimeBridge {
         kind,
         phase,
         toolName,
+        ...(model ? { model } : {}),
         estimatedTokens: deltaTokens,
         timer,
       });
@@ -15948,6 +17208,15 @@ export class RuntimeBridge {
         const activationId = strOrNull(payload.activation_id);
         const rootTurnId = strOrNull(payload.root_turn_id);
 
+        const binding =
+          payload.model_binding && typeof payload.model_binding === "object"
+            ? (payload.model_binding as Record<string, unknown>)
+            : null;
+        const streamModel =
+          strOrNull(payload.model) ??
+          strOrNull(binding?.physical_model) ??
+          strOrNull(binding?.requested_alias);
+
         if (topic === "runtime/model_stream") {
           const attemptId = strOrNull(payload.attempt_id) ?? `${sessionId ?? "sess"}:live`;
           const stream =
@@ -15965,12 +17234,13 @@ export class RuntimeBridge {
               kind: "started",
               estimatedTokens: 0,
               phase: "starting",
+              ...(streamModel ? { model: streamModel } : {}),
               at: now,
             });
           } else if (kind === "text_delta" || kind === "provider_message_delta") {
             const text = typeof stream.text === "string" ? stream.text : "";
             const est = estimateChunkTokens(text);
-            if (est > 0) queueDelta(ids, "text", est, "streaming_text");
+            if (est > 0) queueDelta(ids, "text", est, "streaming_text", undefined, streamModel);
           } else if (kind === "reasoning_started") {
             emit({
               type: "stream-delta",
@@ -15979,12 +17249,13 @@ export class RuntimeBridge {
               kind: "reasoning",
               estimatedTokens: 0,
               phase: "reasoning",
+              ...(streamModel ? { model: streamModel } : {}),
               at: now,
             });
           } else if (kind === "reasoning_summary_delta") {
             const text = typeof stream.text === "string" ? stream.text : "";
             const est = estimateChunkTokens(text);
-            if (est > 0) queueDelta(ids, "reasoning", est, "reasoning");
+            if (est > 0) queueDelta(ids, "reasoning", est, "reasoning", undefined, streamModel);
           } else if (kind === "tool_call_started") {
             const toolName = strOrNull(stream.name) ?? undefined;
             emit({
@@ -15995,12 +17266,13 @@ export class RuntimeBridge {
               estimatedTokens: 0,
               phase: "generating_tool_call",
               ...(toolName ? { toolName } : {}),
+              ...(streamModel ? { model: streamModel } : {}),
               at: now,
             });
           } else if (kind === "tool_arguments_delta") {
             const delta = typeof stream.delta === "string" ? stream.delta : "";
             const est = estimateChunkTokens(delta);
-            if (est > 0) queueDelta(ids, "tool", est, "generating_tool_call");
+            if (est > 0) queueDelta(ids, "tool", est, "generating_tool_call", undefined, streamModel);
           } else if (kind === "usage") {
             flushBatch(attemptId);
             const usage =
@@ -16017,6 +17289,7 @@ export class RuntimeBridge {
               exactInputTokens: numOrZero(usage.input_tokens),
               exactCachedTokens: numOrZero(usage.cached_input_tokens),
               exactReasoningTokens: numOrZero(usage.reasoning_tokens),
+              ...(streamModel ? { model: streamModel } : {}),
               at: now,
             });
           } else if (kind === "completed" || kind === "failed") {
@@ -16028,6 +17301,7 @@ export class RuntimeBridge {
               kind,
               estimatedTokens: 0,
               phase: kind === "completed" ? "completed" : "failed",
+              ...(streamModel ? { model: streamModel } : {}),
               at: now,
             });
           }
@@ -16046,6 +17320,7 @@ export class RuntimeBridge {
             activationId,
             attemptId,
             phase,
+            ...(streamModel ? { model: streamModel } : {}),
             at: now,
           });
           return;
@@ -16102,7 +17377,8 @@ export class RuntimeBridge {
           topic === "chat/user_message" ||
           topic === "chat/reply" ||
           topic === "chat/cancelled" ||
-          topic === "chat/runtime_error"
+          topic === "chat/runtime_error" ||
+          topic === "chat/context_tx_committed"
         ) {
           emit({
             type: "lifecycle",

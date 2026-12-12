@@ -60,6 +60,7 @@ import {
   type TerminalContext,
 } from "./features/terminal/terminal-context.js";
 import { ComposerExecutionSettings } from "./ComposerExecutionSettings.js";
+import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
 import { AddExecutionNodeDialog } from "./AddExecutionNodeDialog.js";
 import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
 import { ConnectionDetails } from "./ConnectionDetails.js";
@@ -3898,9 +3899,16 @@ function WorkspaceApp({
     client.boot?.capabilities.cloudWorkspaceProjection ||
       cloudState?.mode === "cloud",
   );
-  const openAddExecutionNode = isCloudWorkspaceSurface
-    ? () => setAddNodeDialogOpen(true)
-    : undefined;
+  const canAddLocalExecutionNode = Boolean(
+    !isCloudWorkspaceSurface &&
+      typeof window !== "undefined" &&
+      window.morphzDesktop?.localEdge &&
+      client.boot?.capabilities.runtime,
+  );
+  const openAddExecutionNode =
+    isCloudWorkspaceSurface || canAddLocalExecutionNode
+      ? () => setAddNodeDialogOpen(true)
+      : undefined;
   const profileMenu = {
     name: identityLabel,
     avatarSrc: profile.media.human?.original,
@@ -6123,6 +6131,7 @@ function WorkspaceApp({
                           client.boot!.capabilities.modelSettings && (
                             <ComposerContextCapacity
                               liveUsages={stream.contextUsages}
+                              model={modelPreference ?? null}
                               identityGeneration={client.boot!.csrfToken}
                               online={
                                 client.online && client.boot!.runtime.connected
@@ -6360,6 +6369,12 @@ function WorkspaceApp({
                   }
                   onOpen={openUser}
                   onOpenScript={openScript}
+                  compactRecent={prefs.activityListCompact === true}
+                  onToggleCompactRecent={() =>
+                    prefer({
+                      activityListCompact: !(prefs.activityListCompact === true),
+                    })
+                  }
                   onRefresh={async () => {
                     await client.refresh({ refreshActivity: true });
                   }}
@@ -6555,7 +6570,9 @@ function WorkspaceApp({
       )}
       <AddExecutionNodeDialog
         open={addNodeDialogOpen}
+        mode={isCloudWorkspaceSurface ? "cloud" : "local"}
         onClose={() => setAddNodeDialogOpen(false)}
+        onNodeChanged={() => invalidateExecutionTargetsCache()}
       />
       {speech &&
         (speech.modal || dictationSlot) &&

@@ -63,6 +63,14 @@ export const liveMessageSchema = z.object({
       name: z.string(),
       arguments: z.string(),
       status: z.string(),
+      intent: z
+        .string()
+        .trim()
+        .refine((value) => {
+          const length = [...value].length;
+          return length > 0 && length <= 256;
+        })
+        .optional(),
       result: z.string().optional(),
       truncated: z.boolean().optional(),
     })
@@ -122,6 +130,75 @@ const obj = (v: unknown): Record<string, unknown> =>
     ? (v as Record<string, unknown>)
     : {};
 const preview = (v: string) => v.slice(0, 12000);
+
+/** Runtime has already stripped raw `_morphz` carriers and recorded verified
+ * `intent` entries against exact Activation call IDs. Fail closed on mismatch. */
+function assistantCallIntents(
+  event: StreamEvent,
+  calls: readonly unknown[],
+): Map<string, string> {
+  const intents = new Map<string, string>();
+  if (
+    event.topic !== "chat/assistant_call" ||
+    (event.type !== undefined && event.type !== "agent_call")
+  )
+    return intents;
+  const p = obj(event.payload);
+  if (p.response_annotations !== "on") return intents;
+  const threadId = str(p.thread_id);
+  const generation = p.thread_generation;
+  if (
+    !threadId ||
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    generation < 0
+  )
+    return intents;
+  const bundle = obj(p.response_annotation_bundle);
+  const bundleScope = obj(bundle.scope);
+  if (
+    bundle.protocol !== "on" ||
+    str(bundleScope.execution_id) !== threadId ||
+    bundleScope.generation !== generation
+  )
+    return intents;
+  const counts = new Map<string, number>();
+  for (const raw of calls) {
+    const call = obj(raw),
+      fn = obj(call.function),
+      id = str(call.id);
+    if (!id || str(call.name ?? fn.name) === "no_reply") continue;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const seen = new Set<string>();
+  const conflicted = new Set<string>();
+  const records = Array.isArray(bundle.records) ? bundle.records : [];
+  for (const raw of records) {
+    const record = obj(raw);
+    if (record.kind !== "intent") continue;
+    const callId = str(record.call_id);
+    if (!callId || counts.get(callId) !== 1) continue;
+    if (seen.has(callId)) {
+      intents.delete(callId);
+      conflicted.add(callId);
+      continue;
+    }
+    seen.add(callId);
+    const rScope = obj(record.scope);
+    if (
+      record.effective !== true ||
+      record.protocol !== "on" ||
+      str(rScope.execution_id) !== threadId ||
+      rScope.generation !== generation
+    )
+      continue;
+    const value = str(record.value).trim();
+    const length = [...value].length;
+    if (length < 1 || length > 256 || conflicted.has(callId)) continue;
+    intents.set(callId, value);
+  }
+  return intents;
+}
 
 /** Transient model deltas and durable outcomes are separate, as in Dashboard.
  * No hidden reasoning or complete model request snapshots are exposed. */
@@ -635,6 +712,7 @@ export class LiveConversationProjection {
         : e.topic === "runtime/tool_calls_selected" && Array.isArray(p.calls)
           ? p.calls
           : [];
+    const intents = assistantCallIntents(e, calls);
     for (const raw of calls) {
       const call = obj(raw),
         fn = obj(call.function),
@@ -642,6 +720,7 @@ export class LiveConversationProjection {
       if (!id || str(call.name ?? fn.name) === "no_reply") continue;
       const old = this.messages.get(`tool:${id}`),
         args = str(call.arguments ?? fn.arguments);
+      const intent = intents.get(id) ?? old?.tool?.intent;
       const richer =
         old?.tool &&
         !old.tool.truncated &&
@@ -660,6 +739,7 @@ export class LiveConversationProjection {
           status: ["generating", "pending"].includes(old?.tool?.status ?? "")
             ? "running"
             : (old?.tool?.status ?? "running"),
+          ...(intent ? { intent } : {}),
           truncated: richer
             ? false
             : call.truncated === true || args.length > 12000,
@@ -680,6 +760,7 @@ export class LiveConversationProjection {
       if (p.execution === "background" && taskId)
         this.background.set(taskId, id);
       const result = str(p.text);
+      const intent = old?.tool?.intent;
       this.messages.set(id, {
         ...this.base(e),
         ...old,
@@ -690,6 +771,7 @@ export class LiveConversationProjection {
           name: old?.tool?.name || str(p.tool_name) || "工具",
           arguments: old?.tool?.arguments ?? "",
           status: str(p.task_status) || str(p.tool_status) || "success",
+          ...(intent ? { intent } : {}),
           result: preview(result),
           truncated: old?.tool?.truncated || result.length > 12000,
         },

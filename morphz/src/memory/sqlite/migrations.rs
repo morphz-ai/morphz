@@ -903,6 +903,7 @@ pub(super) async fn migrate_session_timeline(
             .await?;
     }
     migrate_session_lanes(pool).await?;
+    reset_startup_sqlite_statement_metadata(pool).await?;
     crate::memory::lanes::migrate_session_lane_payloads_sqlite(pool).await?;
     if sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version = ?")
         .bind(VERSION)

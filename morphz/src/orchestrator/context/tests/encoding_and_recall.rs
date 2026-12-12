@@ -3208,3 +3208,650 @@ fn stale_create_is_rebased_onto_latest_mind_version() {
     assert_eq!(next.version, 5);
     assert!(next.frames.iter().any(|frame| frame.id == "mine"));
 }
+
+struct CountingContextStore {
+    inner: Arc<SqliteStore>,
+    full_state_reads: AtomicUsize,
+    head_reads: AtomicUsize,
+    frame_graph_reads: AtomicUsize,
+}
+
+impl CountingContextStore {
+    fn new(inner: Arc<SqliteStore>) -> Self {
+        Self {
+            inner,
+            full_state_reads: AtomicUsize::new(0),
+            head_reads: AtomicUsize::new(0),
+            frame_graph_reads: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::memory::ContextStore for CountingContextStore {
+    async fn get_context_state(
+        &self,
+        context_id: &str,
+    ) -> Result<Option<crate::context_store::ContextStateRecord>, DynError> {
+        self.full_state_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.get_context_state(context_id).await
+    }
+
+    async fn get_context_state_head(
+        &self,
+        context_id: &str,
+    ) -> Result<Option<crate::context_store::ContextStateHead>, DynError> {
+        self.head_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.get_context_state_head(context_id).await
+    }
+
+    async fn get_context_frame_graph(
+        &self,
+        context_id: &str,
+    ) -> Result<Option<crate::context_store::ContextFrameGraphRecord>, DynError> {
+        self.frame_graph_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.get_context_frame_graph(context_id).await
+    }
+
+    async fn list_context_state_summaries(
+        &self,
+        context_ids: &[String],
+    ) -> Result<Vec<crate::memory::ContextStateSummary>, DynError> {
+        self.inner.list_context_state_summaries(context_ids).await
+    }
+
+    async fn get_latest_context_snapshot(
+        &self,
+        context_id: &str,
+    ) -> Result<Option<MindSnapshotRecord>, DynError> {
+        self.inner.get_latest_context_snapshot(context_id).await
+    }
+
+    async fn initialize_context_state(
+        &self,
+        context_id: &str,
+        state: &MindState,
+        commitment: &crate::context_store::ContextStateCommitment,
+        head_event_id: Option<&str>,
+        recall_documents: &[RecallDocument],
+    ) -> Result<crate::context_store::ContextStateRecord, DynError> {
+        self.inner
+            .initialize_context_state(
+                context_id,
+                state,
+                commitment,
+                head_event_id,
+                recall_documents,
+            )
+            .await
+    }
+
+    async fn commit_context_mutation_transaction(
+        &self,
+        event: &Event,
+        attention_updates: &[SessionAttentionUpdate],
+        session_projection: &SessionProjectionMutation,
+        mutation_plan: &crate::context_store::ContextMutationPlan,
+        next_state: &MindState,
+        next_commitment: &crate::context_store::ContextStateCommitment,
+        recall_documents: &[RecallDocument],
+    ) -> Result<ContextStateCommit, DynError> {
+        self.inner
+            .commit_context_mutation_transaction(
+                event,
+                attention_updates,
+                session_projection,
+                mutation_plan,
+                next_state,
+                next_commitment,
+                recall_documents,
+            )
+            .await
+    }
+
+    async fn commit_context_seed_transaction(
+        &self,
+        event: &Event,
+        target_context_id: &str,
+        source_context_id: &str,
+        source_version: u64,
+        source_state_hash: &str,
+        projection_kind: &str,
+        next_state: &MindState,
+        next_commitment: &crate::context_store::ContextStateCommitment,
+        recall_documents: &[RecallDocument],
+    ) -> Result<ContextStateCommit, DynError> {
+        self.inner
+            .commit_context_seed_transaction(
+                event,
+                target_context_id,
+                source_context_id,
+                source_version,
+                source_state_hash,
+                projection_kind,
+                next_state,
+                next_commitment,
+                recall_documents,
+            )
+            .await
+    }
+}
+
+#[tokio::test]
+async fn shared_worker_mind_and_frame_recall_fence_hits_cache_and_refreshes_after_peer_commit() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("shared-head-fence.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    store
+        .create_test_context(NewCognitiveContext {
+            id: "shared-head-context".to_string(),
+            agent_id: "shared-head-agent".to_string(),
+            title: "Shared Head Fence".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let writer = ContextEngine::new(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&store) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>)
+    .with_worker_coordination_mode(WorkerCoordinationMode::SharedHostLeases);
+    writer
+        .apply_context_transaction(
+            "shared-head-context",
+            "sess-a",
+            "(context-tx (base-version 0) (create root-frame (title \"初始认知\")))",
+        )
+        .await
+        .unwrap();
+
+    for mode in [
+        WorkerCoordinationMode::SharedHostLeases,
+        WorkerCoordinationMode::SharedLeases,
+    ] {
+        let counting_store = Arc::new(CountingContextStore::new(Arc::clone(&store)));
+        let reader = ContextEngine::new(
+            Arc::clone(&store) as Arc<dyn EventStore>,
+            OrchestratorConfig::default(),
+        )
+        .with_context_store(Arc::clone(&counting_store) as Arc<dyn crate::memory::ContextStore>)
+        .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>)
+        .with_worker_coordination_mode(mode);
+
+        // 冷加载：读取完整状态一次并放入缓存
+        let first = reader
+            .load_current_mind_arc("shared-head-context", None)
+            .await
+            .unwrap();
+        assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
+
+        // 热命中：仅做单行 Head 围栏校验且返回同一份 Arc（零拷贝）
+        let second = reader
+            .load_current_mind_arc("shared-head-context", None)
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(counting_store.head_reads.load(Ordering::SeqCst), 1);
+
+        // 热召回：同样走 Head 围栏零拷贝命中，不读完整状态也不读 frame_graph
+        let page = reader
+            .recall_frame_graph(FrameRecallRequest {
+                context_id: "shared-head-context".to_string(),
+                frame_id: "root-frame".to_string(),
+                depth: 1,
+                direction: FrameRecallDirection::Both,
+                include_bodies: true,
+                include_events: false,
+                frames_only: true,
+                max_nodes: 16,
+                cursor: None,
+                view_manifest: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.mind_version, first.version);
+        assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(counting_store.frame_graph_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(counting_store.head_reads.load(Ordering::SeqCst), 2);
+    }
+
+    // 验证另一工作进程提交后，围栏立即失效并感知最新 Frame
+    let counting_store = Arc::new(CountingContextStore::new(Arc::clone(&store)));
+    let reader = ContextEngine::new(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&counting_store) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>)
+    .with_worker_coordination_mode(WorkerCoordinationMode::SharedHostLeases);
+    let _warm = reader
+        .load_current_mind_arc("shared-head-context", None)
+        .await
+        .unwrap();
+    assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
+
+    let peer_base = writer.mind_version("shared-head-context").await.unwrap();
+    let peer_frame_id = format!("peer-frame-v{}", peer_base + 1);
+    writer
+        .apply_context_transaction(
+            "shared-head-context",
+            "sess-b",
+            &format!(
+                "(context-tx (base-version {peer_base}) (derive {peer_frame_id} (from root-frame) (title \"同级提交\")))"
+            ),
+        )
+        .await
+        .unwrap();
+
+    // 围栏发现 hash/revision 变化，冷走 get_context_frame_graph（跳过 full_state_reads）
+    let recalled = reader
+        .recall_frame_graph(FrameRecallRequest {
+            context_id: "shared-head-context".to_string(),
+            frame_id: peer_frame_id.clone(),
+            depth: 1,
+            direction: FrameRecallDirection::Both,
+            include_bodies: true,
+            include_events: false,
+            frames_only: true,
+            max_nodes: 16,
+            cursor: None,
+            view_manifest: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(recalled.mind_version, peer_base + 1);
+    assert_eq!(recalled.root_frame_id, peer_frame_id);
+    assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(counting_store.frame_graph_reads.load(Ordering::SeqCst), 1);
+
+    // load_current_mind_arc 同样感知版本变更并刷新 Arc 缓存
+    let refreshed = reader
+        .load_current_mind_arc("shared-head-context", None)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.version, peer_base + 1);
+    assert!(refreshed.frames.iter().any(|frame| frame.id == peer_frame_id));
+    assert_eq!(counting_store.full_state_reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn compact_frame_graph_matches_full_mind_and_fails_closed_on_tampering() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("compact-frame-graph.db");
+    let store = Arc::new(SqliteStore::new(db_path.to_str().unwrap()).await.unwrap());
+    store
+        .create_test_context(NewCognitiveContext {
+            id: "compact-graph-ctx".to_string(),
+            agent_id: "compact-graph-agent".to_string(),
+            title: "Compact Graph".to_string(),
+        })
+        .await
+        .unwrap();
+    let mut obs = Event::new(
+        "obs-retired-1".to_string(),
+        "User-API".to_string(),
+        crate::event::TYPE_USER_MESSAGE.to_string(),
+        "chat/user_message".to_string(),
+        serde_json::Map::from_iter([
+            ("context_id".to_string(), serde_json::json!("compact-graph-ctx")),
+            ("session_id".to_string(), serde_json::json!("sess-1")),
+            ("text".to_string(), serde_json::json!("observation source")),
+        ]),
+    );
+    obs.sequence = Some(1);
+    store.append(obs).await.unwrap();
+
+    let mut zero_cooling_config = OrchestratorConfig::default();
+    zero_cooling_config.frame_retirement.cooling_ticks = 0;
+    let zero_cooling_writer = ContextEngine::new(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        zero_cooling_config,
+    )
+    .with_context_store(Arc::clone(&store) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>)
+    .with_worker_coordination_mode(WorkerCoordinationMode::SharedHostLeases);
+    let writer = ContextEngine::new(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&store) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>)
+    .with_worker_coordination_mode(WorkerCoordinationMode::SharedHostLeases);
+    writer
+        .apply_context_transaction(
+            "compact-graph-ctx",
+            "sess-1",
+            "(context-tx (base-version 0) (derive f-retired (from obs-retired-1) (title \"已沉淀\")) (create f-retiring (title \"待沉淀\")) (create f-active (title \"核心\")) (relate f-retired informs f-active))",
+        )
+        .await
+        .unwrap();
+    zero_cooling_writer
+        .apply_context_transaction(
+            "compact-graph-ctx",
+            "sess-1",
+            "(context-tx (base-version 1) (retire obs-retired-1 f-retired) (reason \"retire immediately\"))",
+        )
+        .await
+        .unwrap();
+    let mid = zero_cooling_writer
+        .load_current_mind("compact-graph-ctx", None)
+        .await
+        .unwrap();
+    let ret = mid
+        .retiring
+        .get("f-retired")
+        .expect("f-retired should be retiring");
+    let finalize_tx = format!(
+        "(context-tx (base-version 2) (reason \"finalize retired frame\") (finalize-retirement f-retired {} {} {}))",
+        ret.generation, ret.requested_frame_revision, ret.eligible_at_tick
+    );
+    zero_cooling_writer
+        .apply_context_transaction_authorized(
+            "compact-graph-ctx",
+            "sess-1",
+            &finalize_tx,
+            ContextTransactionAuthority {
+                acting_principal_id: None,
+                allow_runtime_lifecycle_ops: true,
+                require_exact_base_version: true,
+                causally_protected_ids: &BTreeSet::new(),
+                transaction_id: None,
+                attribution: None,
+            },
+        )
+        .await
+        .unwrap();
+    writer
+        .apply_context_transaction(
+            "compact-graph-ctx",
+            "sess-1",
+            "(context-tx (base-version 3) (retire f-retiring) (reason \"windowed retiring\") (checkpoint cp-1))",
+        )
+        .await
+        .unwrap();
+
+    // f-retired 与 obs-retired-1 同为 retired，但 get_context_frame_graph 只标记 Frame ID，不把 Event ID 混入 retired_frame_ids
+    let graph = store
+        .get_context_frame_graph("compact-graph-ctx")
+        .await
+        .unwrap()
+        .expect("compact frame graph should exist");
+    assert_eq!(graph.frames.len(), 3);
+    assert!(graph.retired_frame_ids.contains("f-retired"));
+    assert!(!graph.retired_frame_ids.contains("obs-retired-1"));
+    assert!(graph.retiring.contains_key("f-retiring"));
+
+    // 冷引擎走 Compact 路径，热引擎走 Mind 路径，二者结果必须完全一致
+    let cold_engine = ContextEngine::new(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&store) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&store) as Arc<dyn RecallProjectionStore>)
+    .with_worker_coordination_mode(WorkerCoordinationMode::SharedHostLeases);
+    let request = FrameRecallRequest {
+        context_id: "compact-graph-ctx".to_string(),
+        frame_id: "f-active".to_string(),
+        depth: 2,
+        direction: FrameRecallDirection::Both,
+        include_bodies: true,
+        include_events: false,
+        frames_only: true,
+        max_nodes: 32,
+        cursor: None,
+        view_manifest: None,
+    };
+    let cold_page = cold_engine.recall_frame_graph(request.clone()).await.unwrap();
+    let _warm_mind = writer
+        .load_current_mind_arc("compact-graph-ctx", None)
+        .await
+        .unwrap();
+    let hot_page = writer.recall_frame_graph(request).await.unwrap();
+    assert_eq!(cold_page, hot_page);
+
+    // 篡改 contextdb_nodes 中任意 frame 的 body_sexpr 而不更新 content_hash，Compact 读取必须 fail-closed
+    let pool = sqlx::SqlitePool::connect(db_path.to_str().unwrap())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE contextdb_nodes SET body_sexpr = '(frame (id f-active) (body tampered))' WHERE context_id = ? AND parent_id = 'morphz/frames' AND node_id LIKE 'morphz/frame/%'",
+    )
+    .bind("compact-graph-ctx")
+    .execute(&pool)
+    .await
+    .unwrap();
+    let err = store
+        .get_context_frame_graph("compact-graph-ctx")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("content hash is invalid"));
+}
+
+#[tokio::test]
+async fn frame_recall_frames_only_skips_event_queries_and_batches_events() {
+    let tmp = TempDir::new().unwrap();
+    let inner = Arc::new(
+        SqliteStore::new(tmp.path().join("frames-only.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    inner
+        .create_test_context(NewCognitiveContext {
+            id: "frames-only-ctx".to_string(),
+            agent_id: "frames-only-agent".to_string(),
+            title: "Frames Only".to_string(),
+        })
+        .await
+        .unwrap();
+    for id in ["ev-1", "ev-2", "ev-3"] {
+        inner
+            .append(Event::new(
+                id.to_string(),
+                "User-API".to_string(),
+                crate::event::TYPE_USER_MESSAGE.to_string(),
+                "chat/user_message".to_string(),
+                serde_json::Map::from_iter([
+                    ("context_id".to_string(), serde_json::json!("frames-only-ctx")),
+                    ("session_id".to_string(), serde_json::json!("sess-1")),
+                    ("text".to_string(), serde_json::json!(format!("text for {id}"))),
+                ]),
+            ))
+            .await
+            .unwrap();
+    }
+
+    let setup_engine = ContextEngine::new(
+        Arc::clone(&inner) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&inner) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&inner) as Arc<dyn RecallProjectionStore>);
+    setup_engine
+        .apply_context_transaction(
+            "frames-only-ctx",
+            "sess-1",
+            "(context-tx (base-version 0) (create gp-frame (title \"祖父\")) (derive p-frame (from gp-frame) (title \"父\")) (derive root-frame (from p-frame ev-1 ev-2 ev-3) (title \"根\")))",
+        )
+        .await
+        .unwrap();
+
+    let spy_store = Arc::new(BoundaryQueryStore {
+        inner: Arc::clone(&inner),
+        queries: AtomicUsize::new(0),
+        fail: AtomicBool::new(false),
+    });
+    let engine = ContextEngine::new(
+        Arc::clone(&spy_store) as Arc<dyn EventStore>,
+        OrchestratorConfig::default(),
+    )
+    .with_context_store(Arc::clone(&inner) as Arc<dyn crate::memory::ContextStore>)
+    .with_recall_projection_store(Arc::clone(&inner) as Arc<dyn RecallProjectionStore>);
+
+    // frames_only=true: 0 次 EventStore 查询，不让 ev-1..ev-3 挤占 max_nodes=3，且保留 sources 列表
+    spy_store.queries.store(0, Ordering::SeqCst);
+    let frames_only_page = engine
+        .recall_frame_graph(FrameRecallRequest {
+            context_id: "frames-only-ctx".to_string(),
+            frame_id: "root-frame".to_string(),
+            depth: 2,
+            direction: FrameRecallDirection::Both,
+            include_bodies: true,
+            include_events: false,
+            frames_only: true,
+            max_nodes: 3,
+            cursor: None,
+            view_manifest: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(spy_store.queries.load(Ordering::SeqCst), 0);
+    assert_eq!(frames_only_page.nodes.len(), 3);
+    assert!(!frames_only_page.truncated);
+    assert!(frames_only_page
+        .nodes
+        .iter()
+        .all(|node| matches!(node, FrameRecallNode::Frame { .. })));
+    let root_sources = frames_only_page
+        .nodes
+        .iter()
+        .find_map(|node| match node {
+            FrameRecallNode::Frame { id, sources, .. } if id == "root-frame" => Some(sources.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(root_sources, vec!["p-frame", "ev-1", "ev-2", "ev-3"]);
+
+    // 游标校验：frames_only=true 的游标不能传给 frames_only=false
+    let paged = engine
+        .recall_frame_graph(FrameRecallRequest {
+            context_id: "frames-only-ctx".to_string(),
+            frame_id: "root-frame".to_string(),
+            depth: 2,
+            direction: FrameRecallDirection::Both,
+            include_bodies: true,
+            include_events: false,
+            frames_only: true,
+            max_nodes: 1,
+            cursor: None,
+            view_manifest: None,
+        })
+        .await
+        .unwrap();
+    let mismatch = engine
+        .recall_frame_graph(FrameRecallRequest {
+            context_id: "frames-only-ctx".to_string(),
+            frame_id: "root-frame".to_string(),
+            depth: 2,
+            direction: FrameRecallDirection::Both,
+            include_bodies: true,
+            include_events: false,
+            frames_only: false,
+            max_nodes: 1,
+            cursor: paged.next_cursor,
+            view_manifest: None,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(mismatch.contains("Recall cursor does not match"));
+
+    // frames_only=false: 3 个 Event source 通过 1 次批量 query 拉回（非 N 次串行）
+    spy_store.queries.store(0, Ordering::SeqCst);
+    let with_events = engine
+        .recall_frame_graph(FrameRecallRequest {
+            context_id: "frames-only-ctx".to_string(),
+            frame_id: "root-frame".to_string(),
+            depth: 2,
+            direction: FrameRecallDirection::Both,
+            include_bodies: true,
+            include_events: false,
+            frames_only: false,
+            max_nodes: 16,
+            cursor: None,
+            view_manifest: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(spy_store.queries.load(Ordering::SeqCst), 1);
+    let event_count = with_events
+        .nodes
+        .iter()
+        .filter(|node| matches!(node, FrameRecallNode::Event { .. }))
+        .count();
+    assert_eq!(event_count, 3);
+}
+
+#[tokio::test]
+async fn sqlite_frame_graph_queries_use_primary_and_parent_indexes() {
+    use sqlx::Row as _;
+
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("eqp-frame-graph.db");
+    let _store = SqliteStore::new(db_path.to_str().unwrap()).await.unwrap();
+    let pool = sqlx::SqlitePool::connect(db_path.to_str().unwrap())
+        .await
+        .unwrap();
+
+    let head_plan = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT context_id, revision, state_hash, head_event_id, updated_at FROM contextdb_runtime_heads WHERE context_id = ?",
+    )
+    .bind("ctx-1")
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("detail"))
+    .collect::<Vec<_>>();
+    assert!(
+        head_plan
+            .iter()
+            .any(|detail| detail.contains("SEARCH contextdb_runtime_heads USING")),
+        "head lookup must use primary index: {head_plan:?}"
+    );
+
+    let nodes_plan = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT node_id, parent_id, body_sexpr, content_hash FROM contextdb_nodes WHERE context_id = ? AND parent_id IN (?, ?, ?) ORDER BY parent_id, order_key, node_id",
+    )
+    .bind("ctx-1")
+    .bind("morphz/frames")
+    .bind("morphz/relations")
+    .bind("morphz/retiring")
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("detail"))
+    .collect::<Vec<_>>();
+    assert!(
+        nodes_plan
+            .iter()
+            .any(|detail| detail.contains("SEARCH contextdb_nodes USING INDEX idx_contextdb_nodes_parent")),
+        "frame graph query must use idx_contextdb_nodes_parent: {nodes_plan:?}"
+    );
+
+    let retired_plan = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT node_id, body_sexpr, content_hash FROM contextdb_nodes WHERE context_id = ? AND parent_id = ? AND node_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind("ctx-1")
+    .bind("morphz/retired")
+    .bind("[\"morphz/retired/a\"]")
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("detail"))
+    .collect::<Vec<_>>();
+    assert!(
+        retired_plan
+            .iter()
+            .any(|detail| detail.contains("SEARCH contextdb_nodes USING")),
+        "retired frame point lookup must use primary index: {retired_plan:?}"
+    );
+}

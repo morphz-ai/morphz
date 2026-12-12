@@ -15,9 +15,9 @@ use crate::context_ast::{
     native_mind_state_hash_from_roots, ContextAstHead,
 };
 use crate::context_store::{
-    context_state_commitment, relation_logical_id, ContextCollection, ContextMutationPlan,
-    ContextNodeValue, ContextStateCommitment, ContextStateHead, ContextStateMutation,
-    ContextStateRecord,
+    context_state_commitment, relation_logical_id, ContextCollection, ContextFrameGraphRecord,
+    ContextMutationPlan, ContextNodeValue, ContextStateCommitment, ContextStateHead,
+    ContextStateMutation, ContextStateRecord,
 };
 use crate::orchestrator::context::{mind_state_hash, MindState};
 use chrono::{DateTime, Utc};
@@ -643,6 +643,86 @@ impl ContextDbRuntimeAdapter {
             .transpose()
     }
 
+    pub(crate) async fn load_context_state_head(
+        &self,
+        context_id: &str,
+    ) -> ContextDbResult<Option<ContextStateHead>> {
+        let row = sqlx::query(
+            r#"SELECT context_id, revision, state_hash, head_event_id, updated_at
+               FROM contextdb_runtime_heads
+               WHERE context_id = ?"#,
+        )
+        .bind(context_id)
+        .fetch_optional(self.db.pool())
+        .await?;
+        row.as_ref().map(parse_runtime_head_row).transpose()
+    }
+
+    pub(crate) async fn load_context_frame_graph_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        context_id: &str,
+    ) -> ContextDbResult<Option<ContextFrameGraphRecord>> {
+        let head_row = sqlx::query(
+            r#"SELECT context_id, revision, state_hash, head_event_id, updated_at
+               FROM contextdb_runtime_heads
+               WHERE context_id = ?"#,
+        )
+        .bind(context_id)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        let Some(head_row) = head_row else {
+            return Ok(None);
+        };
+        let head = parse_runtime_head_row(&head_row)?;
+
+        let collection_rows = sqlx::query_as::<_, (String, String, String, String)>(
+            r#"SELECT node_id, parent_id, body_sexpr, content_hash
+               FROM contextdb_nodes
+               WHERE context_id = ? AND parent_id IN (?, ?, ?)
+               ORDER BY parent_id, order_key, node_id"#,
+        )
+        .bind(context_id)
+        .bind(FRAMES_NODE_ID)
+        .bind(RELATIONS_NODE_ID)
+        .bind(RETIRING_NODE_ID)
+        .fetch_all(&mut **transaction)
+        .await?;
+
+        let (frames, relations, retiring) = decode_frame_graph_collections(context_id, collection_rows)?;
+        let mut retired_frame_ids = BTreeSet::new();
+        if !frames.is_empty() {
+            let mut retired_node_ids = Vec::with_capacity(frames.len());
+            for frame in &frames {
+                retired_node_ids.push(runtime_node_id(ContextCollection::Retired, &frame.id)?);
+            }
+            for chunk in retired_node_ids.chunks(500) {
+                let retired_rows = sqlx::query_as::<_, (String, String, String)>(
+                    r#"SELECT node_id, body_sexpr, content_hash
+                       FROM contextdb_nodes
+                       WHERE context_id = ? AND parent_id = ?
+                         AND node_id IN (SELECT value FROM json_each(?))"#,
+                )
+                .bind(context_id)
+                .bind(RETIRED_NODE_ID)
+                .bind(serde_json::to_string(chunk)?)
+                .fetch_all(&mut **transaction)
+                .await?;
+                collect_verified_retired_frame_ids(context_id, retired_rows, &mut retired_frame_ids)?;
+            }
+        }
+
+        Ok(Some(ContextFrameGraphRecord {
+            context_id: head.context_id,
+            revision: head.revision,
+            state_hash: head.state_hash,
+            frames,
+            relations,
+            retiring,
+            retired_frame_ids,
+        }))
+    }
+
     pub(crate) async fn load_context_state_heads_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Sqlite>,
@@ -660,20 +740,8 @@ impl ContextDbRuntimeAdapter {
         .fetch_all(&mut **transaction)
         .await?;
         let mut heads = rows
-            .into_iter()
-            .map(|row| {
-                Ok(ContextStateHead {
-                    context_id: row.get("context_id"),
-                    revision: u64::try_from(row.get::<i64, _>("revision")).map_err(|_| {
-                        ContextDbError::Corrupt("invalid Runtime Context revision".to_string())
-                    })?,
-                    state_hash: row.get("state_hash"),
-                    head_event_id: row.get("head_event_id"),
-                    updated_at: DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))
-                        .map_err(|error| ContextDbError::Corrupt(error.to_string()))?
-                        .with_timezone(&Utc),
-                })
-            })
+            .iter()
+            .map(parse_runtime_head_row)
             .collect::<ContextDbResult<Vec<_>>>()?;
         heads.sort_by(|left, right| {
             right
@@ -2967,6 +3035,133 @@ fn decode_runtime_children(
 
 fn canonical_mind_state_hash(state: &MindState) -> ContextDbResult<String> {
     mind_state_hash(state).map_err(ContextDbError::Invalid)
+}
+
+fn parse_runtime_head_row(row: &sqlx::sqlite::SqliteRow) -> ContextDbResult<ContextStateHead> {
+    Ok(ContextStateHead {
+        context_id: row.get("context_id"),
+        revision: u64::try_from(row.get::<i64, _>("revision"))
+            .map_err(|_| ContextDbError::Corrupt("invalid Runtime Context revision".to_string()))?,
+        state_hash: row.get("state_hash"),
+        head_event_id: row.get("head_event_id"),
+        updated_at: DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))
+            .map_err(|error| ContextDbError::Corrupt(error.to_string()))?
+            .with_timezone(&Utc),
+    })
+}
+
+fn verify_frame_graph_content_hash(
+    context_id: &str,
+    node_id: &str,
+    body_sexpr: &str,
+    expected_hash: &str,
+) -> ContextDbResult<()> {
+    let actual_hash = format!("{:x}", Sha256::digest(body_sexpr.as_bytes()));
+    if actual_hash != expected_hash {
+        return Err(ContextDbError::Corrupt(format!(
+            "Runtime Context '{context_id}' Node '{node_id}' content hash is invalid"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_frame_graph_collections(
+    context_id: &str,
+    rows: Vec<(String, String, String, String)>,
+) -> ContextDbResult<(
+    Vec<crate::context_state::ContextFrame>,
+    Vec<crate::context_state::ContextRelation>,
+    BTreeMap<String, crate::context_state::FrameRetirement>,
+)> {
+    let mut frame_rows = Vec::new();
+    let mut relation_rows = Vec::new();
+    let mut retiring_rows = Vec::new();
+    for (node_id, parent_id, body_sexpr, content_hash) in rows {
+        match parent_id.as_str() {
+            FRAMES_NODE_ID => frame_rows.push((node_id, body_sexpr, content_hash)),
+            RELATIONS_NODE_ID => relation_rows.push((node_id, body_sexpr, content_hash)),
+            RETIRING_NODE_ID => retiring_rows.push((node_id, body_sexpr, content_hash)),
+            other => {
+                return Err(ContextDbError::Corrupt(format!(
+                    "Frame graph query for Context '{context_id}' returned unexpected parent '{other}'"
+                )));
+            }
+        }
+    }
+
+    let decode_batch = |batch: Vec<(String, String, String)>, collection: ContextCollection| {
+        batch
+            .into_par_iter()
+            .map(|(node_id, body_sexpr, content_hash)| {
+                verify_frame_graph_content_hash(context_id, &node_id, &body_sexpr, &content_hash)?;
+                let value =
+                    decode_context_value(&body_sexpr, collection).map_err(ContextDbError::Corrupt)?;
+                let expected = runtime_node_id(collection, &value.logical_id())?;
+                if node_id != expected {
+                    return Err(ContextDbError::Corrupt(format!(
+                        "Runtime record '{}' has Node identity '{node_id}', expected '{expected}'",
+                        collection.as_str()
+                    )));
+                }
+                Ok(value)
+            })
+            .collect::<ContextDbResult<Vec<ContextNodeValue>>>()
+    };
+
+    let frames = decode_batch(frame_rows, ContextCollection::Frame)?
+        .into_iter()
+        .map(|value| match value {
+            ContextNodeValue::Frame(frame) => Ok(frame),
+            _ => Err(ContextDbError::Corrupt(
+                "Frame collection decoded a non-Frame value".to_string(),
+            )),
+        })
+        .collect::<ContextDbResult<Vec<_>>>()?;
+
+    let relations = decode_batch(relation_rows, ContextCollection::Relation)?
+        .into_iter()
+        .map(|value| match value {
+            ContextNodeValue::Relation(relation) => Ok(relation),
+            _ => Err(ContextDbError::Corrupt(
+                "Relation collection decoded a non-Relation value".to_string(),
+            )),
+        })
+        .collect::<ContextDbResult<Vec<_>>>()?;
+
+    let mut retiring = BTreeMap::new();
+    for value in decode_batch(retiring_rows, ContextCollection::Retiring)? {
+        let ContextNodeValue::Retiring(entry) = value else {
+            return Err(ContextDbError::Corrupt(
+                "Retiring collection decoded another value".to_string(),
+            ));
+        };
+        if retiring.insert(entry.frame_id.clone(), entry).is_some() {
+            return Err(ContextDbError::Corrupt(
+                "duplicate retiring Frame identity".to_string(),
+            ));
+        }
+    }
+
+    Ok((frames, relations, retiring))
+}
+
+pub(crate) fn collect_verified_retired_frame_ids(
+    context_id: &str,
+    rows: Vec<(String, String, String)>,
+    out: &mut BTreeSet<String>,
+) -> ContextDbResult<()> {
+    for (node_id, body_sexpr, content_hash) in rows {
+        verify_frame_graph_content_hash(context_id, &node_id, &body_sexpr, &content_hash)?;
+        let frame_id = decode_retired_event_id(&body_sexpr)?;
+        let expected = runtime_node_id(ContextCollection::Retired, &frame_id)?;
+        if node_id != expected {
+            return Err(ContextDbError::Corrupt(format!(
+                "Runtime record 'retired' has Node identity '{node_id}', expected '{expected}'"
+            )));
+        }
+        out.insert(frame_id);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

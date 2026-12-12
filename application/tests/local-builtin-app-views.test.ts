@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   browserApplication,
+  cognitionApplication,
   monitorApplication,
   objectsApplication,
   readerApplication,
@@ -50,13 +51,14 @@ function withMockLocalStorage(fn: (storage: Map<string, string>) => void) {
   }
 }
 
-test("isBuiltinViewApplication recognizes all 7 builtin apps and rejects others", () => {
+test("isBuiltinViewApplication recognizes all 8 builtin apps and rejects others", () => {
   for (const app of [
     objectsApplication,
     browserApplication,
     writingApplication,
     terminalApplication,
     monitorApplication,
+    cognitionApplication,
     readerApplication,
     scriptStudioApplication,
   ]) {

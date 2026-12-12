@@ -3846,6 +3846,7 @@ async fn recall_context_frame(
             direction,
             include_bodies: !switch_enabled(invocation, "no-bodies")?,
             include_events: switch_enabled(invocation, "include-events")?,
+            frames_only: false,
             max_nodes,
             cursor: option_value(invocation, "cursor").map(ToOwned::to_owned),
             view_manifest: None,

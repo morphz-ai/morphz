@@ -256,7 +256,7 @@ impl ContextEngine {
         let active_window_seconds =
             i64::try_from(self.config.session_working_set.active_window.as_secs())
                 .unwrap_or(i64::MAX);
-        let mut resident_mind_state = self.resident_context_state(context_id);
+        let mut resident_mind_entry = self.resident_context_state_entry(context_id);
         // Coalesce only the first full-state load for a Context. Without this
         // short critical section, a burst arriving immediately after process
         // startup can make every Activation observe an empty resident cache
@@ -269,13 +269,13 @@ impl ContextEngine {
         // initial publication. The guard is deliberately released before
         // retirement finalization and the rest of Context construction; normal
         // parallel model evaluation remains concurrent.
-        let cold_state_guard = if include_working_set && resident_mind_state.is_none() {
+        let cold_state_guard = if include_working_set && resident_mind_entry.is_none() {
             Some(self.lock_context(context_id).await)
         } else {
             None
         };
         if cold_state_guard.is_some() {
-            resident_mind_state = self.resident_context_state(context_id);
+            resident_mind_entry = self.resident_context_state_entry(context_id);
         }
         let directory_request = ContextRuntimeDirectoryRequest {
             context_id: context_id.to_string(),
@@ -286,7 +286,9 @@ impl ContextEngine {
             // as compact control metadata, but that exception must itself be
             // bounded rather than reintroducing an unbounded Session registry.
             max_metadata_sessions: self.config.session_working_set.max_sessions,
-            known_context_state_revision: resident_mind_state.as_ref().map(|state| state.version),
+            known_context_state_revision: resident_mind_entry
+                .as_ref()
+                .map(|entry| entry.state.version),
             // Principal/tenant visibility is an explicit Store predicate. The
             // current product policy shares all Sessions mounted to the
             // Context; a future caller can supply Runtime-verified Principals
@@ -316,19 +318,21 @@ impl ContextEngine {
             Some(snapshot) => self.resolve_directory_context_state(
                 context_id,
                 snapshot,
-                resident_mind_state.as_ref(),
+                resident_mind_entry.as_ref(),
             )?,
-            None if !include_working_set => resident_mind_state.take(),
+            None if !include_working_set => resident_mind_entry.take().map(|entry| entry.state),
             None => None,
         };
         if include_working_set {
-            resident_mind_state = directory_mind_state.clone();
+            resident_mind_entry = self
+                .resident_context_state_entry(context_id)
+                .or(resident_mind_entry);
         }
         drop(cold_state_guard);
         let initial_retirement_state = directory_snapshot
             .as_ref()
             .zip(directory_mind_state.as_ref())
-            .map(|(snapshot, state)| (snapshot.cognitive_clock.clone(), state.clone()));
+            .map(|(snapshot, state)| (snapshot.cognitive_clock.clone(), Arc::clone(state)));
         let finalized_retirements = self
             .finalize_due_frame_retirements(context_id, active_session_id, initial_retirement_state)
             .await?;
@@ -350,16 +354,16 @@ impl ContextEngine {
                 // request still carries the older revision, so a changed Store
                 // head returns its full payload; an unchanged head can safely
                 // reuse either resident copy.
-                resident_mind_state = self
-                    .resident_context_state(context_id)
-                    .or(resident_mind_state);
+                resident_mind_entry = self
+                    .resident_context_state_entry(context_id)
+                    .or(resident_mind_entry);
                 directory_mind_state = directory_snapshot
                     .as_ref()
                     .map(|snapshot| {
                         self.resolve_directory_context_state(
                             context_id,
                             snapshot,
-                            resident_mind_state.as_ref(),
+                            resident_mind_entry.as_ref(),
                         )
                     })
                     .transpose()?
@@ -545,7 +549,7 @@ impl ContextEngine {
                             // atomic snapshot. The steady-state path performs only
                             // the single snapshot read above.
                             directory_mind_state =
-                                Some(self.load_current_mind(context_id, None).await?);
+                                Some(self.load_current_mind_arc(context_id, None).await?);
                             snapshot = projection_store
                                 .read_context_encoding_state_snapshot(
                                     context_id,
@@ -559,10 +563,17 @@ impl ContextEngine {
                         let event_visibility_snapshot = snapshot.event_visibility_snapshot.clone();
                         let state = match snapshot.context_state {
                             Some(record) => {
-                                let state =
-                                    Self::validate_context_state_record(context_id, record)?;
-                                self.cache_context_state(context_id, state.clone());
-                                state
+                                let (state, state_hash) =
+                                    Self::validate_context_state_record_with_hash(
+                                        context_id, record,
+                                    )?;
+                                let shared = Arc::new(state);
+                                self.cache_context_state_arc(
+                                    context_id,
+                                    Arc::clone(&shared),
+                                    Some(state_hash),
+                                );
+                                (*shared).clone()
                             }
                             None => {
                                 let head = snapshot.context_state_head.ok_or_else(|| {
@@ -585,7 +596,7 @@ impl ContextEngine {
                                     )
                                     .into());
                                 }
-                                resident.clone()
+                                (**resident).clone()
                             }
                         };
                         (
@@ -1537,7 +1548,7 @@ impl ContextEngine {
         &self,
         context_id: &str,
         acting_session_id: &str,
-        mut initial: Option<(ContextCognitiveClock, MindState)>,
+        mut initial: Option<(ContextCognitiveClock, Arc<MindState>)>,
     ) -> Result<bool, DynError> {
         let Some(clock_store) = &self.cognitive_clock_store else {
             return Ok(false);
@@ -1550,13 +1561,13 @@ impl ContextEngine {
                     Some(snapshot) => snapshot,
                     None => (
                         clock_store.get_context_cognitive_clock(context_id).await?,
-                        self.load_current_mind(context_id, None).await?,
+                        self.load_current_mind_arc(context_id, None).await?,
                     ),
                 }
             } else {
                 (
                     clock_store.get_context_cognitive_clock(context_id).await?,
-                    self.load_current_mind(context_id, None).await?,
+                    self.load_current_mind_arc(context_id, None).await?,
                 )
             };
             let due = state

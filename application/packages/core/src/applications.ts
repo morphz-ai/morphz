@@ -27,6 +27,7 @@ export const applicationManifestSchema = z
       "film",
       "terminal",
       "activity",
+      "cognition",
     ]),
     iconImage: z
       .string()
@@ -49,6 +50,7 @@ export const applicationManifestSchema = z
             "terminal",
             "writing",
             "monitor",
+            "cognition",
           ]),
           presentation: z.enum(["workspace", "immersive"]).optional(),
         })
@@ -174,6 +176,7 @@ const terminalViewStateSchema = z
 const monitorViewStateSchema = z
   .object({ tab: z.enum(["processes", "context", "tokens"]).optional() })
   .strict();
+const cognitionViewStateSchema = z.object({}).strict();
 
 /** Discovery exposes the actual navigation fields rather than an opaque
  * dictionary. Per-app validation below still rejects cross-domain state. */
@@ -182,6 +185,7 @@ export const applicationNavigationStateSchema = z.union([
   builtinViewStateSchema,
   terminalViewStateSchema,
   monitorViewStateSchema,
+  cognitionViewStateSchema,
   externalViewStateSchema,
 ]);
 
@@ -195,13 +199,15 @@ export function parseApplicationViewState(appId: string, value: unknown) {
       ? terminalViewStateSchema
       : appId === "morphz.monitor"
         ? monitorViewStateSchema
-        : appId === "morphz.script-studio"
-          ? builtinViewStateSchema
-          : appId === "morphz.reader"
-            ? readerViewStateSchema
-            : appId.startsWith("morphz.")
-              ? nonScriptBuiltinViewStateSchema
-              : externalViewStateSchema;
+        : appId === "morphz.cognition"
+          ? cognitionViewStateSchema
+          : appId === "morphz.script-studio"
+            ? builtinViewStateSchema
+            : appId === "morphz.reader"
+              ? readerViewStateSchema
+              : appId.startsWith("morphz.")
+                ? nonScriptBuiltinViewStateSchema
+                : externalViewStateSchema;
   return schema.parse(bounded);
 }
 export const applicationInstanceSchema = z
@@ -276,6 +282,18 @@ export const monitorApplication: ApplicationManifest = {
   permissions: [],
   harness: null,
   ui: { type: "builtin", view: "monitor", presentation: "workspace" },
+};
+
+export const cognitionApplication: ApplicationManifest = {
+  format: applicationManifestFormat,
+  id: "morphz.cognition",
+  version: "1.0.0",
+  title: "认知",
+  description: "探索当前活跃的认知图谱、演化脉络与沉淀召回。",
+  icon: "cognition",
+  permissions: [],
+  harness: null,
+  ui: { type: "builtin", view: "cognition", presentation: "workspace" },
 };
 
 export const readerApplication: ApplicationManifest = {

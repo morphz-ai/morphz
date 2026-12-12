@@ -1155,3 +1155,85 @@ async fn batch2_equivalence_query_plan_and_byte_bounded_migrations_preserve_comp
             .unwrap();
     assert!(applied_term);
 }
+
+#[tokio::test]
+async fn idx_events_main_conversation_rebuilds_when_topic_predicate_is_stale() {
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("stale-conv-idx.sqlite");
+    let db_str = db_path.to_str().unwrap();
+
+    // Initialize store once, then downgrade idx_events_main_conversation to an older
+    // subset of topics without 'runtime/dialogue_interrupted'.
+    let store = SqliteStore::new(db_str).await.unwrap();
+    {
+        let mut conn = store.pool.acquire().await.unwrap();
+        sqlx::query("DROP INDEX IF EXISTS idx_events_main_conversation")
+            .persistent(false)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let stale_topics = crate::sdk::conversation_event_topics()
+            .iter()
+            .filter(|&&topic| topic != "runtime/dialogue_interrupted")
+            .map(|topic| format!("'{topic}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        sqlx::query(&format!(
+            "CREATE INDEX idx_events_main_conversation ON events(session_id) WHERE main_presentation = 1 AND topic IN ({stale_topics})"
+        ))
+        .persistent(false)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+    store.pool.close().await;
+
+    // Reopen SqliteStore: migration must detect predicate drift and rebuild the index.
+    let reopened = SqliteStore::new(db_str).await.unwrap();
+    let idx_sql: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_main_conversation'",
+    )
+    .fetch_one(&reopened.pool)
+    .await
+    .unwrap();
+    assert!(
+        idx_sql.contains("'runtime/dialogue_interrupted'"),
+        "expected rebuilt idx_events_main_conversation to include runtime/dialogue_interrupted, got: {idx_sql}"
+    );
+
+    sqlx::query(
+        "INSERT INTO events (id, timestamp, actor, type, topic, context_id, session_id, payload, main_presentation) VALUES ('evt-conv-1', '2026-12-12T03:00:00Z', 'human', 'message', 'chat/user_message', 'ctx-1', 'sess-stale-idx', '{\"text\":\"hi\"}', 1)",
+    )
+    .execute(&reopened.pool)
+    .await
+    .unwrap();
+
+    let rows = reopened
+        .query(crate::memory::QueryFilter {
+            session_id: Some("sess-stale-idx".into()),
+            main_conversation_only: true,
+            latest_k: Some(10),
+            ..Default::default()
+        })
+        .await
+        .expect("query with main_conversation_only must succeed after index upgrade");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "evt-conv-1");
+
+    let all_topics = crate::sdk::conversation_event_topics()
+        .iter()
+        .map(|topic| format!("'{topic}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&format!(
+        "EXPLAIN QUERY PLAN SELECT rowid, id FROM events INDEXED BY idx_events_main_conversation WHERE main_presentation = 1 AND topic IN ({all_topics}) AND session_id = 'sess-stale-idx' ORDER BY rowid DESC LIMIT 10"
+    ))
+    .fetch_all(&reopened.pool)
+    .await
+    .unwrap();
+    assert!(
+        plan.iter()
+            .any(|(_, _, _, detail)| detail.contains("idx_events_main_conversation")),
+        "expected query plan to use idx_events_main_conversation, got: {plan:?}"
+    );
+}

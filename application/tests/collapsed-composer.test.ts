@@ -432,3 +432,25 @@ test("real collapsed button keeps keyboard/expand action, escaped text, unread s
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /⌘J/);
 });
+
+test("collapsed entry prefers verified tool intent when a live tool call is running", () => {
+  const f = facts();
+  f.runtime.deliveries = [delivery()];
+  f.messages = [
+    message({
+      kind: "tool",
+      text: "",
+      streaming: true,
+      tool: {
+        name: "exec",
+        arguments: '{"command":"ls"}',
+        status: "running",
+        intent: "核对高清主图的打包路径。",
+      },
+    }),
+  ];
+  const state = collapsedComposerState(f);
+  assert.equal(state.kind, "running");
+  assert.equal(state.label, "执行中");
+  assert.equal(state.detail, "核对高清主图的打包路径。");
+});

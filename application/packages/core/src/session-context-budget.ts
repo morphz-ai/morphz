@@ -36,11 +36,20 @@ export const sessionContextBudgetSnapshotSchema = z.object({
   canUpdate: z.boolean(),
   usage: sessionContextUsageSchema.nullable(),
 });
+export const sessionContextBudgetReadSchema = sessionEvaluationScopeSchema
+  .extend({
+    model: z.string().trim().min(1).max(256).nullish(),
+  })
+  .strict();
+export type SessionContextBudgetRead = z.infer<
+  typeof sessionContextBudgetReadSchema
+>;
 export const sessionContextBudgetUpdateSchema = sessionEvaluationScopeSchema
   .extend({
     requestedTokens: tokens.nullable(),
     expectedRevision: z.number().int().nonnegative().safe(),
     expectedModel: z.string().min(1).max(256),
+    model: z.string().trim().min(1).max(256).nullish(),
   })
   .strict();
 export type SessionContextBudgetUpdate = z.infer<

@@ -454,7 +454,52 @@ macro_rules! lane_migration {
             // 4. Create tables and indexes idempotently.
             let topics = crate::sdk::conversation_event_topics().iter().map(|topic| format!("'{topic}'")).collect::<Vec<_>>().join(",");
             let keys = if $sqlite { "session_id" } else { "session_id,sequence" };
-            sqlx::query(&format!("CREATE INDEX IF NOT EXISTS idx_events_main_conversation ON events({keys}) WHERE main_presentation = 1 AND topic IN ({topics})")).execute(pool).await?;
+            let expected_conv_index_sql = format!(
+                "CREATE INDEX idx_events_main_conversation ON events({keys}) WHERE main_presentation = 1 AND topic IN ({topics})"
+            );
+            {
+                let mut conv_idx_conn = pool.acquire().await?;
+                if $sqlite {
+                    let existing_conv_index_sql: Option<String> = sqlx::query_scalar(
+                        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_main_conversation'",
+                    )
+                    .persistent(false)
+                    .fetch_optional(&mut *conv_idx_conn)
+                    .await?
+                    .flatten();
+                    if let Some(existing) = existing_conv_index_sql {
+                        if existing.trim() != expected_conv_index_sql {
+                            sqlx::query("DROP INDEX IF EXISTS idx_events_main_conversation")
+                                .persistent(false)
+                                .execute(&mut *conv_idx_conn)
+                                .await?;
+                        }
+                    }
+                } else {
+                    let existing_conv_index_def: Option<String> = sqlx::query_scalar(
+                        "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'events' AND indexname = 'idx_events_main_conversation'",
+                    )
+                    .persistent(false)
+                    .fetch_optional(&mut *conv_idx_conn)
+                    .await?
+                    .flatten();
+                    if let Some(def) = existing_conv_index_def {
+                        if !crate::sdk::conversation_event_topics()
+                            .iter()
+                            .all(|topic| def.contains(&format!("'{topic}'")))
+                        {
+                            sqlx::query("DROP INDEX IF EXISTS idx_events_main_conversation")
+                                .persistent(false)
+                                .execute(&mut *conv_idx_conn)
+                                .await?;
+                        }
+                    }
+                }
+                sqlx::query(&format!("CREATE INDEX IF NOT EXISTS idx_events_main_conversation ON events({keys}) WHERE main_presentation = 1 AND topic IN ({topics})"))
+                    .persistent(false)
+                    .execute(&mut *conv_idx_conn)
+                    .await?;
+            }
             let keys = if $sqlite { "session_id,lane_id" } else { "session_id,lane_id,sequence" };
             sqlx::query(&format!("CREATE INDEX IF NOT EXISTS idx_events_lane_page ON events({keys}) WHERE lane_id IS NOT NULL")).execute(pool).await?;
             let keys = if $sqlite { "session_id" } else { "session_id,sequence" };

@@ -7,6 +7,7 @@ import {
 } from "../apps/web/src/application-dock-model.js";
 import {
   browserApplication,
+  cognitionApplication,
   monitorApplication,
   terminalApplication,
   readerApplication,
@@ -78,6 +79,7 @@ test("Dock目录保留真实内置应用，安装包只匹配当前身份", () =
       writingApplication,
       terminalApplication,
       monitorApplication,
+      cognitionApplication,
       installed("test.mine"),
     ].map(applicationKey),
   );
@@ -178,6 +180,12 @@ test("内置目录不会被重复安装记录替代；默认pin与显式空列�
   assert.equal(
     pinnedApplications(apps).some(
       (app) => applicationKey(app) === applicationKey(monitorApplication),
+    ),
+    false,
+  );
+  assert.equal(
+    pinnedApplications(apps).some(
+      (app) => applicationKey(app) === applicationKey(cognitionApplication),
     ),
     false,
   );

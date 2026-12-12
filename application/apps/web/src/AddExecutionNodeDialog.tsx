@@ -11,7 +11,10 @@ import {
 } from "lucide-react";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
 import { copyText } from "./clipboard-text.js";
-import type { CloudSandboxStatus } from "./desktop.js";
+import type {
+  CloudSandboxStatus,
+  DesktopLocalEdgeState,
+} from "./desktop.js";
 import {
   fetchCloudSandboxStatus,
   isCloudSandboxAutoEnableSuppressed,
@@ -20,6 +23,7 @@ import {
 } from "./auto-sandbox-policy.js";
 import {
   type EdgePairingResult,
+  buildLocalServerUrlPreview,
   formatPairingCountdown,
   resolveEdgePairingCommands,
 } from "./edge-pairing-commands.js";
@@ -343,29 +347,57 @@ function CommandCopyBox({
   );
 }
 
+async function requestLocalEdgePairing(options: {
+  expires_in_seconds: number;
+  serverUrl?: string;
+}): Promise<EdgePairingResult> {
+  const localEdgeBridge = window.morphzDesktop?.localEdge;
+  if (!localEdgeBridge?.createPairing) {
+    throw new Error("当前环境不支持添加本机执行节点，请更新桌面端后重试。");
+  }
+  return localEdgeBridge.createPairing(options);
+}
+
 export function AddExecutionNodeDialog({
   open,
+  mode = "cloud",
   initialTab = "device",
   onClose,
   onNodeChanged,
 }: {
   open: boolean;
+  mode?: "cloud" | "local";
   initialTab?: "device" | "sandbox";
   onClose(): void;
   onNodeChanged?(): void;
 }) {
+  const isLocalMode = mode === "local";
   const titleId = useId();
-  const [tab, setTab] = useState<"device" | "sandbox">(initialTab);
+  const [tab, setTab] = useState<"device" | "sandbox">(
+    isLocalMode ? "device" : initialTab,
+  );
   const [nodeName, setNodeName] = useState("");
   const [workspace, setWorkspace] = useState("");
+  const [localEdgeState, setLocalEdgeState] =
+    useState<DesktopLocalEdgeState | null>(null);
+  const [hostInput, setHostInput] = useState("");
+  const [hostDirty, setHostDirty] = useState(false);
+  const [hostRefreshing, setHostRefreshing] = useState(false);
   const [pairing, setPairing] = useState<EdgePairingResult | null>(null);
   const [pairingLoading, setPairingLoading] = useState(false);
   const [pairingError, setPairingError] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const wasOpenRef = useRef(false);
+  const wasModeRef = useRef(mode);
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const hostInputRef = useRef(hostInput);
+  hostInputRef.current = hostInput;
+  const hostDirtyRef = useRef(hostDirty);
+  hostDirtyRef.current = hostDirty;
+  const localEdgeStateRef = useRef(localEdgeState);
+  localEdgeStateRef.current = localEdgeState;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -374,27 +406,87 @@ export function AddExecutionNodeDialog({
     };
   }, []);
 
+  useEffect(() => {
+    if (wasModeRef.current !== mode) {
+      wasModeRef.current = mode;
+      setPairing(null);
+      setPairingError("");
+      setCopiedKey(null);
+      setHostDirty(false);
+      setTab(isLocalMode ? "device" : initialTab);
+    }
+  }, [mode, isLocalMode, initialTab]);
+
+  useEffect(() => {
+    if (!open || !isLocalMode) return;
+    const localEdge = window.morphzDesktop?.localEdge;
+    if (!localEdge) return;
+    let active = true;
+    void localEdge
+      .state()
+      .then((next) => {
+        if (!active) return;
+        setLocalEdgeState(next);
+        if (!hostDirtyRef.current) {
+          setHostInput(next.selectedHost ?? "");
+        }
+      })
+      .catch(() => {});
+    const unsubscribe = localEdge.onState((next) => {
+      if (!active) return;
+      setLocalEdgeState(next);
+      if (!hostDirtyRef.current) {
+        setHostInput(next.selectedHost ?? "");
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [open, isLocalMode]);
+
   const generatePairing = useCallback(async () => {
     const seq = ++requestSeqRef.current;
     setPairingLoading(true);
     setPairingError("");
     try {
-      const result = await requestCloudEdgePairing({
-        expires_in_seconds: 600,
-      });
+      let result: EdgePairingResult;
+      if (isLocalMode) {
+        const relayPort =
+          localEdgeStateRef.current?.listeningPort ??
+          localEdgeStateRef.current?.port ??
+          undefined;
+        const rawHost = hostInputRef.current.trim();
+        const serverUrl = rawHost
+          ? buildLocalServerUrlPreview(rawHost, relayPort) || rawHost
+          : undefined;
+        result = await requestLocalEdgePairing({
+          expires_in_seconds: 600,
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      } else {
+        result = await requestCloudEdgePairing({
+          expires_in_seconds: 600,
+        });
+      }
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setPairing(result);
       setNowMs(Date.now());
       setCopiedKey(null);
     } catch (cause) {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
-      setPairingError(friendlyCloudError(cause, "生成配对命令失败。"));
+      setPairingError(
+        friendlyCloudError(
+          cause,
+          isLocalMode ? "生成本机配对命令失败。" : "生成配对命令失败。",
+        ),
+      );
     } finally {
       if (mountedRef.current && seq === requestSeqRef.current) {
         setPairingLoading(false);
       }
     }
-  }, []);
+  }, [isLocalMode]);
   const generatePairingRef = useRef(generatePairing);
   generatePairingRef.current = generatePairing;
   const pairingRef = useRef(pairing);
@@ -409,21 +501,22 @@ export function AddExecutionNodeDialog({
     }
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
-      setTab(initialTab);
+      const effectiveTab = isLocalMode ? "device" : initialTab;
+      setTab(effectiveTab);
       const now = Date.now();
       setNowMs(now);
       const current = pairingRef.current;
       const expired =
         current?.expiresAt && Date.parse(current.expiresAt) <= now;
       if (
-        initialTab === "device" &&
+        effectiveTab === "device" &&
         !pairingLoadingRef.current &&
         (!current || expired)
       ) {
         void generatePairingRef.current();
       }
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, isLocalMode]);
 
   const countdown = pairing
     ? formatPairingCountdown(pairing.expiresAt, nowMs)
@@ -451,10 +544,85 @@ export function AddExecutionNodeDialog({
 
   if (!open) return null;
 
+  const activeTab = isLocalMode ? "device" : tab;
+  const relayPort = (() => {
+    if (localEdgeState?.listeningPort ?? localEdgeState?.port) {
+      return localEdgeState.listeningPort ?? localEdgeState.port;
+    }
+    if (pairing?.serverUrl) {
+      try {
+        const parsedPort = Number(new URL(pairing.serverUrl).port);
+        if (Number.isInteger(parsedPort) && parsedPort > 0) return parsedPort;
+      } catch {}
+    }
+    return null;
+  })();
+  const trimmedHost = hostInput.trim();
+  const previewServerUrl =
+    isLocalMode && trimmedHost
+      ? buildLocalServerUrlPreview(trimmedHost, relayPort)
+      : "";
+  const hostAddressInvalid =
+    isLocalMode && Boolean(trimmedHost) && !previewServerUrl;
+  const effectivePairing =
+    isLocalMode && pairing && previewServerUrl
+      ? { ...pairing, serverUrl: previewServerUrl }
+      : pairing;
+
   const { installCommand, foregroundCommand, cliCommand } =
-    resolveEdgePairingCommands(pairing, { nodeName, workspace });
+    resolveEdgePairingCommands(effectivePairing, { nodeName, workspace });
   const primaryCommand = installCommand || cliCommand;
-  const disabledTitle = isExpired ? "配对码已过期，请重新生成" : undefined;
+  const disabledTitle = isExpired
+    ? "配对码已过期，请重新生成"
+    : hostAddressInvalid
+      ? "请输入有效的 IP、域名或完整 http(s):// 地址"
+      : undefined;
+
+  async function selectLocalHost(address: string) {
+    setHostInput(address);
+    setHostDirty(true);
+    setCopiedKey(null);
+    try {
+      const next = await window.morphzDesktop?.localEdge?.setPreferredHost(
+        address,
+      );
+      if (next && mountedRef.current) {
+        setLocalEdgeState(next);
+      }
+    } catch {}
+  }
+
+  async function persistCustomHostOnBlur() {
+    if (!isLocalMode || !hostDirty) return;
+    if (hostAddressInvalid) return;
+    try {
+      const next = await window.morphzDesktop?.localEdge?.setPreferredHost(
+        trimmedHost || null,
+      );
+      if (next && mountedRef.current) {
+        setLocalEdgeState(next);
+      }
+    } catch {}
+  }
+
+  async function refreshLocalHosts() {
+    const localEdge = window.morphzDesktop?.localEdge;
+    if (!localEdge || hostRefreshing) return;
+    setHostRefreshing(true);
+    try {
+      const next = await localEdge.refreshHosts();
+      if (mountedRef.current) {
+        setLocalEdgeState(next);
+        if (!hostDirty) {
+          setHostInput(next.selectedHost ?? "");
+        }
+      }
+    } catch {} finally {
+      if (mountedRef.current) {
+        setHostRefreshing(false);
+      }
+    }
+  }
 
   return (
     <Dialog
@@ -469,52 +637,138 @@ export function AddExecutionNodeDialog({
       </DialogHeader>
 
       <DialogBody className="space-y-4">
-        <TabsList
-          className="inline-flex w-fit rounded-lg border border-border bg-muted/40 p-1"
-          aria-label="执行节点类型"
-        >
-          <TabsTrigger
-            unstyled
-            active={tab === "device"}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              tab === "device"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => {
-              setTab("device");
-              const now = Date.now();
-              setNowMs(now);
-              const expired =
-                pairing?.expiresAt && Date.parse(pairing.expiresAt) <= now;
-              if (!pairingLoading && (!pairing || expired)) {
-                void generatePairing();
-              }
-            }}
+        {!isLocalMode && (
+          <TabsList
+            className="inline-flex w-fit rounded-lg border border-border bg-muted/40 p-1"
+            aria-label="执行节点类型"
           >
-            <Laptop size={14} aria-hidden="true" />
-            我的电脑
-          </TabsTrigger>
-          <TabsTrigger
-            unstyled
-            active={tab === "sandbox"}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              tab === "sandbox"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setTab("sandbox")}
-          >
-            <Cloud size={14} aria-hidden="true" />
-            云端沙盒
-          </TabsTrigger>
-        </TabsList>
+            <TabsTrigger
+              unstyled
+              active={activeTab === "device"}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === "device"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => {
+                setTab("device");
+                const now = Date.now();
+                setNowMs(now);
+                const expired =
+                  pairing?.expiresAt && Date.parse(pairing.expiresAt) <= now;
+                if (!pairingLoading && (!pairing || expired)) {
+                  void generatePairing();
+                }
+              }}
+            >
+              <Laptop size={14} aria-hidden="true" />
+              我的电脑
+            </TabsTrigger>
+            <TabsTrigger
+              unstyled
+              active={activeTab === "sandbox"}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === "sandbox"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => setTab("sandbox")}
+            >
+              <Cloud size={14} aria-hidden="true" />
+              云端沙盒
+            </TabsTrigger>
+          </TabsList>
+        )}
 
-        {tab === "device" ? (
+        {activeTab === "device" ? (
           <div className="space-y-3">
             <p className="text-xs leading-relaxed text-muted-foreground">
-              在 Mac 或 Linux 电脑的终端运行下方命令，即可将这台电脑接入 Morphz。安装后默认在后台运行并随开机启动。
+              {isLocalMode
+                ? "在另一台 Mac 或 Linux 电脑的终端运行下方命令，即可将其连接到当前电脑作为执行节点。请确保两台设备网络互通（如同一局域网、Tailscale 或 VPN）。"
+                : "在 Mac 或 Linux 电脑的终端运行下方命令，即可将这台电脑接入 Morphz。安装后默认在后台运行并随开机启动。"}
             </p>
+
+            {isLocalMode && (
+              <div className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      本机接入地址
+                    </span>
+                    <Badge
+                      variant={localEdgeState?.running ? "accent" : "outline"}
+                    >
+                      {localEdgeState?.running && localEdgeState.listeningPort
+                        ? `监听中 :${localEdgeState.listeningPort}`
+                        : "生成时自动开启"}
+                    </Badge>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={hostRefreshing}
+                    onClick={() => void refreshLocalHosts()}
+                  >
+                    <RefreshCw
+                      size={12}
+                      className={hostRefreshing ? "animate-spin mr-1" : "mr-1"}
+                      aria-hidden="true"
+                    />
+                    刷新地址
+                  </Button>
+                </div>
+
+                {localEdgeState && localEdgeState.hosts.length > 0 && (
+                  <div
+                    className="flex flex-wrap gap-1.5"
+                    role="group"
+                    aria-label="检测到的本机地址"
+                  >
+                    {localEdgeState.hosts.map((host) => {
+                      const activeHost = trimmedHost === host.address;
+                      return (
+                        <Button
+                          key={host.address}
+                          type="button"
+                          size="xs"
+                          variant={activeHost ? "secondary" : "outline"}
+                          onClick={() => void selectLocalHost(host.address)}
+                        >
+                          {host.label} ({host.address})
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <Input
+                    aria-label="本机接入地址"
+                    value={hostInput}
+                    maxLength={256}
+                    placeholder="输入局域网 IP、Tailscale IP 或完整 http(s):// 地址"
+                    onChange={(e) => {
+                      setHostInput(e.target.value);
+                      setHostDirty(true);
+                      setCopiedKey(null);
+                    }}
+                    onBlur={() => void persistCustomHostOnBlur()}
+                  />
+                  {hostAddressInvalid ? (
+                    <FieldError>
+                      请输入有效的 IP、域名或完整 http(s):// 地址
+                    </FieldError>
+                  ) : (
+                    previewServerUrl && (
+                      <div className="font-mono text-[11px] text-muted-foreground break-all">
+                        节点将连接：{previewServerUrl}
+                      </div>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <label className="space-y-1 text-xs">
@@ -587,9 +841,11 @@ export function AddExecutionNodeDialog({
                   command={primaryCommand}
                   copyId="install"
                   copiedKey={copiedKey}
-                  disabled={pairingLoading || isExpired}
+                  disabled={
+                    pairingLoading || isExpired || hostAddressInvalid
+                  }
                   disabledTitle={disabledTitle}
-                  dimmed={isExpired}
+                  dimmed={isExpired || hostAddressInvalid}
                   onCopy={(k, t) => void handleCopy(k, t)}
                 />
                 {countdown && (
@@ -639,9 +895,11 @@ export function AddExecutionNodeDialog({
                       command={foregroundCommand}
                       copyId="foreground"
                       copiedKey={copiedKey}
-                      disabled={pairingLoading || isExpired}
+                      disabled={
+                        pairingLoading || isExpired || hostAddressInvalid
+                      }
                       disabledTitle={disabledTitle}
-                      dimmed={isExpired}
+                      dimmed={isExpired || hostAddressInvalid}
                       onCopy={(k, t) => void handleCopy(k, t)}
                     />
                   )}
@@ -651,9 +909,11 @@ export function AddExecutionNodeDialog({
                       command={cliCommand}
                       copyId="cli"
                       copiedKey={copiedKey}
-                      disabled={pairingLoading || isExpired}
+                      disabled={
+                        pairingLoading || isExpired || hostAddressInvalid
+                      }
                       disabledTitle={disabledTitle}
-                      dimmed={isExpired}
+                      dimmed={isExpired || hostAddressInvalid}
                       onCopy={(k, t) => void handleCopy(k, t)}
                     />
                   )}
@@ -688,7 +948,7 @@ export function AddExecutionNodeDialog({
         <Button size="sm" variant="ghost" onClick={onClose}>
           关闭
         </Button>
-        {tab === "device" && (
+        {activeTab === "device" && (
           <Button
             size="sm"
             variant="primary"

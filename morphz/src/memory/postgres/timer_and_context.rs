@@ -223,6 +223,20 @@ impl ContextStore for PostgresStore {
         Ok(self.context_db.load_context_state(context_id).await?)
     }
 
+    async fn get_context_state_head(
+        &self,
+        context_id: &str,
+    ) -> Result<Option<crate::context_store::ContextStateHead>, StoreError> {
+        Ok(self.context_db.load_context_state_head(context_id).await?)
+    }
+
+    async fn get_context_frame_graph(
+        &self,
+        context_id: &str,
+    ) -> Result<Option<crate::context_store::ContextFrameGraphRecord>, StoreError> {
+        Ok(self.context_db.load_context_frame_graph(context_id).await?)
+    }
+
     async fn list_context_state_summaries(
         &self,
         context_ids: &[String],

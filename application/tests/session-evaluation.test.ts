@@ -125,22 +125,26 @@ async function fixture() {
             },
           });
         }
-        const session = records.get(
-          new URL(url).searchParams.get("session_id")!,
-        );
+        const reqUrl = new URL(url);
+        const session = records.get(reqUrl.searchParams.get("session_id")!);
         if (!session) return Response.json({}, { status: 404 });
+        const effectiveModel =
+          reqUrl.searchParams.get("model") ||
+          session.model_alias ||
+          "isolated-model";
+        const isAlternate = effectiveModel === "alternate-model";
         return Response.json({
           context_id: session.context_id,
           effective_hard_token_limit: Math.min(
-            requestedBudget ?? 131072,
-            131072,
+            requestedBudget ?? (isAlternate ? 229376 : 131072),
+            isAlternate ? 229376 : 131072,
           ),
           physical_context_window_tokens: 262144,
-          max_output_tokens: 131072,
-          model: session.model_alias ?? "isolated-model",
+          max_output_tokens: isAlternate ? 32768 : 131072,
+          model: effectiveModel,
           capacity_source: "provider-route-model-config",
           requested_hard_token_limit: requestedBudget,
-          physical_prompt_token_limit: 131072,
+          physical_prompt_token_limit: isAlternate ? 229376 : 131072,
           token_budget_revision: budgetRevision,
         });
       }
@@ -171,6 +175,25 @@ async function fixture() {
                   estimated_tokens: 104858,
                 },
                 detail: "TEST private request body must not enter capacity UI",
+              },
+            },
+            {
+              id: "TEST-pressure-alternate",
+              topic: "runtime/model_attempt_state",
+              timestamp: "2026-10-28T00:05:00Z",
+              sequence: 8,
+              payload: {
+                context_id: session.context_id,
+                session_id: sessionId,
+                context_token_budget: {
+                  model: "alternate-model",
+                },
+                pressure: {
+                  token_scope: "full-work-prompt",
+                  token_model: "alternate-model",
+                  token_accuracy: "usage-calibrated-estimate",
+                  estimated_tokens: 152562,
+                },
               },
             },
           ],
@@ -1101,6 +1124,16 @@ test("真实HTTP会话模型只读且拒绝额外scope字段，有效CSRF也不�
     );
     assert.equal(capacityUpdate.status, 403);
     assert.ok(!t.calls.some((c) => c.method === "PATCH"));
+
+    const overridden = await fetch(
+      `${origin}/api/session-context-budget?${query}&model=alternate-model`,
+    );
+    assert.equal(overridden.status, 200);
+    const overriddenJson = await overridden.json();
+    assert.equal(overriddenJson.model, "alternate-model");
+    assert.equal(overriddenJson.inputTokens, 229376);
+    assert.equal(overriddenJson.usage?.inputTokens, 152562);
+    assert.equal(overriddenJson.usage?.accuracy, "usage-calibrated-estimate");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await t.f.close();

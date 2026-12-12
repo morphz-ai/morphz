@@ -276,11 +276,13 @@ function LedSlots({ used, total }: { used: number; total: number }) {
 export function ActivityMonitor({
   client,
   projectId,
+  conversationId,
   active,
   onNotice,
 }: {
   client: WorkspaceClient;
   projectId: string;
+  conversationId?: string;
   active: boolean;
   onNotice?: (message: string) => void;
 }) {
@@ -319,7 +321,12 @@ export function ActivityMonitor({
       try {
         const result = (await applicationCall(
           "monitor.read",
-          { tab: "cockpit", projectId, limit: 25 },
+          {
+            tab: "cockpit",
+            projectId,
+            ...(conversationId ? { conversationId } : {}),
+            limit: 25,
+          },
           { signal: controller.signal },
         )) as MonitorSnapshot;
         if (seq !== reqSeqRef.current || controller.signal.aborted) return;
@@ -337,7 +344,7 @@ export function ActivityMonitor({
         }
       }
     },
-    [client.online, projectId],
+    [client.online, projectId, conversationId],
   );
 
   const loadOlderAttempts = async () => {
@@ -500,8 +507,14 @@ export function ActivityMonitor({
     [liveThreads, nowMs],
   );
   const series = useMemo(
-    () => buildOscilloscopeSeries(buckets, cockpit?.tokens.attempts ?? [], nowMs),
-    [buckets, cockpit?.tokens.attempts, nowMs],
+    () =>
+      buildOscilloscopeSeries(
+        buckets,
+        cockpit?.tokens.attempts ?? [],
+        nowMs,
+        cockpit?.tokens.recentTurns ?? [],
+      ),
+    [buckets, cockpit?.tokens.attempts, cockpit?.tokens.recentTurns, nowMs],
   );
   const scopeStillWarm = hasActiveLiveThreads || series.some((s) => s.totalTps > 0);
 
@@ -575,6 +588,32 @@ export function ActivityMonitor({
         : "ok";
 
   const activeThreadsCount = rows.filter((r) => r.tier === 1).length;
+  const activeModels = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const r of rows) {
+      if (!r.live || !r.model) continue;
+      if (seen.has(r.model)) continue;
+      seen.add(r.model);
+      out.push(r.model);
+    }
+    return out;
+  }, [rows]);
+  const headerModelLabel =
+    activeModels.length > 0
+      ? activeModels.length === 1
+        ? activeModels[0]!
+        : `${activeModels[0]} +${activeModels.length - 1}`
+      : (cockpit?.processes.model ??
+          cockpit?.context.budget.model ??
+          client.boot?.runtime.model ??
+          null);
+  const headerModelTitle =
+    activeModels.length > 0
+      ? `当前执行模型：${activeModels.join("、")}`
+      : headerModelLabel
+        ? `当前会话模型：${headerModelLabel}`
+        : undefined;
   const displayTps =
     liveTotalTps > 0
       ? liveTotalTps
@@ -595,10 +634,10 @@ export function ActivityMonitor({
           <span className="monitor-conn-badge">
             {streamConnected ? (hasActiveLiveThreads ? "并发执行中" : "实时监测中") : "连接中"}
           </span>
-          {(cockpit?.processes.model ?? client.boot?.runtime.model) && (
-            <span className="monitor-model-chip">
+          {headerModelLabel && (
+            <span className="monitor-model-chip" title={headerModelTitle}>
               <Cpu size={12} aria-hidden="true" />
-              {cockpit?.processes.model ?? client.boot?.runtime.model}
+              {headerModelLabel}
             </span>
           )}
         </div>
@@ -640,6 +679,9 @@ export function ActivityMonitor({
       {cockpit && cockpit.processes.invariantViolations.length > 0 && (
         <div className="monitor-banner is-warn" role="status">
           内核不变量告警：{cockpit.processes.invariantViolations.slice(0, 3).join("；")}
+          {cockpit.processes.invariantViolations.length > 3
+            ? ` 等共 ${cockpit.processes.invariantViolations.length} 项`
+            : ""}
         </div>
       )}
 

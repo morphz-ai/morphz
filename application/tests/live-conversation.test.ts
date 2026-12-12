@@ -1036,3 +1036,178 @@ test("持久进度替换同一尝试已显示的文字，Provider 等待不抹�
     assert.equal(p.snapshot().filter((m) => m.id === progress.id).length, 1);
   }
 });
+
+test("chat/assistant_call 仅将通过 scope 与协议校验的 intent 绑定到运行中工具，并在后续事件与后台启动后保留", () => {
+  const validBundle = (
+    overrides: Record<string, unknown> = {},
+    recordOverrides: Record<string, unknown> = {},
+  ) => ({
+    protocol: "on",
+    scope: { execution_id: "exec-1", generation: 2 },
+    records: [
+      {
+        kind: "intent",
+        call_id: "call-1",
+        effective: true,
+        protocol: "on",
+        scope: { execution_id: "exec-1", generation: 2 },
+        value: "核对高清主图的打包路径。",
+        ...recordOverrides,
+      },
+    ],
+    ...overrides,
+  });
+
+  const p = projection();
+  delta(p, "attempt-1", { kind: "started" });
+  delta(p, "attempt-1", {
+    kind: "tool_call_started",
+    index: 0,
+    id: "call-1",
+    name: "exec",
+  });
+  delta(p, "attempt-1", {
+    kind: "tool_arguments_delta",
+    index: 0,
+    delta:
+      '{"command":"pwd","_morphz":{"intent":"未校验的原始流参数不得直接采信"}}',
+  });
+  // Streaming arguments alone must never populate verified intent.
+  assert.equal(p.snapshot()[0]!.tool?.intent, undefined);
+
+  p.consume({
+    ...event("chat/assistant_call", {
+      attempt_id: "attempt-1",
+      thread_id: "exec-1",
+      thread_generation: 2,
+      response_annotations: "on",
+      tool_calls: [
+        {
+          id: "call-1",
+          function: { name: "exec", arguments: '{"command":"pwd"}' },
+        },
+      ],
+      response_annotation_bundle: validBundle(),
+    }),
+    type: "agent_call",
+  });
+  assert.equal(p.snapshot()[0]!.tool?.intent, "核对高清主图的打包路径。");
+
+  // runtime/tool_calls_selected & background execution handoff must keep the intent.
+  p.consume(
+    event("runtime/tool_calls_selected", {
+      attempt_id: "attempt-1",
+      calls: [{ id: "call-1", name: "exec", arguments: '{"command":"pwd"}' }],
+    }),
+  );
+  assert.equal(p.snapshot()[0]!.tool?.intent, "核对高清主图的打包路径。");
+
+  p.consume(
+    event("chat/tool_output", {
+      tool_call_id: "call-1",
+      tool_name: "exec",
+      execution: "background",
+      task_id: "task-1",
+      task_status: "running",
+      text: "",
+    }),
+  );
+  assert.equal(p.snapshot()[0]!.tool?.status, "running");
+  assert.equal(p.snapshot()[0]!.tool?.intent, "核对高清主图的打包路径。");
+
+  // Fail-closed guards: off protocol, wrong generation/scope, effective: false, wrong event type, or duplicate records.
+  const badCases: Array<StreamEvent> = [
+    event("chat/assistant_call", {
+      attempt_id: "a-off",
+      thread_id: "exec-1",
+      thread_generation: 2,
+      response_annotations: "off",
+      tool_calls: [{ id: "c-off", name: "exec", arguments: "{}" }],
+      response_annotation_bundle: validBundle({}, { call_id: "c-off" }),
+    }),
+    event("chat/assistant_call", {
+      attempt_id: "a-gen",
+      thread_id: "exec-1",
+      thread_generation: 2,
+      response_annotations: "on",
+      tool_calls: [{ id: "c-gen", name: "exec", arguments: "{}" }],
+      response_annotation_bundle: validBundle(
+        { scope: { execution_id: "exec-1", generation: 1 } },
+        { call_id: "c-gen" },
+      ),
+    }),
+    event("chat/assistant_call", {
+      attempt_id: "a-thread",
+      thread_id: "exec-1",
+      thread_generation: 2,
+      response_annotations: "on",
+      tool_calls: [{ id: "c-thread", name: "exec", arguments: "{}" }],
+      response_annotation_bundle: validBundle(
+        {},
+        { call_id: "c-thread", scope: { execution_id: "other", generation: 2 } },
+      ),
+    }),
+    event("chat/assistant_call", {
+      attempt_id: "a-eff",
+      thread_id: "exec-1",
+      thread_generation: 2,
+      response_annotations: "on",
+      tool_calls: [{ id: "c-eff", name: "exec", arguments: "{}" }],
+      response_annotation_bundle: validBundle(
+        {},
+        { call_id: "c-eff", effective: false },
+      ),
+    }),
+    {
+      ...event("chat/assistant_call", {
+        attempt_id: "a-type",
+        thread_id: "exec-1",
+        thread_generation: 2,
+        response_annotations: "on",
+        tool_calls: [{ id: "c-type", name: "exec", arguments: "{}" }],
+        response_annotation_bundle: validBundle({}, { call_id: "c-type" }),
+      }),
+      type: "unexpected_type",
+    },
+    event("chat/assistant_call", {
+      attempt_id: "a-dup",
+      thread_id: "exec-1",
+      thread_generation: 2,
+      response_annotations: "on",
+      tool_calls: [{ id: "c-dup", name: "exec", arguments: "{}" }],
+      response_annotation_bundle: {
+        protocol: "on",
+        scope: { execution_id: "exec-1", generation: 2 },
+        records: [
+          {
+            kind: "intent",
+            call_id: "c-dup",
+            effective: true,
+            protocol: "on",
+            scope: { execution_id: "exec-1", generation: 2 },
+            value: "第一个注解",
+          },
+          {
+            kind: "intent",
+            call_id: "c-dup",
+            effective: true,
+            protocol: "on",
+            scope: { execution_id: "exec-1", generation: 2 },
+            value: "第二个冲突注解",
+          },
+        ],
+      },
+    }),
+  ];
+  for (const bad of badCases) {
+    const bp = projection();
+    bp.consume(bad);
+    const tool = bp.snapshot().find((m) => m.kind === "tool")?.tool;
+    assert.ok(tool, `expected tool message for ${bad.payload.attempt_id}`);
+    assert.equal(
+      tool.intent,
+      undefined,
+      `expected fail-closed undefined intent for ${bad.payload.attempt_id}`,
+    );
+  }
+});

@@ -347,6 +347,13 @@ pub(crate) fn mind_state_hash_matches(
     if mind_state_hash(state)? == recorded_hash {
         return Ok(true);
     }
+    mind_state_hash_matches_legacy(state, recorded_hash)
+}
+
+pub(in crate::orchestrator::context) fn mind_state_hash_matches_legacy(
+    state: &MindState,
+    recorded_hash: &str,
+) -> Result<bool, String> {
     if mind_state_hash_legacy_json(state)? == recorded_hash {
         return Ok(true);
     }

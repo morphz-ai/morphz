@@ -954,6 +954,8 @@ pub struct FrameRecallRequest {
     pub direction: FrameRecallDirection,
     pub include_bodies: bool,
     pub include_events: bool,
+    #[serde(default)]
+    pub frames_only: bool,
     pub max_nodes: usize,
     pub cursor: Option<String>,
     /// Runtime-injected physical View boundary. Operator callers may leave
@@ -1157,6 +1159,8 @@ pub(in crate::orchestrator::context) struct FrameRecallCursor {
     pub(in crate::orchestrator::context) direction: FrameRecallDirection,
     pub(in crate::orchestrator::context) include_bodies: bool,
     pub(in crate::orchestrator::context) include_events: bool,
+    #[serde(default)]
+    pub(in crate::orchestrator::context) frames_only: bool,
     pub(in crate::orchestrator::context) max_nodes: usize,
     pub(in crate::orchestrator::context) offset: usize,
 }

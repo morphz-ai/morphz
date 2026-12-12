@@ -1,10 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { observeSupplementAttention } from "./supplement-attention.js";
-import { ArrowLeft, ChevronRight, MessageSquarePlus } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Copy,
+  MessageSquarePlus,
+  Wrench,
+} from "lucide-react";
 import type { ExecutionReadScope } from "../../../packages/core/src/execution.js";
+import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
+import type { Workspace } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
+import { copyText as copyMessage } from "./clipboard-text.js";
 import { ExecutionDialog } from "./ExecutionDialog.js";
 import { ExecutionControlActions } from "./features/execution/ExecutionControlActions.js";
+import { liveToolPresentation } from "./execution-presentation.js";
 import { StopResponse, ToolMessage } from "./Conversation.js";
 import { useConversationStream } from "./useConversationStream.js";
 import { InspectorPanel } from "./InspectorPanel.js";
@@ -31,6 +44,8 @@ import {
 import { projectDisplayLabel } from "./project-display-label.js";
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon.js";
 import { ExecutionProgress } from "./ExecutionProgress.js";
+import { modelActivityLabels } from "./conversation-presentation.js";
+import { RunningActivityIcon } from "./RunningActivityIcon.js";
 import { Tooltip } from "./ui/Tooltip.js";
 import { UserInputPreview } from "./UserInputPreview.js";
 import {
@@ -43,6 +58,123 @@ import {
   ExecutionTargetIcon,
 } from "./execution-target.js";
 import { Button } from "./components/ui/index.js";
+
+export function executionLivePhaseLabel({
+  running,
+  hasLiveTools,
+  runningContextTx,
+  modelActivity,
+}: {
+  running: boolean;
+  hasLiveTools: boolean;
+  runningContextTx: boolean;
+  modelActivity?: keyof typeof modelActivityLabels;
+}): string | null {
+  if (!running || hasLiveTools) return null;
+  if (runningContextTx) return "正在整理认知上下文…";
+  if (modelActivity) return modelActivityLabels[modelActivity];
+  return "等待下一步响应…";
+}
+
+export function liveToolCallSummary(
+  tool: NonNullable<LiveMessage["tool"]>,
+  state: Workspace,
+): Readonly<{
+  title: string;
+  detail: string | undefined;
+  statusLabel: string;
+}> {
+  const presentation = liveToolPresentation(tool, state);
+  const intent = tool.intent?.trim();
+  return {
+    ...presentation,
+    title: intent || presentation.title,
+  };
+}
+
+function ExecutionLiveToolCall({
+  message,
+  state,
+}: {
+  message: LiveMessage;
+  state: Workspace;
+}) {
+  const tool = message.tool!;
+  const intent = tool.intent?.trim();
+  const [copiedField, setCopiedField] = useState<"args" | "result" | null>(
+    null,
+  );
+  const copyTimer = useRef<number | undefined>(undefined);
+  if (!intent) return <ToolMessage message={message} state={state} />;
+  const summary = liveToolCallSummary(tool, state);
+  const handleCopy = (field: "args" | "result", value: string) => {
+    void copyMessage(value)
+      .then(() => {
+        setCopiedField(field);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopiedField(null), 1600);
+      })
+      .catch(() => {});
+  };
+  return (
+    <details className="message-tool" data-tool-status={tool.status}>
+      <summary>
+        <ChevronRight className="tool-chevron" size={14} />
+        <Wrench size={14} aria-hidden="true" />
+        <span className="tool-name" title={summary.detail || summary.title}>
+          {summary.title}
+          {summary.detail ? ` · ${summary.detail}` : ""}
+        </span>
+        <span className="tool-state">{summary.statusLabel}</span>
+      </summary>
+      <div className="tool-details">
+        {tool.arguments && (
+          <>
+            <div className="tool-detail-header">
+              <span className="tool-detail-label">参数</span>
+              <Button
+                unstyled
+                className="inline-pre-copy"
+                onClick={() => handleCopy("args", tool.arguments ?? "")}
+              >
+                {copiedField === "args" ? (
+                  <Check size={12} aria-hidden="true" />
+                ) : (
+                  <Copy size={12} aria-hidden="true" />
+                )}
+                <span>{copiedField === "args" ? "已复制" : "复制"}</span>
+              </Button>
+            </div>
+            <pre>{tool.arguments}</pre>
+          </>
+        )}
+        {tool.result !== undefined && (
+          <>
+            <div className="tool-detail-header">
+              <span className="tool-detail-label">结果</span>
+              {tool.result && (
+                <Button
+                  unstyled
+                  className="inline-pre-copy"
+                  onClick={() => handleCopy("result", tool.result ?? "")}
+                >
+                  {copiedField === "result" ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  <span>{copiedField === "result" ? "已复制" : "复制"}</span>
+                </Button>
+              )}
+            </div>
+            <pre>{tool.result || "无文本输出"}</pre>
+          </>
+        )}
+        {tool.truncated && <small>内容已截断</small>}
+      </div>
+    </details>
+  );
+}
 
 export function ExecutionSidebar({
   client,
@@ -60,6 +192,8 @@ export function ExecutionSidebar({
   embedded = false,
   headerLeading,
   leading,
+  compactRecent,
+  onToggleCompactRecent,
   onRefresh,
 }: {
   client: WorkspaceClient;
@@ -77,6 +211,8 @@ export function ExecutionSidebar({
   embedded?: boolean;
   headerLeading?: ReactNode;
   leading?: ReactNode;
+  compactRecent?: boolean;
+  onToggleCompactRecent?: () => void;
   onRefresh?: () => void | Promise<void>;
 }) {
   const state = client.boot!.workspace,
@@ -88,6 +224,11 @@ export function ExecutionSidebar({
   const [refreshing, setRefreshing] = useState(false);
   const [controlNotice, setControlNotice] = useState("");
   const [showOther, setShowOther] = useState(false);
+  const [fallbackCompactRecent, setFallbackCompactRecent] = useState(false);
+  const isCompactRecent = compactRecent ?? fallbackCompactRecent;
+  const toggleCompactRecent =
+    onToggleCompactRecent ??
+    (() => setFallbackCompactRecent((prev) => !prev));
   const threads = runtime.activity?.threads ?? [];
   const currentThread = threads.find((t) => t.id === scope.threadId);
   const [initialThread] = useState(currentThread);
@@ -129,6 +270,15 @@ export function ExecutionSidebar({
       (m.streaming ||
         ["running", "generating", "pending"].includes(m.tool.status)),
   );
+  const runningContextTx = messages.some(
+    (m) =>
+      m.tool?.name === "context_tx" &&
+      (m.streaming ||
+        ["running", "generating", "pending"].includes(m.tool.status)),
+  );
+  const latestModelActivity = [...messages]
+    .filter((m) => m.modelActivity)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const {
     activityThreads,
     active,
@@ -165,6 +315,12 @@ export function ExecutionSidebar({
     : undefined;
   const threadNeedsInput =
     !!thread && (threadStatus?.replies?.includes(thread) ?? false);
+  const livePhaseLabel = executionLivePhaseLabel({
+    running: threadStatus?.kind === "running" || delivery?.state === "running",
+    hasLiveTools: liveTools.length > 0,
+    runningContextTx,
+    modelActivity: latestModelActivity?.modelActivity,
+  });
   const childrenInDetail = thread
     ? executionActivityChildren(thread, activityThreads).filter(
         (child) => !!child.delegation,
@@ -277,7 +433,8 @@ export function ExecutionSidebar({
       )}
     </div>
   );
-  const row = (t: ActivityThread) => {
+  const row = (t: ActivityThread, options?: { compact?: boolean }) => {
+    const compact = options?.compact === true;
     const available =
       client.online && executionActivityThreadAvailable(t, runtime);
     const status = executionActivityGroupStatus(
@@ -326,6 +483,7 @@ export function ExecutionSidebar({
         <Button
           unstyled
           className="execution-activity-row"
+          data-compact={compact ? "true" : undefined}
           data-thread-id={t.id}
           data-root-id={t.rootId}
           aria-label={[
@@ -366,43 +524,45 @@ export function ExecutionSidebar({
                 {summary}
               </span>
             )}
-            <span className="execution-activity-meta" title={metadata}>
-              <time
-                dateTime={
-                  t.outcome?.terminalKind === t.lifecycle
-                    ? t.outcome.createdAt
-                    : t.updatedAt
-                }
-              >
-                {executionActivityClock(t)}
-              </time>
-              {t.executionModel && (
-                <>
-                  {" · "}
-                  <span
-                    className="execution-model-meta"
-                    title={executionModelDescription(t.executionModel)}
-                  >
-                    {model}
-                  </span>
-                </>
-              )}
-              {origin && (
-                <>
-                  {" · "}
-                  <span className="execution-activity-project" title={origin}>
-                    {origin}
-                  </span>
-                </>
-              )}
-              {children.length > 0 && (
-                <>
-                  {" · "}
-                  {children.length} 个子任务
-                </>
-              )}
-            </span>
-            {t.executionTarget && (
+            {!compact && (
+              <span className="execution-activity-meta" title={metadata}>
+                <time
+                  dateTime={
+                    t.outcome?.terminalKind === t.lifecycle
+                      ? t.outcome.createdAt
+                      : t.updatedAt
+                  }
+                >
+                  {executionActivityClock(t)}
+                </time>
+                {t.executionModel && (
+                  <>
+                    {" · "}
+                    <span
+                      className="execution-model-meta"
+                      title={executionModelDescription(t.executionModel)}
+                    >
+                      {model}
+                    </span>
+                  </>
+                )}
+                {origin && (
+                  <>
+                    {" · "}
+                    <span className="execution-activity-project" title={origin}>
+                      {origin}
+                    </span>
+                  </>
+                )}
+                {children.length > 0 && (
+                  <>
+                    {" · "}
+                    {children.length} 个子任务
+                  </>
+                )}
+              </span>
+            )}
+            {!compact && t.executionTarget && (
               <span
                 className="execution-activity-target"
                 title={executionTargetDescription(t.executionTarget)}
@@ -412,6 +572,19 @@ export function ExecutionSidebar({
               </span>
             )}
           </span>
+          {compact && (
+            <time
+              className="execution-activity-compact-time"
+              dateTime={
+                t.outcome?.terminalKind === t.lifecycle
+                  ? t.outcome.createdAt
+                  : t.updatedAt
+              }
+              title={metadata}
+            >
+              {executionActivityClock(t)}
+            </time>
+          )}
           <ChevronRight size={14} aria-hidden="true" />
         </Button>
         <UserInputPreview
@@ -626,7 +799,9 @@ export function ExecutionSidebar({
             </div>
           )}
           {!scope.threadId && branches.length > 0 && (
-            <section aria-label="执行分支">{branches.map(row)}</section>
+            <section aria-label="执行分支">
+              {branches.map((branch) => row(branch))}
+            </section>
           )}
           {childrenInDetail.length > 0 && (
             <section
@@ -636,7 +811,7 @@ export function ExecutionSidebar({
                   : "子任务"
               }
             >
-              {childrenInDetail.map(row)}
+              {childrenInDetail.map((child) => row(child))}
             </section>
           )}
           <ExecutionProgress
@@ -667,15 +842,39 @@ export function ExecutionSidebar({
                     undefined
                   }
                 >
-                  <ToolMessage message={m} state={state} />
+                  <ExecutionLiveToolCall message={m} state={state} />
                 </div>
               ))}
+            </section>
+          )}
+          {livePhaseLabel && (
+            <section
+              className="execution-live-phase"
+              role="status"
+              aria-label="当前执行状态"
+            >
+              <RunningActivityIcon />
+              <span className="execution-live-phase-label">
+                {livePhaseLabel}
+              </span>
+              {latestModelActivity?.createdAt && (
+                <time dateTime={latestModelActivity.createdAt}>
+                  {new Date(latestModelActivity.createdAt).toLocaleTimeString(
+                    "zh-CN",
+                    {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    },
+                  )}
+                </time>
+              )}
             </section>
           )}
           <ExecutionDialog
             key={scope.threadId ?? scope.inputId}
             embedded
-            hideEmpty={liveTools.length > 0}
+            hideEmpty={liveTools.length > 0 || Boolean(livePhaseLabel)}
             client={client}
             scope={scope}
             onClose={onClose}
@@ -691,7 +890,7 @@ export function ExecutionSidebar({
               aria-label="进行中的活动"
             >
               <h3>进行中</h3>
-              {active.map(row)}
+              {active.map((threadItem) => row(threadItem))}
             </section>
           )}
           {!active.length && (!embedded || recent.length === 0) && (
@@ -703,10 +902,40 @@ export function ExecutionSidebar({
           )}
           {recent.length > 0 && (
             <section aria-label="近期活动">
-              {recent.map((group) => (
+              {recent.map((group, index) => (
                 <section className="execution-activity-section" key={group.key}>
-                  <h3>{group.label}</h3>
-                  {group.threads.map(row)}
+                  <div className="execution-activity-section-header">
+                    <h3>{group.label}</h3>
+                    {index === 0 && (
+                      <Tooltip
+                        label={
+                          isCompactRecent
+                            ? "展开模型与执行节点"
+                            : "精简显示（仅保留标题与时间）"
+                        }
+                      >
+                        <Button
+                          unstyled
+                          type="button"
+                          className="execution-activity-density-toggle"
+                          aria-pressed={isCompactRecent}
+                          aria-label={
+                            isCompactRecent ? "展开详细信息" : "精简显示"
+                          }
+                          onClick={toggleCompactRecent}
+                        >
+                          {isCompactRecent ? (
+                            <ChevronsUpDown size={14} aria-hidden="true" />
+                          ) : (
+                            <ChevronsDownUp size={14} aria-hidden="true" />
+                          )}
+                        </Button>
+                      </Tooltip>
+                    )}
+                  </div>
+                  {group.threads.map((threadItem) =>
+                    row(threadItem, { compact: isCompactRecent }),
+                  )}
                 </section>
               ))}
             </section>

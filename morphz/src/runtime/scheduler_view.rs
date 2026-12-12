@@ -1010,34 +1010,28 @@ impl MorphzRuntime {
                 })
                 .values()
                 .any(|count| *count >= 32);
-        let displaced_job_activation_ids = live_job_candidates
+        let displaced_candidate_job_ids = live_job_candidates
             .iter()
             .filter(|job| {
                 !aggregate_job_ids.contains(&job.id) && !activation_ids.contains(&job.activation_id)
             })
-            .map(|job| job.activation_id.clone())
-            .collect::<Vec<_>>();
-        let valid_displaced_job_activations = self
-            .inner
-            .store
-            .list_thread_activations_by_ids(context_id, &displaced_job_activation_ids)
-            .await?
-            .into_iter()
-            .filter(|activation| !activation.status.is_terminal())
-            .map(|activation| activation.id)
-            .collect::<HashSet<_>>();
-        let valid_displaced_job_ids = live_job_candidates
-            .iter()
-            .filter(|job| {
-                !activation_ids.contains(&job.activation_id)
-                    && valid_displaced_job_activations.contains(&job.activation_id)
-            })
             .map(|job| job.id.clone())
-            .collect::<HashSet<_>>();
+            .collect::<Vec<_>>();
+        let mut broken_displaced_job_ids = HashSet::new();
+        for chunk in displaced_candidate_job_ids.chunks(200) {
+            for job in self
+                .inner
+                .store
+                .live_execution_job_route_diagnostics(context_id, chunk)
+                .await?
+            {
+                broken_displaced_job_ids.insert(job.id);
+            }
+        }
         jobs.extend(live_job_candidates.into_iter().filter(|job| {
             !aggregate_job_ids.contains(&job.id)
                 && (activation_ids.contains(&job.activation_id)
-                    || !valid_displaced_job_activations.contains(&job.activation_id))
+                    || broken_displaced_job_ids.contains(&job.id))
         }));
         jobs.sort_by(|left, right| {
             left.created_at
@@ -1051,7 +1045,7 @@ impl MorphzRuntime {
             .collect::<Vec<_>>();
         let live_job_ids = jobs
             .iter()
-            .filter(|job| !job.status.is_terminal())
+            .filter(|job| !job.status.is_terminal() && !broken_displaced_job_ids.contains(&job.id))
             .map(|job| job.id.clone())
             .collect::<HashSet<_>>();
         let selected_job_ids = job_ids.iter().cloned().collect::<HashSet<_>>();
@@ -1077,22 +1071,21 @@ impl MorphzRuntime {
         let unchecked_job_ids = pending_approval_candidates
             .iter()
             .take(limit)
-            .filter(|a| {
-                !live_job_ids.contains(&a.job_id) && !valid_displaced_job_ids.contains(&a.job_id)
-            })
+            .filter(|a| !live_job_ids.contains(&a.job_id))
             .map(|a| a.job_id.clone())
             .collect::<Vec<_>>();
-        let valid_approval_routes = self
-            .inner
-            .store
-            .live_execution_job_routes(context_id, &unchecked_job_ids)
-            .await?
-            .into_iter()
-            .collect::<HashSet<_>>();
+        let mut valid_approval_routes = HashSet::new();
+        for chunk in unchecked_job_ids.chunks(200) {
+            valid_approval_routes.extend(
+                self.inner
+                    .store
+                    .live_execution_job_routes(context_id, chunk)
+                    .await?,
+            );
+        }
         let mut live_pending_approvals = Vec::new();
         for approval in pending_approval_candidates.into_iter().take(limit) {
             let is_orphan = !live_job_ids.contains(&approval.job_id)
-                && !valid_displaced_job_ids.contains(&approval.job_id)
                 && !valid_approval_routes.contains(&approval.job_id);
             if is_orphan {
                 orphan_approvals.push(approval.clone());

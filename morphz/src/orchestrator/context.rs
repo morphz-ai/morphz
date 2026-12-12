@@ -97,8 +97,8 @@ pub(in crate::orchestrator::context) use self::attribution::{
     parse_sources, require_len, require_min_len, validated_id,
 };
 pub(in crate::orchestrator::context) use self::hash_and_recall::{
-    changed_frame_recall_documents, hex_decode, hex_encode, project_mind_seed,
-    recall_cursor_integrity,
+    changed_frame_recall_documents, hex_decode, hex_encode, mind_state_hash_matches_legacy,
+    project_mind_seed, recall_cursor_integrity,
 };
 #[cfg(test)]
 pub(in crate::orchestrator::context) use self::hash_and_recall::{
@@ -194,13 +194,19 @@ pub struct ContextEngine {
     pub(in crate::orchestrator::context) observability: Arc<crate::observability::Observability>,
 }
 
+#[derive(Clone)]
+pub(in crate::orchestrator::context) struct CachedContextState {
+    pub(in crate::orchestrator::context) state: Arc<MindState>,
+    pub(in crate::orchestrator::context) state_hash: Option<String>,
+}
+
 /// Small in-process working set for already validated authoritative Context
 /// states. The durable Store remains the source of truth. Exclusive workers
 /// may read it directly; shared workers may use an entry only as a candidate
 /// behind a database revision fence.
 pub(in crate::orchestrator::context) struct ContextStateCache {
     pub(in crate::orchestrator::context) capacity: usize,
-    pub(in crate::orchestrator::context) entries: HashMap<String, Arc<MindState>>,
+    pub(in crate::orchestrator::context) entries: HashMap<String, CachedContextState>,
     pub(in crate::orchestrator::context) least_to_most_recent: VecDeque<String>,
 }
 
@@ -213,36 +219,59 @@ impl ContextStateCache {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::orchestrator::context) fn get(
         &mut self,
         context_id: &str,
     ) -> Option<Arc<MindState>> {
-        let state = Arc::clone(self.entries.get(context_id)?);
+        self.get_entry(context_id).map(|entry| entry.state)
+    }
+
+    pub(in crate::orchestrator::context) fn get_entry(
+        &mut self,
+        context_id: &str,
+    ) -> Option<CachedContextState> {
+        let entry = self.entries.get(context_id)?.clone();
         self.least_to_most_recent
             .retain(|candidate| candidate != context_id);
         self.least_to_most_recent.push_back(context_id.to_string());
-        Some(state)
+        Some(entry)
     }
 
+    #[cfg(test)]
     pub(in crate::orchestrator::context) fn insert(
         &mut self,
         context_id: String,
         state: MindState,
     ) {
+        self.insert_arc(context_id, Arc::new(state), None);
+    }
+
+    pub(in crate::orchestrator::context) fn insert_arc(
+        &mut self,
+        context_id: String,
+        state: Arc<MindState>,
+        state_hash: Option<String>,
+    ) {
         if self.capacity == 0 {
             return;
         }
-        if self
-            .entries
-            .get(&context_id)
-            .is_some_and(|current| current.version > state.version)
-        {
-            // A cold Store read may have overlapped a successful local
-            // commit. Never let that older read replace the state installed
-            // by the committing writer.
-            return;
+        if let Some(current) = self.entries.get(&context_id) {
+            if current.state.version > state.version {
+                // A cold Store read may have overlapped a successful local
+                // commit. Never let that older read replace the state installed
+                // by the committing writer.
+                return;
+            }
+            if current.state.version == state.version
+                && current.state_hash.is_some()
+                && state_hash.is_none()
+            {
+                return;
+            }
         }
-        self.entries.insert(context_id.clone(), Arc::new(state));
+        self.entries
+            .insert(context_id.clone(), CachedContextState { state, state_hash });
         self.least_to_most_recent
             .retain(|candidate| candidate != &context_id);
         self.least_to_most_recent.push_back(context_id);

@@ -625,6 +625,22 @@ pub trait ContextStore: Send + Sync {
         Box<dyn std::error::Error + Send + Sync>,
     >;
 
+    async fn get_context_state_head(
+        &self,
+        context_id: &str,
+    ) -> Result<
+        Option<crate::context_store::ContextStateHead>,
+        Box<dyn std::error::Error + Send + Sync>,
+    >;
+
+    async fn get_context_frame_graph(
+        &self,
+        context_id: &str,
+    ) -> Result<
+        Option<crate::context_store::ContextFrameGraphRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    >;
+
     async fn list_context_state_summaries(
         &self,
         context_ids: &[String],

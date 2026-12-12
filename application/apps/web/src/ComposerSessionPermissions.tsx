@@ -654,10 +654,28 @@ export function ComposerSessionPermissions({
     </div>
   );
 
-  const selectableTargets = (snapshot?.targets ?? []).filter(
+  const canAddExecutionNode = Boolean(onAddExecutionNode);
+  const nonLocalTargets = (snapshot?.targets ?? []).filter(
     (target) => target.kind !== "in_process_local" && target.id !== "local",
   );
+  const keepDefaultLocalTarget =
+    !cloudWorkspace && (canAddExecutionNode || nonLocalTargets.length > 0);
+  const selectableTargets = (snapshot?.targets ?? [])
+    .filter((target) => {
+      if (target.id === "local") return false;
+      if (target.kind === "in_process_local") {
+        return keepDefaultLocalTarget && target.id === "target-default";
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.id === "target-default" && b.id !== "target-default") return -1;
+      if (b.id === "target-default" && a.id !== "target-default") return 1;
+      return 0;
+    });
   const defaultTargetName = (target: SessionExecutionTarget) => {
+    if (target.kind === "in_process_local" || target.id === "target-default")
+      return "本机";
     if (target.id.startsWith("browser-edge-"))
       return browserTargetPresentation(target.name).name;
     if (isCloudSandboxTarget(target)) return "云端沙盒";
@@ -723,7 +741,6 @@ export function ComposerSessionPermissions({
   onTargetControlsRef.current = onTargetControlsChange;
   const updateTargetRef = useRef(updateTarget);
   updateTargetRef.current = updateTarget;
-  const canAddExecutionNode = Boolean(onAddExecutionNode);
   const targetControlSignature = JSON.stringify([
     Boolean(onTargetControlsChange),
     continuation,
@@ -738,18 +755,37 @@ export function ComposerSessionPermissions({
     selectableTargets,
   ]);
 
+  const useLocalPlaceholder =
+    selectableTargets.length === 0 && !cloudWorkspace && canAddExecutionNode;
   useEffect(() => {
     const publish = onTargetControlsRef.current;
     if (!publish) return;
     if (
       continuation ||
-      (selectableTargets.length === 0 &&
-        !(cloudWorkspace && canAddExecutionNode))
+      (selectableTargets.length === 0 && !canAddExecutionNode)
     ) {
       publish(null);
       return;
     }
-    const targetOptions: ComposerTargetOption[] = selectableTargets.map((t) => {
+    const targetOptions: ComposerTargetOption[] = useLocalPlaceholder
+      ? [
+          {
+            id: "target-default",
+            label: "本机",
+            hostName: null,
+            isCloud: false,
+            isBrowser: false,
+            defaultName: "本机",
+            nickname: "",
+            displayName: null,
+            canRename: false,
+            isLocalEdge: false,
+            online: true,
+            workspaceRoot: snapshot?.workspace.workspaceRoot ?? null,
+            selected: true,
+          },
+        ]
+      : selectableTargets.map((t) => {
       const online = t.status === "online" || t.status === "ready";
       const cloud = isCloudSandboxTarget(t);
       const isBrowser = t.id.startsWith("browser-edge-");
@@ -796,7 +832,11 @@ export function ComposerSessionPermissions({
     const selectedOption = targetOptions.find((t) => t.selected);
     const emptyCloudEntry = targetOptions.length === 0;
     publish({
-      displayLabel: emptyCloudEntry ? "添加执行节点" : targetDisplayLabel,
+      displayLabel: emptyCloudEntry
+        ? "添加执行节点"
+        : useLocalPlaceholder
+          ? "本机"
+          : targetDisplayLabel,
       selectedIsCloud: selectedOption
         ? selectedOption.isCloud
         : currentTargetIsCloud,
@@ -807,7 +847,11 @@ export function ComposerSessionPermissions({
         : selectedOption
           ? selectedOption.online
           : Boolean(snapshot?.workspace.ready),
-      disabled: emptyCloudEntry ? !canAddExecutionNode : targetDisabled,
+      disabled: useLocalPlaceholder
+        ? disabled
+        : emptyCloudEntry
+          ? !canAddExecutionNode
+          : targetDisabled,
       targets: targetOptions,
       onRename: async (targetId, expectedName, name) => {
         if (
