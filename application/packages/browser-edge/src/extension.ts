@@ -1,7 +1,8 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { extensionWork } from "../../core/src/browser-extension.js";
+import type { BrowserEdgeBinding } from "../../core/src/execution-files.js";
 import { hex } from "./identity.js";
-import type { BrowserWorkspace } from "./workspace.js";
+import { workspaceParts, type BrowserWorkspace } from "./workspace.js";
 import type { ClaimedBrowserJob } from "./node.js";
 export type ExtensionDispatch = (
   job: ClaimedBrowserJob,
@@ -12,17 +13,50 @@ export type ExtensionDispatch = (
 
 // Only the claiming worker can initiate an operation. The bridge receives the
 // immutable execution scope, not the node key, API token, or a general file API.
-export function extensionDispatch(port: MessagePort): ExtensionDispatch {
+export function extensionDispatch(
+  port: MessagePort,
+  binding: BrowserEdgeBinding,
+): ExtensionDispatch {
   port.start();
   const artifacts = new Map<
     string,
     { owner: string; path: string; name: string; version: string }
   >();
   return async (job, workspace, signal, accept) => {
+    if (
+      job.tool_name !== "browser_use" ||
+      job.target_id !== binding.target_id ||
+      job.provider_node_id !== binding.node_id
+    )
+      throw new Error("当前工作区与任务执行节点不符。");
     const s = job.route.execution_scope as Record<string, unknown> | undefined;
+    // The workspace belongs to the worker bound to this session. Resolve an
+    // explicitly approved revision here, never in the extension or on the Mac.
+    const task = JSON.parse(job.arguments);
+    let selected: { path: string; version: string } | undefined;
+    const command = task?.command;
+    if (
+      command?.type === "upload" &&
+      typeof command.file === "string" &&
+      command.file.startsWith("browser:")
+    ) {
+      const path = command.file.slice("browser:".length);
+      if (
+        !workspaceParts(path).length ||
+        typeof command.version !== "string" ||
+        !/^(?:sha256:)?[a-fA-F0-9]{64}$/u.test(command.version)
+      )
+        throw new Error("请选择带有 SHA-256 版本的工作区文件。");
+      selected = {
+        path,
+        version: "sha256:" + command.version.slice(-64).toLowerCase(),
+      };
+      command.file = crypto.randomUUID();
+      delete command.version;
+    }
     const request = extensionWork.parse({
       job: job.job_id,
-      task: JSON.parse(job.arguments),
+      task,
       owner: {
         principal: s?.principal_id,
         agent: s?.agent_id,
@@ -36,9 +70,9 @@ export function extensionDispatch(port: MessagePort): ExtensionDispatch {
     const owner = JSON.stringify(request.owner);
     let input: File | undefined;
     if (cmd.type === "upload") {
-      const artifact = artifacts.get(cmd.file);
-      if (!artifact || artifact.owner !== owner)
-        throw new Error("请为当前任务选择已授权的工作区文件。");
+      const saved = artifacts.get(cmd.file);
+      const artifact = selected ?? (saved?.owner === owner ? saved : undefined);
+      if (!artifact) throw new Error("请为当前任务选择已授权的工作区文件。");
       input = await workspace.file(artifact.path);
       const digest = sha256.create();
       await input.stream().pipeTo(
@@ -51,8 +85,10 @@ export function extensionDispatch(port: MessagePort): ExtensionDispatch {
       );
       if ("sha256:" + hex(digest.digest()) !== artifact.version)
         throw new Error("工作区文件已变更，请重新确认。");
+      selected = artifact;
     }
     const id = crypto.randomUUID();
+    signal.throwIfAborted();
     await accept();
     const stop = AbortSignal.any([
       signal,
@@ -139,6 +175,21 @@ export function extensionDispatch(port: MessagePort): ExtensionDispatch {
         }
         const value = data.result;
         if (!value || typeof value !== "object") throw new Error();
+        if (
+          input &&
+          selected &&
+          cmd.type === "upload" &&
+          value.dispatched === true
+        ) {
+          if (sent !== input.size || value.file !== cmd.file) throw new Error();
+          value.uploaded = {
+            name: input.name,
+            bytes: sent,
+            version: selected.version,
+          };
+          // A per-dispatch handle is not a reusable workspace reference.
+          if (!artifacts.has(cmd.file)) delete value.file;
+        }
         if (cmd.type === "collect" && Number.isSafeInteger(value.collected)) {
           transfer ??= openOutput();
           value.artifact = await transfer.finish(value.collected);

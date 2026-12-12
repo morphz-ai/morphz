@@ -726,6 +726,7 @@ test(
         {
           path: wasm.directory + "/copy.csv",
           bytes: Buffer.byteLength(original),
+          sha256: createHash("sha256").update(original).digest("hex"),
         },
       ]);
       // Let the existing turn finish before starting the next execution.

@@ -162,6 +162,7 @@ impl Tool for BrowserTool {
               "snapshot(role?,name?,content?,limit?) returns snapshotId and elements. Continue pages/snapshot/frames with cursor=nextCursor. ",
               "Use snapshotId and ref from the latest snapshot for click,fill(value),scroll,key,drag(toRef),download,upload(file). Observe after acting or handback. ",
               "Only on a paired Mac, upload.file may instead be an authorized absolute path to the reviewed document, with optional version (SHA-256). The upload receipt identifies the immutable version sent. ",
+              "On a browser execution node, upload a collected artifact by its file handle or set file to browser:/workspace/... and version to the exact SHA-256 from the workspace write, transfer or run_program receipt. Never substitute a host path. ",
               "navigate(url), wait(name,role?,timeoutMs?), close. Frame is optional and document-bound. Commands are objects with a type field. ",
               "interact may auto-save. Native form submission/publishing require submit/publish. download for downloads, file(file) for status, collect(url,name,snapshotId,ref) to stream a direct authorized resource into the workspace. Never repeat a download to read it. ",
               "Keep pageId, profile and purpose when switching to an authorized app on this node. Return to the original tab and take a new snapshot. Preserve user edits. ",
@@ -219,6 +220,36 @@ impl Tool for BrowserTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_upload_requires_one_exact_version_and_destination() {
+        let sha = "ab".repeat(32);
+        let mut t = json!({"site":"https://abc.test","purpose":"attach","mode":"upload",
+            "pageId":"p","epoch":"v","approvalScope":"session","command":{"type":"upload",
+            "snapshotId":"s","ref":"e1","file":"browser:/workspace/exports/月报.csv"}});
+        let check = |task: &Value| parse(&task.to_string()).map(|(_, a)| a);
+        assert!(check(&t).is_err());
+        t["command"]["version"] = json!("sha256:abcd");
+        assert!(check(&t).is_err());
+        t["command"]["version"] = json!(format!("sha256:{sha}"));
+        let approved = check(&t).unwrap();
+        assert_eq!(approved.scope, crate::approval::ApprovalScope::Once);
+        assert_eq!(approved.grant["version"], sha);
+        t["command"]["version"] = json!("cd".repeat(32));
+        assert_ne!(approved.action, check(&t).unwrap().action);
+        t["command"]["version"] = json!(sha);
+        t["command"]["ref"] = json!("e2");
+        assert_ne!(approved.action, check(&t).unwrap().action);
+        for file in [
+            "browser:/workspace/../x",
+            "browser:/workspace/.morphz-programs/x",
+            "browser:/workspace//x",
+            "browser:/Users/x",
+            "browser:/workspace/",
+        ] {
+            t["command"]["file"] = json!(file);
+            assert!(check(&t).is_err(), "{file}");
+        }
+    }
     #[test]
     fn listing_or_opening_tabs_does_not_reuse_a_previous_page() {
         let page = "e81bda32-48ca-4dad-ad28-735b96ed9387";

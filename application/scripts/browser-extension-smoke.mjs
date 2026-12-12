@@ -86,7 +86,7 @@ const servers = [41, 42, 43].map((amount) =>
       return;
     }
     res.end(
-      '<title>采购</title><input aria-label="品类"><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">查询</button><output></output><a href="/quote.csv">报价</a><input type="file" aria-label="上传" onchange="document.title=this.files[0].name">',
+      '<title>采购</title><input aria-label="品类"><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">查询</button><output></output><a href="/quote.csv">报价</a><input type="file" aria-label="上传" onchange="document.title=this.files[0].name"><input type="file" aria-label="汇总文件" onchange="document.title=this.files[0].name">',
     );
   }),
 );
@@ -294,6 +294,25 @@ try {
           }),
         ]),
       ];
+      // Return to the original tab after computing across sites. This file
+      // was produced in the browser workspace, not collected by the extension.
+      let original;
+      if (computed) {
+        const run = fixture.sql(
+          "SELECT output FROM edge_execution_commands WHERE tool_name='run_program' LIMIT 1",
+        )[0];
+        const product = JSON.parse(run.output).files[0];
+        original = JSON.parse(rows()[8].output).page;
+        commands.push(
+          () => ({ type: "snapshot", name: "汇总文件" }),
+          () => ({
+            type: "upload",
+            ...ref(),
+            file: "browser:" + product.path,
+            version: product.sha256,
+          }),
+        );
+      }
       if (stage >= commands.length) {
         if (computed) return { text: "MZ_EXTENSION_OK" };
         const inputs = [6, 11, 14].map((index, i) => ({
@@ -316,7 +335,8 @@ try {
       return {
         name: "browser_use",
         arguments: {
-          site: stage <= 9 ? site : stage <= 12 ? sites[1] : sites[2],
+          site:
+            computed || stage <= 9 ? site : stage <= 12 ? sites[1] : sites[2],
           mode:
             command.type === "collect"
               ? "download"
@@ -325,8 +345,11 @@ try {
                 : "interact",
           purpose: "查询试验报价",
           command,
-          ...(command.type !== "open" && data?.page
-            ? { pageId: data.page.pageId, epoch: data.page.epoch }
+          ...(command.type !== "open" && (original || data?.page)
+            ? {
+                pageId: (original ?? data.page).pageId,
+                epoch: (original ?? data.page).epoch,
+              }
             : {}),
         },
       };
@@ -575,7 +598,9 @@ try {
       result,
     );
   } else {
-    await expect.poll(() => rows().length, { timeout: 50000 }).toBe(15);
+    await expect
+      .poll(() => rows().filter((r) => r.output).length, { timeout: 50000 })
+      .toBe(17);
     await expect
       .poll(
         () =>
@@ -585,18 +610,31 @@ try {
         { timeout: 18000 },
       )
       .toContain("126");
-    assert.equal(rows().filter((r) => r.status === "succeeded").length, 15);
+    assert.equal(rows().filter((r) => r.status === "succeeded").length, 17);
     const tab = context.pages().find((p) => p.url() === site + "/");
     assert.equal(await tab.locator("output").innerText(), "麦茶");
     assert.equal(await service.evaluate(() => globalThis.debugAttempts), 0);
-    const result = JSON.parse(rows().at(-1).output);
+    const result = JSON.parse(rows()[14].output);
     assert.equal(result.artifact.bytes, 21);
-    assert.equal(await tab.title(), "price.csv");
+    assert.equal(JSON.parse(rows()[8].output).page.title, "price.csv");
+    assert.equal(JSON.parse(rows()[8].output).uploaded.bytes, 21);
+    assert.equal(await tab.title(), "comparison.txt");
+    assert.equal(JSON.parse(rows().at(-1).output).uploaded.bytes, 3);
+    assert.equal(
+      await tab.getByLabel("汇总文件").evaluate((el) => el.files[0].text()),
+      "126",
+    );
+    assert.equal(
+      await tab
+        .getByLabel("上传", { exact: true })
+        .evaluate((el) => el.files[0].name),
+      "price.csv",
+    );
     assert.equal(exports, 3);
     console.log(
       "PASS",
       engine,
-      "real Runtime, 15 browser actions across 3 websites, Web closed, CSV upload, JS comparison total 126, no debugger",
+      "real Runtime, 17 browser actions across 3 websites, Web closed, CSV and versioned workspace upload, JS comparison total 126, no debugger",
     );
   }
 } catch (error) {

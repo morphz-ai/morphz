@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { hex } from "./identity.js";
 import { resourceMime } from "../../core/src/resource-policy.js";
 import {
   programBudget,
@@ -21,6 +23,10 @@ const headerSchema = z.strictObject({
       z.strictObject({
         name: z.string().refine(programOutputName),
         size: z.number().int().nonnegative().max(programBudget.outputBytes),
+        sha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
       }),
     )
     .max(16),
@@ -33,9 +39,10 @@ export function programReceipt(key: string, header: ProgramHeader) {
   return {
     summary: header.summary,
     directory: `/workspace/${programDirectory}/${key}`,
-    files: header.files.map(({ name, size }) => ({
+    files: header.files.map(({ name, size, sha256 }) => ({
       path: `/workspace/${programDirectory}/${key}/${name}`,
       bytes: size,
+      ...(sha256 ? { sha256 } : {}),
     })),
   };
 }
@@ -49,6 +56,7 @@ export function packProgramResult(result: ProgramResult): Blob {
         files: result.files.map(({ name, bytes }) => ({
           name,
           size: bytes.byteLength,
+          sha256: hex(sha256(new Uint8Array(bytes))),
         })),
       }),
     ),

@@ -72,7 +72,30 @@ pub(crate) fn access(t: &Value, driver: Option<&Value>) -> Result<Access, Error>
         "upload" => {
             let file = max_string(&cmd["file"], if driver.is_some() { 4096 } else { 128 })?;
             grant["file"] = json!(file);
-            if driver.is_some() && file.starts_with('/') {
+            if driver.is_some() && file.starts_with("browser:") {
+                let path = file
+                    .strip_prefix("browser:/workspace/")
+                    .ok_or("expected browser:/workspace/ path")?;
+                if path.contains('\\')
+                    || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+                    || path
+                        .split('/')
+                        .next()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(".morphz-programs"))
+                {
+                    return Err("invalid browser workspace file".into());
+                }
+                let version = max_string(&cmd["version"], 71)?;
+                let sha = version.strip_prefix("sha256:").unwrap_or(version);
+                if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err("expected SHA-256 file version".into());
+                }
+                scope = ApprovalScope::Once;
+                grant["version"] = json!(sha.to_ascii_lowercase());
+                grant["snapshotId"] = json!(max_string(&cmd["snapshotId"], 128)?);
+                grant["ref"] = json!(max_string(&cmd["ref"], 64)?);
+                grant["pageId"] = json!(max_string(&t["pageId"], 128)?);
+            } else if driver.is_some() && file.starts_with('/') {
                 scope = ApprovalScope::Once;
                 if let Some(value) = cmd.get("version") {
                     let sha = max_string(value, 64)?;
@@ -97,7 +120,10 @@ pub(crate) fn access(t: &Value, driver: Option<&Value>) -> Result<Access, Error>
     let driver_label = driver.map(|d| format!(" · {d}")).unwrap_or_default();
     let mut why = format!("Browser{driver_label} · {site} · {op} · {effect} · {purpose}");
     if mode == "upload" {
-        why.push_str(&format!(" · {}", grant["file"]))
+        why.push_str(&format!(" · {}", grant["file"]));
+        if let Some(version) = grant["version"].as_str() {
+            why.push_str(&format!(" · SHA-256 {version}"));
+        }
     }
     let operation = match driver {
         Some(d) => json!({"extension":d,"grant":grant}).to_string(),

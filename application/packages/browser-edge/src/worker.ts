@@ -110,7 +110,7 @@ async function runBrowserWorker({
 }: WorkerMessage) {
   const name = `morphz-edge-worker:${binding.node_id}`;
   const preferred = name + ":extension";
-  const dispatch = extension && extensionDispatch(extension);
+  const dispatch = extension && extensionDispatch(extension, binding);
   let handoff = new AbortController();
   const tabs = new BroadcastChannel(name);
   let leader = false;
