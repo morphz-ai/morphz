@@ -191,6 +191,14 @@ impl StreamAccumulator {
         index: usize,
         item_id: Option<&str>,
     ) -> Result<(), ProviderError> {
+        if self.responses_message_items.contains_key(&index)
+            || self.responses_reasoning_items.contains_key(&index)
+        {
+            return Err(provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                format!("function call replaces a different output item at index {index}"),
+            ));
+        }
         if let Some(id) = item_id.filter(|id| !id.is_empty()) {
             let tool = self.tools.entry(index).or_default();
             let known = tool.responses_item_id.get_or_insert_with(|| id.to_owned());
@@ -242,7 +250,14 @@ impl StreamAccumulator {
         authoritative: bool,
         stream: &ModelStreamSender,
     ) -> Result<(), ProviderError> {
-        match item.get("type").and_then(Value::as_str) {
+        let kind = item.get("type").and_then(Value::as_str);
+        if kind != Some("function_call") && self.tools.contains_key(&index) {
+            return Err(provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                format!("output item replaces a streamed function call at index {index}"),
+            ));
+        }
+        match kind {
             Some("reasoning") => {
                 self.responses_reasoning_items.insert(index, item.clone());
             }
@@ -781,6 +796,20 @@ impl StreamAccumulator {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if self.responses_completed
+            && matches!(
+                kind,
+                "response.output_item.added"
+                    | "response.output_item.done"
+                    | "response.function_call_arguments.delta"
+                    | "response.function_call_arguments.done"
+            )
+        {
+            return Err(provider_protocol_failure(
+                ModelProtocol::OpenaiResponses,
+                "received output item or function arguments after response.completed",
+            ));
+        }
         match kind {
             "response.output_text.delta" => {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
@@ -960,9 +989,20 @@ impl StreamAccumulator {
                         format!("response.completed carried incomplete_details: {details}"),
                     ));
                 }
-                self.responses_completed = true;
-                self.terminal = true;
                 if let Some(output) = event.pointer("/response/output").and_then(Value::as_array) {
+                    // Consistent duplicate terminals are idempotent. They
+                    // cannot introduce work absent from the first terminal.
+                    if self.responses_completed
+                        && output.iter().enumerate().any(|(index, item)| {
+                            item.get("type").and_then(Value::as_str) == Some("function_call")
+                                && !self.tools.contains_key(&index)
+                        })
+                    {
+                        return Err(provider_protocol_failure(
+                            ModelProtocol::OpenaiResponses,
+                            "repeated response.completed introduces another function call",
+                        ));
+                    }
                     if self.tools.keys().any(|&index| {
                         output
                             .get(index)
@@ -993,6 +1033,11 @@ impl StreamAccumulator {
                 }
                 self.resolve_unindexed_openai_responses_text()?;
                 self.reconcile_openai_responses_text(stream)?;
+                for tool in self.tools.values_mut() {
+                    tool.responses_arguments_final = true;
+                }
+                self.responses_completed = true;
+                self.terminal = true;
                 if let Some(usage) = event.pointer("/response/usage") {
                     self.responses_completed_output_tokens =
                         usage.get("output_tokens").and_then(Value::as_u64);

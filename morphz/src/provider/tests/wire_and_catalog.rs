@@ -1385,6 +1385,71 @@ fn responses_authoritative_tools_reject_crossed_items_and_conflicting_snapshots(
 }
 
 #[test]
+fn responses_authoritative_tools_cannot_appear_after_response_completed() {
+    let call =
+        json!({"type":"function_call","id":"fc","call_id":"c","name":"read","arguments":"{}"});
+    for late in [
+        json!({"type":"response.output_item.done","output_index":0,"item":call}),
+        json!({"type":"response.output_item.added","output_index":0,"item":call}),
+        json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}),
+        json!({"type":"response.function_call_arguments.done","output_index":0,"arguments":"{}"}),
+        json!({"type":"response.completed","response":{"status":"completed","output":[call]}}),
+    ] {
+        let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        accumulator
+            .apply_openai_responses(
+                json!({"type":"response.completed","response":{"status":"completed","output":[]}}),
+                &stream,
+            )
+            .unwrap();
+        let result = accumulator
+            .apply_openai_responses(late.clone(), &stream)
+            .and_then(|()| accumulator.finish(&stream));
+        assert!(result.is_err(), "accepted late tool {late}: {result:?}");
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
+                event,
+                ModelStreamEvent::ToolCallStarted { .. }
+                    | ModelStreamEvent::ToolCallCompleted { .. }
+            ))
+        );
+    }
+}
+
+#[test]
+fn responses_authoritative_tools_cannot_share_an_output_index_with_another_kind() {
+    let tool = json!({"type":"function_call","id":"fc","call_id":"c","name":"read"});
+    for other in [
+        json!({"type":"message","id":"m","content":[{"type":"output_text","text":"done"}]}),
+        json!({"type":"reasoning","id":"r","summary":[]}),
+    ] {
+        for tool_first in [true, false] {
+            let (first, last) = if tool_first {
+                (&tool, &other)
+            } else {
+                (&other, &tool)
+            };
+            let events = [
+                json!({"type":"response.output_item.added","output_index":0,"item":first}),
+                json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{}"}),
+                json!({"type":"response.output_item.done","output_index":0,"item":last}),
+                json!({"type":"response.completed","response":{"status":"completed"}}),
+            ];
+            let (stream, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut accumulator = StreamAccumulator::default();
+            let result = events
+                .into_iter()
+                .try_for_each(|event| accumulator.apply_openai_responses(event, &stream))
+                .and_then(|()| accumulator.finish(&stream));
+            assert!(result.is_err(), "accepted crossed items: {result:?}");
+            assert!(!std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|event| matches!(event, ModelStreamEvent::ToolCallCompleted { .. })));
+        }
+    }
+}
+
+#[test]
 fn responses_authoritative_tools_do_not_complete_on_truncation_or_after_done_rewrites() {
     for tail in [
         json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}),
