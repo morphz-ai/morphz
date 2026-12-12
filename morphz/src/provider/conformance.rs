@@ -2330,6 +2330,34 @@ fn data_only_error_preserves_provider_failure_on_json_responses() {
     }
 }
 
+#[tokio::test]
+async fn interrupted_or_malformed_tool_stream_never_replays_after_visible_output() {
+    let prefix = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"read\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\"}\n\n"
+    );
+    for tail in [
+        "",
+        "data: {\"type\":\"response.completed\"",
+        "data: {bad}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+        "data: [DONE]\n\n",
+        "data: {\"type\":\"response.function_call_arguments.done\",\"output_index\":1,\"arguments\":\"{}\"}\n\n",
+    ] {
+        let (result, events) =
+            run_stream_fixture(ModelProtocol::OpenaiResponses, format!("{prefix}{tail}")).await;
+        assert!(result.is_err(), "accepted {tail}");
+        assert!(matches!(events.last(), Some(ModelStreamEvent::Failed { .. })));
+        assert!(events.iter().any(|event| matches!(
+            event, ModelStreamEvent::ToolArgumentsDelta { index: 1, .. }
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            ModelStreamEvent::Completed | ModelStreamEvent::ToolCallCompleted { .. }
+        )), "{tail}");
+    }
+}
+
 #[test]
 fn gemini_parallel_calls_preserve_native_ids_in_both_directions() {
     let parsed = parse_gemini_response(json!({

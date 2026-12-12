@@ -1306,6 +1306,12 @@ pub(in crate::provider) fn parse_openai_chat_response(
     })
 }
 
+pub(super) fn responses_tool_unfinished(item: &Value) -> bool {
+    item.get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status != "completed")
+}
+
 pub(in crate::provider) fn parse_openai_responses_response(
     value: Value,
 ) -> Result<Response, ProviderError> {
@@ -1373,6 +1379,12 @@ pub(in crate::provider) fn parse_openai_responses_response(
                         content.push(text.to_string());
                     }
                 }
+            }
+            Some("function_call") if responses_tool_unfinished(item) => {
+                return Err(provider_protocol_failure(
+                    ModelProtocol::OpenaiResponses,
+                    "completed response contains an unfinished function call",
+                ));
             }
             Some("function_call") => tool_calls.push(ToolCallRepr {
                 id: item
