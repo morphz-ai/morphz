@@ -1,7 +1,7 @@
 // A gesture is delivered as one operation to the original process. Event
 // generation is independent of dispatch so tests never inject system events.
 #import <ApplicationServices/ApplicationServices.h>
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 
 typedef void (^MZPost)(CGEventRef);
 typedef BOOL (^MZCheck)(CGPoint);
@@ -13,6 +13,49 @@ static CGPoint windowPoint(NSArray<NSNumber *> *bounds, NSNumber *x, NSNumber *y
 static BOOL validPoint(NSNumber *x, NSNumber *y) {
     return x && y && x.doubleValue >= 0 && x.doubleValue < 1 &&
            y.doubleValue >= 0 && y.doubleValue < 1;
+}
+
+// A raw CGEvent sent to a PID reaches the application with windowNumber=0.
+// AppKit then has no recipient for the click. Bind the event *after* global
+// hit testing and keep dispatch scoped to this PID, even when focus changes.
+// The target NSWindow belongs to another process. Pass an unflipped screen
+// point and real uptime so AppKit can resolve it into window coordinates on
+// receipt. Zero timestamps or changing the location after conversion can
+// make the down/up pair resolve in different coordinate systems.
+static CGEventRef pointerForWindow(CGEventRef raw, NSDictionary *window) CF_RETURNS_RETAINED {
+    NSInteger number=[window[@"number"] integerValue];
+    NSArray *bounds=window[@"bounds"];
+    if (number<=0 || bounds.count!=4) return NULL;
+    CGPoint global=CGEventGetLocation(raw);
+    CGPoint offset=CGPointMake(global.x-[bounds[0] doubleValue],global.y-[bounds[1] doubleValue]);
+    if (offset.x<0 || offset.y<0 || offset.x>=[bounds[2] doubleValue] || offset.y>=[bounds[3] doubleValue])
+        return NULL;
+    NSPoint location=CGEventGetUnflippedLocation(raw);
+    CGEventType type=CGEventGetType(raw);
+    BOOL wheel=type==kCGEventScrollWheel;
+    NSEventType mouse=wheel?NSEventTypeMouseMoved:(NSEventType)type;
+    NSInteger count=wheel?0:CGEventGetIntegerValueField(raw,kCGMouseEventClickState);
+    NSEvent *event=[NSEvent mouseEventWithType:mouse location:location modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:number context:nil
+        eventNumber:0 clickCount:count pressure:mouse==NSEventTypeLeftMouseUp||mouse==NSEventTypeRightMouseUp?0:1];
+    if (!event.CGEvent || event.windowNumber!=number) return NULL;
+    CGEventRef result=CGEventCreateCopy(event.CGEvent);
+    if (!result) return NULL;
+    if (wheel) {
+        CGEventSetType(result,type);
+        const CGEventField fields[]={kCGScrollWheelEventIsContinuous,kCGScrollWheelEventDeltaAxis1,
+            kCGScrollWheelEventDeltaAxis2,kCGScrollWheelEventPointDeltaAxis1,kCGScrollWheelEventPointDeltaAxis2};
+        for (size_t i=0;i<sizeof fields/sizeof fields[0];i++)
+            CGEventSetIntegerValueField(result,fields[i],CGEventGetIntegerValueField(raw,fields[i]));
+        CGEventSetDoubleValueField(result,kCGScrollWheelEventFixedPtDeltaAxis1,CGEventGetDoubleValueField(raw,kCGScrollWheelEventFixedPtDeltaAxis1));
+        CGEventSetDoubleValueField(result,kCGScrollWheelEventFixedPtDeltaAxis2,CGEventGetDoubleValueField(raw,kCGScrollWheelEventFixedPtDeltaAxis2));
+    } else {
+        CGEventSetIntegerValueField(result,kCGMouseEventDeltaX,CGEventGetIntegerValueField(raw,kCGMouseEventDeltaX));
+        CGEventSetIntegerValueField(result,kCGMouseEventDeltaY,CGEventGetIntegerValueField(raw,kCGMouseEventDeltaY));
+    }
+    CGEventSetIntegerValueField(result,kCGMouseEventWindowUnderMousePointer,number);
+    CGEventSetIntegerValueField(result,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,number);
+    return result;
 }
 
 static NSString *sendPointer(NSDictionary *request, NSArray *bounds, MZCheck check, MZPost post, MZDelay delay) {

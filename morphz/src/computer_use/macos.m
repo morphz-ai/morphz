@@ -245,7 +245,6 @@ static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id 
         return menuAction(request,app,root,pid);
     if ([action isEqual:@"clipboard_read"] || [action isEqual:@"clipboard_write"])
         return clipboard(request,NSPasteboard.generalPasteboard);
-    MZPost post=^(CGEventRef event) { CGEventPostToPid(pid,event); };
     NSString *error=nil;
     if (request[@"x"]) {
         id system=CFBridgingRelease(AXUIElementCreateSystemWide());
@@ -259,13 +258,21 @@ static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id 
             id hit=CFBridgingRelease(element);
             return belongs(hit,root) && !secure(hit);
         };
+        __block BOOL failed=NO;
+        MZPost post=^(CGEventRef raw) {
+            CGEventRef event=pointerForWindow(raw,win);
+            if (!event) {failed=YES;return;}
+            CGEventPostToPid(pid,event);
+            CFRelease(event);
+        };
         error=sendPointer(request,win[@"bounds"],check,post,^(NSTimeInterval duration) {
             [NSThread sleepForTimeInterval:duration];
         });
+        if (failed) return failure(@"window_event_unavailable_check_result");
     } else {
         if (![lookup(win[@"window"]) isEqual:win] || !front(app,root,pid))
             return failure(@"input_precondition_changed");
-        error=sendKeys(request,post);
+        error=sendKeys(request,^(CGEventRef event) { CGEventPostToPid(pid,event); });
     }
     return error ? failure(error) : delivered();
 }

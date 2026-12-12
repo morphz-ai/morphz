@@ -9,6 +9,8 @@
 #import <sys/un.h>
 #import <unistd.h>
 
+#import "mac_trust.h"
+
 extern char *morphz_computer_call(const char *);
 extern void morphz_computer_free(char *);
 static NSString *const product = @"Morphz Computer Use";
@@ -19,7 +21,30 @@ static void permissions(void) {
     if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
 }
 
-static BOOL approvePeer(int socketFD) {
+// Only a validated Apple-issued signing identity gets update continuity.
+// Ad-hoc or unrecognized signatures always require an exact code hash.
+static NSString *signingIdentity(SecCodeRef code,SecStaticCodeRef binary,NSDictionary *info) {
+    NSString *team=info[(__bridge NSString *)kSecCodeInfoTeamIdentifier];
+    NSString *identifier=info[(__bridge NSString *)kSecCodeInfoIdentifier];
+    if (!team.length || !identifier.length) return nil;
+    SecRequirementRef apple=NULL;
+    if (SecRequirementCreateWithString(CFSTR("anchor apple generic"),kSecCSDefaultFlags,&apple)!=errSecSuccess)
+        return nil;
+    BOOL valid=SecCodeCheckValidity(code,kSecCSDefaultFlags,apple)==errSecSuccess;
+    CFRelease(apple);
+    if (!valid) return nil;
+    SecRequirementRef dr=NULL;
+    if (SecCodeCopyDesignatedRequirement(binary,kSecCSDefaultFlags,&dr)!=errSecSuccess)
+        return nil;
+    CFDataRef data=NULL;
+    OSStatus status=SecRequirementCopyData(dr,kSecCSDefaultFlags,&data);
+    CFRelease(dr);
+    if (status!=errSecSuccess) return nil;
+    return [NSString stringWithFormat:@"%@:%@:%@",team,identifier,
+            [CFBridgingRelease(data) base64EncodedStringWithOptions:0]];
+}
+
+static BOOL approvePeer(int socketFD,NSString **approvedPath) {
     pid_t pid = 0;
     socklen_t size = sizeof(pid);
     uid_t user;
@@ -38,23 +63,27 @@ static BOOL approvePeer(int socketFD) {
     BOOL valid = SecCodeCheckValidity(code,kSecCSDefaultFlags,NULL)==0 &&
         SecCodeCopyStaticCode(code,kSecCSDefaultFlags,&binary)==0 &&
         SecCodeCopySigningInformation(binary,kSecCSSigningInformation,&info)==0;
+    NSDictionary *identity=CFBridgingRelease(info);
+    NSString *signer=valid ? signingIdentity(code,binary,identity) : nil;
     if (binary) CFRelease(binary);
     CFRelease(code);
     if (!valid) return NO;
-    NSDictionary *identity=CFBridgingRelease(info);
     NSData *hash=identity[(__bridge NSString *)kSecCodeInfoUnique];
     if (!hash.length) return NO;
-    NSString *pin = [NSString stringWithFormat:@"%@:%@",path,[hash base64EncodedStringWithOptions:0]];
-    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    if ([[defaults stringForKey:@"approvedRuntime"] isEqual:pin]) return YES;
-    NSAlert *alert=[NSAlert new];
-    alert.messageText=@"允许这个 Morphz 执行节点连接吗？";
-    alert.informativeText=[NSString stringWithFormat:@"此程序将能请求窗口取景和输入。请核对程序路径。你可以在菜单栏停止控制。\n\n%@",path];
-    [alert addButtonWithTitle:@"允许连接"];
-    [alert addButtonWithTitle:@"取消"];
-    if ([alert runModal]!=NSAlertFirstButtonReturn) return NO;
-    [defaults setObject:pin forKey:@"approvedRuntime"];
-    return YES;
+    BOOL approved=authorizePeer(NSUserDefaults.standardUserDefaults,path,
+            [hash base64EncodedStringWithOptions:0],signer,^BOOL{
+        NSAlert *alert=[NSAlert new];
+        alert.messageText=@"允许这个 Morphz 执行节点连接吗？";
+        NSString *scope=signer.length ?
+            @"此位置由同一开发团队签名、身份一致的更新会沿用授权。" :
+            @"此位置的同一版本可直接重连。更换程序后需要重新确认。";
+        alert.informativeText=[NSString stringWithFormat:@"连接后可请求查看和操作窗口。%@可从菜单栏撤销。\n\n%@",scope,path];
+        [alert addButtonWithTitle:@"允许连接"];
+        [alert addButtonWithTitle:@"取消"];
+        return [alert runModal]==NSAlertFirstButtonReturn;
+    });
+    if (approved) *approvedPath=path;
+    return approved;
 }
 
 static void serve(int fd) {
@@ -75,11 +104,12 @@ static void serve(int fd) {
 
 @interface Menu:NSObject
 @property(strong) NSStatusItem *item;
+@property(copy) NSString *peerPath;
 @end
 @implementation Menu
 - (void)stop:(id)sender { exit(0); }
 - (void)forget:(id)sender {
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"approvedRuntime"];
+    forgetPeer(NSUserDefaults.standardUserDefaults,self.peerPath);
     [NSUserDefaults.standardUserDefaults synchronize];
     exit(0);
 }
@@ -92,7 +122,7 @@ static void serve(int fd) {
     [menu addItemWithTitle:product action:NULL keyEquivalent:@""];
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"检查系统权限" action:@selector(configure:) keyEquivalent:@""].target=self;
-    [menu addItemWithTitle:@"断开并移除授权的执行节点" action:@selector(forget:) keyEquivalent:@""].target=self;
+    if (self.peerPath) [menu addItemWithTitle:@"断开并撤销此执行节点的授权" action:@selector(forget:) keyEquivalent:@""].target=self;
     [menu addItemWithTitle:@"停止控制并退出" action:@selector(stop:) keyEquivalent:@""].target=self;
     self.item.menu=menu;
 }
@@ -107,14 +137,18 @@ int main(int argc,const char **argv) {
             puts(reply ?: "{}"); morphz_computer_free(reply); return 0;
         }
         static Menu *menu;
-        menu=[Menu new]; [menu start];
+        menu=[Menu new];
         if (argc>=3 && !strcmp(argv[1],"--connect")) {
+            NSString *approvedPath=nil;
             int fd=socket(AF_UNIX,SOCK_STREAM,0);
             struct sockaddr_un addr={.sun_family=AF_UNIX};
             if (fd<0 || strlcpy(addr.sun_path,argv[2],sizeof(addr.sun_path))>=sizeof(addr.sun_path)
-                || connect(fd,(struct sockaddr *)&addr,sizeof(addr)) || !approvePeer(fd)) return 1;
+                || connect(fd,(struct sockaddr *)&addr,sizeof(addr)) || !approvePeer(fd,&approvedPath)) return 1;
+            menu.peerPath=approvedPath;
+            [menu start];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ serve(fd); });
         } else {
+            [menu start];
             permissions();
             // Setup is transient. Only an active connection owns a stop menu.
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{exit(0);});
