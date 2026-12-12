@@ -7092,6 +7092,16 @@ where
     let failed = store.get_delegation(&scaffold.id).await.unwrap().unwrap();
     assert_eq!(failed.status, DelegationStatus::Failed);
     assert_eq!(failed.result_event_id.as_ref(), Some(&failure.id));
+    for late in [DelegationStatus::Running, DelegationStatus::Cancelled] {
+        assert!(store
+            .update_delegation_status(&scaffold.id, late, None)
+            .await
+            .unwrap()
+            .is_none());
+        let preserved = store.get_delegation(&scaffold.id).await.unwrap().unwrap();
+        assert_eq!(preserved.status, failed.status);
+        assert_eq!(preserved.result_event_id, failed.result_event_id);
+    }
     let returned = store
         .thread_signal_for_event("conformance-context", &failure.id)
         .await

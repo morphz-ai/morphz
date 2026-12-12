@@ -328,19 +328,16 @@ impl DelegationStore for SqliteStore {
         result_event_id: Option<&str>,
     ) -> Result<Option<DelegationRecord>, Box<dyn std::error::Error + Send + Sync>> {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        let result = sqlx::query(
-            "UPDATE delegations SET status = ?, result_event_id = COALESCE(?, result_event_id), updated_at = ? WHERE id = ?",
+        let updated = sqlx::query(
+            "UPDATE delegations SET status = ?, result_event_id = COALESCE(?, result_event_id), updated_at = ? WHERE id = ? AND status IN ('queued', 'running') RETURNING *",
         )
         .bind(status.as_str())
         .bind(result_event_id)
         .bind(now)
         .bind(id)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        if result.rows_affected() == 0 {
-            return Ok(None);
-        }
-        self.get_delegation(id).await
+        Ok(updated.as_ref().map(delegation_from_row))
     }
 
     async fn commit_delegation_result(

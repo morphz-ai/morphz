@@ -1846,9 +1846,14 @@ impl Orchestrator {
                 "Created a bounded cognitive snapshot for the Sub Agent from the parent Session active Projection"
             );
         }
-        session_store
+        if session_store
             .update_delegation_status(&delegation_id, DelegationStatus::Running, None)
-            .await?;
+            .await?
+            .is_none()
+        {
+            // Cancellation may have won while importing the parent's view.
+            return Ok(());
+        }
         self.register_session_context(&child_session_id, &child_context_id);
         let mut start_payload = vec![
             ("model_alias".to_string(), json!(model_selection.model)),

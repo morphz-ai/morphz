@@ -358,7 +358,7 @@ impl DelegationStore for PostgresStore {
         let row = sqlx::query(&format!(
             r#"UPDATE delegations SET status = $1,
                result_event_id = COALESCE($2, result_event_id), updated_at = $3
-               WHERE id = $4 RETURNING {COLUMNS}"#
+               WHERE id = $4 AND status IN ('queued','running') RETURNING {COLUMNS}"#
         ))
         .bind(status.as_str())
         .bind(result_event_id)
