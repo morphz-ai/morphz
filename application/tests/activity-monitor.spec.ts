@@ -275,6 +275,8 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
   page,
 }) => {
   const monitorCalls: Array<{ tab: MonitorTab; beforeSequence?: number }> = [];
+  let resolveInitial!: () => void;
+  const initial = new Promise<void>((resolve) => { resolveInitial = resolve; });
   const controlCalls: Array<{
     action: string;
     targetId: string;
@@ -305,6 +307,13 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
         this.url = String(url);
         this.withCredentials = Boolean(init?.withCredentials);
         totalOpened += 1;
+        (window as unknown as { __reconnectMonitor: () => void }).__reconnectMonitor = () => {
+          this.onerror?.(new Event("error"));
+          this.onopen?.(new Event("open"));
+          this.entry.dispatch({
+            type: "connected", at: new Date().toISOString(), contextId: "mw-context-test",
+          });
+        };
         this.entry = {
           dispatch: (payload: unknown) => {
             if (this.readyState === 2) return;
@@ -377,6 +386,7 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
     };
     monitorCalls.push({ tab: body.tab, beforeSequence: body.beforeSequence });
     if (body.tab === "cockpit") {
+      await initial;
       return route.fulfill({ json: cockpitSnapshot() });
     }
     if (body.tab === "processes") {
@@ -434,6 +444,12 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
 
   const monitor = page.locator(".monitor-app.monitor-cockpit");
   await expect(monitor).toBeVisible();
+  try {
+    await expect(monitor.getByRole("status")).toHaveText("正在同步运行状态…");
+    await expect(monitor.locator(".monitor-big-rate")).toHaveCount(0);
+  } finally {
+    resolveInitial();
+  }
   await expect(monitor.locator("svg.monitor-oscilloscope")).toBeVisible();
   await expect(
     monitor.getByRole("progressbar", { name: "上下文 Token 占用进度" }),
@@ -502,6 +518,7 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
   await expect(row2).toBeVisible();
   await expect(row2).toContainText("实时推理线程");
   await expect(row2).toContainText("推理中");
+  await expect(row2.locator(".monitor-tok-cell")).toHaveText("~16");
   await expect(row2).toContainText("tok/s");
   const topRateText = await monitor.locator(".monitor-big-rate strong").innerText();
   expect(Number.parseFloat(topRateText)).toBeGreaterThan(0);
@@ -581,6 +598,62 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
   await monitor.getByRole("button", { name: "加载更早记录" }).click();
   await expect.poll(() => monitorCalls.length).toBe(4);
   expect(monitorCalls[3]).toEqual({ tab: "tokens", beforeSequence: 100 });
+
+  const ledger = monitor.getByLabel("模型调用历史明细");
+  const attempts = ledger.locator("tbody tr");
+  await expect(attempts).toHaveCount(2);
+  const total = monitor.locator(".monitor-mini-metric").filter({ hasText: "窗口总量" });
+  await expect(total).toContainText("1.5K");
+  const attempt = { ...tokensSnapshot().attempts[0]!, eventId: "evt_3", sequence: 101 };
+  await page.evaluate((event) => {
+    const { __emitMonitorEvent: emit } = window as unknown as {
+      __emitMonitorEvent: (e: MonitorLiveEvent) => number;
+    };
+    emit(event);
+    emit(event);
+  }, { type: "model-usage", contextId: "mw-context-test", attempt } as const);
+  await expect(total).toContainText("3.0K");
+  await expect(attempts).toHaveCount(2);
+  expect(monitorCalls).toHaveLength(4);
+
+  // 同一条订阅恢复，且收到 connected 回执。只补读一次最新状态，历史翻页保持原位。
+  await page.evaluate(() => {
+    const api = window as unknown as { __reconnectMonitor: () => void };
+    api.__reconnectMonitor();
+  });
+  await expect(total).toContainText("1.5K");
+  await expect(attempts).toHaveCount(2);
+  await expect(ledger.getByText("750", { exact: true })).toBeVisible();
+  expect(monitorCalls).toHaveLength(5);
+  expect(monitorCalls[4]).toMatchObject({ tab: "cockpit" });
+  await ledger.getByRole("button", { name: "回到最新" }).click();
+  await expect(attempts).toHaveCount(1);
+  await expect(monitor.getByRole("button", { name: "加载更早记录" })).toBeVisible();
+  expect(monitorCalls).toHaveLength(5);
+
+  // 关闭抽屉后迟到的历史页不能覆盖新视图，二次打开也不会自动发起翻页。
+  let releasePage!: () => void;
+  const pending = new Promise<void>((resolve) => { releasePage = resolve; });
+  await page.route("**/api/platform/monitor/read", async (route) => {
+    if (route.request().postDataJSON().tab !== "tokens") return route.fallback();
+    await pending;
+    return route.fulfill({ json: tokensSnapshot(100) });
+  }, { times: 1 });
+  const requested = page.waitForRequest((req) =>
+    req.url().endsWith("/api/platform/monitor/read") && req.postDataJSON().tab === "tokens",
+  );
+  try {
+    await monitor.getByRole("button", { name: "加载更早记录" }).click();
+    await requested;
+    await expect(ledger.getByText("加载中…")).toBeVisible();
+    await monitor.getByRole("button", { name: "收起历史明细" }).click();
+    await monitor.getByRole("button", { name: "历史明细" }).click();
+  } finally {
+    releasePage();
+  }
+  await expect(attempts).toHaveCount(1);
+  await expect(monitor.getByRole("button", { name: "加载更早记录" })).toBeEnabled();
+  expect(monitorCalls).toHaveLength(5);
 
   // 6. 点击标签栏右侧 + 新建标签页打开第二个应用（应在右侧），依次关闭后应返回对话且实时 SSE 断流
   const addTabBtn = page.getByRole("button", { name: "应用启动台", exact: true });

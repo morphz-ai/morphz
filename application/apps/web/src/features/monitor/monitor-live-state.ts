@@ -1,3 +1,4 @@
+import { summarizeMonitorAttempts } from "../../../../../packages/core/src/monitor.js";
 import type {
   MonitorCockpitSnapshot,
   MonitorControlAction,
@@ -5,6 +6,30 @@ import type {
   MonitorTokenAttempt,
   MonitorTurnTiming,
 } from "../../../../../packages/core/src/monitor.js";
+
+/** Keep the live window bounded. Paging backward belongs to the history view. */
+export function mergeLiveUsage(
+  head: MonitorCockpitSnapshot,
+  attempt: MonitorTokenAttempt,
+): MonitorCockpitSnapshot {
+  const { tokens } = head;
+  if (tokens.attempts.some((row) => row.eventId === attempt.eventId)) return head;
+  const attempts = [attempt, ...tokens.attempts].sort((a, b) => b.sequence - a.sequence);
+  const overflow = attempts.length > tokens.windowLimit;
+  if (overflow && attempts.pop() === attempt) return head;
+  // The model-usage API uses the oldest visible sequence as its exclusive cursor.
+  const cursor = overflow ? attempts.at(-1)?.sequence : tokens.nextBeforeSequence;
+  return {
+    ...head,
+    tokens: {
+      ...tokens,
+      attempts,
+      ...summarizeMonitorAttempts(attempts),
+      hasMore: !!cursor,
+      nextBeforeSequence: cursor || null,
+    },
+  };
+}
 
 export type LiveRateSample = {
   ts: number;
@@ -475,7 +500,9 @@ export function buildUnifiedProcessRows(
       (live.sessionId ? sessionTitles.get(live.sessionId) : null) ??
       "实时推理线程";
     const { label, tone } = phasePresentation(live.phase, live.toolName);
-    const outTok = live.exactOutputTokens ?? live.estimatedOutputTokens;
+    // Deltas count reasoning separately. A provider's final output already includes it.
+    const outTok = live.exactOutputTokens ??
+      (live.estimatedOutputTokens + live.estimatedReasoningTokens);
     const reasTok = live.exactReasoningTokens ?? live.estimatedReasoningTokens;
     rows.push({
       id: `live:${live.key}`,

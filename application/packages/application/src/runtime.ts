@@ -32,7 +32,7 @@ import {
   type MonitorDelegationItem,
   type MonitorExecutionJobItem,
   type MonitorLiveEvent,
-  type MonitorModelTokenBreakdown,
+  summarizeMonitorAttempts,
   type MonitorMountedSession,
   type MonitorObjectiveItem,
   type MonitorProcessesSnapshot,
@@ -15131,7 +15131,7 @@ export class RuntimeBridge {
       : `mw-context-${this.config.namespace}`;
     const encodedCtx = encodeURIComponent(contextId);
     let selectedSessionId: string | null = null;
-    if (request.conversationId) {
+    if (request.conversationId && (request.tab === "processes" || request.tab === "context")) {
       for (const [sid, binding] of Object.entries(this.state.sessions)) {
         if (request.projectId && binding.projectId !== request.projectId) {
           continue;
@@ -15782,48 +15782,32 @@ export class RuntimeBridge {
       typeof v === "string" && v.length > 0 ? v : null;
     const arr = (v: unknown) => (Array.isArray(v) ? v : []);
 
-    let rawAttempts: unknown[] = [];
-    let hasMore = false;
-    let nextBeforeSequence: number | null = null;
-    let rawTurns: unknown[] = [];
-    let pageTotals: Record<string, unknown> | null = null;
-
-    if (request.beforeSequence !== undefined) {
-      const usagePage = await this.monitorAdminFetchJson<Record<string, unknown>>(
-        `/api/admin/contexts/${encodedCtx}/model-usage?limit=${limit}&before_sequence=${request.beforeSequence}`,
+    // Read the first and following pages from the same Context index. A
+    // global provider window can be full of attempts from other Contexts.
+    const before = request.beforeSequence;
+    const [usagePage, turnsRaw] = await Promise.all([
+      this.monitorAdminFetchJson<Record<string, unknown>>(
+        `/api/admin/contexts/${encodedCtx}/model-usage?limit=${limit}${before === undefined ? "" : `&before_sequence=${before}`}`,
         undefined,
         signal,
-      );
-      rawAttempts = arr(usagePage.records);
-      nextBeforeSequence = optNum(usagePage.next_before_sequence);
-      hasMore = nextBeforeSequence !== null && rawAttempts.length > 0;
-      pageTotals = rec(usagePage.totals);
-    } else {
-      const fetchLimit = Math.min(50, limit + 15);
-      const [attemptsRaw, turnsRaw] = await Promise.all([
-        this.monitorAdminFetchJson<unknown>(
-          `/api/admin/providers/attempts?limit=${fetchLimit}`,
-          undefined,
-          signal,
-        ),
-        this.monitorAdminFetchJson<Record<string, unknown>>(
-          `/api/admin/observability/turns?limit=${limit}`,
-          undefined,
-          signal,
-        ).catch(() => ({ turns: [] })),
-      ]);
-      const allAttempts = Array.isArray(attemptsRaw)
-        ? attemptsRaw
-        : arr(rec(attemptsRaw).records ?? rec(attemptsRaw).attempts);
-      const ctxFiltered = allAttempts.filter((item) => {
-        const ctx = str(rec(item).context_id);
-        return !ctx || ctx === contextId;
-      });
-      hasMore =
-        ctxFiltered.length > limit ||
-        (allAttempts.length >= fetchLimit && ctxFiltered.length > 0);
-      rawAttempts = ctxFiltered.slice(0, limit);
-      rawTurns = arr(turnsRaw.turns);
+      ),
+      before === undefined
+        ? this.monitorAdminFetchJson<Record<string, unknown>>(
+            `/api/admin/observability/turns?limit=${limit}`,
+            undefined,
+            signal,
+          ).catch(() => ({ turns: [] }))
+        : { turns: [] },
+    ]);
+    const rawTurns = arr(turnsRaw.turns);
+    const rawAttempts = arr(usagePage.records).filter(
+      (item) => rec(item).context_id === contextId,
+    );
+    const nextBeforeSequence = optNum(usagePage.next_before_sequence);
+    if (nextBeforeSequence !== null &&
+        (!Number.isSafeInteger(nextBeforeSequence) || nextBeforeSequence < 1 ||
+          (before !== undefined && nextBeforeSequence >= before))) {
+      throw new Error("调用记录的分页位置无效，请刷新后重试。");
     }
 
     const attempts: MonitorTokenAttempt[] = rawAttempts
@@ -15853,71 +15837,6 @@ export class RuntimeBridge {
         };
       })
       .sort((a, b) => b.sequence - a.sequence);
-
-    if (
-      request.beforeSequence === undefined &&
-      hasMore &&
-      attempts.length > 0
-    ) {
-      const minSeq = attempts[attempts.length - 1]!.sequence;
-      nextBeforeSequence = minSeq > 1 ? minSeq : null;
-      if (nextBeforeSequence === null) hasMore = false;
-    }
-
-    const byModelMap = new Map<string, MonitorModelTokenBreakdown>();
-    let inputTokens = 0;
-    let uncachedInputTokens = 0;
-    let cachedInputTokens = 0;
-    let cacheWriteInputTokens = 0;
-    let outputTokens = 0;
-    let reasoningTokens = 0;
-    let totalTokens = 0;
-    let costSum = 0;
-    let hasCost = false;
-
-    for (const a of attempts) {
-      inputTokens += a.inputTokens;
-      uncachedInputTokens += a.uncachedInputTokens;
-      cachedInputTokens += a.cachedInputTokens;
-      cacheWriteInputTokens += a.cacheWriteInputTokens;
-      outputTokens += a.outputTokens;
-      reasoningTokens += a.reasoningTokens;
-      totalTokens += a.totalTokens;
-      if (a.costUsd !== null) {
-        hasCost = true;
-        costSum += a.costUsd;
-      }
-      const existing = byModelMap.get(a.model) ?? {
-        model: a.model,
-        attempts: 0,
-        inputTokens: 0,
-        cachedInputTokens: 0,
-        outputTokens: 0,
-        reasoningTokens: 0,
-        totalTokens: 0,
-        costUsd: null,
-      };
-      existing.attempts += 1;
-      existing.inputTokens += a.inputTokens;
-      existing.cachedInputTokens += a.cachedInputTokens;
-      existing.outputTokens += a.outputTokens;
-      existing.reasoningTokens += a.reasoningTokens;
-      existing.totalTokens += a.totalTokens;
-      if (a.costUsd !== null) {
-        existing.costUsd = (existing.costUsd ?? 0) + a.costUsd;
-      }
-      byModelMap.set(a.model, existing);
-    }
-
-    if (pageTotals && attempts.length === 0) {
-      inputTokens = num(pageTotals.input_tokens);
-      uncachedInputTokens = num(pageTotals.uncached_input_tokens);
-      cachedInputTokens = num(pageTotals.cached_input_tokens);
-      cacheWriteInputTokens = num(pageTotals.cache_write_input_tokens);
-      outputTokens = num(pageTotals.output_tokens);
-      reasoningTokens = num(pageTotals.reasoning_tokens);
-      totalTokens = num(pageTotals.total_tokens);
-    }
 
     const recentTurns: MonitorTurnTiming[] = rawTurns
       .filter((t) => {
@@ -16000,23 +15919,9 @@ export class RuntimeBridge {
       generatedAt: nowIso,
       contextId,
       windowLimit: limit,
-      hasMore,
+      hasMore: nextBeforeSequence !== null,
       nextBeforeSequence,
-      totals: {
-        attempts: attempts.length,
-        inputTokens,
-        uncachedInputTokens,
-        cachedInputTokens,
-        cacheWriteInputTokens,
-        outputTokens,
-        reasoningTokens,
-        totalTokens,
-        cacheHitRatio:
-          inputTokens > 0
-            ? Math.round((cachedInputTokens / inputTokens) * 1000) / 1000
-            : null,
-        costUsd: hasCost ? Math.round(costSum * 10000) / 10000 : null,
-      },
+      ...summarizeMonitorAttempts(attempts),
       throughput: {
         measuredTurns: matchedSpeeds.length,
         avgTokensPerSec,
@@ -16024,9 +15929,6 @@ export class RuntimeBridge {
         medianRequestMs: median(requestMsValues),
         medianStreamMs: median(streamMsValues),
       },
-      byModel: [...byModelMap.values()].sort(
-        (a, b) => b.totalTokens - a.totalTokens,
-      ),
       attempts,
       recentTurns,
     };
