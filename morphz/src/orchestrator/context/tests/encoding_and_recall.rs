@@ -663,6 +663,82 @@ fn attribution_weight_is_additive_across_ascii_and_non_ascii_text() {
 }
 
 #[tokio::test]
+async fn typed_preview_projection_does_not_reinsert_the_full_body_in_context_or_delta() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("typed-preview.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let text = format!("{}MIDDLE-MARKER{}", "a".repeat(512), "b".repeat(512));
+    let input = crate::session_io::Registry::default()
+        .bind(
+            crate::session_io::Request::parse(
+                &serde_json::to_vec(&json!({
+                    "io_version": "1",
+                    "client_message_id": "preview",
+                    "message": {
+                        "format": {"id": "morphz.chat", "version": "1"},
+                        "content": {"encoding": "json", "value": {"text": text}},
+                    },
+                }))
+                .unwrap(),
+                &crate::session_io::Limits::default(),
+            )
+            .unwrap(),
+            "principal",
+        )
+        .unwrap();
+    for (id, payload) in [
+        ("adapted", json!({"text": text, "session_id": "s"})),
+        (
+            "accepted",
+            json!({"text": "", "session_id": "s", "session_io": input}),
+        ),
+    ] {
+        store
+            .append(Event::new(
+                id.into(),
+                "User".into(),
+                TYPE_USER_MESSAGE.into(),
+                "chat/user_message".into(),
+                serde_json::from_value(payload).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+    let engine = ContextEngine::new(store, OrchestratorConfig::default()).with_typed_chat(true);
+    let full = engine
+        .build_context_encoding("s", "s", &HashSet::new())
+        .await
+        .unwrap();
+    assert_eq!(full.observations.len(), 2);
+    assert_eq!(full.sexpr.matches("MIDDLE-MARKER").count(), 2);
+    for critical in [true, false] {
+        let mut view = full.clone();
+        if critical {
+            engine.apply_critical_maintenance_projection(&mut view, 2, 128);
+        } else {
+            engine.apply_safety_refusal_recovery_projection(&mut view, 2, 128);
+        }
+        assert_eq!(view.observations.len(), 2);
+        for observation in &view.observations {
+            assert!(observation.truncated && observation.visible_chars <= 128);
+            let delta = render_context_delta_observation(observation).to_string();
+            assert!(!delta.contains("MIDDLE-MARKER"), "{}", observation.id);
+            assert!(delta.contains("(complete false)"));
+            assert!(delta.contains(&observation.reference));
+            assert!(view.sexpr.contains(&delta));
+        }
+        assert!(!view.sexpr.contains("MIDDLE-MARKER"));
+        assert!(ContextViewManifest::from_view(&view, [])
+            .resident_event_ids
+            .is_empty());
+    }
+    assert_eq!(full.sexpr.matches("MIDDLE-MARKER").count(), 2);
+}
+
+#[tokio::test]
 async fn typed_observation_delta_replay_and_full_recall_preserve_one_data_tree() {
     use crate::session_io::{Limits, Registry, Request};
     let temp = tempfile::TempDir::new().unwrap();
