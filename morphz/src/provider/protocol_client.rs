@@ -1,5 +1,34 @@
 use super::*;
 
+// A Codex health probe has one deadline across request attempts. Timing out
+// while handling a known HTTP failure is not a first-byte timeout.
+enum CodexProbePhase {
+    Pending,
+    ErrorBody(reqwest::StatusCode, Option<u64>),
+    ThrottleBackoff(ModelFailure, tokio::time::Instant),
+}
+
+impl CodexProbePhase {
+    fn timeout_failure(self) -> ModelFailure {
+        match self {
+            Self::Pending => ModelFailure::new(
+                ModelFailureKind::FirstByteTimeout,
+                "Codex health probe timed out",
+            ),
+            Self::ErrorBody(status, retry_after) => {
+                http_model_failure(status, String::new(), retry_after)
+            }
+            Self::ThrottleBackoff(mut failure, started) => {
+                let elapsed = started.elapsed().as_secs();
+                failure.retry_after_secs = failure
+                    .retry_after_secs
+                    .map(|seconds| seconds.saturating_sub(elapsed));
+                failure
+            }
+        }
+    }
+}
+
 impl ProtocolClient {
     pub(crate) fn new(
         provider: &ProviderConfig,
@@ -856,25 +885,18 @@ impl ProtocolClient {
         stream: &ModelStreamSender,
         claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
     ) -> Result<Response, ProviderError> {
-        self.send_stream_tracking_error_body(
-            model,
-            body,
-            measurement,
-            stream,
-            claude_aliases,
-            &mut None,
-        )
-        .await
+        self.send_stream_with_probe(model, body, measurement, stream, claude_aliases, None)
+            .await
     }
 
-    async fn send_stream_tracking_error_body(
+    async fn send_stream_with_probe(
         &self,
         model: &str,
         body: &Value,
         measurement: Option<&PromptTokenCount>,
         stream: &ModelStreamSender,
         claude_aliases: Option<&claude_oauth::ClaudeOAuthToolAliases>,
-        pending_error: &mut Option<(reqwest::StatusCode, Option<u64>)>,
+        mut probe: Option<&mut CodexProbePhase>,
     ) -> Result<Response, ProviderError> {
         let protocol = self.protocol_for_model(model);
         let endpoint = self.endpoint_for(true, model)?;
@@ -895,6 +917,11 @@ impl ProtocolClient {
         let mut backoff = Duration::from_secs(self.initial_backoff_secs);
         let response = loop {
             attempt += 1;
+            // Once the next physical request begins, its outcome alone
+            // determines probe health, not the preceding attempt's headers.
+            if let Some(phase) = probe.as_deref_mut() {
+                *phase = CodexProbePhase::Pending;
+            }
             let mut retry_after = None;
             let request =
                 self.authorize_request(protocol, self.http.post(&endpoint), &streaming_body);
@@ -920,16 +947,14 @@ impl ProtocolClient {
                 Ok(response) => {
                     let status = response.status();
                     retry_after = retry_after_seconds(response.headers());
-                    // The Codex probe's total deadline can preempt this
-                    // body read. Expose only the current response, never a
-                    // previous attempt once a local retry starts.
-                    *pending_error = Some((status, retry_after));
+                    if let Some(phase) = probe.as_deref_mut() {
+                        *phase = CodexProbePhase::ErrorBody(status, retry_after);
+                    }
                     let text = tokio::time::timeout(self.stream_idle_timeout, response.text())
                         .await
                         .ok()
                         .and_then(Result::ok)
                         .unwrap_or_default();
-                    *pending_error = None;
                     let failure = http_model_failure(status, text, retry_after);
                     let retryable = failure.kind.is_provider_transient();
                     if !retryable || attempt >= self.max_retries {
@@ -954,6 +979,13 @@ impl ProtocolClient {
                         event_code = "provider.stream_open.retrying_status",
                         "Provider stream establishment failed; preparing to retry"
                     );
+                    if let Some(phase) = probe.as_deref_mut() {
+                        *phase = if failure.kind == ModelFailureKind::RateLimited {
+                            CodexProbePhase::ThrottleBackoff(failure, tokio::time::Instant::now())
+                        } else {
+                            CodexProbePhase::Pending
+                        };
+                    }
                     delay
                 }
                 Err(failure)
@@ -1847,32 +1879,13 @@ impl Client for ProtocolClient {
         );
         if self.adapter == "openai-codex" {
             let (stream, _events) = tokio::sync::mpsc::unbounded_channel();
-            let mut pending_error = None;
+            let mut phase = CodexProbePhase::Pending;
             return tokio::time::timeout(
                 HEALTH_PROBE_TIMEOUT,
-                self.send_stream_tracking_error_body(
-                    &model,
-                    &body,
-                    None,
-                    &stream,
-                    None,
-                    &mut pending_error,
-                ),
+                self.send_stream_with_probe(&model, &body, None, &stream, None, Some(&mut phase)),
             )
             .await
-            .map_err(|_| {
-                if let Some((status, retry_after)) = pending_error {
-                    return boxed_model_failure(http_model_failure(
-                        status,
-                        String::new(),
-                        retry_after,
-                    ));
-                }
-                boxed_model_failure(ModelFailure::new(
-                    ModelFailureKind::FirstByteTimeout,
-                    "Codex health probe timed out",
-                ))
-            })?
+            .map_err(|_| boxed_model_failure(phase.timeout_failure()))?
             .map(|_| ());
         }
         let endpoint = self.endpoint_for(false, &model)?;

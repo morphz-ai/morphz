@@ -3456,6 +3456,7 @@ mod tests {
         CodexHttp,
         CodexStalledBody,
         CodexStalledRetry,
+        CodexBackoff(u64),
     }
 
     async fn assert_probe_throttle_fences_normal_binding(throttle: ProbeThrottle) {
@@ -3471,6 +3472,7 @@ mod tests {
             ProbeThrottle::CodexHttp
                 | ProbeThrottle::CodexStalledBody
                 | ProbeThrottle::CodexStalledRetry
+                | ProbeThrottle::CodexBackoff(_)
         );
         let retry = matches!(throttle, ProbeThrottle::CodexStalledRetry);
         let app = Router::new().route("/responses", post(move || {
@@ -3484,6 +3486,9 @@ mod tests {
                         ProbeThrottle::Embedded => return body.into_response(),
                         ProbeThrottle::CodexStalledRetry => {
                             return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After","1")], body).into_response();
+                        }
+                        ProbeThrottle::CodexBackoff(seconds) => {
+                            return (StatusCode::TOO_MANY_REQUESTS, [("Retry-After", seconds.to_string())], body).into_response();
                         }
                         ProbeThrottle::Http | ProbeThrottle::CodexHttp => body.into_response(),
                         ProbeThrottle::StalledBody | ProbeThrottle::CodexStalledBody => crate::provider::tests::gated_sse(
@@ -3533,10 +3538,10 @@ mod tests {
             required_capabilities: vec![],
         };
         let first = client.bind_model_attempt(&request).await.unwrap();
-        let delay = if matches!(throttle, ProbeThrottle::Embedded) {
-            60
-        } else {
-            3600
+        let delay = match throttle {
+            ProbeThrottle::Embedded => 60,
+            ProbeThrottle::CodexBackoff(seconds) => (seconds as i64 - 32).max(60),
+            _ => 3600,
         };
         let earliest = Utc::now() + ChronoDuration::seconds(delay);
         let probe = client.probe_health_bound(&first);
@@ -3545,11 +3550,12 @@ mod tests {
             ProbeThrottle::StalledBody
                 | ProbeThrottle::CodexStalledBody
                 | ProbeThrottle::CodexStalledRetry
+                | ProbeThrottle::CodexBackoff(_)
         ) {
             tokio::time::timeout(Duration::from_secs(36), async {
-                let advance_body_timeout = async {
+                let advance_deadline = async {
                     // Deliver real loopback headers before advancing only
-                    // the probe's body deadline; SQLite uses wall time.
+                    // the probe deadline; SQLite uses wall time.
                     let expected_requests = if retry { 2 } else { 1 };
                     while requests.load(Ordering::SeqCst) < expected_requests {
                         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3559,10 +3565,10 @@ mod tests {
                     tokio::time::advance(Duration::from_secs(31)).await;
                     tokio::time::resume();
                 };
-                tokio::join!(probe, advance_body_timeout).0
+                tokio::join!(probe, advance_deadline).0
             })
             .await
-            .expect("a stalled response body outlived the probe deadline")
+            .expect("the probe failed to stop at its deadline")
             .unwrap_err()
         } else {
             probe.await.unwrap_err()
@@ -3580,6 +3586,19 @@ mod tests {
             return;
         }
         assert_eq!(kind, ModelFailureKind::RateLimited);
+        if let ProbeThrottle::CodexBackoff(seconds) = throttle {
+            let failure = error.downcast_ref::<ModelFailure>().unwrap();
+            assert_eq!(failure.http_status, Some(429));
+            assert_eq!(
+                failure.provider_code.as_deref(),
+                Some("rate_limit_exceeded")
+            );
+            let remaining = failure.retry_after_secs.unwrap();
+            assert!(
+                (seconds - 32..=seconds - 30).contains(&remaining),
+                "{failure:?}"
+            );
+        }
         let next = client
             .bind_model_attempt(&ModelRequestContext {
                 attempt_id: "next".into(),
@@ -3626,6 +3645,13 @@ mod tests {
     #[tokio::test]
     async fn bound_probe_codex_timeout_does_not_reuse_a_previous_throttle() {
         assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexStalledRetry).await;
+    }
+
+    #[tokio::test]
+    async fn bound_probe_codex_deadline_during_backoff_preserves_remaining_throttle() {
+        for seconds in [90, 180] {
+            assert_probe_throttle_fences_normal_binding(ProbeThrottle::CodexBackoff(seconds)).await;
+        }
     }
 
     #[tokio::test]
