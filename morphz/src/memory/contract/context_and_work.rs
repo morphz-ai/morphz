@@ -701,6 +701,15 @@ pub trait ContextStore: Send + Sync {
         Box<dyn std::error::Error + Send + Sync>,
     >;
 
+    async fn page_branch_recall(
+        &self,
+        request: &crate::memory::RecallDocumentSearchRequest,
+        seek: Option<&crate::memory::cognitive_branch::BranchSeek>,
+    ) -> Result<
+        crate::memory::cognitive_branch::BranchMatches,
+        Box<dyn std::error::Error + Send + Sync>,
+    >;
+
     async fn get_context_state(
         &self,
         context_id: &str,

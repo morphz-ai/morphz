@@ -123,6 +123,17 @@ impl ContextStore for SqliteStore {
         crate::memory::cognitive_branch::sqlite::collect_branch(&self.pool, request).await
     }
 
+    async fn page_branch_recall(
+        &self,
+        request: &crate::memory::RecallDocumentSearchRequest,
+        seek: Option<&crate::memory::cognitive_branch::BranchSeek>,
+    ) -> Result<
+        crate::memory::cognitive_branch::BranchMatches,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        crate::memory::fork_recall::sqlite::branch_page(&self.pool, request, seek).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,

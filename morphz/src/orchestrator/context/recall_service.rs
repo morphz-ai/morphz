@@ -1479,7 +1479,15 @@ impl ContextRecallService for ContextEngine {
             .map(String::as_str)
             .collect::<HashSet<_>>();
         let mut before_sequence = None;
-        if let Some(cursor) = request.cursor.as_deref() {
+        let branch_lexical = request.context_id.starts_with("fork-ctx-")
+            && !normalized_query.is_empty()
+            && request.start_time.is_none()
+            && request.end_time.is_none();
+        let mut branch_cursor = None;
+        if branch_lexical && through_sequence.is_none() {
+            through_sequence = Some(self.store.event_tail_checkpoint().await?.sequence);
+        }
+        if let Some(cursor) = request.cursor.as_deref().filter(|_| !branch_lexical) {
             let cursor = self.decode_recall_search_cursor(cursor)?;
             if cursor.context_id != request.context_id
                 || cursor.normalized_query != normalized_query
@@ -1580,6 +1588,55 @@ impl ContextRecallService for ContextEngine {
                     }
                 })
                 .collect()
+        } else if branch_lexical {
+            use crate::memory::cognitive_branch::BranchSeek;
+            const DOMAIN: &[u8] = b"morphz/recall-cursor/branch/v1";
+            let seek = request
+                .cursor
+                .as_deref()
+                .map(|token| -> Result<BranchSeek, DynError> {
+                    if token.len() > 16384 {
+                        return Err("Branch cursor too long".into());
+                    }
+                    let (payload, signature) =
+                        token.split_once('.').ok_or("Invalid branch cursor")?;
+                    let payload = hex_decode(payload)?;
+                    if hex_decode(signature)?.as_slice()
+                        != recall_cursor_integrity(DOMAIN, &payload).as_slice()
+                    {
+                        return Err("Invalid branch cursor".into());
+                    }
+                    Ok(serde_json::from_slice(&payload)?)
+                })
+                .transpose()?;
+            let page = self
+                .snapshot_store()?
+                .page_branch_recall(
+                    &RecallDocumentSearchRequest {
+                        context_id: request.context_id.clone(),
+                        normalized_query: Some(normalized_query.clone()),
+                        start_time: None,
+                        end_time: None,
+                        through_sequence,
+                        through_mind_version,
+                        before_sequence: None,
+                        event_visibility_snapshot: event_visibility_snapshot.clone(),
+                        excluded_event_ids: excluded_event_ids.clone(),
+                        excluded_frame_ids: excluded_frame_ids.clone(),
+                        limit,
+                    },
+                    seek.as_ref(),
+                )
+                .await?;
+            if let Some(next) = page.next {
+                let payload = serde_json::to_vec(&next)?;
+                branch_cursor = Some(format!(
+                    "{}.{}",
+                    hex_encode(&payload),
+                    hex_encode(&recall_cursor_integrity(DOMAIN, &payload))
+                ));
+            }
+            page.hits
         } else if let Some(store) = &self.recall_projection_store {
             store
                 .query_recall_documents(RecallDocumentSearchRequest {
@@ -1640,7 +1697,9 @@ impl ContextRecallService for ContextEngine {
             matches.sort_by_key(|hit| std::cmp::Reverse(hit.updated_sequence));
             matches
         };
-        let next_cursor = if chronological && matches.len() == limit {
+        let next_cursor = if branch_lexical {
+            branch_cursor
+        } else if chronological && matches.len() == limit {
             matches
                 .last()
                 .map(|hit| hit.updated_sequence)

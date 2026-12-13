@@ -3350,6 +3350,17 @@ impl crate::memory::ContextStore for CountingContextStore {
         self.inner.end_branch_retention(request).await
     }
 
+    async fn page_branch_recall(
+        &self,
+        request: &crate::memory::RecallDocumentSearchRequest,
+        seek: Option<&crate::memory::cognitive_branch::BranchSeek>,
+    ) -> Result<
+        crate::memory::cognitive_branch::BranchMatches,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        self.inner.page_branch_recall(request, seek).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,

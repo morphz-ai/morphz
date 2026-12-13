@@ -114,6 +114,24 @@ pub struct RetentionReceipt {
     pub rows_reclaimed: u64,
 }
 
+// Stable branch ordering: visible inherited frames, private frames,
+// selected observations, then branch event history. The continuation
+// never serializes the parent's ordinal or digest.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct BranchSeek {
+    pub layer: u8,
+    pub after: String,
+    pub version: u64,
+    pub through: Option<u64>,
+    pub visibility: Option<String>,
+    pub binding: String,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BranchMatches {
+    pub hits: Vec<crate::memory::RecallSearchHit>,
+    pub next: Option<BranchSeek>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditPage {
     pub reconstructible: bool,

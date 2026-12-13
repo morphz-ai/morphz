@@ -1047,3 +1047,108 @@ async fn terminal_retention_resumes_and_reclaims_only_the_last_shared_base() {
         1
     );
 }
+
+#[tokio::test]
+async fn branch_keywords_continue_past_equal_versions_and_reject_stale_views(
+) -> Result<(), DynError> {
+    use crate::orchestrator::context::cognitive_fork::DelegatePlan;
+    let (_dir, store, engine) = fixture().await;
+    let scope = authorized_origin(&store).await;
+    let frames = (0..540)
+        .map(|i| format!("(create n{i} (fact needle))"))
+        .collect::<String>();
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            &format!("(context-tx (base-version 0) {frames})"),
+        )
+        .await?;
+    let view = ContextViewManifest::context_wide(
+        "parent",
+        1,
+        store.event_tail_checkpoint().await?.sequence,
+        [],
+        [],
+    );
+    let captured = engine
+        .capture_cognitive_snapshot(&scope, &view, "seek")
+        .await?;
+    let plan = InitialContext {
+        snapshot_id: captured.snapshot_id,
+        mind: Selection::All {
+            exclude: vec!["n10".into()],
+        },
+        inbox: Selection::All { exclude: vec![] },
+        patch: vec![Patch::ReplaceFrame {
+            id: "n11".into(),
+            expected_revision: 1,
+            body: "(fact needle replacement)".into(),
+        }],
+    };
+    let request = engine
+        .prepare_branch(DelegatePlan {
+            parent_root: None,
+            scope,
+            context: plan,
+            execution: Execution::Sealed {},
+            task: "K".into(),
+            success_when: None,
+            model: None,
+            reasoning_effort: None,
+            mode: "attached".into(),
+            command: "a".repeat(64),
+            active_limit: 8,
+        })
+        .await?;
+    let receipt = store.commission_cognitive_branch(&request).await?.receipt;
+    let ctx = receipt.context_id;
+    let mut query = RecallSearchRequest {
+        context_id: ctx.clone(),
+        query: "needle".into(),
+        start_time: None,
+        end_time: None,
+        limit: 37,
+        cursor: None,
+        view_manifest: Some(ContextViewManifest::context_wide(
+            &ctx,
+            0,
+            store.event_tail_checkpoint().await?.sequence,
+            [],
+            ["n9".into()],
+        )),
+    };
+    let mut ids = std::collections::HashSet::new();
+    let mut first = None;
+    for page in 0..19 {
+        let result = engine.search_recall(query.clone()).await?;
+        assert!(result.matches.len() <= 37);
+        for hit in result.matches {
+            assert!(ids.insert(hit.document_id));
+        }
+        if page == 0 {
+            first = result.next_cursor.clone();
+        }
+        if result.next_cursor.is_none() {
+            break;
+        }
+        assert_ne!(query.cursor, result.next_cursor);
+        query.cursor = result.next_cursor;
+    }
+    assert!(first.is_some());
+    assert_eq!(ids.len(), 538);
+    assert!(!ids.contains("n9") && !ids.contains("n10") && ids.contains("n11"));
+    query.cursor = first;
+    let mut changed = query.clone();
+    changed.query = "another".into();
+    assert!(engine.search_recall(changed).await.is_err());
+    engine
+        .apply_context_transaction(
+            &ctx,
+            &receipt.session_id,
+            "(context-tx (base-version 0) (revise n12 (fact removed)))",
+        )
+        .await?;
+    assert!(engine.search_recall(query).await.is_err());
+    Ok(())
+}
