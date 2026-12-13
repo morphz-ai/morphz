@@ -130,6 +130,14 @@ impl PostgresContextDbRuntimeAdapter {
         if needs_backfill {
             backfill_runtime_heads!(transaction, "octet_length(body_sexpr)");
         }
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('contextdb_resolved_nodes') IS NOT NULL",
+        )
+        .fetch_one(&mut **transaction)
+        .await?
+        {
+            crate::context_db_fork::postgres::schema(transaction).await?;
+        }
         // Bounded idempotency receipts contain transaction identity and a
         // digest only. They are neither Agent Trajectory nor replay history.
         sqlx::query(
@@ -412,7 +420,26 @@ impl PostgresContextDbRuntimeAdapter {
                     .to_string(),
             ));
         }
-        persist_patch(transaction, &plan.context_id, &patch, &next_head).await?;
+        if crate::context_db_fork::postgres::is_fork(transaction, &plan.context_id).await? {
+            crate::context_db_fork::postgres::apply(
+                transaction,
+                &plan.context_id,
+                &patch,
+                &updated_at.to_rfc3339_opts(SecondsFormat::Nanos, true),
+            )
+            .await?;
+            persist_runtime_head(
+                transaction,
+                &plan.context_id,
+                plan.next_revision,
+                &plan.next_state_hash,
+                Some(head_event_id),
+                updated_at,
+            )
+            .await?;
+        } else {
+            persist_patch(transaction, &plan.context_id, &patch, &next_head).await?;
+        }
         Ok(ContextStateHead {
             context_id: plan.context_id.clone(),
             revision: plan.next_revision,
@@ -487,7 +514,7 @@ impl PostgresContextDbRuntimeAdapter {
         let collection_parents = [FRAMES_NODE_ID, RELATIONS_NODE_ID, RETIRING_NODE_ID];
         let collection_rows = sqlx::query_as::<_, (String, String, String, String)>(
             r#"SELECT node_id, parent_id, body_sexpr, content_hash
-               FROM contextdb_nodes
+               FROM contextdb_resolved_nodes
                WHERE context_id = $1 AND parent_id = ANY($2)
                ORDER BY parent_id, order_key, node_id"#,
         )
@@ -507,7 +534,7 @@ impl PostgresContextDbRuntimeAdapter {
             for chunk in retired_node_ids.chunks(500) {
                 let retired_rows = sqlx::query_as::<_, (String, String, String)>(
                     r#"SELECT node_id, body_sexpr, content_hash
-                       FROM contextdb_nodes
+                       FROM contextdb_resolved_nodes
                        WHERE context_id = $1 AND parent_id = $2 AND node_id = ANY($3)"#,
                 )
                 .bind(context_id)
@@ -613,7 +640,7 @@ impl PostgresContextDbRuntimeAdapter {
         let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_nodes
+                   FROM contextdb_resolved_nodes
                    WHERE context_id = $1 AND parent_id = $2
                      AND (order_key, node_id) > ($3, $4)
                    ORDER BY order_key ASC, node_id ASC
@@ -629,7 +656,7 @@ impl PostgresContextDbRuntimeAdapter {
         } else {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_nodes
+                   FROM contextdb_resolved_nodes
                    WHERE context_id = $1 AND parent_id = $2
                    ORDER BY order_key ASC, node_id ASC
                    LIMIT $3"#,
@@ -655,7 +682,7 @@ impl PostgresContextDbRuntimeAdapter {
     ) -> ContextDbResult<bool> {
         let node_id = runtime_node_id(ContextCollection::Retired, event_id)?;
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM contextdb_nodes WHERE context_id = $1 AND node_id = $2 AND parent_id = $3)",
+            "SELECT EXISTS(SELECT 1 FROM contextdb_resolved_nodes WHERE context_id = $1 AND node_id = $2 AND parent_id = $3)",
         )
         .bind(context_id)
         .bind(&node_id)
@@ -673,7 +700,7 @@ impl PostgresContextDbRuntimeAdapter {
     ) -> ContextDbResult<Option<crate::context_state::FrameRetirement>> {
         let node_id = runtime_node_id(ContextCollection::Retiring, frame_id)?;
         let body_sexpr: Option<String> = sqlx::query_scalar(
-            "SELECT body_sexpr FROM contextdb_nodes WHERE context_id = $1 AND node_id = $2 AND parent_id = $3",
+            "SELECT body_sexpr FROM contextdb_resolved_nodes WHERE context_id = $1 AND node_id = $2 AND parent_id = $3",
         )
         .bind(context_id)
         .bind(&node_id)
@@ -711,7 +738,7 @@ impl PostgresContextDbRuntimeAdapter {
         let sizes = if let Some((after_order_key, after_node_id)) = after_cursor {
             sqlx::query_as::<_, (i64, String, i64)>(
                 r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)::BIGINT
-                   FROM contextdb_nodes
+                   FROM contextdb_resolved_nodes
                    WHERE context_id = $1 AND parent_id = $2
                      AND (order_key, node_id) > ($3, $4)
                    ORDER BY order_key ASC, node_id ASC
@@ -727,7 +754,7 @@ impl PostgresContextDbRuntimeAdapter {
         } else {
             sqlx::query_as::<_, (i64, String, i64)>(
                 r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)::BIGINT
-                   FROM contextdb_nodes
+                   FROM contextdb_resolved_nodes
                    WHERE context_id = $1 AND parent_id = $2
                    ORDER BY order_key ASC, node_id ASC
                    LIMIT $3"#,
@@ -760,7 +787,7 @@ impl PostgresContextDbRuntimeAdapter {
         let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_nodes
+                   FROM contextdb_resolved_nodes
                    WHERE context_id = $1 AND parent_id = $2
                      AND (order_key, node_id) > ($3, $4)
                      AND (order_key, node_id) <= ($5, $6)
@@ -777,7 +804,7 @@ impl PostgresContextDbRuntimeAdapter {
         } else {
             sqlx::query_as::<_, (i64, String, String)>(
                 r#"SELECT order_key, node_id, body_sexpr
-                   FROM contextdb_nodes
+                   FROM contextdb_resolved_nodes
                    WHERE context_id = $1 AND parent_id = $2
                      AND (order_key, node_id) <= ($3, $4)
                    ORDER BY order_key ASC, node_id ASC"#,
@@ -969,7 +996,7 @@ impl PostgresContextDbRuntimeAdapter {
                       CASE WHEN node_id = ANY($5) OR parent_id = ANY($6)
                            THEN content_hash ELSE NULL END AS content_hash,
                       subtree_hash
-               FROM contextdb_nodes
+               FROM contextdb_resolved_nodes
                WHERE context_id = $1
                  AND (node_id = ANY($2)
                       OR parent_id = $3
@@ -1081,7 +1108,7 @@ async fn load_runtime_snapshot(
     let rows = sqlx::query(
         r#"SELECT node_id, parent_id, order_key, owner_domain, node_revision,
                   body_sexpr, content_hash, subtree_hash
-           FROM contextdb_nodes
+           FROM contextdb_resolved_nodes
            WHERE context_id = $1
            ORDER BY parent_id, order_key, node_id"#,
     )
@@ -1131,7 +1158,7 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     let (contexts_table, nodes_table) = match table_prefix {
-        "contextdb_" => ("contextdb_contexts", "contextdb_nodes"),
+        "contextdb_" => ("contextdb_contexts", "contextdb_resolved_nodes"),
         "experimental_contextdb_" => (
             "experimental_contextdb_contexts",
             "experimental_contextdb_nodes",

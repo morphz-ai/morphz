@@ -126,7 +126,7 @@ impl ContextStore for SqliteStore {
         context_id: &str,
         revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        sqlx::query(
+        let record = sqlx::query(
             r#"SELECT id, context_id, revision, state_json, state_hash,
                       head_event_id, created_at
                FROM mind_snapshots
@@ -140,7 +140,8 @@ impl ContextStore for SqliteStore {
         .await?
         .as_ref()
         .map(mind_snapshot_from_row)
-        .transpose()
+        .transpose()?;
+        Ok(crate::context_db_fork::sqlite::expand(&self.pool, record).await?)
     }
 
     async fn initialize_context_state(
@@ -330,7 +331,14 @@ impl SqliteStore {
             enqueue_recall_document_in_transaction(&mut tx, document).await?;
         }
         if context_transaction_requires_snapshot(event, mutation_plan.next_revision) {
-            let state_json = serde_json::to_string(next_state)?;
+            let state_json = serde_json::to_string(
+                &crate::context_db_fork::sqlite::checkpoint(
+                    &mut tx,
+                    &mutation_plan.context_id,
+                    next_state,
+                )
+                .await?,
+            )?;
             insert_mind_snapshot_in_transaction(
                 &mut tx,
                 &mutation_plan.context_id,

@@ -70,3 +70,276 @@ async fn legacy_seed_storage_baseline() {
     }
     assert!(totals.iter().all(|&size| size > 0));
 }
+
+#[tokio::test]
+async fn cognitive_fork_native_nodes_share_runs_and_detach_once_on_mutation() {
+    use crate::context_db_runtime::materialize_context_state_snapshot as materialize;
+    use crate::context_store::{context_state_commitment as commitment, ContextStateHead};
+    let (_dir, store, engine) = fixture().await;
+    engine.apply_context_transaction("parent","origin","(context-tx (base-version 0) (create a (fact first)) (create b (fact hidden)) (create c (fact third)))").await.unwrap();
+    let source = store
+        .get_context_state("parent")
+        .await
+        .unwrap()
+        .unwrap()
+        .state;
+    let all = project_mind_seed(&source);
+    let now = Utc::now();
+    let base = materialize("parent", &all, &commitment(&all).unwrap(), None, now).unwrap();
+    for ctx in ["left", "right"] {
+        store
+            .create_context(NewCognitiveContext {
+                id: ctx.into(),
+                agent_id: "agent".into(),
+                title: ctx.into(),
+            })
+            .await
+            .unwrap();
+        let mut state = all.clone();
+        if ctx == "left" {
+            state.frames.remove(1);
+        }
+        let native = commitment(&state).unwrap();
+        let head = ContextStateHead {
+            context_id: ctx.into(),
+            revision: 0,
+            state_hash: native.state_hash().into(),
+            head_event_id: Some(format!("seed_{ctx}")),
+            updated_at: now,
+        };
+        let child = materialize(ctx, &state, &native, head.head_event_id.as_deref(), now).unwrap();
+        let mut tx = store.pool().begin().await.unwrap();
+        crate::context_db_fork::sqlite::install(&mut tx, "agent", &base, &child, &head)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            store.get_context_state(ctx).await.unwrap().unwrap().state,
+            state
+        );
+        store
+            .create_session(NewSession {
+                id: format!("{ctx}-session"),
+                context_id: ctx.into(),
+                agent_id: "agent".into(),
+                title: ctx.into(),
+                parent_session_id: None,
+                mount_kind: SessionMountKind::NewBlankContext,
+            })
+            .await
+            .unwrap();
+    }
+
+    let count = |sql: &'static str| sqlx::query_scalar::<_, i64>(sql).fetch_one(store.pool());
+    assert_eq!(
+        count("SELECT count(*) FROM contextdb_fork_nodes")
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM contextdb_fork_ranges")
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(count("SELECT count(*) FROM contextdb_nodes WHERE context_id IN ('left','right') AND parent_id='morphz/frames'").await.unwrap(),0);
+    let mut read = store.pool().begin().await.unwrap();
+    let state = store.get_context_state("left").await.unwrap().unwrap();
+    let zero = crate::context_db_fork::sqlite::checkpoint(&mut read, "left", &state.state)
+        .await
+        .unwrap();
+    read.commit().await.unwrap();
+    assert!(!zero.to_string().contains("first"));
+    for v in 0..2 {
+        engine
+            .apply_context_transaction(
+                "left",
+                "left-session",
+                &format!("(context-tx (base-version {v}) (revise c (fact local{v})))"),
+            )
+            .await
+            .unwrap();
+        let state = store
+            .get_context_state("left")
+            .await
+            .unwrap()
+            .unwrap()
+            .state;
+        assert_eq!(state.frames.len(), 2);
+        assert_eq!(state.frames[1].body, format!("(fact local{v})"));
+        assert_eq!(count("SELECT count(*) FROM contextdb_nodes WHERE context_id='left' AND parent_id='morphz/frames'").await.unwrap(),1);
+    }
+    assert_eq!(
+        store
+            .get_context_state("right")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        all
+    );
+    assert_eq!(
+        store
+            .get_context_state("parent")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        source
+    );
+    let expanded = crate::context_db_fork::sqlite::expand(
+        store.pool(),
+        Some(MindSnapshotRecord {
+            id: "snap".into(),
+            context_id: "left".into(),
+            revision: 0,
+            state: zero,
+            state_hash: state.state_hash,
+            head_event_id: "seed_left".into(),
+            created_at: now,
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        serde_json::from_value::<MindState>(expanded.state).unwrap(),
+        state.state
+    );
+    use sqlx::Row;
+    let statement = crate::context_db_runtime::runtime_snapshot_sql("contextdb_").unwrap();
+    let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {statement}"))
+        .bind("left")
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !plan.contains("SCAN contextdb_nodes")
+            && !plan.contains("SCAN r ")
+            && plan.contains("SEARCH b USING")
+            && plan.contains("order_key>?"),
+        "{plan}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated PostgreSQL database; creates an isolated schema"]
+async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(), DynError> {
+    use crate::context_db_runtime::materialize_context_state_snapshot as materialize;
+    use crate::context_store::{context_state_commitment as commitment, ContextStateHead};
+    use crate::memory::postgres::PostgresStore;
+    let url = std::env::var("MORPHZ_TEST_POSTGRES_URL")?;
+    let schema = format!(
+        "fork_nodes_{}_{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap().unsigned_abs()
+    );
+    let admin = sqlx::PgPool::connect(&url).await?;
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await?;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let scoped = format!("{url}{separator}options=-csearch_path%3D{schema}%2Cpublic");
+    let db = Arc::new(PostgresStore::new(&scoped, 6).await?);
+    let ctx = "child";
+    db.create_agent_bundle(
+        NewAgent {
+            id: "agent".into(),
+            title: "test".into(),
+            root_context_id: ctx.into(),
+        },
+        NewCognitiveContext {
+            id: ctx.into(),
+            agent_id: "agent".into(),
+            title: ctx.into(),
+        },
+        NewSession {
+            id: "session".into(),
+            context_id: ctx.into(),
+            agent_id: "agent".into(),
+            parent_session_id: None,
+            title: ctx.into(),
+            mount_kind: SessionMountKind::NewBlankContext,
+        },
+    )
+    .await?;
+    let engine = ContextEngine::new(db.clone(), Default::default())
+        .with_session_store(db.clone())
+        .with_context_store(db.clone())
+        .with_session_projection_store(db.clone())
+        .with_recall_projection_store(db.clone());
+    let mut all = project_mind_seed(&MindState::default());
+    for i in 0..256 {
+        all.frames.push(ContextFrame {
+            id: format!("f{i}"),
+            body: format!("(fact v{i})"),
+            revision: 1,
+            sources: vec![],
+            provenance: Default::default(),
+            created_version: 0,
+            updated_version: 0,
+        });
+    }
+    let now = Utc::now();
+    let base = materialize("parent", &all, &commitment(&all)?, None, now)?;
+    let mut state = all;
+    state.frames = state.frames.split_off(254);
+    let native = commitment(&state)?;
+    let head = ContextStateHead {
+        context_id: ctx.into(),
+        revision: 0,
+        state_hash: native.state_hash().into(),
+        head_event_id: Some("seed".into()),
+        updated_at: now,
+    };
+    let child = materialize(ctx, &state, &native, head.head_event_id.as_deref(), now)?;
+    let mut tx = db.pool().begin().await?;
+    crate::context_db_fork::postgres::install(&mut tx, "agent", &base, &child, &head).await?;
+    let checkpoint = crate::context_db_fork::postgres::checkpoint(&mut tx, ctx, &state).await?;
+    tx.commit().await?;
+
+    assert_eq!(db.get_context_state(ctx).await?.unwrap().state, state);
+    engine
+        .apply_context_transaction(
+            ctx,
+            "session",
+            "(context-tx (base-version 0) (revise f254 (fact local)))",
+        )
+        .await?;
+    let actual = db.get_context_state(ctx).await?.unwrap().state;
+    assert_eq!(actual.frames.len(), 2);
+    assert_eq!(actual.frames[0].body, "(fact local)");
+    let expanded = crate::context_db_fork::postgres::expand(
+        db.pool(),
+        Some(MindSnapshotRecord {
+            id: "snap".into(),
+            context_id: ctx.into(),
+            revision: 0,
+            state: checkpoint,
+            state_hash: head.state_hash,
+            head_event_id: "seed".into(),
+            created_at: now,
+        }),
+    )
+    .await?
+    .unwrap();
+    assert_eq!(serde_json::from_value::<MindState>(expanded.state)?, state);
+    sqlx::raw_sql("ANALYZE contextdb_fork_nodes; ANALYZE contextdb_fork_ranges;")
+        .execute(db.pool())
+        .await?;
+    let plan=sqlx::query_scalar::<_,String>("EXPLAIN(ANALYZE,BUFFERS) SELECT node_id FROM contextdb_resolved_nodes WHERE context_id=$1 AND parent_id='morphz/frames' AND node_id=$2")
+        .bind(ctx).bind(&child.nodes.iter().find(|n|n.body_sexpr.contains("v255")).unwrap().node_id)
+        .fetch_all(db.pool()).await?.join("\n");
+    eprintln!("{plan}");
+    assert!(!plan.contains("Seq Scan on contextdb_fork_nodes"), "{plan}");
+    db.pool().close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await?;
+    Ok(())
+}

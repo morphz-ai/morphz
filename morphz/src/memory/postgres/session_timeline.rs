@@ -429,7 +429,7 @@ impl SessionProjectionStore for PostgresStore {
                                  'subtree_hash', node.subtree_hash
                                ) ORDER BY node.parent_id, node.order_key, node.node_id
                              )
-                             FROM contextdb_nodes node
+                             FROM contextdb_resolved_nodes node
                              WHERE node.context_id = context_db.context_id),
                             '[]'::jsonb
                           )

@@ -332,19 +332,21 @@ impl ContextStore for PostgresStore {
         .bind(i64::try_from(revision)?)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            Ok(MindSnapshotRecord {
-                id: row.get("id"),
-                context_id: row.get("context_id"),
-                revision: u64::try_from(row.get::<i64, _>("revision"))
-                    .map_err(|_| "Context Snapshot revision 不能为负数")?,
-                state: row.get("state_json"),
-                state_hash: row.get("state_hash"),
-                head_event_id: row.get("head_event_id"),
-                created_at: parse_time(&row.get::<String, _>("created_at"))?,
+        let record = row
+            .map(|row| -> Result<MindSnapshotRecord, StoreError> {
+                Ok(MindSnapshotRecord {
+                    id: row.get("id"),
+                    context_id: row.get("context_id"),
+                    revision: u64::try_from(row.get::<i64, _>("revision"))
+                        .map_err(|_| "Context Snapshot revision 不能为负数")?,
+                    state: row.get("state_json"),
+                    state_hash: row.get("state_hash"),
+                    head_event_id: row.get("head_event_id"),
+                    created_at: parse_time(&row.get::<String, _>("created_at"))?,
+                })
             })
-        })
-        .transpose()
+            .transpose()?;
+        Ok(crate::context_db_fork::postgres::expand(&self.pool, record).await?)
     }
 
     async fn initialize_context_state(
@@ -550,7 +552,12 @@ impl PostgresStore {
             enqueue_recall_document_in_tx(&mut tx, document).await?;
         }
         if requires_snapshot(event, mutation_plan.next_revision) {
-            let state_json = serde_json::to_value(next_state)?;
+            let state_json = crate::context_db_fork::postgres::checkpoint(
+                &mut tx,
+                &mutation_plan.context_id,
+                next_state,
+            )
+            .await?;
             insert_snapshot_in_tx(
                 &mut tx,
                 &mutation_plan.context_id,
