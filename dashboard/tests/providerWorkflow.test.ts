@@ -11,11 +11,11 @@ import {
   type AccountModelOption,
 } from '../src/app/providerWorkflow.ts'
 
-test('media profiles preserve explicit text-only, declared and unknown inputs independently', () => {
+test('model selection preserves explicit limits without pinning account discovery as a manual setting', () => {
   const options = buildAccountModelOptions({
     accountId: 'account-a', providerId: 'provider-a', routes: {}, catalog: [],
-    additionallyDiscovered: ['a', 'b', 'c'],
-    configuredProfiles: { a: { input_modalities: [] } },
+    additionallyDiscovered: ['a', 'b', 'c', 'd'],
+    configuredProfiles: { a: { input_modalities: [] }, d: { input_modalities: ['image', 'audio'] } },
     discoveredProfiles: {
       a: { input_modalities: ['image', 'audio'] },
       b: { input_modalities: ['image', 'video', 'audio', 'pdf'] },
@@ -23,8 +23,9 @@ test('media profiles preserve explicit text-only, declared and unknown inputs in
   }).map(option => ({ ...option, enabled: true }))
   const models = buildEnabledModelSelections(options)
   assert.deepEqual(models[0]?.input_modalities, [])
-  assert.deepEqual(models[1]?.input_modalities, ['image', 'video', 'audio', 'pdf'])
+  assert.ok(!Object.hasOwn(models[1]!, 'input_modalities'))
   assert.ok(!Object.hasOwn(models[2]!, 'input_modalities'))
+  assert.deepEqual(models[3]?.input_modalities, ['image', 'audio'])
 })
 
 test('model enablement preserves exact declared reasoning levels including xhigh and an explicit empty list', () => {

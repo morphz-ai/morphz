@@ -181,6 +181,7 @@ fn anthropic_messages_test_binding() -> ModelAttemptBinding {
         endpoint: "http://127.0.0.1:8317/v1".to_string(),
         request_session_id: Some("test-session".to_string()),
         capabilities: Vec::new(),
+        observed_input_modalities: None,
         model_input_limits: Default::default(),
     }
 }
@@ -501,6 +502,7 @@ impl Client for PrebindingRouteFailureClient {
             endpoint: "http://127.0.0.1/synthetic-prebinding-recovery".into(),
             request_session_id: Some(request.session_id.clone()),
             capabilities: Vec::new(),
+            observed_input_modalities: None,
             model_input_limits: Default::default(),
         })
     }
@@ -1106,6 +1108,7 @@ impl Client for SessionModelSwitchContinuationClient {
             endpoint: "http://127.0.0.1/model-switch".to_string(),
             request_session_id: None,
             capabilities: Vec::new(),
+            observed_input_modalities: None,
             model_input_limits: Default::default(),
         })
     }

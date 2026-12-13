@@ -1466,7 +1466,7 @@ pub(crate) async fn discover_protocol_models(
     protocol: ModelProtocol,
     base_url: &str,
     api_key: &str,
-) -> Result<Vec<String>, ProviderError> {
+) -> Result<Vec<DiscoveredProviderModel>, ProviderError> {
     let base_url = base_url.trim().trim_end_matches('/');
     if base_url.is_empty() {
         return Err("Provider URL must not be empty".into());
@@ -1485,7 +1485,7 @@ pub(crate) async fn discover_protocol_models(
         Some(api_key.trim().to_string()),
         &LlmConfig::default(),
     )?
-    .list_models()
+    .list_model_catalog()
     .await
 }
 

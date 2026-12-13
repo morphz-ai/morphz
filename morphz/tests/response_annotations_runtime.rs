@@ -649,6 +649,7 @@ impl Client for ScriptClient {
             } else {
                 vec![]
             },
+            observed_input_modalities: None,
             model_input_limits: Default::default(),
         })
     }

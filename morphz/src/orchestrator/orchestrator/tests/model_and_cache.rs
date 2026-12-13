@@ -460,6 +460,7 @@ async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_r
                 endpoint: "http://127.0.0.1/synthetic-admission".into(),
                 request_session_id: Some(request.session_id.clone()),
                 capabilities: Vec::new(),
+                observed_input_modalities: None,
                 model_input_limits: Default::default(),
             })
         }
@@ -2766,6 +2767,7 @@ async fn model_usage_is_persisted_without_reasoning_or_public_reply() {
         endpoint: "https://provider.invalid/v1".to_string(),
         request_session_id: Some("session-1".to_string()),
         capabilities: Vec::new(),
+        observed_input_modalities: None,
         model_input_limits: Default::default(),
     };
     let route = vec![("model_binding".to_string(), json!(binding))];

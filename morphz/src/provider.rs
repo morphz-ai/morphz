@@ -31,6 +31,12 @@ mod claude_oauth;
 pub mod control;
 pub(crate) mod gemini_schema;
 mod media;
+pub(crate) fn media_endpoint_hash(endpoint: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(endpoint.trim().trim_end_matches('/').as_bytes())
+    )
+}
 #[cfg(test)]
 mod native_message_tests;
 #[cfg(test)]

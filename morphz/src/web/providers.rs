@@ -535,6 +535,13 @@ pub(super) async fn handle_put_provider_catalog_setup(
             );
         }
     }
+    let discovery = request.managed_secret.as_ref().and_then(|secret| {
+        state.sdk.setup_discovery(
+            request.provider.protocol,
+            &request.provider.base_url,
+            &secret.value,
+        )
+    });
     let created_secret_name = if let Some(secret) = request.managed_secret {
         let sdk = state.sdk.clone();
         match tokio::task::spawn_blocking(move || {
@@ -581,7 +588,7 @@ pub(super) async fn handle_put_provider_catalog_setup(
         .put_provider_catalog_config(
             path,
             request.provider_id.trim(),
-            request.provider,
+            request.provider.clone(),
             &account_id_for_binding,
             request.account,
             credential,
@@ -589,6 +596,19 @@ pub(super) async fn handle_put_provider_catalog_setup(
             request.route,
         )
         .await;
+    if result.is_ok() {
+        if let Some(discovery_key) = discovery {
+            state
+                .sdk
+                .commit_setup_discovery(
+                    request.provider_id.trim(),
+                    &account_id_for_binding,
+                    &request.provider,
+                    discovery_key,
+                )
+                .await;
+        }
+    }
     match result {
         Ok(receipt) => match bind_dashboard_default_agent_provider_account(
             state.as_ref(),

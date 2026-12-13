@@ -94,6 +94,7 @@ impl MorphzSdk {
         Self {
             runtime,
             pending_oauth_setups: Arc::new(RwLock::new(HashMap::new())),
+            pending_discovery: Default::default(),
             provider_settings_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }

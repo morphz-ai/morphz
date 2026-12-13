@@ -1392,6 +1392,7 @@ mod tests {
                 endpoint: "test://review".to_string(),
                 request_session_id: Some(request.session_id.clone()),
                 capabilities: Vec::new(),
+                observed_input_modalities: None,
                 model_input_limits: crate::llm::ModelInputLimits::default(),
             })
         }

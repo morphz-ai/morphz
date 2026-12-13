@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires local ffmpeg and ffprobe with isolated decoding"]
 async fn native_audio_read_reaches_only_the_bound_responses_continuation() {
-    use crate::config::{InputModality, ModelProtocol};
+    use crate::config::ModelProtocol;
     use axum::{routing::post, Json, Router};
     use base64::Engine as _;
     let (reference, bound) = tokio::sync::oneshot::channel::<String>();
@@ -40,18 +40,11 @@ async fn native_audio_read_reaches_only_the_bound_responses_continuation() {
     config.execution_targets.local_enabled = false;
     config.orchestrator.session_posture.enabled = false;
     config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
-    config.llm.model = "test-audio".into();
+    config.llm.model = "gpt-6.3-astra".into();
     let client = crate::provider::ProtocolClient::new(
         &ProviderConfig {
             base_url: format!("http://{address}"),
             protocol: ModelProtocol::OpenaiResponses,
-            models: std::collections::BTreeMap::from([(
-                config.llm.model.clone(),
-                ProviderModelConfig {
-                    input_modalities: Some(vec![InputModality::Audio]),
-                    ..Default::default()
-                },
-            )]),
             ..Default::default()
         },
         config.llm.model.clone(),

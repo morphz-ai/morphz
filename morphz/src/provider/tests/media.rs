@@ -105,6 +105,22 @@ fn parallel_gemini_media_cannot_split_a_tool_result_group() {
 }
 
 #[test]
+fn compatible_routes_need_no_manual_media_flags_for_known_physical_models() {
+    for (protocol, model, mime, wire) in [
+        (OpenaiResponses, ASTRA, "audio/wav", "audio_url"),
+        (OpenaiChat, "gpt-audio-mini", "audio/mpeg", "input_audio"),
+        (OpenaiChat, "gemini-2.5-flash", "audio/wav", "input_audio"),
+        (GeminiContent, "gemini-3.8-flash", "audio/wav", "inlineData"),
+        (GeminiContent, "gemini-2.5-flash", "video/mp4", "inlineData"),
+    ] {
+        let body = request(&route(protocol, PROXY, model, None), mime, "YQ==").to_string();
+        assert!(body.contains(wire) && body.contains("YQ=="), "{body}");
+        let disabled = request(&route(protocol, PROXY, model, Some(&[])), mime, "YQ==").to_string();
+        assert!(!disabled.contains("YQ==") && disabled.contains("No media bytes"));
+    }
+}
+
+#[test]
 fn native_audio_has_three_distinct_wire_contracts() {
     let data = "UklGRg==";
     let responses = request(
@@ -154,11 +170,17 @@ fn native_audio_has_three_distinct_wire_contracts() {
 fn media_policy_checks_physical_route_model_protocol_and_mime() {
     let data = "dGhlIHByaXZhdGUgYnl0ZXM=";
     for (protocol, endpoint, model, inputs, mime) in [
-        (OpenaiResponses, PROXY, ASTRA, None, "audio/wav"),
+        (
+            OpenaiResponses,
+            PROXY,
+            "marketing-gpt-6.3-astra",
+            None,
+            "audio/wav",
+        ),
         (
             OpenaiResponses,
             "https://api.openai.com/v1/proxy",
-            ASTRA,
+            "astra-alias",
             None,
             "audio/wav",
         ),
@@ -279,6 +301,15 @@ fn input_modalities_config_and_discovery_preserve_explicit_text_only() {
     assert!(toml::from_str::<ProviderModelConfig>(r#"input_modalities=["voice"]"#).is_err());
     let read = |row: Value| discovered_model_profile(&row, OpenaiResponses).input_modalities;
     assert_eq!(read(json!({})), None);
+    assert_eq!(read(json!({"modalities":{"output":["audio"]}})), None);
+    assert_eq!(
+        read(json!({"modalities":{"input":["audio"]}})),
+        Some(vec![Audio])
+    );
+    assert_eq!(
+        read(json!({"capabilities":{"input_modalities":["text"]}})),
+        Some(vec![])
+    );
     assert_eq!(read(json!({"input_modalities":[]})), Some(vec![]));
     assert_eq!(read(json!({"inputModalities":["TEXT"]})), Some(vec![]));
     assert_eq!(

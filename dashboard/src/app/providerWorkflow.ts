@@ -294,7 +294,8 @@ export function buildAccountModelOptions(input: {
   return Array.from(discovered).sort().map(id => {
     const configured = input.configuredProfiles[id]
     const provider = discoveredProfiles[id]
-    const inputModalities = configured?.input_modalities ?? provider?.input_modalities
+    // A discovered profile is account-scoped, not an operator override.
+    const inputModalities = configured?.input_modalities
     const supportedReasoningEfforts = configured?.supported_reasoning_efforts ?? provider?.supported_reasoning_efforts
     const maxInputAttachments =
       configured?.max_input_attachments ?? provider?.max_input_attachments

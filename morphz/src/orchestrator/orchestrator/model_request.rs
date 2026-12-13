@@ -439,7 +439,13 @@ impl Orchestrator {
                     .map(|_| "provider_binding_failed"),
             );
         }
-        let model_binding = model_binding.map_err(model_binding_completion_error)?;
+        let mut model_binding = model_binding.map_err(model_binding_completion_error)?;
+        if model_input_usage.attachment_count != 0 {
+            client
+                .bind_media_inputs(&mut model_binding)
+                .await
+                .map_err(ModelCompletionError::internal)?;
+        }
         let bound_provider_resource = client.provider_resource_key_for_binding(&model_binding);
         if bound_provider_resource != admission_resource {
             self.admit_provider_circuit(

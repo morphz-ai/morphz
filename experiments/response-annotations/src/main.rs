@@ -915,6 +915,7 @@ mod tests {
                     endpoint: "http://localhost:8317/v1".into(),
                     request_session_id: Some(request.session_id.clone()),
                     capabilities: Vec::new(),
+                    observed_input_modalities: None,
                     model_input_limits: Default::default(),
                 })
             })

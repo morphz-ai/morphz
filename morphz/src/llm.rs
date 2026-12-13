@@ -1000,6 +1000,9 @@ pub struct ModelAttemptBinding {
     pub request_session_id: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Endpoint-scoped catalog evidence, frozen only for media-bearing requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_input_modalities: Option<Vec<crate::config::InputModality>>,
     /// Exact limits declared for this physical model. Empty means the service
     /// did not declare them; it does not mean unlimited.
     #[serde(default, skip_serializing_if = "ModelInputLimits::is_unspecified")]
@@ -1116,6 +1119,13 @@ pub trait Client: Send + Sync {
         binding.provider_instance_id.clone()
     }
 
+    async fn bind_media_inputs(
+        &self,
+        _binding: &mut ModelAttemptBinding,
+    ) -> Result<(), crate::model_input::ModelInputError> {
+        Ok(())
+    }
+
     /// Account for the subset actually carried by a bound provider. Custom
     /// clients without a media projection retain the full host accounting.
     fn bound_model_input_usage(
@@ -1202,6 +1212,7 @@ pub trait Client: Send + Sync {
             request_session_id: (!request.session_id.trim().is_empty())
                 .then(|| request.session_id.clone()),
             capabilities: Vec::new(),
+            observed_input_modalities: None,
             model_input_limits: ModelInputLimits::default(),
         })
     }

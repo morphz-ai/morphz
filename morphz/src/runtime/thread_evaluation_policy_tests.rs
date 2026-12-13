@@ -112,6 +112,7 @@ impl Client for PolicyClient {
             endpoint: "http://127.0.0.1/test-policy".into(),
             request_session_id: None,
             capabilities: vec![],
+            observed_input_modalities: None,
             model_input_limits: Default::default(),
         })
     }

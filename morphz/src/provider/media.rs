@@ -7,7 +7,9 @@ pub(super) fn discovered_modalities(row: &Value) -> Option<Vec<InputModality>> {
     let items = row
         .get("input_modalities")
         .or_else(|| row.get("inputModalities"))
-        .or_else(|| row.pointer("/architecture/input_modalities"))?
+        .or_else(|| row.pointer("/architecture/input_modalities"))
+        .or_else(|| row.pointer("/capabilities/input_modalities"))
+        .or_else(|| row.pointer("/modalities/input"))?
         .as_array()?;
     let mut result = Vec::new();
     for item in items {
@@ -38,18 +40,15 @@ pub(super) struct InputPolicy {
 impl InputPolicy {
     pub(super) fn new(
         protocol: ModelProtocol,
-        base_url: &str,
+        _base_url: &str,
         model: &str,
         declared: Option<&[InputModality]>,
     ) -> Self {
-        let endpoint = base_url.trim_end_matches('/');
+        // A gateway may retain the exact upstream physical ID. Match only
+        // supported protocol/model pairs, never a UI alias or URL substring.
         let google = matches!(
-            endpoint,
-            "https://generativelanguage.googleapis.com/v1beta"
-                | "https://generativelanguage.googleapis.com/v1"
-                | "https://generativelanguage.googleapis.com/v1beta/openai"
-                | ANTIGRAVITY_DAILY_BASE_URL
-                | ANTIGRAVITY_PRODUCTION_BASE_URL
+            protocol,
+            ModelProtocol::GeminiContent | ModelProtocol::OpenaiChat
         );
         let gemini = model.strip_prefix("models/").unwrap_or(model);
         let multimodal = google
@@ -64,8 +63,7 @@ impl InputPolicy {
                     | "gemini-3.1-flash-lite-preview"
                     | "gemini-3.8-flash"
             );
-        let openai = endpoint == "https://api.openai.com/v1";
-        let chat_audio = openai
+        let chat_audio = protocol == ModelProtocol::OpenaiChat
             && matches!(
                 model,
                 "gpt-audio"
@@ -75,7 +73,7 @@ impl InputPolicy {
             );
         let accepts = |kind, default| declared.map_or(default, |inputs| inputs.contains(&kind));
         let audio = match protocol {
-            ModelProtocol::OpenaiResponses => openai && model == "gpt-6.3-astra",
+            ModelProtocol::OpenaiResponses => model == "gpt-6.3-astra",
             ModelProtocol::OpenaiChat => chat_audio || multimodal,
             ModelProtocol::GeminiContent => multimodal,
             ModelProtocol::AnthropicMessages => false,
@@ -85,8 +83,7 @@ impl InputPolicy {
                 gemini,
                 "gemini-3.1-flash-image" | "gemini-3.1-flash-image-preview"
             );
-        // Keep established image/PDF routes when a profile is absent. New
-        // audio/video paths on compatible proxies require an explicit opt-in.
+        // The same wire protocol is used for direct and compatible routes.
         Self {
             protocol,
             image: accepts(Image, !chat_audio),

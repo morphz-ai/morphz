@@ -1703,6 +1703,32 @@ impl MorphzRuntime {
             .await
     }
 
+    pub(crate) async fn save_setup_observation(
+        &self,
+        provider_id: &str,
+        account_id: &str,
+        provider: &crate::config::ProviderInstanceConfig,
+        models: &[String],
+        profiles: &std::collections::BTreeMap<String, crate::config::ProviderModelConfig>,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .store
+            .replace_observed_model_catalog(
+                provider_id,
+                account_id,
+                &provider.adapter,
+                crate::provider::routing::ROUTE_ADAPTER_VERSION,
+                provider.protocol.as_str(),
+                "remote_provider",
+                models,
+                chrono::Utc::now(),
+                &provider.base_url,
+                profiles,
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Refresh and durably project a Provider's remote physical model
     /// catalog. A failed catalog request never erases the last good snapshot.
     pub async fn refresh_model_catalog(
@@ -1715,7 +1741,7 @@ impl MorphzRuntime {
             let binding = &diagnostic.binding;
             self.inner
                 .store
-                .replace_provider_model_catalog(
+                .replace_observed_model_catalog(
                     &binding.provider_instance_id,
                     &binding.auth_account_id,
                     &binding.provider_adapter,
@@ -1724,6 +1750,8 @@ impl MorphzRuntime {
                     "remote_provider",
                     &diagnostic.discovered_models,
                     diagnostic.checked_at,
+                    &binding.endpoint,
+                    &diagnostic.discovered_model_profiles,
                 )
                 .await?;
         }
@@ -1754,7 +1782,7 @@ impl MorphzRuntime {
         if diagnostic.catalog_error.is_none() {
             self.inner
                 .store
-                .replace_provider_model_catalog(
+                .replace_observed_model_catalog(
                     &diagnostic.provider_instance_id,
                     &diagnostic.auth_account_id,
                     &diagnostic.provider_adapter,
@@ -1763,6 +1791,8 @@ impl MorphzRuntime {
                     "remote_provider",
                     &diagnostic.discovered_models,
                     diagnostic.checked_at,
+                    &diagnostic.endpoint,
+                    &diagnostic.discovered_model_profiles,
                 )
                 .await?;
         }

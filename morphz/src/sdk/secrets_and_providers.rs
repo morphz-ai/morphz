@@ -28,6 +28,75 @@ use crate::provider::routing::EffectiveProviderCatalog;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+// Setup discovery precedes creation of an account. Keep a small, short-lived
+// observation keyed by a digest, not the bearer credential or its headers.
+pub(crate) struct SetupCatalog {
+    key: [u8; 32],
+    at: std::time::Instant,
+    ids: Vec<String>,
+    profiles: BTreeMap<String, ProviderModelConfig>,
+}
+
+impl SetupCatalog {
+    fn key(protocol: ModelProtocol, endpoint: &str, secret: &str) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::new()
+            .chain_update(protocol.as_str())
+            .chain_update(crate::provider::media_endpoint_hash(endpoint))
+            .chain_update(secret.trim().as_bytes())
+            .finalize()
+            .into()
+    }
+}
+
+impl MorphzSdk {
+    pub(crate) fn setup_discovery(
+        &self,
+        protocol: ModelProtocol,
+        endpoint: &str,
+        secret: &str,
+    ) -> Option<[u8; 32]> {
+        let key = SetupCatalog::key(protocol, endpoint, secret);
+        let mut pending = self.pending_discovery.lock().ok()?;
+        pending.retain(|v| v.at.elapsed() < std::time::Duration::from_secs(600));
+        pending.iter().any(|entry| entry.key == key).then_some(key)
+    }
+
+    fn take_setup_discovery(&self, key: [u8; 32]) -> Option<SetupCatalog> {
+        let mut pending = self.pending_discovery.lock().ok()?;
+        pending.retain(|v| v.at.elapsed() < std::time::Duration::from_secs(600));
+        let pos = pending.iter().position(|entry| entry.key == key)?;
+        pending.remove(pos)
+    }
+
+    pub(crate) async fn commit_setup_discovery(
+        &self,
+        provider_id: &str,
+        account_id: &str,
+        provider: &ProviderInstanceConfig,
+        key: [u8; 32],
+    ) {
+        let Some(catalog) = self.take_setup_discovery(key) else {
+            return;
+        };
+        // The config/secret mutation has already committed. A catalog write
+        // failure must never roll back credentials or negate its receipt.
+        if let Err(error) = self
+            .runtime
+            .save_setup_observation(
+                provider_id,
+                account_id,
+                provider,
+                &catalog.ids,
+                &catalog.profiles,
+            )
+            .await
+        {
+            tracing::warn!(%error, event_code="provider.setup.catalog_unavailable","Could not retain initial model discovery");
+        }
+    }
+}
+
 fn validate_provider_catalog_snapshot(snapshot: &ProviderControlSnapshot) -> SdkResult<()> {
     let app = AppConfig {
         provider_instances: snapshot.provider_instances.clone(),
@@ -439,9 +508,42 @@ impl MorphzSdk {
         base_url: &str,
         api_key: &str,
     ) -> SdkResult<Vec<String>> {
-        crate::provider::discover_protocol_models(protocol, base_url, api_key)
+        let catalog = crate::provider::discover_protocol_models(protocol, base_url, api_key)
             .await
-            .map_err(SdkError::internal)
+            .map_err(SdkError::internal)?;
+        let key = SetupCatalog::key(protocol, base_url, api_key);
+        let ids = catalog.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let mut pending = self
+            .pending_discovery
+            .lock()
+            .map_err(|_| SdkError::internal("Provider discovery lock unavailable"))?;
+        pending.retain(|entry| {
+            entry.key != key && entry.at.elapsed() < std::time::Duration::from_secs(600)
+        });
+        if crate::memory::catalog_within_budget(&ids) {
+            if pending.len() >= 8 {
+                pending.pop_front();
+            }
+            let profiles = catalog
+                .into_iter()
+                .filter_map(|item| {
+                    Some((
+                        item.id,
+                        ProviderModelConfig {
+                            input_modalities: Some(item.profile.input_modalities?),
+                            ..Default::default()
+                        },
+                    ))
+                })
+                .collect();
+            pending.push_back(SetupCatalog {
+                key,
+                at: std::time::Instant::now(),
+                ids: ids.clone(),
+                profiles,
+            });
+        }
+        Ok(ids)
     }
 
     pub fn provider_oauth_adapter_descriptors(
