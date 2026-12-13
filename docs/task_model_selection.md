@@ -20,7 +20,9 @@
 | CLI 目标创建 | 使用已有的 `--model`、`--reasoning-effort` 参数，设置同时写入目标 |
 | 应用层事项编辑 | Agent 事项的“执行模型”“事项思考深度”；改派给人会清除两项设置 |
 
-Agent 自行选择的模型必须在 `llm.allowed_evaluation_models` 中；操作者 SDK/HTTP 入口使用启用的模型目录。未知模型、非法深度或已知不兼容组合会报错，不静默切换模型。未配置能力信息的模型仍由 Provider 的既有请求适配规则处理。
+Agent 可以主动选择默认模型和操作者在「Agent 可用模型」中授权的额外路由（`llm.allowed_evaluation_models`）。操作者 SDK/HTTP 入口使用启用的模型目录。未知模型、非法深度或已知不兼容组合会报错，不静默切换模型。未配置能力信息的模型仍由 Provider 的既有请求适配规则处理。
+
+`delegate` 省略 `model` 时继承发起这次委托的请求所用的逻辑模型，也可显式写同一路由；这不改变 Agent、Session 的默认值，也不授权独立调度、创建目标或 `infer` 选择该路由。排队和完成回执中的 `resolved_model` 是逻辑路由，不是 Provider 的物理模型名。
 
 ## 示例
 

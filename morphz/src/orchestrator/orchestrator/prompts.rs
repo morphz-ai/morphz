@@ -1638,6 +1638,8 @@ pub(in crate::orchestrator::orchestrator) struct ToolExecutionOptions {
     /// `None` means the tools were dispatched by the Runtime rather than by a
     /// Provider response.
     pub(in crate::orchestrator::orchestrator) model_attempt_id: Option<String>,
+    /// Trusted logical route of the physical request that selected the tools.
+    pub(super) calling_model: Option<String>,
     pub(in crate::orchestrator::orchestrator) provider_continuation: Option<ProviderContinuation>,
     /// Structured ContextDelta generations persist one
     /// canonical Context seed on their first assistant tool-call Event. Later

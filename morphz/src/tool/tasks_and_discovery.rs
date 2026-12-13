@@ -553,7 +553,7 @@ impl Tool for DelegateTool {
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "enum": self.evaluation_model_policy.as_ref().map(|policy| policy.agent_allowed_evaluation_models()).unwrap_or_default()},
+                    "model": {"type": "string", "description": "Omit to inherit the calling model. Other routes require Agent authorization.", "enum": self.evaluation_model_policy.as_ref().map(|policy| policy.agent_allowed_evaluation_models()).unwrap_or_default()},
                     "reasoning_effort": crate::model_selection::reasoning_effort_schema(),
                     "task": { "type": "string" },
                     "success_when": {
@@ -581,12 +581,14 @@ impl Tool for DelegateTool {
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let mut args: DelegateArgs = serde_json::from_str(arguments)?;
-        args.model_selection.authorize(
+        let calling_model = CURRENT_CALLING_MODEL.try_with(Clone::clone).ok().flatten();
+        args.model_selection.authorize_delegate(
             &self
                 .evaluation_model_policy
                 .as_ref()
                 .map(|policy| policy.agent_allowed_evaluation_models())
                 .unwrap_or_default(),
+            calling_model.as_deref(),
         )?;
         if args.task.trim().is_empty() {
             return Err("delegate.task must not be empty".into());
@@ -667,6 +669,17 @@ impl Tool for DelegateTool {
         .into_iter()
         .collect::<serde_json::Map<_, _>>();
         let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
+        if let Some(id) = causal_route
+            .as_ref()
+            .and_then(|route| route.model_attempt_id.as_deref())
+        {
+            payload.insert("model_attempt_id".into(), serde_json::json!(id));
+        }
+        let resolved_model = args
+            .model_selection
+            .model
+            .as_ref()
+            .or(calling_model.as_ref());
         if let Some(principal_id) = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten() {
             payload.insert("principal_id".to_string(), serde_json::json!(principal_id));
         }
@@ -684,6 +697,7 @@ impl Tool for DelegateTool {
             "delegation_id": delegation_id,
             "status": "queued",
             "mode": args.mode,
+            "resolved_model": resolved_model,
             "child_context_id": child_context_id,
             "child_session_id": child_session_id,
             "guidance": if args.mode == "attached" {

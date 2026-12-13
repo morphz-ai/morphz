@@ -2292,28 +2292,35 @@ impl Orchestrator {
             event_code = "orchestrator.tool_plan.recovered_from_assistant_call",
             "Recovered the tool-execution plan from a persisted assistant_call"
         );
-        Box::pin(self.execute_tool_calls(
-            session_id,
-            &activation.id,
-            response,
-            phase,
-            ToolExecutionOptions {
-                response_annotation_bundle: None,
-                context_tx_allowed,
-                wake_on_output: true,
-                plan_execution_id: None,
-                continuation_tool_calls,
-                allowed_tool_names,
-                record_assistant_call: false,
-                model_attempt_id,
-                provider_continuation: None,
-                prompt_cache_transport_seed: None,
-                prompt_cache_lineage_step: None,
-                context_view_manifest,
-                harness_functions,
-                harness_types,
-            },
-        ))
+        Box::pin(
+            self.execute_tool_calls(
+                session_id,
+                &activation.id,
+                response,
+                phase,
+                ToolExecutionOptions {
+                    response_annotation_bundle: None,
+                    context_tx_allowed,
+                    wake_on_output: true,
+                    plan_execution_id: None,
+                    continuation_tool_calls,
+                    allowed_tool_names,
+                    record_assistant_call: false,
+                    model_attempt_id,
+                    calling_model: assistant_call
+                        .payload
+                        .get("calling_model")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    provider_continuation: None,
+                    prompt_cache_transport_seed: None,
+                    prompt_cache_lineage_step: None,
+                    context_view_manifest,
+                    harness_functions,
+                    harness_types,
+                },
+            ),
+        )
         .await?;
         Ok(true)
     }

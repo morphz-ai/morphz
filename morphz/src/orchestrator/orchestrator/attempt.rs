@@ -1194,6 +1194,9 @@ impl Orchestrator {
         // overlay so conditional protocol cards (such as yao::LANGUAGE_CARD when `eval` is absent)
         // stay consistent with offered capabilities.
         let mut stable_work_tools = self.tool_definitions.clone();
+        crate::model_selection::project_model_choices(
+            &mut stable_work_tools, &self.context_engine.agent_allowed_evaluation_models(), &activation_model_alias,
+        );
         retain_context_bound_capability_tools(&mut stable_work_tools, &context.capability_bindings);
         if thread_kind == "delivery" {
             stable_work_tools.retain(|tool| tool.name == "deliver_message");
@@ -1671,6 +1674,7 @@ impl Orchestrator {
                         ]),
                         record_assistant_call: true,
                         model_attempt_id: None,
+                        calling_model: None,
                         provider_continuation: None,
                         prompt_cache_transport_seed: None,
                         prompt_cache_lineage_step: None,
@@ -2214,8 +2218,11 @@ impl Orchestrator {
                 None,
             );
             let mut restored_full = false;
+            let model_choices_changed = crate::model_selection::project_model_choices(
+                &mut tools, &self.context_engine.agent_allowed_evaluation_models(), &request_policy.model_alias,
+            );
             if let Some(fallback) = full_fallback.take() {
-                if fallback.model != request_policy.model_alias
+                if model_choices_changed || fallback.model != request_policy.model_alias
                     || fallback.effort != request_policy.reasoning_effort
                     || !self.client.prefers_structured_delta_cache_transport(Some(&request_policy.model_alias))
                 {
@@ -2308,7 +2315,7 @@ impl Orchestrator {
                 None,
             );
 
-            let mut binding_changed = false;
+            let mut binding_changed = model_choices_changed;
             if return_binding.annotations_enabled {
                 let mut physical_binding = return_binding.clone();
                 physical_binding.annotation_observation_refs.clear();
@@ -3549,6 +3556,7 @@ impl Orchestrator {
                             allowed_tool_names: allowed_tool_names.clone(),
                             record_assistant_call: true,
                             model_attempt_id: Some(model_attempt_id.clone()),
+                            calling_model: Some(request_policy.model_alias.clone()),
                             provider_continuation: provider_continuation.clone(),
                             prompt_cache_transport_seed: None,
                             prompt_cache_lineage_step: None,
@@ -4069,6 +4077,7 @@ impl Orchestrator {
                         allowed_tool_names,
                         record_assistant_call: true,
                         model_attempt_id: Some(terminal_model_attempt_id.clone()),
+                        calling_model: last_request_model_alias.clone(),
                         provider_continuation: terminal_provider_continuation,
                         prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist,
                         prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist,

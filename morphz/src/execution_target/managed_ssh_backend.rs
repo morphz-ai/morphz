@@ -38,8 +38,6 @@ pub struct ManagedSshBackend {
     pub(super) stages: crate::artifact::ArtifactTransferStageStore,
     pub(super) permissions: Arc<crate::permission::PermissionBroker>,
     pub(super) secret_store: Arc<crate::secret_store::SecretStore>,
-    pub(super) permission_policy_digest: String,
-    pub(super) approval_required: bool,
 }
 
 impl ManagedSshBackend {
@@ -49,8 +47,6 @@ impl ManagedSshBackend {
         stages: crate::artifact::ArtifactTransferStageStore,
         permissions: Arc<crate::permission::PermissionBroker>,
         secret_store: Arc<crate::secret_store::SecretStore>,
-        permission_policy_digest: String,
-        approval_required: bool,
     ) -> Self {
         Self {
             edge: EdgeNodeBackend::managed_ssh(store),
@@ -58,8 +54,6 @@ impl ManagedSshBackend {
             stages,
             permissions,
             secret_store,
-            permission_policy_digest,
-            approval_required,
         }
     }
 
@@ -180,12 +174,18 @@ impl ExecutionTargetBackend for ManagedSshBackend {
             .ok_or_else(|| {
                 format!("Runtime has no Managed SSH endpoint '{endpoint_ref}' configured")
             })?;
-        if self.approval_required {
+        // Match physical preflight: permission belongs to this job's session
+        // and request, not to the process that registered the SSH backend.
+        let profile = self
+            .permissions
+            .profile_for_session(&context.job.session_id);
+        if !profile.full_access() {
+            let policy_digest = self.permissions.policy_digest_for_profile(&profile);
             let required_secret_aliases = managed_ssh_endpoint_secret_aliases(&endpoint);
             let approved = crate::permission::CURRENT_DURABLE_APPROVAL
                 .try_with(|grant| {
                     grant.as_ref().is_some_and(|grant| {
-                        grant.policy_digest == self.permission_policy_digest
+                        grant.policy_digest == policy_digest
                             && grant.requested.network
                             && required_secret_aliases.iter().all(|required| {
                                 grant

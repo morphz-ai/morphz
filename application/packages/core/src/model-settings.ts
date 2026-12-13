@@ -8,6 +8,7 @@ export const apiProtocolSchema = z.enum([
   "gemini-content",
 ]);
 const id = z.string().min(1).max(250);
+const additionalModels = z.array(id).max(300);
 const apiConnection = {
   protocol: apiProtocolSchema,
   baseUrl: z.string().trim().min(1).max(2048),
@@ -26,6 +27,14 @@ export const modelSettingsActionSchema = z.discriminatedUnion("action", [
       action: z.literal("default"),
       model: id,
       expectedCurrent: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("agent-models"),
+      models: additionalModels,
+      expectedCurrent: id,
+      expectedModels: additionalModels,
     })
     .strict(),
   z.object({ action: z.literal("discover"), ...apiConnection }).strict(),
@@ -86,6 +95,7 @@ export const modelSettingsActionSchema = z.discriminatedUnion("action", [
 ]);
 export type ModelSettingsAction = z.infer<typeof modelSettingsActionSchema>;
 export const modelSettingsSchema = z.object({
+  agentModels: additionalModels.optional(),
   responseAnnotations: z.enum(["off", "on"]),
   catalog: modelCatalogSchema,
   accounts: z.array(

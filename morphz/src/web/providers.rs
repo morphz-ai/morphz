@@ -811,6 +811,27 @@ pub(super) async fn handle_update_evaluation_model_policy(
             "cannot determine Morphz managed model configuration path",
         );
     };
+    let _guard = state.sdk.provider_settings_lock.lock().await;
+    if let Some(expected) = request.expected_policy {
+        let current = match state.runtime.provider_catalog_config() {
+            Ok(current) => current,
+            Err(_) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Model policy unavailable",
+                )
+            }
+        };
+        let mut allowed = current.llm.allowed_evaluation_models;
+        allowed.sort();
+        allowed.dedup();
+        let mut previous = expected.allowed_evaluation_models;
+        previous.sort();
+        previous.dedup();
+        if state.runtime.model() != expected.primary_model || allowed != previous {
+            return error_response(StatusCode::CONFLICT, "Evaluation model policy changed");
+        }
+    }
     match state
         .sdk
         .put_evaluation_model_policy(
@@ -1363,6 +1384,7 @@ pub(super) async fn handle_update_inference(
     if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
+    let _guard = state.sdk.provider_settings_lock.lock().await;
     let current_model = state.runtime.model();
     let model = request.model.as_deref().unwrap_or(&current_model).trim();
     let model_options = match state.runtime.inference_model_options().await {

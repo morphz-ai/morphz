@@ -15,6 +15,8 @@ import type { RuntimeConfig } from "./runtime.js";
 // upstream errors to the renderer, tools, workspace snapshots or receipts.
 const profile = z.record(z.string(), z.unknown());
 const providersSchema = z.object({
+  selected_model_alias: z.string().optional(),
+  allowed_evaluation_models: z.array(z.string()).optional(),
   auth_adapters: z
     .array(z.object({ id: z.string(), stability: z.string().optional() }))
     .default([]),
@@ -181,6 +183,8 @@ export class RuntimeModelSettings {
         /^\/api\/admin\/providers\/oauth\/[^/]+\/continue$/.test(path)
       )
         return undefined;
+      if (response.status === 409 && path === "/api/admin/evaluation-model-policy")
+        throw new DomainError("conflict", "模型授权或默认模型已变更，请刷新设置后重试。");
       if (response.status === 424) {
         // Only this Runtime-owned code selects the recovery copy. Never show
         // raw error messages: upstream failures may contain credentials.
@@ -305,6 +309,11 @@ export class RuntimeModelSettings {
     if (inference.model) this.onDefaultModelObserved?.(inference.model);
     return {
       responseAnnotations: annotations.mode,
+      ...(raw.selected_model_alias === inference.model &&
+      raw.allowed_evaluation_models &&
+      raw.allowed_evaluation_models.length <= 300
+        ? { agentModels: raw.allowed_evaluation_models }
+        : {}),
       catalog: {
         current: inference.model,
         options:
@@ -443,6 +452,32 @@ export class RuntimeModelSettings {
             keyAccounts: result.key_accounts,
           }),
         };
+      }
+      if (action.action === "agent-models") {
+        const current = inferenceSchema.parse(await call("/api/admin/inference"));
+        if (current.model !== action.expectedCurrent)
+          throw new DomainError("conflict", "默认模型已被修改，请刷新后再选择。");
+        const enabled = new Set(
+          current.model_options?.map((option) => option.id) ?? current.models,
+        );
+        const models = [...new Set(action.models)].filter((id) => id !== current.model);
+        if (models.some((id) => !enabled.has(id) && !action.expectedModels.includes(id)))
+          throw new DomainError("invalid", "此模型当前不可用，请刷新模型列表。");
+        z.object({
+          kind: z.literal("evaluation_model_policy"),
+          id: z.literal("evaluation-model-policy"),
+          restart_required: z.literal(false),
+        }).parse(
+          await call("/api/admin/evaluation-model-policy", "PUT", {
+            primary_model: current.model,
+            allowed_evaluation_models: models,
+            expected_policy: {
+              primary_model: current.model,
+              allowed_evaluation_models: action.expectedModels,
+            },
+          }),
+        );
+        return { kind: "saved" };
       }
       if (action.action === "default") {
         const current = inferenceSchema.parse(

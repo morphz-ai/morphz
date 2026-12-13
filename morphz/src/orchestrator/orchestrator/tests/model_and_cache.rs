@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn delegate_dedup_preserves_separate_model_and_effort_experiments() {
+    let key =
+        |value: serde_json::Value| super::normalized_delegate_key(&value.to_string()).unwrap();
+    let baseline = key(json!({"task":"test","model":"a","reasoning_effort":"low"}));
+    assert_eq!(
+        baseline,
+        key(json!({"task":"test","model_alias":" a ","reasoning_effort":"low"}))
+    );
+    assert_ne!(
+        baseline,
+        key(json!({"task":"test","model":"b","reasoning_effort":"low"}))
+    );
+    assert_ne!(
+        baseline,
+        key(json!({"task":"test","model":"a","reasoning_effort":"high"}))
+    );
+}
+
+#[test]
 fn infer_recovery_hints_never_replace_durable_authority() {
     let persisted = crate::event::Event::new(
         "infer-event".into(),

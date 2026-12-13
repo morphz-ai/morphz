@@ -863,7 +863,10 @@ impl PermissionBroker {
     }
 
     pub fn policy_digest(&self) -> String {
-        let profile = self.base_profile();
+        self.policy_digest_for_profile(&self.base_profile())
+    }
+
+    pub(crate) fn policy_digest_for_profile(&self, profile: &PermissionProfile) -> String {
         let auto_review_model = self
             .auto_review_model
             .read()
