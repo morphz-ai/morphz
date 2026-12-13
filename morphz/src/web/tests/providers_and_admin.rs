@@ -1205,6 +1205,10 @@ async fn account_model_hot_reload_case(scenario: &str) {
             .any(|option| option["id"] == "new-model"));
         // Exercise the actual request router, not only the Dashboard projection.
         runtime.set_model("new-model").await.unwrap();
+        assert_eq!(
+            runtime.provider_catalog_config().unwrap().llm.model,
+            "new-model"
+        );
         let request_for = |agent_id: &str| ModelRequestContext {
             context_id: format!("context-{agent_id}"),
             session_id: format!("session-{agent_id}"),
@@ -3117,6 +3121,10 @@ async fn dashboard_evaluation_model_policy_updates_runtime_and_managed_config_at
         Query(AuthQuery::default()),
         Json(UpdateEvaluationModelPolicyRequest {
             primary_model: "worker-model".to_string(),
+            expected_policy: Some(ExpectedEvaluationModelPolicy {
+                primary_model: "primary-model".to_string(),
+                allowed_evaluation_models: vec![],
+            }),
             allowed_evaluation_models: vec![
                 "primary-model".to_string(),
                 "worker-model".to_string(),
@@ -3131,6 +3139,28 @@ async fn dashboard_evaluation_model_policy_updates_runtime_and_managed_config_at
     assert_eq!(runtime.model(), "worker-model");
     let snapshot = runtime.provider_control_snapshot().await.unwrap();
     assert_eq!(snapshot.selected_model_alias, "worker-model");
+    for (primary, extra) in [
+        ("primary-model", vec!["primary-model".into()]),
+        ("worker-model", vec![]),
+    ] {
+        let stale = handle_update_evaluation_model_policy(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Query(AuthQuery::default()),
+            Json(UpdateEvaluationModelPolicyRequest {
+                primary_model: "primary-model".into(),
+                allowed_evaluation_models: vec![],
+                expected_policy: Some(ExpectedEvaluationModelPolicy {
+                    primary_model: primary.into(),
+                    allowed_evaluation_models: extra,
+                }),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(runtime.model(), "worker-model");
+    }
     assert_eq!(
         snapshot.allowed_evaluation_models,
         vec!["primary-model".to_string()]

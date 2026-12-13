@@ -1,4 +1,4 @@
-import { openSettings } from "./settings-test-helpers.mjs";
+import { openSettings } from "../tests/settings-helpers.ts";
 import { openInput } from "../tests/interaction-helpers.ts";
 import { _electron, expect } from "@playwright/test";
 import assert from "node:assert/strict";
@@ -268,7 +268,12 @@ try {
   const providers = dialog
     .getByRole("group", { name: "可连接的账号" })
     .getByRole("button");
-  await expect(providers).toHaveCount(5);
+  const { services } = await runtimeRead("/api/admin/providers/oauth/services");
+  const available = services.filter((service) =>
+    before.auth_adapters.some((adapter) => adapter.id === service.auth_adapter),
+  );
+  assert.ok(available.length >= 5);
+  await expect(providers).toHaveCount(available.length);
   for (const scheme of ["light", "dark"]) {
     await page.evaluate((appearance) => {
       document.documentElement.dataset.appearance = appearance;
@@ -422,7 +427,7 @@ try {
   const originalConnection = await runtimeRead(connectionPath);
   const providerCallsBeforeEdit = providerRequests.length;
   const editedUrl = providerUrl.replace("/v1", "/edited/v1");
-  await row.getByRole("button", { name: "编辑连接", exact: true }).click();
+  await row.getByRole("button", { name: "编辑连接：TEST 桌面 API", exact: true }).click();
   await expect(
     dialog.getByLabel("API 地址（Base URL）", { exact: true }),
   ).toHaveValue(providerUrl);
@@ -498,7 +503,7 @@ try {
   await dialog
     .getByRole("button", { name: "返回模型设置", exact: true })
     .click();
-  await row.getByRole("button", { name: "编辑连接", exact: true }).click();
+  await row.getByRole("button", { name: "编辑连接：TEST 桌面 API", exact: true }).click();
   await expect(
     dialog.getByLabel("API 地址（Base URL）", { exact: true }),
   ).toHaveValue(editedUrl);
@@ -522,28 +527,41 @@ try {
     );
   const next = options.find((o) => o.text.includes("fixture-second"));
   assert.ok(next, JSON.stringify(options));
+  const access = dialog.locator("summary").filter({ hasText: "Agent 可用模型" });
+  const saveAccess = dialog.getByRole("button", { name: "保存授权" });
+  const initialPolicy = await runtimeRead("/api/admin/providers");
+  const requestCount = providerRequests.length;
+  await access.click();
+  await dialog.getByRole("checkbox", { name: /fixture-second/ }).check();
+  await saveAccess.click();
+  await expect(dialog).toContainText("Agent 模型授权已保存");
+  const granted = await runtimeRead("/api/admin/providers");
+  assert.equal(granted.selected_model_alias, initialPolicy.selected_model_alias);
+  assert.deepEqual(granted.allowed_evaluation_models, [next.value]);
+  await access.click();
+  await dialog.getByRole("checkbox", { name: /fixture-second/ }).uncheck();
+  await saveAccess.click();
+  await expect(access).toContainText("已授权 1 个");
+  assert.deepEqual((await runtimeRead("/api/admin/providers")).allowed_evaluation_models, []);
+  assert.equal(providerRequests.length, requestCount);
   await dialog.getByLabel("默认模型", { exact: true }).selectOption(next.value);
   await dialog.getByRole("button", { name: "设为默认", exact: true }).click();
   await expect(dialog).toContainText("默认模型已保存");
   await capture("test-results/model-settings-default-saved.png");
   await dialog.getByRole("button", { name: "关闭设置", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "设置", exact: true }),
-  ).toBeFocused();
+  const settingsTrigger = page.locator(".sidebar-bottom")
+    .getByRole("button", { name: "用户菜单", exact: true }).filter({ visible: true });
+  await expect(settingsTrigger).toBeFocused();
   await openInput(page);
   await expect(input).toHaveValue("TEST 模型配置期间保留的草稿");
   await expect(page.getByLabel("本次输入模型")).toContainText("fixture-second");
   for (let attempt = 0; attempt < 4; attempt++) {
-    const models = page.getByRole("button", {
-      name: "设置",
-      exact: true,
-    });
     await openSettings(page, "模型与账号");
     await expect(
       dialog.getByRole("button", { name: "添加账号", exact: true }),
     ).toBeEnabled();
     await page.keyboard.press("Escape");
-    await expect(models).toBeFocused();
+    await expect(settingsTrigger).toBeFocused();
     await openInput(page);
     await expect(input).toBeFocused();
     await expect(input).toHaveValue("TEST 模型配置期间保留的草稿");

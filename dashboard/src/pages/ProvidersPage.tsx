@@ -1250,6 +1250,10 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
         {
           primary_model: primaryModel,
           allowed_evaluation_models: allowedEvaluationModels,
+          expected_policy: {
+            primary_model: snapshot.selected_model_alias,
+            allowed_evaluation_models: snapshot.allowed_evaluation_models,
+          },
         },
       )
       setCatalogNotice(t('providers.evaluationModelPolicySaved', { path: receipt.managed_config_path }))

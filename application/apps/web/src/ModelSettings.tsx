@@ -35,6 +35,64 @@ import {
   Switch,
 } from "./components/ui/index.js";
 
+function AgentModelAccess({
+  catalog,
+  allowed,
+  busy,
+  save,
+}: {
+  catalog: ModelSettingsSnapshot["catalog"];
+  allowed: string[];
+  busy: boolean;
+  save: (models: string[]) => void;
+}) {
+  const { current, options } = catalog;
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const selected = draft ?? allowed;
+  const choices = new Map(options.map((option) => [option.id, modelLabel(option)]));
+  for (const id of [current, ...allowed]) {
+    if (!choices.has(id)) choices.set(id, id + "（当前不可用）");
+  }
+  const dirty = allowed.some((id) => !selected.includes(id)) ||
+    selected.some((id) => !allowed.includes(id));
+  return (
+    <details>
+      <summary className="cursor-pointer py-2">
+        Agent 可用模型
+        <small className="muted ml-2">
+          {dirty ? "未保存" : `已授权 ${new Set([current, ...allowed]).size} 个`}
+        </small>
+      </summary>
+      <small className="muted">
+        Agent 可主动选择勾选的模型。委托子代理时，未指定模型就沿用本次请求的模型。
+      </small>
+      <div className="model-enabled-list" role="group" aria-label="Agent 可用模型">
+        {Array.from(choices, ([id, label]) => (
+          <label key={id}>
+            <Checkbox
+              disabled={busy || id === current || (!selected.includes(id) && !options.some((option) => option.id === id))}
+              checked={id === current || selected.includes(id)}
+              onChange={(e) =>
+                setDraft(e.target.checked ? [...selected, id] : selected.filter((item) => item !== id))
+              }
+            />
+            <span title={id}>{label}{id === current && "（默认）"}</span>
+          </label>
+        ))}
+      </div>
+      <div className="dialog-actions">
+        <Button variant="secondary" disabled={busy || !dirty} onClick={() => setDraft(null)}>
+          取消修改
+        </Button>
+        <Button variant="primary" className="primary" disabled={busy || !dirty}
+          onClick={() => save(selected.filter((id) => id !== current))}>
+          保存授权
+        </Button>
+      </div>
+    </details>
+  );
+}
+
 export function ModelSettings({
   onChanged,
   onBusy,
@@ -488,6 +546,30 @@ export function ModelSettings({
                 新消息默认使用此模型，也可在输入框中单独选择。
               </small>
             </form>
+            {snapshot.catalog.current && snapshot.agentModels && (
+              <AgentModelAccess
+                key={JSON.stringify([snapshot.catalog.current, snapshot.agentModels])}
+                catalog={snapshot.catalog}
+                allowed={snapshot.agentModels}
+                busy={busy}
+                save={(models) => {
+                  const expectedModels = snapshot.agentModels;
+                  if (!expectedModels) return;
+                  void run(async (signal) => {
+                    const receipt = await update({
+                      action: "agent-models",
+                      models,
+                      expectedCurrent: snapshot.catalog.current,
+                      expectedModels,
+                    }, signal);
+                    if (signal.aborted) return;
+                    if (receipt.kind !== "saved") throw new Error("未能确认授权，请刷新模型设置。");
+                    setSnapshot({ ...snapshot, agentModels: models });
+                    setNotice("Agent 模型授权已保存。");
+                  });
+                }}
+              />
+            )}
             <label className="settings-row model-annotations-setting">
               <span>
                 响应注解

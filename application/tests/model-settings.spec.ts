@@ -379,6 +379,53 @@ test("连接缺少密钥时显示明确恢复文案和错误色，保留原模�
   ).toBeEnabled();
 });
 
+test("Agent 可用模型独立授权，拒绝时保留选择，窄窗口可撤回且不改默认模型", async ({ page }, testInfo) => {
+  const state = await prepare(page);
+  state.agentModels = [];
+  const writes: unknown[] = [];
+  let reject = true;
+  await page.route("**/api/model-settings/update", async (route) => {
+    const action = route.request().postDataJSON();
+    writes.push(action);
+    if (reject)
+      return route.fulfill({ status: 409, json: { message: "授权已变更，请刷新后重试。" } });
+    state.agentModels = action.models;
+    await route.fulfill({ json: { kind: "saved" } });
+  });
+  const dialog = await open(page);
+  const disclosure = dialog.locator("summary").filter({ hasText: "Agent 可用模型" });
+  const primary = dialog.getByRole("checkbox", { name: /First model/ });
+  const worker = dialog.getByRole("checkbox", { name: /Second model/ });
+  const save = dialog.getByRole("button", { name: "保存授权" });
+  await disclosure.focus();
+  await page.keyboard.press("Enter");
+  await expect(primary).toBeChecked();
+  await expect(primary).toBeDisabled();
+  await expect(save).toBeDisabled();
+  await worker.check();
+  await page.screenshot({ path: testInfo.outputPath("agent-wide.png"), animations: "disabled" });
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("授权已变更");
+  await expect(worker).toBeChecked();
+  reject = false;
+  await save.click();
+  await expect(dialog.getByRole("status")).toContainText("授权已保存");
+  await expect(disclosure).toContainText("已授权 2 个");
+  expect(writes[1]).toEqual({ action: "agent-models", expectedCurrent: "first", expectedModels: [], models: ["second"] });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await disclosure.click();
+  await expect(worker).toBeChecked();
+  await expect(save).toBeDisabled();
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("agent-narrow.png"), animations: "disabled" });
+  await worker.uncheck();
+  await save.click();
+  await expect(disclosure).toContainText("已授权 1 个");
+  await expect(dialog.getByLabel("默认模型", { exact: true })).toHaveValue("first");
+  expect(writes[2]).toEqual({ action: "agent-models", expectedCurrent: "first", expectedModels: ["second"], models: [] });
+});
+
 test("响应注解开关持久显示、键盘操作、失败不假成功，保持未保存的模型选择", async ({
   page,
 }, testInfo) => {
@@ -1095,6 +1142,11 @@ test("账号入口在四主题亮暗和窄窗下保持整行按钮与清晰选�
   await prepare(page);
   const dialog = await open(page);
   await dialog.getByRole("button", { name: "添加账号", exact: true }).click();
+  // The dialog enters with a fractional translation. Measure the final
+  // hit areas, not differences between two interpolated device positions.
+  await dialog.evaluate((element) =>
+    Promise.all(element.getAnimations().map((animation) => animation.finished)),
+  );
   for (const theme of ["cyan", "iris", "coral", "mono"]) {
     for (const scheme of ["light", "dark"] as const) {
       await page.evaluate(
@@ -1109,6 +1161,9 @@ test("账号入口在四主题亮暗和窄窗下保持整行按钮与清晰选�
       for (const width of [1380, 760, 320]) {
         await page.setViewportSize({ width, height: 540 });
         // Modal centering follows the workspace ResizeObserver after resize.
+        await page.evaluate(() => new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ));
         await expect(async () => {
           const box = await dialog.boundingBox();
           expect(box, `${theme} ${scheme} ${width}px`).not.toBeNull();

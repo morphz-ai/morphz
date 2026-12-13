@@ -18,6 +18,8 @@ async function fixture() {
   const calls: { path: string; method: string; body: any }[] = [];
   const state = {
     model: "first",
+    agentModels: [] as string[],
+    policyReceipt: "evaluation-model-policy",
     effort: "high",
     fail: false,
     completed: false,
@@ -111,6 +113,8 @@ async function fixture() {
       const { existing: _removed, ...remaining } = providers.auth_accounts;
       return json({
         ...providers,
+        selected_model_alias: state.model,
+        allowed_evaluation_models: state.agentModels,
         auth_accounts: state.deleted ? remaining : providers.auth_accounts,
       });
     }
@@ -171,6 +175,19 @@ async function fixture() {
           { id: "xai", auth_adapter: "xai-oauth" },
         ],
       });
+    if (req.url === "/api/admin/evaluation-model-policy" && req.method === "PUT") {
+      const data = JSON.parse(body);
+      if (data.expected_policy.primary_model !== state.model ||
+          JSON.stringify(data.expected_policy.allowed_evaluation_models) !== JSON.stringify(state.agentModels)) {
+        res.writeHead(409);
+        return json({ error: secret });
+      }
+      state.agentModels = data.allowed_evaluation_models;
+      return json({
+        kind: "evaluation_model_policy", id: state.policyReceipt, restart_required: false,
+        managed_config_path: secret,
+      });
+    }
     if (req.url === "/api/admin/inference") {
       if (body) {
         const data = JSON.parse(body);
@@ -247,6 +264,38 @@ async function fixture() {
     },
   };
 }
+
+test("Agent model grants use the existing Runtime policy without changing the primary, probing models or hiding conflicts", async () => {
+  const f = await fixture();
+  try {
+    assert.deepEqual((await f.read()).agentModels, []);
+    assert.equal(f.calls.length, 4);
+    const action = { action: "agent-models", models: ["second", "first", "second"], expectedCurrent: "first", expectedModels: [] };
+    await assert.rejects(f.apply({ ...action, models: ["unavailable"] }), /不可用/);
+    await assert.rejects(f.apply({ ...action, expectedCurrent: "stale" }), /默认模型/);
+    assert.ok(f.calls.every((c) => c.method === "GET"));
+    assert.deepEqual(await f.apply(action), { kind: "saved" });
+    assert.deepEqual(f.calls.filter((c) => c.method !== "GET"), [
+      { path: "/api/admin/evaluation-model-policy", method: "PUT", body: {
+        primary_model: "first", allowed_evaluation_models: ["second"],
+        expected_policy: { primary_model: "first", allowed_evaluation_models: [] },
+      } },
+    ]);
+    const after = await f.read();
+    assert.deepEqual(after.agentModels, ["second"]);
+    assert.equal(after.catalog.current, "first");
+    assert.equal(f.state.effort, "high");
+    await assert.rejects(f.apply({ ...action, models: [] }), /授权或默认模型已变更/);
+    assert.deepEqual(f.state.agentModels, ["second"]);
+    await f.apply({ ...action, expectedModels: ["second"], models: [] });
+    assert.deepEqual(f.state.agentModels, []);
+    f.state.policyReceipt = "other";
+    await assert.rejects(f.apply(action));
+    assert.ok(f.calls.every((c) => !c.path.includes("/completions")));
+  } finally {
+    await f.close();
+  }
+});
 
 test("response annotation setting reads and saves the Runtime default, detects stale windows and never calls a model", async () => {
   const f = await fixture();

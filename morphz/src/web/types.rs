@@ -175,6 +175,13 @@ pub(super) struct UpdateEvaluationModelPolicyRequest {
     pub(super) primary_model: String,
     #[serde(default)]
     pub(super) allowed_evaluation_models: Vec<String>,
+    pub(super) expected_policy: Option<ExpectedEvaluationModelPolicy>,
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct ExpectedEvaluationModelPolicy {
+    pub(super) primary_model: String,
+    pub(super) allowed_evaluation_models: Vec<String>,
 }
 
 #[derive(Default, serde::Deserialize, schemars::JsonSchema)]
