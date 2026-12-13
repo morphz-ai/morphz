@@ -2,6 +2,7 @@ import {
   browserEdgeBinding,
   type BrowserEdgeBinding,
   type BrowserWorkspaceFile,
+  browserWorkspaceEntries,
   type BrowserWorkspaceSelection,
   type ExecutionFile,
 } from "../../core/src/execution-files.js";
@@ -134,7 +135,7 @@ export class BrowserEdgeClient {
     conversation: BrowserConversation,
     files: BrowserWorkspaceFile[],
     csrfToken: string,
-    workspace?: BrowserWorkspaceSelection,
+    workspace?: BrowserWorkspaceSelection | BrowserWorkspaceSelection[],
     initialSessionEvaluation?: SessionEvaluationDefaults,
   ): Promise<ExecutionFile[]> {
     const targetId = await this.connect(
@@ -148,8 +149,8 @@ export class BrowserEdgeClient {
       kind: "browser",
       targetId,
     }));
-    if (workspace)
-      references.push({ ...workspace, kind: "browser-workspace", targetId });
+    for (const entry of browserWorkspaceEntries(workspace))
+      references.push({ ...entry, kind: "browser-workspace", targetId });
     return references;
   }
 

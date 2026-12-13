@@ -148,6 +148,7 @@ export function createExchangeSubmissionCommands({
       (!draft.body.trim() &&
         !draft.attachments?.length &&
         !draft.browserFiles?.length &&
+        !draft.browserWorkspace &&
         !draft.executionFiles?.length &&
         !draft.textQuotes?.length) ||
       sending ||

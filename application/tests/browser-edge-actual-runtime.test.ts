@@ -19,9 +19,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import test from "node:test";
-import { _electron, chromium, expect, webkit } from "@playwright/test";
+import {
+  _electron,
+  chromium,
+  expect,
+  webkit,
+  type Page,
+} from "@playwright/test";
 import {
   executionFilesSchema,
   importedFilePath,
@@ -514,14 +520,14 @@ test(
       };
       await drop("dragenter");
       await expect(
-        page.getByText("供 AI 读取本地文件", { exact: true }),
+        page.getByText("供 AI 读取本地文件或文件夹", { exact: true }),
       ).toBeVisible();
       await expect(page.getByText("上传到会话", { exact: true })).toBeVisible();
       await expect(
         page.getByText("完整文件将保存为消息附件", { exact: true }),
       ).toBeVisible();
       await expect(
-        page.getByText("文件仅暂存在当前浏览器", { exact: true }),
+        page.getByText("文件暂存在浏览器，文件夹按需读取", { exact: true }),
       ).toBeVisible();
       const screenshotDir = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
       if (screenshotDir) {
@@ -1579,6 +1585,120 @@ test(
   },
 );
 
+// Use Chromium's native drag data store. Synthetic File objects don't carry
+// an OS path in Electron or a directory handle in a normal browser.
+async function dropPaths(
+  page: Page,
+  files: string[],
+  target = page.locator(".composer textarea").first(),
+) {
+  await expect(target).toBeVisible();
+  const bounds = await target.boundingBox();
+  assert.ok(bounds);
+  const session = await page.context().newCDPSession(page);
+  try {
+    for (const type of ["dragEnter", "dragOver", "drop"] as const)
+      await session.send("Input.dispatchDragEvent", {
+        type,
+        x: bounds.x + bounds.width / 2,
+        y: bounds.y + bounds.height / 2,
+        data: { items: [], files, dragOperationsMask: 1 },
+      });
+  } finally {
+    await session.detach();
+  }
+}
+
+test(
+  "Browser Edge accepts dropped folders without uploading or enumerating them",
+  {
+    skip: process.env.MORPHZ_BROWSER_EDGE_E2E !== "1",
+    timeout: 70_000,
+  },
+  async () => {
+    let mounted:
+      Extract<ExecutionFile, { kind: "browser-workspace" }> | undefined;
+    let stage = 0;
+    const proof = "BROWSER_FOLDER_CONTENT_" + randomUUID();
+    const fixture = await profileActualTransportFixture({
+      deterministicTool(request) {
+        const text = JSON.stringify(request.messages);
+        if (!mounted || !text.includes(mounted.path)) return;
+        if (!stage && text.includes(proof))
+          return { text: "FOLDER_CONTENT_LEAKED" };
+        if (stage++ === 0) {
+          return {
+            name: "read",
+            arguments: {
+              target: mounted.targetId,
+              path: mounted.path + "/proof.txt",
+            },
+          };
+        }
+        return {
+          text: text.includes(proof) ? "FOLDER_READ_OK" : "FOLDER_READ_FAILED",
+        };
+      },
+    });
+    const browser = await chromium.launch();
+    try {
+      const extra = join(fixture.runtimeRoot, "另一份资料");
+      mkdirSync(extra);
+      const folder = join(fixture.runtimeRoot, "本机资料");
+      mkdirSync(folder);
+      writeFileSync(join(folder, "proof.txt"), proof);
+      const page = await browser.newPage();
+      const uploads: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() !== "POST") return;
+        const path = new URL(request.url()).pathname;
+        if (path.includes("/attachments")) uploads.push(path);
+        if (path !== "/api/platform/messages") return;
+        const files = executionFilesSchema.safeParse(
+          request.postDataJSON()?.operation?.executionFiles,
+        ).data;
+        mounted = files?.find((file) => file.kind === "browser-workspace");
+      });
+      await page.goto(fixture.origin);
+      await page
+        .getByRole("navigation", { name: "主导航" })
+        .getByRole("button", { name: "对话", exact: true })
+        .click();
+      const input = page.getByLabel("AI 输入内容");
+      await expect(input).toBeVisible();
+      await dropPaths(page, [extra, folder]);
+      const remove = page.getByRole("button", { name: "移除文件夹 本机资料" });
+      await expect(remove).toBeVisible();
+      await page.getByRole("button", { name: "移除文件夹 另一份资料" }).click();
+      await expect(remove).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "发送消息", exact: true }),
+      ).toBeEnabled();
+      await expect(input).toHaveValue("");
+      await expect(
+        page.getByRole("button", { name: "转为附件 本机资料" }),
+      ).toHaveCount(0);
+      assert.equal(mounted, undefined);
+      assert.deepEqual(uploads, []);
+      await page.getByRole("button", { name: "发送消息", exact: true }).click();
+      await expect
+        .poll(() => mounted?.name, { timeout: 10000 })
+        .toBe("本机资料");
+      await expect
+        .poll(() => mounted?.path, { timeout: 10000 })
+        .toMatch(/^\/workspace\/local\//u);
+      await expect(
+        page.getByText("FOLDER_READ_OK", { exact: true }),
+      ).toBeVisible({ timeout: 18000 });
+      assert.deepEqual(uploads, []);
+      assert.equal(fixture.realCalls, 0);
+    } finally {
+      await browser.close();
+      await fixture.close();
+    }
+  },
+);
+
 test(
   "Native Desktop stages an actual disk path, handles an offline node, and converts only after explicit upload",
   {
@@ -1586,9 +1706,32 @@ test(
     timeout: 70_000,
   },
   async () => {
+    const marker = "TEST_FOLDER_DROP_NATIVE";
+    const proof = "DESKTOP_FOLDER_CONTENT_" + randomUUID();
+    let folder = "";
+    let issued = false;
     const fixture = await profileActualTransportFixture({
       localModelManagement: true,
+      deterministicTool(request) {
+        const text = JSON.stringify(request.messages);
+        if (!text.includes(marker)) return;
+        if (!issued) {
+          if (!text.includes(folder + sep) || text.includes(proof))
+            return { text: "FOLDER_REFERENCE_FAILED" };
+          issued = true;
+          return {
+            name: "read",
+            arguments: { path: join(folder, "proof.txt") },
+          };
+        }
+        return {
+          text: text.includes(proof) ? "FOLDER_READ_OK" : "FOLDER_READ_FAILED",
+        };
+      },
     });
+    folder = join(fixture.runtimeRoot, "..", "测试 文件夹");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "proof.txt"), proof);
     const root = realpathSync(
       mkdtempSync(join(tmpdir(), "morphz-embedded-electron-")),
     );
@@ -1659,7 +1802,49 @@ test(
         )
         .toBe(true);
       const input = page.getByLabel("AI 输入内容");
+      await input.fill(marker);
+      const removeFolder = page.getByRole("button", {
+        name: "移除文件夹 测试 文件夹",
+      });
+      await dropPaths(page, [folder, path]);
+      await expect(removeFolder).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "转为附件 测试 文件夹" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "转为附件 " + name }),
+      ).toBeVisible();
+      await dropPaths(page, [folder]);
+      await expect(removeFolder).toHaveCount(1);
+      const screenshotDir = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
+      if (screenshotDir)
+        await page
+          .locator(".composer")
+          .screenshot({ path: join(screenshotDir, "desktop-folder.png") });
+      await page.getByRole("button", { name: "移除文件 " + name }).click();
+      await page.reload();
+      await expect(removeFolder).toBeVisible();
+      await expect(input).toHaveValue(marker);
+      assert.equal(issued, false);
+      await input.press("Enter");
+      await expect(
+        page.getByText("FOLDER_READ_OK", { exact: true }),
+      ).toBeVisible({ timeout: 20000 });
+      assert.equal(fixture.realCalls, 0);
       await input.fill("TEST 未发送的草稿。");
+      await dropPaths(
+        page,
+        [folder, path],
+        page.getByText("FOLDER_READ_OK", { exact: true }),
+      );
+      await expect(page.getByRole("alert")).toContainText(
+        "上传附件不支持文件夹",
+      );
+      await expect(
+        page.getByRole("button", { name: "移除附件 " + name }),
+      ).toHaveCount(0);
+      await expect(removeFolder).toHaveCount(0);
+      await expect(input).toHaveValue("TEST 未发送的草稿。");
       const local = page.getByRole("button", { name: "移除文件 " + name });
       const uploaded = page.getByRole("button", { name: "移除附件 " + name });
       await page.evaluate(() => {
@@ -1687,7 +1872,6 @@ test(
         }, event);
         assert.equal(result, true);
       }
-      const screenshotDir = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
       if (screenshotDir) {
         await page
           .getByRole("button", { name: "外观设置", exact: true })
@@ -1706,7 +1890,7 @@ test(
         "true",
       );
       await expect(
-        page.getByText("只添加文件路径，原文件留在本机", { exact: true }),
+        page.getByText("只添加本机路径，不上传内容", { exact: true }),
       ).toBeVisible();
       if (screenshotDir) {
         await page.screenshot({

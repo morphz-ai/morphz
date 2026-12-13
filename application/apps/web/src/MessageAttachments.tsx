@@ -52,11 +52,13 @@ export type ComposerFileDrop = {
     key: string;
     name: string;
     label: string;
+    directory?: boolean;
     remove(): void;
     upload?(): Promise<void>;
   }[];
   localSource: "browser" | "desktop";
-  addLocal?: (files: File[]) => Promise<void>;
+  addLocal?: (files: File[], directories: DataTransferItem[]) => Promise<void>;
+  acceptsDirectories?: boolean;
   selectBrowserWorkspace?: () => void;
   mountBrowserDirectory?: () => Promise<void>;
 };
@@ -133,9 +135,10 @@ export function MessageAttachments({
     files: File[],
     fromPicker = false,
     destination: Destination = "attachment",
+    directories: DataTransferItem[] = [],
   ) {
     const origin = fromPicker ? trigger.current : null;
-    if (!files.length) {
+    if (!files.length && !directories.length) {
       finishSelection(fromPicker);
       return;
     }
@@ -144,11 +147,11 @@ export function MessageAttachments({
       return;
     }
     if (
-      attachments.length + referenceCount + files.length >
+      attachments.length + referenceCount + files.length + directories.length >
       composerFileLimit
     ) {
       finishSelection(fromPicker);
-      onError("一条消息最多附加 8 个文件。");
+      onError("一条消息最多附加 8 个文件或文件夹。");
       return;
     }
     adding.current = true;
@@ -160,7 +163,7 @@ export function MessageAttachments({
     try {
       if (destination === "local") {
         if (!fileDrop?.addLocal) throw new Error("当前无法添加本地文件。");
-        await fileDrop.addLocal(files);
+        await fileDrop.addLocal(files, directories);
         return;
       }
       const generation = client.boot?.csrfToken;
@@ -217,9 +220,13 @@ export function MessageAttachments({
     Boolean(allowAdd && !disabled && !adding.current && !selecting),
   );
   const consumeDrop = useEffectEvent(
-    (files: File[], destination: Destination) => {
+    (
+      files: File[],
+      destination: Destination,
+      directories: DataTransferItem[],
+    ) => {
       onFileDrop?.();
-      void addFiles(files, false, destination);
+      void addFiles(files, false, destination, directories);
     },
   );
   const explainDropFailure = useEffectEvent((message: string) =>
@@ -239,11 +246,14 @@ export function MessageAttachments({
   const attachmentLabel = cloud ? "上传到云端" : "上传到会话";
   const localLabel = "供 AI 读取本地文件";
   const desktopFile = fileDrop?.localSource === "desktop";
+  const acceptsDirectories = Boolean(fileDrop?.acceptsDirectories);
   const LocalIcon = desktopFile ? Monitor : AppWindow;
   const AttachmentIcon = cloud ? CloudUpload : Upload;
   const localDetail = desktopFile
-    ? "只添加文件路径，原文件留在本机"
-    : "文件仅暂存在当前浏览器";
+    ? "只添加本机路径，不上传内容"
+    : acceptsDirectories
+      ? "文件暂存在浏览器，文件夹按需读取"
+      : "文件仅暂存在当前浏览器";
   const attachmentDetail = "完整文件将保存为消息附件";
   useEffect(() => {
     const input = inputRef.current;
@@ -329,18 +339,49 @@ export function MessageAttachments({
         return;
       }
       const data = event.dataTransfer!;
-      if (
-        Array.from(data.items).some(
-          (item) => item.webkitGetAsEntry?.()?.isDirectory,
-        )
-      ) {
-        explainDropFailure("请拖入文件，不支持文件夹。");
+      const items = Array.from(data.items).filter(
+        (item) => item.kind === "file",
+      );
+      if (items.length > composerFileLimit) {
+        explainDropFailure("一条消息最多附加 8 个文件或文件夹。");
         return;
       }
-      const files = Array.from(data.files);
-      if (!files.length) return;
+      const directories = items.filter(
+        (item) => item.webkitGetAsEntry?.()?.isDirectory,
+      );
+      if (directories.length && intent !== "local") {
+        explainDropFailure(
+          acceptsDirectories
+            ? "上传附件不支持文件夹。请将文件夹拖到输入框，供 AI 在本地读取。"
+            : "上传附件不支持文件夹，请选择文件。",
+        );
+        return;
+      }
+      if (directories.length && !acceptsDirectories) {
+        explainDropFailure(
+          "当前环境无法直接读取文件夹，请使用已连接的桌面端。",
+        );
+        return;
+      }
+      // Electron needs the original File objects, including the directory
+      // entries. On the Web, capture the handles during this drop gesture.
+      const browserFolders = desktopFile ? [] : directories;
+      const files = browserFolders.length
+        ? items
+            .filter((item) => !directories.includes(item))
+            .map((item) => item.getAsFile())
+        : Array.from(data.files);
+      const selected = files.filter((file): file is File => file !== null);
+      if (
+        selected.length !== files.length ||
+        (directories.length &&
+          selected.length + browserFolders.length !== items.length)
+      ) {
+        explainDropFailure("无法读取拖入的文件或文件夹，请重新拖入。");
+        return;
+      }
       input?.focus({ preventScroll: true });
-      consumeDrop(files, intent);
+      consumeDrop(selected, intent, browserFolders);
     };
     surface.addEventListener("dragenter", indicate);
     surface.addEventListener("dragover", indicate);
@@ -357,7 +398,14 @@ export function MessageAttachments({
       window.removeEventListener("blur", clear);
       window.removeEventListener("drop", clear);
     };
-  }, [contentRef, hasLocalDestination, inputRef, previewTarget]);
+  }, [
+    contentRef,
+    hasLocalDestination,
+    inputRef,
+    previewTarget,
+    desktopFile,
+    acceptsDirectories,
+  ]);
   function chooseFiles(destination: Destination) {
     pickerDestination.current = destination;
     // Native file pickers blur the window. Suspend collapse before opening.
@@ -430,7 +478,11 @@ export function MessageAttachments({
                 <LocalIcon />
               </span>
               <span className="composer-drop-copy">
-                <strong>{localLabel}</strong>
+                <strong>
+                  {acceptsDirectories
+                    ? "供 AI 读取本地文件或文件夹"
+                    : localLabel}
+                </strong>
                 <small>{localDetail}</small>
               </span>
             </div>
@@ -446,7 +498,11 @@ export function MessageAttachments({
                 className="message-attachment composer-execution-file"
                 key={entry.key}
               >
-                <FilePlus aria-hidden="true" />
+                {entry.directory ? (
+                  <FolderOpen aria-hidden="true" />
+                ) : (
+                  <FilePlus aria-hidden="true" />
+                )}
                 <span className="composer-execution-file-label">
                   <span title={entry.name}>{entry.name}</span>
                   <span className="muted">{entry.label}</span>
@@ -476,7 +532,9 @@ export function MessageAttachments({
                   unstyled
                   className="remove-attachment"
                   disabled={disabled || busy || !!uploadingKey}
-                  aria-label={"移除文件 " + entry.name}
+                  aria-label={
+                    (entry.directory ? "移除文件夹 " : "移除文件 ") + entry.name
+                  }
                   onClick={entry.remove}
                 >
                   <X />

@@ -54,7 +54,9 @@ async function dragFiles(
       if (options.directory)
         Object.defineProperty(DataTransferItem.prototype, "webkitGetAsEntry", {
           configurable: true,
-          value: () => ({ isDirectory: true }),
+          value(this: DataTransferItem) {
+            return { isDirectory: this.getAsFile()?.name === "TEST-folder" };
+          },
         });
       try {
         return !element.dispatchEvent(event);
@@ -178,7 +180,9 @@ test("消息区和输入框各自高亮；离开内容区清除提示，附件�
   expect(submitted).toEqual([]);
 });
 
-test("文字、路径和URL拖动保留原生行为，文件夹不递归读取", async ({ page }) => {
+test("文字、路径和URL拖动保留原生行为，消息区混拖文件夹不上传任何文件", async ({
+  page,
+}) => {
   const uploads: string[] = [];
   page.on("request", (request) => {
     if (
@@ -202,9 +206,13 @@ test("文字、路径和URL拖动保留原生行为，文件夹不递归读取",
     );
   }
   expect(
-    await dragFiles(page, [{ name: "TEST-folder" }], { directory: true }),
+    await dragFiles(
+      page,
+      [{ name: "TEST-other.txt" }, { name: "TEST-folder" }],
+      { directory: true },
+    ),
   ).toBe(true);
-  await expect(page.getByRole("alert")).toContainText("不支持文件夹");
+  await expect(page.getByRole("alert")).toContainText("上传附件不支持文件夹");
   await expect(page.getByLabel("消息附件", { exact: true })).toHaveCount(0);
   await expect(input).toHaveValue("TEST 未改动文字");
   expect(uploads).toEqual([]);

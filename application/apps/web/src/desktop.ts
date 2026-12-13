@@ -150,7 +150,8 @@ declare global {
           targetId: string;
           path: string;
           name: string;
-          source: string;
+          /** Only regular files can be converted to message attachments. */
+          source?: string;
         }[]>;
         upload(
           scope: { projectId: string; conversationId: string },

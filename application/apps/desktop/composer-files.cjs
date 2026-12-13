@@ -9,9 +9,9 @@ const {
   writeFileSync,
 } = require("node:fs");
 const { open, realpath, stat } = require("node:fs/promises");
-const { join } = require("node:path");
+const { join, sep } = require("node:path");
 
-const selectionError = "本机文件已移动、替换或不可访问，请重新添加。";
+const selectionError = "本机文件或文件夹已移动、替换或不可访问，请重新添加。";
 const absoluteFilePath = /^(?:\/(?!\/)|[A-Za-z]:[\\/])[^\u0000-\u001f]+$/u;
 const scopePart = /^[A-Za-z0-9_.-]{1,200}$/u;
 const readFlags =
@@ -72,7 +72,7 @@ function createComposerFileSelections(profile, fileLimit, attachmentSizeIssue) {
             typeof file.mime === "string",
         )
       )
-        throw new Error("请选择此设备上的文件。");
+        throw new Error("请选择此设备上的文件或文件夹。");
       return Promise.all(
         files.map(async (file) => {
           const path = await realpath(file.path).catch(() => {
@@ -81,9 +81,16 @@ function createComposerFileSelections(profile, fileLimit, attachmentSizeIssue) {
           const info = await stat(path, { bigint: true }).catch(() => {
             throw new Error(selectionError);
           });
+          const name = file.name.slice(0, 180);
+          if (info.isDirectory()) {
+            // A trailing native separator identifies a directory on the existing
+            // machine-path wire. Never enumerate it or mint an upload ticket.
+            const directory = path.endsWith(sep) ? path : path + sep;
+            if (!filePath(directory)) throw new Error(selectionError);
+            return { kind: "machine", targetId, path: directory, name };
+          }
           if (!filePath(path) || !info.isFile())
             throw new Error(selectionError);
-          const name = file.name.slice(0, 180);
           const body = Buffer.from(
             JSON.stringify([
               path,

@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
+import { isMachineDirectory } from "../../../packages/core/src/execution-files.js";
 import { BrowserInputFile } from "./BrowserInputFile.js";
 import { RuntimeMessageError } from "./RuntimeMessageError.js";
 import { presentRuntimeErrors } from "./runtime-error-presentation.js";
@@ -1277,9 +1278,13 @@ export function Conversation({
                                     <span title={file.name}>{file.name}</span>
                                     <span className="muted">
                                       {file.kind === "machine"
-                                        ? "本机路径"
+                                        ? isMachineDirectory(file)
+                                          ? "本机文件夹"
+                                          : "本机路径"
                                         : file.kind === "browser-workspace"
-                                          ? "执行工作区"
+                                          ? file.path === "/workspace"
+                                            ? "执行工作区"
+                                            : "本机文件夹"
                                           : "浏览器文件"}
                                     </span>
                                   </span>

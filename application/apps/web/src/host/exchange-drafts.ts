@@ -38,7 +38,7 @@ export type InputDraft = {
   pendingSupplement?: { commandId: string; operation: Operation };
   attachments?: InputAttachment[];
   browserFiles?: BrowserWorkspaceFile[];
-  browserWorkspace?: BrowserWorkspaceSelection;
+  browserWorkspace?: BrowserWorkspaceSelection | BrowserWorkspaceSelection[];
   executionFiles?: ExecutionFile[];
   /** Desktop-only selection receipts. Never included in Session IO. */
   desktopFileSources?: Record<string, string>;

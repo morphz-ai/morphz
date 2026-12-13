@@ -71,6 +71,20 @@ export const executionFilesSchema = z
   .max(composerFileLimit);
 export type ExecutionFile = z.infer<typeof executionFilesSchema>[number];
 
+export function isMachineDirectory(file: ExecutionFile) {
+  return (
+    file.kind === "machine" &&
+    (file.path.endsWith("/") ||
+      (/^[A-Za-z]:/.test(file.path) && file.path.endsWith("\\")))
+  );
+}
+
+export function browserWorkspaceEntries(
+  selection?: BrowserWorkspaceSelection | BrowserWorkspaceSelection[],
+): BrowserWorkspaceSelection[] {
+  return Array.isArray(selection) ? selection : selection ? [selection] : [];
+}
+
 export function importedFilePath(file: BrowserWorkspaceFile) {
   return `/workspace/imports/${file.id}/source`;
 }

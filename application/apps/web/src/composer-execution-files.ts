@@ -19,6 +19,8 @@ import {
 import { openBrowserWorkspace } from "../../../packages/browser-edge/src/workspace.js";
 import {
   browserWorkspaceSelection,
+  browserWorkspaceEntries,
+  isMachineDirectory,
   importedFilePath,
   type BrowserWorkspaceFile,
   type BrowserWorkspaceSelection,
@@ -267,23 +269,22 @@ export function useComposerExecutionFiles(
   const fileDrop: ComposerFileDrop = {
     localSource: desktop?.application ? "desktop" : "browser",
     references: [
-      ...(draft.browserWorkspace
-        ? [
-            {
-              key: draft.browserWorkspace.path,
-              name: draft.browserWorkspace.name,
-              label:
-                draft.browserWorkspace.path === "/workspace"
-                  ? "当前浏览器"
-                  : "本机文件夹",
-              remove: () =>
-                update((current) => ({
-                  ...current,
-                  browserWorkspace: undefined,
-                })),
-            },
-          ]
-        : []),
+      ...browserWorkspaceEntries(draft.browserWorkspace).map((workspace) => ({
+        key: workspace.path,
+        name: workspace.name,
+        label: workspace.path === "/workspace" ? "当前浏览器" : "本机文件夹",
+        directory: workspace.path !== "/workspace",
+        remove: () =>
+          update((current) => {
+            const remaining = browserWorkspaceEntries(
+              current.browserWorkspace,
+            ).filter((entry) => entry.path !== workspace.path);
+            return {
+              ...current,
+              browserWorkspace: remaining.length ? remaining : undefined,
+            };
+          }),
+      })),
       ...(draft.browserFiles ?? []).map((file) => ({
         key: file.id,
         name: file.name,
@@ -309,8 +310,9 @@ export function useComposerExecutionFiles(
           : {}),
       })),
       ...(draft.executionFiles ?? []).map((file, index) => {
+        const directory = isMachineDirectory(file);
         const source =
-          file.kind === "machine"
+          file.kind === "machine" && !directory
             ? draft.desktopFileSources?.[machineKey(file)]
             : undefined;
         return {
@@ -319,7 +321,12 @@ export function useComposerExecutionFiles(
               ? source
               : file.targetId + "/" + index,
           name: file.name,
-          label: file.kind === "machine" ? "本机路径" : "当前浏览器",
+          directory,
+          label: directory
+            ? "本机文件夹"
+            : file.kind === "machine"
+              ? "本机路径"
+              : "当前浏览器",
           remove: () => replaceMachineFile(file, index),
           ...(nativeFiles && desktopScope && generation && source
             ? {
@@ -340,12 +347,37 @@ export function useComposerExecutionFiles(
 
   if (browserScope) {
     const scope = browserScope;
+    const addWorkspace = (directories: BrowserWorkspaceSelection[]) =>
+      update((current) => {
+        const existing = browserWorkspaceEntries(current.browserWorkspace);
+        return {
+          ...current,
+          browserWorkspace: [
+            ...existing,
+            ...directories.filter(
+              (next) => !existing.some((old) => old.path === next.path),
+            ),
+          ],
+        };
+      });
+    const mount = async (directory: FileSystemDirectoryHandle) => {
+      const active = service.current;
+      if (!active || active.generation !== generation)
+        throw new Error("当前登录已变化。请重新选择本机文件夹。");
+      const mountId = crypto.randomUUID();
+      const selected = browserWorkspaceSelection.parse({
+        path: `/workspace/local/${mountId}`,
+        name: directory.name.slice(0, 180),
+      });
+      await active.client.mount(scope, mountId, directory);
+      return selected;
+    };
     if (canBindBrowser) {
       fileDrop.selectBrowserWorkspace = () =>
-        update((current) => ({
-          ...current,
-          browserWorkspace: { path: "/workspace", name: "浏览器工作区" },
-        }));
+        addWorkspace([{ path: "/workspace", name: "浏览器工作区" }]);
+      fileDrop.acceptsDirectories =
+        typeof DataTransferItem !== "undefined" &&
+        "getAsFileSystemHandle" in DataTransferItem.prototype;
     }
     const directoryPicker = (
       window as Window & {
@@ -359,18 +391,29 @@ export function useComposerExecutionFiles(
         const directory = await directoryPicker.call(window, {
           mode: "readwrite",
         });
-        const mountId = crypto.randomUUID();
-        const active = service.current;
-        if (!active || active.generation !== generation)
-          throw new Error("当前登录已变化。请重新选择本机文件夹。");
-        await active.client.mount(scope, mountId, directory);
-        const selected = browserWorkspaceSelection.parse({
-          path: `/workspace/local/${mountId}`,
-          name: directory.name.slice(0, 180),
-        });
-        update((current) => ({ ...current, browserWorkspace: selected }));
+        addWorkspace([await mount(directory)]);
       };
-    fileDrop.addLocal = async (files) => {
+    fileDrop.addLocal = async (files, directories) => {
+      if (directories.length) {
+        // Start all handle requests before yielding. Never flatten directory
+        // contents into browser imports or request extra write access.
+        const handles = await Promise.all(
+          directories.map((item) => {
+            const entry = item as DataTransferItem & {
+              getAsFileSystemHandle(): Promise<FileSystemHandle | null>;
+            };
+            return entry.getAsFileSystemHandle();
+          }),
+        );
+        const folders = handles.filter(
+          (handle): handle is FileSystemDirectoryHandle =>
+            handle?.kind === "directory",
+        );
+        if (folders.length !== directories.length)
+          throw new Error("无法读取拖入的文件夹，请重新选择。");
+        addWorkspace(await Promise.all(folders.map(mount)));
+      }
+      if (!files.length) return;
       const workspace = await openBrowserWorkspace(scope);
       const staged: BrowserWorkspaceFile[] = [];
       try {
@@ -385,6 +428,7 @@ export function useComposerExecutionFiles(
     };
   }
   if (nativeFiles && desktopScope && generation) {
+    fileDrop.acceptsDirectories = true;
     fileDrop.addLocal = async (files) => {
       const selected = await nativeFiles.stage(desktopScope, generation, files);
       const references = executionFilesSchema.parse(
@@ -402,7 +446,9 @@ export function useComposerExecutionFiles(
             )
           )
             entries.push(file);
-          sources[key] = selected[index]!.source;
+          const source = selected[index]!.source;
+          if (source) sources[key] = source;
+          else delete sources[key];
         }
         return {
           ...current,
@@ -425,7 +471,7 @@ export function useComposerExecutionFiles(
     canBindBrowser && conversation && generation
       ? (
           files: BrowserWorkspaceFile[],
-          workspace?: BrowserWorkspaceSelection,
+          workspace?: InputDraft["browserWorkspace"],
           initialSessionEvaluation?: SessionEvaluationDefaults,
         ): Promise<ExecutionFile[]> => {
           const active = service.current;

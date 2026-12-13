@@ -196,6 +196,7 @@ const browserFilesComposer = `const executionComposer = useComposerExecutionFile
     : undefined,
   draft,
   (change) => updateDraft(contextKey, change),
+  selectedConversation?.title || project.title,
 );`;
 const cognitiveSlotGuard = `function expectedGuard() {
   try {
@@ -447,8 +448,8 @@ export function verifySubmissionCommands(
           edits.push({ start: port.getStart(), end: port.end + 1 });
         }
         const capturedAdmission = statements[0]!.getText();
-        const literal = capturedAdmission.match(/&&\s*!draft\.browserFiles\?\.length\s*&&\s*!draft\.executionFiles\?\.length/g);
-        assert.equal(literal?.length, 1, "one typed local file-only input admission");
+        const literal = capturedAdmission.match(/&&\s*!draft\.browserFiles\?\.length\s*&&\s*!draft\.browserWorkspace\s*&&\s*!draft\.executionFiles\?\.length/g);
+        assert.equal(literal?.length, 1, "one typed local file or workspace input admission");
         const at = statements[0]!.getStart() + capturedAdmission.indexOf(literal![0]!);
         edits.push({ start: at, end: at + literal![0]!.length });
         const expectedDirected = oneFunction(parseSubmission(directedFileAdmission),

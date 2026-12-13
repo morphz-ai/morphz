@@ -362,6 +362,34 @@ test("a local-file-only input binds once before staging and sends only the typed
   await pending;
   assert.equal(h.stored().browserFiles, undefined);
 });
+test("a folder-only draft binds the selected directories to the browser on send", async () => {
+  const folders = ["资料", "笔记"].map((name, i) => ({
+    path: "/workspace/local/11111111-1111-4111-8111-11111111111" + i,
+    name,
+  }));
+  const bound = folders.map((folder) => ({
+    ...folder,
+    kind: "browser-workspace" as const,
+    targetId: boundFile.targetId,
+  }));
+  const draft = { ...empty, browserWorkspace: folders };
+  const h = harness("owner", { draft }, async (files, workspace) => {
+    assert.deepEqual(files, []);
+    assert.deepEqual(workspace, folders);
+    return bound;
+  });
+  const pending = h.commands.send();
+  h.flush.resolve();
+  await h.started.promise;
+  const operation = h.events.find(([kind]) => kind === "execute")?.[1];
+  assert.ok(operation && typeof operation === "object" && "executionFiles" in operation);
+  assert.deepEqual(operation.executionFiles, bound);
+  assert.equal("browserWorkspace" in operation, false);
+  h.stage("accepted");
+  h.execution.resolve(receipt);
+  await pending;
+  assert.equal(h.stored().browserWorkspace, undefined);
+});
 test("local file preparation cannot send after selection changes or bind a specialized request", async () => {
   const binding = deferred<[typeof boundFile]>();
   const bindingStarted = deferred<void>();

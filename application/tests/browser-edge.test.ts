@@ -1,5 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRequire } from "node:module";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import {
+  executionFilesSchema,
+  isMachineDirectory,
+} from "../packages/core/src/execution-files.js";
 import {
   browserDisplayName,
   browserTargetPresentation,
@@ -96,6 +111,74 @@ test("Browser Edge preserves text and sends a bounded typed file reference", () 
       name: file.name,
     },
   ]);
+});
+
+test("A Desktop folder is one node reference, with no upload ticket or implicit attachment", async () => {
+  const { createComposerFileSelections } = createRequire(import.meta.url)(
+    "../apps/desktop/composer-files.cjs",
+  );
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "morphz-local-drop-")));
+  try {
+    const profile = join(base, "profile");
+    const selections = createComposerFileSelections(
+      profile,
+      8,
+      () => undefined,
+    );
+    const scope = ["center", "principal", "project", "conversation"];
+    const targetId = "this-machine";
+    const entry = { path: join(base, "资料 1"), name: "资料 1", mime: "" };
+    mkdirSync(entry.path);
+    const [folder] = await selections.stage(scope, targetId, [entry]);
+    assert.deepEqual(folder, {
+      kind: "machine",
+      name: entry.name,
+      path: entry.path + sep,
+      targetId,
+    });
+    assert.equal(existsSync(profile), false);
+    await assert.rejects(selections.read(scope, undefined));
+    const path = join(entry.path, "a.txt");
+    writeFileSync(path, "test");
+    const [dir, file] = await selections.stage(scope, targetId, [
+      entry,
+      { name: "a.txt", path, mime: "text/plain" },
+    ]);
+    const { source, ...reference } = file;
+    assert.equal(typeof source, "string");
+    const executionFiles = executionFilesSchema.parse([dir, reference]);
+    assert.deepEqual(executionFiles.map(isMachineDirectory), [true, false]);
+    const local = executionFiles[0];
+    assert.ok(local?.kind === "machine");
+    const input = {
+      id: "input",
+      projectId: "project",
+      author: { actantId: "actor", principalId: "human" },
+      body: "查看目录",
+      executionFiles,
+    } as Workspace["inputs"][number];
+    const request = workInputRequest(input);
+    assert.equal(request.message.content.value.text, input.body);
+    assert.deepEqual(request.message.content.value.executionFiles, [
+      {
+        kind: "machine",
+        path: entry.path + sep,
+        name: entry.name,
+        target_id: targetId,
+      },
+      { kind: "machine", path, name: "a.txt", target_id: targetId },
+    ]);
+    assert.equal(
+      isMachineDirectory({ ...local, path: "C:\\Users\\Test\\" }),
+      true,
+    );
+    assert.equal(
+      isMachineDirectory({ ...local, path: "/tmp/ordinary\\" }),
+      false,
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("Browser workspace guards paths and pages UTF-8 by character", async () => {
