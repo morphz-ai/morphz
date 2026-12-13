@@ -841,6 +841,10 @@ impl Server {
                 get(handle_list_attention_acknowledgements).post(handle_acknowledge_attention),
             )
             .route(
+                "/api/admin/contexts/:context_id/threads/:thread_id/cache-usage",
+                get(handle_thread_cache_usage),
+            )
+            .route(
                 "/api/admin/contexts/:context_id/threads/:thread_id/records",
                 get(handle_thread_inspection_page),
             )

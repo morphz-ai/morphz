@@ -2,6 +2,17 @@ use super::*;
 
 #[async_trait::async_trait]
 impl EventStore for SqliteStore {
+    async fn get_thread_cache_usage(
+        &self,
+        context: &str,
+        thread: &str,
+    ) -> Result<
+        crate::memory::thread_cache::ThreadCacheUsage,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        crate::memory::thread_cache::sqlite(&self.pool, context, thread).await
+    }
+
     async fn event_input_previews(
         &self,
         context: &str,

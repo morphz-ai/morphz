@@ -18153,6 +18153,94 @@ button.needs-input::before,
   transition: width 220ms ease;
 }
 
+.monitor-cache-metric {
+  cursor: help;
+  border-radius: 4px;
+}
+
+.monitor-cache-metric > span {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.monitor-cache-metric:is(:hover, :focus-visible) strong {
+  color: var(--monitor-cyan);
+}
+
+.ui-tooltip.monitor-cache-tooltip {
+  padding: 10px 12px;
+  white-space: normal;
+  overflow-y: auto;
+}
+
+.monitor-cache-breakdown {
+  display: grid;
+  gap: 5px;
+  min-width: min(240px, 68vw);
+  font-variant-numeric: tabular-nums;
+}
+
+.monitor-cache-breakdown > span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 16px;
+}
+
+.monitor-cache-breakdown > span > span,
+.monitor-cache-read > span {
+  color: var(--muted);
+}
+
+.monitor-cache-breakdown b,
+.monitor-thread-cache b {
+  font-weight: 600;
+}
+
+.monitor-cache-overall {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 8px;
+}
+
+.monitor-tok-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.monitor-cache-read > span {
+  display: inline-block;
+  min-width: 5.6ch;
+  margin-inline-start: 0.35em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
+}
+
+.monitor-tok-cell .monitor-cache-read > span {
+  font-size: inherit;
+}
+
+.monitor-thread-cache {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding-block: 6px 10px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.monitor-thread-cache :is(strong, b) {
+  color: var(--studio-ink);
+}
+
+.monitor-thread-cache span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .monitor-tok-cell small {
   color: var(--muted);
   font-size: 11px;
@@ -18244,7 +18332,7 @@ button.needs-input::before,
   .monitor-process-tools .collection-search {
     flex: 1 0 100%;
   }
-  .monitor-process-table .monitor-proc-detail {
+  .monitor-process-table :is(.monitor-proc-detail, .monitor-thread-cache) {
     max-width: 85cqi;
     overflow-wrap: anywhere;
   }

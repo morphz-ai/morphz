@@ -34,6 +34,7 @@ import {
   formatMonitorInvariantViolation,
   monitorControlRequestSchema,
   monitorReadRequestSchema,
+  monitorCacheTotals,
   type MonitorActivationItem,
   type MonitorApprovalItem,
   type MonitorCockpitSnapshot,
@@ -595,6 +596,23 @@ const permissionPreset = (
       return null;
   }
 };
+const usageCount = z.number().int().nonnegative().safe();
+const threadCacheUsageSchema = z.object({
+  attempts: usageCount,
+  input_tokens: usageCount,
+  reported_attempts: usageCount,
+  reported_input_tokens: usageCount,
+  hit_attempts: usageCount,
+  hit_input_tokens: usageCount,
+  cached_input_tokens: usageCount,
+}).refine((v) =>
+  v.hit_attempts <= v.reported_attempts &&
+  v.reported_attempts <= v.attempts &&
+  v.cached_input_tokens <= v.hit_input_tokens &&
+  v.hit_input_tokens <= v.reported_input_tokens &&
+  v.reported_input_tokens <= v.input_tokens,
+);
+
 const platformInputSourceSchema = z.object({
   projectId: z.string(),
   conversationId: z.string(),
@@ -15618,6 +15636,32 @@ export class RuntimeBridge {
       ? this.contextId(request.projectId)
       : `mw-context-${this.config.namespace}`;
     const encodedCtx = encodeURIComponent(contextId);
+    if (request.tab === "thread-cache") {
+      const threadId = request.threadId!;
+      const usage = threadCacheUsageSchema.parse(
+        await this.monitorAdminFetchJson(
+          "/api/admin/contexts/" + encodedCtx + "/threads/" +
+            encodeURIComponent(threadId) + "/cache-usage",
+          undefined,
+          signal,
+        ),
+      );
+      this.assertMonitorAdmin(access, active);
+      return {
+        tab: "thread-cache",
+        contextId,
+        threadId,
+        totals: monitorCacheTotals({
+          attempts: usage.attempts,
+          inputTokens: usage.input_tokens,
+          reportedAttempts: usage.reported_attempts,
+          reportedInputTokens: usage.reported_input_tokens,
+          hitAttempts: usage.hit_attempts,
+          hitInputTokens: usage.hit_input_tokens,
+          cachedInputTokens: usage.cached_input_tokens,
+        }),
+      };
+    }
     let selectedSessionId: string | null = null;
     if (request.conversationId && (request.tab === "processes" || request.tab === "context")) {
       for (const [sid, binding] of Object.entries(this.state.sessions)) {
@@ -16316,7 +16360,7 @@ export class RuntimeBridge {
           providerInstanceId: str(binding.provider_instance_id),
           inputTokens: num(usage.input_tokens),
           uncachedInputTokens: num(usage.uncached_input_tokens),
-          cachedInputTokens: num(usage.cached_input_tokens),
+          cachedInputTokens: optNum(usage.cached_input_tokens),
           cacheWriteInputTokens: num(usage.cache_write_input_tokens),
           outputTokens: num(usage.output_tokens),
           reasoningTokens: num(usage.reasoning_tokens),
@@ -17676,8 +17720,8 @@ export class RuntimeBridge {
               kind: "usage",
               estimatedTokens: 0,
               exactOutputTokens: numOrZero(usage.output_tokens),
-              exactInputTokens: numOrZero(usage.input_tokens),
-              exactCachedTokens: numOrZero(usage.cached_input_tokens),
+              exactInputTokens: numOrNull(usage.input_tokens) ?? undefined,
+              exactCachedTokens: numOrNull(usage.cached_input_tokens) ?? undefined,
               exactReasoningTokens: numOrZero(usage.reasoning_tokens),
               ...(streamModel ? { model: streamModel } : {}),
               at: now,
@@ -17744,7 +17788,7 @@ export class RuntimeBridge {
               providerInstanceId: strOrNull(binding.provider_instance_id),
               inputTokens: numOrZero(usage.input_tokens),
               uncachedInputTokens: numOrZero(usage.uncached_input_tokens),
-              cachedInputTokens: numOrZero(usage.cached_input_tokens),
+              cachedInputTokens: numOrNull(usage.cached_input_tokens),
               cacheWriteInputTokens: numOrZero(usage.cache_write_input_tokens),
               outputTokens: numOrZero(usage.output_tokens),
               reasoningTokens: numOrZero(usage.reasoning_tokens),

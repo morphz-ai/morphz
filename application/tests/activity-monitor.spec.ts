@@ -201,7 +201,12 @@ function tokensSnapshot(beforeSequence?: number): MonitorTokensSnapshot {
       outputTokens: older ? 150 : 300,
       reasoningTokens: older ? 0 : 40,
       totalTokens: older ? 750 : 1500,
-      cacheHitRatio: older ? 0.667 : 0.75,
+      reportedAttempts: 1,
+      reportedInputTokens: older ? 600 : 1200,
+      hitAttempts: 1,
+      hitInputTokens: older ? 600 : 1200,
+      cacheReuseRatio: older ? 400 / 600 : 0.75,
+      cacheHitRatio: older ? 400 / 600 : 0.75,
       costUsd: older ? 0.01 : 0.02,
     },
     throughput: {
@@ -274,6 +279,7 @@ function cockpitSnapshot(): MonitorCockpitSnapshot {
 test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线程速率，关闭后立即断流", async ({
   page,
 }) => {
+  const cacheReads: string[] = [];
   const monitorCalls: Array<{ tab: MonitorTab; beforeSequence?: number }> = [];
   let resolveInitial!: () => void;
   const initial = new Promise<void>((resolve) => { resolveInitial = resolve; });
@@ -384,6 +390,18 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
       tab: MonitorTab;
       beforeSequence?: number;
     };
+    if (body.tab === "thread-cache") {
+      const { threadId } = route.request().postDataJSON();
+      cacheReads.push(threadId);
+      return route.fulfill({ json: {
+        tab: "thread-cache", contextId: "mw-context-test", threadId,
+        totals: {
+          attempts: 40, inputTokens: 40000, reportedAttempts: 40,
+          reportedInputTokens: 40000, hitAttempts: 20, hitInputTokens: 20000,
+          cachedInputTokens: 18000, cacheReuseRatio: 0.9, cacheHitRatio: 0.45,
+        },
+      } });
+    }
     monitorCalls.push({ tab: body.tab, beforeSequence: body.beforeSequence });
     if (body.tab === "cockpit") {
       await initial;
@@ -468,6 +486,26 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
       ),
     )
     .toBe(1);
+
+  const cache = monitor.locator(".monitor-cache-metric");
+  await expect(cache).toContainText("75.0%");
+  await cache.hover();
+  const cacheTip = page.locator(".monitor-cache-tooltip");
+  await expect(cacheTip).toContainText("900 / 1,200");
+  await expect(cacheTip).toContainText("1 / 1 次");
+  await page.keyboard.press("Escape");
+  await expect(cacheTip).toHaveCount(0);
+  const completed = monitor.locator(".monitor-proc-row").filter({ has: page.locator(".monitor-cache-read") }).first();
+  await expect(completed.locator(".monitor-cache-read")).toContainText("900 75.0%");
+  expect(cacheReads).toEqual([]);
+  await completed.click();
+  const detail = monitor.locator(".monitor-proc-detail-row");
+  await expect(detail).toContainText("900 75.0%");
+  await expect(detail).toContainText("本线程累计 · 40 次请求");
+  await expect(detail).toContainText("90.0%");
+  await expect(detail).toContainText("45.0%");
+  expect(cacheReads).toEqual(["thread_1"]);
+  await completed.click();
 
   // 3. 推送连接与双并发实时流事件，验证单线程 tok/s、阶段胶囊及顶部汇总速率
   await page.evaluate(() => {
@@ -604,7 +642,10 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
   await expect(attempts).toHaveCount(2);
   const total = monitor.locator(".monitor-mini-metric").filter({ hasText: "窗口总量" });
   await expect(total).toContainText("1.5K");
-  const attempt = { ...tokensSnapshot().attempts[0]!, eventId: "evt_3", sequence: 101 };
+  await expect(attempts.first().locator(".monitor-cache-read")).toContainText("900 75.0%");
+  await expect(attempts.last().locator(".monitor-cache-read")).toContainText("400 66.7%");
+  const attempt = { ...tokensSnapshot().attempts[0]!, eventId: "evt_3", sequence: 101,
+    cachedInputTokens: 0, uncachedInputTokens: 1200 };
   await page.evaluate((event) => {
     const { __emitMonitorEvent: emit } = window as unknown as {
       __emitMonitorEvent: (e: MonitorLiveEvent) => number;
@@ -613,6 +654,13 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
     emit(event);
   }, { type: "model-usage", contextId: "mw-context-test", attempt } as const);
   await expect(total).toContainText("3.0K");
+  await expect(cache).toContainText("75.0%");
+  await cache.hover();
+  await expect(cacheTip).toContainText("最近 2 次请求");
+  await expect(cacheTip).toContainText("1 / 2 次");
+  await expect(cacheTip).toContainText("37.5%");
+  await page.keyboard.press("Escape");
+  await expect(monitor.locator(".monitor-proc-row .monitor-cache-read").filter({ hasText: /^0 0%$/ })).toHaveCount(1);
   await expect(attempts).toHaveCount(2);
   expect(monitorCalls).toHaveLength(4);
 

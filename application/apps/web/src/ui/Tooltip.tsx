@@ -17,7 +17,7 @@ export function Tooltip({
   className,
   children,
 }: {
-  label: string;
+  label: string | ReactElement;
   className?: string;
   children: ReactElement<HTMLAttributes<HTMLElement>>;
 }) {

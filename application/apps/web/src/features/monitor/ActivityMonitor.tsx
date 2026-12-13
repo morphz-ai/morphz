@@ -36,6 +36,8 @@ import {
   type OscilloscopeBucket,
 } from "./monitor-live-state.js";
 
+import { CacheMetric, CacheRead, ThreadCacheDetails } from "./MonitorCache.js";
+
 const MONITOR_WINDOW = 25;
 
 function formatNumber(value: number | null | undefined): string {
@@ -56,11 +58,6 @@ function formatElapsed(ms: number | null | undefined): string {
   if (ms >= 60_000) return `${(ms / 60_000).toFixed(1)}m`;
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
   return `${Math.round(ms)}ms`;
-}
-
-function formatPercent(ratio: number | null | undefined): string {
-  if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return "—";
-  return `${(ratio * 100).toFixed(1)}%`;
 }
 
 function formatRowTime(iso: string | null | undefined, precise = false): string {
@@ -171,7 +168,9 @@ function MonitorHistory({
                 <td><time dateTime={a.timestamp}>{formatRowTime(a.timestamp, true)}</time></td>
                 <td className="monitor-cell-primary" title={a.model}>{a.model}</td>
                 <td className="monitor-num">{formatNumber(a.inputTokens)}</td>
-                <td className="monitor-num">{formatNumber(a.cachedInputTokens)}</td>
+                <td className="monitor-num">
+                  <CacheRead input={a.inputTokens} cached={a.cachedInputTokens} format={formatNumber} />
+                </td>
                 <td className="monitor-num">{formatNumber(a.outputTokens)}</td>
                 <td className="monitor-num">{formatNumber(a.reasoningTokens)}</td>
                 <td className="monitor-num">{formatNumber(a.totalTokens)}</td>
@@ -805,10 +804,7 @@ export function ActivityMonitor({
                 <span>60s 峰值</span>
                 <strong>{Math.max(seriesPeak, liveTotalTps).toFixed(1)}/s</strong>
               </div>
-              <div className="monitor-mini-metric">
-                <span>缓存命中</span>
-                <strong>{formatPercent(cockpit?.tokens.totals.cacheHitRatio)}</strong>
-              </div>
+              <CacheMetric totals={cockpit?.tokens.totals} />
               <div className="monitor-mini-metric">
                 <span>窗口总量</span>
                 <strong>{formatCompact(cockpit?.tokens.totals.totalTokens)}</strong>
@@ -1121,9 +1117,11 @@ export function ActivityMonitor({
                             <span className="monitor-tok-cell">
                               {row.estimated ? "~" : ""}
                               {formatCompact(row.totalTokens ?? row.outputTokens)}
-                              {row.cachedTokens ? (
-                                <small> · 缓存 {formatCompact(row.cachedTokens)}</small>
-                              ) : null}
+                              {row.inputTokens !== null && row.inputTokens > 0 && (
+                                <small>
+                                  缓存 <CacheRead input={row.inputTokens} cached={row.cachedTokens} format={formatCompact} />
+                                </small>
+                              )}
                             </span>
                           ) : (
                             <span className="monitor-muted">—</span>
@@ -1166,12 +1164,26 @@ export function ActivityMonitor({
                       {expanded && (
                         <tr className="monitor-proc-detail-row">
                           <td colSpan={6}>
+                            {active && client.online && cockpit && row.threadId && (
+                              <ThreadCacheDetails
+                                key={[projectId, cockpit.contextId, row.threadId].join("/")}
+                                projectId={projectId}
+                                contextId={cockpit.contextId}
+                                threadId={row.threadId}
+                                snapshotAt={cockpit.generatedAt}
+                                latest={cockpit.tokens.attempts.find(
+                                  (a) => a.threadId === row.threadId,
+                                )?.sequence}
+                              />
+                            )}
                             <div className="monitor-proc-detail">
                               <span>标识：{row.id}</span>
                               {row.detailNote && <span className="monitor-detail-note">说明：{row.detailNote}</span>}
                               {row.model && <span>模型：{row.model}</span>}
                               {row.inputTokens !== null && <span>输入：{formatNumber(row.inputTokens)}</span>}
-                              {row.cachedTokens !== null && <span>缓存命中：{formatNumber(row.cachedTokens)}</span>}
+                              {row.inputTokens !== null && row.inputTokens > 0 && (
+                                <span>缓存命中 <CacheRead input={row.inputTokens} cached={row.cachedTokens} format={formatNumber} /></span>
+                              )}
                               {row.outputTokens !== null && <span>输出：{formatNumber(row.outputTokens)}</span>}
                               {row.reasoningTokens !== null && row.reasoningTokens > 0 && (
                                 <span>推理：{formatNumber(row.reasoningTokens)}</span>

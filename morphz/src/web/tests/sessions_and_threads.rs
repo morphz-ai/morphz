@@ -1679,6 +1679,7 @@ async fn model_usage_endpoint_returns_exact_durable_facts_without_pricing() {
             vec![
                 ("context_id".to_string(), json!("context-test")),
                 ("session_id".to_string(), json!("session-usage-http")),
+                ("thread_id".to_string(), json!("thread-usage-http")),
                 ("attempt_id".to_string(), json!("attempt-1")),
                 ("model".to_string(), json!("fixture-model")),
                 (
@@ -1698,6 +1699,26 @@ async fn model_usage_endpoint_returns_exact_durable_facts_without_pricing() {
         ))
         .await
         .unwrap();
+
+    let response = handle_thread_cache_usage(
+        State(state.clone()),
+        Path(("context-test".into(), "thread-usage-http".into())),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let counts: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        counts,
+        json!({
+            "attempts": 1, "input_tokens": 10, "reported_attempts": 1,
+            "reported_input_tokens": 10, "hit_attempts": 1, "hit_input_tokens": 10,
+            "cached_input_tokens": 6
+        })
+    );
 
     let response = handle_get_model_usage(
         State(state),

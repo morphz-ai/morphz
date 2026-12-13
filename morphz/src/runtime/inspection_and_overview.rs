@@ -862,6 +862,18 @@ impl MorphzRuntime {
         })
     }
 
+    /// Whole-thread cache totals are independent of the paged usage ledger.
+    pub async fn thread_cache_usage(
+        &self,
+        context_id: &str,
+        thread_id: &str,
+    ) -> Result<crate::memory::thread_cache::ThreadCacheUsage, RuntimeError> {
+        self.inner
+            .store
+            .get_thread_cache_usage(context_id, thread_id)
+            .await
+    }
+
     /// Query exact Provider-returned usage facts. Component attribution and
     /// Context pressure are intentionally absent from this accounting API.
     pub async fn model_usage(

@@ -3132,6 +3132,37 @@ paths:
       x-handler: handle_control_thread
       x-scenarios:
         - admin
+  /api/admin/contexts/{context_id}/threads/{thread_id}/cache-usage:
+    get:
+      description: 由 web.rs `handle_thread_cache_usage` 处理。
+      operationId: getApiAdminContextsByContextIdThreadsByThreadIdCacheUsage
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: "GET /api/admin/contexts/:context_id/threads/:thread_id/cache-usage"
+      tags:
+        - Admin · Runtime
+      x-auth-scope: OperatorToken
+      x-handler: handle_thread_cache_usage
+      x-scenarios:
+        - admin
+    parameters:
+      - in: path
+        name: context_id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: thread_id
+        required: true
+        schema:
+          type: string
   /api/admin/contexts/{context_id}/threads/{thread_id}/evaluation-policy:
     get:
       description: 由 web.rs `handle_get_thread_evaluation_policy` 处理。

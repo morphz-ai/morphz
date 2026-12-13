@@ -8,6 +8,8 @@ import {
   formatMonitorInvariantViolation,
   monitorControlRequestSchema,
   monitorLiveEventSchema,
+  monitorReadRequestSchema,
+  summarizeMonitorAttempts,
   type MonitorControlReceipt,
   type MonitorLiveEvent,
   type MonitorSnapshot,
@@ -443,6 +445,13 @@ async function startMonitorMockRuntime(
       });
     }
 
+    if (path === "/api/admin/contexts/" + defaultCtx + "/threads/thread_1/cache-usage") {
+      return reply(200, {
+        attempts: 40, input_tokens: 40000, reported_attempts: 40,
+        reported_input_tokens: 40000, hit_attempts: 20, hit_input_tokens: 20000,
+        cached_input_tokens: 18000,
+      });
+    }
     if (path === `/api/admin/contexts/${defaultCtx}/model-usage`) {
       assert.equal(parsed.searchParams.get("before_sequence"), "200");
       return reply(200, {
@@ -457,7 +466,6 @@ async function startMonitorMockRuntime(
             usage: {
               input_tokens: 500,
               uncached_input_tokens: 500,
-              cached_input_tokens: 0,
               cache_write_input_tokens: 0,
               output_tokens: 100,
               reasoning_tokens: 0,
@@ -698,6 +706,36 @@ test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤
     assert.equal(mergeLiveUsage(withLive, newest), withLive);
     assert.equal(withLive.tokens.totals.totalTokens, 2600);
     assert.equal(withLive.tokens.totals.cacheHitRatio, 0.4);
+    assert.equal(withLive.tokens.totals.cacheReuseRatio, 0.8);
+    assert.equal(withLive.tokens.totals.hitAttempts, 1);
+    assert.equal(withLive.tokens.totals.reportedAttempts, 2);
+    const unknown = { ...first, eventId: "missing", sequence: 205, cachedInputTokens: null };
+    const roll = mergeLiveUsage(withLive, unknown);
+    assert.equal(roll.tokens.totals.reportedAttempts, 1);
+    assert.equal(roll.tokens.totals.cacheHitRatio, 0);
+    assert.equal(roll.tokens.totals.cacheReuseRatio, null);
+    assert.equal(roll.tokens.totals.inputTokens, 2000);
+    assert.equal(roll.tokens.totals.totalTokens, 2600);
+    const { totals } = summarizeMonitorAttempts([
+      first,
+      { ...first, inputTokens: 100, cachedInputTokens: 25 },
+      { ...first, inputTokens: 400, cachedInputTokens: 0 },
+      unknown,
+    ]);
+    assert.equal(totals.cachedInputTokens, 825);
+    assert.equal(totals.hitInputTokens, 1100);
+    assert.equal(totals.cacheReuseRatio, 0.75);
+    assert.equal(totals.reportedInputTokens, 1500);
+    assert.equal(totals.cacheHitRatio, 0.55);
+    assert.equal(totals.inputTokens, 2500);
+    assert.equal(totals.hitAttempts, 2);
+    assert.equal(totals.reportedAttempts, 3);
+    const empty = summarizeMonitorAttempts([
+      unknown, { ...first, inputTokens: 0, cachedInputTokens: 0 },
+      { ...first, inputTokens: 10, cachedInputTokens: 11 },
+    ]).totals;
+    assert.equal(empty.cacheReuseRatio, null);
+    assert.equal(empty.cacheHitRatio, null);
     assert.equal(withLive.tokens.byModel.length, 2);
     const outOfOrder = mergeLiveUsage(withLive, { ...first, eventId: "evt_201", sequence: 201 });
     assert.deepEqual(outOfOrder.tokens.attempts.map((a) => a.sequence), [202, 201]);
@@ -738,6 +776,20 @@ test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤
     assert.equal(tokSnap.throughput.avgTokensPerSec, 100);
     assert.equal(tokSnap.throughput.medianStreamMs, 3000);
 
+    assert.equal(mock.requests.filter((r) => r.path.endsWith("/cache-usage")).length, 0);
+    for (const threadId of [".", "..", "../other"]) {
+      assert.throws(() => monitorReadRequestSchema.parse({ tab: "thread-cache", threadId }));
+    }
+    assert.throws(() => monitorReadRequestSchema.parse({ tab: "thread-cache" }));
+    const thread = await fixture.session().monitorRead({
+      tab: "thread-cache", threadId: "thread_1",
+    });
+    assert.equal(thread.tab, "thread-cache");
+    assert.equal(thread.totals.attempts, 40);
+    assert.equal(thread.totals.cacheReuseRatio, 0.9);
+    assert.equal(thread.totals.cacheHitRatio, 0.45);
+    assert.equal(mock.requests.filter((r) => r.path.endsWith("/cache-usage")).length, 1);
+
     // 4. tokens pagination with beforeSequence
     const page2 = (await fixture.session().monitorRead({
       tab: "tokens",
@@ -746,6 +798,9 @@ test("Activity Monitor 按需读取有界端点、绝不请求 overview、过滤
     assert.equal(page2.tab, "tokens");
     assert.equal(page2.attempts.length, 1);
     assert.equal(page2.attempts[0]!.eventId, "evt_old");
+    assert.equal(page2.attempts[0]!.cachedInputTokens, null);
+    assert.equal(page2.totals.reportedAttempts, 0);
+    assert.equal(page2.totals.cacheHitRatio, null);
     assert.equal(page2.nextBeforeSequence, null);
     assert.equal(page2.hasMore, false);
     assert.equal(mock.requests.filter((r) => r.path.endsWith("/model-usage")).length, 3);
@@ -1983,7 +2038,12 @@ test("buildUnifiedProcessRows 保证实时流与快照线程去重、唯一行 k
           outputTokens: 0,
           reasoningTokens: 0,
           totalTokens: 0,
-          cacheHitRatio: 0,
+          reportedAttempts: 0,
+          reportedInputTokens: 0,
+          hitAttempts: 0,
+          hitInputTokens: 0,
+          cacheReuseRatio: null,
+          cacheHitRatio: null,
           costUsd: 0,
         },
         throughput: {

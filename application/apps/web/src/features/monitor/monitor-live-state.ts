@@ -71,6 +71,7 @@ export type OscilloscopeBucket = {
 
 export type MonitorProcessRow = {
   id: string;
+  threadId?: string | null;
   tier: 1 | 2 | 3;
   kind: "thread" | "objective" | "job" | "delegation" | "schedule" | "attempt";
   title: string;
@@ -506,6 +507,7 @@ export function buildUnifiedProcessRows(
     const reasTok = live.exactReasoningTokens ?? live.estimatedReasoningTokens;
     rows.push({
       id: `live:${live.key}`,
+      threadId: live.threadId,
       tier: isActive ? 1 : 3,
       kind: "thread",
       title,
@@ -592,6 +594,7 @@ export function buildUnifiedProcessRows(
       const kindLabel = formatThreadKindLabel(thread.kind);
       rows.push({
         id: `thread:${thread.id}`,
+        threadId: thread.id,
         tier: isLive ? 1 : 2,
         kind: "thread",
         title: thread.title || (thread.sessionId ? sessionTitles.get(thread.sessionId) : null) || thread.id,
@@ -853,6 +856,7 @@ export function buildUnifiedProcessRows(
       const sessionName = attempt.sessionId ? sessionTitles.get(attempt.sessionId) : null;
       rows.push({
         id: `att:${attempt.eventId}`,
+        threadId: attempt.threadId,
         tier: 3,
         kind: "attempt",
         title: sessionName ?? attempt.model,

@@ -1,17 +1,23 @@
 import { z } from "zod";
 
-export const monitorTabSchema = z.enum(["cockpit", "processes", "context", "tokens"]);
+export const monitorTabSchema = z.enum(["cockpit", "processes", "context", "tokens", "thread-cache"]);
 export type MonitorTab = z.infer<typeof monitorTabSchema>;
 
 export const monitorReadRequestSchema = z
   .object({
     tab: monitorTabSchema,
+    threadId: z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,200}$/).optional(),
     projectId: z.string().min(1).max(160).optional(),
     conversationId: z.string().min(1).max(160).optional(),
     limit: z.number().int().min(1).max(50).optional(),
     beforeSequence: z.number().int().positive().optional(),
   })
-  .strict();
+  .strict()
+  .refine((q) =>
+    q.tab === "thread-cache"
+      ? !!q.threadId && q.limit === undefined && q.beforeSequence === undefined
+      : q.threadId === undefined,
+  );
 export type MonitorReadRequest = z.infer<typeof monitorReadRequestSchema>;
 
 export const monitorControlActionSchema = z.enum([
@@ -268,7 +274,8 @@ export type MonitorTokenAttempt = {
   providerInstanceId: string | null;
   inputTokens: number;
   uncachedInputTokens: number;
-  cachedInputTokens: number;
+  // Absent counters are unknown, distinct from a measured miss.
+  cachedInputTokens: number | null;
   cacheWriteInputTokens: number;
   outputTokens: number;
   reasoningTokens: number;
@@ -299,6 +306,42 @@ export type MonitorModelTokenBreakdown = {
   costUsd: number | null;
 };
 
+export type MonitorCacheCounts = {
+  attempts: number;
+  inputTokens: number;
+  reportedAttempts: number;
+  reportedInputTokens: number;
+  hitAttempts: number;
+  hitInputTokens: number;
+  cachedInputTokens: number;
+};
+
+export function monitorCacheRatio(cached: number | null, input: number | null) {
+  return cached !== null && input !== null &&
+    Number.isSafeInteger(input) && input > 0 &&
+    Number.isSafeInteger(cached) && cached >= 0 && cached <= input
+    ? cached / input
+    : null;
+}
+
+// Both windows and whole threads use token-weighted ratios. Exclude unknown
+// counters from both denominators, and misses only from conditional reuse.
+export function monitorCacheTotals(counts: MonitorCacheCounts) {
+  return {
+    ...counts,
+    cacheReuseRatio: monitorCacheRatio(counts.cachedInputTokens, counts.hitInputTokens),
+    cacheHitRatio: monitorCacheRatio(counts.cachedInputTokens, counts.reportedInputTokens),
+  };
+}
+
+export type MonitorCacheTotals = ReturnType<typeof monitorCacheTotals>;
+export type MonitorThreadCacheSnapshot = {
+  tab: "thread-cache";
+  contextId: string;
+  threadId: string;
+  totals: MonitorCacheTotals;
+};
+
 export type MonitorTokensSnapshot = {
   tab: "tokens";
   generatedAt: string;
@@ -306,16 +349,12 @@ export type MonitorTokensSnapshot = {
   windowLimit: number;
   hasMore: boolean;
   nextBeforeSequence: number | null;
-  totals: {
-    attempts: number;
-    inputTokens: number;
+  totals: MonitorCacheTotals & {
     uncachedInputTokens: number;
-    cachedInputTokens: number;
     cacheWriteInputTokens: number;
     outputTokens: number;
     reasoningTokens: number;
     totalTokens: number;
-    cacheHitRatio: number | null;
     costUsd: number | null;
   };
   throughput: {
@@ -338,6 +377,10 @@ export function summarizeMonitorAttempts(
   let inputTokens = 0;
   let uncachedInputTokens = 0;
   let cachedInputTokens = 0;
+  let reportedAttempts = 0;
+  let reportedInputTokens = 0;
+  let hitAttempts = 0;
+  let hitInputTokens = 0;
   let cacheWriteInputTokens = 0;
   let outputTokens = 0;
   let reasoningTokens = 0;
@@ -348,7 +391,17 @@ export function summarizeMonitorAttempts(
   for (const a of attempts) {
     inputTokens += a.inputTokens;
     uncachedInputTokens += a.uncachedInputTokens;
-    cachedInputTokens += a.cachedInputTokens;
+    const reported = monitorCacheRatio(a.cachedInputTokens, a.inputTokens) !== null;
+    const cached = reported ? a.cachedInputTokens ?? 0 : 0;
+    if (reported) {
+      reportedAttempts++;
+      reportedInputTokens += a.inputTokens;
+      cachedInputTokens += cached;
+      if (cached > 0) {
+        hitAttempts++;
+        hitInputTokens += a.inputTokens;
+      }
+    }
     cacheWriteInputTokens += a.cacheWriteInputTokens;
     outputTokens += a.outputTokens;
     reasoningTokens += a.reasoningTokens;
@@ -369,7 +422,7 @@ export function summarizeMonitorAttempts(
     };
     existing.attempts += 1;
     existing.inputTokens += a.inputTokens;
-    existing.cachedInputTokens += a.cachedInputTokens;
+    existing.cachedInputTokens += cached;
     existing.outputTokens += a.outputTokens;
     existing.reasoningTokens += a.reasoningTokens;
     existing.totalTokens += a.totalTokens;
@@ -381,18 +434,20 @@ export function summarizeMonitorAttempts(
 
   return {
     totals: {
-      attempts: attempts.length,
-      inputTokens,
+      ...monitorCacheTotals({
+        attempts: attempts.length,
+        inputTokens,
+        reportedAttempts,
+        reportedInputTokens,
+        hitAttempts,
+        hitInputTokens,
+        cachedInputTokens,
+      }),
       uncachedInputTokens,
-      cachedInputTokens,
       cacheWriteInputTokens,
       outputTokens,
       reasoningTokens,
       totalTokens,
-      cacheHitRatio:
-        inputTokens > 0
-          ? Math.round((cachedInputTokens / inputTokens) * 1000) / 1000
-          : null,
       costUsd: hasCost ? Math.round(costSum * 10000) / 10000 : null,
     },
     byModel: [...byModelMap.values()].sort(
@@ -414,7 +469,8 @@ export type MonitorSnapshot =
   | MonitorCockpitSnapshot
   | MonitorProcessesSnapshot
   | MonitorContextSnapshot
-  | MonitorTokensSnapshot;
+  | MonitorTokensSnapshot
+  | MonitorThreadCacheSnapshot;
 
 export const monitorTokenAttemptSchema = z.object({
   eventId: z.string(),
@@ -428,7 +484,7 @@ export const monitorTokenAttemptSchema = z.object({
   providerInstanceId: z.string().nullable(),
   inputTokens: z.number(),
   uncachedInputTokens: z.number(),
-  cachedInputTokens: z.number(),
+  cachedInputTokens: z.number().nullable(),
   cacheWriteInputTokens: z.number(),
   outputTokens: z.number(),
   reasoningTokens: z.number(),

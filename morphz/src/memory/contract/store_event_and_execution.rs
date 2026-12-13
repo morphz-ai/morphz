@@ -4,6 +4,14 @@ use chrono::{DateTime, Utc};
 
 #[async_trait::async_trait]
 pub trait EventStore: Send + Sync {
+    /// Exact totals for one thread, including requests outside the monitor page.
+    async fn get_thread_cache_usage(
+        &self,
+        _context: &str,
+        _thread: &str,
+    ) -> Result<thread_cache::ThreadCacheUsage, Box<dyn std::error::Error + Send + Sync>> {
+        Err("thread cache accounting unavailable".into())
+    }
     async fn event_input_previews(
         &self,
         _context: &str,

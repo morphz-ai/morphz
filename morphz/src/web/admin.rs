@@ -998,6 +998,25 @@ pub(super) async fn handle_acknowledge_attention(
     }
 }
 
+pub(super) async fn handle_thread_cache_usage(
+    State(state): State<Arc<AppState>>,
+    Path((context_id, thread_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_operator_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    match state
+        .sdk
+        .runtime()
+        .thread_cache_usage(&context_id, &thread_id)
+        .await
+    {
+        Ok(usage) => Json(usage).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 pub(super) async fn handle_thread_inspection_page(
     State(state): State<Arc<AppState>>,
     Path((context_id, thread_id)): Path<(String, String)>,
