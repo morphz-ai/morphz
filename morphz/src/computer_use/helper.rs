@@ -2,7 +2,6 @@
 //! socket. System permission belongs to that app, never to a temporary test
 //! binary. Authenticate its peer before sending anything, never replay input.
 use super::{Result, Value};
-use nix::libc;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -21,10 +20,17 @@ static PEER: Mutex<Connection> = Mutex::new(Connection::Idle);
 const BUNDLE: &str = "Morphz Computer Use.app";
 const HELPER: &str = "Contents/MacOS/MorphzComputer";
 const CAPABILITIES: &str = "Contents/Resources/computer-use.json";
-const UPDATE: &str = "update Morphz Computer Use on this Mac (1.7 or later) for local takeover protection before controlling windows";
+const UPDATE: &str = "update Morphz Computer Use on this Mac (1.8 or later) for authenticated local connections and takeover protection";
+
+unsafe extern "C" {
+    fn morphz_verify_computer_helper(
+        fd: std::ffi::c_int,
+        bundle: *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
+}
 
 fn local_control(status: &Value) -> bool {
-    status["protocol"] == 3 && status["local_control"] == true
+    status["protocol"] == 3 && status["local_control"] == true && status["verified_peer"] == true
 }
 
 // Discovery must not start an app or ask for permissions. An incompatible
@@ -76,19 +82,10 @@ fn connect(app: &Path) -> Result<BufReader<UnixStream>> {
     if !compatible(app) {
         return Err(UPDATE.into());
     }
-    // Validate the sealed app once per connection, not once per preview frame.
-    // The peer path and the helper's own Runtime approval are still mandatory.
-    if !std::process::Command::new("/usr/bin/codesign")
-        .args([
-            "--verify",
-            "--strict",
-            "-R=identifier \"ai.morphz.computer-use\"",
-        ])
-        .arg(app)
-        .status()?
-        .success()
-    {
-        return Err("invalid Morphz Computer Use application signature".into());
+    let bundle = std::ffi::CString::new(app.canonicalize()?.as_os_str().as_encoded_bytes())?;
+    // SAFETY: -1 selects the static check. The path remains live for this call.
+    if unsafe { morphz_verify_computer_helper(-1, bundle.as_ptr()) } != 1 {
+        return Err("Morphz Computer Use and this execution node do not share a trusted installation. No input was sent.".into());
     }
     let dir = tempfile::Builder::new()
         .prefix("morphz-cu-")
@@ -118,52 +115,45 @@ fn connect(app: &Path) -> Result<BufReader<UnixStream>> {
             Err(e) => return Err(e.into()),
         }
     };
-    let mut pid: libc::pid_t = 0;
-    let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
-    let mut exe = [0u8; 4096];
-    // SAFETY: the socket is live and the buffers are valid for their specified sizes.
-    let bytes = unsafe {
-        if libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            std::ptr::addr_of_mut!(pid).cast(),
-            &mut size,
-        ) != 0
-            || pid <= 1
-        {
-            return Err("cannot identify computer helper".into());
-        }
-        libc::proc_pidpath(pid, exe.as_mut_ptr().cast(), exe.len() as u32)
-    };
-    if bytes <= 0
-        || app.join(HELPER).canonicalize()?
-            != Path::new(std::str::from_utf8(&exe[..bytes as usize])?)
-    {
-        return Err("unexpected computer helper".into());
+    // SAFETY: the connected socket and bundle path outlive the synchronous check.
+    if unsafe { morphz_verify_computer_helper(socket.as_raw_fd(), bundle.as_ptr()) } != 1 {
+        return Err("Morphz Computer Use helper identity does not match this installation. No input was sent.".into());
     }
     socket.set_nonblocking(false)?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-    socket.set_read_timeout(Some(Duration::from_secs(60)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(6)))?;
     let mut stream = BufReader::new(socket);
-    // Pairing may take time. Only ask for non-sensitive status before the
-    // user approves the connection. Stale input must never cross this wait.
     pairing_status(&mut stream)?;
-    stream
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(6)))?;
     Ok(stream)
 }
 
 fn pairing_status(stream: &mut BufReader<UnixStream>) -> Result<()> {
-    // The helper asks for peer approval before reading this first harmless
-    // status request. No pending screen capture or input has crossed the socket.
+    // Do not send an observation or input while establishing peer identity.
     let status = match exchange(stream, &serde_json::json!({"action":"status"})) {
-        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| {
-            matches!(io.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
-        }) => return Err("Morphz Computer Use connection timed out. Check the connection prompt on the Mac for this execution node. No input was sent. Do not retry until the user confirms.".into()),
+        Err(e)
+            if e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                )
+            }) =>
+        {
+            return Err("Morphz Computer Use connection timed out. No input was sent.".into())
+        }
         result => result?,
     };
+    match status["error"].as_str() {
+        Some("peer_revoked") => {
+            return Err("Computer control was revoked on this Mac. No input was sent.".into())
+        }
+        Some("peer_untrusted") => {
+            return Err(
+                "This execution node is not trusted by Morphz Computer Use. No input was sent."
+                    .into(),
+            )
+        }
+        _ => {}
+    }
     if !local_control(&status) {
         return Err(UPDATE.into());
     }
@@ -260,11 +250,29 @@ mod tests {
             .unwrap();
         let mut reader = BufReader::new(socket);
         let error = pairing_status(&mut reader).unwrap_err().to_string();
-        assert!(error.contains("connection prompt") && error.contains("No input was sent"));
+        assert!(error.contains("timed out") && error.contains("No input was sent"));
         drop(reader);
         let mut sent = String::new();
         peer.read_to_string(&mut sent).unwrap();
         assert_eq!(sent, "{\"action\":\"status\"}\n");
+    }
+
+    #[test]
+    fn denied_handshake_never_sends_an_operation() {
+        for (code, reason) in [
+            ("peer_revoked", "revoked"),
+            ("peer_untrusted", "not trusted"),
+        ] {
+            let (socket, mut peer) = UnixStream::pair().unwrap();
+            writeln!(peer, "{}", serde_json::json!({"error":code})).unwrap();
+            let err = pairing_status(&mut BufReader::new(socket))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(reason) && err.contains("No input was sent"));
+            let mut sent = String::new();
+            peer.read_to_string(&mut sent).unwrap();
+            assert_eq!(sent, "{\"action\":\"status\"}\n");
+        }
     }
 
     #[test]
@@ -278,7 +286,15 @@ mod tests {
             (r#"{"protocol":2,"local_control":true}"#, false),
             (r#"{"protocol":3}"#, false),
             (r#"{"protocol":3,"local_control":false}"#, false),
-            (r#"{"protocol":3,"local_control":true}"#, true),
+            (r#"{"protocol":3,"local_control":true}"#, false),
+            (
+                r#"{"protocol":3,"local_control":false,"verified_peer":true}"#,
+                false,
+            ),
+            (
+                r#"{"protocol":3,"local_control":true,"verified_peer":true}"#,
+                true,
+            ),
         ] {
             std::fs::write(&manifest, response).unwrap();
             assert_eq!(compatible(dir.path()), allowed);

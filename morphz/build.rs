@@ -6,6 +6,16 @@ const COMMIT_OVERRIDE: &str = "MORPHZ_BUILD_GIT_COMMIT";
 mod remote_store_codegen;
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/computer_use/mac_peer.h");
+        println!("cargo:rerun-if-changed=src/computer_use/mac_peer.m");
+        cc::Build::new()
+            .file("src/computer_use/mac_peer.m")
+            .flag("-fobjc-arc")
+            .compile("morphz_computer_peer");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     if env::var_os("CARGO_FEATURE_REMOTE_STORE").is_some() {
         remote_store_codegen::generate();
     }

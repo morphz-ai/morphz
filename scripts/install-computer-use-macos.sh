@@ -26,8 +26,9 @@ verify "$source_app"
 new=$(build "$source_app")
 manifest="$source_app/Contents/Resources/computer-use.json"
 [ "$(/usr/bin/plutil -extract protocol raw "$manifest")" = 3 ] &&
-  [ "$(/usr/bin/plutil -extract local_control raw "$manifest")" = true ] || {
-    echo 'Missing the local takeover capability in the packaged helper.' >&2
+  [ "$(/usr/bin/plutil -extract local_control raw "$manifest")" = true ] &&
+  [ "$(/usr/bin/plutil -extract verified_peer raw "$manifest")" = true ] || {
+    echo 'Missing local takeover or authenticated peer support in the packaged helper.' >&2
     exit 1
   }
 

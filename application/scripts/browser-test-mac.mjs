@@ -227,7 +227,12 @@ export async function launchTestMac(
   }
 }
 
-export async function openTestAssignment(fixture, target, index) {
+export async function openTestAssignment(
+  fixture,
+  target,
+  index,
+  tool = "browser_use",
+) {
   const marker = "MZ_FLEET_" + index;
   const projectId = randomUUID(),
     conversationId = "conversation_" + randomUUID().replaceAll("-", ""),
@@ -267,8 +272,8 @@ export async function openTestAssignment(fixture, target, index) {
   });
   const pending = await fixture.waitRequest(marker, since);
   assert.ok(
-    JSON.stringify(pending.tools).includes("browser_use"),
-    "Edge missing browser",
+    JSON.stringify(pending.tools).includes(tool),
+    "Execution node missing " + tool,
   );
 
   return { marker, projectId, conversationId, inputId, send, pending };

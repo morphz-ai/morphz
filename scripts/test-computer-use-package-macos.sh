@@ -11,12 +11,29 @@ xcrun clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -Wall -Werror \
   -framework Foundation -framework Security \
   "$(dirname "$0")/../morphz/src/computer_use/tests/upgrade.m" -o "$work/upgrade"
 "$work/upgrade" "$work"
-tar -xzf "$1" -C "$work" "$app" "$installer"
+archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+tar -xzf "$archive" -C "$work" "$app" "$installer"
 cd "$work"
 /usr/bin/lipo "$app/$exe" -verify_arch "$2"
 /usr/bin/codesign --verify --strict -R='identifier "ai.morphz.computer-use"' "$app"
 [[ "$(/usr/bin/plutil -extract protocol raw "$app/Contents/Resources/computer-use.json")" == 3 ]]
 [[ "$(/usr/bin/plutil -extract local_control raw "$app/Contents/Resources/computer-use.json")" == true ]]
+[[ "$(/usr/bin/plutil -extract verified_peer raw "$app/Contents/Resources/computer-use.json")" == true ]]
+if /usr/bin/codesign -dv "$app" 2>&1 | grep -q '^Signature=adhoc'; then
+  for key in MZRuntimeCDHash MZEdgeCDHash; do
+    [[ "$(/usr/bin/plutil -extract "$key" raw "$app/Contents/Info.plist")" =~ ^[a-f0-9]{40}$ ]]
+  done
+  if tar -tzf "$archive" | grep -Fx 'morphz-edge' >/dev/null; then
+    bin=morphz-edge
+    key=MZEdgeCDHash
+  else
+    bin=morphz
+    key=MZRuntimeCDHash
+  fi
+  tar -xzf "$archive" -C "$work" "$bin"
+  hash="$(/usr/bin/codesign -dv --arch "$2" --verbose=3 "$bin" 2>&1 | sed -n 's/^CDHash=//p')"
+  [[ "$hash" == "$(/usr/bin/plutil -extract "$key" raw "$app/Contents/Info.plist")" ]]
+fi
 
 # On a signing host, pass an absolute path to an earlier release as $3.
 # Operate on the clone only. CI can exercise the same transaction without

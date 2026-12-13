@@ -1,6 +1,5 @@
-// Standalone, long-lived TCC identity. No network listener, dynamic code,
-// AppleScript, or arbitrary command execution. A peer must be verified and
-// approved locally before the first operation, even in full-access mode.
+// Standalone TCC identity. Authenticate the local Runtime or Edge before
+// processing commands. Task permissions stay with the execution node.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Security/Security.h>
@@ -25,78 +24,27 @@ static void permissions(void) {
     if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
 }
 
-// Only a validated Apple-issued signing identity gets update continuity.
-// Ad-hoc or unrecognized signatures always require an exact code hash.
-static NSString *signingIdentity(SecCodeRef code,SecStaticCodeRef binary,NSDictionary *info) {
-    NSString *team=info[(__bridge NSString *)kSecCodeInfoTeamIdentifier];
-    NSString *identifier=info[(__bridge NSString *)kSecCodeInfoIdentifier];
-    if (!team.length || !identifier.length) return nil;
-    SecRequirementRef apple=NULL;
-    if (SecRequirementCreateWithString(CFSTR("anchor apple generic"),kSecCSDefaultFlags,&apple)!=errSecSuccess)
-        return nil;
-    BOOL valid=SecCodeCheckValidity(code,kSecCSDefaultFlags,apple)==errSecSuccess;
-    CFRelease(apple);
-    if (!valid) return nil;
-    SecRequirementRef dr=NULL;
-    if (SecCodeCopyDesignatedRequirement(binary,kSecCSDefaultFlags,&dr)!=errSecSuccess)
-        return nil;
-    CFDataRef data=NULL;
-    OSStatus status=SecRequirementCopyData(dr,kSecCSDefaultFlags,&data);
-    CFRelease(dr);
-    if (status!=errSecSuccess) return nil;
-    return [NSString stringWithFormat:@"%@:%@:%@",team,identifier,
-            [CFBridgingRelease(data) base64EncodedStringWithOptions:0]];
-}
-
-static BOOL approvePeer(int socketFD,NSString **approvedPath) {
-    pid_t pid = 0;
-    socklen_t size = sizeof(pid);
-    uid_t user;
-    gid_t group;
-    if (getpeereid(socketFD,&user,&group) || user != getuid() ||
-        getsockopt(socketFD,SOL_LOCAL,LOCAL_PEERPID,&pid,&size) || pid<=1) return NO;
-    char buffer[PROC_PIDPATHINFO_MAXSIZE];
-    if (proc_pidpath(pid,buffer,sizeof(buffer)) <= 0) return NO;
-    NSString *path = [NSString stringWithUTF8String:buffer];
-    if (![path.lastPathComponent hasPrefix:@"morphz"]) return NO;
-    SecCodeRef code=NULL;
-    SecStaticCodeRef binary=NULL;
-    CFDictionaryRef info=NULL;
-    NSDictionary *attributes=@{(__bridge NSString *)kSecGuestAttributePid:@(pid)};
-    if (SecCodeCopyGuestWithAttributes(NULL,(__bridge CFDictionaryRef)attributes,kSecCSDefaultFlags,&code)!=0) return NO;
-    BOOL valid = SecCodeCheckValidity(code,kSecCSDefaultFlags,NULL)==0 &&
-        SecCodeCopyStaticCode(code,kSecCSDefaultFlags,&binary)==0 &&
-        SecCodeCopySigningInformation(binary,kSecCSSigningInformation,&info)==0;
-    NSDictionary *identity=CFBridgingRelease(info);
-    NSString *signer=valid ? signingIdentity(code,binary,identity) : nil;
-    if (binary) CFRelease(binary);
-    CFRelease(code);
-    if (!valid) return NO;
-    NSData *hash=identity[(__bridge NSString *)kSecCodeInfoUnique];
-    if (!hash.length) return NO;
-    BOOL approved=authorizePeer(NSUserDefaults.standardUserDefaults,path,
-            [hash base64EncodedStringWithOptions:0],signer,^BOOL{
-        NSAlert *alert=[NSAlert new];
-        alert.messageText=@"允许这个 Morphz 执行节点连接吗？";
-        NSString *scope=signer.length ?
-            @"此位置由同一开发团队签名、身份一致的更新会沿用授权。" :
-            @"此位置的同一版本可直接重连。更换程序后需要重新确认。";
-        alert.informativeText=[NSString stringWithFormat:@"连接后可请求查看和操作窗口。%@可从菜单栏撤销。\n\n%@",scope,path];
-        [alert addButtonWithTitle:@"允许连接"];
-        [alert addButtonWithTitle:@"取消"];
-        return [alert runModal]==NSAlertFirstButtonReturn;
-    });
-    if (approved) *approvedPath=path;
-    return approved;
-}
-
-static void serve(int fd) {
+// The only pre-authentication request permitted is the non-sensitive
+// status handshake. Even a rejected connection never sends a pending input.
+static void serve(int fd,NSString *peerPath,NSString *denial) {
     FILE *input=fdopen(fd,"r");
     FILE *output=fdopen(dup(fd),"w");
     if (!input || !output) exit(1);
     char line[131072];
+    BOOL first=YES;
     while (fgets(line,sizeof(line),input) && strchr(line,'\n')) {
         @autoreleasepool {
+            if (first) {
+                NSData *bytes=[NSData dataWithBytes:line length:strlen(line)];
+                id hello=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL];
+                if (![hello isEqual:@{@"action":@"status"}]) break;
+                first=NO;
+            }
+            if (denial || peerRevoked(NSUserDefaults.standardUserDefaults,peerPath)) {
+                fprintf(output,"{\"error\":\"%s\"}\n",denial.UTF8String ?: "peer_revoked");
+                fflush(output);
+                break;
+            }
             char *reply=morphz_computer_call(line);
             int written=fprintf(output,"%s\n",reply ?: "{\"error\":\"outcome_unknown\"}");
             morphz_computer_free(reply);
@@ -114,8 +62,23 @@ static void serve(int fd) {
 - (void)stop:(id)sender { exit(0); }
 - (void)forget:(id)sender {
     forgetPeer(NSUserDefaults.standardUserDefaults,self.peerPath);
-    [NSUserDefaults.standardUserDefaults synchronize];
     exit(0);
+}
+- (void)restore:(id)sender {
+    // This action is only present when a person opens the standalone app.
+    NSOpenPanel *panel=NSOpenPanel.openPanel;
+    panel.message=@"选择曾撤销连接的 Morphz 应用或执行程序。恢复后仍会核验程序签名。";
+    panel.prompt=@"恢复连接";
+    panel.treatsFilePackagesAsDirectories=NO;
+    panel.showsHiddenFiles=YES;
+    if ([panel runModal]!=NSModalResponseOK) return;
+    NSString *path=panel.URL.path.stringByResolvingSymlinksInPath;
+    if ([path.pathExtension isEqual:@"app"]) {
+        path=[path stringByAppendingPathComponent:@"Contents/Resources/bin/morphz"].stringByResolvingSymlinksInPath;
+    }
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    if (peerRevoked(defaults,path)) restorePeer(defaults,path);
+    else NSBeep();
 }
 - (void)configure:(id)sender { permissions(); }
 - (void)toggleWindow:(NSMenuItem *)sender {
@@ -155,7 +118,8 @@ static void serve(int fd) {
     }
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"检查系统权限" action:@selector(configure:) keyEquivalent:@""].target=self;
-    if (self.peerPath) [menu addItemWithTitle:@"断开并撤销此执行节点的授权" action:@selector(forget:) keyEquivalent:@""].target=self;
+    if (self.peerPath) [menu addItemWithTitle:@"断开并撤销此执行程序的授权" action:@selector(forget:) keyEquivalent:@""].target=self;
+    else [menu addItemWithTitle:@"恢复已撤销的程序连接…" action:@selector(restore:) keyEquivalent:@""].target=self;
     [menu addItemWithTitle:@"停止控制并退出" action:@selector(stop:) keyEquivalent:@""].target=self;
 }
 - (void)start {
@@ -171,7 +135,7 @@ static void serve(int fd) {
 int main(int argc,const char **argv) {
     @autoreleasepool {
         if (argc==2 && !strcmp(argv[1],"--install-update")) return MZInstallUpdate();
-        // Hold the lock until process exit, including setup and connection prompts.
+        // Hold the lock until process exit, including setup and peer validation.
         if (MZLockHelper(NSBundle.mainBundle.bundlePath,LOCK_SH)<0) return 1;
         [NSApplication sharedApplication];
         if (argc==2 && !strcmp(argv[1],"--check-stream")) return morphz_check_window_feed();
@@ -183,19 +147,29 @@ int main(int argc,const char **argv) {
         static Menu *menu;
         menu=[Menu new];
         if (argc>=3 && !strcmp(argv[1],"--connect")) {
-            NSString *approvedPath=nil;
             int fd=socket(AF_UNIX,SOCK_STREAM,0);
             struct sockaddr_un addr={.sun_family=AF_UNIX};
             if (fd<0 || strlcpy(addr.sun_path,argv[2],sizeof(addr.sun_path))>=sizeof(addr.sun_path)
-                || connect(fd,(struct sockaddr *)&addr,sizeof(addr)) || !approvePeer(fd,&approvedPath)) return 1;
-            menu.peerPath=approvedPath;
+                || connect(fd,(struct sockaddr *)&addr,sizeof(addr))) return 1;
+            NSDictionary *client=MZSocketIdentity(fd);
+            NSString *denial=peerDenial(NSUserDefaults.standardUserDefaults,MZSelfIdentity(),client);
+            NSString *path=client[@"path"];
+            if (denial) {
+                struct timeval limit={.tv_sec=3};
+                setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&limit,sizeof(limit));
+                serve(fd,nil,denial);
+                return 1;
+            }
+            menu.peerPath=path;
             [menu start];
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ serve(fd); });
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ serve(fd,path,nil); });
         } else {
             [menu start];
             permissions();
             // Setup is transient. Only an active connection owns a stop menu.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{exit(0);});
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                if (!NSApp.modalWindow) exit(0);
+            });
         }
         [NSApp run];
     }

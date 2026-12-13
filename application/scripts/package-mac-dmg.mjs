@@ -488,14 +488,6 @@ async function main() {
       copyFileSync(source, dest);
       chmodSync(dest, 0o755);
     }
-    const computerHelper = join(contents, "Helpers", "Morphz Computer Use.app");
-    execFileSync("/bin/bash", [join(repoRoot, "scripts/build-computer-use-macos.sh"), computerHelper], {
-      env: { ...process.env, MORPHZ_CODESIGN_IDENTITY: SIGNING_IDENTITY },
-      stdio: "inherit",
-    });
-    execFileSync("/usr/bin/lipo", [
-      join(computerHelper,"Contents/MacOS/MorphzComputer"), "-verify_arch", ARCH,
-    ]);
     const licenses = join(resources, "licenses/morphlink");
     mkdirSync(licenses, { recursive: true });
     copyFileSync(join(linkRoot, "LICENSE"), join(licenses, "LICENSE"));
@@ -609,6 +601,28 @@ async function main() {
         { stdio: "pipe" },
       );
     }
+    const computerHelper = join(contents, "Helpers", "Morphz Computer Use.app");
+    execFileSync(
+      "/bin/bash",
+      [
+        join(repoRoot, "scripts/build-computer-use-macos.sh"),
+        computerHelper,
+        runtimeBinTarget,
+      ],
+      {
+        env: {
+          ...process.env,
+          MORPHZ_CODESIGN_IDENTITY: SIGNING_IDENTITY,
+          MORPHZ_COMPUTER_ARCH: ARCH,
+        },
+        stdio: "inherit",
+      },
+    );
+    execFileSync("/usr/bin/lipo", [
+      join(computerHelper, "Contents/MacOS/MorphzComputer"),
+      "-verify_arch",
+      ARCH,
+    ]);
     signNativeModules(join(appDir, "node_modules"), SIGNING_IDENTITY, TIMESTAMP_FLAGS);
     for (const helper of identity.helpers) {
       const identifier = execFileSync(

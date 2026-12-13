@@ -45,12 +45,29 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$src/Info.plist" "$app/Contents/Info.plist"
 # Advertise the protocol without launching the helper or touching TCC.
 # This resource is sealed by codesign. Runtime also verifies the live peer.
-printf '%s\n' '{"protocol":3,"local_control":true}' > "$app/Contents/Resources/computer-use.json"
+printf '%s\n' '{"protocol":3,"local_control":true,"verified_peer":true}' > "$app/Contents/Resources/computer-use.json"
 arch="${MORPHZ_COMPUTER_ARCH:-$(uname -m)}"
 case "$arch" in
   arm64|x86_64) ;;
   *) echo "Unsupported Mac architecture: $arch" >&2; exit 1 ;;
 esac
+# Bind ad-hoc archives to the final binaries in this build only. These pins
+# live in the signed Info.plist, never in a mutable file beside the client.
+if [[ "$identity" == "-" ]]; then
+  if [[ -z "${2:-}" ]]; then
+    echo "Ad-hoc builds require the packaged morphz executable as argument 2." >&2
+    exit 1
+  fi
+  seal_computer_peer() {
+    local binary="$1" key="$2" hash
+    /usr/bin/codesign --verify --strict "$binary"
+    hash="$(/usr/bin/codesign -dv --arch "$arch" --verbose=3 "$binary" 2>&1 | sed -n 's/^CDHash=//p')"
+    [[ "$hash" =~ ^[0-9a-f]{40}$ ]] || { echo "Missing packaged code hash: $key" >&2; exit 1; }
+    /usr/bin/plutil -insert "$key" -string "$hash" "$app/Contents/Info.plist"
+  }
+  seal_computer_peer "$2" MZRuntimeCDHash
+  if [[ -n "${3:-}" ]]; then seal_computer_peer "$3" MZEdgeCDHash; fi
+fi
 xcrun clang -arch "$arch" -fobjc-arc -fblocks -O2 -mmacosx-version-min=14.0 -Wall -Werror \
   -framework AppKit -framework ScreenCaptureKit -framework CoreMedia -framework VideoToolbox -framework ApplicationServices -framework Security -framework ImageIO \
   "$src/helper.m" "$src/macos.m" -o "$app/Contents/MacOS/MorphzComputer"

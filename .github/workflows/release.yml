@@ -362,19 +362,26 @@ jobs:
           mkdir -p dist/morphz-edge-bundle
           cp "target/${{ matrix.target }}/release/morphz-edge" dist/morphz-edge-bundle/
           helper="Morphz Computer Use.app"
-          MORPHZ_COMPUTER_ARCH="${{ matrix.file_arch }}" \
-            bash scripts/build-computer-use-macos.sh "dist/morphz-bundle/$helper"
-          ditto "dist/morphz-bundle/$helper" "dist/morphz-edge-bundle/$helper"
+          # Build both clients and the helper with one explicit archive identity.
+          export MORPHZ_CODESIGN_IDENTITY="${MORPHZ_CODESIGN_IDENTITY:--}"
           for bin in morphz morphz-edge; do
             dir="dist/$bin-bundle"
             cp scripts/install-computer-use-macos.sh "$dir/"
             # The helper verifies its calling process, even on Intel where
             # the linker does not automatically sign executables.
-            if ! codesign --display "$dir/$bin" 2>/dev/null; then
+            if [[ "$MORPHZ_CODESIGN_IDENTITY" != "-" ]]; then
+              identifier=ai.morphz.runtime
+              if [[ "$bin" == morphz-edge ]]; then identifier=ai.morphz.edge; fi
+              codesign --force --sign "$MORPHZ_CODESIGN_IDENTITY" --identifier "$identifier" --options runtime "$dir/$bin"
+            elif ! codesign --display "$dir/$bin" 2>/dev/null; then
               codesign --sign - --timestamp=none "$dir/$bin"
             fi
             codesign --verify --strict "$dir/$bin"
           done
+          MORPHZ_COMPUTER_ARCH="${{ matrix.file_arch }}" \
+            bash scripts/build-computer-use-macos.sh "dist/morphz-bundle/$helper" \
+              dist/morphz-bundle/morphz dist/morphz-edge-bundle/morphz-edge
+          ditto "dist/morphz-bundle/$helper" "dist/morphz-edge-bundle/$helper"
           sh scripts/stage-release-legal.sh dist/morphz-bundle
           archive="${{ matrix.asset }}.tar.gz"
           tar -czf "dist/$archive" -C dist/morphz-bundle \

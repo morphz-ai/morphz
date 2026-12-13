@@ -317,7 +317,7 @@ static NSDictionary *run(NSDictionary *request) {
     BOOL available = NO;
     if (@available(macOS 14.0,*)) available = YES;
     if ([action isEqual:@"status"]) {
-        return @{@"protocol":@3,@"local_control":@YES,@"platform":@"macos",@"supported":@(available),@"locked":@((BOOL)!unlocked()),
+        return @{@"protocol":@3,@"verified_peer":@YES,@"local_control":@YES,@"platform":@"macos",@"supported":@(available),@"locked":@((BOOL)!unlocked()),
             @"screen_capture":@(CGPreflightScreenCaptureAccess()),@"accessibility":@((BOOL)AXIsProcessTrusted())};
     }
     if (!unlocked()) return failure(@"screen_locked");
