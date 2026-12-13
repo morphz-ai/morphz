@@ -9,6 +9,7 @@ export type PromptCacheStrategy =
   | 'explicit-content-boundaries'
 
 export interface ProviderModelProfile {
+  input_modalities?: ('image' | 'audio' | 'video' | 'pdf')[]
   supported_reasoning_efforts?: string[]
   prompt_cache_strategy?: PromptCacheStrategy
   context_window_tokens?: number
@@ -96,6 +97,7 @@ export interface DiscoveredModelRecord {
 }
 
 export interface AccountModelOption {
+  inputModalities?: ProviderModelProfile['input_modalities']
   supportedReasoningEfforts?: string[]
   id: string
   enabled: boolean
@@ -110,6 +112,7 @@ export interface AccountModelOption {
 }
 
 export interface EnabledModelSelection {
+  input_modalities?: ProviderModelProfile['input_modalities']
   supported_reasoning_efforts?: string[]
   id: string
   alias?: string
@@ -291,6 +294,7 @@ export function buildAccountModelOptions(input: {
   return Array.from(discovered).sort().map(id => {
     const configured = input.configuredProfiles[id]
     const provider = discoveredProfiles[id]
+    const inputModalities = configured?.input_modalities ?? provider?.input_modalities
     const supportedReasoningEfforts = configured?.supported_reasoning_efforts ?? provider?.supported_reasoning_efforts
     const maxInputAttachments =
       configured?.max_input_attachments ?? provider?.max_input_attachments
@@ -301,6 +305,7 @@ export function buildAccountModelOptions(input: {
     return {
       id,
       enabled: enabled.has(id),
+      ...(inputModalities === undefined ? {} : { inputModalities }),
       ...(supportedReasoningEfforts === undefined ? {} : { supportedReasoningEfforts }),
       alias: aliases.get(id) ?? '',
       promptCacheStrategy:
@@ -356,6 +361,7 @@ export function buildEnabledModelSelections(options: AccountModelOption[]): Enab
     }
     return {
       id: option.id,
+      ...(option.inputModalities === undefined ? {} : { input_modalities: option.inputModalities }),
       ...(option.supportedReasoningEfforts === undefined ? {} : { supported_reasoning_efforts: option.supportedReasoningEfforts }),
       alias: option.alias.trim() || undefined,
       prompt_cache_strategy: option.promptCacheStrategy ?? 'auto',

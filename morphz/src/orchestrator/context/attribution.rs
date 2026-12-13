@@ -103,7 +103,14 @@ pub fn attribute_prompt_components(
         weight: context_partition_weight.saturating_sub(context_children_weight),
     });
 
-    let history_weight = serde_json::to_string(messages.get(2..).unwrap_or_default())
+    // Ephemeral attachment envelopes are not text. Attribute only the
+    // residual request weight to the protocol wrapper (which already owns
+    // unattributed inputs), never the Base64 length to the tool transcript.
+    let text_messages = messages
+        .iter()
+        .filter(|m| m.name.as_deref() != Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME))
+        .collect::<Vec<_>>();
+    let history_weight = serde_json::to_string(text_messages.get(2..).unwrap_or_default())
         .ok()
         .map(|text| text_weight_units(&text))
         .unwrap_or(0);
@@ -133,13 +140,18 @@ pub fn attribute_prompt_components(
         .saturating_add(history_weight)
         .saturating_add(tools_weight);
     let complete_request_weight = serde_json::to_string(&json!({
-        "messages": messages,
+        "messages": text_messages,
         "tools": tools,
     }))
     .ok()
     .map(|text| text_weight_units(&text))
     .unwrap_or(known_weight)
     .max(known_weight);
+    let complete_request_weight = if text_messages.len() < messages.len() {
+        complete_request_weight.max((estimated_total_tokens as u64).saturating_mul(4))
+    } else {
+        complete_request_weight
+    };
     components.push(Weighted {
         kind: "request_wrapper".to_string(),
         id: "request-wrapper".to_string(),

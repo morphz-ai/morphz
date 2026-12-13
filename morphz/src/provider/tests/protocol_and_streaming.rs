@@ -312,6 +312,7 @@ fn antigravity_uses_internal_endpoints_and_request_envelope() {
 fn gemini_and_antigravity_compile_runtime_tool_schemas_for_their_wire_dialects() {
     let tool = discriminated_schedule_tool();
     let canonical_request = build_gemini_request(
+        media::InputPolicy::new(ModelProtocol::GeminiContent, "", "", None),
         None,
         None,
         &messages(),
@@ -1582,9 +1583,9 @@ fn openai_parallel_tool_results_precede_their_attachment_messages() {
     ];
 
     for protocol in [ModelProtocol::OpenaiChat, ModelProtocol::OpenaiResponses] {
-        let normalized = normalize_openai_tool_result_batches(messages.clone()).unwrap();
+        let normalized = normalize_tool_result_batches(messages.clone()).unwrap();
         assert_eq!(
-            normalize_openai_tool_result_batches(normalized.clone()).unwrap(),
+            normalize_tool_result_batches(normalized.clone()).unwrap(),
             normalized,
             "normalization must be safe for token measurement followed by dispatch"
         );
@@ -1658,7 +1659,7 @@ fn openai_tool_result_preflight_rejects_an_incomplete_parallel_batch() {
         .unwrap(),
     ];
 
-    let error = normalize_openai_tool_result_batches(messages).unwrap_err();
+    let error = normalize_tool_result_batches(messages).unwrap_err();
     assert!(error.to_string().contains("call_second"));
     assert!(error.to_string().contains("missing results"));
 }

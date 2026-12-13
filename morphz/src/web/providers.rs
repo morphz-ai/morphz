@@ -706,6 +706,7 @@ pub(super) async fn handle_put_provider_account_models(
         models.insert(
             id,
             ProviderModelConfig {
+                input_modalities: selection.input_modalities,
                 supported_reasoning_efforts: selection.supported_reasoning_efforts,
                 anthropic_thinking: selection.anthropic_thinking,
                 prompt_cache_strategy,

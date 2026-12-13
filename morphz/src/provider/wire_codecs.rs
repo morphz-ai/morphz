@@ -98,7 +98,7 @@ pub(in crate::provider) fn build_request(
     tools: &[ToolDefinition],
 ) -> Value {
     build_request_with_prompt_cache(
-        protocol,
+        media::InputPolicy::new(protocol, "", model, None),
         model,
         max_output_tokens,
         reasoning_effort,
@@ -109,7 +109,7 @@ pub(in crate::provider) fn build_request(
 }
 
 pub(in crate::provider) fn build_request_with_prompt_cache(
-    protocol: ModelProtocol,
+    policy: media::InputPolicy,
     model: &str,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -117,8 +117,9 @@ pub(in crate::provider) fn build_request_with_prompt_cache(
     tools: &[ToolDefinition],
     prompt_cache_wire_mode: PromptCacheWireMode,
 ) -> Value {
-    match protocol {
+    match policy.protocol {
         ModelProtocol::OpenaiChat => build_openai_chat_request(
+            policy,
             model,
             max_output_tokens,
             reasoning_effort,
@@ -127,6 +128,7 @@ pub(in crate::provider) fn build_request_with_prompt_cache(
             prompt_cache_wire_mode,
         ),
         ModelProtocol::OpenaiResponses => build_openai_responses_request(
+            policy,
             model,
             max_output_tokens,
             reasoning_effort,
@@ -135,6 +137,7 @@ pub(in crate::provider) fn build_request_with_prompt_cache(
             prompt_cache_wire_mode,
         ),
         ModelProtocol::AnthropicMessages => build_anthropic_request(
+            policy,
             model,
             max_output_tokens,
             reasoning_effort,
@@ -143,6 +146,7 @@ pub(in crate::provider) fn build_request_with_prompt_cache(
             prompt_cache_wire_mode,
         ),
         ModelProtocol::GeminiContent => build_gemini_request(
+            policy,
             max_output_tokens,
             reasoning_effort,
             messages,
@@ -152,19 +156,19 @@ pub(in crate::provider) fn build_request_with_prompt_cache(
     }
 }
 
-/// OpenAI-compatible protocols require every result for one assistant tool-call
+/// OpenAI and Gemini require every result for one assistant tool-call
 /// batch before the conversation may continue with a user message. Morphz keeps
-/// image payloads in transport-only user messages immediately after the tool
+/// media payloads in transport-only user messages immediately after the tool
 /// result that produced them, so a parallel batch can otherwise become:
 ///
 /// assistant(A, B), tool(A), image(A), tool(B), image(B)
 ///
 /// Strict Chat-compatible gateways reject that transcript because image(A)
 /// begins a new user turn while B is still unanswered. Preserve the relative
-/// order of both result sets, but place every result before the batch's image
+/// order of both result sets, but place every result before the batch's media
 /// messages. The transformation is idempotent and deliberately validates the
 /// complete batch rather than hiding a genuinely missing or duplicated result.
-pub(in crate::provider) fn normalize_openai_tool_result_batches(
+pub(in crate::provider) fn normalize_tool_result_batches(
     messages: Vec<Message>,
 ) -> Result<Vec<Message>, ProviderError> {
     let message_count = messages.len();
@@ -191,7 +195,7 @@ pub(in crate::provider) fn normalize_openai_tool_result_batches(
         let expected = expected_ids.iter().cloned().collect::<HashSet<_>>();
         if expected.len() != expected_ids.len() || expected.contains("") {
             return Err(format!(
-                "Runtime cannot assemble an OpenAI tool continuation: assistant tool-call IDs must be non-empty and unique ({expected_ids:?})"
+                "Runtime cannot assemble a tool continuation: assistant tool-call IDs must be non-empty and unique ({expected_ids:?})"
             )
             .into());
         }
@@ -206,18 +210,18 @@ pub(in crate::provider) fn normalize_openai_tool_result_batches(
                     .as_deref()
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| {
-                        "Runtime cannot assemble an OpenAI tool continuation: a tool result has no tool_call_id"
+                        "Runtime cannot assemble a tool continuation: a tool result has no tool_call_id"
                             .to_string()
                     })?;
                 if !expected.contains(result_id) {
                     return Err(format!(
-                        "Runtime cannot assemble an OpenAI tool continuation: result '{result_id}' does not belong to assistant batch {expected_ids:?}"
+                        "Runtime cannot assemble a tool continuation: result '{result_id}' does not belong to assistant batch {expected_ids:?}"
                     )
                     .into());
                 }
                 if !seen.insert(result_id.to_string()) {
                     return Err(format!(
-                        "Runtime cannot assemble an OpenAI tool continuation: result '{result_id}' is duplicated"
+                        "Runtime cannot assemble a tool continuation: result '{result_id}' is duplicated"
                     )
                     .into());
                 }
@@ -238,7 +242,7 @@ pub(in crate::provider) fn normalize_openai_tool_result_batches(
                 .cloned()
                 .collect::<Vec<_>>();
             return Err(format!(
-                "Runtime cannot assemble an OpenAI tool continuation: missing results for {missing:?}"
+                "Runtime cannot assemble a tool continuation: missing results for {missing:?}"
             )
             .into());
         }
@@ -250,6 +254,7 @@ pub(in crate::provider) fn normalize_openai_tool_result_batches(
 }
 
 pub(in crate::provider) fn build_openai_chat_request(
+    policy: media::InputPolicy,
     model: &str,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -267,7 +272,7 @@ pub(in crate::provider) fn build_openai_chat_request(
         if let Some(attachments) = model_attachments(message) {
             let content = attachments
                 .iter()
-                .map(openai_chat_attachment_block)
+                .map(|a| policy.encode(a))
                 .collect::<Vec<_>>();
             converted.push(json!({"role": "user", "content": content}));
             continue;
@@ -326,6 +331,7 @@ pub(in crate::provider) fn build_openai_chat_request(
 }
 
 pub(in crate::provider) fn build_openai_responses_request(
+    policy: media::InputPolicy,
     model: &str,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -346,7 +352,7 @@ pub(in crate::provider) fn build_openai_responses_request(
         if let Some(attachments) = model_attachments(message) {
             input.push(json!({
                 "role": "user",
-                "content": attachments.iter().map(openai_responses_attachment_block).collect::<Vec<_>>(),
+                "content": attachments.iter().map(|a| policy.encode(a)).collect::<Vec<_>>(),
             }));
             continue;
         }
@@ -559,6 +565,7 @@ pub(in crate::provider) fn anthropic_message_cache_slots(
 }
 
 pub(in crate::provider) fn build_anthropic_request(
+    policy: media::InputPolicy,
     model: &str,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -596,7 +603,7 @@ pub(in crate::provider) fn build_anthropic_request(
         if let Some(attachments) = model_attachments(message) {
             let content = attachments
                 .iter()
-                .map(anthropic_attachment_block)
+                .map(|a| policy.encode(a))
                 .collect::<Vec<_>>();
             if !content.is_empty() {
                 converted.push(json!({"role": "user", "content": content}));
@@ -641,7 +648,7 @@ pub(in crate::provider) fn build_anthropic_request(
                 .peek()
                 .and_then(|message| model_attachments(message))
             {
-                attachment_content.extend(attachments.iter().map(anthropic_attachment_block));
+                attachment_content.extend(attachments.iter().map(|a| policy.encode(a)));
                 messages.next();
             }
             let result = if attachment_content.is_empty() {
@@ -859,6 +866,7 @@ pub(in crate::provider) fn gemini_native_parts_match_assistant(
 }
 
 pub(in crate::provider) fn build_gemini_request(
+    policy: media::InputPolicy,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
     messages: &[Message],
@@ -895,7 +903,7 @@ pub(in crate::provider) fn build_gemini_request(
         if let Some(attachments) = model_attachments(message) {
             let parts = attachments
                 .iter()
-                .map(gemini_attachment_part)
+                .map(|a| policy.encode(a))
                 .collect::<Vec<_>>();
             if !parts.is_empty() {
                 contents.push(json!({"role": "user", "parts": parts}));
@@ -1142,6 +1150,13 @@ pub(in crate::provider) fn decoded_text_attachment(attachment: &ModelAttachment)
 }
 
 pub(in crate::provider) fn openai_chat_attachment_block(attachment: &ModelAttachment) -> Value {
+    if let Some(format) = match attachment.media_type.as_str() {
+        "audio/mpeg" => Some("mp3"),
+        "audio/wav" => Some("wav"),
+        _ => None,
+    } {
+        return json!({"type":"input_audio", "input_audio":{"format":format,"data":attachment.data_base64}});
+    }
     if attachment.media_type.starts_with("image/") {
         return json!({
             "type": "image_url",
@@ -1166,19 +1181,23 @@ pub(in crate::provider) fn openai_chat_attachment_block(attachment: &ModelAttach
 pub(in crate::provider) fn openai_responses_attachment_block(
     attachment: &ModelAttachment,
 ) -> Value {
-    if attachment.media_type.starts_with("image/") {
+    if attachment.media_type.starts_with("audio/") {
+        json!({"type": "input_audio", "audio_url": data_url(attachment)})
+    } else if attachment.media_type.starts_with("image/") {
         json!({"type": "input_image", "image_url": data_url(attachment), "detail": "auto"})
     } else if let Some(text) = decoded_text_attachment(attachment) {
         json!({
             "type": "input_text",
             "text": format!("Attached file '{}':\n{}", attachment.name, text),
         })
-    } else {
+    } else if attachment.media_type == "application/pdf" {
         json!({
             "type": "input_file",
             "filename": attachment.name,
             "file_data": data_url(attachment),
         })
+    } else {
+        json!({"type":"input_text", "text":format!("Runtime retained '{}'; no valid UTF-8 text was available. No file bytes were sent.", attachment.name)})
     }
 }
 

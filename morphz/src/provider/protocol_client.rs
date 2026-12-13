@@ -241,8 +241,12 @@ impl ProtocolClient {
         let mut messages = if matches!(
             protocol,
             ModelProtocol::OpenaiChat | ModelProtocol::OpenaiResponses
-        ) {
-            normalize_openai_tool_result_batches(messages)?
+        ) || (protocol == ModelProtocol::GeminiContent
+            && messages
+                .iter()
+                .any(|m| m.name.as_deref() == Some(MODEL_ATTACHMENT_MESSAGE_NAME)))
+        {
+            normalize_tool_result_batches(messages)?
         } else {
             messages
         };
@@ -371,6 +375,17 @@ impl ProtocolClient {
         Ok(endpoint)
     }
 
+    fn input_policy(&self, model: &str) -> media::InputPolicy {
+        media::InputPolicy::new(
+            self.protocol_for_model(model),
+            &self.base_url,
+            model,
+            self.model_profiles
+                .get(model)
+                .and_then(|p| p.input_modalities.as_deref()),
+        )
+    }
+
     pub(in crate::provider) fn native_request_for_model(
         &self,
         model: &str,
@@ -382,7 +397,7 @@ impl ProtocolClient {
         let max_output_tokens =
             effective_model_output_tokens(self.max_output_tokens, self.model_profiles.get(model));
         let mut request = build_request_with_prompt_cache(
-            self.protocol_for_model(model),
+            self.input_policy(model),
             model,
             max_output_tokens,
             reasoning_effort,
@@ -1593,6 +1608,15 @@ pub(crate) async fn probe_protocol_client(
 
 #[async_trait::async_trait]
 impl Client for ProtocolClient {
+    fn bound_model_input_usage(
+        &self,
+        binding: &ModelAttemptBinding,
+        messages: &[Message],
+        _host: crate::model_input::ModelInputUsage,
+    ) -> Result<crate::model_input::ModelInputUsage, ProviderError> {
+        self.input_policy(&binding.physical_model).usage(messages)
+    }
+
     fn provider_resource_key(&self) -> String {
         let model = self.model_snapshot();
         let protocol = self.protocol_for_model(&model);
@@ -1940,152 +1964,143 @@ pub(in crate::provider) fn health_response_schema_valid(
 // hundred-thousand-token fiction produced by counting encoded bytes as text.
 pub(in crate::provider) const HEURISTIC_IMAGE_INPUT_TOKENS: usize = 16_384;
 
+const HEURISTIC_MEDIA_INPUT_TOKENS: usize = 16_384;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(in crate::provider) struct VisualInputShape {
-    pub(in crate::provider) media_type: String,
-    pub(in crate::provider) encoded_chars: usize,
-    pub(in crate::provider) detail: Option<String>,
+struct ModalInputShape {
+    media_type: String,
+    encoded_chars: usize,
+    detail: Option<String>,
+    estimated_tokens: usize,
 }
 
-pub(in crate::provider) fn redact_visual_inputs(
-    value: &mut Value,
-    shapes: &mut Vec<VisualInputShape>,
-) {
-    let Value::Object(object) = value else {
-        if let Value::Array(items) = value {
-            for item in items {
-                redact_visual_inputs(item, shapes);
+// Only visit real content parts, never JSON schemas, tool arguments or text.
+// Unknown compressed audio has no trustworthy duration; reserve a conservative
+// allowance instead of treating transport bytes as prompt text.
+fn redact_media_part(part: &mut Value, shapes: &mut Vec<ModalInputShape>) {
+    let mut detail = None;
+    let mut audio_rate = 32;
+    let (path, mime) = match part.get("type").and_then(Value::as_str) {
+        Some("tool_result") => {
+            if let Some(parts) = part.get_mut("content").and_then(Value::as_array_mut) {
+                for item in parts {
+                    redact_media_part(item, shapes);
+                }
             }
+            return;
         }
-        return;
-    };
-
-    let block_type = object
-        .get("type")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    if matches!(block_type.as_deref(), Some("image_url" | "input_image")) {
-        let (url, detail) = if block_type.as_deref() == Some("image_url") {
-            let image_url = object.get_mut("image_url").and_then(Value::as_object_mut);
-            let detail = image_url
-                .as_ref()
-                .and_then(|image_url| image_url.get("detail"))
+        Some("image_url") => {
+            detail = part
+                .pointer("/image_url/detail")
                 .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            (
-                image_url.and_then(|image_url| image_url.get_mut("url")),
-                detail,
-            )
-        } else {
-            let detail = object
+                .map(str::to_owned);
+            ("/image_url/url", None)
+        }
+        Some("input_image") => {
+            detail = part
                 .get("detail")
                 .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            (object.get_mut("image_url"), detail)
-        };
-        if let Some(Value::String(url)) = url {
-            let (media_type, encoded_chars) = image_data_url_shape(url);
-            if encoded_chars > 0 {
-                *url = format!("data:{media_type};base64,<runtime-image-payload>");
-            }
-            shapes.push(VisualInputShape {
-                media_type,
-                encoded_chars,
-                detail,
-            });
-            return;
+                .map(str::to_owned);
+            ("/image_url", None)
         }
-    }
-
-    if block_type.as_deref() == Some("image") {
-        if let Some(source) = object.get_mut("source").and_then(Value::as_object_mut) {
-            let media_type = source
-                .get("media_type")
+        Some("input_audio") if part.get("audio_url").is_some() => {
+            audio_rate = 10;
+            ("/audio_url", None)
+        }
+        Some("input_audio") => (
+            "/input_audio/data",
+            part.pointer("/input_audio/format")
                 .and_then(Value::as_str)
-                .filter(|media_type| media_type.starts_with("image/"))
-                .map(ToOwned::to_owned);
-            if let Some(media_type) = media_type {
-                let encoded_chars = source
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .map(str::len)
-                    .unwrap_or_default();
-                if let Some(data) = source.get_mut("data") {
-                    *data = Value::String("<runtime-image-payload>".to_string());
-                }
-                shapes.push(VisualInputShape {
-                    media_type,
-                    encoded_chars,
-                    detail: None,
-                });
-                return;
-            }
-        }
-    }
-
-    if let Some(inline) = object.get_mut("inlineData").and_then(Value::as_object_mut) {
-        let media_type = inline
-            .get("mimeType")
-            .and_then(Value::as_str)
-            .filter(|media_type| media_type.starts_with("image/"))
-            .map(ToOwned::to_owned);
-        if let Some(media_type) = media_type {
-            let encoded_chars = inline
-                .get("data")
+                .map(|f| format!("audio/{f}")),
+        ),
+        Some("input_file") => ("/file_data", None),
+        Some("image" | "document") => (
+            "/source/data",
+            part.pointer("/source/media_type")
                 .and_then(Value::as_str)
-                .map(str::len)
-                .unwrap_or_default();
-            if let Some(data) = inline.get_mut("data") {
-                *data = Value::String("<runtime-image-payload>".to_string());
-            }
-            shapes.push(VisualInputShape {
-                media_type,
-                encoded_chars,
-                detail: None,
-            });
-            return;
+                .map(str::to_owned),
+        ),
+        _ if part.get("inlineData").is_some() => (
+            "/inlineData/data",
+            part.pointer("/inlineData/mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        ),
+        _ => return,
+    };
+    let Some(Value::String(payload)) = part.pointer_mut(path) else {
+        return;
+    };
+    let (media_type, data) = match mime.as_deref() {
+        Some(kind) => (kind, payload.as_str()),
+        None => match payload
+            .strip_prefix("data:")
+            .and_then(|s| s.split_once(";base64,"))
+        {
+            Some(pair) => pair,
+            None if path.starts_with("/image_url") => ("image/remote", ""),
+            None => return,
+        },
+    };
+    let estimated_tokens = match media_type {
+        "audio/wav" => media::wav_duration_ms(data)
+            .map(|ms| ms.saturating_mul(audio_rate).div_ceil(1000))
+            .unwrap_or(HEURISTIC_MEDIA_INPUT_TOKENS),
+        kind if kind.starts_with("image/") => HEURISTIC_IMAGE_INPUT_TOKENS,
+        kind if kind.starts_with("audio/")
+            || kind.starts_with("video/")
+            || kind == "application/pdf" =>
+        {
+            HEURISTIC_MEDIA_INPUT_TOKENS
         }
-    }
-
-    for child in object.values_mut() {
-        redact_visual_inputs(child, shapes);
+        _ => return,
+    };
+    shapes.push(ModalInputShape {
+        media_type: media_type.to_owned(),
+        encoded_chars: data.len(),
+        detail,
+        estimated_tokens,
+    });
+    if !data.is_empty() {
+        *payload = "<runtime-media-payload>".to_owned();
     }
 }
 
-pub(in crate::provider) fn image_data_url_shape(url: &str) -> (String, usize) {
-    let Some(rest) = url.strip_prefix("data:") else {
-        return ("remote-image".to_string(), 0);
-    };
-    let Some((media_type, encoded)) = rest.split_once(";base64,") else {
-        return ("embedded-image".to_string(), 0);
-    };
-    if !media_type.starts_with("image/") {
-        return ("embedded-image".to_string(), 0);
-    }
-    (media_type.to_string(), encoded.len())
-}
-
-pub(in crate::provider) fn request_token_estimate_input(
-    body: &Value,
-) -> (Value, Vec<VisualInputShape>) {
+fn request_token_estimate_input(body: &Value) -> (Value, Vec<ModalInputShape>) {
     let mut redacted = body.clone();
     let mut shapes = Vec::new();
-    redact_visual_inputs(&mut redacted, &mut shapes);
+    for (collection, key) in [
+        ("/input", "content"),
+        ("/messages", "content"),
+        ("/contents", "parts"),
+        ("/request/contents", "parts"),
+    ] {
+        if let Some(messages) = redacted
+            .pointer_mut(collection)
+            .and_then(Value::as_array_mut)
+        {
+            for msg in messages {
+                if let Some(parts) = msg.get_mut(key).and_then(Value::as_array_mut) {
+                    for part in parts {
+                        redact_media_part(part, &mut shapes);
+                    }
+                }
+            }
+        }
+    }
     (redacted, shapes)
 }
 
 pub(in crate::provider) fn serialized_request_token_estimate(body: &Value) -> usize {
-    let (redacted, visual_inputs) = request_token_estimate_input(body);
+    let (redacted, media) = request_token_estimate_input(body);
     let serialized = serde_json::to_string(&redacted).unwrap_or_default();
     let ascii = serialized.chars().filter(char::is_ascii).count();
     let non_ascii = serialized.chars().count().saturating_sub(ascii);
     (ascii.saturating_add(3) / 4)
         .saturating_add(non_ascii)
-        .saturating_add(
-            visual_inputs
-                .len()
-                .saturating_mul(HEURISTIC_IMAGE_INPUT_TOKENS),
-        )
+        .saturating_add(media.iter().fold(0usize, |total, input| {
+            total.saturating_add(input.estimated_tokens)
+        }))
 }
 
 pub(in crate::provider) fn prompt_calibration_shape(
@@ -2100,8 +2115,8 @@ pub(in crate::provider) fn prompt_calibration_shape(
         .unwrap_or(&Value::Null)
         .to_string()
         .hash(&mut hasher);
-    let (_, visual_inputs) = request_token_estimate_input(body);
-    visual_inputs.hash(&mut hasher);
+    let (_, media) = request_token_estimate_input(body);
+    media.hash(&mut hasher);
     hasher.finish()
 }
 

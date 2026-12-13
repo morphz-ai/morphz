@@ -38,7 +38,8 @@ fn split_discovered_catalog(
     let mut models = Vec::with_capacity(catalog.len());
     let mut profiles = BTreeMap::new();
     for discovered in catalog {
-        let has_capacity = discovered.profile.supported_reasoning_efforts.is_some()
+        let has_capacity = discovered.profile.input_modalities.is_some()
+            || discovered.profile.supported_reasoning_efforts.is_some()
             || discovered.profile.context_window_tokens.is_some()
             || discovered.profile.max_input_tokens.is_some()
             || discovered.profile.max_output_tokens.is_some()
@@ -2088,6 +2089,39 @@ impl Client for RoutedClient {
         format!("model-route:{}", binding.route_id)
     }
 
+    fn bound_model_input_usage(
+        &self,
+        binding: &ModelAttemptBinding,
+        messages: &[Message],
+        _host: crate::model_input::ModelInputUsage,
+    ) -> Result<crate::model_input::ModelInputUsage, ProviderError> {
+        let policy = {
+            let catalog = self
+                .catalog
+                .read()
+                .map_err(|_| "Provider routing table lock is poisoned")?;
+            let provider = catalog
+                .provider_instances
+                .get(&binding.provider_instance_id)
+                .ok_or("Bound media provider is no longer configured")?;
+            if provider.protocol.as_str() != binding.protocol
+                || provider.base_url != binding.endpoint
+            {
+                return Err("Bound media endpoint changed before request admission".into());
+            }
+            super::media::InputPolicy::new(
+                provider.protocol,
+                &provider.base_url,
+                &binding.physical_model,
+                provider
+                    .models
+                    .get(&binding.physical_model)
+                    .and_then(|p| p.input_modalities.as_deref()),
+            )
+        };
+        policy.usage(messages)
+    }
+
     fn prefers_structured_delta_cache_transport(&self, requested_model: Option<&str>) -> bool {
         let alias = requested_model
             .map(str::trim)
@@ -2604,6 +2638,61 @@ mod tests {
             },
         );
         app
+    }
+
+    #[tokio::test]
+    async fn physical_media_admission_matches_wire_across_hot_reload() {
+        use crate::config::InputModality::{Audio, Image};
+        let mut app = routed_config();
+        let alias = app.llm.model.clone();
+        let client = RoutedClient::new(&app, alias.clone()).unwrap();
+        let messages = vec![crate::llm::attachment_message(vec![
+            crate::llm::ModelAttachment {
+                name: "a.wav".into(),
+                media_type: "audio/wav".into(),
+                data_base64: "YWJj".into(),
+            },
+            crate::llm::ModelAttachment {
+                name: "b.jpg".into(),
+                media_type: "image/jpeg".into(),
+                data_base64: "ZA==".into(),
+            },
+        ])
+        .unwrap()];
+        let host = crate::model_input::inspect_model_input_messages(&messages).unwrap();
+        assert_eq!(host.total_bytes, 4);
+        for (inputs, expected) in [(vec![Image], 1), (vec![Image, Audio], 4), (vec![], 0)] {
+            let profile = app
+                .provider_instances
+                .get_mut("direct")
+                .unwrap()
+                .models
+                .get_mut("physical-model-alpha")
+                .unwrap();
+            profile.input_modalities = Some(inputs);
+            profile.max_input_attachments = Some(1);
+            client.replace_provider_catalog(&app).unwrap();
+            let binding = client.primary_binding().unwrap();
+            let usage = client
+                .bound_model_input_usage(&binding, &messages, host)
+                .unwrap();
+            assert_eq!(usage.total_bytes, expected);
+            assert_eq!(
+                crate::model_input::validate_model_input_usage(
+                    usage,
+                    binding.model_input_limits,
+                    "test"
+                )
+                .is_ok(),
+                expected != 4
+            );
+            let physical = client.protocol_client(&binding).await.unwrap();
+            let wire = physical
+                .request_for_model(&binding.physical_model, &messages, &[])
+                .to_string();
+            assert_eq!(wire.contains("YWJj"), expected == 4);
+            assert_eq!(wire.contains("ZA=="), expected != 0);
+        }
     }
 
     #[tokio::test]

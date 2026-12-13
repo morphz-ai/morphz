@@ -1116,6 +1116,17 @@ pub trait Client: Send + Sync {
         binding.provider_instance_id.clone()
     }
 
+    /// Account for the subset actually carried by a bound provider. Custom
+    /// clients without a media projection retain the full host accounting.
+    fn bound_model_input_usage(
+        &self,
+        _binding: &ModelAttemptBinding,
+        _messages: &[Message],
+        host: crate::model_input::ModelInputUsage,
+    ) -> Result<crate::model_input::ModelInputUsage, crate::model_input::ModelInputError> {
+        Ok(host)
+    }
+
     /// Whether this logical route opts into the bounded
     /// Structured ContextDelta cache transport. The representation remains one
     /// User message; no ordinary assistant/tool transcript is substituted for

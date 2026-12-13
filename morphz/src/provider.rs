@@ -30,6 +30,7 @@ mod chat_token_limit;
 mod claude_oauth;
 pub mod control;
 pub(crate) mod gemini_schema;
+mod media;
 #[cfg(test)]
 mod native_message_tests;
 #[cfg(test)]
@@ -96,7 +97,7 @@ pub(in crate::provider) use self::streaming::{parse_sse_frame, take_sse_frame, S
 pub(in crate::provider) use self::wire_codecs::{
     adapt_codex_request, anthropic_message_cache_slots, anthropic_system_text,
     apply_output_encoding, apply_tool_choice, build_request, build_request_with_prompt_cache,
-    ensure_nonempty, gemini_finish_failure, normalize_openai_tool_result_batches, parse_response,
+    ensure_nonempty, gemini_finish_failure, normalize_tool_result_batches, parse_response,
     validate_anthropic_native_blocks, validate_gemini_native_parts,
 };
 #[cfg(test)]

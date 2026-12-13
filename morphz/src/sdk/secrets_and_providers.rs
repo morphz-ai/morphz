@@ -1405,7 +1405,15 @@ impl MorphzSdk {
         provider
             .models
             .retain(|model, _| referenced_models.contains(model));
-        for (model, profile) in models {
+        for (model, mut profile) in models {
+            // Older hosts don't edit media capabilities. Saving an unrelated
+            // alias or capacity must not erase a physical model's restrictions.
+            if profile.input_modalities.is_none() {
+                profile.input_modalities = provider
+                    .models
+                    .get(&model)
+                    .and_then(|existing| existing.input_modalities.clone());
+            }
             provider.models.insert(model, profile);
         }
         snapshot

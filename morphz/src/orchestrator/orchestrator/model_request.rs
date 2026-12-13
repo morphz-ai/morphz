@@ -467,6 +467,13 @@ impl Orchestrator {
         ));
         let effective_model_input_limits =
             host_model_input_limits.stricter(model_binding.model_input_limits);
+        let model_input_usage = if model_input_usage.attachment_count == 0 {
+            model_input_usage
+        } else {
+            client
+                .bound_model_input_usage(&model_binding, &messages, model_input_usage)
+                .map_err(ModelCompletionError::internal)?
+        };
         stream_route.push(("model_binding".to_string(), json!(&model_binding)));
         let mut model_input_attributes = vec![
             (
@@ -1496,6 +1503,7 @@ impl Orchestrator {
                 counter_source.clone(),
             ),
             DurablePromptUsageAnchor {
+                calibration_shape: measurement.calibration_shape,
                 actual_input_tokens,
                 local_base_estimate_tokens: measurement.base_estimate_tokens,
                 counter_source,
@@ -1510,6 +1518,7 @@ impl Orchestrator {
         session_id: &str,
         model: &str,
         counter_source: &str,
+        calibration_shape: Option<u64>,
     ) -> Result<Option<DurablePromptUsageAnchor>, DynError> {
         let key = (
             context_id.to_string(),
@@ -1518,7 +1527,9 @@ impl Orchestrator {
             counter_source.to_string(),
         );
         if let Some(anchor) = self.prompt_usage_anchors.get(&key) {
-            return Ok(Some(anchor.clone()));
+            // Keep one bounded slot per scope. A different shape must not
+            // start a history scan on each successive media read.
+            return Ok((anchor.calibration_shape == calibration_shape).then(|| anchor.clone()));
         }
 
         let events = self
@@ -1542,6 +1553,10 @@ impl Orchestrator {
                 return None;
             }
             Some(DurablePromptUsageAnchor {
+                calibration_shape: event
+                    .payload
+                    .get("calibration_shape")
+                    .and_then(serde_json::Value::as_u64),
                 actual_input_tokens: usize::try_from(
                     event.payload.get("usage")?.get("input_tokens")?.as_u64()?,
                 )
@@ -1557,7 +1572,7 @@ impl Orchestrator {
         if let Some(anchor) = anchor.as_ref() {
             self.prompt_usage_anchors.insert(key, anchor.clone());
         }
-        Ok(anchor)
+        Ok(anchor.filter(|anchor| anchor.calibration_shape == calibration_shape))
     }
 
     /// Measures the complete candidate work request with the current protocol client's declared
@@ -1601,6 +1616,7 @@ impl Orchestrator {
                             &context.active_session_id,
                             &count.model,
                             &counter_source,
+                            count.calibration_shape,
                         )
                         .await?
                     {

@@ -11,6 +11,22 @@ import {
   type AccountModelOption,
 } from '../src/app/providerWorkflow.ts'
 
+test('media profiles preserve explicit text-only, declared and unknown inputs independently', () => {
+  const options = buildAccountModelOptions({
+    accountId: 'account-a', providerId: 'provider-a', routes: {}, catalog: [],
+    additionallyDiscovered: ['a', 'b', 'c'],
+    configuredProfiles: { a: { input_modalities: [] } },
+    discoveredProfiles: {
+      a: { input_modalities: ['image', 'audio'] },
+      b: { input_modalities: ['image', 'video', 'audio', 'pdf'] },
+    },
+  }).map(option => ({ ...option, enabled: true }))
+  const models = buildEnabledModelSelections(options)
+  assert.deepEqual(models[0]?.input_modalities, [])
+  assert.deepEqual(models[1]?.input_modalities, ['image', 'video', 'audio', 'pdf'])
+  assert.ok(!Object.hasOwn(models[2]!, 'input_modalities'))
+})
+
 test('model enablement preserves exact declared reasoning levels including xhigh and an explicit empty list', () => {
   const options = buildAccountModelOptions({
     accountId: 'account-a', providerId: 'provider-a', routes: {}, catalog: [],

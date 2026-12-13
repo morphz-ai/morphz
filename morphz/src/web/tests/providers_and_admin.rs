@@ -1382,6 +1382,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
         Query(AuthQuery::default()),
         Json(PutProviderAccountModelsRequest {
             models: vec![ProviderAccountModelSelection {
+                input_modalities: Some(vec![crate::config::InputModality::Audio]),
                 supported_reasoning_efforts: Some(vec![
                     ReasoningEffort::High,
                     ReasoningEffort::XHigh,
@@ -1432,6 +1433,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
         Query(AuthQuery::default()),
         Json(PutProviderAccountModelsRequest {
             models: vec![ProviderAccountModelSelection {
+                input_modalities: None,
                 supported_reasoning_efforts: None,
                 anthropic_thinking: None,
                 prompt_cache_strategy: None,
@@ -1459,6 +1461,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
 
     let managed_before_rejection =
         std::fs::read_to_string(state.managed_config_path.as_deref().unwrap()).unwrap();
+    assert!(managed_before_rejection.contains("input_modalities = [\"audio\"]"));
     let rejected = handle_put_provider_account_models(
         State(Arc::clone(&state)),
         Path("subscription-account".to_string()),
@@ -1485,6 +1488,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
         Query(AuthQuery::default()),
         Json(PutProviderAccountModelsRequest {
             models: vec![ProviderAccountModelSelection {
+                input_modalities: None,
                 supported_reasoning_efforts: None,
                 anthropic_thinking: None,
                 prompt_cache_strategy: None,
@@ -2759,6 +2763,7 @@ async fn local_provider_setup_discovery_enablement_switch_probe_capacity_and_res
         Json(PutProviderAccountModelsRequest {
             models: vec![
                 ProviderAccountModelSelection {
+                    input_modalities: None,
                     supported_reasoning_efforts: None,
                     anthropic_thinking: None,
                     prompt_cache_strategy: None,
@@ -2772,6 +2777,7 @@ async fn local_provider_setup_discovery_enablement_switch_probe_capacity_and_res
                     max_input_attachment_total_bytes: Some(192 * 1024 * 1024),
                 },
                 ProviderAccountModelSelection {
+                    input_modalities: None,
                     supported_reasoning_efforts: None,
                     anthropic_thinking: None,
                     prompt_cache_strategy: None,

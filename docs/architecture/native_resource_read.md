@@ -43,6 +43,43 @@ macOS / Linux 使用系统的 Poppler、FFmpeg、Tesseract（OCR 需要对应语
 可在 32 MiB 内获取的对象可用；大对象不会隐式下载。没有字幕的媒体不自动触发
 云端转写；一次新的转写可由受信的扩展提供并明确标为派生内容。
 
+## 媒体怎样进入模型请求
+
+聊天附件默认只提供资源引用。Agent 明确调用 `read` 后，Runtime 核对会话、权限和预算，
+把请求的片段或页面交给当前模型；不会把整份附件、整个历史或麦克风录音自动上传。
+音视频先读元信息，再选区间。要听视频原声，用元信息中音轨的实际索引作为 `track`：
+
+```json
+{"path":"meeting.mp4","view":"clip","select":{"track":1,"start_ms":12000,"end_ms":18000}}
+```
+
+每次最多 10 秒；本机与浏览器执行节点的纯音轨输出为单声道 16 kHz WAV。
+不选音轨时，视频片段可能包含画面和声音，容器分别是 MP4、WebM。
+返回片段并不证明模型收到了音频。Runtime 不会自动转写、改用另一个模型或把 Base64 写进提示词。
+
+| 实际接口 | 原生音频 | 其他媒体 |
+| --- | --- | --- |
+| OpenAI Responses | 用户内容块（同级字段 `type: "input_audio"`、`audio_url: "data:…"`） | 图片、PDF；不把视频当普通文件发送 |
+| OpenAI Chat 兼容 | `input_audio.data` + `input_audio.format`，限 WAV、MP3 | 图片 |
+| Gemini 原生 | `inlineData.mimeType` + `inlineData.data` | 图片、视频、PDF |
+| Anthropic Messages | 无 | 图片、PDF |
+
+表中是协议上限，不代表每个模型都有这些能力。默认只给已知直连模型启用原生音频和视频，
+例如 OpenAI Responses 的 `gpt-6.3-astra` 和 Gemini 原生的 `gemini-2.5-flash`。
+API 代理、订阅转发和未知模型不能只靠模型名推断。可在确切物理模型配置中声明，
+例如在已有服务 `development` 的模型表里增加一项（不要重复声明同一表）：
+
+```toml
+[services.development.models."gpt-6.3-astra"]
+input_modalities = ["image", "audio", "pdf"]
+```
+
+列表是允许的非文本输入全集，文本始终可用；`[]` 明确只用文本。省略时使用默认策略，
+保留协议原有的图片和 PDF 支持。模型发现返回的输入类型是候选信息，保存启用的模型时
+已配置的列表优先。老客户端保存时省略此字段会保留现有配置。配置不能绕过协议、格式
+或授权限制。模型不能接收的媒体只返回文字说明，原资源仍按原有权限和期限访问。
+主机仍限制完整附件集合；物理模型的附件上限对实际选中的输入生效。
+
 ## Host 扩展
 
 可信 Host 可以通过运行时 Builder `read_source` 注册 `ReadSource`，也可在私有

@@ -436,6 +436,7 @@ pub(super) struct PutProviderAccountModelsRequest {
 #[derive(serde::Deserialize)]
 pub(super) struct ProviderAccountModelSelection {
     pub(super) id: String,
+    pub(super) input_modalities: Option<Vec<crate::config::InputModality>>,
     pub(super) supported_reasoning_efforts: Option<Vec<ReasoningEffort>>,
     pub(super) anthropic_thinking: Option<crate::config::AnthropicThinkingConfig>,
     pub(super) alias: Option<String>,
