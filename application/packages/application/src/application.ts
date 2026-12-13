@@ -3010,7 +3010,7 @@ export class ApplicationSession {
     if (op.type !== "record-input" || command.applicationInstanceId)
       throw new DomainError("invalid", "消息入口只接受输入。");
     if (
-      op.executionFiles?.length &&
+      (op.executionFiles?.length || op.taskDirectoryProofs) &&
       (op.continuation ||
         op.commentDiscussion ||
         op.application ||
@@ -3593,6 +3593,7 @@ export class ApplicationSession {
         input,
         op.newConversation,
         op.initialSessionEvaluation,
+        op.taskDirectoryProofs,
       ),
     );
     if (op.newConversation) {

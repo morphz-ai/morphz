@@ -1,6 +1,7 @@
 const { createHmac, randomBytes, timingSafeEqual } = require("node:crypto");
 const {
   constants,
+  lstatSync,
   mkdirSync,
   openSync,
   fstatSync,
@@ -49,6 +50,19 @@ function createComposerFileSelections(profile, fileLimit, attachmentSizeIssue) {
       .update(JSON.stringify([scope, body]))
       .digest();
   }
+  // Domain separation keeps folder proofs unusable as upload tickets. The
+  // nonce makes two deliberate drops of the same directory independent.
+  function directorySignature(scope, nonce, root, info) {
+    return sign(scope, [
+      "task-directory",
+      "target-default",
+      nonce,
+      root,
+      String(info.dev),
+      String(info.ino),
+      String(info.birthtimeNs),
+    ]);
+  }
   function filePath(value) {
     return (
       typeof value === "string" &&
@@ -57,6 +71,14 @@ function createComposerFileSelections(profile, fileLimit, attachmentSizeIssue) {
     );
   }
   return {
+    verifyTaskDirectory(scope, root, info, proof) {
+      if (!/^dir\.[a-f0-9]{32}\.[a-f0-9]{64}$/u.test(proof)) return false;
+      const [, nonce, signature] = proof.split(".");
+      return timingSafeEqual(
+        Buffer.from(signature, "hex"),
+        directorySignature(scope, nonce, root, info),
+      );
+    },
     async stage(scope, targetId, files) {
       if (
         !scopePart.test(targetId) ||
@@ -87,7 +109,16 @@ function createComposerFileSelections(profile, fileLimit, attachmentSizeIssue) {
             // machine-path wire. Never enumerate it or mint an upload ticket.
             const directory = path.endsWith(sep) ? path : path + sep;
             if (!filePath(directory)) throw new Error(selectionError);
-            return { kind: "machine", targetId, path: directory, name };
+            const reference = { kind: "machine", targetId, path: directory, name };
+            if (targetId !== "target-default") return reference;
+            if (lstatSync(file.path).isSymbolicLink())
+              throw new Error("请直接拖入原文件夹。");
+            const nonce = randomBytes(16).toString("hex");
+            const signature = directorySignature(scope, nonce, path, info);
+            return {
+              ...reference,
+              source: "dir." + nonce + "." + signature.toString("hex"),
+            };
           }
           if (!filePath(path) || !info.isFile())
             throw new Error(selectionError);

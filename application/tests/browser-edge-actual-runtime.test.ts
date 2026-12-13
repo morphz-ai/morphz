@@ -1710,13 +1710,18 @@ test(
   },
   async () => {
     const marker = "TEST_FOLDER_DROP_NATIVE";
+    const next = "TEST_NEXT_WITHOUT_FOLDER";
     const proof = "DESKTOP_FOLDER_CONTENT_" + randomUUID();
     let folder = "";
     let issued = false;
+    let wrote = false;
     const fixture = await profileActualTransportFixture({
       localModelManagement: true,
       deterministicTool(request) {
         const text = JSON.stringify(request.messages);
+        if (/dir\.[a-f0-9]{32}\.[a-f0-9]{64}/.test(text))
+          return { text: "UNEXPECTED_PROOF" };
+        if (text.includes(next)) return { text: "NEXT_MESSAGE_OK" };
         if (!text.includes(marker)) return;
         if (!issued) {
           if (!text.includes(folder + sep) || text.includes(proof))
@@ -1727,8 +1732,19 @@ test(
             arguments: { path: join(folder, "proof.txt") },
           };
         }
+        if (!wrote && text.includes(proof)) {
+          wrote = true;
+          return {
+            name: "write",
+            arguments: {
+              mode: "create",
+              path: join(folder, "result.txt"),
+              content: "TEST_FOLDER_WRITE",
+            },
+          };
+        }
         return {
-          text: text.includes(proof) ? "FOLDER_READ_OK" : "FOLDER_READ_FAILED",
+          text: wrote ? "FOLDER_READ_OK" : "FOLDER_READ_FAILED",
         };
       },
     });
@@ -1842,6 +1858,17 @@ test(
         page.getByText("FOLDER_READ_OK", { exact: true }),
       ).toBeVisible({ timeout: 20000 });
       assert.equal(fixture.realCalls, 0);
+      assert.equal(
+        readFileSync(join(folder, "result.txt"), "utf8"),
+        "TEST_FOLDER_WRITE",
+      );
+      const leases = fixture.sql<{ requested_json: string }>(
+        "SELECT requested_json FROM capability_leases WHERE id LIKE 'lease_write_%' LIMIT 2",
+      );
+      assert.equal(leases.length, 1);
+      assert.deepEqual(JSON.parse(leases[0]!.requested_json).write_roots, [
+        realpathSync(folder),
+      ]);
       const sent = page.locator(".human-message .message-file-chip");
       await expect(sent).toHaveText("测试 文件夹");
       await expect(sent.locator('[data-file-kind="folder"]')).toBeVisible();
@@ -1849,6 +1876,14 @@ test(
         await sent.screenshot({
           path: join(screenshotDir, "desktop-sent-folder.png"),
         });
+      await input.fill(next);
+      await input.press("Enter");
+      await expect(page.getByText("NEXT_MESSAGE_OK", { exact: true }))
+        .toBeVisible({ timeout: 20000 });
+      assert.equal(
+        fixture.sql("SELECT id FROM capability_leases WHERE id LIKE 'lease_write_%' LIMIT 2").length,
+        1,
+      );
       await input.fill("TEST 未发送的草稿。");
       await dropPaths(
         page,
@@ -1908,7 +1943,7 @@ test(
         "true",
       );
       await expect(
-        page.getByText("只添加本机路径，不上传内容", { exact: true }),
+        page.getByText("不上传文件，文件夹仅供本次任务读写", { exact: true }),
       ).toBeVisible();
       if (screenshotDir) {
         await page.screenshot({

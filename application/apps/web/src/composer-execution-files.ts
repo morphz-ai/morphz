@@ -21,6 +21,7 @@ import {
   browserWorkspaceSelection,
   browserWorkspaceEntries,
   isMachineDirectory,
+  machineKey,
   importedFilePath,
   type BrowserWorkspaceFile,
   type BrowserWorkspaceSelection,
@@ -33,9 +34,6 @@ import type { SessionEvaluationDefaults } from "../../../packages/core/src/sessi
 import type { WorkspaceClient } from "./client.js";
 import type { ComposerFileDrop } from "./MessageAttachments.js";
 import type { InputDraft } from "./host/exchange-drafts.js";
-
-const machineKey = (file: Extract<ExecutionFile, { kind: "machine" }>) =>
-  JSON.stringify([file.targetId, file.path]);
 
 export function useComposerExecutionFiles(
   client: WorkspaceClient,

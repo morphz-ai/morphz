@@ -2,6 +2,7 @@ import type { LocalFiles } from "./local-files.js";
 import {
   DirectoryLeases,
   directoryLeaseSchema,
+  droppedRoots,
   requestRoots,
   selectedRoots,
 } from "./directory-leases.js";
@@ -172,7 +173,11 @@ import {
   type SessionTargetFileResult,
 } from "../../core/src/session-target-files.js";
 import { workInputRequest } from "./session-io.js";
-import { browserProfileId, executionFilesSchema } from "../../core/src/execution-files.js";
+import {
+  browserProfileId,
+  executionFilesSchema,
+  taskDirectoryProofsSchema,
+} from "../../core/src/execution-files.js";
 import {
   channelOriginSchema,
   type ChannelKind,
@@ -839,6 +844,9 @@ const storedSchema = z.object({
       // A known false value proves a failed delivery stopped before POST.
       runtimePostAttempted: z.boolean().optional(),
       writeLease: directoryLeaseSchema.nullable().optional(),
+      // Native proof stays private to this outbox row, outside Session IO,
+      // platformSource, conversation history and the resend payload.
+      taskDirectoryProofs: taskDirectoryProofsSchema.optional(),
       // Frozen first-creation intent, not a task override or model authority.
       initialSessionEvaluation: sessionEvaluationDefaultsSchema.optional(),
       requestedDispatchMode: inputDispatchModeSchema.optional(),
@@ -4920,6 +4928,7 @@ export class RuntimeBridge {
       if (this.dirtyDeliveries.has(delivery.inputId))
         throw new Error(`Runtime 投递标识重复：${delivery.inputId}`);
       this.deliveriesByInputId.set(delivery.inputId, { delivery, index });
+      this.directoryLeases.claimDrops(delivery);
       this.directoryLeases.index(delivery);
       // Validate/recover every retained row once, including parsed defaults.
       // Subsequent commits contain only mutations explicitly marked below.
@@ -4996,6 +5005,25 @@ export class RuntimeBridge {
       throw new DomainError(
         "forbidden",
         "读写目录仅适用于本机执行节点，未发送。",
+      );
+  }
+
+  private verifyDroppedRoots(
+    source: Pick<PlatformInputSource, "projectId" | "conversationId" | "author">,
+    roots: string[],
+    proofs: string[] | undefined,
+    target?: string,
+  ) {
+    if (!proofs) return;
+    if (target !== "target-default" || !this.directorySelections)
+      throw new DomainError("forbidden", "本机文件夹仅供本机执行节点读写。");
+    for (const [i, root] of roots.entries())
+      this.directorySelections.validateTaskDirectory(
+        root,
+        proofs[i]!,
+        source.projectId,
+        source.conversationId,
+        source.author,
       );
   }
 
@@ -13238,7 +13266,10 @@ export class RuntimeBridge {
     input: RecordedInput,
     newConversation?: { title: string },
     rawInitialEvaluation?: SessionEvaluationDefaults,
+    rawTaskDirectoryProofs?: string[],
   ) {
+    const taskDirectoryProofs =
+      taskDirectoryProofsSchema.optional().parse(rawTaskDirectoryProofs);
     const initialEvaluation =
       rawInitialEvaluation === undefined
         ? undefined
@@ -13313,7 +13344,7 @@ export class RuntimeBridge {
     const authorize = this.authorizePlatformInput;
     if (!authorize)
       throw new DomainError("invalid", "Platform 消息授权尚未接入。");
-    let previous = this.state.deliveries.find((d) => d.inputId === input.id);
+    let previous = this.findDeliveryByInputId(input.id);
     // Receipt retries inherit their already-persisted reference without a new
     // live Thread/generation check. Only a NEW supplement admits live work.
     const inheritedSource = input.continuation
@@ -13383,8 +13414,18 @@ export class RuntimeBridge {
         previous?.rootId || previous?.acceptedEventId ? "receipt" : "prepare",
     };
     const route = await authorize(target);
-    if (input.directories?.length && target.phase !== "receipt") {
+    const taskRoots = droppedRoots(input.executionFiles, taskDirectoryProofs);
+    if (
+      (input.directories?.length || taskRoots.length) &&
+      target.phase !== "receipt"
+    ) {
       this.checkDirectoryTarget(input.author, input.executionTargetId);
+      this.verifyDroppedRoots(
+        target,
+        taskRoots,
+        taskDirectoryProofs,
+        input.executionTargetId,
+      );
       if (
         input.executionFiles?.some((file) => file.targetId !== "target-default")
       )
@@ -13478,7 +13519,7 @@ export class RuntimeBridge {
     // task override. Do not turn today's default into a sticky task choice.
     // Authorization and uploads can await another admission of this command;
     // the first durable envelope still wins that race.
-    previous ??= this.state.deliveries.find((d) => d.inputId === input.id);
+    previous ??= this.findDeliveryByInputId(input.id);
     if (previous && !input.model && !isDirectedContinuation(input.continuation))
       // A retry belongs to its admitted request. Missing aliases stay missing
       // on retained requests, even when today's Runtime default has changed.
@@ -13498,6 +13539,7 @@ export class RuntimeBridge {
           .data?.message?.format?.version
       : undefined;
     const prepared = workInputRequest(input, model, undefined, undefined, {
+      taskRoots,
       channelFormat: previous
         ? previousFormatVersion === "17"
         : this.channelInputFormatSupported,
@@ -13588,6 +13630,7 @@ export class RuntimeBridge {
             previous.initialSessionEvaluation,
             initialEvaluation,
           )) ||
+        !isDeepStrictEqual(previous.taskDirectoryProofs, taskDirectoryProofs) ||
         previous.platformSource?.projectId !== platformSource.projectId ||
         previous.platformSource.conversationId !==
           platformSource.conversationId ||
@@ -13708,7 +13751,9 @@ export class RuntimeBridge {
       ...(resourceUploads.length ? { resourceUploads } : {}),
       platformSource,
       platformHeld: !!newConversation,
+      ...(taskDirectoryProofs ? { taskDirectoryProofs } : {}),
     };
+    this.directoryLeases.claimDrops(created);
     const deliveryIndex = this.state.deliveries.push(created) - 1;
     if (this.deliveriesIndexedArray !== this.state.deliveries) {
       this.deliveriesByInputId.clear();
@@ -15083,16 +15128,25 @@ export class RuntimeBridge {
           const post = async () => {
             const source = delivery.platformSource!;
             const selected = source.directories ?? [];
-            if (roots.length || selected.length) {
-              this.checkDirectoryTarget(
-                author,
-                (delivery.request.activation as { target_id?: string })
-                  ?.target_id,
+            const dropped = droppedRoots(
+              source.executionFiles,
+              delivery.taskDirectoryProofs,
+            );
+            if (roots.length || selected.length || dropped.length) {
+              const target = (
+                delivery.request.activation as { target_id?: string }
+              )?.target_id;
+              this.checkDirectoryTarget(author, target);
+              this.verifyDroppedRoots(
+                source,
+                dropped,
+                delivery.taskDirectoryProofs,
+                target,
               );
               if (
                 source.continuation ||
                 delivery.request.io_version !== "1" ||
-                !isDeepStrictEqual(roots, selectedRoots(selected))
+                !isDeepStrictEqual(roots, selectedRoots(selected, dropped))
               )
                 throw new DomainError(
                   "forbidden",

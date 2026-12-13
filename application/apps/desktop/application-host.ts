@@ -30,7 +30,10 @@ import {
   platformBrowserPageAuthority,
 } from "../../packages/application/src/browser.js";
 import { SpeechService } from "../../packages/application/src/speech.js";
-import { LocalFiles } from "../../packages/application/src/local-files.js";
+import {
+  LocalFiles,
+  type VerifyTaskDirectory,
+} from "../../packages/application/src/local-files.js";
 import { loadServiceEnvironment } from "../../packages/application/src/environment.js";
 import {
   listenLocalHostTools,
@@ -112,6 +115,7 @@ export async function openEmbeddedApplication(
   legacyAuthentication?: (cookieName: string) => Promise<string | undefined>,
   ocrEngine?: ReadingOcrEngine,
   runtimeRequest?: typeof fetch,
+  verifyTaskDirectory?: VerifyTaskDirectory,
 ) {
   if (!isAbsolute(directory) || !isAbsolute(profile))
     throw new Error("应用目录必须是明确的绝对路径。");
@@ -140,6 +144,7 @@ export async function openEmbeddedApplication(
     const localFiles = new LocalFiles(
       join(profile, "local-file-references.json"),
       store.identity(),
+      verifyTaskDirectory,
     );
     domains = await openApplicationDomainsHost(directory, store, identity, {
       cognitiveApps: cognitiveAppLaunchConfig(),

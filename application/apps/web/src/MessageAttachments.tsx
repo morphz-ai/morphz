@@ -249,7 +249,9 @@ export function MessageAttachments({
   const LocalIcon = desktopFile ? Monitor : AppWindow;
   const AttachmentIcon = cloud ? CloudUpload : Upload;
   const localDetail = desktopFile
-    ? "只添加本机路径，不上传内容"
+    ? cloud
+      ? "只添加本机路径，不上传内容"
+      : "不上传文件，文件夹仅供本次任务读写"
     : acceptsDirectories
       ? "文件暂存在浏览器，文件夹按需读取"
       : "文件仅暂存在当前浏览器";
@@ -351,7 +353,9 @@ export function MessageAttachments({
       if (directories.length && intent !== "local") {
         explainDropFailure(
           acceptsDirectories
-            ? "上传附件不支持文件夹。请将文件夹拖到输入框，供 AI 在本地读取。"
+            ? desktopFile && !cloud
+              ? "上传附件不支持文件夹。拖到输入框即可授权本次任务读写。"
+              : "上传附件不支持文件夹。请将文件夹拖到输入框，供 AI 在本地读取。"
             : "上传附件不支持文件夹，请选择文件。",
         );
         return;

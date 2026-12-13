@@ -550,6 +550,15 @@ else {
         offCloudEdgeSession?.();
       });
 
+      const { messageAttachmentSizeIssue } =
+        await import("../../dist/service/packages/core/src/message-attachment-policy.js");
+      const { composerFileLimit } =
+        await import("../../dist/service/packages/core/src/execution-files.js");
+      const composerSelections = createComposerFileSelections(
+        profilePath,
+        composerFileLimit,
+        messageAttachmentSizeIssue,
+      );
       const openLocalHost = async (directory) => {
         const { createReadingOcrEngine } = require("./reader-ocr.cjs");
         const ocrResources = embeddedResources(
@@ -581,6 +590,7 @@ else {
           createDesktopRuntimeRequest(
             session.fromPartition("morphz-runtime-network", { cache: false }),
           ),
+          composerSelections.verifyTaskDirectory,
         );
         const { BrowserTasks } = require("./browser-tasks.cjs");
         opened.browserTasks.bind(
@@ -878,19 +888,11 @@ else {
         }),
         localFileTarget,
       );
-      const { messageAttachmentSizeIssue } =
-        await import("../../dist/service/packages/core/src/message-attachment-policy.js");
-      const { composerFileLimit } =
-        await import("../../dist/service/packages/core/src/execution-files.js");
       registerComposerFiles(
         ipcMain,
         requireMain,
         application,
-        createComposerFileSelections(
-          profilePath,
-          composerFileLimit,
-          messageAttachmentSizeIssue,
-        ),
+        composerSelections,
         (boot) => {
           if (connection.mode === "cloud") {
             return cloudEdgeManager.isConnectedLocal()

@@ -1,3 +1,4 @@
+import { taskDirectoryProofsFor } from "../../../../packages/core/src/execution-files.js";
 import type { ConditionalInterrupt } from "../../../../packages/core/src/composer-preferences.js";
 import type { SessionPermissionsUpdate } from "../../../../packages/core/src/session-permissions.js";
 import {
@@ -398,6 +399,10 @@ export async function submitExchangeDraft(
             )
           : []),
       ];
+      const taskDirectoryProofs = taskDirectoryProofsFor(
+        executionFiles,
+        captured.desktopFileSources,
+      );
       const fileTargets = new Set(executionFiles.map((file) => file.targetId));
       const selectedTarget = ports.execution?.executionTargetId;
       if (fileTargets.size > 1 ||
@@ -462,6 +467,7 @@ export async function submitExchangeDraft(
             ? { attachments: captured.attachments }
             : {}),
           ...(executionFiles.length ? { executionFiles } : {}),
+          ...(taskDirectoryProofs.length ? { taskDirectoryProofs } : {}),
           ...(browserPage &&
           !cognitive &&
           activeInstance?.applicationId === "morphz.browser"

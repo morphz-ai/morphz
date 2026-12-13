@@ -34,7 +34,7 @@ import {
 } from "../../core/src/local-files.js";
 import { readTextEnd } from "./read-text-end.js";
 import { extractPdf } from "./pdf.js";
-import type { Stats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 
 const grantSchema = z
   .object({
@@ -80,6 +80,35 @@ function permitted(path: string) {
   );
 }
 
+export type VerifyTaskDirectory = (
+  scope: string[],
+  root: string,
+  info: BigIntStats,
+  proof: string,
+) => boolean;
+
+function validWritePath(root: string) {
+  return (
+    Buffer.byteLength(root) <= 4096 &&
+    root.trim() === root &&
+    !/[\p{Cc}]/u.test(root)
+  );
+}
+
+function broadRoot(root: string) {
+  return [
+    parse(root).root,
+    homedir(),
+    "/Users",
+    "/System",
+    "/Library",
+    "/private",
+    "/private/var",
+    "/usr",
+    "/etc",
+  ].includes(root);
+}
+
 /** Local, on-demand references. Never copies content, indexes it, watches it,
  * uploads it, or changes the source. Only the native picker calls select(). */
 export class LocalFiles {
@@ -87,6 +116,7 @@ export class LocalFiles {
   constructor(
     private file: string,
     centerId: string,
+    private readonly verifyTaskDirectory?: VerifyTaskDirectory,
   ) {
     try {
       const stat = lstatSync(file);
@@ -121,6 +151,43 @@ export class LocalFiles {
   ): LocalFileView {
     return this.remember(path, projectId, access);
   }
+  // A drag is never saved as a setting. Verify the actual directory again
+  // after any time spent in a draft, an upload, or the durable outbox.
+  validateTaskDirectory(
+    root: string,
+    proof: string,
+    projectId: string,
+    conversationId: string,
+    author: AccessContext,
+  ) {
+    try {
+      if (
+        this.verifyTaskDirectory &&
+        isAbsolute(root) &&
+        !broadRoot(root) &&
+        validWritePath(root) &&
+        realpathSync(root) === root
+      ) {
+        const info = lstatSync(root, { bigint: true });
+        if (
+          info.isDirectory() &&
+          this.verifyTaskDirectory(
+            [this.saved.centerId, author.principalId, projectId, conversationId],
+            root,
+            info,
+            proof,
+          )
+        )
+          return;
+      }
+    } catch {
+      // The original selection may have moved or become inaccessible.
+    }
+    throw new DomainError(
+      "forbidden",
+      "文件夹已变化或授权无效，请重新拖入原文件夹。",
+    );
+  }
   private remember(
     path: string,
     projectId: string,
@@ -136,21 +203,8 @@ export class LocalFiles {
       (!info.isFile() && !info.isDirectory()) ||
       (conversationId !== undefined && !info.isDirectory()) ||
       (!writing && !permitted(root)) ||
-      (writing &&
-        (Buffer.byteLength(root) > 4096 ||
-          root.trim() !== root ||
-          /[\p{Cc}]/u.test(root))) ||
-      [
-        parse(root).root,
-        homedir(),
-        "/Users",
-        "/System",
-        "/Library",
-        "/private",
-        "/private/var",
-        "/usr",
-        "/etc",
-      ].includes(root)
+      (writing && !validWritePath(root)) ||
+      broadRoot(root)
     )
       throw new Error("请选择具体的工作文件或目录，不开放系统目录或凭据。");
     const existing = this.saved.grants.find(

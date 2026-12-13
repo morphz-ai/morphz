@@ -1,7 +1,10 @@
 import { conditionalInterruptSchema } from "./composer-preferences.js";
 import { channelOriginSchema } from "./channels.js";
 import { sessionPermissionPresetSchema } from "./session-permissions.js";
-import { executionFilesSchema } from "./execution-files.js";
+import {
+  executionFilesSchema,
+  taskDirectoryProofsSchema,
+} from "./execution-files.js";
 import { z } from "zod";
 import { contentRefSchema } from "./content-ref.js";
 import { scriptLocationSchema } from "./script-delivery.js";
@@ -790,6 +793,7 @@ export const operationSchema = z.discriminatedUnion("type", [
       commentDiscussion: commentDiscussionReferenceSchema.optional(),
       attachments: z.array(inputAttachmentSchema).max(8).optional(),
       executionFiles: executionFilesSchema.optional(),
+      taskDirectoryProofs: taskDirectoryProofsSchema.optional(),
       browser: browserReferenceSchema.optional(),
       localFile: localFileReferenceSchema.optional(),
       directories: z.array(directoryGrantSchema).max(8).optional(),

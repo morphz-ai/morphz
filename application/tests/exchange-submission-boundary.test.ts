@@ -157,6 +157,7 @@ async function executionFilePreparation() {
         )
       : []),
   ];
+  const taskDirectoryProofs = taskDirectoryProofsFor(executionFiles, captured.desktopFileSources);
   const fileTargets = new Set(executionFiles.map((file) => file.targetId));
   const selectedTarget = ports.execution?.executionTargetId;
   if (fileTargets.size > 1 ||
@@ -170,7 +171,10 @@ const executionSettings = {
   ...(ports.execution?.permissionMode ? { permissionMode: ports.execution.permissionMode } : {}),
   ...(interruptIfPending ? { interruptIfPending } : {}),
 };
-const executionFilePayload = { ...(executionFiles.length ? { executionFiles } : {}) };
+const executionFilePayload = {
+  ...(executionFiles.length ? { executionFiles } : {}),
+  ...(taskDirectoryProofs.length ? { taskDirectoryProofs } : {}),
+};
 `;
 type Parsed = {
   source: SourceFile;
@@ -392,6 +396,7 @@ function ownership(
   };
   const runtime = new Map([
     ["../../../../packages/core/src/model.js", new Set(["discussionId"])],
+    ["../../../../packages/core/src/execution-files.js", new Set(["taskDirectoryProofsFor"])],
     [
       "../../../../packages/core/src/text-quotes.js",
       new Set(["quotedInputText"]),
@@ -571,7 +576,7 @@ function ownership(
       "type,continuation,projectId,conversationId,artifactId,artifactRevision,selection,body,textQuotes,targetActantId,attachments",
       "type,taskId,expectedRevision,body",
       "type,artifactId,artifactRevision,quote,page,body",
-      "type,dispatchMode,executionTargetId,permissionMode,interruptIfPending,initialSessionEvaluation,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,browser,intent,targetActantId",
+      "type,dispatchMode,executionTargetId,permissionMode,interruptIfPending,initialSessionEvaluation,model,reasoningEffort,projectId,conversationId,newConversation,application,artifactId,artifactRevision,selection,cognitiveObject,cognitiveApplication,reading,body,textQuotes,scriptGeneration,directories,attachments,executionFiles,taskDirectoryProofs,browser,intent,targetActantId",
     ];
     branches.forEach((branch, index) => {
       const execute = calls(branch, "ports.execute");
@@ -732,11 +737,11 @@ function ownership(
         if (isBlock(branch)) {
           const filePreparation = functions(oracle, "executionFilePreparation")[0]!.body!.statements;
           check(
-            filePreparation.every((entry, index) => same(branch.statements[[1, 4, 5, 6, 7, 8, 9, 10, 11][index]!], entry)),
+            filePreparation.every((entry, index) => same(branch.statements[[1, 4, 5, 6, 7, 8, 9, 10, 11, 12][index]!], entry)),
             "browser-files-prepared-once-only-for-admitted-root",
           );
           check(
-            [2, 3, 12, 13].every((index, offset) =>
+            [2, 3, 13, 14].every((index, offset) =>
               same(branch.statements[index], original[offset])),
             "profile-await-and-current-surface-denial-not-ignored",
           );
@@ -745,8 +750,8 @@ function ownership(
         if (operation && isObjectLiteralExpression(operation) && isObjectLiteralExpression(filePayload)) {
           const matches = operation.properties.filter((prop) => operationFields(
             isSpreadAssignment(prop) ? prop.expression : undefined,
-          ).includes("executionFiles"));
-          check(matches.length === 1 && same(matches[0], filePayload.properties[0]),
+          ).some((name) => name === "executionFiles" || name === "taskDirectoryProofs"));
+          check(matches.length === 2 && matches.every((prop, i) => same(prop, filePayload.properties[i])),
             "root-includes-only-its-prepared-execution-file-references");
         }
         check(
@@ -824,6 +829,7 @@ function ownership(
     "ports.prepareBrowserDefault",
     "ports.interruption",
     "executionFiles.map",
+    "taskDirectoryProofsFor",
     "fileTargets.has",
     "ports.profile.flush",
     "ports.evaluation?.prepareInput",

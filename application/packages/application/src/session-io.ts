@@ -674,8 +674,9 @@ export function workInputRequest(
   model?: string | null,
   original?: Workspace["inputs"][number],
   responseAnnotations?: "off" | "on",
-  options?: { channelFormat?: boolean },
+  options?: { channelFormat?: boolean; taskRoots?: string[] },
 ) {
+  const roots = selectedRoots(input.directories ?? [], options?.taskRoots);
   return {
     io_version: "1",
     client_message_id: input.id,
@@ -747,9 +748,7 @@ export function workInputRequest(
               : {}),
             ...(model ? { model_alias: model } : {}),
             ...(input.executionTargetId ? { target_id: input.executionTargetId } : {}),
-            ...(input.directories?.length
-              ? { write_roots: selectedRoots(input.directories) }
-              : {}),
+            ...(roots.length ? { write_roots: roots } : {}),
             ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
             ...(input.dispatchMode === "interrupt" && input.interruptIfPending ? {
               interrupt_if_pending: {

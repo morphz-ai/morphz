@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 export const composerFileLimit = 8;
+
+// Private Desktop command field. Never part of ExecutionFile or message data.
+export const taskDirectoryProofsSchema = z
+  .array(z.string().regex(/^dir\.[a-f0-9]{32}\.[a-f0-9]{64}$/u))
+  .min(1)
+  .max(composerFileLimit);
 export const browserNodeId = z.string().regex(/^browser-edge-[0-9a-f]{64}$/u);
 export const browserProfileId = z
   .string()
@@ -70,6 +76,30 @@ export const executionFilesSchema = z
   .min(1)
   .max(composerFileLimit);
 export type ExecutionFile = z.infer<typeof executionFilesSchema>[number];
+
+export function machineKey(file: Extract<ExecutionFile, { kind: "machine" }>) {
+  return JSON.stringify([file.targetId, file.path]);
+}
+
+export function taskDirectoryProofsFor(
+  files: ExecutionFile[],
+  sources?: Record<string, string>,
+) {
+  const proofs: string[] = [];
+  for (const file of files) {
+    if (
+      file.kind !== "machine" ||
+      file.targetId !== "target-default" ||
+      !isMachineDirectory(file)
+    )
+      continue;
+    const proof = sources?.[machineKey(file)];
+    if (!proof)
+      throw new Error("请重新拖入本机文件夹，再发送这条消息。");
+    proofs.push(proof);
+  }
+  return proofs;
+}
 
 export function isMachineDirectory(file: ExecutionFile) {
   return (

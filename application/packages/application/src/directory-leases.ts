@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  isMachineDirectory,
+  type ExecutionFile,
+} from "../../core/src/execution-files.js";
 import { DomainError, type AccessContext } from "../../core/src/model.js";
 import type { DirectoryGrant } from "../../core/src/local-files.js";
 
@@ -23,6 +27,7 @@ type Delivery = {
     author: AccessContext;
     directories?: DirectoryGrant[];
   };
+  taskDirectoryProofs?: string[];
   runtimePostAttempted?: boolean;
   // Undefined after an uncertain POST. Null once known not to be live.
   writeLease?: z.infer<typeof directoryLeaseSchema> | null;
@@ -33,9 +38,38 @@ type Call = (
   body: unknown,
   access: AccessContext,
 ) => Promise<unknown>;
-export function selectedRoots(directories: DirectoryGrant[]) {
-  return [...new Set(directories.map(({ path }) => path))];
+export function selectedRoots(
+  directories: DirectoryGrant[],
+  taskRoots: string[] = [],
+) {
+  const roots = new Set(directories.map(({ path }) => path));
+  for (const root of taskRoots) roots.add(root);
+  if (roots.size > 8)
+    throw new DomainError(
+      "invalid",
+      "本次读写的文件夹超过 8 个（含设置中的目录），请减少后再发送。",
+    );
+  return [...roots];
 }
+
+// Plain paths, including paths from history, are references only. A private
+// proof accompanies each local folder in the exact order of the native drop.
+export function droppedRoots(
+  files: ExecutionFile[] | undefined,
+  proofs: string[] | undefined,
+) {
+  if (!proofs) return [];
+  const roots: string[] = [];
+  for (const file of files ?? []) {
+    if (file.kind !== "machine" || file.targetId !== "target-default")
+      throw new DomainError("forbidden", "本机文件夹仅供本机执行节点读写。");
+    if (isMachineDirectory(file)) roots.push(file.path.slice(0, -1));
+  }
+  if (roots.length !== proofs.length || new Set(roots).size !== roots.length)
+    throw new DomainError("invalid", "文件夹与授权不一致，请重新拖入。");
+  return roots;
+}
+
 export function requestRoots(request: Delivery["request"]) {
   const activation = request.activation as
     { write_roots?: unknown } | undefined;
@@ -60,7 +94,21 @@ function fromRuntime(raw: unknown, original: string[], id?: string) {
  * permission check. No history scan or periodic lease refresh on revoke. */
 export class DirectoryLeases<T extends Delivery> {
   private readonly bySelection = new Map<string, Set<T>>();
+  private readonly usedDrops = new Set<string>();
   private tail = Promise.resolve();
+
+  // Called once per recovered or newly admitted outbox row. Claim the whole
+  // batch synchronously; an idempotent retry uses the original row instead.
+  claimDrops(item: T) {
+    const proofs = item.taskDirectoryProofs;
+    if (!proofs) return;
+    if (proofs.some((proof) => this.usedDrops.has(proof)))
+      throw new DomainError(
+        "conflict",
+        "这个文件夹已经随其他任务发送，请重新拖入。",
+      );
+    for (const proof of proofs) this.usedDrops.add(proof);
+  }
   // Serialize only the final admission and removal, never tool execution,
   // uploads, or unrelated sends. A revoke cannot slip past an in-flight POST.
   async exclusive<R>(action: () => Promise<R>) {
