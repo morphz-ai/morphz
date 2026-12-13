@@ -790,6 +790,7 @@ impl Orchestrator {
         // contract so a Runtime restart cannot reshuffle otherwise identical
         // schemas and invalidate a resumable prefix-cache generation.
         let mut tool_definitions = registry.definitions();
+        tool_definitions.retain(|tool| tool.name != "fork_workspace");
         tool_definitions.sort_by(|left, right| left.name.cmp(&right.name));
         let observability = context_engine.observability();
         let orchestrator = Arc::new(Self {

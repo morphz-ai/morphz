@@ -559,9 +559,24 @@ pub(in crate::orchestrator::context) fn changed_frame_recall_documents(
         }
     }
     if current.relations != next.relations {
-        for relation in current.relations.iter().chain(&next.relations) {
-            affected.insert(relation.subject.clone());
-            affected.insert(relation.object.clone());
+        // A single edge change must not detach every connected document.
+        // Compare ordered postings per endpoint, including order-only edits.
+        fn edges(relations: &[ContextRelation]) -> HashMap<&str, Vec<&ContextRelation>> {
+            let mut result = HashMap::<&str, Vec<&ContextRelation>>::new();
+            for edge in relations {
+                result.entry(edge.subject.as_str()).or_default().push(edge);
+                if edge.object != edge.subject {
+                    result.entry(edge.object.as_str()).or_default().push(edge);
+                }
+            }
+            result
+        }
+        let before = edges(&current.relations);
+        let after = edges(&next.relations);
+        for &id in before.keys().chain(after.keys()) {
+            if before.get(id) != after.get(id) {
+                affected.insert(id.to_owned());
+            }
         }
     }
     affected

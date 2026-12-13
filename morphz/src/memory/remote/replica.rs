@@ -152,6 +152,7 @@ pub(super) struct Replica {
     pub store: Arc<SqliteStore>,
     _disk_guard: ReplicaDiskGuard,
     pub schema: String,
+    pub before_fork_schema: String,
     pub revision: u64,
     pub sequence: u64,
     pub generation: u64,
@@ -617,9 +618,14 @@ impl Replica {
             if name.starts_with("sqlite_") || kind == "shadow" {
                 continue;
             }
-            // This read-only readiness projection owns no rows. Its DDL is
-            // included in the schema hash below; all source tables are captured.
-            if kind == "view" && name == "activation_pending_approval_waits" {
+            // These read-only projections own no rows. Their DDL is included
+            // in the schema hash below; all source tables are journaled.
+            if kind == "view"
+                && matches!(
+                    name.as_str(),
+                    "activation_pending_approval_waits" | "contextdb_resolved_nodes"
+                )
+            {
                 continue;
             }
             if kind == "virtual" && name == "recall_documents_fts" {
@@ -658,6 +664,35 @@ impl Replica {
             sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version")
                 .fetch_all(pool)
                 .await?;
+        // Admit exactly the direct predecessor, not an arbitrary head that
+        // happens to lack migration markers. The v1 change is additive.
+        let mut fork_objects =
+            std::collections::HashSet::from(["idx_events_mind_tail", "contextdb_resolved_nodes"]);
+        for sql in crate::memory::cognitive_snapshot::SCHEMA
+            .iter()
+            .chain(crate::memory::cognitive_branch::SCHEMA)
+            .chain(crate::memory::fork_workspace::SCHEMA)
+            .chain(crate::context_db_fork::SCHEMA)
+            .chain(crate::memory::fork_recall::SCHEMA)
+        {
+            let name = sql
+                .split_once("IF NOT EXISTS ")
+                .and_then(|(_, tail)| tail.split([' ', '(', '\n']).next())
+                .ok_or("Unknown cognitive schema shape")?;
+            fork_objects.insert(name);
+        }
+        let prior_ddl = ddl
+            .iter()
+            .filter(|(_, name, _)| !fork_objects.contains(name.as_str()))
+            .collect::<Vec<_>>();
+        let prior_markers = migrations
+            .iter()
+            .filter(|m| !super::FORK_MIGRATIONS.contains(&m.as_str()))
+            .collect::<Vec<_>>();
+        let before_fork_schema = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(prior_ddl, prior_markers))?)
+        );
         let schema = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(ddl, migrations))?)
@@ -666,6 +701,7 @@ impl Replica {
             store,
             _disk_guard: disk_guard,
             schema,
+            before_fork_schema,
             revision: 0,
             sequence: 0,
             generation: 0,
@@ -1492,6 +1528,29 @@ mod tests {
         let source = Replica::create().await.unwrap();
         let snapshot = source.seed().await.unwrap();
         assert!(source.tables.iter().any(|table| table.name == "events"));
+        for name in [
+            "contextdb_forks",
+            "contextdb_fork_nodes",
+            "contextdb_fork_ranges",
+            "contextdb_fork_masks",
+            "cognitive_snapshots",
+            "cognitive_branches",
+            "cognitive_retention",
+            "cognitive_workspaces",
+            "cognitive_payloads",
+            "cognitive_material_terms",
+            "cognitive_branch_changes",
+            "cognitive_dispatches",
+        ] {
+            assert!(
+                source.tables.iter().any(|t| t.name == name),
+                "not journaled: {name}"
+            );
+        }
+        assert!(!source
+            .tables
+            .iter()
+            .any(|t| t.name == "contextdb_resolved_nodes"));
         assert!(source
             .tables
             .iter()

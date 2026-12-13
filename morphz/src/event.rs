@@ -157,6 +157,13 @@ impl DurableEventDeliveryQueue {
 /// changing it in only one layer would make the online Projection disagree
 /// with a full replay of persisted Events.
 pub fn is_context_observation(event: &Event) -> bool {
+    if event.topic == "context/fork_observation" {
+        return event.event_type == "cognitive_material"
+            && matches!(
+                event.actor.as_str(),
+                "Inherited-Material" | "Parent-Constructed-Material"
+            );
+    }
     if crate::session_io::response::is_annotations_event(event) {
         return false;
     }

@@ -3229,6 +3229,149 @@ impl CountingContextStore {
 
 #[async_trait::async_trait]
 impl crate::memory::ContextStore for CountingContextStore {
+    async fn cognitive_capture_head(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.cognitive_capture_head(scope).await
+    }
+    async fn commit_cognitive_snapshot(
+        &self,
+        prepared: &crate::memory::cognitive_snapshot::Prepared,
+    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.commit_cognitive_snapshot(prepared).await
+    }
+    async fn read_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        id: &str,
+    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.read_cognitive_snapshot(scope, id).await
+    }
+    async fn list_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        page: &crate::memory::cognitive_snapshot::Directory,
+    ) -> Result<crate::memory::cognitive_snapshot::Page, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.list_cognitive_snapshot(scope, page).await
+    }
+    async fn release_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.release_cognitive_snapshot(scope, id).await
+    }
+
+    async fn existing_cognitive_capture(
+        &self,
+        capture: &crate::memory::cognitive_snapshot::Capture,
+    ) -> Result<
+        Option<crate::memory::cognitive_snapshot::Receipt>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        self.inner.existing_cognitive_capture(capture).await
+    }
+
+    async fn commission_cognitive_branch(
+        &self,
+        request: &crate::memory::cognitive_branch::Commission,
+    ) -> Result<crate::memory::cognitive_branch::Handoff, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.commission_cognitive_branch(request).await
+    }
+    async fn cognitive_branch_policy(
+        &self,
+        context_id: &str,
+    ) -> Result<
+        Option<crate::memory::cognitive_branch::BranchPolicy>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        self.inner.cognitive_branch_policy(context_id).await
+    }
+
+    async fn cognitive_branch_materials(
+        &self,
+        context_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.cognitive_branch_materials(context_id, ids).await
+    }
+
+    async fn register_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        project: &crate::memory::fork_workspace::YaoProject,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.register_fork_project(scope, project).await
+    }
+    async fn revoke_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        handle: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.revoke_fork_project(scope, handle).await
+    }
+    async fn operate_fork_workspace(
+        &self,
+        call: &crate::memory::fork_workspace::WorkspaceCall,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.operate_fork_workspace(call).await
+    }
+
+    async fn seed_delegated_context(
+        &self,
+        request: &crate::memory::cognitive_branch::DelegationSeed,
+    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.seed_delegated_context(request).await
+    }
+
+    async fn audit_cognitive_branch(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        request: &crate::memory::cognitive_branch::AuditRequest,
+    ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.audit_cognitive_branch(scope, request).await
+    }
+
+    async fn end_branch_retention(
+        &self,
+        request: &crate::memory::cognitive_branch::EndRetention,
+    ) -> Result<
+        crate::memory::cognitive_branch::RetentionReceipt,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        self.inner.end_branch_retention(request).await
+    }
+
+    async fn page_branch_recall(
+        &self,
+        request: &crate::memory::RecallDocumentSearchRequest,
+        seek: Option<&crate::memory::cognitive_branch::BranchSeek>,
+    ) -> Result<
+        crate::memory::cognitive_branch::BranchMatches,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        self.inner.page_branch_recall(request, seek).await
+    }
+
+    async fn cognitive_dispatch_pending(
+        &self,
+        ctx: &str,
+        session: &str,
+        activation: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        self.inner
+            .cognitive_dispatch_pending(ctx, session, activation)
+            .await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,
@@ -3260,11 +3403,14 @@ impl crate::memory::ContextStore for CountingContextStore {
         self.inner.list_context_state_summaries(context_ids).await
     }
 
-    async fn get_latest_context_snapshot(
+    async fn get_context_snapshot_at_or_before(
         &self,
         context_id: &str,
+        revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, DynError> {
-        self.inner.get_latest_context_snapshot(context_id).await
+        self.inner
+            .get_context_snapshot_at_or_before(context_id, revision)
+            .await
     }
 
     async fn initialize_context_state(

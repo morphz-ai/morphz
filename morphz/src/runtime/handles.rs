@@ -16,6 +16,8 @@ impl SessionHandle {
         principal_id: &str,
     ) -> crate::session_io::IoResult<Event> {
         use crate::session_io::{AcceptedInput, IoError};
+        crate::memory::cognitive_branch::reject_external(&[&self.id])
+            .map_err(|_| IoError::new("forbidden", "Isolated Session"))?;
         let sdk = crate::sdk::MorphzSdk::new(self.runtime.clone());
         sdk.authorize_session(principal_id, &self.id)
             .await
@@ -300,6 +302,7 @@ impl SessionHandle {
             .get_session(&self.id)
             .await?
             .ok_or_else(|| format!("Session '{}' does not exist", self.id))?;
+        crate::memory::cognitive_branch::reject_external(&[&self.id, &session.context_id])?;
         if session.status == crate::memory::SessionStatus::Archived {
             return Err("an archived Session cannot receive new messages".into());
         }
@@ -1209,6 +1212,7 @@ impl SessionHandle {
         expected_result_event_id: impl Into<String>,
         retry_request_id: impl Into<String>,
     ) -> Result<DialogueTurnRetryReceipt, RuntimeError> {
+        crate::memory::cognitive_branch::reject_external(&[&self.id])?;
         let session = self
             .runtime
             .get_session(&self.id)

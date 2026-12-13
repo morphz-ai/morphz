@@ -102,6 +102,9 @@ impl DeliveryIngressStore for SqliteStore {
         event: &Event,
         dispatch_mode: MessageDispatchMode,
     ) -> Result<MessageClaim, Box<dyn std::error::Error + Send + Sync>> {
+        if crate::memory::cognitive_branch::restricted(session_id) {
+            return Err("Branch does not accept direct input".into());
+        }
         let mut routed_event = event.clone();
         routed_event.payload.insert(
             "dispatch_mode".to_string(),
@@ -611,6 +614,22 @@ impl DeliveryIngressStore for SqliteStore {
         &self,
         event: &Event,
     ) -> Result<SessionSignalClaim, Box<dyn std::error::Error + Send + Sync>> {
+        if [
+            "session_id",
+            "source_session_id",
+            "context_id",
+            "source_context_id",
+        ]
+        .iter()
+        .any(|key| {
+            event
+                .payload
+                .get(*key)
+                .and_then(|v| v.as_str())
+                .is_some_and(crate::memory::cognitive_branch::restricted)
+        }) {
+            return Err("Branch does not accept Session Signals".into());
+        }
         if event.event_type != TYPE_SESSION_SIGNAL || event.topic != "chat/session_signal" {
             return Err("Session Signal Event 类型或 topic 不正确".into());
         }

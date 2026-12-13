@@ -1161,6 +1161,8 @@ fn node_kind(event: &Event) -> &'static str {
         (_, "runtime/yao/outcome") => "outcome",
         (_, "runtime/trajectory/verifier_result") => "verification",
         (_, "runtime/trajectory/reward") => "reward",
+        (_, "runtime/cognitive_branch_committed") => "cognitive_fork",
+        (_, "runtime/cognitive_send_intent") => "cognitive_send_intent",
         (_, "chat/context_tx_committed") => "state_transaction",
         (_, topic) if topic.starts_with("objective/") => "objective_transition",
         ("agent_call", _) => "decision",
@@ -1778,6 +1780,8 @@ fn collect_bindings(event: &Event, bindings: &mut BTreeMap<String, BTreeSet<Stri
         ("harness_id", "harnesses"),
         ("model", "models"),
         ("target_id", "execution_targets"),
+        ("snapshot_id", "cognitive_snapshots"),
+        ("delegation_id", "delegations"),
     ] {
         if let Some(value) = event.payload.get(field).and_then(JsonValue::as_str) {
             bindings
@@ -2146,6 +2150,26 @@ fn redact_user_content(
     redacted_fields: &mut BTreeSet<String>,
 ) {
     if let Some(object) = value.as_object_mut() {
+        if event.topic == "chat/delegate" && object.contains_key("cognitive_fork") {
+            for field in ["task", "success_when", "cognitive_fork"] {
+                redact_slot(object, field, "payload", redacted_fields);
+            }
+        }
+        // Provider continuations and serialized function arguments can also
+        // contain the entire experiment, independently of chat/delegate.
+        if object
+            .get("tool_calls")
+            .is_some_and(|v| v.to_string().contains("initial_context"))
+        {
+            for field in ["tool_calls", "provider_continuation", "text", "content"] {
+                redact_slot(object, field, "payload", redacted_fields);
+            }
+        }
+        if object.get("tool_name").and_then(|v| v.as_str()) == Some("delegate") {
+            for field in ["arguments", "tool_arguments", "text"] {
+                redact_slot(object, field, "payload", redacted_fields);
+            }
+        }
         let is_user_origin = matches!(
             event.event_type.as_str(),
             "user_message" | "session_message"
@@ -2305,6 +2329,35 @@ mod tests {
             topic: topic.to_string(),
             payload,
         }
+    }
+
+    #[test]
+    fn cognitive_fork_export_keeps_commitments_not_experimental_content() {
+        let make = |id: &str, seq: u64, topic: &str, v: serde_json::Value| {
+            event(
+                id,
+                seq,
+                "runtime_control",
+                topic,
+                v.as_object().unwrap().clone(),
+            )
+        };
+        let fork = serde_json::json!({"initial_context":{"patch":[{"op":"append_observation","text":"SENSITIVE-EXPERIMENT"}]}});
+        let bundle=AgentTrajectoryExporter::export_events(
+            TrajectoryExportRequest{context_id:"origin".into(),..Default::default()},
+            vec![make("call",1,"chat/assistant_call",serde_json::json!({"context_id":"origin","tool_calls":[{"arguments":fork.to_string()}],"provider_continuation":fork})),
+                 make("request",2,"chat/delegate",serde_json::json!({"context_id":"origin","task":"SENSITIVE-EXPERIMENT","cognitive_fork":fork})),
+                 make("receipt",3,"runtime/cognitive_branch_committed",serde_json::json!({"context_id":"origin","source_event_id":"request","snapshot_id":"snap","delegation_id":"branch","receipt":{"initial_digest":"sha256:abcd"}}))]
+        ).unwrap();
+        assert!(bundle.verify().valid);
+        assert!(!serde_json::to_string(&bundle)
+            .unwrap()
+            .contains("SENSITIVE-EXPERIMENT"));
+        assert_eq!(bundle.bindings["cognitive_snapshots"], ["snap"]);
+        assert_eq!(
+            bundle.nodes[2].payload.as_ref().unwrap()["receipt"]["initial_digest"],
+            "sha256:abcd"
+        );
     }
 
     #[test]

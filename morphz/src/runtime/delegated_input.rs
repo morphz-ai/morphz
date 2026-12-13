@@ -13,6 +13,9 @@ impl MorphzRuntime {
         &self,
         initial: &ThreadInputSourceView,
     ) -> Result<Option<ThreadInputSource>, RuntimeError> {
+        if initial.thread.context_id.starts_with("fork-ctx-") {
+            return Ok(None);
+        }
         if !matches!(
             initial.source.as_ref(),
             Some(ThreadInputSource::Input { input_event, .. })
@@ -159,5 +162,63 @@ impl MorphzRuntime {
             view = parent;
         }
         Ok(None)
+    }
+}
+
+impl MorphzRuntime {
+    /// Trusted local Host only. The Agent receives an immutable handle, never a path.
+    pub async fn pin_yao_project(
+        &self,
+        session_id: &str,
+        project: &crate::memory::fork_workspace::YaoProject,
+    ) -> Result<String, RuntimeError> {
+        let scope = self.branch_owner(session_id).await?;
+        self.inner
+            .store
+            .register_fork_project(&scope, project)
+            .await
+    }
+    pub async fn revoke_yao_project(
+        &self,
+        session_id: &str,
+        handle: &str,
+    ) -> Result<(), RuntimeError> {
+        let scope = self.branch_owner(session_id).await?;
+        self.inner.store.revoke_fork_project(&scope, handle).await
+    }
+    /// Trusted Host retention decision. Repeat with the same delegation and
+    /// digest until the receipt says complete. No UI or model dispatch.
+    pub async fn end_branch_retention(
+        &self,
+        session_id: &str,
+        delegation_id: &str,
+        expected_initial_digest: &str,
+    ) -> Result<crate::memory::cognitive_branch::RetentionReceipt, RuntimeError> {
+        let owner = self.branch_owner(session_id).await?;
+        self.inner
+            .store
+            .end_branch_retention(&crate::memory::cognitive_branch::EndRetention {
+                owner,
+                delegation_id: delegation_id.into(),
+                expected_initial_digest: expected_initial_digest.into(),
+            })
+            .await
+    }
+    async fn branch_owner(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::memory::cognitive_snapshot::Scope, RuntimeError> {
+        let s = self
+            .get_session(session_id)
+            .await?
+            .ok_or("Project scope unavailable")?;
+        if s.agent_id != self.identity().agent_id || s.context_id.starts_with("fork-ctx-") {
+            return Err("Project scope unavailable".into());
+        }
+        Ok(crate::memory::cognitive_snapshot::Scope {
+            context_id: s.context_id,
+            session_id: session_id.into(),
+            principal_id: self.identity().principal_id.clone(),
+        })
     }
 }

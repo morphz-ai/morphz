@@ -441,6 +441,7 @@ fn encode_provenance(provenance: &FrameIdentityProvenance) -> SExpr {
                 atom(match provenance.state {
                     FrameProvenanceState::Unknown => "unknown",
                     FrameProvenanceState::Unattributed => "unattributed",
+                    FrameProvenanceState::ParentConstructed => "parent-constructed",
                     FrameProvenanceState::Attributed => "attributed",
                 }),
             ),
@@ -453,6 +454,7 @@ fn decode_provenance(expression: &SExpr) -> Result<FrameIdentityProvenance, Stri
     let state = match decode_atom(exact_field(fields, 4, "state")?, "provenance.state")?.as_str() {
         "unknown" => FrameProvenanceState::Unknown,
         "unattributed" => FrameProvenanceState::Unattributed,
+        "parent-constructed" => FrameProvenanceState::ParentConstructed,
         "attributed" => FrameProvenanceState::Attributed,
         other => return Err(format!("invalid Frame provenance state '{other}'")),
     };

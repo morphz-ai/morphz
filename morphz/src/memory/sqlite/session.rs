@@ -198,12 +198,18 @@ impl SessionDirectoryStore for SqliteStore {
         session_id: &str,
         principal_id: &str,
     ) -> Result<SessionPrincipalBinding, Box<dyn std::error::Error + Send + Sync>> {
+        if crate::memory::cognitive_branch::restricted(session_id) {
+            return Err("Branch cannot be rebound".into());
+        }
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         sqlx::query(
             r#"INSERT INTO session_principal_bindings
                (session_id, principal_id, bound_at, unbound_at)
                VALUES (?, ?, ?, NULL)
-               ON CONFLICT(session_id, principal_id) DO UPDATE SET unbound_at = NULL"#,
+               ON CONFLICT(session_id, principal_id) DO UPDATE SET
+                 bound_at = CASE WHEN session_principal_bindings.unbound_at IS NULL
+                                 THEN session_principal_bindings.bound_at ELSE excluded.bound_at END,
+                 unbound_at = NULL"#,
         )
         .bind(session_id)
         .bind(principal_id)
@@ -235,7 +241,7 @@ impl SessionDirectoryStore for SqliteStore {
                    SELECT 1 FROM session_principal_bindings AS active
                    WHERE active.session_id = s.id AND active.unbound_at IS NULL
                  )
-               ON CONFLICT(session_id, principal_id) DO UPDATE SET unbound_at = NULL
+               ON CONFLICT(session_id, principal_id) DO UPDATE SET bound_at = excluded.bound_at, unbound_at = NULL
                WHERE session_principal_bindings.unbound_at IS NOT NULL"#,
         )
         .bind(principal_id)
@@ -829,6 +835,9 @@ impl SessionDirectoryStore for SqliteStore {
         &self,
         session: NewSession,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        if crate::memory::cognitive_branch::restricted(&session.context_id) {
+            return Err("Branch cannot be mounted".into());
+        }
         crate::memory::product_page::validate_title(&session.title)?;
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let context = self
@@ -922,6 +931,9 @@ impl SessionDirectoryStore for SqliteStore {
         principal_id: &str,
         options: crate::memory::InitialSessionOptions,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        if crate::memory::cognitive_branch::restricted(&session.context_id) {
+            return Err("Branch cannot be mounted".into());
+        }
         let evaluation = options.evaluation;
         let context_sharing = options.context_sharing;
         crate::memory::product_page::validate_title(&session.title)?;
@@ -1664,7 +1676,8 @@ impl SessionProjectionStore for SqliteStore {
         }
         builder.push(") ORDER BY projection.event_sequence ASC");
         let rows = builder.build().fetch_all(&self.pool).await?;
-        rows.into_iter()
+        let mut events = rows
+            .into_iter()
             .map(|row| {
                 Ok(Event {
                     id: row.get("id"),
@@ -1676,7 +1689,10 @@ impl SessionProjectionStore for SqliteStore {
                     payload: serde_json::from_str(&row.get::<String, _>("payload"))?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
+        crate::memory::cognitive_branch::sqlite::expand_projections(&self.pool, &mut events)
+            .await?;
+        Ok(events)
     }
 
     async fn read_context_encoding_state_snapshot(
@@ -1727,7 +1743,7 @@ impl SessionProjectionStore for SqliteStore {
                                  'content_hash', node.content_hash,
                                  'subtree_hash', node.subtree_hash
                                ) AS node_value
-                               FROM contextdb_nodes node
+                               FROM contextdb_resolved_nodes node
                                WHERE node.context_id = context_db.context_id
                                ORDER BY node.parent_id, node.order_key, node.node_id
                              )),
@@ -1858,6 +1874,8 @@ impl SessionProjectionStore for SqliteStore {
                 "ContextStore encoding state snapshot omitted a non-matching state payload".into(),
             );
         }
+        crate::memory::cognitive_branch::sqlite::expand_projections(&self.pool, &mut events)
+            .await?;
         Ok(ContextEncodingStateSnapshot {
             context_state_head,
             context_state,

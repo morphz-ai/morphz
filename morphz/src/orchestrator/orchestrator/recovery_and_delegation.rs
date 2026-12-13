@@ -1554,6 +1554,10 @@ impl Orchestrator {
         let delegation_id = required_payload_str(event, "delegation_id")?.to_string();
         let parent_context_id = required_payload_str(event, "parent_context_id")?.to_string();
         let parent_session_id = required_payload_str(event, "parent_session_id")?.to_string();
+        crate::memory::cognitive_branch::reject_external(&[
+            &parent_context_id,
+            &parent_session_id,
+        ])?;
         let child_context_id = required_payload_str(event, "child_context_id")?.to_string();
         let child_session_id = required_payload_str(event, "child_session_id")?.to_string();
         let mut initiating_principal_id = event
@@ -1574,6 +1578,28 @@ impl Orchestrator {
             .session_store()
             .ok_or("delegate requires a persistent SessionStore")?;
         if let Some(existing) = session_store.get_delegation(&delegation_id).await? {
+            if existing.context_scope == "initial_context"
+                || event.payload.contains_key("cognitive_fork")
+            {
+                let request = self
+                    .store
+                    .query(QueryFilter {
+                        context_id: Some(existing.parent_context_id.clone()),
+                        session_id: Some(existing.parent_session_id.clone()),
+                        event_id: Some(event.id.clone()),
+                        top_k: Some(1),
+                        ..Default::default()
+                    })
+                    .await?
+                    .pop()
+                    .ok_or("Missing committed delegation request")?;
+                if request.actor != event.actor
+                    || request.topic != "chat/delegate"
+                    || request.payload != event.payload
+                {
+                    return Err("Cognitive command conflict".into());
+                }
+            }
             if existing.parent_context_id == parent_context_id
                 && existing.parent_session_id == parent_session_id
                 && existing.child_context_id == child_context_id
@@ -1760,6 +1786,78 @@ impl Orchestrator {
             )
             .into());
         }
+        if context_scope == "initial_context" || event.payload.contains_key("cognitive_fork") {
+            use crate::orchestrator::context::cognitive_fork::{DelegatePlan, Fork};
+            if context_scope != "initial_context"
+                || crate::memory::cognitive_branch::restricted(&parent_context_id)
+            {
+                return Err("Invalid cognitive delegation route".into());
+            }
+            let spec: Fork = serde_json::from_value(
+                event
+                    .payload
+                    .get("cognitive_fork")
+                    .ok_or("Missing fork plan")?
+                    .clone(),
+            )?;
+            crate::memory::fork_workspace::check(&spec.execution)?;
+            let principal =
+                initiating_principal_id.ok_or("Cognitive delegation requires a Principal")?;
+            let command = Fork::command_id(
+                &parent_context_id,
+                &parent_session_id,
+                &principal,
+                required_payload_str(event, "activation_id")?,
+                required_payload_str(event, "model_attempt_id")?,
+                required_payload_str(event, "fork_call_id")?,
+            )?;
+            if delegation_id != format!("delegation_{command}")
+                || event.id != format!("delegate_request_{command}")
+                || crate::memory::cognitive_branch::ids(&command, &spec.execution)
+                    != (child_context_id.clone(), child_session_id.clone())
+            {
+                return Err("Cognitive delegation identity mismatch".into());
+            }
+            let scope = crate::memory::cognitive_snapshot::Scope {
+                context_id: parent_context_id,
+                session_id: parent_session_id,
+                principal_id: principal,
+            };
+            let commission = self
+                .context_engine
+                .prepare_branch(DelegatePlan {
+                    parent_route: crate::memory::cognitive_branch::ParentFence {
+                        thread: required_payload_str(event, "thread_id")?.to_owned(),
+                        root: required_payload_str(event, "root_turn_id")?.to_owned(),
+                        activation: required_payload_str(event, "activation_id")?.to_owned(),
+                    },
+                    scope,
+                    context: spec.initial_context.ok_or("Missing cognitive selection")?,
+                    execution: spec.execution,
+                    command,
+                    task,
+                    success_when,
+                    model: model_selection.model,
+                    reasoning_effort: model_selection.reasoning_effort,
+                    mode: required_payload_str(event, "mode")?.to_owned(),
+                    active_limit,
+                })
+                .await?;
+            let handoff = self
+                .context_engine
+                .snapshot_store()?
+                .commission_cognitive_branch(&commission)
+                .await?;
+            self.register_session_context(&child_session_id, &child_context_id);
+            if let Some(audit) = handoff.audit {
+                self.bus.dispatch_persisted(audit).await?;
+            }
+            if let Some(start) = handoff.start {
+                self.store.committed_event_hint();
+                self.bus.dispatch_persisted_child_handoff(start).await?;
+            }
+            return Ok(());
+        }
         if !matches!(
             context_scope.as_str(),
             "current_session" | "mind_only" | "blank"
@@ -1869,18 +1967,14 @@ impl Orchestrator {
                 .broker
                 .set_session_sandbox_mode(&child.id, child.sandbox_mode);
         }
-        if let Some(projection) = session_projection.as_ref() {
+        if context_scope != "blank" {
             self.context_engine
-                .seed_context_from_mind_with_session_projection(
+                .seed_delegation(
+                    &delegation_id,
                     &parent_context_id,
-                    Some(projection.source_mind_version),
                     &child_context_id,
-                    projection,
+                    session_projection.as_ref(),
                 )
-                .await?;
-        } else if context_scope != "blank" {
-            self.context_engine
-                .seed_context_from_mind(&parent_context_id, None, &child_context_id)
                 .await?;
         }
         if let Some(principal_id) = &initiating_principal_id {
@@ -2097,6 +2191,21 @@ impl Orchestrator {
         let Some(session_store) = self.context_engine.session_store() else {
             return Ok(None);
         };
+        if let Some(policy) = self
+            .context_engine
+            .branch_policy(&delegation.child_context_id, &delegation.child_session_id)
+            .await?
+        {
+            return Ok(session_store
+                .get_thread_by_root(&policy.start_event_id)
+                .await?
+                .filter(|t| {
+                    t.agent_id == delegation.agent_id
+                        && t.context_id == policy.context_id
+                        && t.session_id == policy.session_id
+                        && t.root_turn_id == policy.start_event_id
+                }));
+        }
         let starts = self
             .store
             .query(QueryFilter {

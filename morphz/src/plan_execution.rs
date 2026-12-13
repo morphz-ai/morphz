@@ -250,6 +250,7 @@ impl PlanExecutionCoordinator {
         program: &Program,
         binding: PlanArtifactBinding,
     ) -> PlanExecutionResult<PlanExecutionRecord> {
+        crate::memory::cognitive_branch::reject_external(&[&route.context_id, &route.session_id])?;
         let id = deterministic_plan_execution_id(&route.activation_id, &route.tool_call_id)?;
         let mut machine = PlanMachine::new(program)?;
         machine.bind_runtime_environment(runtime_environment_value(&route, &binding, &id))?;
@@ -336,6 +337,10 @@ impl PlanExecutionCoordinator {
         };
 
         let advance: PlanExecutionResult<PlanDriveReceipt> = async {
+            crate::memory::cognitive_branch::reject_external(&[
+                &running.context_id,
+                &running.session_id,
+            ])?;
             let mut machine: PlanMachine = serde_json::from_value(running.state_json.clone())
                 .map_err(|error| {
                     format!(

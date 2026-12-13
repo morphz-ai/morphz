@@ -565,6 +565,8 @@ impl Tool for DelegateTool {
                         "enum": ["current_session", "mind_only", "blank"],
                         "default": "current_session"
                     },
+                    "initial_context": {"type":"object","description":"Replaces context_scope; requires execution. See context_snapshot help."},
+                    "execution": {"type":"object","description":"profile: normal, sealed or independent."},
                     "mode": {
                         "type": "string",
                         "enum": ["attached", "detached"],
@@ -580,7 +582,11 @@ impl Tool for DelegateTool {
         &self,
         arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        use crate::orchestrator::context::cognitive_fork::Fork;
         let mut args: DelegateArgs = serde_json::from_str(arguments)?;
+        let raw: serde_json::Value = serde_json::from_str(arguments)?;
+        let mut fork = Fork::parse(&raw)?;
+        let mut input_hash = None;
         let calling_model = CURRENT_CALLING_MODEL.try_with(Clone::clone).ok().flatten();
         args.model_selection.authorize_delegate(
             &self
@@ -610,10 +616,121 @@ impl Tool for DelegateTool {
         let parent_context_id = CURRENT_CONTEXT_ID
             .try_with(Clone::clone)
             .map_err(|_| "delegate is missing the current Context route")?;
-        let suffix = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+        if crate::memory::cognitive_branch::restricted(&parent_context_id)
+            || crate::memory::cognitive_branch::restricted(&parent_session_id)
+        {
+            return Err("Nested delegation unavailable".into());
+        }
+        let mut suffix = chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap_or(0)
+            .to_string();
+        if let Some(spec) = fork.as_mut() {
+            use crate::orchestrator::context::cognitive_fork::{InitialContext, Selection};
+            crate::memory::fork_workspace::check(&spec.execution)?;
+            let principal = CURRENT_PRINCIPAL_ID
+                .try_with(Clone::clone)?
+                .ok_or("Branch requires a Principal")?;
+            let route = CURRENT_CAUSAL_ROUTE
+                .try_with(Clone::clone)?
+                .ok_or("Missing delegation route")?;
+            let attempt = route
+                .model_attempt_id
+                .as_deref()
+                .ok_or("Missing model attempt")?;
+            let call = CURRENT_LOGICAL_CALL_ID.try_with(Clone::clone)?;
+            suffix = Fork::command_id(
+                &parent_context_id,
+                &parent_session_id,
+                &principal,
+                &route.activation_id,
+                attempt,
+                &call,
+            )?;
+            let engine = self
+                .evaluation_model_policy
+                .as_ref()
+                .ok_or("ISOLATION_UNAVAILABLE")?;
+            let scope = crate::memory::cognitive_snapshot::Scope {
+                context_id: parent_context_id.clone(),
+                session_id: parent_session_id.clone(),
+                principal_id: principal,
+            };
+            let digest = crate::memory::cognitive_snapshot::hash(b"fork-arguments-v1", &raw)?;
+            if let Some(prior) = engine
+                .find_event(&parent_context_id, &format!("delegate_request_{suffix}"))
+                .await?
+            {
+                let field = |name: &str| prior.payload.get(name).and_then(|v| v.as_str());
+                if prior.topic != "chat/delegate"
+                    || field("session_id") != Some(&parent_session_id)
+                    || field("principal_id") != Some(&scope.principal_id)
+                    || field("fork_arguments") != Some(&digest)
+                {
+                    return Err("Cognitive command conflict".into());
+                }
+                let request = crate::memory::cognitive_branch::AuditRequest {
+                    delegation_id: format!("delegation_{suffix}"),
+                    collection: crate::memory::cognitive_branch::AuditKind::Patch,
+                    limit: 1,
+                    cursor: None,
+                };
+                if engine
+                    .session_store()
+                    .ok_or("SessionStore unavailable")?
+                    .get_delegation(&request.delegation_id)
+                    .await?
+                    .is_some()
+                {
+                    let page = engine
+                        .snapshot_store()?
+                        .audit_cognitive_branch(&scope, &request)
+                        .await?;
+                    return Ok(serde_json::json!({"delegation_id":request.delegation_id,"status":page.status,
+                        "child_context_id":page.receipt.context_id,"child_session_id":page.receipt.session_id,
+                        "mode":args.mode,"resolved_model":page.receipt.model,"receipt":page.receipt}).to_string());
+                }
+                self.bus.dispatch_persisted(prior).await?;
+                return Ok(serde_json::json!({"delegation_id":request.delegation_id,"status":"queued","mode":args.mode}).to_string());
+            }
+            input_hash = Some(digest);
+            if spec.initial_context.is_none() {
+                let view = CURRENT_CONTEXT_VIEW_MANIFEST
+                    .try_with(Clone::clone)?
+                    .ok_or("Missing delegation View")?;
+                let snap = engine
+                    .capture_at_invocation(
+                        &scope,
+                        &view,
+                        &format!("implicit:{suffix}"),
+                        Some(format!("call_{attempt}")),
+                    )
+                    .await?;
+                let select = |all| {
+                    if all {
+                        Selection::All { exclude: vec![] }
+                    } else {
+                        Selection::Only { include: vec![] }
+                    }
+                };
+                spec.initial_context = Some(InitialContext {
+                    snapshot_id: snap.snapshot_id,
+                    mind: select(args.context_scope != "blank"),
+                    inbox: select(args.context_scope == "current_session"),
+                    patch: vec![],
+                });
+            }
+            args.context_scope = "initial_context".into();
+        }
         let delegation_id = format!("delegation_{suffix}");
-        let child_context_id = format!("delegate-context-{suffix}");
-        let child_session_id = format!("delegate-session-{suffix}");
+        let (child_context_id, child_session_id) = if let Some(spec) = fork.as_ref() {
+            crate::memory::cognitive_branch::ids(&suffix, &spec.execution)
+        } else {
+            (
+                format!("delegate-context-{suffix}"),
+                format!("delegate-session-{suffix}"),
+            )
+        };
         let mut payload = vec![
             (
                 "model_alias".to_string(),
@@ -684,6 +801,14 @@ impl Tool for DelegateTool {
             payload.insert("principal_id".to_string(), serde_json::json!(principal_id));
         }
         extend_causal_route(&mut payload, causal_route.as_ref());
+        if let Some(spec) = fork {
+            payload.insert("fork_arguments".into(), serde_json::json!(input_hash));
+            payload.insert("cognitive_fork".into(), serde_json::to_value(spec)?);
+            payload.insert(
+                "fork_call_id".into(),
+                serde_json::json!(CURRENT_LOGICAL_CALL_ID.try_with(Clone::clone)?),
+            );
+        }
         self.bus
             .publish(Event::new(
                 format!("delegate_request_{suffix}"),

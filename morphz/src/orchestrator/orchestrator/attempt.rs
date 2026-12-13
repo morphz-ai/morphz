@@ -939,6 +939,13 @@ impl Orchestrator {
             None,
         );
         let context_id = activation.context_id.clone();
+        let branch=self.context_engine.branch_policy(&context_id,session_id).await?;
+        if let Some(p)=branch.as_ref().filter(|_|crate::memory::cognitive_branch::restricted(&context_id)){
+            if p.start_event_id!=activation.root_turn_id||activation.initiating_principal_id.as_deref()!=Some(&p.principal_id){
+                return Err("Isolated branch Activation route changed".into());
+            }
+        }
+        let fork_genesis=branch.as_ref().is_some_and(|p|p.start_event_id==activation.trigger_event_id);
         // Tool protocol state is activation-local, not a second Context. Read
         // the latest Mind first, then build only the one-shot Provider envelope
         // for the tool batch that triggered this Activation. Earlier settled
@@ -959,7 +966,7 @@ impl Orchestrator {
         // Preserve the full current Observation projection for the optional
         // ContextDelta encoder before the ordinary one-shot continuation path
         // excludes the same outputs from the canonical Context message.
-        let delta_requested = self.client
+        let delta_requested = !fork_genesis && self.client
             .prefers_structured_delta_cache_transport(Some(&activation_model_alias));
         let prompt_cache_context_observations = if delta_requested {
             context.observations.clone()
@@ -1194,6 +1201,11 @@ impl Orchestrator {
         // overlay so conditional protocol cards (such as yao::LANGUAGE_CARD when `eval` is absent)
         // stay consistent with offered capabilities.
         let mut stable_work_tools = self.tool_definitions.clone();
+        if branch.as_ref().is_some_and(|p|p.allows_tool("fork_workspace")){
+            let tool=self.registry.get("fork_workspace").ok_or("ISOLATION_UNAVAILABLE")?.definition();
+            let position=stable_work_tools.partition_point(|other|other.name<tool.name);
+            stable_work_tools.insert(position,tool);
+        }
         crate::model_selection::project_model_choices(
             &mut stable_work_tools, &self.context_engine.agent_allowed_evaluation_models(), &activation_model_alias,
         );
@@ -1226,7 +1238,14 @@ impl Orchestrator {
             }
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
-        let stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        let mut stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        if let Some(policy)=branch.as_ref(){
+            if let Some(offline)=stable_work_tools.iter().find(|t|t.name=="fork_workspace"){
+                stable_chat_tools.push(offline.clone());
+            }
+            stable_work_tools.retain(|tool|policy.allows_tool(&tool.name));
+            stable_chat_tools.retain(|tool|policy.allows_tool(&tool.name));
+        }
         let (mut active_posture, posture_reason) = self.determine_initial_posture(
             session_id,
             prompt_mode,
@@ -1326,6 +1345,16 @@ impl Orchestrator {
                 measurement_overlay,
             )
             .await?;
+        if fork_genesis {
+            let limit=context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve);
+            if context.pressure.level=="critical"||context.pressure.estimated_tokens>=limit
+                ||prompt_measurement.as_ref().is_some_and(|m|m.tokens>=limit){
+                return Err("INPUT_TOO_LARGE: initial Context must fit without maintenance".into());
+            }
+            if safety_refusal_recovery_active{
+                return Err("INPUT_CHANGED: initial Context cannot be replaced".into());
+            }
+        }
         let critical_context_tx_available = critical_maintenance_transaction_available(
             context.turn_budget.context_transactions_used,
         );
@@ -1613,7 +1642,7 @@ impl Orchestrator {
         // another mounted entry point. The participant results wake a
         // successor Activation, which performs the local synthesis exactly
         // once.
-        if activation.trigger_event_id == activation.root_turn_id {
+        if branch.is_none() && activation.trigger_event_id == activation.root_turn_id {
             let root = root_event.as_ref().ok_or_else(|| {
                 format!(
                     "required coordination is missing root request Event '{}'",
@@ -2235,6 +2264,18 @@ impl Orchestrator {
                 None,
             );
             let mut restored_full = false;
+            if branch.is_some() && request_index==0 && self.context_engine.snapshot_store()?
+                .cognitive_dispatch_pending(&context_id,session_id,&activation.id).await? {
+                self.record_model_attempt_terminal_state(session_id,&model_attempt_id,"outcome_unknown",
+                    Some("FORK_OUTCOME_UNKNOWN")).await?;
+                return Box::pin(self.publish_runtime_failure(
+                    session_id,&model_attempt_id,"fork_outcome_unknown",
+                    &ModelFailure::new(ModelFailureKind::IncompleteResponse,
+                        "FORK_OUTCOME_UNKNOWN: earlier dispatch has no durable result; not resending"),
+                    context.parent_session_id.as_deref(),
+                    FailedModelRequest {configuration_snapshot:None,provider_resource_snapshot:None,policy:&request_policy},
+                )).await;
+            }
             let model_choices_changed = crate::model_selection::project_model_choices(
                 &mut tools, &self.context_engine.agent_allowed_evaluation_models(), &request_policy.model_alias,
             );
@@ -2506,6 +2547,20 @@ impl Orchestrator {
                 )
                 .await;
             if let Err(error) = &completion {
+                if branch.is_some() && !error.is_runtime_failure() && matches!(error.failure().kind,
+                    ModelFailureKind::TransientNetwork | ModelFailureKind::FirstByteTimeout |
+                    ModelFailureKind::StreamStalled | ModelFailureKind::HardDeadlineExceeded |
+                    ModelFailureKind::StreamIdleTimeout | ModelFailureKind::Unknown) {
+                    self.record_model_attempt_terminal_state(session_id,&model_attempt_id,"outcome_unknown",
+                        Some("FORK_OUTCOME_UNKNOWN")).await?;
+                    return Box::pin(self.publish_runtime_failure(
+                        session_id,&model_attempt_id,"fork_outcome_unknown",
+                        &ModelFailure::new(ModelFailureKind::IncompleteResponse,
+                            "FORK_OUTCOME_UNKNOWN: transport ended without a confirmed response; not resending"),
+                        context.parent_session_id.as_deref(),
+                        FailedModelRequest::from_completion(error,&request_policy),
+                    )).await;
+                }
                 // A resumable Provider boundary may have already streamed
                 // public text even though it did not return a full Response.
                 if !error.is_runtime_failure() && !error.partial_text.is_empty() {
@@ -2676,6 +2731,20 @@ impl Orchestrator {
                     )
                     .await?;
 
+                    // A provider-side limit discovered after local preflight
+                    // must not silently turn a pinned experiment into a slice.
+                    if fork_genesis {
+                        return Box::pin(self.publish_runtime_failure(
+                            session_id,
+                            &model_attempt_id,
+                            "fork_initial_input",
+                            &ModelFailure::new(ModelFailureKind::InvalidModelOrRequest,
+                                "INPUT_TOO_LARGE: provider rejected the fixed initial Context"),
+                            context.parent_session_id.as_deref(),
+                            FailedModelRequest::from_completion(&error, &request_policy),
+                        )).await;
+                    }
+
                     let gate = self
                         .context_maintenance_gates
                         .entry(context_id.clone())
@@ -2806,6 +2875,9 @@ impl Orchestrator {
                     );
                     restrict_tools_to_scope(&mut recovery_allowed_tools, plan_infer_tools.as_ref());
                     recovery_allowed_tools.push(no_reply_tool_definition());
+                    if let Some(policy)=branch.as_ref(){
+                        recovery_allowed_tools.retain(|tool|policy.allows_tool(&tool.name));
+                    }
                     if schedule_receipt {
                         recovery_allowed_tools.retain(|tool| tool.name == NO_REPLY_TOOL_NAME || tool.name == "deliver_message");
                     }
@@ -2968,7 +3040,7 @@ impl Orchestrator {
                     )
                     .await?;
                     safety_refusal_retries = safety_refusal_retries.saturating_add(1);
-                    if safety_refusal_retries > MAX_SAFETY_REFUSAL_RECOVERY_RETRIES {
+                    if fork_genesis || safety_refusal_retries > MAX_SAFETY_REFUSAL_RECOVERY_RETRIES {
                         return Box::pin(self.publish_runtime_failure(
                             session_id,
                             &model_attempt_id,
