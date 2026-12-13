@@ -110,6 +110,7 @@ pub(crate) enum Network {
 pub(crate) struct Inherited {
     pub id: String,
     pub sequence: u64,
+    pub content_digest: String,
     pub protected: bool,
 }
 
@@ -429,6 +430,12 @@ impl ContextEngine {
                     .remove(&obs.id)
                     .ok_or("Missing snapshot observation")?;
                 if event.sequence != Some(obs.sequence)
+                    || crate::memory::cognitive_snapshot::observation_version(
+                        &event.actor,
+                        &event.event_type,
+                        &event.topic,
+                        &event.payload,
+                    )? != obs.content_digest
                     || event_session(&event) != Some(plan.scope.session_id.as_str())
                     || !is_observation(&event)
                     || event.topic == "context/fork_observation"
@@ -568,10 +575,12 @@ impl ContextEngine {
                 Member::Observation {
                     id,
                     sequence,
+                    content_digest,
                     protected,
                 } => Ok(Inherited {
                     id,
                     sequence,
+                    content_digest,
                     protected,
                 }),
                 _ => Err("Unexpected snapshot member"),

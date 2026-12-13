@@ -334,8 +334,8 @@ const PG_SESSION:&str="INSERT INTO sessions(id,agent_id,context_id,title,status,
     SELECT $1,agent_id,$2,'Sub Agent','active',$3,$3,$3,$4,$5,permission_mode,sandbox_mode,
         CASE WHEN $6='normal' THEN default_target_id ELSE NULL END,'active',0,'delegation_projection' FROM sessions WHERE id=$7";
 
-const BODY: &str = "__morphz_projected_payload_v1";
-const PROJECTION_ROUTE: &[&str] = &[
+pub(super) const BODY: &str = "__morphz_projected_payload_v1";
+pub(super) const PROJECTION_ROUTE: &[&str] = &[
     "context_id",
     "session_id",
     "source_context_id",

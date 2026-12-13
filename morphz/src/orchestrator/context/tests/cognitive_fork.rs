@@ -1152,3 +1152,44 @@ async fn branch_keywords_continue_past_equal_versions_and_reject_stale_views(
     assert!(engine.search_recall(query).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn snapshot_detects_changed_observation_at_the_same_locator() -> Result<(), DynError> {
+    use crate::orchestrator::context::cognitive_fork::DelegatePlan;
+    let (_dir, store, engine) = fixture().await;
+    let original = branch_request(&store, &engine).await;
+    sqlx::query("UPDATE events SET payload=json_set(payload,'$.text','EDITED') WHERE id='one'")
+        .execute(store.pool())
+        .await?;
+    let make = |context| DelegatePlan {
+        parent_root: None,
+        scope: original.pinned.owner.clone(),
+        context,
+        execution: Execution::Sealed {},
+        task: "K".into(),
+        success_when: None,
+        model: None,
+        reasoning_effort: None,
+        mode: "attached".into(),
+        command: "d".repeat(64),
+        active_limit: 8,
+    };
+    let err = engine
+        .prepare_branch(make(original.plan.clone()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("observation version"), "{err}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_branches")
+            .fetch_one(store.pool())
+            .await?,
+        0
+    );
+    let mut without = original.plan.clone();
+    without.inbox = Selection::Only { include: vec![] };
+    let request = engine.prepare_branch(make(without)).await?;
+    assert!(request.state.frames[0].sources.is_empty());
+    assert_eq!(request.observations.len(), 1);
+    assert_eq!(request.observations[0].text, "constructed");
+    Ok(())
+}

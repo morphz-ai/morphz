@@ -88,6 +88,7 @@ pub enum Member {
     Observation {
         id: String,
         sequence: u64,
+        content_digest: String,
         protected: bool,
     },
 }
@@ -116,6 +117,8 @@ pub struct Prepared {
 }
 
 pub(crate) const SCHEMA:&[&str]=&[
+"CREATE TABLE IF NOT EXISTS cognitive_observation_versions (
+    event_id TEXT PRIMARY KEY,digest TEXT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS cognitive_snapshots (
     id TEXT PRIMARY KEY, context_id TEXT NOT NULL, session_id TEXT NOT NULL,
     principal_id TEXT NOT NULL, agent_id TEXT NOT NULL, bound_at TEXT NOT NULL,
@@ -219,17 +222,19 @@ const READ:&str="SELECT x.receipt,x.request_hash,x.released,x.expires_at,x.diges
  WHERE x.context_id=$1 AND x.session_id=$2 AND x.principal_id=$3 AND b.unbound_at IS NULL
  AND s.status='active' AND a.status='active' AND c.status='active'";
 
-const SQLITE_INBOX:&str="SELECT p.event_sequence,p.event_id,
+const SQLITE_INBOX:&str="SELECT p.event_sequence,p.event_id,v.digest AS content_digest,
  CASE WHEN e.id IS NOT NULL AND e.rowid=p.event_sequence AND p.event_sequence<=$3 THEN 1 ELSE 0 END AS valid
  FROM session_projections p INDEXED BY idx_session_projections_context_session_sequence
  LEFT JOIN events e ON e.id=p.event_id AND e.context_id=p.context_id AND e.session_id=p.session_id
+ LEFT JOIN cognitive_observation_versions v ON v.event_id=p.event_id
  WHERE p.context_id=$1 AND p.session_id=$2
  AND NOT COALESCE(e.id=$5 AND e.topic='chat/assistant_call' AND p.event_sequence>$3,0)
  ORDER BY p.event_sequence LIMIT $4";
-const PG_INBOX:&str="SELECT p.event_sequence,p.event_id,
+const PG_INBOX:&str="SELECT p.event_sequence,p.event_id,v.digest AS content_digest,
  CASE WHEN e.id IS NOT NULL AND e.sequence=p.event_sequence AND p.event_sequence<=$3
  AND pg_visible_in_snapshot(e.append_xid,CAST($5 AS pg_snapshot)) THEN 1 ELSE 0 END AS valid
  FROM session_projections p LEFT JOIN events e ON e.id=p.event_id AND e.context_id=p.context_id AND e.session_id=p.session_id
+ LEFT JOIN cognitive_observation_versions v ON v.event_id=p.event_id
  WHERE p.context_id=$1 AND p.session_id=$2
  AND NOT COALESCE(e.id=$6 AND e.topic='chat/assistant_call' AND p.event_sequence>$3,false)
  ORDER BY p.event_sequence LIMIT $4";
@@ -268,6 +273,36 @@ pub(crate) fn manifest_key(
     )
 }
 
+// A projection may be stored as a compact pointer. Compare that pointer
+// with the same content-derived identity after ordinary Event expansion.
+pub(crate) fn observation_version(
+    actor: &str,
+    kind: &str,
+    topic: &str,
+    payload: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, Error> {
+    use super::cognitive_branch::{BODY, PROJECTION_ROUTE};
+    let mut attrs = payload.clone();
+    if actor == "System-ContextProjection"
+        && topic == "context/projected_observation"
+        && !attrs.contains_key(BODY)
+    {
+        if let Some(origin) = payload.get("source_context_id") {
+            let body = attrs
+                .iter()
+                .filter(|(k, _)| !PROJECTION_ROUTE.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<serde_json::Map<_, _>>();
+            attrs.retain(|k, _| PROJECTION_ROUTE.contains(&k.as_str()));
+            attrs.insert(
+                BODY.into(),
+                serde_json::json!(hash(b"session-projection-v1", &(origin, &body))?),
+            );
+        }
+    }
+    hash(b"observation-v1", &(actor, kind, topic, attrs))
+}
+
 fn identity(member: &Member) -> String {
     match member {
         Member::Frame { id, .. } | Member::Observation { id, .. } => id.clone(),
@@ -283,6 +318,62 @@ macro_rules! backend {
             use super::*;
             type Pool = sqlx::Pool<$db>;
             type Tx<'a>=sqlx::Transaction<'a,$db>;
+            async fn observation_versions(
+                tx: &mut Tx<'_>,
+                scope: &Scope,
+                ids: &[String],
+            ) -> Result<std::collections::HashMap<String, String>, Error> {
+                let mut left = 64 * 1024 * 1024i64;
+                let mut versions = std::collections::HashMap::new();
+                for chunk in ids.chunks(4) {
+                    let length = if $bind_visibility {
+                        "octet_length(CAST(payload AS TEXT))"
+                    } else {
+                        "length(CAST(payload AS blob))"
+                    };
+                    let mut sql = sqlx::QueryBuilder::<$db>::new("SELECT id,actor,type,topic,CASE WHEN ");
+                    sql.push(length).push(" <= 16777216 THEN CAST(payload AS TEXT) END AS payload FROM events WHERE context_id=").push_bind(&scope.context_id).push(" AND session_id=").push_bind(&scope.session_id).push(" AND id IN (");
+                    let mut list = sql.separated(",");
+                    for id in chunk {
+                        list.push_bind(id);
+                    }
+                    sql.push(") LIMIT 4");
+                    let mut values = vec![];
+                    for row in sql.build().fetch_all(&mut **tx).await? {
+                        let id = row.try_get::<String, _>("id")?;
+                        let payload = row
+                            .try_get::<Option<String>, _>("payload")?
+                            .ok_or("Snapshot observation too large")?;
+                        left = left
+                            .checked_sub(payload.len() as i64)
+                            .filter(|x| *x >= 0)
+                            .ok_or("Snapshot observation budget exceeded")?;
+                        let digest = observation_version(
+                            &row.try_get::<String, _>("actor")?,
+                            &row.try_get::<String, _>("type")?,
+                            &row.try_get::<String, _>("topic")?,
+                            &serde_json::from_str(&payload)?,
+                        )?;
+                        versions.insert(id.clone(), digest.clone());
+                        values.push((id, digest));
+                    }
+                    if values.len() != chunk.len() {
+                        return Err("Snapshot observation missing".into());
+                    }
+                    let mut put = sqlx::QueryBuilder::<$db>::new(
+                        "INSERT INTO cognitive_observation_versions(event_id,digest) ",
+                    );
+                    put.push_values(&values, |mut row, (id, digest)| {
+                        row.push_bind(id).push_bind(digest);
+                    });
+                    put.push(" ON CONFLICT(event_id) DO NOTHING")
+                        .build()
+                        .execute(&mut **tx)
+                        .await?;
+                }
+                Ok(versions)
+            }
+
             async fn authority(tx:&mut Tx<'_>,scope:&Scope,locked:bool)->Result<(String,String,ContextStateHead,u64),Error>{
                 let statement=if locked {format!("{}{}",AUTH,$lock)} else {AUTH.to_string()};
                 let row=sqlx::query(&statement).bind(&scope.context_id).bind(&scope.session_id).bind(&scope.principal_id)
@@ -467,6 +558,14 @@ macro_rules! backend {
                 }
                 let rows=query.bind(input.invoking_event.as_deref()).fetch_all(&mut *tx).await?;
                 if rows.len()>remaining {return Err("Cognitive snapshot exceeds member budget".into());}
+                let mut missing=Vec::new();
+                for row in &rows {
+                    if row.try_get::<i32,_>("valid")?!=1{return Err("VIEW_CHANGED".into())}
+                    if row.try_get::<Option<String>,_>("content_digest")?.is_none(){
+                        missing.push(row.try_get::<String,_>("event_id")?);
+                    }
+                }
+                let mut digests=observation_versions(&mut tx,scope,&missing).await?;
                 let mut inbox=Vec::with_capacity(rows.len());
                 let mut previous=0;
                 for row in rows {
@@ -476,7 +575,8 @@ macro_rules! backend {
                         return Err("VIEW_CHANGED".into());
                     }
                     previous=sequence;
-                    inbox.push(Member::Observation{protected:prepared.protected.contains(&id),id,sequence});
+                    let content_digest=row.try_get::<Option<String>,_>("content_digest")?.or_else(||digests.remove(&id)).ok_or("Snapshot observation version missing")?;
+                    inbox.push(Member::Observation{protected:prepared.protected.contains(&id),id,sequence,content_digest});
                 }
                 let digest=manifest_key(&head,&scope.session_id,&prepared.frames,&prepared.relations,&inbox)?;
 

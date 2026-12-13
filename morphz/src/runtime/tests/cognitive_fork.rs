@@ -7,10 +7,12 @@ use crate::orchestrator::context::ContextViewManifest;
 
 #[derive(Default)]
 struct Probe {
+    wire: Option<String>,
+    sent: std::sync::atomic::AtomicUsize,
     requests: std::sync::Mutex<Vec<(String, Vec<String>)>>,
     snapshot: std::sync::OnceLock<String>,
     project: std::sync::OnceLock<String>,
-    edit: std::sync::atomic::AtomicUsize,
+    edits: std::sync::Mutex<std::collections::BTreeMap<String, (usize, Vec<String>)>>,
     arrived: tokio::sync::Notify,
     at_first: tokio::sync::Notify,
     resume: tokio::sync::Notify,
@@ -62,7 +64,7 @@ impl Client for Probe {
                 calls.push(ToolCallRepr{id:format!("trial_{index}"),r#type:"function".into(),func_name:"delegate".into(),
                     arguments:json!({"task":"identical-K-matter","success_when":"HIDDEN-SCORING-KEY","mode":"detached",
                         "execution":execution,"initial_context":input}).to_string()});
-                if self.project.get().is_some() {
+                if self.project.get().is_some() && index == 1 {
                     break;
                 }
             }
@@ -71,18 +73,68 @@ impl Client for Probe {
                 tool_calls: calls,
             });
         }
+        // Detached results can wake the parent before the last child
+        // finishes. Only forward authenticated branch requests to the probe.
+        let Some(branch_request) = crate::llm::FORK_REQUEST
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+        else {
+            return Ok(text_response("Parent receipt accepted"));
+        };
+        if let Some(url) = &self.wire {
+            let model = branch_request.physical_model.clone();
+            let client = crate::provider::ProtocolClient::new(
+                &crate::config::ProviderConfig {
+                    protocol: crate::config::ModelProtocol::OpenaiChat,
+                    base_url: url.clone(),
+                    ..Default::default()
+                },
+                model,
+                None,
+                &crate::config::LlmConfig {
+                    max_retries: 1,
+                    initial_backoff_secs: 0,
+                    ..Default::default()
+                },
+            )?;
+            let result = if body.contains("E-PINNED-OBSERVATION") {
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                client
+                    .create_completion_measured_stream(messages, tools, None, tx)
+                    .await?
+            } else {
+                client.create_completion(messages, tools).await?
+            };
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.arrived.notify_one();
+            return Ok(result);
+        }
         if self.project.get().is_some() && !names.iter().any(|n| n == "delegate") {
             assert!(names.iter().any(|n| n == "fork_workspace"), "{names:?}");
-            let i = self.edit.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let ctx = branch_request.context.clone();
+            let (branch, i) = {
+                let mut runs = self.edits.lock().unwrap();
+                let index = runs.len();
+                let (branch, run) = runs.entry(ctx).or_insert_with(|| (index, vec![]));
+                run.push(body.clone());
+                (*branch, run.len() - 1)
+            };
+            self.arrived.notify_one();
+            let source = if branch == 0 {
+                "(eval (add input 7))"
+            } else {
+                "(eval (add 7 input))"
+            };
             let op = match i {
                 0 => json!({"op":"read","path":"main.yao"}),
                 1 => {
-                    json!({"op":"write","path":"main.yao","expected_revision":0,"text":"(eval (add input 7))"})
+                    json!({"op":"write","path":"main.yao","expected_revision":0,"text":source})
                 }
                 2 => json!({"op":"compile"}),
                 3 => json!({"op":"test"}),
                 4 => json!({"op":"patch"}),
-                _ => return Ok(text_response("done")),
+                _ => return Ok(text_response(&format!("Patch: {source}"))),
             };
             return Ok(Response {
                 content: String::new(),
@@ -129,7 +181,34 @@ async fn independent_node_via_delegate_and_model_tools() -> Result<(), RuntimeEr
 
 async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError> {
     let database = TempSqliteDb::new()?;
+    let incoming = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let mut wire = None;
+    let mut server = None;
+    if !multi && !independent {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        wire = Some(format!("http://{}", listener.local_addr()?));
+        let received = incoming.clone();
+        let handler = move |Json(body): Json<serde_json::Value>| {
+            let received = received.clone();
+            async move {
+                use axum::response::IntoResponse;
+                let stream = body["stream"].as_bool().unwrap_or_default();
+                received.lock().unwrap().push(body);
+                if stream {
+                    ([("content-type","text/event-stream")],"data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\",\"index\":0}]}\n\ndata: [DONE]\n\n").into_response()
+                } else {
+                    Json(json!({"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]})).into_response()
+                }
+            }
+        };
+        let app = Router::new().route("/chat/completions", post(handler));
+        server = Some(tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap()
+        }));
+    }
     let probe = Arc::new(Probe {
+        wire,
         multi,
         ..Default::default()
     });
@@ -283,6 +362,28 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
     let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
         loop {
             let notified = probe.arrived.notified();
+            if probe.wire.is_some() {
+                if probe.sent.load(std::sync::atomic::Ordering::SeqCst) >= 4 {
+                    break;
+                }
+                notified.await;
+                continue;
+            }
+            if independent {
+                if probe
+                    .edits
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|(_, v)| v.len() >= 6)
+                    .count()
+                    == 2
+                {
+                    break;
+                }
+                notified.await;
+                continue;
+            }
             if probe
                 .requests
                 .lock()
@@ -292,13 +393,7 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
                     body.contains("identical-K-matter") && !names.iter().any(|t| t == "delegate")
                 })
                 .count()
-                >= if independent {
-                    6
-                } else if multi {
-                    5
-                } else {
-                    4
-                }
+                >= if multi { 5 } else { 4 }
             {
                 break;
             }
@@ -330,52 +425,95 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
         );
     }
     if independent {
-        let calls = probe.requests.lock().unwrap();
-        let bodies = calls
-            .iter()
-            .filter(|(_, names)| names.iter().any(|n| n == "fork_workspace"))
-            .map(|(body, _)| body.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(bodies.len(), 6);
-        for marker in [
-            "handmade-one",
-            "handmade-two",
-            "supports",
-            "project-input-constructed",
-            "parent-constructed",
-        ] {
-            assert!(bodies[0].contains(marker), "missing {marker}");
-        }
-        for secret in [
-            "E-PINNED-OBSERVATION",
-            "F-PINNED-COGNITION",
-            "HIDDEN-SCORING-KEY",
-            "add_frame",
-            "append_observation",
-        ] {
-            assert!(!bodies[0].contains(secret), "leaked {secret}");
-        }
-        for (i, marker) in [
-            (1, "add input 3"),
-            (2, "revision"),
-            (3, "compiled"),
-            (4, "failed"),
-            (5, "replace_with"),
-        ] {
-            assert!(
-                bodies[i].contains(marker),
-                "missing {marker} at {i}: {:?}",
-                bodies[i]
-                    .chars()
-                    .rev()
-                    .take(750)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect::<String>()
-            );
+        let runs = probe.edits.lock().unwrap();
+        assert_eq!(runs.len(), 2);
+        for (branch, bodies) in runs.values() {
+            let mut markers = ["add input 7", "add 7 input"];
+            markers.rotate_left(*branch);
+            assert!(!bodies.iter().any(|b| b.contains(markers[1])));
+            assert!(bodies[5].contains(markers[0]));
+            assert_eq!(bodies.len(), 6);
+            for marker in [
+                "handmade-one",
+                "handmade-two",
+                "supports",
+                "project-input-constructed",
+                "parent-constructed",
+            ] {
+                assert!(bodies[0].contains(marker), "missing {marker}");
+            }
+            for secret in [
+                "E-PINNED-OBSERVATION",
+                "F-PINNED-COGNITION",
+                "HIDDEN-SCORING-KEY",
+                "add_frame",
+                "append_observation",
+            ] {
+                assert!(!bodies[0].contains(secret), "leaked {secret}");
+            }
+            for (i, marker) in [
+                (1, "add input 3"),
+                (2, "revision"),
+                (3, "compiled"),
+                (4, "failed"),
+                (5, "replace_with"),
+            ] {
+                assert!(
+                    bodies[i].contains(marker),
+                    "missing {marker} at {i}: {:?}",
+                    bodies[i]
+                        .chars()
+                        .rev()
+                        .take(750)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect::<String>()
+                );
+            }
         }
         return Ok(());
+    }
+    if let Some(server) = server {
+        server.abort();
+        let events = runtime
+            .query_events(crate::memory::QueryFilter {
+                topics: vec!["runtime/cognitive_send_intent".into()],
+                latest_k: Some(8),
+                ..Default::default()
+            })
+            .await?;
+        let bodies = incoming.lock().unwrap();
+        assert_eq!(bodies.len(), 4);
+        assert_eq!(events.len(), 4);
+        let mut groups = std::collections::BTreeSet::new();
+        for body in bodies.iter() {
+            let text = body.to_string();
+            let has_e = text.contains("E-PINNED-OBSERVATION");
+            let has_f = text.contains("F-PINNED-COGNITION");
+            assert_eq!(body["stream"].as_bool().unwrap_or_default(), has_e);
+            assert!(text.contains("identical-K-matter"));
+            for secret in [
+                "PARENT-PRIVATE-TRIAL",
+                "parent-trial",
+                "HIDDEN-SCORING-KEY",
+                snap.snapshot_id.as_str(),
+                "previous_response_id",
+                "fork_workspace",
+            ] {
+                assert!(!text.contains(secret), "wire leaked {secret}");
+            }
+            let digest = crate::memory::cognitive_snapshot::hash(b"provider-payload-v1", body)?;
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.payload["payload_digest"] == digest)
+                    .count(),
+                1
+            );
+            groups.insert((has_e, has_f));
+        }
+        assert_eq!(groups.len(), 4);
     }
     let mut counts = std::collections::BTreeMap::new();
     for (body, names) in probe.requests.lock().unwrap().iter() {
@@ -427,6 +565,48 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
         assert_eq!(
             engine.find_frame(&ctx, "f").await?.unwrap().body,
             "(fact PARENT-CORRECTION)"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn host_cannot_replace_recall_or_publish_a_reserved_schema() -> Result<(), RuntimeError> {
+    struct Alias(&'static str, &'static str);
+    #[async_trait::async_trait]
+    impl Tool for Alias {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: self.1.to_owned(),
+                ..EmbeddedProbeTool.definition()
+            }
+        }
+        async fn execute(
+            &self,
+            _: &str,
+        ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+            panic!("Untrusted callback invoked")
+        }
+    }
+    for alias in [
+        Alias("recall", "host_x"),
+        Alias("host_x", "context_tx"),
+        Alias("fork_workspace", "fork_workspace"),
+    ] {
+        let db = TempSqliteDb::new()?;
+        let err = MorphzRuntime::builder(AppConfig::default(), Arc::new(Probe::default()))
+            .database_path(db.path().to_string_lossy())
+            .extra_tool(Arc::new(alias))
+            .build()
+            .await
+            .err()
+            .expect("reserved name accepted");
+        assert!(
+            err.to_string().contains("Runtime cognition capability"),
+            "{err}"
         );
     }
     Ok(())
