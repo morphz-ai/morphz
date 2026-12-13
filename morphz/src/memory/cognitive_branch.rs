@@ -16,11 +16,14 @@ pub(crate) const SCHEMA:&[&str]=&[
         event_id TEXT PRIMARY KEY,context_id TEXT NOT NULL,digest TEXT NOT NULL REFERENCES cognitive_payloads(digest))",
     "CREATE INDEX IF NOT EXISTS idx_projection_reference_gc ON cognitive_projection_refs(digest,event_id)",
     "CREATE TABLE IF NOT EXISTS cognitive_branches (
-        context_id TEXT PRIMARY KEY REFERENCES contextdb_forks(context_id),
+        context_id TEXT PRIMARY KEY REFERENCES cognitive_contexts(id),
         session_id TEXT NOT NULL UNIQUE, delegation_id TEXT NOT NULL UNIQUE,
         source_id TEXT NOT NULL REFERENCES cognitive_snapshots(id), request_hash TEXT NOT NULL,
         execution TEXT NOT NULL, receipt TEXT NOT NULL,start_event_id TEXT NOT NULL UNIQUE)",
     "CREATE INDEX IF NOT EXISTS idx_cognitive_branches_source ON cognitive_branches(source_id,context_id)",
+    "CREATE TABLE IF NOT EXISTS cognitive_retention (
+        context_id TEXT PRIMARY KEY REFERENCES cognitive_branches(context_id),
+        digest TEXT NOT NULL,done BIGINT NOT NULL CHECK(done IN (0,1)))",
     "CREATE TABLE IF NOT EXISTS cognitive_branch_audit (
         context_id TEXT PRIMARY KEY REFERENCES cognitive_branches(context_id),
         mind_all BIGINT NOT NULL,inbox_all BIGINT NOT NULL)",
@@ -93,8 +96,27 @@ pub struct AuditRequest {
     pub limit: usize,
     pub cursor: Option<String>,
 }
+
+// Retention is a privileged Host decision, never a model tool. It has its
+// own CAS and durable continuation; a cancelled/archived Session alone
+// never authorizes a collection.
+#[derive(Clone, Debug)]
+pub struct EndRetention {
+    pub owner: crate::memory::cognitive_snapshot::Scope,
+    pub delegation_id: String,
+    pub expected_initial_digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetentionReceipt {
+    pub context_id: String,
+    pub complete: bool,
+    pub rows_reclaimed: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditPage {
+    pub reconstructible: bool,
     pub receipt: BranchReceipt,
     pub status: String,
     pub result_event_id: Option<String>,
@@ -273,6 +295,7 @@ const POLICY:&str="SELECT f.context_id,f.session_id,f.execution,f.start_event_id
     AND child.status='active' AND child.context_id=f.context_id AND child.agent_id=s.agent_id
     AND child_binding.bound_at=d.created_at AND child_binding.unbound_at IS NULL
     AND d.child_context_id=f.context_id AND d.child_session_id=f.session_id
+    AND NOT EXISTS (SELECT 1 FROM cognitive_retention r WHERE r.context_id=f.context_id)
     THEN 1 ELSE 0 END AS allowed
  FROM cognitive_branches f
  LEFT JOIN cognitive_snapshots s ON s.id=f.source_id
@@ -585,7 +608,8 @@ macro_rules! backend {
                     return Err("Invalid audit page".into());
                 }
                 let mut tx = pool.begin().await?;
-                let row=sqlx::query("SELECT f.context_id,f.receipt,d.status,d.result_event_id,a.mind_all,a.inbox_all
+                let row=sqlx::query("SELECT f.context_id,f.receipt,d.status,d.result_event_id,a.mind_all,a.inbox_all,
+                                NOT EXISTS (SELECT 1 FROM cognitive_retention r WHERE r.context_id=f.context_id) AS retained
                                 FROM cognitive_branches f JOIN cognitive_snapshots s ON s.id=f.source_id
                                 JOIN cognitive_branch_audit a ON a.context_id=f.context_id JOIN delegations d ON d.id=f.delegation_id
                                 JOIN sessions p ON p.id=s.session_id AND p.agent_id=s.agent_id AND p.context_id=s.context_id
@@ -647,6 +671,7 @@ macro_rules! backend {
                 }
                 tx.commit().await?;
                 Ok(AuditPage {
+                    reconstructible:row.try_get::<bool,_>("retained")?,
                     next_cursor: if more {
                         Some(audit_cursor(
                             scope,
@@ -662,6 +687,158 @@ macro_rules! backend {
                     result_event_id: row.try_get("result_event_id")?,
                     items,
                 })
+            }
+
+
+            pub(crate) async fn collect_branch(
+                pool: &Pool,
+                input: &EndRetention,
+            ) -> Result<RetentionReceipt, Error> {
+                let mut tx = pool.begin_with($begin).await?;
+                let owner = &input.owner;
+                let row=sqlx::query(&format!("SELECT f.context_id,f.receipt FROM cognitive_branches f
+                                JOIN cognitive_snapshots s ON s.id=f.source_id JOIN sessions p ON p.id=s.session_id
+                                JOIN agents a ON a.id=s.agent_id JOIN cognitive_contexts c ON c.id=s.context_id AND c.agent_id=a.id
+                                JOIN session_principal_bindings b ON b.session_id=s.session_id AND b.principal_id=s.principal_id
+                                JOIN sessions child ON child.id=f.session_id AND child.context_id=f.context_id
+                                JOIN delegations d ON d.id=f.delegation_id AND d.child_context_id=f.context_id
+                                WHERE d.id=$1 AND s.context_id=$2 AND s.session_id=$3 AND s.principal_id=$4
+                                AND p.context_id=c.id AND p.agent_id=a.id AND a.status='active' AND p.status='active' AND c.status='active'
+                                AND b.bound_at=s.bound_at AND b.unbound_at IS NULL AND child.status='archived'
+                                AND d.status IN ('completed','failed','cancelled')
+                                AND NOT EXISTS(SELECT 1 FROM threads t WHERE t.context_id=f.context_id AND t.status='open')
+                                AND NOT EXISTS(SELECT 1 FROM thread_activations v WHERE v.context_id=f.context_id AND v.status IN ('running','queued'))
+                                AND NOT EXISTS(SELECT 1 FROM thread_signals z WHERE z.event_id=f.start_event_id AND z.status IN ('pending','claimed'))
+                                AND NOT EXISTS(SELECT 1 FROM cognitive_snapshots x WHERE x.session_id=f.session_id AND x.released=0){}",$lock))
+                                .bind(&input.delegation_id).bind(&owner.context_id).bind(&owner.session_id).bind(&owner.principal_id)
+                                .fetch_optional(&mut *tx).await?.ok_or("Retention still required or unavailable")?;
+
+                let ctx = row.try_get::<String, _>("context_id")?;
+                let receipt: BranchReceipt = serde_json::from_str(&row.try_get::<String, _>("receipt")?)?;
+                if receipt.initial_digest != input.expected_initial_digest
+                    || receipt.context_id != ctx
+                    || receipt.delegation_id != input.delegation_id
+                    || !restricted(&ctx)
+                {
+                    return Err("Retention identity mismatch".into());
+                }
+                sqlx::query("INSERT INTO cognitive_retention(context_id,digest,done)
+                                SELECT context_id,digest,0 FROM contextdb_forks WHERE context_id=$1 ON CONFLICT(context_id) DO NOTHING")
+                                .bind(&ctx).execute(&mut *tx).await?;
+                let (digest, done) = sqlx::query_as::<_, (String, i64)>(
+                    "SELECT digest,done FROM cognitive_retention WHERE context_id=$1",
+                )
+                .bind(&ctx)
+                .fetch_one(&mut *tx)
+                .await?;
+                let mut result = RetentionReceipt {
+                    context_id: ctx.clone(),
+                    complete: done != 0,
+                    rows_reclaimed: 0,
+                };
+                if result.complete {
+                    return Ok(result);
+                }
+                // Only derived data. Keep original Events, terminal facts, audit
+                // descriptors and checksums. Restrict to one page per call.
+                for (table, keys) in [
+                    ("cognitive_edits", "revision"),
+                    ("contextdb_fork_masks", "node_id"),
+                    ("contextdb_fork_doc_masks", "document_id"),
+                    ("contextdb_fork_doc_ranges", "first_key"),
+                    ("contextdb_fork_ranges", "parent_id,first_key"),
+                    ("contextdb_nodes", "node_id"),
+                    ("mind_snapshots", "revision"),
+                    ("contextdb_receipts", "idempotency_key"),
+                ] {
+                    let sql = format!(
+                        "DELETE FROM {table} WHERE context_id=$1 AND ({keys}) IN
+                                   (SELECT {keys} FROM {table} WHERE context_id=$1 ORDER BY {keys} LIMIT 64)"
+                    );
+                    let n = sqlx::query(&sql)
+                        .bind(&ctx)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected();
+                    result.rows_reclaimed += n;
+                    if n == 64 {
+                        tx.commit().await?;
+                        return Ok(result);
+                    }
+                }
+
+                for table in ["recall_projection_outbox", "recall_documents"] {
+                    let sql=format!("DELETE FROM {table} WHERE context_id=$1 AND document_kind='frame' AND document_id IN
+                                   (SELECT document_id FROM {table} WHERE context_id=$1 AND document_kind='frame' ORDER BY document_id LIMIT 64)");
+                    let n = sqlx::query(&sql)
+                        .bind(&ctx)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected();
+                    result.rows_reclaimed += n;
+                    if n == 64 {
+                        tx.commit().await?;
+                        return Ok(result);
+                    }
+                }
+                sqlx::query("DELETE FROM cognitive_workspaces WHERE context_id=$1")
+                    .bind(&ctx)
+                    .execute(&mut *tx)
+                    .await?;
+                // Lock and retest ownership in a new statement. A concurrent
+                // installer holds a share lock until its reference is durable.
+                sqlx::query(&format!(
+                    "SELECT digest FROM contextdb_fork_bases WHERE digest=$1{}",
+                    $lock
+                ))
+                .bind(&digest)
+                .fetch_one(&mut *tx)
+                .await?;
+                sqlx::query("DELETE FROM contextdb_contexts WHERE context_id=$1")
+                    .bind(&ctx)
+                    .execute(&mut *tx)
+                    .await?;
+                let last = sqlx::query(
+                    "UPDATE contextdb_fork_bases SET collecting=1 WHERE digest=$1
+                                     AND NOT EXISTS(SELECT 1 FROM contextdb_forks WHERE digest=$1)",
+                )
+                .bind(&digest)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                if last == 1 {
+                    for (table, keys) in [
+                        ("contextdb_fork_terms", "term,ordinal"),
+                        ("contextdb_fork_docs", "ordinal"),
+                        ("contextdb_fork_nodes", "parent_id,order_key,node_id"),
+                    ] {
+                        let sql = format!(
+                            "DELETE FROM {table} WHERE digest=$1 AND ({keys}) IN
+                                        (SELECT {keys} FROM {table} WHERE digest=$1 ORDER BY {keys} LIMIT 64)"
+                        );
+                        let n = sqlx::query(&sql)
+                            .bind(&digest)
+                            .execute(&mut *tx)
+                            .await?
+                            .rows_affected();
+                        result.rows_reclaimed += n;
+                        if n == 64 {
+                            tx.commit().await?;
+                            return Ok(result);
+                        }
+                    }
+                    sqlx::query("DELETE FROM contextdb_fork_bases WHERE digest=$1")
+                        .bind(&digest)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query("UPDATE cognitive_retention SET done=1 WHERE context_id=$1")
+                    .bind(&ctx)
+                    .execute(&mut *tx)
+                    .await?;
+                result.complete = true;
+                tx.commit().await?;
+                Ok(result)
             }
 
             pub(crate) async fn commission(pool: &Pool, request: &Commission) -> Result<Handoff, Error> {

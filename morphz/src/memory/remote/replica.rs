@@ -1535,6 +1535,7 @@ mod tests {
             "contextdb_fork_masks",
             "cognitive_snapshots",
             "cognitive_branches",
+            "cognitive_retention",
             "cognitive_workspaces",
             "cognitive_payloads",
             "cognitive_material_terms",

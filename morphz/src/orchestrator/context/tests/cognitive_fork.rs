@@ -948,3 +948,102 @@ async fn checkpoint_rollback_and_projection_retire_do_not_exit_branch() {
     assert!(engine.find_event(ctx, "one").await.unwrap().is_none());
     engine.audit_mind_projection(ctx).await.unwrap();
 }
+
+#[tokio::test]
+async fn terminal_retention_resumes_and_reclaims_only_the_last_shared_base() {
+    use crate::memory::cognitive_branch::{AuditKind, AuditRequest, EndRetention};
+    let (_dir, store, engine) = fixture().await;
+    let mut req = branch_request(&store, &engine).await;
+    let first = store
+        .commission_cognitive_branch(&req)
+        .await
+        .unwrap()
+        .receipt;
+    req.command = "b".repeat(64);
+    let second = store
+        .commission_cognitive_branch(&req)
+        .await
+        .unwrap()
+        .receipt;
+    for (index, receipt) in [&first, &second].into_iter().enumerate() {
+        let ctx = &receipt.context_id;
+        let input = EndRetention {
+            owner: req.pinned.owner.clone(),
+            delegation_id: receipt.delegation_id.clone(),
+            expected_initial_digest: receipt.initial_digest.clone(),
+        };
+        assert_eq!(
+            engine.load_current_mind(ctx, None).await.unwrap(),
+            req.state
+        );
+        assert!(store.end_branch_retention(&input).await.is_err());
+        for sql in [
+            "UPDATE threads SET status='cancelled' WHERE context_id=$1",
+            "UPDATE sessions SET status='archived' WHERE context_id=$1",
+            "UPDATE delegations SET status='cancelled' WHERE child_context_id=$1",
+        ] {
+            sqlx::query(sql)
+                .bind(ctx)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        assert!(store.end_branch_retention(&input).await.is_err());
+        sqlx::query("UPDATE thread_signals SET status='acknowledged' WHERE event_id=(SELECT start_event_id FROM cognitive_branches WHERE context_id=$1)")
+            .bind(ctx).execute(store.pool()).await.unwrap();
+        assert!(store
+            .end_branch_retention(&EndRetention {
+                expected_initial_digest: "wrong".into(),
+                ..input.clone()
+            })
+            .await
+            .is_err());
+        sqlx::query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<130)
+            INSERT INTO contextdb_fork_masks(context_id,node_id,detached_at) SELECT $1,'retired-'||i,2 FROM n")
+            .bind(ctx).execute(store.pool()).await.unwrap();
+        let retained = store.end_branch_retention(&input).await.unwrap();
+        assert!(!retained.complete);
+        assert!(retained.rows_reclaimed >= 64);
+        assert!(engine.load_current_mind(ctx, None).await.is_err());
+        for _ in 0..10 {
+            if store.end_branch_retention(&input).await.unwrap().complete {
+                break;
+            }
+        }
+        let completed = store.end_branch_retention(&input).await.unwrap();
+        assert!(completed.complete);
+        assert_eq!(completed.rows_reclaimed, 0);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM contextdb_fork_bases")
+                .fetch_one(store.pool())
+                .await
+                .unwrap(),
+            (1 - index) as i64
+        );
+        let page = store
+            .audit_cognitive_branch(
+                &input.owner,
+                &AuditRequest {
+                    delegation_id: input.delegation_id,
+                    collection: AuditKind::Mind,
+                    limit: 10,
+                    cursor: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!page.reconstructible);
+        assert_eq!(page.receipt, *receipt);
+        assert_eq!(page.items.len(), 1);
+    }
+    assert_eq!(
+        store
+            .get_context_state("parent")
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            .version,
+        1
+    );
+}

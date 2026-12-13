@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 pub(crate) const SCHEMA:&[&str]=&[
     "CREATE TABLE IF NOT EXISTS contextdb_fork_bases (
-        digest TEXT PRIMARY KEY, node_count BIGINT NOT NULL, byte_count BIGINT NOT NULL)",
+        digest TEXT PRIMARY KEY, node_count BIGINT NOT NULL, byte_count BIGINT NOT NULL,
+        collecting BIGINT NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS contextdb_fork_nodes (
         digest TEXT NOT NULL REFERENCES contextdb_fork_bases(digest),
         node_id TEXT NOT NULL, parent_id TEXT NOT NULL, order_key BIGINT NOT NULL,
@@ -414,6 +415,12 @@ macro_rules! backend {
                 .rows_affected();
                 if created == 1 {
                     nodes(tx, &digest, &layout.base, true).await?;
+                } else {
+                    let lock=if stringify!($name)=="postgres"{" FOR SHARE"}else{""};
+                    if sqlx::query_scalar::<_,i64>(&format!("SELECT collecting FROM contextdb_fork_bases WHERE digest=$1{lock}"))
+                        .bind(&digest).fetch_optional(&mut **tx).await?!=Some(0) {
+                        return Err(ContextDbError::Precondition("Branch base reclamation in progress; retry".into()));
+                    }
                 }
                 let date = head
                     .updated_at

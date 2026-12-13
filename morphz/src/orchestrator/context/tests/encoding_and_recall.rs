@@ -3340,6 +3340,16 @@ impl crate::memory::ContextStore for CountingContextStore {
         self.inner.audit_cognitive_branch(scope, request).await
     }
 
+    async fn end_branch_retention(
+        &self,
+        request: &crate::memory::cognitive_branch::EndRetention,
+    ) -> Result<
+        crate::memory::cognitive_branch::RetentionReceipt,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        self.inner.end_branch_retention(request).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,

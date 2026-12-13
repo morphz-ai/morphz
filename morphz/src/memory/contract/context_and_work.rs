@@ -693,6 +693,14 @@ pub trait ContextStore: Send + Sync {
         request: &crate::memory::cognitive_branch::AuditRequest,
     ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>;
 
+    async fn end_branch_retention(
+        &self,
+        request: &crate::memory::cognitive_branch::EndRetention,
+    ) -> Result<
+        crate::memory::cognitive_branch::RetentionReceipt,
+        Box<dyn std::error::Error + Send + Sync>,
+    >;
+
     async fn get_context_state(
         &self,
         context_id: &str,

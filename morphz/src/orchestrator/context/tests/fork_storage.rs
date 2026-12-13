@@ -606,10 +606,16 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
     if stress {
         store.append(Event::new("long-observation".into(),"User".into(),TYPE_USER_MESSAGE.into(),"chat/user_message".into(),
            json!({"context_id":"parent","session_id":"origin","text":"observation ".repeat(8192)}).as_object().unwrap().clone())).await?;
+        // Staged retirement only finalizes when the successor also
+        // declares the superseded frames as formation sources.
+        let sources = (frames / 2..frames)
+            .map(|n| format!("f{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         let changes = (3..frames)
             .map(|n| {
                 if n >= frames / 2 {
-                    format!("(relate f0 supersedes f{n}) (retire f{n})")
+                    format!("(relate consolidated supersedes f{n}) (retire f{n})")
                 } else {
                     format!("(relate f0 supports f{n})")
                 }
@@ -619,7 +625,7 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
             .apply_context_transaction(
                 "parent",
                 "origin",
-                &format!("(context-tx (base-version 1) (reason consolidate) {changes})"),
+                &format!("(context-tx (base-version 1) (reason consolidate) (derive consolidated (from {sources}) (fact successor)) {changes})"),
             )
             .await?;
         version += 1;
@@ -755,7 +761,7 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
             eprintln!("fork branches={i} shared[ast,index]=[{base},{lex}] local[ast,events,snapshots,index]=[{local},{events},{snapshots},{index}] disk_delta={} us_p50_p95[derive,read,write,recover]={percentiles:?}",disk_bytes(&dir) as i64-before as i64);
             assert_eq!(
                 count("SELECT count(*) FROM contextdb_fork_docs").await?,
-                frames as i64
+                frames as i64 + i64::from(stress)
             );
             assert_eq!(count("SELECT count(*) FROM contextdb_fork_bases").await?, 1);
             assert!(local + snapshots + index + events < (i as i64) * 32 * 1024);

@@ -327,6 +327,16 @@ impl ContextStore for PostgresStore {
         crate::memory::cognitive_branch::postgres::audit(&self.pool, scope, request).await
     }
 
+    async fn end_branch_retention(
+        &self,
+        request: &crate::memory::cognitive_branch::EndRetention,
+    ) -> Result<
+        crate::memory::cognitive_branch::RetentionReceipt,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        crate::memory::cognitive_branch::postgres::collect_branch(&self.pool, request).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,
