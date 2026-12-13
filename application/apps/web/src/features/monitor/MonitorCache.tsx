@@ -42,62 +42,55 @@ export function CacheRead({
   );
 }
 
-function CacheBreakdown({ totals }: { totals: MonitorCacheTotals }) {
-  const c = totals;
+// Only requests with valid cache counters contribute to the input total.
+// A reported zero is a measurement, including when every request missed.
+function CacheDetails({
+  totals: c,
+  inTooltip = false,
+}: {
+  totals: MonitorCacheTotals;
+  inTooltip?: boolean;
+}) {
   const unknown = c.attempts - c.reportedAttempts;
+  const misses = c.reportedAttempts - c.hitAttempts;
   return (
-    <span className="monitor-cache-breakdown">
-      <span>
-        <span>最近 {c.attempts} 次请求</span>
-        <b>复用率 {percent(c.cacheReuseRatio)}</b>
-      </span>
-      <span>
-        <span>命中量 / 命中请求的输入</span>
-        <b>
-          {c.hitAttempts
-            ? count.format(c.cachedInputTokens) +
-              " / " +
-              count.format(c.hitInputTokens)
-            : "—"}
-        </b>
-      </span>
-      <span>
-        <span>命中请求</span>
-        <b>
-          {c.reportedAttempts
-            ? c.hitAttempts +
-              " / " +
-              c.reportedAttempts +
-              " 次 · " +
-              percent(c.hitAttempts / c.reportedAttempts)
-            : "—"}
-        </b>
-      </span>
-      <span>
-        <span>零命中</span>
-        <b>{c.reportedAttempts - c.hitAttempts} 次</b>
-      </span>
+    <>
+      {c.reportedAttempts > 0 && (
+        <>
+          <span>
+            <span>命中量 / {unknown ? "已统计输入" : "输入量"}</span>{" "}
+            <b>
+              {count.format(c.cachedInputTokens)} /{" "}
+              {count.format(c.reportedInputTokens)}
+            </b>
+          </span>
+          <span>
+            <span>命中请求</span>{" "}
+            <b>
+              {c.hitAttempts} / {c.reportedAttempts} 次
+            </b>
+          </span>
+          <span>
+            <span>零命中</span> <b>{misses} 次</b>
+          </span>
+        </>
+      )}
       {unknown > 0 && (
-        <span>
-          <span>缺少统计</span>
-          <b>{unknown} 次</b>
+        <>
+          <span>
+            <span>缺少统计，未计入</span> <b>{unknown} 次</b>
+          </span>
+          <span>
+            <span>全部输入</span> <b>{count.format(c.inputTokens)}</b>
+          </span>
+        </>
+      )}
+      {c.hitAttempts > 0 && misses > 0 && (
+        <span className={inTooltip ? "monitor-cache-overall" : undefined}>
+          <span>复用率（仅命中请求）</span> <b>{percent(c.cacheReuseRatio)}</b>
         </span>
       )}
-      <span className="monitor-cache-overall">
-        <span>全部输入</span>
-        <b>{count.format(c.inputTokens)}</b>
-      </span>
-      {unknown > 0 && (
-        <span>
-          <span>有缓存统计的输入</span>
-          <b>{count.format(c.reportedInputTokens)}</b>
-        </span>
-      )}
-      <span>
-        <span>整体命中率</span>
-        <b>{percent(c.cacheHitRatio)}</b>
-      </span>
-    </span>
+    </>
   );
 }
 
@@ -105,7 +98,13 @@ export function CacheMetric({ totals }: { totals?: MonitorCacheTotals }) {
   const detail = useMemo(
     () =>
       totals && totals.attempts > 0 ? (
-        <CacheBreakdown totals={totals} />
+        <span className="monitor-cache-breakdown">
+          <span>
+            <span>最近 {totals.attempts} 次请求</span>
+            <b>命中率 {percent(totals.cacheHitRatio)}</b>
+          </span>
+          <CacheDetails totals={totals} inTooltip />
+        </span>
       ) : (
         "暂无请求记录"
       ),
@@ -118,8 +117,8 @@ export function CacheMetric({ totals }: { totals?: MonitorCacheTotals }) {
         role="group"
         tabIndex={0}
       >
-        <span>缓存复用率</span>
-        <strong>{percent(totals?.cacheReuseRatio ?? null)}</strong>
+        <span>缓存命中率</span>
+        <strong>{percent(totals?.cacheHitRatio ?? null)}</strong>
       </div>
     </Tooltip>
   );
@@ -175,31 +174,13 @@ export function ThreadCacheDetails({
   if (!totals) return <div className="monitor-muted">正在读取线程统计…</div>;
   if (!totals.attempts)
     return <div className="monitor-muted">当前线程暂无用量记录</div>;
-  const unknown = totals.attempts - totals.reportedAttempts;
   return (
     <div className="monitor-thread-cache" aria-label="线程缓存统计">
       <strong>本线程累计 · {totals.attempts} 次请求</strong>
       <span>
-        缓存复用率 <b>{percent(totals.cacheReuseRatio)}</b>
+        缓存命中率 <b>{percent(totals.cacheHitRatio)}</b>
       </span>
-      {totals.hitAttempts > 0 && (
-        <span>
-          命中量 / 命中请求的输入{" "}
-          <b>
-            {count.format(totals.cachedInputTokens)} /{" "}
-            {count.format(totals.hitInputTokens)}
-          </b>
-        </span>
-      )}
-      <span>命中 {totals.hitAttempts} 次</span>
-      <span>零命中 {totals.reportedAttempts - totals.hitAttempts} 次</span>
-      {unknown > 0 && <span>缺少统计 {unknown} 次</span>}
-      <span>
-        全部输入 <b>{count.format(totals.inputTokens)}</b>
-      </span>
-      <span>
-        整体命中率 <b>{percent(totals.cacheHitRatio)}</b>
-      </span>
+      <CacheDetails totals={totals} />
     </div>
   );
 }

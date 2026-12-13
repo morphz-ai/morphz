@@ -272,7 +272,8 @@ function cockpitSnapshot(): MonitorCockpitSnapshot {
     contextId: "mw-context-test",
     processes: processesSnapshot(),
     context: contextSnapshot(),
-    tokens: tokensSnapshot(),
+    // Roll the live window across hits, misses and missing counters.
+    tokens: { ...tokensSnapshot(), windowLimit: 2 },
   };
 }
 
@@ -488,11 +489,13 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
     .toBe(1);
 
   const cache = monitor.locator(".monitor-cache-metric");
-  await expect(cache).toContainText("75.0%");
+  await expect(cache).toContainText("缓存命中率");
+  await expect(cache.locator("strong")).toHaveText("75.0%");
   await cache.hover();
   const cacheTip = page.locator(".monitor-cache-tooltip");
   await expect(cacheTip).toContainText("900 / 1,200");
   await expect(cacheTip).toContainText("1 / 1 次");
+  await expect(cacheTip).not.toContainText("复用率");
   await page.keyboard.press("Escape");
   await expect(cacheTip).toHaveCount(0);
   const completed = monitor.locator(".monitor-proc-row").filter({ has: page.locator(".monitor-cache-read") }).first();
@@ -502,8 +505,10 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
   const detail = monitor.locator(".monitor-proc-detail-row");
   await expect(detail).toContainText("900 75.0%");
   await expect(detail).toContainText("本线程累计 · 40 次请求");
-  await expect(detail).toContainText("90.0%");
-  await expect(detail).toContainText("45.0%");
+  await expect(detail).toContainText("缓存命中率 45.0%");
+  await expect(detail).toContainText("18,000 / 40,000");
+  await expect(detail).toContainText("零命中 20 次");
+  await expect(detail).toContainText("复用率（仅命中请求） 90.0%");
   expect(cacheReads).toEqual(["thread_1"]);
   await completed.click();
 
@@ -654,13 +659,38 @@ test("活动监视器驾驶舱严格按需读取并实时流式渲染并发线�
     emit(event);
   }, { type: "model-usage", contextId: "mw-context-test", attempt } as const);
   await expect(total).toContainText("3.0K");
-  await expect(cache).toContainText("75.0%");
+  await expect(cache.locator("strong")).toHaveText("37.5%");
   await cache.hover();
   await expect(cacheTip).toContainText("最近 2 次请求");
   await expect(cacheTip).toContainText("1 / 2 次");
-  await expect(cacheTip).toContainText("37.5%");
-  await page.keyboard.press("Escape");
+  await expect(cacheTip).toContainText("命中率 37.5%");
+  await expect(cacheTip).toContainText("900 / 2,400");
+  await expect(cacheTip).toContainText("复用率（仅命中请求） 75.0%");
   await expect(monitor.locator(".monitor-proc-row .monitor-cache-read").filter({ hasText: /^0 0%$/ })).toHaveCount(1);
+
+  const pushUsage = (sequence: number, cachedInputTokens: number | null) =>
+    page.evaluate((event) => {
+      (window as unknown as {
+        __emitMonitorEvent: (e: MonitorLiveEvent) => number;
+      }).__emitMonitorEvent(event);
+    }, {
+      type: "model-usage",
+      contextId: "mw-context-test",
+      attempt: { ...attempt, sequence, eventId: `usage_${sequence}`, cachedInputTokens },
+    } as const);
+  await pushUsage(102, 0);
+  await expect(cache.locator("strong")).toHaveText("0%");
+  await expect(cacheTip).toContainText("0 / 2,400");
+  await expect(cacheTip).not.toContainText("复用率");
+  await pushUsage(103, null);
+  await expect(cacheTip).toContainText("缺少统计，未计入 1 次");
+  await expect(cacheTip).toContainText("0 / 1,200");
+  await expect(cache.locator("strong")).toHaveText("0%");
+  await pushUsage(104, null);
+  await expect(cache.locator("strong")).toHaveText("—");
+  await expect(cacheTip).toContainText("缺少统计，未计入 2 次");
+  await expect(cacheTip).not.toContainText("零命中");
+  await page.keyboard.press("Escape");
   await expect(attempts).toHaveCount(2);
   expect(monitorCalls).toHaveLength(4);
 
