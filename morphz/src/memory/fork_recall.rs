@@ -180,6 +180,158 @@ macro_rules! backend{
                 Ok(u64::try_from(n)?)
             }
 
+            pub(crate) async fn observations(
+                pool: &sqlx::Pool<$db>,
+                request: &RecallDocumentSearchRequest,
+                terms: &[String],
+                phrase: bool,
+            ) -> Result<Vec<RecallSearchCandidate>, Error> {
+                let ctx = &request.context_id;
+                if !ctx.starts_with("fork-ctx-") {
+                    return Ok(vec![]);
+                }
+                if terms.len() > 64 || request.excluded_event_ids.len() > 16384 {
+                    return Err("Branch search exceeds query budget".into());
+                }
+                let mut tx = pool.begin().await?;
+                crate::memory::cognitive_branch::$name::authorized(&mut tx, ctx)
+                    .await?
+                    .ok_or("Branch unavailable")?;
+                let mut q = sqlx::QueryBuilder::<$db>::new("SELECT o.ordinal,o.event_id,e.timestamp,");
+                let seq = if stringify!($name) == "sqlite" {
+                    "e.rowid"
+                } else {
+                    "e.sequence"
+                };
+                q.push(seq)
+                    .push(
+                        " AS seq,m.bytes,CASE WHEN s.event_id IS NULL THEN 1 ELSE 0 END AS retired
+                                FROM cognitive_observations o JOIN cognitive_material m ON m.digest=o.digest
+                                JOIN events e ON e.context_id=o.context_id AND e.id=o.event_id
+                                LEFT JOIN session_projections s ON s.event_id=e.id AND s.context_id=o.context_id
+                                WHERE o.context_id=",
+                    )
+                    .push_bind(ctx);
+                let keys = crate::memory::lexical::recall_term_keys(terms.iter().map(String::as_str));
+                if !keys.is_empty() {
+                    q.push(" AND EXISTS(SELECT 1 FROM cognitive_material_terms t WHERE t.digest=o.digest AND t.term IN (");
+                    for (i, key) in keys.iter().enumerate() {
+                        if i > 0 {
+                            q.push(",");
+                        }
+                        q.push_bind(key);
+                    }
+                    q.push("))");
+                }
+                let local = request
+                    .excluded_event_ids
+                    .iter()
+                    .filter_map(|id| {
+                        id.strip_prefix("fork_obs_")?
+                            .parse::<i64>()
+                            .ok()?
+                            .checked_sub(1)
+                    })
+                    .collect::<Vec<_>>();
+                if !local.is_empty() {
+                    q.push(" AND o.ordinal NOT IN (");
+                    for (i, k) in local.iter().enumerate() {
+                        if i > 0 {
+                            q.push(",");
+                        }
+                        q.push_bind(*k);
+                    }
+                    q.push(")");
+                }
+                if let Some(n) = request.before_sequence {
+                    q.push(" AND ")
+                        .push(seq)
+                        .push("<")
+                        .push_bind(i64::try_from(n)?);
+                }
+                if let Some(n) = request.through_sequence {
+                    q.push(" AND ")
+                        .push(seq)
+                        .push("<=")
+                        .push_bind(i64::try_from(n)?);
+                }
+                if let Some(t) = request.start_time {
+                    q.push(" AND e.timestamp>=")
+                        .push_bind(t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true));
+                }
+                if let Some(t) = request.end_time {
+                    q.push(" AND e.timestamp<")
+                        .push_bind(t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true));
+                }
+                if stringify!($name) == "postgres" {
+                    if let Some(x) = &request.event_visibility_snapshot {
+                        q.push(" AND pg_visible_in_snapshot(e.append_xid,CAST(")
+                            .push_bind(x)
+                            .push(" AS pg_snapshot))");
+                    }
+                }
+                q.push(" ORDER BY o.ordinal DESC LIMIT 513");
+                let rows = q.build().fetch_all(&mut *tx).await?;
+                let bytes = rows.iter().try_fold(0i64, |n, r| {
+                    r.try_get::<i64, _>("bytes").map(|m| n.saturating_add(m))
+                })?;
+                if rows.len() > 512 || bytes > 16 * 1024 * 1024 {
+                    return Err("Narrow the branch observation search".into());
+                }
+                if rows.is_empty() {
+                    return Ok(vec![]);
+                }
+                let mut bodies=sqlx::QueryBuilder::<$db>::new(
+                                "SELECT o.event_id,m.body FROM cognitive_observations o JOIN cognitive_material m ON m.digest=o.digest WHERE o.context_id=");
+                bodies.push_bind(ctx).push(" AND o.ordinal IN (");
+                for (i, row) in rows.iter().enumerate() {
+                    if i > 0 {
+                        bodies.push(",");
+                    }
+                    bodies.push_bind(row.try_get::<i64, _>("ordinal")?);
+                }
+                bodies.push(") LIMIT 512");
+                let mut text = HashMap::new();
+                for row in bodies.build().fetch_all(&mut *tx).await? {
+                    text.insert(
+                        row.try_get::<String, _>("event_id")?,
+                        row.try_get::<String, _>("body")?,
+                    );
+                }
+                let mut candidates = vec![];
+                for row in rows {
+                    let body = text
+                        .remove(&row.try_get::<String, _>("event_id")?)
+                        .ok_or("Missing workspace observation")?;
+                    let searchable_text = crate::memory::lexical::segment_recall_text(&body);
+                    if phrase && !searchable_text.contains(&terms.join(" ")) {
+                        continue;
+                    }
+                    let id = crate::orchestrator::context::cognitive_fork::local_observation(usize::try_from(
+                        row.try_get::<i64, _>("ordinal")?,
+                    )?);
+                    candidates.push(RecallSearchCandidate {
+                        hit: RecallSearchHit {
+                            document_kind: RecallDocumentKind::Event,
+                            document_id: id,
+                            revision: 0,
+                            retired: row.try_get::<i32, _>("retired")? != 0,
+                            score: 1.0,
+                            preview: crate::memory::recall_match_preview(
+                                &searchable_text,
+                                terms,
+                                &body.chars().take(500).collect::<String>(),
+                            ),
+                            updated_sequence: u64::try_from(row.try_get::<i64, _>("seq")?)?,
+                            occurred_at: Some(row.try_get::<String, _>("timestamp")?.parse()?),
+                        },
+                        searchable_text,
+                    });
+                }
+                tx.commit().await?;
+                Ok(candidates)
+            }
+
             pub(crate) async fn search(
                 pool: &sqlx::Pool<$db>,
                 request: &RecallDocumentSearchRequest,

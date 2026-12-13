@@ -1346,6 +1346,7 @@ pub(in crate::orchestrator::context) fn render_context(input: ContextRenderInput
                     atom(match frame.provenance.state {
                         FrameProvenanceState::Unknown => "unknown",
                         FrameProvenanceState::Unattributed => "unattributed",
+                        FrameProvenanceState::ParentConstructed => "parent-constructed",
                         FrameProvenanceState::Attributed => "attributed",
                     }),
                 ),

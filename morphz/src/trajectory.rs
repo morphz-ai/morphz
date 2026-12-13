@@ -1162,6 +1162,7 @@ fn node_kind(event: &Event) -> &'static str {
         (_, "runtime/trajectory/verifier_result") => "verification",
         (_, "runtime/trajectory/reward") => "reward",
         (_, "runtime/cognitive_branch_committed") => "cognitive_fork",
+        (_, "runtime/cognitive_send_intent") => "cognitive_send_intent",
         (_, "chat/context_tx_committed") => "state_transaction",
         (_, topic) if topic.starts_with("objective/") => "objective_transition",
         ("agent_call", _) => "decision",

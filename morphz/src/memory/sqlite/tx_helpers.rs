@@ -1287,6 +1287,10 @@ pub(super) async fn mutate_session_projection_in_transaction(
     mutation: &SessionProjectionMutation,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for event_id in &mutation.retired_event_ids {
+        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
+            context_id, event_id,
+        )?;
+        let event_id = physical.as_str();
         sqlx::query("DELETE FROM session_projections WHERE event_id = ? AND context_id = ?")
             .bind(event_id)
             .bind(context_id)
@@ -1297,6 +1301,10 @@ pub(super) async fn mutate_session_projection_in_transaction(
         }
     }
     for event_id in &mutation.restored_event_ids {
+        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
+            context_id, event_id,
+        )?;
+        let event_id = physical.as_str();
         if let Some(event) = stored_event_in_transaction(tx, event_id, context_id).await? {
             project_observation_in_transaction(tx, &event).await?;
             enqueue_event_recall_in_transaction(tx, &event, context_id, false).await?;

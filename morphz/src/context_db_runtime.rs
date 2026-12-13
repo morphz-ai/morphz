@@ -401,6 +401,44 @@ impl ContextDbRuntimeAdapter {
                 .ok_or_else(|| {
                     ContextDbError::NotFound(format!("Context '{}'", plan.context_id))
                 })?;
+            if crate::context_db_fork::sqlite::is_fork(transaction, &plan.context_id).await? {
+                let next = crate::context_db_runtime::materialize_context_state_snapshot(
+                    &plan.context_id,
+                    next_state,
+                    next_commitment,
+                    Some(head_event_id),
+                    updated_at,
+                )?;
+                let diff = crate::context_db_fork::replacement_patch(
+                    &snapshot,
+                    next,
+                    plan,
+                    &expected_root_hash,
+                )?;
+                crate::context_db_fork::sqlite::apply(
+                    transaction,
+                    &plan.context_id,
+                    &diff,
+                    &updated_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                )
+                .await?;
+                persist_runtime_head(
+                    transaction,
+                    &plan.context_id,
+                    plan.next_revision,
+                    &plan.next_state_hash,
+                    Some(head_event_id),
+                    updated_at,
+                )
+                .await?;
+                return Ok(ContextStateHead {
+                    context_id: plan.context_id.clone(),
+                    revision: plan.next_revision,
+                    state_hash: plan.next_state_hash.clone(),
+                    head_event_id: Some(head_event_id.into()),
+                    updated_at,
+                });
+            }
             let committed = self
                 .sync_context_state_against_snapshot(
                     transaction,

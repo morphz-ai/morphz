@@ -148,6 +148,63 @@ fn decode_row(
     })
 }
 
+/// A rollback replaces the logical Mind, not the immutable base. Diff against
+/// the verified, branch-visible state so excluded leaves never become visible.
+pub(crate) fn replacement_patch(
+    current: &RuntimeContextSnapshot,
+    next: RuntimeContextSnapshot,
+    plan: &crate::context_store::ContextMutationPlan,
+    expected_root: &str,
+) -> ContextDbResult<RuntimeStoragePatch> {
+    use crate::context_db_runtime::{decode_context_state, validate_runtime_snapshot};
+    validate_runtime_snapshot(current)?;
+    let state = decode_context_state(current)?;
+    if state.revision != plan.expected_revision
+        || state.state_hash != plan.expected_state_hash
+        || current.context_id != plan.context_id
+        || next.context_id != plan.context_id
+        || next.root_hash != expected_root
+        || decode_context_state(&next)?.state_hash != plan.next_state_hash
+    {
+        return Err(ContextDbError::Precondition(
+            "Branch rollback fence changed".into(),
+        ));
+    }
+    let mut prior = current
+        .nodes
+        .iter()
+        .map(|n| (n.node_id.as_str(), n))
+        .collect::<HashMap<_, _>>();
+    let mut inserted_nodes = vec![];
+    let mut updated_nodes = vec![];
+    for mut node in next.nodes {
+        if let Some(old) = prior.remove(node.node_id.as_str()) {
+            node.node_revision = old.node_revision;
+            if node != *old {
+                node.node_revision = node
+                    .node_revision
+                    .checked_add(1)
+                    .ok_or_else(|| ContextDbError::Invalid("Node revision overflow".into()))?;
+                updated_nodes.push(node);
+            }
+        } else {
+            inserted_nodes.push(node);
+        }
+    }
+    Ok(RuntimeStoragePatch {
+        expected_context_revision: current.revision,
+        next_context_revision: current
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| ContextDbError::Invalid("Context revision overflow".into()))?,
+        root_hash: next.root_hash,
+        state_hash: plan.next_state_hash.clone(),
+        deleted_node_ids: prior.into_keys().map(str::to_owned).collect(),
+        inserted_nodes,
+        updated_nodes,
+    })
+}
+
 macro_rules! backend {
     ($name:ident,$db:ty,$view:expr) => {
         pub(crate) mod $name{

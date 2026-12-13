@@ -137,7 +137,9 @@ impl EventStore for SqliteStore {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
-        for entry in &entries {
+        for mut entry in entries {
+            crate::memory::cognitive_branch::sqlite::pack_projection(&mut tx, &mut entry.event)
+                .await?;
             append_event_idempotent_in_transaction(&mut tx, &entry.event).await?;
         }
         tx.commit().await?;
@@ -415,6 +417,8 @@ impl EventStore for SqliteStore {
             events.reverse();
         }
 
+        crate::memory::cognitive_branch::sqlite::expand_projections(&self.pool, &mut events)
+            .await?;
         Ok(events)
     }
 
@@ -1360,6 +1364,10 @@ impl RecallProjectionStore for SqliteStore {
                 })
             })
             .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
+        candidates.extend(
+            crate::memory::fork_recall::sqlite::observations(&self.pool, &request, &terms, phrase)
+                .await?,
+        );
         candidates.extend(
             crate::memory::fork_recall::sqlite::search(
                 &self.pool,

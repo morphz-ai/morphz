@@ -578,6 +578,10 @@ pub(in crate::memory::postgres) async fn mutate_session_projection_in_tx(
     mutation: &SessionProjectionMutation,
 ) -> Result<(), StoreError> {
     for event_id in &mutation.retired_event_ids {
+        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
+            context_id, event_id,
+        )?;
+        let event_id = physical.as_str();
         sqlx::query("DELETE FROM session_projections WHERE event_id = $1 AND context_id = $2")
             .bind(event_id)
             .bind(context_id)
@@ -588,6 +592,10 @@ pub(in crate::memory::postgres) async fn mutate_session_projection_in_tx(
         }
     }
     for event_id in &mutation.restored_event_ids {
+        let physical = crate::orchestrator::context::ContextEngine::physical_branch_reference(
+            context_id, event_id,
+        )?;
+        let event_id = physical.as_str();
         if let Some(event) = stored_event_in_tx(tx, event_id, context_id).await? {
             project_observation_in_tx(tx, &event).await?;
             enqueue_event_recall_in_tx(tx, &event, context_id, false).await?;

@@ -601,6 +601,13 @@ async fn atomic_fork_rolls_back_last_write_and_replays_one_handoff() {
     );
 
     let ctx = &a.receipt.context_id;
+    use crate::memory::cognitive_branch::{AuditKind, AuditRequest};
+    let mut audit = AuditRequest {
+        delegation_id: a.receipt.delegation_id.clone(),
+        collection: AuditKind::Patch,
+        limit: 1,
+        cursor: None,
+    };
     let mut altered = request.clone();
     altered.task = "changed".into();
     assert!(store.commission_cognitive_branch(&altered).await.is_err());
@@ -610,6 +617,14 @@ async fn atomic_fork_rolls_back_last_write_and_replays_one_handoff() {
         .await
         .unwrap();
     let mut fresh = request.clone();
+    let page = store.audit_cognitive_branch(owner, &audit).await.unwrap();
+    assert_eq!(page.receipt, a.receipt);
+    assert!(!page.items[0].to_string().contains("constructed"));
+    assert!(page.items[0]["entry"]["text"]["digest"].is_string());
+    audit.collection = AuditKind::Inbox;
+    let page = store.audit_cognitive_branch(owner, &audit).await.unwrap();
+    assert_eq!(page.items[0]["entry"]["id"], "one");
+    assert_eq!(page.items[0]["selected"], true);
     fresh.command = "b".repeat(64);
     assert!(store.commission_cognitive_branch(&fresh).await.is_err());
     assert_eq!(
@@ -641,6 +656,37 @@ async fn atomic_fork_rolls_back_last_write_and_replays_one_handoff() {
     assert_eq!(simulated.actor, "Parent-Constructed-Material");
     assert!(!crate::event::is_input_event(&simulated));
     assert!(engine.find_event(ctx, "one").await.unwrap().is_none());
+    let search = |query: &str, excluded: Vec<String>| RecallSearchRequest {
+        context_id: ctx.clone(),
+        query: query.into(),
+        start_time: query
+            .is_empty()
+            .then_some(real.timestamp - chrono::Duration::seconds(1)),
+        end_time: None,
+        limit: 8,
+        cursor: None,
+        view_manifest: Some(ContextViewManifest::context_wide(
+            ctx,
+            0,
+            real.sequence.unwrap(),
+            excluded,
+            [],
+        )),
+    };
+    for q in ["secret", ""] {
+        let hits = engine.search_recall(search(q, vec![])).await.unwrap();
+        assert_eq!(hits.matches.len(), 1, "{hits:?}");
+        assert_eq!(hits.matches[0].document_id, "fork_obs_1");
+        assert!(hits.event_references.contains_key("fork_obs_1"));
+        assert!(engine
+            .search_recall(search(q, vec!["fork_obs_1".into()]))
+            .await
+            .unwrap()
+            .matches
+            .is_empty());
+    }
+    engine.audit_mind_projection(ctx).await.unwrap();
+    assert!(engine.find_frame(ctx, "f").await.unwrap().is_some());
     sqlx::query(
         "UPDATE session_principal_bindings SET unbound_at=bound_at WHERE session_id='origin'",
     )
@@ -648,7 +694,13 @@ async fn atomic_fork_rolls_back_last_write_and_replays_one_handoff() {
     .await
     .unwrap();
     assert!(store.cognitive_branch_policy(ctx).await.is_err());
+    assert!(store.audit_cognitive_branch(owner, &audit).await.is_err());
     assert!(engine.find_event(ctx, "fork_obs_1").await.is_err());
+    assert!(engine.find_frame(ctx, "f").await.is_err());
+    assert!(engine
+        .search_recall(search("secret", vec![]))
+        .await
+        .is_err());
     assert!(store.commission_cognitive_branch(&request).await.is_err());
 }
 
@@ -731,4 +783,168 @@ async fn partial_manifest_collection_refills_on_recapture_and_expires_on_write()
             .unwrap();
         assert_eq!(count().await.unwrap(), expected);
     }
+}
+
+#[tokio::test]
+async fn independent_yao_node_restarts_with_two_private_edits_and_revokes() {
+    use crate::memory::fork_workspace::{WorkspaceCall, WorkspaceOp::*, YaoProject};
+    use crate::orchestrator::context::cognitive_fork::Network;
+    let (dir, store, engine) = fixture().await;
+    let mut req = branch_request(&store, &engine).await;
+    let scope = req.pinned.owner.clone();
+    let project = YaoProject {
+        revision: "commit-9".into(),
+        dependency_lock: "no-host".into(),
+        source: "(eval (add input 0))".into(),
+        tests: vec![(1, 2), (4, 5)],
+    };
+    let handle = store.register_fork_project(&scope, &project).await.unwrap();
+    let mount = |network| Execution::Independent {
+        workspace_ref: handle.clone(),
+        network,
+    };
+    req.execution = mount(Network::Restricted);
+    assert!(store.commission_cognitive_branch(&req).await.is_err());
+    req.execution = mount(Network::Off);
+    let a = store
+        .commission_cognitive_branch(&req)
+        .await
+        .unwrap()
+        .receipt;
+    req.command = "b".repeat(64);
+    let b = store
+        .commission_cognitive_branch(&req)
+        .await
+        .unwrap()
+        .receipt;
+    req.command = "c".repeat(64);
+    req.execution = Execution::Sealed {};
+    let c = store
+        .commission_cognitive_branch(&req)
+        .await
+        .unwrap()
+        .receipt;
+    let call = |r: &crate::memory::cognitive_branch::BranchReceipt, operation| WorkspaceCall {
+        context_id: r.context_id.clone(),
+        session_id: r.session_id.clone(),
+        principal: scope.principal_id.clone(),
+        command: "one".into(),
+        operation,
+    };
+    let read = || Read {
+        path: "main.yao".into(),
+    };
+    assert!(store
+        .operate_fork_workspace(&call(&c, read()))
+        .await
+        .is_err());
+    assert!(store
+        .operate_fork_workspace(&call(
+            &a,
+            Read {
+                path: "../other/main.yao".into()
+            }
+        ))
+        .await
+        .is_err());
+    for (r, source) in [(&a, "(eval (add input 1))"), (&b, "(eval (sub input -1))")] {
+        let run = |op| {
+            let call = call(r, op);
+            let store = &store;
+            async move { store.operate_fork_workspace(&call).await.unwrap() }
+        };
+        assert_eq!(run(read()).await["result"], project.source);
+        assert_eq!(
+            run(Test {}).await["result"]["failed"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let edit = || Write {
+            path: "main.yao".into(),
+            expected_revision: 0,
+            text: source.into(),
+        };
+        assert_eq!(run(edit()).await, run(edit()).await);
+        assert_eq!(run(read()).await["revision"], 1);
+        assert_eq!(run(read()).await["result"], source);
+        assert!(run(Compile {}).await["result"]["compiled"].is_string());
+        assert_eq!(run(Test {}).await["result"]["failed"], json!([]));
+        assert_eq!(run(Patch {}).await["result"]["replace_with"], source);
+        assert!(store
+            .operate_fork_workspace(&call(
+                r,
+                Write {
+                    path: "main.yao".into(),
+                    expected_revision: 0,
+                    text: "changed".into()
+                }
+            ))
+            .await
+            .is_err());
+    }
+    store.pool().close().await;
+    let db = SqliteStore::new(dir.path().join("fork.db").to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        db.operate_fork_workspace(&call(&a, read())).await.unwrap()["result"],
+        "(eval (add input 1))"
+    );
+    assert_eq!(
+        db.operate_fork_workspace(&call(&b, read())).await.unwrap()["result"],
+        "(eval (sub input -1))"
+    );
+    assert_eq!(
+        db.operate_fork_workspace(&call(&a, Test {})).await.unwrap()["result"]["failed"],
+        json!([])
+    );
+    db.revoke_fork_project(&scope, &handle).await.unwrap();
+    assert!(db.operate_fork_workspace(&call(&a, read())).await.is_err());
+    assert!(db.cognitive_branch_policy(&b.context_id).await.is_err());
+    assert!(db.register_fork_project(&scope, &project).await.is_err());
+}
+
+#[tokio::test]
+async fn checkpoint_rollback_and_projection_retire_do_not_exit_branch() {
+    let (_dir, db, engine) = fixture().await;
+    let req = branch_request(&db, &engine).await;
+    let receipt = db.commission_cognitive_branch(&req).await.unwrap().receipt;
+    let ctx = &receipt.context_id;
+    let sid = &receipt.session_id;
+    let write = |tx| engine.apply_context_transaction(ctx, sid, tx);
+    write("(context-tx (base-version 0) (checkpoint local))")
+        .await
+        .unwrap();
+    write("(context-tx (base-version 1) (revise f (fact modified)) (reason consolidated) (retire fork_obs_1))").await.unwrap();
+    let count = || {
+        sqlx::query_scalar::<_,i64>("SELECT count(*) FROM session_projections WHERE context_id=$1 AND event_id LIKE 'fork_material_%'").bind(ctx).fetch_one(db.pool())
+    };
+    assert_eq!(count().await.unwrap(), 1);
+    let hits = db.search_recall_documents(ctx, "secret", 5).await.unwrap();
+    assert_eq!(hits[0].document_id, "fork_obs_1");
+    assert!(hits[0].retired);
+    write("(context-tx (base-version 2) (reason recover) (rollback local))")
+        .await
+        .unwrap();
+    assert_eq!(count().await.unwrap(), 2);
+    assert_eq!(
+        db.get_context_state(ctx)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            .frames[0]
+            .body,
+        "(fact shared)"
+    );
+    assert!(db
+        .search_recall_documents(ctx, "modified", 5)
+        .await
+        .unwrap()
+        .iter()
+        .all(|h| h.document_id != "f"));
+    assert!(engine.find_event(ctx, "one").await.unwrap().is_none());
+    engine.audit_mind_projection(ctx).await.unwrap();
 }

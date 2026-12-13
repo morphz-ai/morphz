@@ -859,6 +859,7 @@ impl ContextEngine {
         context_id: &str,
         known_events: Option<&[Event]>,
     ) -> Result<Arc<MindState>, DynError> {
+        self.authorize_branch(context_id).await?;
         let started = std::time::Instant::now();
         let result = self
             .load_current_mind_arc_inner(context_id, known_events)
@@ -1804,6 +1805,57 @@ impl ContextEngine {
         }
         events.sort_by_key(|event| event.sequence);
         Ok(events)
+    }
+
+    pub(crate) async fn seed_delegation(
+        &self,
+        delegation_id: &str,
+        source: &str,
+        target: &str,
+        projection: Option<&SessionProjectionSeedPlan>,
+    ) -> Result<(), DynError> {
+        // Keep event-only stores on the original self-contained Seed encoding.
+        let Some(store) = self.context_store.as_ref() else {
+            if let Some(p) = projection {
+                self.seed_context_from_mind_with_session_projection(
+                    source,
+                    Some(p.source_mind_version),
+                    target,
+                    p,
+                )
+                .await?;
+            } else {
+                self.seed_context_from_mind(source, None, target).await?;
+            }
+            return Ok(());
+        };
+        let _guard = self.lock_context(target).await;
+        let parent = self.load_current_mind_arc(source, None).await?;
+        if source == target
+            || projection.is_some_and(|p| {
+                p.source_mind_version != parent.version
+                    || p.source_context_id != source
+                    || p.target_context_id != target
+            })
+        {
+            return Err("Delegation projection changed".into());
+        }
+        let seed = crate::memory::cognitive_branch::DelegationSeed {
+            delegation_id: delegation_id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            source_version: parent.version,
+            source_hash: mind_state_hash(&parent)?,
+            base: project_mind_seed(&parent),
+            extra_protected: projection
+                .map(|p| p.protected_event_id_map.values().cloned().collect())
+                .unwrap_or_default(),
+        };
+        let head = store.seed_delegated_context(&seed).await?;
+        let mut state = seed.base;
+        state.protected.extend(seed.extra_protected);
+        self.cache_context_state_arc(target, Arc::new(state), Some(head.state_hash));
+        Ok(())
     }
 
     pub async fn seed_context_from_mind(

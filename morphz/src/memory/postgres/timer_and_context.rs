@@ -289,6 +289,44 @@ impl ContextStore for PostgresStore {
         crate::memory::cognitive_branch::postgres::materials(&self.pool, context_id, ids).await
     }
 
+    async fn register_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        project: &crate::memory::fork_workspace::YaoProject,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::fork_workspace::postgres::register(&self.pool, scope, project).await
+    }
+    async fn revoke_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        handle: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::fork_workspace::postgres::revoke(&self.pool, scope, handle).await
+    }
+    async fn operate_fork_workspace(
+        &self,
+        call: &crate::memory::fork_workspace::WorkspaceCall,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::fork_workspace::postgres::operate(&self.pool, call).await
+    }
+
+    async fn seed_delegated_context(
+        &self,
+        request: &crate::memory::cognitive_branch::DelegationSeed,
+    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
+    {
+        crate::memory::cognitive_branch::postgres::seed(&self.pool, request).await
+    }
+
+    async fn audit_cognitive_branch(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        request: &crate::memory::cognitive_branch::AuditRequest,
+    ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>
+    {
+        crate::memory::cognitive_branch::postgres::audit(&self.pool, scope, request).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,
@@ -520,6 +558,14 @@ impl PostgresStore {
         let now = now_text();
         let now_instant = parse_time(&now)?;
         let mut tx = self.pool.begin().await?;
+        if mutation_plan.context_id.starts_with("fork-ctx-") {
+            crate::memory::cognitive_branch::postgres::authorized(
+                &mut tx,
+                &mutation_plan.context_id,
+            )
+            .await?
+            .ok_or("Branch unavailable")?;
+        }
         let committed_head = match self
             .context_db
             .apply_mutation_plan_in_transaction(

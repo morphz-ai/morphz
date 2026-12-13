@@ -449,6 +449,17 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     })
     .await?;
     db.bind_session_principal("pg-parent", "owner").await?;
+    db.append(Event::new(
+        "pg-observation".into(),
+        "User".into(),
+        TYPE_USER_MESSAGE.into(),
+        "chat/user_message".into(),
+        json!({"context_id":"source","session_id":"pg-parent","text":"quasar nebula"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    ))
+    .await?;
     let scope = crate::memory::cognitive_snapshot::Scope {
         context_id: "source".into(),
         session_id: "pg-parent".into(),
@@ -497,6 +508,54 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     )?;
     assert_eq!(a.receipt, b.receipt);
     assert_ne!(a.start.is_some(), b.start.is_some());
+    let owner = &request.pinned.owner;
+    let query = crate::memory::cognitive_branch::AuditRequest {
+        delegation_id: a.receipt.delegation_id.clone(),
+        collection: crate::memory::cognitive_branch::AuditKind::Inbox,
+        cursor: None,
+        limit: 1,
+    };
+    let page = db.audit_cognitive_branch(owner, &query).await?;
+    assert_eq!(page.items[0]["entry"]["id"], "pg-observation");
+    assert_eq!(
+        db.search_recall_documents(&a.receipt.context_id, "quasar", 1)
+            .await?[0]
+            .document_id,
+        "fork_obs_1"
+    );
+    let project = crate::memory::fork_workspace::YaoProject {
+        revision: "1".into(),
+        dependency_lock: "offline".into(),
+        source: "(eval (add input 1))".into(),
+        tests: vec![(2, 3)],
+    };
+    let id = db.register_fork_project(owner, &project).await?;
+    let mut other = request.clone();
+    other.command = "e".repeat(64);
+    other.execution = Execution::Independent {
+        workspace_ref: id.clone(),
+        network: Default::default(),
+    };
+    let node = db.commission_cognitive_branch(&other).await?.receipt;
+    let call = crate::memory::fork_workspace::WorkspaceCall {
+        context_id: node.context_id,
+        session_id: node.session_id,
+        command: "test".into(),
+        principal: "owner".into(),
+        operation: crate::memory::fork_workspace::WorkspaceOp::Test {},
+    };
+    assert_eq!(
+        db.operate_fork_workspace(&call).await?["result"]["failed"],
+        json!([])
+    );
+    db.revoke_fork_project(owner, &id).await?;
+    assert!(db.operate_fork_workspace(&call).await.is_err());
+    db.release_cognitive_snapshot(owner, &a.receipt.snapshot_id)
+        .await?;
+    assert_eq!(
+        db.audit_cognitive_branch(owner, &query).await?.receipt,
+        a.receipt
+    );
     assert_eq!(
         db.get_context_state(&a.receipt.context_id)
             .await?
@@ -527,8 +586,14 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
     let scope = super::cognitive_fork::authorized_origin(&store).await;
     let extended = std::env::var("MORPHZ_FORK_STORAGE_PROBE").as_deref() == Ok("1");
     let (frames, copies) = if extended { (256, 100) } else { (8, 3) };
+    let stress = extended && std::env::var("MORPHZ_FORK_STRESS").as_deref() == Ok("1");
+    let body_size = if std::env::var("MORPHZ_FORK_DOUBLE").as_deref() == Ok("1") {
+        1364
+    } else {
+        682
+    };
     let input = (0..frames)
-        .map(|n| format!("(create f{n} (note \"{}\"))", "token ".repeat(682)))
+        .map(|n| format!("(create f{n} (note \"{}\"))", "token ".repeat(body_size)))
         .collect::<String>();
     engine
         .apply_context_transaction(
@@ -537,9 +602,49 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
             &format!("(context-tx (base-version 0) {input})"),
         )
         .await?;
+    let mut version = 1;
+    if stress {
+        store.append(Event::new("long-observation".into(),"User".into(),TYPE_USER_MESSAGE.into(),"chat/user_message".into(),
+           json!({"context_id":"parent","session_id":"origin","text":"observation ".repeat(8192)}).as_object().unwrap().clone())).await?;
+        let changes = (3..frames)
+            .map(|n| {
+                if n >= frames / 2 {
+                    format!("(relate f0 supersedes f{n}) (retire f{n})")
+                } else {
+                    format!("(relate f0 supports f{n})")
+                }
+            })
+            .collect::<String>();
+        engine
+            .apply_context_transaction(
+                "parent",
+                "origin",
+                &format!("(context-tx (base-version 1) (reason consolidate) {changes})"),
+            )
+            .await?;
+        version += 1;
+        assert_eq!(
+            engine
+                .load_current_mind("parent", None)
+                .await?
+                .retired
+                .len(),
+            frames / 2
+        );
+        for i in 0..65 {
+            engine
+                .apply_context_transaction(
+                    "parent",
+                    "origin",
+                    &format!("(context-tx (base-version {version}) (revise f3 (note history{i})))"),
+                )
+                .await?;
+            version += 1;
+        }
+    }
     let view = ContextViewManifest::context_wide(
         "parent",
-        1,
+        version,
         store.event_tail_checkpoint().await?.sequence,
         [],
         [],
@@ -635,6 +740,18 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
                     values[(i * 95_usize).div_ceil(100) - 1],
                 )
             });
+            let material = count("SELECT coalesce(sum(bytes),0) FROM cognitive_material").await?;
+            let terms = count("SELECT sum(length(term)) FROM contextdb_fork_terms").await?;
+            let refs=count("SELECT coalesce(sum(length(identity)+length(descriptor)),0) FROM cognitive_branch_changes").await?;
+            if stress {
+                assert_eq!(material, 98304);
+            }
+            let pages = count(
+                "SELECT page_count-freelist_count FROM pragma_page_count,pragma_freelist_count",
+            )
+            .await?;
+            let page_size = count("PRAGMA page_size").await?;
+            eprintln!("fork stress={stress} version={version} observations={material} postings={terms} audit={refs} db_inuse={} bytes",pages*page_size);
             eprintln!("fork branches={i} shared[ast,index]=[{base},{lex}] local[ast,events,snapshots,index]=[{local},{events},{snapshots},{index}] disk_delta={} us_p50_p95[derive,read,write,recover]={percentiles:?}",disk_bytes(&dir) as i64-before as i64);
             assert_eq!(
                 count("SELECT count(*) FROM contextdb_fork_docs").await?,
@@ -644,5 +761,129 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
             assert!(local + snapshots + index + events < (i as i64) * 32 * 1024);
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles(
+) -> Result<(), DynError> {
+    use crate::memory::{DelegationStore, NewDelegation};
+    let (dir, store, engine) = fixture().await;
+    let content = "material".repeat(4096);
+    store
+        .append(Event::new(
+            "obs".into(),
+            "User".into(),
+            TYPE_USER_MESSAGE.into(),
+            "chat/user_message".into(),
+            json!({"context_id":"parent","session_id":"origin","text":content})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ))
+        .await?;
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            "(context-tx (base-version 0) (derive f (from obs) (fact stable)) (protect obs))",
+        )
+        .await?;
+    for (i, scope) in ["current_session", "current_session", "mind_only"]
+        .into_iter()
+        .enumerate()
+    {
+        let ctx = format!("ordinary-{i}");
+        let sid = format!("ordinary-session-{i}");
+        let id = format!("sample-{i}");
+        let plan = if scope == "current_session" {
+            Some(
+                engine
+                    .prepare_session_projection_seed("parent", "origin", &ctx, &sid, "K")
+                    .await?,
+            )
+        } else {
+            None
+        };
+        store
+            .create_delegation_scaffold(
+                NewCognitiveContext {
+                    id: ctx.clone(),
+                    agent_id: "agent".into(),
+                    title: "K".into(),
+                },
+                NewSession {
+                    id: sid.clone(),
+                    agent_id: "agent".into(),
+                    context_id: ctx.clone(),
+                    parent_session_id: None,
+                    title: "K".into(),
+                    mount_kind: SessionMountKind::DelegationProjection,
+                },
+                NewDelegation {
+                    id: id.clone(),
+                    agent_id: "agent".into(),
+                    parent_context_id: "parent".into(),
+                    parent_session_id: "origin".into(),
+                    child_context_id: ctx.clone(),
+                    child_session_id: sid.clone(),
+                    initiating_principal_id: None,
+                    task: "K".into(),
+                    success_when: None,
+                    context_scope: scope.into(),
+                },
+            )
+            .await?;
+        engine
+            .seed_delegation(&id, "parent", &ctx, plan.as_ref())
+            .await?;
+        if let Some(plan) = plan {
+            engine.import_prepared_session_projection(plan).await?;
+        }
+        let view = engine
+            .build_context_encoding(&ctx, &sid, &HashSet::new())
+            .await?;
+        assert_eq!(view.state.frames[0].body, "(fact stable)");
+        assert_eq!(view.observations.len(), usize::from(i != 2));
+        if i != 2 {
+            assert!(view.sexpr.contains("materialmaterial"));
+        }
+        engine.audit_mind_projection(&ctx).await?;
+    }
+    let n = |sql| sqlx::query_scalar::<_, i64>(sql).fetch_one(store.pool());
+    assert_eq!(n("SELECT count(*) FROM cognitive_snapshots").await?, 0);
+    assert_eq!(
+        n("SELECT count(*) FROM cognitive_projection_refs").await?,
+        2
+    );
+    assert_eq!(n("SELECT count(*) FROM cognitive_payloads").await?, 1);
+    assert_eq!(n("SELECT count(*) FROM contextdb_fork_bases").await?, 1);
+    assert!(
+        n("SELECT max(length(payload)) FROM events WHERE topic='context/projected_observation'")
+            .await?
+            < 1024
+    );
+    store.pool().close().await;
+    let db = Arc::new(SqliteStore::new(dir.path().join("fork.db").to_str().unwrap()).await?);
+    let engine = ContextEngine::new(db.clone(), OrchestratorConfig::default())
+        .with_context_store(db.clone())
+        .with_session_store(db.clone())
+        .with_session_projection_store(db.clone());
+    let events = db
+        .query_session_projections("ordinary-0", &["ordinary-session-0".to_owned()], false)
+        .await?;
+    assert_eq!(event_text(&events[0]), content);
+    assert_eq!(
+        engine
+            .find_event("ordinary-0", &events[0].id)
+            .await?
+            .unwrap()
+            .payload,
+        events[0].payload
+    );
+    assert!(engine
+        .find_event("ordinary-2", &events[0].id)
+        .await?
+        .is_none());
     Ok(())
 }

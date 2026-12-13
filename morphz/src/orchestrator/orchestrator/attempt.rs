@@ -940,6 +940,12 @@ impl Orchestrator {
         );
         let context_id = activation.context_id.clone();
         let branch=self.context_engine.branch_policy(&context_id,session_id).await?;
+        if let Some(p)=branch.as_ref().filter(|_|crate::memory::cognitive_branch::restricted(&context_id)){
+            if p.start_event_id!=activation.root_turn_id||activation.initiating_principal_id.as_deref()!=Some(&p.principal_id){
+                return Err("Isolated branch Activation route changed".into());
+            }
+        }
+        let fork_genesis=branch.as_ref().is_some_and(|p|p.start_event_id==activation.trigger_event_id);
         // Tool protocol state is activation-local, not a second Context. Read
         // the latest Mind first, then build only the one-shot Provider envelope
         // for the tool batch that triggered this Activation. Earlier settled
@@ -960,7 +966,7 @@ impl Orchestrator {
         // Preserve the full current Observation projection for the optional
         // ContextDelta encoder before the ordinary one-shot continuation path
         // excludes the same outputs from the canonical Context message.
-        let delta_requested = self.client
+        let delta_requested = !fork_genesis && self.client
             .prefers_structured_delta_cache_transport(Some(&activation_model_alias));
         let prompt_cache_context_observations = if delta_requested {
             context.observations.clone()
@@ -1195,6 +1201,11 @@ impl Orchestrator {
         // overlay so conditional protocol cards (such as yao::LANGUAGE_CARD when `eval` is absent)
         // stay consistent with offered capabilities.
         let mut stable_work_tools = self.tool_definitions.clone();
+        if branch.as_ref().is_some_and(|p|p.allows_tool("fork_workspace")){
+            let tool=self.registry.get("fork_workspace").ok_or("ISOLATION_UNAVAILABLE")?.definition();
+            let position=stable_work_tools.partition_point(|other|other.name<tool.name);
+            stable_work_tools.insert(position,tool);
+        }
         crate::model_selection::project_model_choices(
             &mut stable_work_tools, &self.context_engine.agent_allowed_evaluation_models(), &activation_model_alias,
         );
@@ -1229,6 +1240,9 @@ impl Orchestrator {
         }
         let mut stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
         if let Some(policy)=branch.as_ref(){
+            if let Some(offline)=stable_work_tools.iter().find(|t|t.name=="fork_workspace"){
+                stable_chat_tools.push(offline.clone());
+            }
             stable_work_tools.retain(|tool|policy.allows_tool(&tool.name));
             stable_chat_tools.retain(|tool|policy.allows_tool(&tool.name));
         }
@@ -1331,6 +1345,16 @@ impl Orchestrator {
                 measurement_overlay,
             )
             .await?;
+        if fork_genesis {
+            let limit=context.pressure.hard_limit.saturating_sub(context.pressure.maintenance_reserve);
+            if context.pressure.level=="critical"||context.pressure.estimated_tokens>=limit
+                ||prompt_measurement.as_ref().is_some_and(|m|m.tokens>=limit){
+                return Err("INPUT_TOO_LARGE: initial Context must fit without maintenance".into());
+            }
+            if safety_refusal_recovery_active{
+                return Err("INPUT_CHANGED: initial Context cannot be replaced".into());
+            }
+        }
         let critical_context_tx_available = critical_maintenance_transaction_available(
             context.turn_budget.context_transactions_used,
         );

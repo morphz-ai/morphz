@@ -212,7 +212,9 @@ impl EventStore for PostgresStore {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
-        for entry in &entries {
+        for mut entry in entries {
+            crate::memory::cognitive_branch::postgres::pack_projection(&mut tx, &mut entry.event)
+                .await?;
             append_event_in_tx(&mut tx, &entry.event).await?;
         }
         tx.commit().await?;
@@ -449,6 +451,8 @@ impl EventStore for PostgresStore {
         if latest_k.is_some() {
             events.reverse();
         }
+        crate::memory::cognitive_branch::postgres::expand_projections(&self.pool, &mut events)
+            .await?;
         Ok(events)
     }
 
@@ -1266,6 +1270,12 @@ impl RecallProjectionStore for PostgresStore {
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
+        candidates.extend(
+            crate::memory::fork_recall::postgres::observations(
+                &self.pool, &request, &terms, phrase,
+            )
+            .await?,
+        );
         candidates.extend(
             crate::memory::fork_recall::postgres::search(
                 &self.pool,

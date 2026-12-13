@@ -255,7 +255,10 @@ impl Projection {
                     id: id.clone(),
                     body: checked_body(body)?,
                     sources: Vec::new(),
-                    provenance: Default::default(),
+                    provenance: crate::context_state::FrameIdentityProvenance {
+                        state: FrameProvenanceState::ParentConstructed,
+                        ..Default::default()
+                    },
                     revision: 1,
                     created_version: 0,
                     updated_version: 0,
@@ -281,6 +284,7 @@ impl Projection {
                 frame.body = checked_body(body)?;
                 frame.sources.clear();
                 frame.provenance = Default::default();
+                frame.provenance.state = FrameProvenanceState::ParentConstructed;
                 frame.revision = frame
                     .revision
                     .checked_add(1)
@@ -374,6 +378,16 @@ pub(crate) struct DelegatePlan {
 }
 
 impl ContextEngine {
+    pub(super) async fn authorize_branch(&self, ctx: &str) -> Result<(), DynError> {
+        if ctx.starts_with("fork-ctx-") {
+            self.snapshot_store()?
+                .cognitive_branch_policy(ctx)
+                .await?
+                .ok_or("Branch unavailable")?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn branch_policy(
         &self,
         ctx: &str,
@@ -390,9 +404,7 @@ impl ContextEngine {
         if policy.context_id != ctx || policy.session_id != sid {
             return Err("Branch route mismatch".into());
         }
-        if matches!(policy.execution, Execution::Independent { .. }) {
-            return Err("ISOLATION_UNAVAILABLE".into());
-        }
+        crate::memory::fork_workspace::check(&policy.execution)?;
         Ok(Some(policy))
     }
 
@@ -710,7 +722,7 @@ impl ContextEngine {
         }
         Ok(())
     }
-    pub(super) fn physical_branch_reference(ctx: &str, id: &str) -> Result<String, DynError> {
+    pub(crate) fn physical_branch_reference(ctx: &str, id: &str) -> Result<String, DynError> {
         if let (Some(key), Some(raw)) =
             (ctx.strip_prefix("fork-ctx-"), id.strip_prefix("fork_obs_"))
         {

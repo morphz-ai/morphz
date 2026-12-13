@@ -8,6 +8,13 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
+    Audit {
+        delegation_id: String,
+        collection: crate::memory::cognitive_branch::AuditKind,
+        #[serde(default = "default_page")]
+        limit: usize,
+        cursor: Option<String>,
+    },
     Capture {
         scope: Source,
     },
@@ -52,10 +59,11 @@ impl Tool for ContextSnapshotTool {
                 "Pin current_session for delegation; list selectable IDs or release the snapshot."
                     .into(),
             parameters: json!({"type":"object","required":["op"],"additionalProperties":false,"properties":{
-                "op":{"type":"string","enum":["capture","list","release"]},
+                "op":{"type":"string","enum":["capture","list","release","audit"]},
+                "delegation_id":{"type":"string"},
                 "scope":{"type":"string","enum":["current_session"]},
                 "snapshot_id":{"type":"string"},
-                "collection":{"type":"string","enum":["mind","relations","inbox"]},
+                "collection":{"type":"string","enum":["mind","relations","inbox","patch"]},
                 "limit":{"type":"integer","minimum":1,"maximum":100},
                 "cursor":{"type":"string"}
             }}),
@@ -75,6 +83,26 @@ impl Tool for ContextSnapshotTool {
             .ok_or("Snapshot requires a Runtime Context View")?;
         view.validate_for_context(&scope.context_id)?;
         match op {
+            Operation::Audit {
+                delegation_id,
+                collection,
+                limit,
+                cursor,
+            } => {
+                let page = crate::memory::cognitive_branch::AuditRequest {
+                    delegation_id,
+                    collection,
+                    limit,
+                    cursor,
+                };
+                Ok(serde_json::to_string(
+                    &self
+                        .0
+                        .snapshot_store()?
+                        .audit_cognitive_branch(&scope, &page)
+                        .await?,
+                )?)
+            }
             Operation::Capture {
                 scope: Source::CurrentSession,
             } => {
@@ -134,5 +162,58 @@ impl Tool for ContextSnapshotTool {
                 Ok(json!({"released":true,"snapshot_id":snapshot_id}).to_string())
             }
         }
+    }
+}
+
+pub(crate) struct WorkspaceTool(pub(crate) Arc<ContextEngine>);
+#[async_trait::async_trait]
+impl Tool for WorkspaceTool {
+    fn name(&self) -> &str {
+        "fork_workspace"
+    }
+    fn execution_class(&self) -> ToolExecutionClass {
+        ToolExecutionClass::LogicalInline
+    }
+    fn retry_safety(&self) -> ExecutionRetrySafety {
+        ExecutionRetrySafety::Idempotent
+    }
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition{
+            name:self.name().into(),
+            description:"Private offline Yao files. Read main.yao, tests.json, deps.lock. Write main.yao with expected_revision. Compile/test the pure Int expression over input; patch returns the replacement.".into(),
+            parameters:json!({"type":"object","required":["op"],"additionalProperties":false,"properties":{
+                "op":{"type":"string","enum":["read","write","compile","test","patch"]},
+                "path":{"type":"string","enum":["main.yao","tests.json","deps.lock"]},
+                "expected_revision":{"type":"integer","minimum":0},"text":{"type":"string"}
+            }})
+        }
+    }
+    async fn execute(&self, arguments: &str) -> Result<String, Error> {
+        let route = CURRENT_CAUSAL_ROUTE
+            .try_with(Clone::clone)?
+            .ok_or("Missing workspace route")?;
+        let call = CURRENT_LOGICAL_CALL_ID.try_with(Clone::clone)?;
+        let attempt = route.model_attempt_id.ok_or("Missing workspace attempt")?;
+        if route.activation_id.is_empty() || call.is_empty() || attempt.is_empty() {
+            return Err("Missing workspace identity".into());
+        }
+        let request = crate::memory::fork_workspace::WorkspaceCall {
+            context_id: CURRENT_CONTEXT_ID.try_with(Clone::clone)?,
+            session_id: CURRENT_SESSION_ID.try_with(Clone::clone)?,
+            principal: CURRENT_PRINCIPAL_ID
+                .try_with(Clone::clone)?
+                .ok_or("Missing workspace Principal")?,
+            command: crate::memory::cognitive_snapshot::hash(
+                b"workspace-command",
+                &(route.activation_id, attempt, call),
+            )?,
+            operation: serde_json::from_str(arguments)?,
+        };
+        Ok(self
+            .0
+            .snapshot_store()?
+            .operate_fork_workspace(&request)
+            .await?
+            .to_string())
     }
 }

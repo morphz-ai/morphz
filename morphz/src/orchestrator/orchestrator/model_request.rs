@@ -519,6 +519,23 @@ impl Orchestrator {
                 }),
             ),
         ];
+        let fork_audit = if stream_context_id.starts_with("fork-ctx-") {
+            let digest = crate::memory::cognitive_snapshot::hash(b"model-tools-v1", &tools)
+                .map_err(ModelCompletionError::internal)?;
+            model_input_attributes.push(("branch_tools_digest".into(), json!(digest)));
+            Some(Arc::new(crate::llm::ForkRequestAudit {
+                engine: self.context_engine.clone(),
+                bus: stream_bus.clone(),
+                session: session_id.to_owned(),
+                context: stream_context_id.clone(),
+                attempt: attempt_id.to_owned(),
+                root: trace_root_turn_id.clone(),
+                physical_model: model_binding.physical_model.clone(),
+                next: Default::default(),
+            }))
+        } else {
+            None
+        };
         if let Err(error) = crate::model_input::validate_model_input_usage(
             model_input_usage,
             effective_model_input_limits,
@@ -1150,6 +1167,7 @@ impl Orchestrator {
                     tool_choice,
                 },
             );
+            let completion = crate::llm::FORK_REQUEST.scope(fork_audit, completion);
             if let Some((deadline, seconds)) = model_hard_deadline {
                 match tokio::time::timeout_at(deadline, completion).await {
                     Ok(result) => result,
@@ -1258,17 +1276,20 @@ impl Orchestrator {
                         .build()
                         .map_err(|error| Box::new(error) as DynError)
                         .and_then(|runtime| {
-                            runtime.block_on(client.create_completion_bound_stream_with_options(
-                                &thread_model_binding,
-                                messages,
-                                tools,
-                                prompt_measurement,
-                                stream_tx,
-                                crate::llm::ModelRequestOptions {
-                                    reasoning_effort: Some(request_reasoning_effort),
-                                    output_encoding,
-                                    tool_choice,
-                                },
+                            runtime.block_on(crate::llm::FORK_REQUEST.scope(
+                                fork_audit,
+                                client.create_completion_bound_stream_with_options(
+                                    &thread_model_binding,
+                                    messages,
+                                    tools,
+                                    prompt_measurement,
+                                    stream_tx,
+                                    crate::llm::ModelRequestOptions {
+                                        reasoning_effort: Some(request_reasoning_effort),
+                                        output_encoding,
+                                        tool_choice,
+                                    },
+                                ),
                             ))
                         });
                     let _ = model_tx.send(result);

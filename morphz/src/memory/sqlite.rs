@@ -2322,7 +2322,10 @@ impl SqliteStore {
             crate::context_db_runtime::ContextDbRuntimeAdapter::attach(pool.clone()).await?;
         if !sqlite_migration_applied(&pool, "20261214_02_cognitive_branches").await? {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-            for ddl in crate::memory::cognitive_branch::SCHEMA {
+            for ddl in crate::memory::cognitive_branch::SCHEMA
+                .iter()
+                .chain(crate::memory::fork_workspace::SCHEMA)
+            {
                 sqlx::query(ddl).execute(&mut *tx).await?;
             }
             tx.commit().await?;

@@ -11,14 +11,27 @@ use sqlx::Row;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub(crate) const SCHEMA:&[&str]=&[
+    "CREATE TABLE IF NOT EXISTS cognitive_payloads(digest TEXT PRIMARY KEY,body TEXT NOT NULL,bytes BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS cognitive_projection_refs(
+        event_id TEXT PRIMARY KEY,context_id TEXT NOT NULL,digest TEXT NOT NULL REFERENCES cognitive_payloads(digest))",
+    "CREATE INDEX IF NOT EXISTS idx_projection_reference_gc ON cognitive_projection_refs(digest,event_id)",
     "CREATE TABLE IF NOT EXISTS cognitive_branches (
         context_id TEXT PRIMARY KEY REFERENCES contextdb_forks(context_id),
         session_id TEXT NOT NULL UNIQUE, delegation_id TEXT NOT NULL UNIQUE,
         source_id TEXT NOT NULL REFERENCES cognitive_snapshots(id), request_hash TEXT NOT NULL,
         execution TEXT NOT NULL, receipt TEXT NOT NULL,start_event_id TEXT NOT NULL UNIQUE)",
     "CREATE INDEX IF NOT EXISTS idx_cognitive_branches_source ON cognitive_branches(source_id,context_id)",
+    "CREATE TABLE IF NOT EXISTS cognitive_branch_audit (
+        context_id TEXT PRIMARY KEY REFERENCES cognitive_branches(context_id),
+        mind_all BIGINT NOT NULL,inbox_all BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS cognitive_branch_changes (
+        context_id TEXT NOT NULL REFERENCES cognitive_branch_audit(context_id),collection BIGINT NOT NULL,
+        identity TEXT NOT NULL,ordinal BIGINT NOT NULL,descriptor TEXT NOT NULL,PRIMARY KEY(context_id,collection,identity))",
+    "CREATE INDEX IF NOT EXISTS idx_branch_changes_ordinal ON cognitive_branch_changes(context_id,collection,ordinal)",
     "CREATE TABLE IF NOT EXISTS cognitive_material (
         digest TEXT PRIMARY KEY, body TEXT NOT NULL, bytes BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS cognitive_material_terms (
+        digest TEXT NOT NULL REFERENCES cognitive_material(digest), term TEXT NOT NULL, PRIMARY KEY(digest,term))",
     "CREATE TABLE IF NOT EXISTS cognitive_observations (
         context_id TEXT NOT NULL REFERENCES cognitive_branches(context_id),ordinal BIGINT NOT NULL,
         digest TEXT NOT NULL REFERENCES cognitive_material(digest), event_id TEXT NOT NULL UNIQUE,
@@ -30,6 +43,17 @@ pub(crate) const SCHEMA:&[&str]=&[
 pub struct Material {
     pub(crate) text: String,
     pub(crate) constructed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DelegationSeed {
+    pub(crate) delegation_id: String,
+    pub(crate) source: String,
+    pub(crate) target: String,
+    pub(crate) source_version: u64,
+    pub(crate) source_hash: String,
+    pub(crate) base: MindState,
+    pub(crate) extra_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +75,75 @@ pub struct Commission {
     pub(crate) command: String,
     pub(crate) active_limit: usize,
     pub(crate) parent_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditKind {
+    Mind,
+    Inbox,
+    Relations,
+    Patch,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditRequest {
+    pub delegation_id: String,
+    pub collection: AuditKind,
+    pub limit: usize,
+    pub cursor: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditPage {
+    pub receipt: BranchReceipt,
+    pub status: String,
+    pub result_event_id: Option<String>,
+    pub items: Vec<serde_json::Value>,
+    pub next_cursor: Option<String>,
+}
+
+fn audit_cursor(
+    scope: &crate::memory::cognitive_snapshot::Scope,
+    page: &AuditRequest,
+    receipt: &BranchReceipt,
+    n: i64,
+) -> Result<String, Error> {
+    Ok(format!(
+        "{n}.{}",
+        hash(b"fork-audit-v1", &(scope, page.collection, receipt, n))?
+    ))
+}
+type AuditItem = (i64, String, i64, String);
+
+fn audit_changes(request: &Commission) -> Result<(i64, i64, Vec<AuditItem>), Error> {
+    use crate::orchestrator::context::cognitive_fork::Selection;
+    let mut items = Vec::new();
+    let mut selection = |kind, s: &Selection| {
+        let (default, ids) = match s {
+            Selection::All { exclude } => (1, exclude),
+            Selection::Only { include } => (0, include),
+        };
+        items.extend(ids.iter().map(|id| (kind, id.clone(), 0, "{}".to_owned())));
+        default
+    };
+    let mind = selection(0, &request.plan.mind);
+    let inbox = selection(2, &request.plan.inbox);
+    items.extend(
+        request
+            .pruned_edges
+            .iter()
+            .map(|id| (1, id.clone(), 0, "{}".to_owned())),
+    );
+    for (i, op) in request.plan.patch.iter().enumerate() {
+        let mut descriptor = serde_json::to_value(op)?;
+        for field in ["body", "text"] {
+            if let Some(content) = descriptor.get_mut(field) {
+                *content = serde_json::json!({"digest":hash(b"fork-patch-v1",content)?});
+            }
+        }
+        items.push((3, i.to_string(), i as i64, descriptor.to_string()));
+    }
+    Ok((mind, inbox, items))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,9 +183,12 @@ pub struct Handoff {
 impl BranchPolicy {
     pub(crate) fn allows_tool(&self, name: &str) -> bool {
         match &self.execution {
-            Execution::Normal {} => true,
+            Execution::Normal {} => name != "fork_workspace",
             Execution::Sealed {} => matches!(name, "context_tx" | "recall" | "no_reply"),
-            Execution::Independent { .. } => false,
+            Execution::Independent { .. } => matches!(
+                name,
+                "context_tx" | "recall" | "no_reply" | "fork_workspace"
+            ),
         }
     }
 }
@@ -106,6 +202,13 @@ impl Execution {
         }
     }
 }
+pub(crate) fn reject_external(ids: &[&str]) -> Result<(), Error> {
+    if ids.iter().any(|id| restricted(id)) {
+        return Err("Isolated branch rejects external input".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn restricted(id: &str) -> bool {
     (id.starts_with("fork-ctx-") && !id.starts_with("fork-ctx-normal-"))
         || (id.starts_with("fork-session-") && !id.starts_with("fork-session-normal-"))
@@ -190,13 +293,29 @@ const PG_SESSION:&str="INSERT INTO sessions(id,agent_id,context_id,title,status,
     SELECT $1,agent_id,$2,'Sub Agent','active',$3,$3,$3,$4,$5,permission_mode,sandbox_mode,
         CASE WHEN $6='normal' THEN default_target_id ELSE NULL END,'active',0,'delegation_projection' FROM sessions WHERE id=$7";
 
+const BODY: &str = "__morphz_projected_payload_v1";
+const PROJECTION_ROUTE: &[&str] = &[
+    "context_id",
+    "session_id",
+    "source_context_id",
+    "source_event_id",
+    "source_session_id",
+    "source_topic",
+    "projection",
+    "thread_id",
+    "activation_id",
+    "root_turn_id",
+    "objective_id",
+    "principal_id",
+];
+
 macro_rules! backend {
     ($name:ident,$db:ty,$begin:expr,$session:expr,$lock:expr,$append:path,$snapshot:path,$signal:path) => {
         pub(crate) mod $name {
             use super::*;
             type Pool = sqlx::Pool<$db>;
             type Tx<'a> = sqlx::Transaction<'a, $db>;
-            async fn authorized(tx: &mut Tx<'_>, ctx: &str) -> Result<Option<BranchPolicy>, Error> {
+            pub(crate) async fn authorized(tx: &mut Tx<'_>, ctx: &str) -> Result<Option<BranchPolicy>, Error> {
                 let Some(row) = sqlx::query(POLICY)
                     .bind(ctx)
                     .fetch_optional(&mut **tx)
@@ -210,12 +329,16 @@ macro_rules! backend {
                 if row.try_get::<i32, _>("allowed")? != 1 {
                     return Err("Branch unavailable".into());
                 }
+                let execution = serde_json::from_str(&row.try_get::<String,_>("execution")?)?;
+                if let Some(handle)=crate::memory::fork_workspace::check(&execution)?{
+                    crate::memory::fork_workspace::$name::available(tx,ctx,handle).await?;
+                }
                 Ok(Some(BranchPolicy {
                     context_id: row.try_get("context_id")?,
                     session_id: row.try_get("session_id")?,
                     principal_id: row.try_get("principal_id")?,
                     start_event_id: row.try_get("start_event_id")?,
-                    execution: serde_json::from_str(&row.try_get::<String, _>("execution")?)?,
+                    execution,
                 }))
             }
 
@@ -277,11 +400,276 @@ macro_rules! backend {
                 Ok(result)
             }
 
+            // Existing current_session and mind_only routes retain their original
+            // child Session, permissions, traffic and return binding. They do not
+            // allocate a snapshot handle or gain access to the source history.
+            // The traditional Session projection remains one Event per target,
+            // but identical long payloads no longer grow once per delegate.
+            pub(crate) async fn pack_projection(tx: &mut Tx<'_>, event: &mut Event) -> Result<(), Error> {
+                if event.actor != "System-ContextProjection" || event.topic != "context/projected_observation" {
+                    return Ok(());
+                }
+                let mut body = event.payload.clone();
+                let origin = body
+                    .get("source_context_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing projection origin")?
+                    .to_owned();
+                let ctx = body
+                    .get("context_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing projection context")?
+                    .to_owned();
+                if body.contains_key(BODY) {
+                    return Err("Reserved projection property".into());
+                }
+                for k in PROJECTION_ROUTE {
+                    body.remove(*k);
+                }
+                let encoded = serde_json::to_string(&body)?;
+                if encoded.len() > 64 * 1024 * 1024 {
+                    return Err("Delegation projection exceeds body quota".into());
+                }
+                if encoded.len() < 512 {
+                    return Ok(());
+                }
+                let id = hash(b"session-projection-v1", &(&origin, &body))?;
+                sqlx::query("INSERT INTO cognitive_payloads(digest,body,bytes) VALUES($1,$2,$3) ON CONFLICT(digest) DO NOTHING")
+                                .bind(&id).bind(&encoded).bind(i64::try_from(encoded.len())?).execute(&mut **tx).await?;
+                sqlx::query("INSERT INTO cognitive_projection_refs(event_id,context_id,digest) VALUES($1,$2,$3) ON CONFLICT(event_id) DO NOTHING")
+                                .bind(&event.id).bind(ctx).bind(&id).execute(&mut **tx).await?;
+                event
+                    .payload
+                    .retain(|k, _| PROJECTION_ROUTE.contains(&k.as_str()));
+                event.payload.insert(BODY.into(), serde_json::json!(id));
+                Ok(())
+            }
+            pub(crate) async fn expand_projections(pool: &Pool, events: &mut [Event]) -> Result<(), Error> {
+                let mut budget = 64i64 * 1024 * 1024;
+                for chunk in events.chunks_mut(48) {
+                    let mut targets = chunk
+                        .iter_mut()
+                        .filter(|e| {
+                            e.topic == "context/projected_observation"
+                                && e.actor == "System-ContextProjection"
+                                && e.payload.contains_key(BODY)
+                        })
+                        .collect::<Vec<_>>();
+                    if targets.is_empty() {
+                        continue;
+                    }
+                    let mut q = sqlx::QueryBuilder::<$db>::new("WITH selected(event_id,ctx,digest) AS (");
+                    q.push_values(targets.iter(), |mut r, e| {
+                        r.push_bind(e.id.clone())
+                            .push_bind(
+                                e.payload
+                                    .get("context_id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            )
+                            .push_bind(
+                                e.payload
+                                    .get(BODY)
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            );
+                    });
+                    q.push(") SELECT r.event_id,r.digest,p.bytes,CASE WHEN p.bytes<=")
+                        .push_bind(budget)
+                        .push(
+                            " THEN p.body END AS body FROM selected s JOIN cognitive_projection_refs r
+                                    ON r.event_id=s.event_id AND r.context_id=s.ctx AND r.digest=s.digest
+                                    JOIN cognitive_payloads p ON p.digest=r.digest LIMIT 48",
+                        );
+                    let mut map = std::collections::HashMap::new();
+                    use futures_util::TryStreamExt;
+                    let mut rows = q.build().fetch(pool);
+                    while let Some(row) = rows.try_next().await? {
+                        budget -= row.try_get::<i64, _>("bytes")?;
+                        if budget < 0 {
+                            return Err("Delegation projection read budget exceeded".into());
+                        }
+                        let body: serde_json::Map<String, serde_json::Value> =
+                            serde_json::from_str(&row.try_get::<String, _>("body")?)?;
+                        map.insert(row.try_get::<String, _>("event_id")?, body);
+                    }
+
+                    for e in targets.drain(..) {
+                        let body = map.remove(&e.id).ok_or("Missing delegated payload")?;
+                        let digest = hash(
+                            b"session-projection-v1",
+                            &(
+                                e.payload
+                                    .get("source_context_id")
+                                    .ok_or("Missing projection origin")?,
+                                &body,
+                            ),
+                        )?;
+                        if e.payload.get(BODY).and_then(|v| v.as_str()) != Some(&digest) {
+                            return Err("Delegated payload changed".into());
+                        }
+                        e.payload.remove(BODY);
+                        e.payload.extend(body);
+                    }
+                }
+                Ok(())
+            }
+
+            pub(crate) async fn seed(
+                pool: &Pool,
+                request: &DelegationSeed,
+            ) -> Result<crate::context_store::ContextStateHead, Error> {
+                use crate::context_db_runtime::materialize_context_state_snapshot as encode;
+                use crate::context_store::{context_state_commitment, ContextStateHead};
+                let ctx = &request.target;
+                let now = Utc::now();
+                let date = now.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+                let id = format!("delegate_seed_{}", request.delegation_id);
+                let mut state = request.base.clone();
+                state
+                    .protected
+                    .extend(request.extra_protected.iter().cloned());
+                let commitment = context_state_commitment(&state)?;
+                let base = encode(
+                    &request.source,
+                    &request.base,
+                    &context_state_commitment(&request.base)?,
+                    None,
+                    now,
+                )?;
+                let child = encode(ctx, &state, &commitment, Some(&id), now)?;
+                let head = ContextStateHead {
+                    context_id: ctx.clone(),
+                    revision: 0,
+                    state_hash: commitment.state_hash().into(),
+                    head_event_id: Some(id.clone()),
+                    updated_at: now,
+                };
+                let mut tx = pool.begin_with($begin).await?;
+                let agent=sqlx::query_scalar::<_,String>(&format!("SELECT d.agent_id FROM delegations d
+                                JOIN cognitive_contexts c ON c.id=d.child_context_id AND c.agent_id=d.agent_id
+                                JOIN cognitive_contexts p ON p.id=d.parent_context_id AND p.agent_id=d.agent_id
+                                JOIN contextdb_runtime_heads h ON h.context_id=p.id
+                                WHERE d.id=$1 AND c.id=$2 AND p.id=$3 AND d.status='queued'
+                                AND c.status='active' AND p.status='active' AND c.seed_context_id IS NULL
+                                AND d.context_scope IN ('current_session','mind_only') AND h.revision=$4 AND h.state_hash=$5
+                                AND NOT EXISTS(SELECT 1 FROM events e WHERE e.context_id=c.id){}", $lock))
+                                .bind(&request.delegation_id).bind(ctx).bind(&request.source).bind(i64::try_from(request.source_version)?)
+                                .bind(&request.source_hash).fetch_optional(&mut *tx).await?.ok_or("Delegation seed conflict")?;
+                let digest =
+                    crate::context_db_fork::$name::install(&mut tx, &agent, &base, &child, &head).await?;
+                sqlx::query("UPDATE cognitive_contexts SET seed_context_id=$1,seed_context_version=$2,seed_snapshot_hash=$3,
+                                seed_projection='mind_snapshot',updated_at=$4 WHERE id=$5")
+                                .bind(&request.source).bind(i64::try_from(request.source_version)?).bind(&request.source_hash)
+                                .bind(&date).bind(ctx).execute(&mut *tx).await?;
+                let seed=Event::new(id.clone(),"System-ContextSeed".into(),crate::event::TYPE_CONTEXT_SEED.into(),
+                                "runtime/context_seeded".into(),serde_json::json!({"context_id":ctx,"projection":"mind_snapshot",
+                                "shared_base":digest,"source_context_id":request.source,"source_version":request.source_version,
+                                "snapshot_hash":request.source_hash,"projected_hash":head.state_hash}).as_object().unwrap().clone());
+                $append(&mut tx, &seed).await?;
+                let checkpoint = crate::context_db_fork::$name::checkpoint(&mut tx, ctx, &state).await?;
+                $snapshot(&mut tx, ctx, &checkpoint, &head.state_hash, &id, &date).await?;
+                tx.commit().await?;
+                Ok(head)
+            }
+
+            pub(crate) async fn audit(
+                pool: &Pool,
+                scope: &crate::memory::cognitive_snapshot::Scope,
+                page: &AuditRequest,
+            ) -> Result<AuditPage, Error> {
+                use serde_json::{json, Value};
+                if !(1..=100).contains(&page.limit) || page.delegation_id.len() > 128 {
+                    return Err("Invalid audit page".into());
+                }
+                let mut tx = pool.begin().await?;
+                let row=sqlx::query("SELECT f.context_id,f.receipt,d.status,d.result_event_id,a.mind_all,a.inbox_all
+                                FROM cognitive_branches f JOIN cognitive_snapshots s ON s.id=f.source_id
+                                JOIN cognitive_branch_audit a ON a.context_id=f.context_id JOIN delegations d ON d.id=f.delegation_id
+                                JOIN sessions p ON p.id=s.session_id AND p.agent_id=s.agent_id AND p.context_id=s.context_id
+                                JOIN agents g ON g.id=p.agent_id JOIN cognitive_contexts c ON c.id=s.context_id AND c.agent_id=g.id
+                                JOIN session_principal_bindings b ON b.session_id=p.id AND b.principal_id=s.principal_id
+                                AND b.bound_at=s.bound_at AND b.unbound_at IS NULL
+                                JOIN cognitive_manifest_pins pin ON pin.digest=s.digest AND pin.owner='branch:'||f.context_id
+                                WHERE f.delegation_id=$1 AND s.context_id=$2 AND s.session_id=$3 AND s.principal_id=$4
+                                AND p.status='active' AND g.status='active' AND c.status='active'")
+                                .bind(&page.delegation_id).bind(&scope.context_id).bind(&scope.session_id).bind(&scope.principal_id)
+                                .fetch_optional(&mut *tx).await?.ok_or("Branch audit unavailable")?;
+                let receipt: BranchReceipt = serde_json::from_str(&row.try_get::<String, _>("receipt")?)?;
+                let ctx = row.try_get::<String, _>("context_id")?;
+                if receipt.context_id != ctx || receipt.delegation_id != page.delegation_id {
+                    return Err("Branch audit identity mismatch".into());
+                }
+                let start = if let Some(token) = &page.cursor {
+                    let n = token
+                        .split_once('.')
+                        .ok_or("Invalid audit cursor")?
+                        .0
+                        .parse::<i64>()?;
+                    if n <= 0 || n > 16384 || audit_cursor(scope, page, &receipt, n)? != *token {
+                        return Err("Invalid audit cursor".into());
+                    }
+                    n
+                } else {
+                    0
+                };
+                let (kind, default) = match page.collection {
+                    AuditKind::Mind => (0i64, row.try_get::<i64, _>("mind_all")?),
+                    AuditKind::Relations => (1, 1),
+                    AuditKind::Inbox => (2, row.try_get::<i64, _>("inbox_all")?),
+                    AuditKind::Patch => (3, 1),
+                };
+                let limit = (page.limit + 1) as i64;
+                let entries = if kind == 3 {
+                    sqlx::query("SELECT ordinal,descriptor,0 AS flip FROM cognitive_branch_changes
+                                    WHERE context_id=$1 AND collection=3 AND ordinal>=$2 ORDER BY ordinal LIMIT $3")
+                                    .bind(&ctx).bind(start).bind(limit).fetch_all(&mut *tx).await?
+                } else {
+                    sqlx::query("SELECT m.ordinal,m.descriptor,CASE WHEN x.identity IS NULL THEN 0 ELSE 1 END AS flip
+                                     FROM cognitive_manifest_members m LEFT JOIN cognitive_branch_changes x
+                                     ON x.context_id=$1 AND x.collection=m.collection AND x.identity=m.identity
+                                     WHERE m.digest=$2 AND m.collection=$3 AND m.ordinal>=$4 ORDER BY m.ordinal LIMIT $5")
+                                     .bind(&ctx).bind(&receipt.manifest_digest).bind(kind).bind(start).bind(limit).fetch_all(&mut *tx).await?
+                };
+                let more = entries.len() > page.limit;
+                let mut items = Vec::new();
+                for entry in entries.into_iter().take(page.limit) {
+                    let ordinal = entry.try_get::<i64, _>("ordinal")?;
+                    let descriptor = entry.try_get::<String, _>("descriptor")?;
+                    if ordinal != start + items.len() as i64 || descriptor.len() > 4096 {
+                        return Err("Incomplete audit page".into());
+                    }
+                    let item: Value = serde_json::from_str(&descriptor)?;
+                    let selected = default != i64::from(entry.try_get::<i32, _>("flip")?);
+                    items.push(json!({"ordinal":ordinal,"entry":item,"selected":selected}));
+                }
+                tx.commit().await?;
+                Ok(AuditPage {
+                    next_cursor: if more {
+                        Some(audit_cursor(
+                            scope,
+                            page,
+                            &receipt,
+                            start + items.len() as i64,
+                        )?)
+                    } else {
+                        None
+                    },
+                    receipt,
+                    status: row.try_get("status")?,
+                    result_event_id: row.try_get("result_event_id")?,
+                    items,
+                })
+            }
+
             pub(crate) async fn commission(pool: &Pool, request: &Commission) -> Result<Handoff, Error> {
                 use crate::context_db_runtime::materialize_context_state_snapshot as encode;
                 use crate::context_store::{context_state_commitment, ContextStateHead};
                 use serde_json::json;
                 let receipt = request.receipt()?;
+                let (mind_all,inbox_all,changes)=audit_changes(request)?;
                 let request_hash = hash(b"branch-handoff-v1", &receipt)?;
                 let ctx = &receipt.context_id;
                 let sid = &receipt.session_id;
@@ -438,6 +826,18 @@ macro_rules! backend {
                 .bind(&start_id)
                 .execute(&mut *tx)
                 .await?;
+                if let Some(handle)=crate::memory::fork_workspace::check(&request.execution)?{
+                    crate::memory::fork_workspace::$name::mount(&mut tx,parent,ctx,handle).await?;
+                }
+                sqlx::query("INSERT INTO cognitive_branch_audit(context_id,mind_all,inbox_all) VALUES($1,$2,$3)")
+                    .bind(ctx).bind(mind_all).bind(inbox_all).execute(&mut *tx).await?;
+                for chunk in changes.chunks(64){
+                    let mut q=sqlx::QueryBuilder::<$db>::new("INSERT INTO cognitive_branch_changes(context_id,collection,identity,ordinal,descriptor) ");
+                    q.push_values(chunk,|mut r,(kind,id,ordinal,body)|{
+                        r.push_bind(ctx).push_bind(*kind).push_bind(id).push_bind(*ordinal).push_bind(body);
+                    });
+                    q.build().execute(&mut *tx).await?;
+                }
                 let mut material_budget = 16 * 1024 * 1024usize;
                 for (i, obs) in request.observations.iter().enumerate() {
                     material_budget = material_budget
@@ -448,7 +848,7 @@ macro_rules! backend {
                         &(agent, &parent.context_id, &obs.text),
                     )?;
                     let event_id = format!("fork_material_{}_{}", request.command, i);
-                    sqlx::query(
+                    let added=sqlx::query(
                         "INSERT INTO cognitive_material(digest,body,bytes) VALUES($1,$2,$3)
                                     ON CONFLICT(digest) DO NOTHING",
                     )
@@ -457,6 +857,16 @@ macro_rules! backend {
                     .bind(obs.text.len() as i64)
                     .execute(&mut *tx)
                     .await?;
+                    if added.rows_affected()==1{
+                        let text=crate::memory::lexical::segment_recall_text(&obs.text);
+                        let keys=crate::memory::lexical::recall_term_keys(text.split_whitespace());
+                        if keys.len()>65536{return Err("Observation index budget exceeded".into());}
+                        for page in keys.chunks(256){
+                            let mut q=sqlx::QueryBuilder::<$db>::new("INSERT INTO cognitive_material_terms(digest,term) ");
+                            q.push_values(page,|mut r,term|{r.push_bind(&digest).push_bind(term);});
+                            q.build().execute(&mut *tx).await?;
+                        }
+                    }
                     sqlx::query(
                         "INSERT INTO cognitive_observations(context_id,ordinal,digest,event_id)
                                     VALUES($1,$2,$3,$4)",

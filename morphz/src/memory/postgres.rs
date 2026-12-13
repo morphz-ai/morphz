@@ -770,7 +770,7 @@ impl PostgresStore {
             };
             store.run_versioned_migration("20261214_02_cognitive_branches",async{
                 let mut tx=store.pool.begin().await?;
-                for ddl in crate::memory::cognitive_branch::SCHEMA{sqlx::query(ddl).execute(&mut *tx).await?;}
+                for ddl in crate::memory::cognitive_branch::SCHEMA.iter().chain(crate::memory::fork_workspace::SCHEMA){sqlx::query(ddl).execute(&mut *tx).await?;}
                 tx.commit().await?;
                 Ok(())
             }).await?;

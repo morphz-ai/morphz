@@ -1955,6 +1955,7 @@ impl MorphzRuntime {
         principal_id: &str,
         mut request: crate::sdk::SessionScheduleRequest,
     ) -> Result<ScheduleRecord, RuntimeError> {
+        crate::memory::cognitive_branch::reject_external(&[&session.context_id, &session.id])?;
         let selection = self
             .validate_task_model_selection(
                 crate::model_selection::ModelSelection {

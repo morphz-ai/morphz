@@ -201,7 +201,11 @@ impl ContextReferences {
             let Some(sequence) = event.sequence else {
                 continue;
             };
-            let alias = format!("{EVENT_REFERENCE_PREFIX}{sequence}");
+            let alias = if event.topic == "context/fork_observation" {
+                event.id.clone()
+            } else {
+                format!("{EVENT_REFERENCE_PREFIX}{sequence}")
+            };
             references
                 .alias_to_id
                 .insert(alias.clone(), event.id.clone());

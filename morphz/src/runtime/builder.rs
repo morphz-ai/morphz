@@ -1154,6 +1154,9 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
         registry.register(Arc::new(crate::context_tools::ContextSnapshotTool(
             Arc::clone(context_engine),
         )));
+        registry.register(Arc::new(crate::context_tools::WorkspaceTool(Arc::clone(
+            context_engine,
+        ))));
     }
     registry.register(Arc::new(crate::steering::SteerTool {
         context: Arc::clone(context_engine),

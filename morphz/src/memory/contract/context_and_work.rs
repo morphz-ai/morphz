@@ -667,6 +667,32 @@ pub trait ContextStore: Send + Sync {
         ids: &[String],
     ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>>;
 
+    async fn register_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        project: &crate::memory::fork_workspace::YaoProject,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>>;
+    async fn revoke_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        handle: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    async fn operate_fork_workspace(
+        &self,
+        call: &crate::memory::fork_workspace::WorkspaceCall,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>>;
+
+    async fn seed_delegated_context(
+        &self,
+        request: &crate::memory::cognitive_branch::DelegationSeed,
+    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>;
+
+    async fn audit_cognitive_branch(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        request: &crate::memory::cognitive_branch::AuditRequest,
+    ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>;
+
     async fn get_context_state(
         &self,
         context_id: &str,

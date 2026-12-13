@@ -1574,6 +1574,28 @@ impl Orchestrator {
             .session_store()
             .ok_or("delegate requires a persistent SessionStore")?;
         if let Some(existing) = session_store.get_delegation(&delegation_id).await? {
+            if existing.context_scope == "initial_context"
+                || event.payload.contains_key("cognitive_fork")
+            {
+                let request = self
+                    .store
+                    .query(QueryFilter {
+                        context_id: Some(existing.parent_context_id.clone()),
+                        session_id: Some(existing.parent_session_id.clone()),
+                        event_id: Some(event.id.clone()),
+                        top_k: Some(1),
+                        ..Default::default()
+                    })
+                    .await?
+                    .pop()
+                    .ok_or("Missing committed delegation request")?;
+                if request.actor != event.actor
+                    || request.topic != "chat/delegate"
+                    || request.payload != event.payload
+                {
+                    return Err("Cognitive command conflict".into());
+                }
+            }
             if existing.parent_context_id == parent_context_id
                 && existing.parent_session_id == parent_session_id
                 && existing.child_context_id == child_context_id
@@ -1761,7 +1783,7 @@ impl Orchestrator {
             .into());
         }
         if context_scope == "initial_context" || event.payload.contains_key("cognitive_fork") {
-            use crate::orchestrator::context::cognitive_fork::{DelegatePlan, Execution, Fork};
+            use crate::orchestrator::context::cognitive_fork::{DelegatePlan, Fork};
             if context_scope != "initial_context"
                 || crate::memory::cognitive_branch::restricted(&parent_context_id)
             {
@@ -1774,9 +1796,7 @@ impl Orchestrator {
                     .ok_or("Missing fork plan")?
                     .clone(),
             )?;
-            if matches!(spec.execution, Execution::Independent { .. }) {
-                return Err("ISOLATION_UNAVAILABLE".into());
-            }
+            crate::memory::fork_workspace::check(&spec.execution)?;
             let principal =
                 initiating_principal_id.ok_or("Cognitive delegation requires a Principal")?;
             let command = Fork::command_id(
@@ -1939,18 +1959,14 @@ impl Orchestrator {
                 .broker
                 .set_session_sandbox_mode(&child.id, child.sandbox_mode);
         }
-        if let Some(projection) = session_projection.as_ref() {
+        if context_scope != "blank" {
             self.context_engine
-                .seed_context_from_mind_with_session_projection(
+                .seed_delegation(
+                    &delegation_id,
                     &parent_context_id,
-                    Some(projection.source_mind_version),
                     &child_context_id,
-                    projection,
+                    session_projection.as_ref(),
                 )
-                .await?;
-        } else if context_scope != "blank" {
-            self.context_engine
-                .seed_context_from_mind(&parent_context_id, None, &child_context_id)
                 .await?;
         }
         if let Some(principal_id) = &initiating_principal_id {

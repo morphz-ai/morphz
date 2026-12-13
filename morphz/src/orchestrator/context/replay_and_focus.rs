@@ -161,6 +161,13 @@ pub(in crate::orchestrator::context) fn replay_context_transaction_event(
 pub(in crate::orchestrator::context) fn load_mind_from_events(
     events: &[Event],
 ) -> Result<MindState, String> {
+    replay_with_genesis(events, None)
+}
+
+pub(in crate::orchestrator::context) fn replay_with_genesis(
+    events: &[Event],
+    mut genesis: Option<(String, MindState)>,
+) -> Result<MindState, String> {
     let mut state = MindState::default();
     let mut observation_origins = HashMap::new();
     let mut seed_seen = false;
@@ -184,6 +191,18 @@ pub(in crate::orchestrator::context) fn load_mind_from_events(
                     "Context Seed '{}' is not the target Context's unique Genesis Event",
                     event.id
                 ));
+            }
+            if let Some((seed, initial)) = genesis.take() {
+                if event.id != seed
+                    || initial.version != 0
+                    || event.payload.get("projected_hash").and_then(|v| v.as_str())
+                        != Some(mind_state_hash(&initial)?.as_str())
+                {
+                    return Err("Shared seed commitment mismatch".into());
+                }
+                state = initial;
+                seed_seen = true;
+                continue;
             }
             let source_state: MindState = serde_json::from_value(
                 event

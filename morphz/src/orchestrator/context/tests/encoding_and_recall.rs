@@ -3302,6 +3302,44 @@ impl crate::memory::ContextStore for CountingContextStore {
         self.inner.cognitive_branch_materials(context_id, ids).await
     }
 
+    async fn register_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        project: &crate::memory::fork_workspace::YaoProject,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.register_fork_project(scope, project).await
+    }
+    async fn revoke_fork_project(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        handle: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.revoke_fork_project(scope, handle).await
+    }
+    async fn operate_fork_workspace(
+        &self,
+        call: &crate::memory::fork_workspace::WorkspaceCall,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.operate_fork_workspace(call).await
+    }
+
+    async fn seed_delegated_context(
+        &self,
+        request: &crate::memory::cognitive_branch::DelegationSeed,
+    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.seed_delegated_context(request).await
+    }
+
+    async fn audit_cognitive_branch(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        request: &crate::memory::cognitive_branch::AuditRequest,
+    ) -> Result<crate::memory::cognitive_branch::AuditPage, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.audit_cognitive_branch(scope, request).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,

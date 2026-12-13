@@ -1676,7 +1676,8 @@ impl SessionProjectionStore for SqliteStore {
         }
         builder.push(") ORDER BY projection.event_sequence ASC");
         let rows = builder.build().fetch_all(&self.pool).await?;
-        rows.into_iter()
+        let mut events = rows
+            .into_iter()
             .map(|row| {
                 Ok(Event {
                     id: row.get("id"),
@@ -1688,7 +1689,10 @@ impl SessionProjectionStore for SqliteStore {
                     payload: serde_json::from_str(&row.get::<String, _>("payload"))?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
+        crate::memory::cognitive_branch::sqlite::expand_projections(&self.pool, &mut events)
+            .await?;
+        Ok(events)
     }
 
     async fn read_context_encoding_state_snapshot(
@@ -1870,6 +1874,8 @@ impl SessionProjectionStore for SqliteStore {
                 "ContextStore encoding state snapshot omitted a non-matching state payload".into(),
             );
         }
+        crate::memory::cognitive_branch::sqlite::expand_projections(&self.pool, &mut events)
+            .await?;
         Ok(ContextEncodingStateSnapshot {
             context_state_head,
             context_state,
