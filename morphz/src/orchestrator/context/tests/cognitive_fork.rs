@@ -1646,3 +1646,100 @@ async fn interrupted_dispatch_survives_restart_and_late_receipts_do_not_unlock_i
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn protected_selection_and_budget_are_checked_before_any_child_exists() -> Result<(), DynError>
+{
+    use crate::orchestrator::context::cognitive_fork::DelegatePlan;
+    let (_dir, store, engine) = fixture().await;
+    let scope = authorized_origin(&store).await;
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            "(context-tx (base-version 0) (create guard (fact keep)) (protect guard))",
+        )
+        .await?;
+    let view = ContextViewManifest::context_wide(
+        "parent",
+        1,
+        store.event_tail_checkpoint().await?.sequence,
+        [],
+        [],
+    );
+    let snap = engine
+        .capture_cognitive_snapshot(&scope, &view, "protection")
+        .await?;
+    let mut plan = InitialContext {
+        snapshot_id: snap.snapshot_id,
+        mind: Selection::All { exclude: vec![] },
+        inbox: Selection::Only { include: vec![] },
+        patch: vec![],
+    };
+    for change in [
+        Patch::RemoveFrame { id: "guard".into() },
+        Patch::ReplaceFrame {
+            id: "guard".into(),
+            expected_revision: 1,
+            body: "(fact changed)".into(),
+        },
+    ] {
+        plan.patch = vec![change];
+        assert!(engine
+            .project_snapshot(&scope, &plan)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Protected frame"));
+    }
+    plan.patch.clear();
+    plan.mind = Selection::All {
+        exclude: vec!["guard".into()],
+    };
+    let (_, projection) = engine.project_snapshot(&scope, &plan).await?;
+    assert!(projection.mind.frames.is_empty() && projection.mind.protected.is_empty());
+    assert!(engine
+        .load_current_mind("parent", None)
+        .await?
+        .protected
+        .contains("guard"));
+    let small = ContextEngine::new(
+        store.clone(),
+        OrchestratorConfig {
+            context_hard_token_limit: 4096,
+            context_soft_token_limit: 2048,
+            context_maintenance_reserve_tokens: 512,
+            ..Default::default()
+        },
+    )
+    .with_context_store(store.clone())
+    .with_session_store(store.clone())
+    .with_session_projection_store(store.clone());
+    plan.patch = vec![Patch::AppendObservation {
+        text: "x".repeat(32768),
+    }];
+    let error = small
+        .prepare_branch(DelegatePlan {
+            scope,
+            context: plan,
+            execution: Execution::Sealed {},
+            command: "b".repeat(64),
+            parent_route: parent_fence(),
+            task: "k".into(),
+            success_when: None,
+            model: None,
+            reasoning_effort: None,
+            mode: "attached".into(),
+            active_limit: 1,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("INPUT_TOO_LARGE"), "{error}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_branches")
+            .fetch_one(store.pool())
+            .await?,
+        0
+    );
+    Ok(())
+}

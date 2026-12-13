@@ -7,6 +7,7 @@ use crate::orchestrator::context::ContextViewManifest;
 
 #[derive(Default)]
 struct Probe {
+    invalid_patch: bool,
     ordinary: bool,
     rejection: Option<crate::llm::ModelFailureKind>,
     wire: Option<String>,
@@ -88,10 +89,20 @@ impl Client for Probe {
                     None if self.ordinary => json!({"profile":"normal"}),
                     None => json!({"profile":"sealed"}),
                 };
+                if self.invalid_patch {
+                    input["patch"] = json!([
+                        {"op":"add_frame","id":"z","body":"(fact PARTIAL-MUST-NOT-SURVIVE)"},
+                        {"op":"append_observation","text":"synth"},
+                        {"op":"relate","from":"z","type":"supports","to":"missing"}
+                    ]);
+                }
                 calls.push(ToolCallRepr{id:format!("trial_{index}"),r#type:"function".into(),func_name:"delegate".into(),
                     arguments:json!({"task":"identical-K-matter","success_when":"HIDDEN-SCORING-KEY","mode":"detached",
                         "execution":execution,"initial_context":input}).to_string()});
-                if self.rejection.is_some() || (self.project.get().is_some() && index == 1) {
+                if self.invalid_patch
+                    || self.rejection.is_some()
+                    || (self.project.get().is_some() && index == 1)
+                {
                     break;
                 }
             }
@@ -109,6 +120,10 @@ impl Client for Probe {
         else {
             return Ok(text_response("Parent receipt accepted"));
         };
+        if self.invalid_patch {
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Ok(text_response("unexpected child execution"));
+        }
         if let Some(kind) = self.rejection {
             self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return Err(
@@ -213,13 +228,39 @@ async fn independent_node_via_delegate_and_model_tools() -> Result<(), RuntimeEr
 }
 
 async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError> {
-    run_with_failure(multi, independent, None, false).await
+    run_case(
+        Probe {
+            multi,
+            ..Default::default()
+        },
+        independent,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bad_last_patch_has_no_child_and_no_model_call() -> Result<(), RuntimeError> {
+    run_case(
+        Probe {
+            invalid_patch: true,
+            ..Default::default()
+        },
+        false,
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn normal_execution_respects_initial_selection_with_original_tools(
 ) -> Result<(), RuntimeError> {
-    run_with_failure(false, false, None, true).await
+    run_case(
+        Probe {
+            ordinary: true,
+            ..Default::default()
+        },
+        false,
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -227,22 +268,25 @@ async fn refused_fork_genesis_never_substitutes_a_recovery_projection() -> Resul
 {
     use crate::llm::ModelFailureKind::{ContextLimit, SafetyRefusal, TransientNetwork};
     for kind in [ContextLimit, SafetyRefusal, TransientNetwork] {
-        run_with_failure(false, false, Some(kind), false).await?;
+        run_case(
+            Probe {
+                rejection: Some(kind),
+                ..Default::default()
+            },
+            false,
+        )
+        .await?;
     }
     Ok(())
 }
 
-async fn run_with_failure(
-    multi: bool,
-    independent: bool,
-    rejection: Option<crate::llm::ModelFailureKind>,
-    ordinary: bool,
-) -> Result<(), RuntimeError> {
+async fn run_case(mut options: Probe, independent: bool) -> Result<(), RuntimeError> {
+    let (multi, ordinary, rejection) = (options.multi, options.ordinary, options.rejection);
     let database = TempSqliteDb::new()?;
     let incoming = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
     let mut wire = None;
     let mut server = None;
-    if !multi && !independent && rejection.is_none() {
+    if !multi && !independent && rejection.is_none() && !options.invalid_patch {
         use axum::{routing::post, Json, Router};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         wire = Some(format!("http://{}", listener.local_addr()?));
@@ -265,13 +309,8 @@ async fn run_with_failure(
             axum::serve(listener, app).await.unwrap()
         }));
     }
-    let probe = Arc::new(Probe {
-        ordinary,
-        rejection,
-        wire,
-        multi,
-        ..Default::default()
-    });
+    options.wire = wire;
+    let probe = Arc::new(options);
     let mut config = AppConfig::default();
     config.orchestrator.session_posture.enabled = false;
     config.orchestrator.max_active_delegations_per_agent = 8;
@@ -353,6 +392,34 @@ async fn run_with_failure(
     session
         .send("PARENT-PRIVATE-TRIAL", "Test", Some("experiment".into()))
         .await?;
+    if probe.invalid_patch {
+        tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            loop {
+                let event = returns.recv().await.unwrap();
+                if event.actor == "System-Delegation" && event.payload["tool_status"] == "error" {
+                    assert_eq!(event.payload["session_id"], session.id());
+                    assert!(event.payload["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Unknown relation endpoint"));
+                    break;
+                }
+            }
+        })
+        .await?;
+        assert_eq!(probe.sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(runtime.list_delegations().await?.is_empty());
+        assert!(engine.find_frame(&ctx, "z").await?.is_none());
+        assert!(runtime
+            .query_events(crate::memory::QueryFilter {
+                topic: Some("runtime/cognitive_branch_committed".into()),
+                latest_k: Some(1),
+                ..Default::default()
+            })
+            .await?
+            .is_empty());
+        return Ok(());
+    }
     if let Some(kind) = rejection {
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
