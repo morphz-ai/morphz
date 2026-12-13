@@ -3,6 +3,7 @@ import type { RecordedInput } from "../../../packages/core/src/model.js";
 import {
   executionActivityStatus,
   executionActivityThreadAvailable,
+  isExecutionActivityThread,
   type ActivityThread,
   type ActivityStatus,
 } from "./execution-activity.js";
@@ -35,9 +36,7 @@ export function inputExecutionRecordStatus(
     )
       byId.set(thread.id, thread);
   }
-  const threads = [...byId.values()].filter(
-    (thread) => thread.kind === "execution",
-  );
+  const threads = [...byId.values()].filter(isExecutionActivityThread);
   const open = threads.filter((thread) => thread.lifecycle === "open");
   const statuses = (open.length ? open : threads).map((thread) =>
     executionActivityStatus(

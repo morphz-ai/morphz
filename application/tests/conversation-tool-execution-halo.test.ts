@@ -158,12 +158,23 @@ test(
     assert.ok(runningHtml.includes("查看执行活动：执行中"));
     assert.ok(!runningHtml.includes("data-execution-record="));
 
-    // 2. Context-maintenance tool (context_tx) alone does not enable background halo.
+    // 2. An unbound transaction cannot create an execution. A scoped one
+    // opens the actual turn without turning it into a background task.
     const contextTxHtml = render(baseRuntime(), [
       toolMessage("running", "context_tx"),
     ]);
     assert.ok(!contextTxHtml.includes("data-tool-execution"));
     assert.ok(!contextTxHtml.includes("data-execution-inspectable"));
+    const scopedContext = render(baseRuntime(), [
+      { ...toolMessage("generating", "context_tx"), threadId: "dialogue-1" },
+    ]);
+    assert.ok(scopedContext.includes('data-tool-execution="true"'));
+    assert.ok(scopedContext.includes('data-execution-inspectable="true"'));
+    assert.ok(!scopedContext.includes("data-background-execution"));
+    const betweenCalls = render(baseRuntime(), [
+      { ...toolMessage("completed", "context_tx"), threadId: "dialogue-1" },
+    ]);
+    assert.ok(betweenCalls.includes('data-execution-inspectable="true"'));
 
     // 3. Offline or disconnected runtime does not fabricate tool execution halo.
     const offlineHtml = render(

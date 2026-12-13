@@ -20,6 +20,8 @@ import { BrandMark } from "./BrandMark.js";
 import { InspectorPanel } from "./InspectorPanel.js";
 import type { InspectorLayout } from "./inspector-layout.js";
 import type { WorkspaceClient } from "./client.js";
+import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
+import { withLiveToolActivity } from "./execution-activity.js";
 import type { ExecutionReadScope } from "../../../packages/core/src/execution.js";
 import type { DirectoryState } from "./AgentDirectories.js";
 import { ApprovalCard } from "./ApprovalCard.js";
@@ -51,6 +53,7 @@ const tabs = [
 
 export function SubjectSidebar({
   client,
+  toolStream,
   view,
   onView,
   layout,
@@ -74,6 +77,7 @@ export function SubjectSidebar({
   presence,
 }: {
   client: WorkspaceClient;
+  toolStream?: ConversationStream;
   view: SubjectView;
   onView(view: SubjectView): void;
   layout: InspectorLayout;
@@ -209,7 +213,7 @@ export function SubjectSidebar({
           {tabs.map(({ id, label, icon: Icon }) => {
             const tabTitle =
               id === "activity"
-                ? `${label} · ${subjectStatus(runtime, client.online)}`
+                ? `${label} · ${subjectStatus(withLiveToolActivity(runtime, toolStream), client.online)}`
                 : id === "permissions" && approvalHint
                   ? `${label} · ${approvalHint}`
                   : label;

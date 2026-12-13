@@ -6352,6 +6352,7 @@ function WorkspaceApp({
           !collaborationVisible && (
             <SubjectSidebar
               client={client}
+              toolStream={stream}
               profile={profile}
               presence={presence}
               allowMotion={prefs.motion !== "reduce"}
@@ -6399,6 +6400,7 @@ function WorkspaceApp({
               activity={(navigation, openApproval) => (
                 <ExecutionSidebar
                   embedded
+                  toolStream={stream}
                   headerLeading={navigation}
                   key={
                     activityScope.threadId ??

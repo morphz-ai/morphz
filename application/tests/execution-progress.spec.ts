@@ -193,6 +193,75 @@ async function prepare(page: Page) {
   };
 }
 
+test("对话内的上下文事务从工具生成到续轮保留原消息入口和活动状态", async ({ page }, info) => {
+  const f = await prepare(page);
+  const [turn, sibling] = f.activity.threads;
+  turn!.kind = "dialogue_turn";
+  sibling!.kind = "dialogue_turn";
+  f.runtime.deliveries = [{
+    inputId: turn!.inputId!,
+    state: "running",
+    error: null,
+    retryable: false,
+  }];
+  const reads: string[] = [];
+  await page.route("**/api/executions?*", (route) => {
+    reads.push(route.request().url());
+    return route.fulfill({ json: { jobs: [], approvals: [], limit: 100 } });
+  });
+  const back = f.panel.getByRole("button", { name: "返回活动列表" });
+  await back.click();
+  await f.refresh();
+  const card = page.locator('.human-message[data-input-id="TEST-progress-input"]');
+  const other = page.locator('.human-message[data-input-id="TEST-other-input"]');
+  const active = f.panel.getByRole("region", { name: "进行中的活动" });
+  const row = active.locator('[data-thread-id="TEST-progress-thread"]');
+  await expect(active).toHaveCount(0);
+  await expect(card).not.toHaveAttribute("data-execution-inspectable", "true");
+  const phase = f.add("", { modelActivity: "generating_tool_call" });
+  await f.publish();
+  await expect(row.locator(".execution-activity-icon")).toHaveAttribute("data-status", "running");
+  await expect(card).toHaveAttribute("data-tool-execution", "true");
+  await expect(other).not.toHaveAttribute("data-execution-inspectable", "true");
+  await expect(active.locator(".execution-activity-row")).toHaveCount(1);
+  phase.modelActivity = undefined;
+  f.add("", {
+    kind: "tool",
+    streaming: true,
+    tool: { name: "context_tx", status: "generating", arguments: "TEST-private-payload" },
+  });
+  await f.publish();
+  await expect(row.locator(".execution-activity-icon")).toHaveAttribute("data-status", "running");
+  await expect(card).toHaveAttribute("data-execution-inspectable", "true");
+  await expect(card).not.toHaveAttribute("data-background-execution", "true");
+  await page.screenshot({ path: info.outputPath("inline-active.png") });
+  await card.locator("p").first().click();
+  await expect(f.panel.locator(".execution-origin-status")).toHaveText("执行中");
+  await expect(f.panel.getByText("正在整理认知上下文…")).toBeVisible();
+  await expect(f.panel).not.toContainText("TEST-private-payload");
+  await expect.poll(() => reads.length).toBeGreaterThan(0);
+  expect(reads.at(-1)).toContain("TEST-progress-input");
+  await page.screenshot({ path: info.outputPath("inline-detail.png") });
+  await back.click();
+  turn!.toolActivity = true;
+  await f.refresh();
+  f.messages.length = 0;
+  await f.publish();
+  await expect(row.locator(".execution-activity-icon")).toHaveAttribute("data-status", "running");
+  await expect(card).toHaveAttribute("data-tool-execution", "true");
+  await row.click();
+  await expect(f.panel.locator(".execution-origin-status")).toHaveText("执行中");
+  await back.click();
+  turn!.lifecycle = "completed";
+  turn!.phase = "idle";
+  f.runtime.deliveries[0]!.state = "completed";
+  await f.refresh();
+  await expect(active).toHaveCount(0);
+  await expect(f.panel.locator('[data-thread-id="TEST-progress-thread"]')).toHaveCount(0);
+  await expect(card).not.toHaveAttribute("data-execution-inspectable", "true");
+  await expect(page.getByRole("textbox", { name: "AI 输入内容", exact: true })).toHaveValue(f.draft);
+});
+
 test("最新进展完整显示、历史默认收起且倒序；错误独立可见，主对话和步骤仍正序", async ({
   page,
 }, info) => {

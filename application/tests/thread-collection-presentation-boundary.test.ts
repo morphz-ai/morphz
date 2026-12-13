@@ -139,7 +139,11 @@ const currentAlgorithms = {
   executionActivityStatus:
     "6377c4bee67e8fa5dcb848a85972cbd120e7b03f1e412056f379c77d8b5a5b5b",
   executionActivityThreads:
-    "e33894d20af8d765371073ae4ac28159ebf95ef85916f666b66d50b050e60fb3",
+    "b84941662e98b784ffdb274fa282abc862a24916cfd7cae3a8cd00563c6a05f3",
+  // Keep both gates pinned. Only an open, tool-backed dialogue can join
+  // the current list, and filtering follows the latest revision selection.
+  isExecutionActivityThread:
+    "849228bcd851d44b2fd03980d2a91bf5617a14a7691a9d9d976eff5f14dc574a",
   executionActivityDescendants:
     "43549db35143c67ca674e62ec47f67063aad242074ee6acfafb46e553789f332",
   executionActivityRoots:
@@ -899,7 +903,7 @@ function validate(contents: Sources) {
     threads = variable(sidebarFn, "threads");
   for (const [actual, raw] of [
     [state, "client.boot!.workspace"],
-    [runtime, "client.boot!.runtime"],
+    [runtime, "useMemo(() => withLiveToolActivity(client.boot!.runtime, toolStream), [client.boot!.runtime, toolStream])"],
     [threads, "runtime.activity?.threads ?? []"],
   ] as const) {
     assert.ok(actual.initializer, "overview-render-record");
@@ -907,7 +911,13 @@ function validate(contents: Sources) {
       actual.initializer,
       raw,
       sidebar,
-      { client: param(sidebarFn, "client"), runtime: boundName(runtime) },
+      {
+        client: param(sidebarFn, "client"),
+        runtime: boundName(runtime),
+        toolStream: param(sidebarFn, "toolStream"),
+        useMemo: imported(sidebar, "useMemo", "react"),
+        withLiveToolActivity: imported(sidebar, "withLiveToolActivity", "./execution-activity.js"),
+      },
       "overview-render-record",
     );
   }
@@ -1164,6 +1174,12 @@ test("overview roots, active descendants, date/read ordering and bounded quality
 test("same-domain roots, actual scope/revision and date algorithms reject legal but unauthorized substitutions", () => {
   for (const [before, after, rule] of [
     ["a.projectId === b.projectId", "true", "sameActivityDomain"],
+    ["thread.toolActivity === true", "true", "isExecutionActivityThread"],
+    [
+      ".filter(isExecutionActivityThread)",
+      ".filter(() => true)",
+      "executionActivityThreads",
+    ],
     [
       "let parent = activityParent(current, threads);",
       "let parent = threads[0];",
@@ -1298,8 +1314,8 @@ test("overview uses the original captured render facts and keeps collect-prose-s
   rejected(
     changed(
       "Sidebar",
-      "runtime = client.boot!.runtime;",
-      "runtime = client.getSnapshot().runtime;",
+      "() => withLiveToolActivity(client.boot!.runtime, toolStream)",
+      "() => withLiveToolActivity(client.getSnapshot().runtime, toolStream)",
     ),
     "overview-render-record",
   );

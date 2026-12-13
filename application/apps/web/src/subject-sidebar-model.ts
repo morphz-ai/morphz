@@ -4,6 +4,7 @@ import type { ConversationStream } from "../../../packages/core/src/live-convers
 import { isPendingResponse } from "./conversation-presentation.js";
 import { objectiveIsTerminal } from "../../../../sdk/typescript/src/runtime-state.js";
 import { executionWaitLabel } from "./execution-wait-label.js";
+import { isExecutionActivityThread } from "./execution-activity.js";
 
 export { objectiveIsTerminal };
 
@@ -160,7 +161,7 @@ export function subjectStatus(runtime: ConversationRuntime, online: boolean) {
     return "等待你的批准";
   const threads =
     runtime.activity?.threads.filter(
-      (t) => t.kind === "execution" && t.lifecycle === "open",
+      (t) => t.lifecycle === "open" && isExecutionActivityThread(t),
     ) ?? [];
   const count = threads.length;
   if (!runtime.activity?.available) return "状态待核对";

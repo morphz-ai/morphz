@@ -132,6 +132,8 @@ export const activitySchema = z.object({
       title: z.string(),
       /** Display-only Runtime projection, never a separate activity state. */
       summary: z.string().optional(),
+      /** The open dialogue has entered a tool turn, including inline tools without a Job. */
+      toolActivity: z.literal(true).optional(),
       annotationProtocol: z.enum(["on"]).optional(),
       executionModel: executionModelSchema.nullable().optional(),
       executionTarget: executionTargetSummarySchema.nullable().optional(),

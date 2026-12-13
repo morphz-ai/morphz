@@ -14,9 +14,68 @@ import {
   type Workspace,
 } from "../../../packages/core/src/model.js";
 import type { ScriptOutput } from "../../../packages/core/src/script-delivery.js";
+import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
 import { executionWaitLabel } from "./execution-wait-label.js";
 
 export type ActivityThread = ExecutionActivity["threads"][number];
+
+/** Only the live tool portion of a dialogue belongs in Activity. Keep the
+ * original kind for controls, and never add ordinary replies to history. */
+export function isExecutionActivityThread(thread: ActivityThread): boolean {
+  return (
+    thread.kind === "execution" ||
+    (thread.kind === "dialogue_turn" &&
+      thread.lifecycle === "open" &&
+      thread.toolActivity === true)
+  );
+}
+
+/** The first call can still be streaming before the scheduler has a tool
+ * result. Enrich only the exact authorized Thread in the presentation copy. */
+export function withLiveToolActivity(
+  runtime: ConversationRuntime,
+  stream?: ConversationStream,
+): ConversationRuntime {
+  const activity = runtime.activity;
+  if (!runtime.connected || !activity || !stream?.connected) return runtime;
+  const byId = new Map<string, ActivityThread>();
+  for (const thread of activity.threads) {
+    if (
+      thread.kind === "dialogue_turn" &&
+      thread.lifecycle === "open" &&
+      !thread.toolActivity &&
+      executionActivityThreadAvailable(thread, runtime)
+    ) byId.set(thread.id, thread);
+  }
+  if (!byId.size) return runtime;
+  const live = new Set<ActivityThread>();
+  for (const message of stream.messages) {
+    if (
+      !message.threadId ||
+      !message.inputId ||
+      !message.rootId ||
+      (!(message.kind === "tool" && message.tool) &&
+        message.modelActivity !== "generating_tool_call")
+    ) continue;
+    const thread = byId.get(message.threadId);
+    if (
+      thread &&
+      thread.inputId === message.inputId &&
+      thread.rootId === message.rootId &&
+      thread.projectId === message.projectId &&
+      thread.conversationId === message.conversationId
+    ) {
+      live.add(thread);
+      if (live.size === byId.size) break;
+    }
+  }
+  if (!live.size) return runtime;
+  const threads = activity.threads.map((thread) =>
+    live.has(thread) ? { ...thread, toolActivity: true as const } : thread,
+  );
+  return { ...runtime, activity: { ...activity, threads } };
+}
+
 export type ActivityStatus = {
   kind:
     | "running"
@@ -338,7 +397,6 @@ export function executionActivityThreads(
 ): ActivityThread[] {
   const byId = new Map<string, ActivityThread>();
   for (const thread of threads) {
-    if (thread.kind !== "execution") continue;
     if (!allWork) {
       if (scope.artifactId) {
         const source = state.inputs.find(
@@ -375,7 +433,7 @@ export function executionActivityThreads(
     )
       byId.set(thread.id, thread);
   }
-  return [...byId.values()].sort((a, b) => {
+  return [...byId.values()].filter(isExecutionActivityThread).sort((a, b) => {
     const open =
       Number(b.lifecycle === "open") - Number(a.lifecycle === "open");
     return (

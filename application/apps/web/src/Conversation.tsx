@@ -120,6 +120,16 @@ import {
 
 export type { ExchangePosition } from "./features/exchange/useConversationViewport.js";
 
+// Inline context transactions have no Job. Keep the originating turn
+// inspectable across the gap between a tool result and the next model call.
+function isInspectableTool(message: LiveMessage) {
+  return (
+    message.kind === "tool" &&
+    !!message.tool &&
+    (message.tool.name !== "context_tx" || !!(message.threadId && message.rootId))
+  );
+}
+
 const DIALOGUE_STARTER_PROMPTS = [
   {
     label: "拆解一份工作方案",
@@ -1012,18 +1022,16 @@ export function Conversation({
                   submission?.state === "accepted";
               const hasActiveLiveTool = itemMessages.some(
                 (m) =>
-                  m.kind === "tool" &&
-                  m.tool?.name !== "context_tx" &&
-                  ["running", "generating", "pending"].includes(
-                    m.tool?.status ?? "",
-                  ),
+                  m.modelActivity === "generating_tool_call" ||
+                  (isInspectableTool(m) &&
+                    ["running", "generating", "pending"].includes(
+                      m.tool?.status ?? "",
+                    )),
               );
               const hasCompletedLiveToolWhileRunning =
                 deliveryActive &&
                 !itemAnswered &&
-                itemMessages.some(
-                  (m) => m.kind === "tool" && m.tool?.name !== "context_tx",
-                );
+                itemMessages.some(isInspectableTool);
               const liveToolExecution = Boolean(
                 item &&
                   client.online &&
@@ -1032,7 +1040,8 @@ export function Conversation({
                   !delivery?.cancelRequested &&
                   (!delivery ||
                     ["queued", "sending", "running"].includes(delivery.state)) &&
-                  ((streamConnected && hasActiveLiveTool) ||
+                  ((!activeBranch && recordStatus?.kind === "running") ||
+                    (streamConnected && hasActiveLiveTool) ||
                     hasCompletedLiveToolWhileRunning),
               );
               const inspectStatus: ActivityStatus | undefined =

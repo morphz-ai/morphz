@@ -10884,10 +10884,20 @@ export class RuntimeBridge {
             execution_target: executionTargetSummarySchema.nullish(),
             intent: z.string().nullable().optional(),
             phase: z.string(),
+            job_count: z.number().int().nonnegative().optional().catch(undefined),
             schedules: z.array(scheduleLink).optional(),
             activations: z
               .array(
                 z.object({
+                  activation: z
+                    .object({
+                      trigger_kind: z.string(),
+                      root_turn_id: z.string(),
+                      session_id: z.string(),
+                      context_id: z.string(),
+                    })
+                    .optional()
+                    .catch(undefined),
                   jobs: z.array(
                     z.object({
                       job: z.object({
@@ -11448,6 +11458,19 @@ export class RuntimeBridge {
               ? { executionTarget: value.execution_target }
               : {}),
             ...(activityAnnotationFields(value.response_annotations, t) ?? {}),
+            // Inline tools (context_tx, recall) can resume the very same
+            // dialogue without creating either a Job or an execution Thread.
+            ...(t.kind === "dialogue_turn" &&
+            t.lifecycle === "open" &&
+            ((value.job_count ?? 0) > 0 ||
+              value.activations?.some(({ activation }) =>
+                activation?.trigger_kind === "chat/tool_output" &&
+                activation.root_turn_id === t.root_turn_id &&
+                activation.session_id === t.session_id &&
+                activation.context_id === t.context_id,
+              ))
+              ? { toolActivity: true as const }
+              : {}),
             phase: value.phase,
             ...threadWaitProjection(value),
             ...(value.user_input_request

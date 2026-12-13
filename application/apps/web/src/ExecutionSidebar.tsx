@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import {
   ArrowLeft,
@@ -11,7 +11,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { ExecutionReadScope } from "../../../packages/core/src/execution.js";
-import type { LiveMessage } from "../../../packages/core/src/live-conversation.js";
+import type { ConversationStream, LiveMessage } from "../../../packages/core/src/live-conversation.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
 import { copyText as copyMessage } from "./clipboard-text.js";
@@ -25,6 +25,7 @@ import type { InspectorLayout } from "./inspector-layout.js";
 import type { ComposerOption } from "./ComposerOptions.js";
 import type { InputContinuation } from "../../../packages/core/src/continuation.js";
 import { activeExecutionThreads } from "../../../packages/core/src/conversation.js";
+import { inputExecutionRecordStatus } from "./message-execution-record.js";
 import type { ScriptOutput } from "../../../packages/core/src/script-delivery.js";
 import {
   executionActivityClock,
@@ -39,6 +40,7 @@ import {
   executionActivityChildren,
   executionActivityThreadAvailable,
   executionActivityOrigin,
+  withLiveToolActivity,
   type ActivityThread,
 } from "./execution-activity.js";
 import { projectDisplayLabel } from "./project-display-label.js";
@@ -178,6 +180,7 @@ function ExecutionLiveToolCall({
 
 export function ExecutionSidebar({
   client,
+  toolStream,
   scope,
   layout,
   onResize,
@@ -197,6 +200,7 @@ export function ExecutionSidebar({
   onRefresh,
 }: {
   client: WorkspaceClient;
+  toolStream?: ConversationStream;
   scope: ExecutionReadScope;
   layout: InspectorLayout;
   onResize: (width: number) => void;
@@ -216,7 +220,10 @@ export function ExecutionSidebar({
   onRefresh?: () => void | Promise<void>;
 }) {
   const state = client.boot!.workspace,
-    runtime = client.boot!.runtime;
+    runtime = useMemo(
+      () => withLiveToolActivity(client.boot!.runtime, toolStream),
+      [client.boot!.runtime, toolStream],
+    );
   const input = state.inputs.find((i) => i.id === scope.inputId);
   const delivery = runtime.deliveries.find((d) => d.inputId === scope.inputId);
   const [stopping, setStopping] = useState(false),
@@ -391,15 +398,18 @@ export function ExecutionSidebar({
       setStopping(false);
     }
   }
-  const detailStatus = scope.threadId && (
+  const selectedStatus = scope.threadId
+    ? threadStatus
+    : inputExecutionRecordStatus(runtime, input, client.online);
+  const detailStatus = (scope.threadId || selectedStatus) && (
     <span
       className="execution-origin-status"
-      title={threadStatus?.label ?? "此分支不在当前快照中"}
-      data-status={threadStatus?.kind ?? "unknown"}
+      title={selectedStatus?.label ?? "此分支不在当前快照中"}
+      data-status={selectedStatus?.kind ?? "unknown"}
     >
-      <ExecutionStatusIcon kind={threadStatus?.kind} size={18} />
+      <ExecutionStatusIcon kind={selectedStatus?.kind} size={18} />
       <span className="execution-status-label">
-        {threadStatus?.label ?? "此分支不在当前快照中"}
+        {selectedStatus?.label ?? "此分支不在当前快照中"}
       </span>
     </span>
   );

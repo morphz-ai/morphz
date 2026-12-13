@@ -498,6 +498,54 @@ test("跨 Session delegate 保留父输入与真实子执行，精确只读、�
 test("delegate 的逻辑回合根事件真实 HTTP 404 时只读核验 turns/source，其他错误不降级", () =>
   assertDelegatedSource("logical-turn"));
 
+test("同一对话线程的工具续轮即使没有 Job 也能从当前调度快照恢复", async () => {
+  const { f, internal, thread, bounds } = await fixture();
+  try {
+    const turn = thread("inline-tool");
+    turn.thread.kind = "dialogue_turn";
+    const { session_id, context_id, root_turn_id } = turn.thread;
+    const trigger = {
+      trigger_kind: "chat/tool_output",
+      session_id, context_id, root_turn_id,
+    };
+    const cases = [
+      ["inline-tool", trigger],
+      ["ordinary", { ...trigger, trigger_kind: "chat/user_message" }],
+      ["other-root", { ...trigger, root_turn_id: "other" }],
+      ["other-context", { ...trigger, context_id: "other" }],
+      ["other-session", { ...trigger, session_id: "other" }],
+      ["job", null],
+      ["incomplete", { trigger_kind: "chat/tool_output" }],
+    ] as const;
+    const calls: string[] = [];
+    internal.request = async (path) => {
+      calls.push(path);
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      return {
+        detail_bounds: bounds,
+        threads: path.includes("include_terminal=true") ? [] : cases.map(([id, activation]) => ({
+          ...turn,
+          thread: { ...turn.thread, id },
+          job_count: id === "job" ? 1 : 0,
+          activations: [{ activation, jobs: [] }],
+        })),
+      };
+    };
+    await internal.refreshActivity();
+    const { activity } = f.runtime.platformNavigationSnapshot(localAccess, [f.projectId]).runtime;
+    assert.equal(activity?.available, true);
+    assert.equal(activity?.threads.length, cases.length);
+    assert.deepEqual(
+      activity?.threads.filter((t) => t.toolActivity).map((t) => [t.id, t.kind]).sort(),
+      [["inline-tool", "dialogue_turn"], ["job", "dialogue_turn"]],
+    );
+    assert.equal(calls.filter((path) => path.includes("/scheduler?")).length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
 test("活动由真实线程投影，保留终态事实、原intent、目标和运行线程", async () => {
   const { f, internal, delivery, thread, bounds, objective } = await fixture();
   try {

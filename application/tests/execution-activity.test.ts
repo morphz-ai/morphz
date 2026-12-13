@@ -10,6 +10,9 @@ import {
   type RuntimeSchedule,
 } from "../packages/core/src/conversation.js";
 import { scriptOutputSchema } from "../packages/core/src/script-delivery.js";
+import type { LiveMessage } from "../packages/core/src/live-conversation.js";
+import { inputExecutionRecordStatus } from "../apps/web/src/message-execution-record.js";
+import { subjectStatus } from "../apps/web/src/subject-sidebar-model.js";
 import {
   executionActivityDateGroups,
   executionActivityApprovals,
@@ -21,6 +24,7 @@ import {
   executionActivityStatus,
   executionActivityThreads,
   executionActivityTime,
+  withLiveToolActivity,
   type ActivityThread,
 } from "../apps/web/src/execution-activity.js";
 
@@ -529,6 +533,54 @@ test("活动来源使用原输入的对象和交付回执，不猜标题、不�
     }),
     project.title,
   );
+});
+
+test("对话内工具只关联核实过的原线程，终态、失联和无关活动不能复活它", () => {
+  const turn = thread({ kind: "dialogue_turn", contextId: "ctx" });
+  const rt: ConversationRuntime = {
+    ...disconnectedRuntime,
+    configured: true,
+    connected: true,
+    activity: {
+      available: true,
+      truncated: false,
+      threads: [turn, thread({ id: "other", kind: "dialogue_turn" })],
+    },
+  };
+  const tool: LiveMessage = {
+    ...scope,
+    id: "event",
+    inputId: turn.inputId,
+    threadId: turn.id,
+    rootId: turn.rootId,
+    createdAt: stamp,
+    kind: "tool",
+    text: "",
+    tool: { name: "context_tx", arguments: "", status: "generating" },
+  };
+  const input = { ...scope, id: turn.inputId! };
+  const stream = { connected: true, messages: [tool] };
+  for (const key of ["inputId", "rootId", "threadId", "conversationId", "projectId"]) {
+    const messages = [{ ...tool, [key]: "unrelated" }];
+    assert.equal(withLiveToolActivity(rt, { ...stream, messages }), rt);
+  }
+  assert.equal(withLiveToolActivity(rt, { ...stream, connected: false }), rt);
+  const stale = { ...rt, connected: false };
+  assert.equal(withLiveToolActivity(stale, stream), stale);
+  const current = withLiveToolActivity(rt, stream);
+  assert.equal(turn.toolActivity, undefined);
+  assert.equal(current.activity!.threads[0]!.kind, "dialogue_turn");
+  assert.equal(inputExecutionRecordStatus(current, input, true)?.kind, "running");
+  assert.equal(subjectStatus(current, true), "1 项工作正在推进");
+  const list = (runtime: ConversationRuntime) =>
+    executionActivityOverview(state(), runtime.activity!.threads, scope, true, false, runtime);
+  assert.deepEqual(list(current).active.map((t) => t.id), [turn.id]);
+  const ended = { ...turn, revision: 2, lifecycle: "completed" };
+  current.activity!.threads.push(ended);
+  assert.equal(inputExecutionRecordStatus(current, input, true), undefined);
+  assert.equal(list(current).activityThreads.length, 0);
+  rt.activity!.threads = [ended];
+  assert.equal(withLiveToolActivity(rt, stream), rt);
 });
 
 test("活动保留真实执行分支，不把每条消息或对话线程包装成工作", () => {
