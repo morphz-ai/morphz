@@ -977,7 +977,7 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
     Ok(Some(interrupted))
 }
 
-pub(super) async fn upsert_recall_document_in_transaction(
+pub(crate) async fn upsert_recall_document_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     document: &RecallDocument,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

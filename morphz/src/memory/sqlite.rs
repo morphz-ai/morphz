@@ -123,6 +123,7 @@ mod thread;
 mod thread_group;
 mod timer;
 mod tx_helpers;
+pub(crate) use self::tx_helpers::upsert_recall_document_in_transaction as write_branch_document;
 mod work_and_maintenance;
 
 #[cfg(test)]

@@ -221,7 +221,7 @@ const SQLITE_INBOX:&str="SELECT p.event_sequence,p.event_id,
  ORDER BY p.event_sequence LIMIT $4";
 const PG_INBOX:&str="SELECT p.event_sequence,p.event_id,
  CASE WHEN e.id IS NOT NULL AND e.sequence=p.event_sequence AND p.event_sequence<=$3
- AND pg_visible_in_snapshot((e.xmin::text)::xid8,CAST($5 AS pg_snapshot)) THEN 1 ELSE 0 END AS valid
+ AND pg_visible_in_snapshot(e.append_xid,CAST($5 AS pg_snapshot)) THEN 1 ELSE 0 END AS valid
  FROM session_projections p LEFT JOIN events e ON e.id=p.event_id AND e.context_id=p.context_id AND e.session_id=p.session_id
  WHERE p.context_id=$1 AND p.session_id=$2
  AND NOT COALESCE(e.id=$6 AND e.topic='chat/assistant_call' AND p.event_sequence>$3,false)

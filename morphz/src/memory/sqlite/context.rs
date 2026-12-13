@@ -327,8 +327,19 @@ impl SqliteStore {
             session_projection,
         )
         .await?;
-        for document in recall_documents {
-            enqueue_recall_document_in_transaction(&mut tx, document).await?;
+        if !recall_documents.is_empty()
+            && crate::context_db_fork::sqlite::is_fork(&mut tx, &mutation_plan.context_id).await?
+        {
+            crate::memory::fork_recall::sqlite::detach(
+                &mut tx,
+                &mutation_plan.context_id,
+                recall_documents,
+            )
+            .await?;
+        } else {
+            for document in recall_documents {
+                enqueue_recall_document_in_transaction(&mut tx, document).await?;
+            }
         }
         if context_transaction_requires_snapshot(event, mutation_plan.next_revision) {
             let state_json = serde_json::to_string(

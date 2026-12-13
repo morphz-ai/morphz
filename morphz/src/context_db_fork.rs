@@ -155,7 +155,7 @@ macro_rules! backend {
             type Tx<'a> = sqlx::Transaction<'a, $db>;
 
             pub(crate) async fn schema(tx: &mut Tx<'_>) -> ContextDbResult<()> {
-                for ddl in SCHEMA {
+                for ddl in SCHEMA.iter().chain(crate::memory::fork_recall::SCHEMA) {
                     sqlx::query(ddl).execute(&mut **tx).await?;
                 }
                 sqlx::query(&$view).execute(&mut **tx).await?;
@@ -389,6 +389,7 @@ macro_rules! backend {
                     });
                     sql.build().execute(&mut **tx).await?;
                 }
+                crate::memory::fork_recall::$name::install(tx,&digest,base,child,created==1).await?;
                 Ok(digest)
             }
 

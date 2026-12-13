@@ -460,7 +460,7 @@ pub(in crate::memory::postgres) async fn append_event_in_tx(
     Ok(append_event_with_sequence_in_tx(tx, event).await?.inserted)
 }
 
-pub(in crate::memory::postgres) async fn upsert_recall_document_in_tx(
+pub(crate) async fn upsert_recall_document_in_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     document: &RecallDocument,
 ) -> Result<(), StoreError> {

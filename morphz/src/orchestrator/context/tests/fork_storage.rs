@@ -151,6 +151,33 @@ async fn cognitive_fork_native_nodes_share_runs_and_detach_once_on_mutation() {
         .unwrap();
     read.commit().await.unwrap();
     assert!(!zero.to_string().contains("first"));
+    assert_eq!(
+        count("SELECT count(*) FROM contextdb_fork_docs")
+            .await
+            .unwrap(),
+        3
+    );
+    assert!(store
+        .search_recall_documents("left", "hidden", 1)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .search_recall_documents("right", "hidden", 1)
+            .await
+            .unwrap()[0]
+            .document_id,
+        "b"
+    );
+    assert_eq!(
+        store
+            .search_recall_documents("left", "third", 1)
+            .await
+            .unwrap()[0]
+            .document_id,
+        "c"
+    );
     for v in 0..2 {
         engine
             .apply_context_transaction(
@@ -187,6 +214,53 @@ async fn cognitive_fork_native_nodes_share_runs_and_detach_once_on_mutation() {
             .unwrap()
             .state,
         source
+    );
+    assert!(store
+        .search_recall_documents("left", "third", 1)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .search_recall_documents("right", "third", 1)
+            .await
+            .unwrap()[0]
+            .document_id,
+        "c"
+    );
+    assert_eq!(
+        store
+            .search_recall_documents("left", "local1", 1)
+            .await
+            .unwrap()[0]
+            .document_id,
+        "c"
+    );
+    store
+        .replace_recall_documents("right", &all_frame_recall_documents("right", &all))
+        .await
+        .unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM recall_documents WHERE context_id='right'")
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .inspect_recall_index("right")
+            .await
+            .unwrap()
+            .frame_documents,
+        3
+    );
+    assert_eq!(
+        store
+            .inspect_recall_index("left")
+            .await
+            .unwrap()
+            .frame_documents,
+        2
     );
     let expanded = crate::context_db_fork::sqlite::expand(
         store.pool(),
@@ -304,6 +378,11 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     tx.commit().await?;
 
     assert_eq!(db.get_context_state(ctx).await?.unwrap().state, state);
+    assert_eq!(
+        db.search_recall_documents(ctx, "fact", 1).await?[0].document_id,
+        "f254"
+    );
+    assert!(db.search_recall_documents(ctx, "v198", 1).await?.is_empty());
     engine
         .apply_context_transaction(
             ctx,
@@ -312,6 +391,11 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
         )
         .await?;
     let actual = db.get_context_state(ctx).await?.unwrap().state;
+    assert!(db.search_recall_documents(ctx, "v254", 1).await?.is_empty());
+    assert_eq!(
+        db.search_recall_documents(ctx, "local", 1).await?[0].document_id,
+        "f254"
+    );
     assert_eq!(actual.frames.len(), 2);
     assert_eq!(actual.frames[0].body, "(fact local)");
     let expanded = crate::context_db_fork::postgres::expand(

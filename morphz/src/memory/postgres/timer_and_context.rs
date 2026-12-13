@@ -548,8 +548,19 @@ impl PostgresStore {
         append_event_in_tx(&mut tx, event).await?;
         mutate_session_projection_in_tx(&mut tx, &mutation_plan.context_id, session_projection)
             .await?;
-        for document in recall_documents {
-            enqueue_recall_document_in_tx(&mut tx, document).await?;
+        if !recall_documents.is_empty()
+            && crate::context_db_fork::postgres::is_fork(&mut tx, &mutation_plan.context_id).await?
+        {
+            crate::memory::fork_recall::postgres::detach(
+                &mut tx,
+                &mutation_plan.context_id,
+                recall_documents,
+            )
+            .await?;
+        } else {
+            for document in recall_documents {
+                enqueue_recall_document_in_tx(&mut tx, document).await?;
+            }
         }
         if requires_snapshot(event, mutation_plan.next_revision) {
             let state_json = crate::context_db_fork::postgres::checkpoint(

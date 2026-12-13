@@ -20,6 +20,7 @@ pub mod audit_page;
 pub mod cognitive_snapshot;
 pub mod dependency_head;
 pub(crate) mod directory;
+pub(crate) mod fork_recall;
 pub mod job_header;
 pub(crate) mod mind_replay;
 pub mod wait_head;

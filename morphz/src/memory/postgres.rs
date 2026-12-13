@@ -96,6 +96,7 @@ mod thread;
 mod thread_group;
 mod timer_and_context;
 mod tx_helpers;
+pub(crate) use self::tx_helpers::upsert_recall_document_in_tx as write_branch_document;
 mod user_input;
 mod work_and_maintenance;
 
