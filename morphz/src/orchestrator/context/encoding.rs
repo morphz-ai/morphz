@@ -1360,6 +1360,38 @@ impl ContextEngine {
                     (targets, authorizations)
                 }
             };
+        // Both the projection and the direct read hold registration-time
+        // capabilities. Local browser pairing may change between activations.
+        execution_targets = execution_targets
+            .into_iter()
+            .map(crate::browser_use::live_target)
+            .collect();
+        // General catalogs deliberately omit session-only browser routes.
+        // Fetch only this activation's selected browser, never the other
+        // profiles or workspaces belonging to the same account.
+        if include_working_set {
+            let browser = activation_thread
+                .as_ref()
+                .filter(|thread| thread.session_id == active_session_id)
+                .and_then(|thread| thread.target_id.as_deref())
+                .filter(|id| crate::browser_edge::is_browser_edge(id));
+            if let (Some(id), Some(owner), Some(store)) = (
+                browser,
+                active_principal_id.as_deref(),
+                &self.execution_target_store,
+            ) {
+                if let Some(target) = store.get_execution_target(id).await?.filter(|target| {
+                    target.owner_principal_id.as_deref() == Some(owner)
+                        && crate::browser_edge::accepts_session(target, active_session_id)
+                        && target.status.accepts_jobs()
+                        && target
+                            .last_seen_at
+                            .is_some_and(|at| at >= crate::browser_edge::freshness_cutoff())
+                }) {
+                    execution_targets.push(target);
+                }
+            }
+        }
         let current_thread_id = activation_signals
             .first()
             .map(|signal| signal.thread_id.as_str())

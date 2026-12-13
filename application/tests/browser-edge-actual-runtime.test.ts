@@ -1046,6 +1046,17 @@ test(
       ).toBeVisible({ timeout: 20_000 });
       assert.match(namedTarget, /^browser-edge-/u);
       assert.notEqual(namedTarget, workspaceTarget);
+      // Same browser identity, distinct authorized workspaces. Project files
+      // must keep the immutable execution addresses on existing messages.
+      const routes = fixture.sql<{ profile: string; session: string }>(
+        "SELECT json_extract(metadata_json,'$.browser_profile_id') profile, json_extract(metadata_json,'$.session_id') session FROM execution_targets WHERE id IN (?, ?)",
+        namedTarget,
+        workspaceTarget,
+      );
+      assert.equal(routes.length, 2);
+      assert.match(routes[0]!.profile, /^browser-profile-[0-9a-f]{64}$/u);
+      assert.equal(routes[0]!.profile, routes[1]!.profile);
+      assert.notEqual(routes[0]!.session, routes[1]!.session);
     } finally {
       await browser.close();
       await previewHost.close();
@@ -1183,6 +1194,16 @@ test(
       await Promise.all([openDialogue(phone!), openDialogue(laptop!)]);
       await expect.poll(() => browserTargets().length).toBe(3);
       const latest = browserTargets();
+      const profiles = latest.map(
+        ({ id }) =>
+          fixture.sql<{ profile: string }>(
+            "SELECT json_extract(metadata_json,'$.browser_profile_id') profile FROM execution_targets WHERE id = ?",
+            id,
+          )[0]!.profile,
+      );
+      assert.equal(new Set(profiles).size, 3);
+      for (const profile of profiles)
+        assert.match(profile, /^browser-profile-[0-9a-f]{64}$/u);
       const laptopId = latest.find(
         (target) =>
           target.id !== firstBrowser.id && target.name === "Edge · Mac",

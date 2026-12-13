@@ -753,7 +753,7 @@ impl MorphzSdk {
                 .iter()
                 .any(|name| name == crate::host_tools::BROWSER_USE);
             return self
-                .heartbeat_browser_edge(node, program_available, web)
+                .heartbeat_browser_edge(node, program_available, web, &command.metadata)
                 .await;
         }
         if command

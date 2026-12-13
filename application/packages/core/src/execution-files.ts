@@ -2,8 +2,15 @@ import { z } from "zod";
 
 export const composerFileLimit = 8;
 export const browserNodeId = z.string().regex(/^browser-edge-[0-9a-f]{64}$/u);
+export const browserProfileId = z
+  .string()
+  .regex(/^browser-profile-[0-9a-f]{64}$/u);
 export const browserEdgeBinding = z
-  .object({ node_id: browserNodeId, target_id: browserNodeId })
+  .object({
+    node_id: browserNodeId,
+    target_id: browserNodeId,
+    profile_id: browserProfileId.optional(),
+  })
   .refine((binding) => binding.node_id === binding.target_id);
 export type BrowserEdgeBinding = z.infer<typeof browserEdgeBinding>;
 

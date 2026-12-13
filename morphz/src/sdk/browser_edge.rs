@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProvisionBrowserEdge {
     pub public_key: String,
+    pub profile_public_key: Option<String>,
+    pub profile_signature: Option<String>,
     pub display_name: Option<String>,
     #[serde(default)]
     pub update_display_name: bool,
@@ -24,6 +26,47 @@ pub(crate) struct ProvisionBrowserEdge {
 pub(crate) struct BrowserEdgeBinding {
     pub target_id: String,
     pub node_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+}
+
+// A browser has a stable identity and distinct session credentials. The
+// profile signature associates a workspace key, never authorizes commands.
+// Scope the public identifier to the owner even if a caller reuses a key.
+fn verified_profile(
+    principal: &str,
+    workspace_key: &str,
+    profile_key: Option<&str>,
+    signature: Option<&str>,
+) -> SdkResult<Option<String>> {
+    if profile_key.is_none() && signature.is_none() {
+        return Ok(None);
+    }
+    let invalid = || {
+        SdkError::new(
+            SdkErrorCode::InvalidArgument,
+            "Invalid browser profile proof",
+        )
+    };
+    let key = profile_key
+        .filter(|v| v.len() == 64)
+        .and_then(|v| decode_hex(v).ok())
+        .ok_or_else(invalid)?;
+    let sig = signature
+        .filter(|v| v.len() == 128)
+        .and_then(|v| decode_hex(v).ok())
+        .ok_or_else(invalid)?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key)
+        .verify(
+            format!("morphz-browser-profile-v1\0{workspace_key}").as_bytes(),
+            &sig,
+        )
+        .map_err(|_| invalid())?;
+    let mut hash = Sha256::new();
+    hash.update(b"morphz-browser-profile-id-v1\0");
+    hash.update(principal.as_bytes());
+    hash.update(key);
+    Ok(Some(format!("browser-profile-{:x}", hash.finalize())))
 }
 
 fn capabilities(program_available: bool, web: bool) -> Vec<String> {
@@ -112,6 +155,12 @@ impl MorphzSdk {
                     "Expected a raw Ed25519 public key",
                 )
             })?;
+        let profile_id = verified_profile(
+            principal_id,
+            &public_key,
+            command.profile_public_key.as_deref(),
+            command.profile_signature.as_deref(),
+        )?;
         let identity = serde_json::to_vec(&(principal_id, session_id, &public_key))
             .map_err(SdkError::internal)?;
         let node_id = format!("{PREFIX}{:x}", Sha256::digest(identity));
@@ -158,6 +207,10 @@ impl MorphzSdk {
         };
         if node.device_public_key != public_key
             || node.metadata["session_id"].as_str() != Some(session_id)
+            || node.metadata["browser_profile_id"]
+                .as_str()
+                .zip(profile_id.as_deref())
+                .is_some_and(|(old, new)| old != new)
             || node.status == ExecutionNodeStatus::Revoked
         {
             return Err(SdkError::new(
@@ -199,15 +252,43 @@ impl MorphzSdk {
         Ok(BrowserEdgeBinding {
             target_id: node.id.clone(),
             node_id: node.id,
+            profile_id,
         })
     }
 
     pub(super) async fn heartbeat_browser_edge(
         &self,
-        node: ExecutionNodeRecord,
+        mut node: ExecutionNodeRecord,
         program_available: bool,
         web: bool,
+        metadata: &serde_json::Value,
     ) -> SdkResult<ExecutionNodeRecord> {
+        // Only a challenge-authenticated worker may attach a profile to the
+        // durable session descriptor. Existing routes and keys stay intact.
+        if let Some(proof) = metadata.get("browser_profile") {
+            let Some(id) = verified_profile(
+                &node.owner_principal_id,
+                &node.device_public_key,
+                proof["public_key"].as_str(),
+                proof["signature"].as_str(),
+            )?
+            else {
+                return Err(SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    "Missing browser profile proof",
+                ));
+            };
+            if node.metadata["browser_profile_id"]
+                .as_str()
+                .is_some_and(|old| old != id)
+            {
+                return Err(SdkError::new(
+                    SdkErrorCode::Forbidden,
+                    "Browser profile changed",
+                ));
+            }
+            node.metadata["browser_profile_id"] = json!(id);
+        }
         let capabilities = capabilities(program_available, web);
         let online = self
             .runtime
@@ -238,5 +319,54 @@ impl MorphzSdk {
             .await
             .map_err(SdkError::internal)?;
         Ok(online)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn browser_profile_proof_links_workspaces_without_sharing_session_keys() {
+        fn hex(bytes: &[u8]) -> String {
+            use std::fmt::Write;
+            let mut s = String::new();
+            for b in bytes {
+                write!(s, "{b:02x}").unwrap()
+            }
+            s
+        }
+        let profile = Ed25519KeyPair::from_seed_unchecked(&[18; 32]).unwrap();
+        let key = hex(profile.public_key().as_ref());
+        let a = "aa".repeat(32);
+        let b = "bb".repeat(32);
+        let sign = |workspace: &str| {
+            hex(profile
+                .sign(format!("morphz-browser-profile-v1\0{workspace}").as_bytes())
+                .as_ref())
+        };
+        let first = sign(&a);
+        let second = sign(&b);
+        let id = verified_profile("a", &a, Some(&key), Some(&first))
+            .unwrap()
+            .unwrap();
+        assert!(id.starts_with("browser-profile-"));
+        assert_eq!(
+            verified_profile("a", &b, Some(&key), Some(&second))
+                .unwrap()
+                .unwrap(),
+            id
+        );
+        assert_ne!(
+            verified_profile("b", &a, Some(&key), Some(&first))
+                .unwrap()
+                .unwrap(),
+            id
+        );
+        assert!(verified_profile("a", &b, Some(&key), Some(&first)).is_err());
+        assert!(verified_profile("a", &a, None, Some(&first)).is_err());
+        assert!(verified_profile("a", &a, Some(&key), None).is_err());
+        assert!(verified_profile("a", &a, None, None).unwrap().is_none());
     }
 }

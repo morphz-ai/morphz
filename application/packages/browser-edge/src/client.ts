@@ -1,5 +1,6 @@
 import {
   browserEdgeBinding,
+  type BrowserEdgeBinding,
   type BrowserWorkspaceFile,
   type BrowserWorkspaceSelection,
   type ExecutionFile,
@@ -38,6 +39,9 @@ export function browserWorkspaceScope(conversation: BrowserConversation) {
 
 type WorkerState = "ready" | "offline" | "error";
 type BrowserConnection = {
+  scope: string;
+  binding: BrowserEdgeBinding;
+  control?: boolean;
   worker: Worker;
   mounts: MessagePort;
   state: WorkerState;
@@ -47,6 +51,8 @@ type BrowserConnection = {
 
 export class BrowserEdgeClient {
   private readonly workers = new Map<string, BrowserConnection>();
+  private readonly draining = new Set<BrowserConnection>();
+  private selected?: { scope?: string };
   private readonly enrollments = new Map<string, Promise<BrowserWorkerStart>>();
   private readonly lifetime = new AbortController();
   private readonly mountedHandles = new Map<
@@ -54,13 +60,35 @@ export class BrowserEdgeClient {
     FileSystemDirectoryHandle
   >();
 
+  bindingFor(targetId: string) {
+    return this.workers.get(targetId)?.binding;
+  }
+
+  // This tab only owns the visible workspace. A paired connector or another
+  // tab may still serve the previous workspace independently. Don't let old
+  // followers reacquire the lock and accumulate a notification stream per
+  // conversation once the extension releases them.
+  activateWorkspace(scope: string | undefined) {
+    this.selected = { scope };
+    for (const [id, connection] of this.workers) {
+      if (connection.scope === scope) continue;
+      this.workers.delete(id);
+      this.draining.add(connection);
+      connection.worker.postMessage({ type: "retire" });
+    }
+  }
+
   close() {
     this.lifetime.abort();
-    for (const { worker, mounts } of this.workers.values()) {
+    for (const { worker, mounts } of [
+      ...this.workers.values(),
+      ...this.draining,
+    ]) {
       mounts.close();
       worker.terminate();
     }
     this.workers.clear();
+    this.draining.clear();
     this.enrollments.clear();
     this.mountedHandles.clear();
   }
@@ -94,6 +122,8 @@ export class BrowserEdgeClient {
       this.enrollments.set(scope, pending);
     }
     const input = await pending;
+    if (this.selected && this.selected.scope !== input.scope)
+      throw new Error("当前会话已切换，原浏览器工作区已保留。");
     await this.waitUntilReady(this.connection(input));
     if (preferAsDefault)
       await this.enroll(conversation, scope, csrfToken, true);
@@ -202,6 +232,8 @@ export class BrowserEdgeClient {
         conversationId: conversation.conversationId,
         firstInputId: conversation.firstInputId,
         publicKey: identity.publicKey,
+        profilePublicKey: identity.profilePublicKey,
+        profileSignature: identity.profileSignature,
         displayName: browserDisplayName(
           detectBrowser().name,
           readBrowserNickname(browserNicknameKey(conversation)),
@@ -266,6 +298,8 @@ export class BrowserEdgeClient {
     });
     const mounts = new MessageChannel();
     const connection: BrowserConnection = {
+      scope: input.scope,
+      binding: input.binding,
       worker,
       mounts: mounts.port1,
       state: "offline",
@@ -275,7 +309,8 @@ export class BrowserEdgeClient {
       connection.state = state;
       connection.message = message;
       if (state === "error") {
-        this.workers.delete(id);
+        if (this.workers.get(id) === connection) this.workers.delete(id);
+        this.draining.delete(connection);
         mounts.port1.close();
         worker.terminate();
       }
@@ -283,8 +318,26 @@ export class BrowserEdgeClient {
     };
     worker.onmessage = ({
       data,
-    }: MessageEvent<{ state: WorkerState; message?: string }>) =>
+    }: MessageEvent<{
+      state: WorkerState | "retired";
+      message?: string;
+      control?: boolean;
+    }>) => {
+      if (this.lifetime.signal.aborted) return;
+      if (data.state === "retired") {
+        update("error", "当前会话已切换，原浏览器工作区已保留。");
+        return;
+      }
+      if (this.draining.has(connection)) return;
+      const changed =
+        data.state === "ready" &&
+        connection.control !== undefined &&
+        connection.control !== data.control;
+      if (data.state === "ready") connection.control = data.control;
       update(data.state, data.message);
+      if (changed)
+        window.dispatchEvent(new Event("morphz:execution-targets-changed"));
+    };
     worker.onerror = () =>
       update("error", "浏览器执行服务无法启动。文件已保留。");
     mounts.port1.onmessage = ({ data: mountId }: MessageEvent<unknown>) => {

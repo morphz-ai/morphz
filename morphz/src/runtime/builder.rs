@@ -692,6 +692,12 @@ impl MorphzRuntimeBuilder {
             registry.physical_tool_names(),
             permissions.policy_digest(),
         );
+        if self.config.execution_targets.local_enabled
+            && registry.get(crate::host_tools::BROWSER_USE).is_some()
+            && cfg!(target_os = "macos")
+        {
+            local_target.metadata["browser_pairing"] = json!(true);
+        }
         let public_reader = registry.get("read").is_some_and(|tool| {
             tool.execution_routing_for_arguments(r#"{"url":"https://example.com/"}"#)
                 .is_ok_and(|routing| routing == crate::tool::ToolExecutionRouting::PublicWebRead)

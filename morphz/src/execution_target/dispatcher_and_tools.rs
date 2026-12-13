@@ -308,6 +308,7 @@ impl ExecutionTargetDispatcher {
             .targets
             .get_execution_target(&job.target_id)
             .await?
+            .map(crate::browser_use::live_target)
             .ok_or_else(|| format!("Execution Target '{}' does not exist", job.target_id))?;
         if !crate::browser_edge::accepts_session(&target, &job.session_id) {
             return Err("Browser Edge is bound to another Session".into());
@@ -480,6 +481,7 @@ impl ExecutionTargetDispatcher {
             .targets
             .get_execution_target(target_id)
             .await?
+            .map(crate::browser_use::live_target)
             .ok_or_else(|| -> TargetExecutionError {
                 if target_id == DEFAULT_EXECUTION_TARGET_ID {
                     Box::new(ExecutionTargetRequired::no_default())
@@ -1185,6 +1187,7 @@ impl Tool for ListTargetsTool {
         let targets = targets
             .into_iter()
             .filter(target_visible_to_active_principal)
+            .map(crate::browser_use::live_target)
             .map(|target| {
                 let runtime_availability = target_runtime_availability(&target);
                 serde_json::json!({
@@ -2001,6 +2004,7 @@ impl Tool for ResolveTargetTool {
                 .targets
                 .get_execution_target(target_id)
                 .await?
+                .map(crate::browser_use::live_target)
                 .ok_or_else(|| format!("Execution Target '{target_id}' does not exist"))?;
             if !target_visible_to_active_principal(&target) {
                 return Err(format!(
@@ -2093,6 +2097,7 @@ impl Tool for ResolveTargetTool {
                 .await?
                 .into_iter()
                 .filter(target_visible_to_active_principal)
+                .map(crate::browser_use::live_target)
                 .filter(|target| {
                     self.runtime_managed_ssh.as_ref().is_none_or(|provisioner| {
                         provisioner.belongs_to_current_runtime_host(target)
@@ -2217,6 +2222,7 @@ impl Tool for InspectTargetTool {
             .targets
             .get_execution_target(&args.target_id)
             .await?
+            .map(crate::browser_use::live_target)
             .ok_or_else(|| format!("Execution Target '{}' does not exist", args.target_id))?;
         if !target_visible_to_active_principal(&target) {
             return Err(format!(

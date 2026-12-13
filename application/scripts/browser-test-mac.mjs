@@ -35,7 +35,11 @@ export async function launchTestMac(
   engine,
   { computerEdge, chromiumPath } = {},
 ) {
-  const binary = resolve(computerEdge ?? "../target/debug/morphz-edge");
+  const binary = resolve(
+    computerEdge ??
+      process.env.MORPHZ_APP_EDGE_BINARY ??
+      "../target/debug/morphz-edge",
+  );
   const root = mkdtempSync("/tmp/morphz-b-");
   const browserHome = join(root, "ipc"),
     userData = join(root, "browser");

@@ -64,6 +64,33 @@ pub(crate) fn paired() -> bool {
     }
 }
 
+// Browser pairing changes outside the Runtime. Resolve it on demand for
+// the registered local driver, never from the remote user's browser.
+pub(crate) fn live_target(
+    mut target: crate::memory::ExecutionTargetRecord,
+) -> crate::memory::ExecutionTargetRecord {
+    if target.id == crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+        && target.kind == crate::memory::ExecutionTargetKind::InProcessLocal
+        && target.provider_node_id.is_none()
+        && target.metadata["browser_pairing"] == true
+        && target.status.accepts_jobs()
+    {
+        set_browser_capability(&mut target.capabilities, paired());
+    }
+    target
+}
+
+fn set_browser_capability(capabilities: &mut Vec<String>, connected: bool) {
+    if connected {
+        if !capabilities.iter().any(|name| name == BROWSER_USE) {
+            capabilities.push(BROWSER_USE.to_owned());
+            capabilities.sort();
+        }
+    } else {
+        capabilities.retain(|name| name != BROWSER_USE);
+    }
+}
+
 fn parse(arguments: &str) -> Result<(Value, Access)> {
     let t: Value = serde_json::from_str(arguments)?;
     let cmd = &t["command"];
@@ -279,6 +306,15 @@ mod tests {
         assert!(parse(&task.to_string()).is_ok());
         task["command"] = json!({"type":"frames"});
         assert!(parse(&task.to_string()).is_err());
+    }
+    #[test]
+    fn browser_pairing_can_change_without_restarting_or_affecting_computer_use() {
+        let mut caps = vec!["computer_use".into(), "read".into()];
+        set_browser_capability(&mut caps, true);
+        set_browser_capability(&mut caps, true);
+        assert_eq!(caps, ["browser_use", "computer_use", "read"]);
+        set_browser_capability(&mut caps, false);
+        assert_eq!(caps, ["computer_use", "read"]);
     }
     #[test]
     fn browser_permissions_are_separate_by_profile_and_input_method() {

@@ -394,7 +394,12 @@ impl MorphzRuntime {
         &self,
         target_id: &str,
     ) -> Result<Option<ExecutionTargetRecord>, RuntimeError> {
-        self.inner.store.get_execution_target(target_id).await
+        Ok(self
+            .inner
+            .store
+            .get_execution_target(target_id)
+            .await?
+            .map(crate::browser_use::live_target))
     }
 
     pub(crate) async fn set_browser_target_name(
@@ -414,7 +419,14 @@ impl MorphzRuntime {
         &self,
         filter: ExecutionTargetFilter,
     ) -> Result<Vec<ExecutionTargetRecord>, RuntimeError> {
-        self.inner.store.list_execution_targets(filter).await
+        Ok(self
+            .inner
+            .store
+            .list_execution_targets(filter)
+            .await?
+            .into_iter()
+            .map(crate::browser_use::live_target)
+            .collect())
     }
 
     pub(crate) async fn set_target_display_name(

@@ -33,13 +33,15 @@ const args = [
   // toolbar over Playwright's pipe so Chromium applies activeTab itself.
   ...(releaseConnection ? ["--enable-unsafe-extension-debugging"] : []),
 ];
-const context = await chromium.launchPersistentContext(root, {
-  channel: engine,
-  headless: true,
-  acceptDownloads: true,
-  args,
-  viewport: { width: 1080, height: 760 },
-});
+const launch = () =>
+  chromium.launchPersistentContext(root, {
+    channel: engine,
+    headless: true,
+    acceptDownloads: true,
+    args,
+    viewport: { width: 1080, height: 760 },
+  });
+let context = await launch();
 
 const { profileActualTransportFixture } =
   await import("../tests/profile-actual-transport-fixture.ts");
@@ -366,10 +368,81 @@ try {
   await expect(
     front.getByText("MZ_EXT_READY", { exact: true }).last(),
   ).toBeVisible({ timeout: 28000 });
+  await front.waitForFunction(() =>
+    sessionStorage.getItem("morphz:active-browser-workspace"),
+  );
   const binding = await front.evaluate(() =>
     sessionStorage.getItem("morphz:active-browser-workspace"),
   );
   assert.ok(binding, "workspace missing");
+  const { scope, binding: address } = JSON.parse(binding);
+  assert.match(address.profile_id, /^browser-profile-[0-9a-f]{64}$/);
+  const controlAvailable = () => {
+    const [row] = fixture.sql(
+      "SELECT capabilities_json, metadata_json FROM execution_targets WHERE id = ?",
+      address.target_id,
+    );
+    assert.equal(
+      JSON.parse(row.metadata_json).browser_profile_id,
+      address.profile_id,
+    );
+    const capabilities = JSON.parse(row.capabilities_json);
+    for (const tool of ["read", "write", "run_program"])
+      assert.ok(capabilities.includes(tool));
+    assert.ok(!capabilities.includes("computer_use"));
+    return capabilities.includes("browser_use");
+  };
+  assert.equal(controlAvailable(), false);
+  const picker = async (control, step) => {
+    if (model || parallel) return;
+    await front.bringToFront();
+    await front
+      .getByRole("button", { name: "默认执行节点", exact: true })
+      .click();
+    const menu = front.getByRole("menu", { name: "执行节点选项" });
+    const item = menu.getByRole("menuitemradio", {
+      name: "当前浏览器",
+      exact: true,
+    });
+    await expect(item).toHaveCount(1);
+    await expect(item).toContainText(control ? "可控制网页" : "仅沙盒");
+    if (process.env.MZ_EVIDENCE)
+      await menu.screenshot({
+        path: join(
+          process.env.MZ_EVIDENCE,
+          "picker-" + engine + "-" + step + ".png",
+        ),
+      });
+    await front.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  };
+  await picker(false, "sandbox");
+  const checkWorkspace = (page, create) =>
+    page.evaluate(
+      async ({ scope, create }) => {
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(scope),
+        );
+        const name = Array.from(new Uint8Array(digest), (n) =>
+          n.toString(16).padStart(2, "0"),
+        ).join("");
+        const origin = await navigator.storage.getDirectory();
+        const edge = await origin.getDirectoryHandle("morphz-browser-edge");
+        const root = await edge.getDirectoryHandle(name);
+        const handle = await root.getFileHandle("before-extension.txt", {
+          create,
+        });
+        if (create) {
+          const writer = await handle.createWritable();
+          await writer.write("workspace-before-control");
+          await writer.close();
+        }
+        return (await handle.getFile()).text();
+      },
+      { scope, create },
+    );
+  await checkWorkspace(front, true);
   const session = fixture.sql(
     "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
   )[0];
@@ -433,25 +506,49 @@ try {
     connector.getByRole("heading", { name: "浏览器工作区已连接" }),
   ).toBeVisible({ timeout: 13000 });
   console.log("connected");
+  await expect.poll(controlAvailable).toBe(true);
+  await picker(true, "controlled");
+  assert.equal(
+    await checkWorkspace(connector, false),
+    "workspace-before-control",
+  );
   if (activeSockets) await expect.poll(activeSockets).toBe(1);
   if (!model && !parallel) {
-    // An explicit popup disconnect only notifies the connector end. Reopen
-    // immediately, without allowing MV3 to restart and hide stale registrations.
+    // Disconnect from the UI and reconnect without restarting the extension.
+    // A stale connection must not survive the loss of the operator channel.
     await front.bringToFront();
     const toggle = await openPopup();
     const closed = connector.waitForEvent("close", { timeout: 6000 });
     await toggle.getByRole("button", { name: "断开工作区" }).click();
     await closed;
+    await expect.poll(controlAvailable, { timeout: 12000 }).toBe(false);
+    await picker(false, "disconnected");
+    assert.equal(
+      await checkWorkspace(front, false),
+      "workspace-before-control",
+    );
     if (activeSockets) await expect.poll(activeSockets).toBe(0);
     const reconnect = toggle.getByRole("button", { name: "连接浏览器工作区" });
     await expect(reconnect).toBeVisible({ timeout: 6000 });
     const replacement = context.waitForEvent("page", { timeout: 6000 });
     await reconnect.click();
-    connector = await replacement;
+    connector = await replacement.catch(async (error) => {
+      if (!toggle.isClosed())
+        console.error(
+          "Reconnection failed",
+          await toggle.locator("output").textContent(),
+        );
+      throw error;
+    });
     await expect(
       connector.getByRole("heading", { name: "浏览器工作区已连接" }),
     ).toBeVisible({ timeout: 13000 });
     assert.equal(service, context.serviceWorkers()[0]);
+    await expect.poll(controlAvailable).toBe(true);
+    assert.equal(
+      await checkWorkspace(connector, false),
+      "workspace-before-control",
+    );
     console.log(
       "PASS",
       engine,
@@ -473,13 +570,36 @@ try {
   }
   if (releaseConnection) {
     await expect.poll(activeSockets).toBe(1);
-    await connector.close();
+    await front.close();
+    await context.close();
+    await expect.poll(activeSockets).toBe(0);
+    context = await launch();
+    await expect.poll(activeSockets, { timeout: 15000 }).toBe(1);
+    const restored = context
+      .pages()
+      .filter((page) =>
+        page.url().startsWith(fixture.origin + "/browser-connector.html#"),
+      );
+    assert.equal(restored.length, 1);
+    assert.equal(
+      context.pages().some((page) => page.url() === fixture.origin + "/"),
+      false,
+    );
+    await expect(
+      restored[0].getByRole("heading", { name: "浏览器工作区已连接" }),
+    ).toBeVisible();
+    assert.equal(
+      await checkWorkspace(restored[0], false),
+      "workspace-before-control",
+    );
+    assert.equal(controlAvailable(), true);
+    await restored[0].close();
     await expect.poll(activeSockets).toBe(0);
     assert.equal(rows().length, 0);
     console.log(
       "PASS",
       engine,
-      "production toolbar, activeTab, host sockets 1/0/1/0 without QA permissions",
+      "production toolbar, activeTab, browser restart without chat, same workspace and control, sockets 1/0/1/0/1/0",
     );
   } else if (model) {
     await verifyParallelQuotes({

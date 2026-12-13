@@ -96,7 +96,7 @@
     "build:browser-extension": "node scripts/browser-extension-build.mjs",
     "package:browser-extension": "node scripts/package-browser-extension.mjs",
     "test:browser-extension-archive": "node scripts/browser-extension-archive-smoke.mjs",
-    "test:browser-extension-handoff": "node scripts/browser-extension-build.mjs --fixture && node scripts/browser-extension-handoff.mjs",
+    "test:browser-extension-handoff": "node scripts/browser-extension-build.mjs --fixture && node scripts/browser-extension-handoff.mjs && node scripts/browser-extension-restart.mjs && node scripts/browser-workspace-switch.mjs",
     "test:browser-extension": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs && node scripts/browser-extension-control.mjs",
     "test:browser-extension-parallel": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs --parallel",
     "test:browser-extension-model": "node scripts/browser-extension-build.mjs --fixture && node --import tsx scripts/browser-extension-smoke.mjs --model",

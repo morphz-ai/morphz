@@ -103,7 +103,7 @@ export async function browserSessionBinding(
   }
 }
 
-export async function browserIdentity(scope: string) {
+async function signingKey(scope: string) {
   if (!supportsBrowserEdgeStorage())
     throw new Error("当前浏览器的文件工作区不可用。");
   return navigator.locks.request(
@@ -130,14 +130,12 @@ export async function browserIdentity(scope: string) {
         }
         return {
           publicKey: hex(await crypto.subtle.exportKey("raw", keys.publicKey)),
-          sign: async (nodeId: string, challengeId: string, nonce: string) =>
+          sign: async (message: string) =>
             hex(
               await crypto.subtle.sign(
                 "Ed25519",
                 keys.privateKey,
-                new TextEncoder().encode(
-                  `morphz-edge-connect-v1\0${nodeId}\0${challengeId}\0${nonce}`,
-                ),
+                new TextEncoder().encode(message),
               ),
             ),
         };
@@ -146,4 +144,32 @@ export async function browserIdentity(scope: string) {
       }
     },
   );
+}
+
+// Never replace a workspace's existing proof key, file namespace or grants.
+// Only the association spans conversations of this owner in this center.
+export async function browserIdentity(scope: string) {
+  const [center, principal] = JSON.parse(scope);
+  if (
+    typeof center !== "string" ||
+    !center ||
+    typeof principal !== "string" ||
+    !principal
+  )
+    throw new Error("无法确认当前浏览器工作区的身份。");
+  const [workspace, profile] = await Promise.all([
+    signingKey(scope),
+    signingKey(JSON.stringify(["browser-profile-v1", center, principal])),
+  ]);
+  return {
+    publicKey: workspace.publicKey,
+    profilePublicKey: profile.publicKey,
+    profileSignature: await profile.sign(
+      `morphz-browser-profile-v1\0${workspace.publicKey}`,
+    ),
+    sign: (nodeId: string, challengeId: string, nonce: string) =>
+      workspace.sign(
+        `morphz-edge-connect-v1\0${nodeId}\0${challengeId}\0${nonce}`,
+      ),
+  };
 }

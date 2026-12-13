@@ -171,9 +171,20 @@ try {
     });
   }
 
-  if (remote) await startRuntime();
-  const advertised = await mac.pair(fixture, targetId, targetName);
-  if (!remote) await startRuntime();
+  // Connecting or disconnecting the native driver must not require a
+  // restart. Exercise the real target selector after both transitions.
+  await startRuntime();
+  if (!remote) {
+    const [local] = fixture.sql(
+      "SELECT capabilities_json FROM execution_targets WHERE id='target-default'",
+    );
+    assert.ok(!JSON.parse(local.capabilities_json).includes("browser_use"));
+  }
+  const advertised = await mac.pair(
+    remote ? fixture : undefined,
+    targetId,
+    targetName,
+  );
   const front = await context.newPage();
   if (throughUI) await front.setViewportSize({ width: 1440, height: 900 });
   await front.goto(fixture.origin);
@@ -187,6 +198,23 @@ try {
     "SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1",
   )[0];
   assert.ok((await fixture.setSessionPermission(session.id, "full_access")).ok);
+  const checkLocal = async (paired) => {
+    await front.bringToFront();
+    await front
+      .getByRole("button", { name: "默认执行节点", exact: true })
+      .click();
+    const menu = front.getByRole("menu", { name: "执行节点选项" });
+    const local = menu.getByRole("menuitemradio", {
+      name: "本机",
+      exact: true,
+    });
+    await expect(local).toBeVisible();
+    if (paired) await expect(local).toContainText("可控制外置浏览器");
+    else await expect(local).not.toContainText("可控制外置浏览器");
+    await front.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  };
+  if (!remote) await checkLocal(true);
   if (remote) {
     await front
       .getByRole("button", { name: "默认执行节点", exact: true })
@@ -416,6 +444,7 @@ try {
   await popup.locator("summary").click();
   await popup.locator("#forget").click();
   await expect.poll(() => status().connected).toBe(false);
+  if (!remote) await checkLocal(false);
   if (remote)
     await expect
       .poll(() => advertised(), { timeout: 35000 })

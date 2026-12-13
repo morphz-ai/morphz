@@ -58,6 +58,7 @@ export function useComposerExecutionFiles(
     scope: string;
     generation: string;
     targetId: string;
+    profileId?: string;
   } | null>(null);
   useEffect(() => {
     if (!generation) return;
@@ -70,6 +71,13 @@ export function useComposerExecutionFiles(
   }, [generation]);
   const { centerId, principalId, projectId, conversationId, firstInputId } =
     conversation ?? {};
+  const browserScope =
+    browserAvailable && conversation
+      ? browserWorkspaceScope(conversation)
+      : undefined;
+  useEffect(() => {
+    service.current?.client.activateWorkspace(browserScope);
+  }, [generation, browserScope]);
   useEffect(() => {
     if (
       !canBindBrowser ||
@@ -91,6 +99,7 @@ export function useComposerExecutionFiles(
           scope: browserWorkspaceScope(subject),
           generation,
           targetId,
+          profileId: service.current?.client.bindingFor(targetId)?.profile_id,
         });
         window.dispatchEvent(new Event("morphz:execution-targets-changed"));
       })
@@ -115,11 +124,6 @@ export function useComposerExecutionFiles(
           conversationId: conversation.conversationId,
         }
       : undefined;
-  const browserScope =
-    browserAvailable && conversation
-      ? browserWorkspaceScope(conversation)
-      : undefined;
-
   // Read by the installed extension only at the user's pairing gesture.
   // No API credential, model data or messages leave the web application.
   useEffect(() => {
@@ -136,13 +140,15 @@ export function useComposerExecutionFiles(
       scope: boundBrowser.scope,
       title: workspaceTitle.slice(0, 60),
     });
-    const value = JSON.stringify({
+    const route = {
       scope: boundBrowser.scope,
       binding: {
         target_id: boundBrowser.targetId,
         node_id: boundBrowser.targetId,
+        profile_id: boundBrowser.profileId,
       },
-    });
+    };
+    const value = JSON.stringify(route);
     try {
       sessionStorage.setItem(key, value);
     } catch {
@@ -160,6 +166,48 @@ export function useComposerExecutionFiles(
       } catch {}
     };
   }, [boundBrowser, generation, browserScope, workspaceTitle]);
+
+  // Ask only the official extension in the current profile. The extension
+  // requires a prior user-confirmed enrollment and rechecks the local binding.
+  // A missing / disabled extension must never block sandbox-only operation.
+  const latestTitle = useRef(workspaceTitle);
+  latestTitle.current = workspaceTitle;
+  useEffect(() => {
+    if (
+      !boundBrowser?.profileId ||
+      boundBrowser.generation !== generation ||
+      boundBrowser.scope !== browserScope ||
+      window.top !== window
+    )
+      return;
+    const { profileId, targetId, scope } = boundBrowser;
+    const runtime = (
+      window as Window & {
+        chrome?: {
+          runtime?: {
+            sendMessage?: (id: string, message: unknown) => Promise<unknown>;
+          };
+        };
+      }
+    ).chrome?.runtime;
+    if (!runtime?.sendMessage) return;
+    try {
+      void runtime
+        .sendMessage("pbnclfhggfiijhlpkcjpkkachoaenabd", {
+          type: "workspace-state",
+          scope,
+          name: latestTitle.current.slice(0, 60),
+          binding: {
+            node_id: targetId,
+            target_id: targetId,
+            profile_id: profileId,
+          },
+        })
+        .catch(() => {});
+    } catch {
+      // Chromium also throws synchronously while the extension is reloaded.
+    }
+  }, [boundBrowser, generation, browserScope]);
 
   function replaceBrowserFile(
     file: BrowserWorkspaceFile,

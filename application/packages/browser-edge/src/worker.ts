@@ -29,6 +29,7 @@ async function drainAnnouncements(
   let failed: unknown;
   const stopReading = () => void reader.cancel().catch(() => {});
   handoff.addEventListener("abort", stopReading, { once: true });
+  if (handoff.aborted) stopReading();
   try {
     while (!handoff.aborted && !failed) {
       const { done, value } = await reader.read();
@@ -112,12 +113,22 @@ async function runBrowserWorker({
   const preferred = name + ":extension";
   const dispatch = extension && extensionDispatch(extension, binding);
   let handoff = new AbortController();
+  // Stop claiming first. Finish any already claimed jobs and send their
+  // receipts before yielding the workspace lock to another same-origin tab.
+  const retirement = new AbortController();
+  const retire = ({ data }: MessageEvent<{ type?: string }>) => {
+    if (data?.type === "retire") {
+      retirement.abort();
+      handoff.abort();
+    }
+  };
+  self.addEventListener("message", retire);
   const tabs = new BroadcastChannel(name);
   let leader = false;
   let online = false;
-  const setStatus = (state: "ready" | "offline") => {
-    self.postMessage({ state });
-    if (leader) tabs.postMessage(state);
+  const setStatus = (state: "ready" | "offline", control = !!extension) => {
+    self.postMessage({ state, control });
+    if (leader) tabs.postMessage({ state, control });
   };
   tabs.onmessage = ({ data }: MessageEvent<unknown>) => {
     if (!extension && leader && data === "extension-ready") {
@@ -125,12 +136,24 @@ async function runBrowserWorker({
         if (!lock) handoff.abort();
       });
     }
-    if (leader && data === "probe" && online) tabs.postMessage("ready");
-    if (!leader && (data === "ready" || data === "offline")) setStatus(data);
+    if (leader && data === "probe" && online)
+      tabs.postMessage({ state: "ready", control: !!extension });
+    if (
+      !leader &&
+      !extension &&
+      typeof data === "object" &&
+      data !== null &&
+      "state" in data &&
+      "control" in data &&
+      typeof data.control === "boolean" &&
+      (data.state === "ready" || data.state === "offline")
+    )
+      setStatus(data.state, data.control);
   };
   tabs.postMessage("probe");
   try {
     const lead = async () => {
+      if (retirement.signal.aborted) return;
       handoff = new AbortController();
       leader = true;
       if (
@@ -173,6 +196,7 @@ async function runBrowserWorker({
         };
         try {
           await announce();
+          if (handoff.signal.aborted) return;
           const response = await node.authorized("/jobs/wakeups", {
             headers: { Accept: "text/event-stream" },
           });
@@ -230,20 +254,37 @@ async function runBrowserWorker({
         async (lock) => {
           if (!lock) throw new Error("此工作区已连接浏览器扩展。");
           tabs.postMessage("extension-ready");
-          await navigator.locks.request(name, lead);
+          await navigator.locks.request(
+            name,
+            { signal: retirement.signal },
+            lead,
+          );
         },
       );
     } else
-      for (;;) {
-        await navigator.locks.request(name, lead);
+      while (!retirement.signal.aborted) {
+        await navigator.locks.request(
+          name,
+          { signal: retirement.signal },
+          lead,
+        );
         leader = false;
+        if (retirement.signal.aborted) break;
         tabs.postMessage("probe");
-        await navigator.locks.request(preferred, { mode: "shared" }, () => {});
+        await navigator.locks.request(
+          preferred,
+          { mode: "shared", signal: retirement.signal },
+          () => {},
+        );
       }
+  } catch (error) {
+    if (!retirement.signal.aborted) throw error;
   } finally {
+    self.removeEventListener("message", retire);
     tabs.close();
     mounts.close();
     extension?.close();
+    if (retirement.signal.aborted) self.postMessage({ state: "retired" });
   }
 }
 

@@ -40,6 +40,7 @@ const jsonPost = (value: unknown): RequestInit => ({
 });
 
 export class BrowserEdgeNode {
+  private profileConfirmed = false;
   private connected?: z.infer<typeof connection>;
   private connecting?: Promise<z.infer<typeof connection>>;
   private readonly workerId = crypto.randomUUID();
@@ -132,14 +133,38 @@ export class BrowserEdgeNode {
         ? ["run_program"]
         : [];
     if (web) capabilities.push("browser_use");
-    const heartbeat = jsonPost({ capabilities });
+    const attest = !!this.binding.profile_id && !this.profileConfirmed;
+    const heartbeat = jsonPost({
+      capabilities,
+      ...(attest
+        ? {
+            metadata: {
+              browser_profile: {
+                public_key: this.identity.profilePublicKey,
+                signature: this.identity.profileSignature,
+              },
+            },
+          }
+        : {}),
+    });
     if (web) {
       const headers = new Headers(heartbeat.headers);
       headers.set("x-morphz-tab-viewer", "1");
       heartbeat.headers = headers;
     }
     const reply = await this.authorized("/heartbeat", heartbeat);
-    await this.json(reply);
+    const record = await this.json(reply);
+    if (attest) {
+      if (
+        (record as { metadata?: { browser_profile_id?: string } })?.metadata
+          ?.browser_profile_id !== this.binding.profile_id
+      )
+        throw new BrowserEdgeHttpError(
+          403,
+          "浏览器配置已变化，请重新连接工作区。",
+        );
+      this.profileConfirmed = true;
+    }
     const ticket = web && reply.headers.get("x-morphz-tab-viewer");
     // The extension receives a short-lived /computer ticket only. The
     // general node bearer and the signing key stay in this worker.

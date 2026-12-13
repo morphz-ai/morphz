@@ -163,7 +163,7 @@ PostgreSQL 工具创建随机端口、独立临时目录和数据库；使用与
 - 共享项目内输入、对象与认知对项目成员共享；私有工作使用私有项目，不把同项目的不同 Session 当作秘密边界。
 - Electron 开启进程沙箱与上下文隔离，关闭 Node 集成。第三方网页使用独立 WebContentsView／Session，不获得应用凭据和任意本机接口。
 - 暂停／取消关注停止后续触发；已经派生的工作仍在执行记录中单独停止，不假装一个按钮取消了全部在途执行。
-- 无签名安装包、自动更新、Mobile 或浏览器扩展；当前已验收的是 macOS 开发版，其他桌面平台尚未实测。
+- 浏览器扩展支持桌面 Chrome 和 Edge。从 Web 对话的执行节点菜单打开「安装或连接浏览器扩展…」，按页面指引安装本地包，首次在扩展内确认「连接浏览器工作区」。[工作区与本机配对的区别](../docs/architecture/browser_and_computer_use.md#15-chrome-与-edge-的浏览器工作区)。
 - 索引持久化并在授权范围内查询；工作空间快照仍面向小规模使用，未做大团队容量承诺。
 
 当前业务边界以 [AGENTS.md](AGENTS.md)、[实施记录](docs/13-implementation-status.md)和[共享应用层](docs/24-shared-application-host.md)为准；早期对象模型与多端设计草案不等同于当前已实现功能。
