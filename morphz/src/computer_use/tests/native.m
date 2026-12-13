@@ -18,6 +18,55 @@ static CGEventRef at(NSArray *events,NSUInteger index) {
     return (__bridge CGEventRef)events[index];
 }
 
+// Delayed ScreenCaptureKit completions without touching a real window.
+@interface FakeCapture:NSObject
+@property(copy) void (^started)(NSError *);
+@property(copy) void (^stopped)(NSError *);
+@property NSUInteger stops;
+@end
+@implementation FakeCapture
+-(void)startCaptureWithCompletionHandler:(void (^)(NSError *))handler { self.started=handler; }
+-(void)stopCaptureWithCompletionHandler:(void (^)(NSError *))handler {
+    assert(handler && !self.stops);
+    self.stops++;
+    self.stopped=handler;
+}
+@end
+
+static FakeCapture *attachFeed(NSString *window,NSString *key) {
+    MZWindowFeed *feed=[MZWindowFeed new];
+    feed.window=@{@"window":window};
+    windowFeeds()[key]=feed;
+    FakeCapture *stream=[FakeCapture new];
+    [feed beginCapture:(SCStream *)stream];
+    return stream;
+}
+static void stopTests(void) {
+    FakeCapture *first=attachFeed(@"first",@"first/480");
+    FakeCapture *starting=attachFeed(@"first",@"first/1280");
+    FakeCapture *other=attachFeed(@"other",@"other/480");
+    first.started(nil);first.started=nil;
+    other.started(nil);other.started=nil;
+    run(@{@"action":@"control_status",@"controller":@"stopped",@"window":@"first"});
+    assert(first.stops==1 && starting.stops==0 && other.stops==0);
+    assert(windowFeeds().count==1);
+    starting.started(nil);starting.started=nil;
+    assert(starting.stops==1);
+    first.stopped(nil);
+    starting.stopped(nil);
+    FakeCapture *failed=attachFeed(@"error",@"error/480");
+    failed.started([NSError errorWithDomain:@"fixture" code:1 userInfo:nil]);failed.started=nil;
+    assert(failed.stops==0);
+    morphz_stop_window_feeds(nil);
+    morphz_stop_window_feeds(nil);
+    assert(!windowFeeds().count && other.stops==1);
+    assert([liveWindow(@{@"window":@"late"},@{})[@"error"] isEqual:@"window_stream_closed"]);
+    assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)!=0);
+    other.stopped(nil);
+    assert(dispatch_group_wait(captureLifetimes(), DISPATCH_TIME_NOW)==0);
+    puts("macOS: release, late start, startup failure and capture shutdown passed");
+}
+
 int main(void) {
     @autoreleasepool {
         // Exercise the actual helper-to-Runtime JSON wire type, including
@@ -85,6 +134,7 @@ int main(void) {
         [board clearContents];
         assert([clipboard(next,board)[@"error"] isEqual:@"clipboard_changed"]);
         [board releaseGlobally];
+        stopTests();
         puts("macOS: pointer event sequences, occlusion, shortcuts and private pasteboard pages passed");
     }
 }

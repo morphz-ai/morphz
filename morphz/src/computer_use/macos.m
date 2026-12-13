@@ -314,6 +314,8 @@ static NSDictionary *run(NSDictionary *request) {
             if (!CGPreflightScreenCaptureAccess()) return failure(@"screen_recording_permission_required");
             if (!AXIsProcessTrusted()) return failure(@"accessibility_permission_required");
         }
+        if ([mode isEqual:@"paused"] || [mode isEqual:@"stopped"])
+            morphz_stop_window_feeds(request[@"window"]);
         if (![MZLedger() mode:mode window:request[@"window"]]) return failure(@"local_user_control");
         return @{};
     }

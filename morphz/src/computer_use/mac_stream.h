@@ -32,12 +32,28 @@ static NSDictionary *currentPixels(NSDictionary *image, NSString *previous) {
     return @{@"preview_id":previous,@"unchanged":@YES,@"width":image[@"width"],@"height":image[@"height"]};
 }
 
+// Track a capture from its start request through the asynchronous stop
+// acknowledgement, even after an expired viewer has left the registry.
+static dispatch_group_t captureLifetimes(void) {
+    static dispatch_group_t group;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{group=dispatch_group_create();});
+    return group;
+}
+static void stopStream(SCStream *stream) {
+    if (!stream) return;
+    [stream stopCaptureWithCompletionHandler:^(NSError *error) {
+        dispatch_group_leave(captureLifetimes());
+    }];
+}
+
 @interface MZWindowFeed:NSObject <SCStreamOutput,SCStreamDelegate>
 @property(nonatomic) NSCondition *gate;
 @property(nonatomic) NSDictionary *frame;
 @property(nonatomic) NSDictionary *window;
 @property(nonatomic) NSString *epoch;
 @property(nonatomic) SCStream *stream;
+@property(nonatomic) BOOL starting;
 @property(nonatomic) BOOL ended;
 @property(nonatomic) NSTimeInterval until;
 -(void)start:(NSUInteger)length;
@@ -52,13 +68,37 @@ static NSDictionary *currentPixels(NSDictionary *image, NSString *previous) {
 }
 -(void)finish {
     [_gate lock];
-    SCStream *old=_stream;
-    _stream=nil;
+    // A stop during start must also stop the stream if start succeeds late.
+    SCStream *old=_starting ? nil : _stream;
+    if (old) _stream=nil;
     _frame=nil;
     _ended=YES;
     [_gate broadcast];
     [_gate unlock];
-    [old stopCaptureWithCompletionHandler:nil];
+    stopStream(old);
+}
+-(void)beginCapture:(SCStream *)stream {
+    [_gate lock];
+    if (_ended || _stream) { [_gate unlock];return; }
+    _stream=stream;
+    _starting=YES;
+    dispatch_group_enter(captureLifetimes());
+    [_gate unlock];
+    [stream startCaptureWithCompletionHandler:^(NSError *error) {
+        [self.gate lock];
+        self.starting=NO;
+        if (error) {
+            self.stream=nil;
+            self.ended=YES;
+            self.frame=nil;
+            [self.gate broadcast];
+        }
+        BOOL stop=self.ended && !error;
+        if (stop) self.stream=nil;
+        [self.gate unlock];
+        if (error) dispatch_group_leave(captureLifetimes());
+        else if (stop) stopStream(stream);
+    }];
 }
 -(void)start:(NSUInteger)length {
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
@@ -81,14 +121,7 @@ static NSDictionary *currentPixels(NSDictionary *image, NSString *previous) {
         if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:nil]) {
             [self finish];return;
         }
-        [self.gate lock];
-        if (!self.ended) {
-            self.stream=stream;
-            [stream startCaptureWithCompletionHandler:^(NSError *error) {
-                if (error) [self finish];
-            }];
-        }
-        [self.gate unlock];
+        [self beginCapture:stream];
     }];
 }
 -(void)stream:(SCStream *)stream didStopWithError:(NSError *)error { [self finish]; }
@@ -141,21 +174,47 @@ static void expireFeed(NSMutableDictionary *feeds,NSString *key,MZWindowFeed *fe
             if (feed.until>NSProcessInfo.processInfo.systemUptime) {
                 expireFeed(feeds,key,feed);return;
             }
+            [feed finish];
             [feeds removeObjectForKey:key];
         }
-        [feed finish];
     });
 }
 
-static NSDictionary *liveWindow(NSDictionary *win,NSDictionary *request) {
+static NSMutableDictionary *windowFeeds(void) {
     static NSMutableDictionary *feeds;
     static dispatch_once_t once;
     dispatch_once(&once,^{feeds=[NSMutableDictionary dictionary];});
+    return feeds;
+}
+static BOOL closingFeeds=NO;
+void morphz_stop_window_feeds(NSString *window) {
+    NSMutableDictionary *feeds=windowFeeds();
+    @synchronized(feeds) {
+        if (!window) closingFeeds=YES;
+        for (NSString *key in feeds.allKeys) {
+            MZWindowFeed *feed=feeds[key];
+            if (window && ![feed.window[@"window"] isEqual:window]) continue;
+            [feed finish];
+            [feeds removeObjectForKey:key];
+        }
+    }
+}
+
+// Only wait on the connection worker. AppKit stays responsive during teardown.
+void morphz_drain_window_feeds(void) {
+    morphz_stop_window_feeds(nil);
+    if (dispatch_group_wait(captureLifetimes(), dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)))
+        NSLog(@"Morphz Computer Use: timed out waiting for capture shutdown");
+}
+
+static NSDictionary *liveWindow(NSDictionary *win,NSDictionary *request) {
+    NSMutableDictionary *feeds=windowFeeds();
     NSUInteger length=[request[@"max_side"] unsignedIntegerValue];
     NSString *key=[NSString stringWithFormat:@"%@/%lu",win[@"window"],(unsigned long)length];
     NSString *epoch=request[@"view_epoch"];
     MZWindowFeed *feed;
     @synchronized(feeds) {
+        if (closingFeeds) return failure(@"window_stream_closed");
         feed=feeds[key];
         if (feed && (![win isEqual:feed.window] || ![epoch isEqual:feed.epoch])) {
             [feed finish];[feeds removeObjectForKey:key];feed=nil;

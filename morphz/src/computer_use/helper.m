@@ -7,6 +7,7 @@
 #import <sys/socket.h>
 #import <sys/un.h>
 #import <unistd.h>
+#import <stdatomic.h>
 
 #import "mac_trust.h"
 #import "mac_upgrade.h"
@@ -15,9 +16,21 @@ extern char *morphz_computer_call(const char *);
 extern void morphz_computer_free(char *);
 extern int morphz_check_window_feed(void);
 extern NSArray *morphz_control_summary(void);
+extern void morphz_stop_window_feeds(NSString *);
+extern void morphz_drain_window_feeds(void);
 extern void morphz_update_indicators(NSArray *entries);
 extern void morphz_control_toggle(NSString *key,NSString *revision);
 static NSString *const product = @"Morphz Computer Use";
+
+static atomic_bool stopping;
+static void stopHelper(void) {
+    if (atomic_exchange(&stopping,true)) return;
+    morphz_stop_window_feeds(nil);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        morphz_drain_window_feeds();
+        exit(0);
+    });
+}
 
 static void permissions(void) {
     NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES};
@@ -28,6 +41,9 @@ static void permissions(void) {
 // The only pre-authentication request permitted is the non-sensitive
 // status handshake. Even a rejected connection never sends a pending input.
 static void serve(int fd,NSString *peerPath,NSString *denial) {
+    // A disconnect while writing the last frame must also drain capture.
+    int on=1;
+    setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof(on));
     FILE *input=fdopen(fd,"r");
     FILE *output=fdopen(dup(fd),"w");
     if (!input || !output) exit(1);
@@ -46,24 +62,29 @@ static void serve(int fd,NSString *peerPath,NSString *denial) {
                 fflush(output);
                 break;
             }
+            if (atomic_load(&stopping)) break;
             char *reply=morphz_computer_call(line);
             int written=fprintf(output,"%s\n",reply ?: "{\"error\":\"outcome_unknown\"}");
             morphz_computer_free(reply);
             if (written<0 || fflush(output)) break;
         }
     }
-    exit(0);
+    if (!denial) stopHelper();
 }
 
-@interface Menu:NSObject <NSMenuDelegate>
+@interface Menu:NSObject <NSMenuDelegate,NSApplicationDelegate>
 @property(strong) NSStatusItem *item;
 @property(copy) NSString *peerPath;
 @end
 @implementation Menu
-- (void)stop:(id)sender { exit(0); }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    stopHelper();
+    return NSTerminateLater;
+}
+- (void)stop:(id)sender { stopHelper(); }
 - (void)forget:(id)sender {
     forgetPeer(NSUserDefaults.standardUserDefaults,self.peerPath);
-    exit(0);
+    stopHelper();
 }
 - (void)restore:(id)sender {
     // This action is only present when a person opens the standalone app.
@@ -85,6 +106,7 @@ static void serve(int fd,NSString *peerPath,NSString *denial) {
 - (void)toggleWindow:(NSMenuItem *)sender {
     NSDictionary *entry=sender.representedObject;
     morphz_control_toggle(entry[@"window"],entry[@"revision"]);
+    morphz_stop_window_feeds(entry[@"window"]);
 }
 - (void)refresh:(NSNotification *)notification {
     NSArray *entries=morphz_control_summary();
@@ -148,6 +170,7 @@ int main(int argc,const char **argv) {
         }
         static Menu *menu;
         menu=[Menu new];
+        NSApp.delegate=menu;
         if (argc>=3 && !strcmp(argv[1],"--connect")) {
             int fd=socket(AF_UNIX,SOCK_STREAM,0);
             struct sockaddr_un addr={.sun_family=AF_UNIX};
