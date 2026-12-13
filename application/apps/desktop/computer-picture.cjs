@@ -27,9 +27,9 @@ function computerPictureOptions(request, contents, origin) {
     action: "allow",
     overrideBrowserWindowOptions: {
       width: 480,
-      height: 360,
+      height: 300,
       minWidth: 312,
-      minHeight: 232,
+      minHeight: 200,
       // Clicking the controls should not activate Desktop over the target app.
       ...(process.platform === "darwin" ? { type: "panel" } : {}),
       show: false,

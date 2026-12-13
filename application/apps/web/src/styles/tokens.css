@@ -131,6 +131,13 @@
 .selection-actions,
 .reader-selection,
 .ui-tooltip {
+  /* The viewing surface can contain either a white document or a dark video. */
+  --studio-picture-matte: #101216;
+  --studio-picture-ink: #ffffff;
+  --studio-picture-detail: #e1e5ea;
+  --studio-picture-agent: #5de0e4;
+  --studio-picture-glass: rgb(16 18 22 / 76%);
+  --studio-picture-hover: rgb(255 255 255 / 20%);
   --studio-shell: light-dark(#ececef, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
   --studio-mask-solid: #000000;

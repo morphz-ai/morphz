@@ -54,7 +54,7 @@ async function floatingWindow(multiple: boolean) {
       : await (
           window as PictureBrowser
         ).documentPictureInPicture?.requestWindow(
-          multiple ? { width: 840, height: 620 } : { width: 480, height: 360 },
+          multiple ? { width: 840, height: 620 } : { width: 480, height: 300 },
         );
     if (!child) return null;
     const doc = child.document;
@@ -460,6 +460,63 @@ function ComputerTile({
   }, [url, frame?.frame, mine, hidden]);
   const status = frame?.controller;
   const hasPixels = !!url;
+  const watching = hasPixels && !mine;
+  const fitted = useRef<{
+    width: number;
+    height: number;
+    media: number;
+    mine: boolean;
+  } | null>(null);
+  const ratio = frame?.width && frame.height ? frame.width / frame.height : 0;
+  useLayoutEffect(() => {
+    const stage = pixels.current?.closest<HTMLElement>(".computer-stage");
+    if (
+      !stage ||
+      stage.dataset.count !== "1" ||
+      !ratio ||
+      fullscreen ||
+      hidden ||
+      thumbnail
+    )
+      return;
+    if (host === window) {
+      stage.style.setProperty("--picture-ratio", String(ratio));
+      return () => {
+        stage.style.removeProperty("--picture-ratio");
+      };
+    }
+    // One native panel may change hands several times. Keep the same image
+    // size through a takeover, but stop resizing after any manual change.
+    if (!window.morphzDesktop?.armComputerPicture || !hasPixels) return;
+    const last = fitted.current;
+    if (
+      last?.mine === mine ||
+      host.outerWidth !== (last?.width ?? 480) ||
+      host.outerHeight !== (last?.height ?? 300)
+    )
+      return;
+    const limit = host.screen.availHeight;
+    const media =
+      last?.media ??
+      Math.max(
+        200,
+        Math.min(Math.floor(limit * 0.62), Math.round(480 / ratio)),
+      );
+    const width =
+      last?.width ?? Math.max(312, Math.min(480, Math.round(media * ratio)));
+    const bars = mine ? host.innerHeight - pixels.current!.clientHeight : 0;
+    const height = Math.min(
+      limit,
+      media + Math.round((bars * host.outerHeight) / host.innerHeight),
+    );
+    fitted.current = { width, height, media, mine };
+    if (width === host.outerWidth && height === host.outerHeight) return;
+    try {
+      host.resizeTo(width, height);
+    } catch {
+      /* Some window managers pin the initial size. Keep contain-fit. */
+    }
+  }, [host, ratio, fullscreen, hidden, thumbnail, hasPixels, mine]);
   useLayoutEffect(() => {
     if (!hasPixels || !layer.current || !pixels.current) return;
     const binding = bindComputerZoom(pixels.current, layer.current, setZoomed);
@@ -552,6 +609,17 @@ function ComputerTile({
             : frame?.jpeg
               ? "由 Agent 控制"
               : "连接中…";
+  const typing = mine && foreground;
+  const stateLabel = (
+    <span
+      className="computer-state"
+      role="status"
+      data-live={hasPixels && !stopped && status !== "paused"}
+    >
+      <i />
+      {label}
+    </span>
+  );
   const key = (key: Extract<ComputerInput, { action: "key" }>["key"]) =>
     void control({ action: "key", key });
   return (
@@ -560,13 +628,18 @@ function ComputerTile({
       className="computer-tile"
       aria-label={source.target}
       data-mine={mine}
+      data-watching={watching}
+      data-auto-hide={watching && status === "agent" && !error}
+      data-typing={typing}
     >
       <header>
         <Icon size={16} aria-hidden="true" />
         <strong title={title}>{title}</strong>
-        {title !== source.target && (
-          <small title={source.target}>{source.target}</small>
-        )}
+        {typing
+          ? stateLabel
+          : title !== source.target && (
+              <small title={source.target}>{source.target}</small>
+            )}
         {zoomed && (
           <Button
             variant="ghost"
@@ -637,7 +710,7 @@ function ComputerTile({
                   top: `calc(50% + ${frame.pointer.y - 0.5} * min(100cqh, ${(100 * frame.height) / frame.width}cqw))`,
                 }}
               >
-                {!frame.pointer.element && <MousePointer2 />}
+                <MousePointer2 />
               </span>
             )}
           </span>
@@ -724,7 +797,7 @@ function ComputerTile({
           </div>
         )}
       </div>
-      {mine && foreground && (
+      {typing && (
         <form
           inert={hasMenu}
           onSubmit={async (event) => {
@@ -740,7 +813,7 @@ function ComputerTile({
             onChange={(e) => setText(e.target.value)}
             maxLength={256}
             aria-label="向所选窗口输入"
-            placeholder="向窗口输入文字"
+            placeholder="输入"
             autoComplete="off"
             spellCheck={false}
             onKeyDown={(e) => {
@@ -788,10 +861,7 @@ function ComputerTile({
         </form>
       )}
       <footer>
-        <span role="status" data-live={!!url}>
-          <i />
-          {label}
-        </span>
+        {!typing && stateLabel}
         {mine && !foreground && (
           <Button
             variant="ghost"

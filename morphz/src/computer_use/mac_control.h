@@ -135,7 +135,10 @@ static NSDictionary *MZHardwareCounters(void) {
         if (epoch) item[@"operator"]=epoch;
         NSString *title=source[@"title"];
         NSString *label=[NSString stringWithFormat:@"%@ · %@",source[@"app"],title.length?title:source[@"number"]];
-        if (![item[@"label"] isEqual:label] || ![item[@"mode"] isEqual:mode]) {
+        NSArray *bounds=source[@"bounds"] ?: @[];
+        if (![item[@"label"] isEqual:label] || ![item[@"mode"] isEqual:mode] ||
+                ![item[@"bounds"] isEqual:bounds]) {
+            item[@"bounds"]=bounds;
             item[@"label"]=label;
             item[@"mode"]=mode;
             [self changed];

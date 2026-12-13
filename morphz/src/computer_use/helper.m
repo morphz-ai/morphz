@@ -15,6 +15,7 @@ extern char *morphz_computer_call(const char *);
 extern void morphz_computer_free(char *);
 extern int morphz_check_window_feed(void);
 extern NSArray *morphz_control_summary(void);
+extern void morphz_update_indicators(NSArray *entries);
 extern void morphz_control_toggle(NSString *key,NSString *revision);
 static NSString *const product = @"Morphz Computer Use";
 
@@ -87,6 +88,7 @@ static void serve(int fd,NSString *peerPath,NSString *denial) {
 }
 - (void)refresh:(NSNotification *)notification {
     NSArray *entries=morphz_control_summary();
+    if (self.peerPath.length) morphz_update_indicators(entries);
     NSMutableOrderedSet *states=[NSMutableOrderedSet new];
     for (NSDictionary *item in entries) [states addObject:item[@"mode"]];
     NSString *symbol=@"display.and.arrow.down", *label=@"";

@@ -65,7 +65,7 @@ static NSDictionary *windows(NSDictionary *request) {
     NSMutableArray *out = [NSMutableArray array];
     for (NSDictionary *row in rows) {
         NSDictionary *w = describe(row);
-        if (!w) continue;
+        if (!w || [w[@"pid"] intValue]==getpid()) continue;
         if (out.count == 16) return @{@"windows":out,@"after":out.lastObject[@"window"]};
         [out addObject:w];
     }
@@ -255,6 +255,7 @@ static NSDictionary *localActivity(NSDictionary *win, id app, id root) {
 #import "mac_events.h"
 #import "mac_operations.h"
 #import "mac_text.h"
+#import "mac_indicator.h"
 
 static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id app, id root) {
     pid_t pid=[win[@"pid"] intValue];
@@ -286,6 +287,8 @@ static NSDictionary *physicalInput(NSDictionary *request, NSDictionary *win, id 
             CGEventRef event=pointerForWindow(raw,win);
             if (!event) {failed=YES;return;}
             CGEventPostToPid(pid,event);
+            if (![request[@"operator"] boolValue])
+                MZShowPoint(win,request[@"local_revision"],CGEventGetLocation(raw));
             CFRelease(event);
         };
         error=sendPointer(request,win[@"bounds"],check,post,^(NSTimeInterval duration) {
@@ -351,11 +354,13 @@ static NSDictionary *run(NSDictionary *request) {
             NSMutableDictionary *out = [image mutableCopy];
             out[@"source"] = win;
             NSDictionary *activity=nil;
+            id observedWindow=nil;
             if ((observe || [request[@"operator"] boolValue]) && AXIsProcessTrusted()) {
                 id app = CFBridgingRelease(AXUIElementCreateApplication([win[@"pid"] intValue]));
                 AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app,0.25);
                 id root = windowElement(app,win);
                 if (root) {
+                    observedWindow=root;
                     activity=localActivity(win,app,root);
                     if (observe) [out addEntriesFromDictionary:controls(root,request[@"cursor"])];
                     BOOL foreground=front(app,root,[win[@"pid"] intValue]);
@@ -369,6 +374,7 @@ static NSDictionary *run(NSDictionary *request) {
             revision=[MZLedger() check:win mode:controller epoch:epoch counters:activity
                 expected:revision.length?revision:nil];
             if (!revision) return failure(@"local_user_control");
+            MZWatchWindow(win,revision,observedWindow);
             out[@"local_revision"]=revision;
             return out;
         }
@@ -387,8 +393,12 @@ static NSDictionary *run(NSDictionary *request) {
         return failure(@"local_user_control_observe_again");
     if ([@[@"focus",@"move_window",@"resize_window",@"minimize",@"zoom"] containsObject:action])
         return manageWindow(request,root,[win[@"pid"] intValue]);
-    if ([@[@"press",@"show_menu",@"set_value",@"read_text",@"replace_text",@"set_scroll"] containsObject:action])
-        return elementAction(request,win,root);
+    if ([@[@"press",@"show_menu",@"set_value",@"read_text",@"replace_text",@"set_scroll"] containsObject:action]) {
+        NSDictionary *result=elementAction(request,win,root);
+        if ([result[@"delivered"] boolValue] && ![request[@"operator"] boolValue])
+            MZShowElement(request,win);
+        return result;
+    }
     return physicalInput(request,win,app,root);
 }
 

@@ -1,5 +1,7 @@
 // Opt-in local integration. Only an isolated Runtime, a disposable Edge
-// identity and the harmless status command. No browser, screenshot or input.
+// identity and the harmless status command. --indicator additionally observes
+// and edits only a dedicated, non-activating AppKit test document.
+import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -48,6 +50,79 @@ async function stopEdge() {
   }
 }
 
+async function checkIndicator(step) {
+  const binary = join(root, "TestNote");
+  execFileSync("clang", [
+    "-fobjc-arc",
+    "-framework",
+    "AppKit",
+    "scripts/browser-sales-test.m",
+    "-o",
+    binary,
+  ]);
+  const note = spawn(binary, ["--indicator"], {
+    cwd: workspace,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: note.stdout })[Symbol.asyncIterator]();
+  const next = async (command) => {
+    if (command) note.stdin.write(command + "\n");
+    let timer;
+    try {
+      return (
+        await Promise.race([
+          lines.next(),
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("test document unavailable")),
+              4000,
+            );
+          }),
+        ])
+      ).value;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    const window = await next();
+    assert.match(window, /^\d+-\d+-\d+-\d+$/);
+    assert.equal(Number(window.split("-")[1]), note.pid);
+    const expectPanel = (state) =>
+      expect.poll(() => next("indicator"), { timeout: 3000 }).toBe(state);
+    await expectPanel("ready");
+    const view = await step({ action: "observe", window });
+    assert.equal(view.source.window, window);
+    assert.ok(!view.foreground);
+    await expectPanel("marked");
+    const field = view.elements.find(
+      (e) => e.label === "正文" || e.identifier === "正文",
+    );
+    const edit = await step({
+      action: "set_value",
+      window,
+      frame: view.frame,
+      element: field.element,
+      text: "12 月销售额为 126",
+    });
+    assert.ok(edit.delivered);
+    assert.equal(await next("check"), "state/1/0/0");
+    assert.equal(await next("resize"), "resized");
+    // Verify the event on its own, without an observe that could mask stale geometry.
+    await expectPanel("marked");
+    const after = await step({ action: "observe", window });
+    assert.equal(after.source.bounds[2], 512);
+    assert.ok(!after.foreground);
+    assert.ok((await step({ action: "release", window })).released);
+    await expectPanel("ready");
+    console.log(
+      "PASS background AppKit window, overlay order, typing, resize and release",
+    );
+  } finally {
+    note.stdin.end();
+  }
+}
+
 async function check(id, index) {
   const { marker } = await openTestAssignment(
     fixture,
@@ -55,19 +130,26 @@ async function check(id, index) {
     index,
     "computer_use",
   );
-  const before = fixture.requests.length;
-  fixture.hold(marker);
-  fixture.releaseWithTool(marker, "computer_use", { action: "status" });
-  const req = await fixture.waitRequest(marker, before, 20000);
-  const [job] = fixture.sql(
-    "SELECT status,substr(error,1,180) AS error FROM execution_jobs WHERE target_id=? AND tool_name='computer_use' ORDER BY created_at DESC,id DESC LIMIT 1",
-    id,
-  );
-  assert.equal(job?.status, "succeeded", job?.error);
-  const result = profileFixtureObservationResult(req, "computer_use");
+  const step = async (args) => {
+    const before = fixture.requests.length;
+    fixture.hold(marker);
+    fixture.releaseWithTool(marker, "computer_use", args);
+    const req = await fixture.waitRequest(marker, before, 20000);
+    const [job] = fixture.sql(
+      "SELECT status,substr(error,1,180) AS error FROM execution_jobs WHERE target_id=? AND tool_name='computer_use' ORDER BY created_at DESC,id DESC LIMIT 1",
+      id,
+    );
+    assert.equal(job?.status, "succeeded", job?.error);
+    return profileFixtureObservationResult(req, "computer_use");
+  };
+  const result = await step({ action: "status" });
   assert.ok(
     result.verified_peer && result.local_control && result.protocol === 3,
   );
+  if (process.argv.includes("--indicator")) {
+    assert.ok(result.accessibility && result.screen_capture && !result.locked);
+    await checkIndicator(step);
+  }
   assert.ok(!fixture.sql("SELECT 1 FROM approval_requests LIMIT 1").length);
   console.log(
     "PASS",

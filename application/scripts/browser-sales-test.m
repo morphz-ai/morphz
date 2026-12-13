@@ -42,6 +42,32 @@ static NSTextField *field(NSString *name, NSString *initial, int y) {
     return control;
 }
 
+// Compare only the test window with its immediate neighbour in the stack.
+// Never collect titles, capture the desktop or send an event to another app.
+static const char *indicator(void) {
+    CGWindowID wid=(CGWindowID)window.windowNumber;
+    NSArray *rows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,wid));
+    NSDictionary *own=rows.firstObject;
+    NSDictionary *bounds=own[(__bridge id)kCGWindowBounds];
+    NSRect expected=window.frame, actual;
+    expected.origin.y=NSMaxY(NSScreen.screens.firstObject.frame)-NSMaxY(expected);
+    if (![own[(__bridge id)kCGWindowIsOnscreen] boolValue] ||
+        [own[(__bridge id)kCGWindowAlpha] doubleValue]!=1 || !bounds ||
+        !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds,&actual) ||
+        !NSEqualRects(actual,expected)) return "waiting";
+    CFArrayRef above=CGWindowListCreate(kCGWindowListOptionOnScreenAboveWindow,wid);
+    if (!above) return "waiting";
+    CFIndex count=CFArrayGetCount(above);
+    CGWindowID neighbor=count?(CGWindowID)(uintptr_t)CFArrayGetValueAtIndex(above,count-1):0;
+    CFRelease(above);
+    if (!neighbor) return "ready";
+    NSArray *info=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,neighbor));
+    NSNumber *owner=info.firstObject[(__bridge id)kCGWindowOwnerPID];
+    NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:owner.intValue];
+    if (![app.bundleIdentifier isEqual:@"ai.morphz.computer-use"]) return "ready";
+    return [bounds isEqual:info.firstObject[(__bridge id)kCGWindowBounds]]?"marked":"misaligned";
+}
+
 static void boot(void) {
     window = [[NSWindow alloc] initWithContentRect:NSMakeRect(40,80,456,172)
         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
@@ -60,6 +86,8 @@ static void boot(void) {
     NSButton *save = [NSButton buttonWithTitle:@"保存文稿" target:document action:@selector(save:)];
     save.frame = NSMakeRect(325,22,100,38);
     [window.contentView addSubview:save];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--indicator"])
+        window.animationBehavior=NSWindowAnimationBehaviorNone;
     [window orderBack:nil];
     [window display];
 
@@ -72,6 +100,15 @@ static void boot(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         char buf[24];
         while (fgets(buf, sizeof(buf), stdin)) {
+            if (!strcmp(buf,"indicator\n") || !strcmp(buf,"resize\n")) {
+                BOOL resize=!strcmp(buf,"resize\n");
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (resize) [window setFrame:NSMakeRect(64,98,512,280) display:YES];
+                    puts(resize?"resized":indicator());
+                    fflush(stdout);
+                });
+                continue;
+            }
             BOOL edit = !strcmp(buf, "edit\n");
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (edit && !operatorInput) titleField.stringValue = @"十二月销售简报";

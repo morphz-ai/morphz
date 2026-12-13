@@ -162,6 +162,50 @@ async function mount(t: TestContext) {
   };
 }
 test(
+  "one live picture fills the surface, reveals its actions and leaves takeover coordinates unobstructed",
+  browserGate,
+  async (t) => {
+    const { page, stage, button } = await mount(t);
+    await button.click();
+    await stage.locator("img").waitFor();
+    await page.mouse.move(2, 2);
+    const chrome = (opacity: string) =>
+      page.waitForFunction((value) => {
+        const bars = document.querySelectorAll(
+          ".computer-tile :is(header,footer)",
+        );
+        return (
+          bars.length === 2 &&
+          Array.from(bars).every((el) => getComputedStyle(el).opacity === value)
+        );
+      }, opacity);
+    await chrome("0");
+    const bounds = (await stage.boundingBox())!;
+    const picture = stage.locator(".computer-pixels");
+    assert.deepEqual(await picture.boundingBox(), bounds);
+    assert.equal(bounds.width / bounds.height, 1.6);
+    await picture.hover();
+    await chrome("1");
+    await page.mouse.move(2, 2);
+    await chrome("0");
+    await page.keyboard.press("Tab");
+    await stage.getByRole("button", { name: "接管" }).focus();
+    await chrome("1");
+    await page.keyboard.press("Enter");
+    await stage.getByRole("textbox").waitFor();
+    for (const width of [1030, 375]) {
+      await page.setViewportSize({ width, height: 760 });
+      const rect = (await picture.boundingBox())!;
+      const top = (await stage.locator("header").boundingBox())!;
+      assert.ok(top.y + top.height <= rect.y);
+      for (const el of ["form", "footer"]) {
+        const bar = (await stage.locator(el).boundingBox())!;
+        assert.ok(rect.y + rect.height <= bar.y);
+      }
+    }
+  },
+);
+test(
   "the live execution entry mounts on demand, moves clear of content, and pauses on close",
   browserGate,
   async (t) => {
