@@ -10,6 +10,10 @@ struct Probe {
     requests: std::sync::Mutex<Vec<(String, Vec<String>)>>,
     snapshot: std::sync::OnceLock<String>,
     arrived: tokio::sync::Notify,
+    at_first: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+    paused: std::sync::atomic::AtomicBool,
+    multi: bool,
 }
 
 #[async_trait::async_trait]
@@ -21,9 +25,12 @@ impl Client for Probe {
     ) -> Result<Response, RuntimeError> {
         let body = serde_json::to_string(&messages)?;
         let names = tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
-        let mut requests = self.requests.lock().unwrap();
-        let parent = requests.is_empty();
-        requests.push((body.clone(), names.clone()));
+        let parent = {
+            let mut requests = self.requests.lock().unwrap();
+            let parent = requests.is_empty();
+            requests.push((body.clone(), names.clone()));
+            parent
+        };
         self.arrived.notify_one();
         if parent {
             assert!(names.iter().any(|n| n == "delegate"), "{names:?}");
@@ -44,14 +51,40 @@ impl Client for Probe {
                 tool_calls: calls,
             });
         }
+        if self.multi
+            && names.iter().any(|n| n == "context_tx")
+            && !names.iter().any(|n| n == "delegate")
+            && body.contains("E-PINNED-OBSERVATION")
+            && body.contains("F-PINNED-COGNITION")
+            && !self.paused.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.at_first.notify_one();
+            self.resume.notified().await;
+            return Ok(Response{content:String::new(),tool_calls:vec![ToolCallRepr{
+                id:"own-write".into(),r#type:"function".into(),func_name:"context_tx".into(),
+                arguments:json!({"transaction":"(context-tx (base-version 0) (revise f (fact CHILD-A-ONLY)))"}).to_string()
+            }]});
+        }
         Ok(text_response("done"))
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cognitive_fork_actual_first_requests_show_exactly_abcd() -> Result<(), RuntimeError> {
+    run_branches(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cognitive_fork_second_request_is_branch_local() -> Result<(), RuntimeError> {
+    run_branches(true).await
+}
+
+async fn run_branches(multi: bool) -> Result<(), RuntimeError> {
     let database = TempSqliteDb::new()?;
-    let probe = Arc::new(Probe::default());
+    let probe = Arc::new(Probe {
+        multi,
+        ..Default::default()
+    });
     let mut config = AppConfig::default();
     config.orchestrator.session_posture.enabled = false;
     config.orchestrator.max_active_delegations_per_agent = 8;
@@ -118,6 +151,32 @@ async fn cognitive_fork_actual_first_requests_show_exactly_abcd() -> Result<(), 
     session
         .send("PARENT-PRIVATE-TRIAL", "Test", Some("experiment".into()))
         .await?;
+    if multi {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            probe.at_first.notified(),
+        )
+        .await?;
+        db.append(crate::event::Event::new(
+            "author".into(),
+            "Test".into(),
+            crate::event::TYPE_USER_MESSAGE.into(),
+            "chat/user_message".into(),
+            json!({"session_id":session.id(),"context_id":ctx,"text":"PARENT-LATE-OBS"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ))
+        .await?;
+        engine
+            .apply_context_transaction(
+                &ctx,
+                session.id(),
+                "(context-tx (base-version 1) (revise f (fact PARENT-CORRECTION)))",
+            )
+            .await?;
+        probe.resume.notify_one();
+    }
     let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
         loop {
             let notified = probe.arrived.notified();
@@ -130,7 +189,7 @@ async fn cognitive_fork_actual_first_requests_show_exactly_abcd() -> Result<(), 
                     body.contains("identical-K-matter") && !names.iter().any(|t| t == "delegate")
                 })
                 .count()
-                >= 4
+                >= if multi { 5 } else { 4 }
             {
                 break;
             }
@@ -170,6 +229,8 @@ async fn cognitive_fork_actual_first_requests_show_exactly_abcd() -> Result<(), 
             "PARENT-PRIVATE-TRIAL",
             "HIDDEN-SCORING-KEY",
             "parent-trial",
+            "PARENT-CORRECTION",
+            "PARENT-LATE-OBS",
             &snap.snapshot_id,
         ] {
             assert!(!body.contains(secret), "leaked {secret}");
@@ -180,6 +241,9 @@ async fn cognitive_fork_actual_first_requests_show_exactly_abcd() -> Result<(), 
                 .all(|n| matches!(n.as_str(), "context_tx" | "recall" | "no_reply")),
             "{names:?}"
         );
+        if multi && body.contains("CHILD-A-ONLY") {
+            continue;
+        }
         *counts
             .entry((
                 body.contains("E-PINNED-OBSERVATION"),
@@ -188,5 +252,25 @@ async fn cognitive_fork_actual_first_requests_show_exactly_abcd() -> Result<(), 
             .or_insert(0) += 1;
     }
     assert_eq!(counts.len(), 4, "{counts:?}");
+    if multi {
+        let children = runtime.list_delegations().await?;
+        assert_eq!(children.len(), 4);
+        let mut local = 0;
+        for child in children {
+            let id = &child.child_context_id;
+            let f = engine.find_frame(id, "f").await?;
+            local += usize::from(f.as_ref().is_some_and(|f| f.body == "(fact CHILD-A-ONLY)"));
+            assert!(engine.find_event(id, "author").await?.is_none());
+            assert!(db
+                .search_recall_documents(id, "correction", 5)
+                .await?
+                .is_empty());
+        }
+        assert_eq!(local, 1);
+        assert_eq!(
+            engine.find_frame(&ctx, "f").await?.unwrap().body,
+            "(fact PARENT-CORRECTION)"
+        );
+    }
     Ok(())
 }

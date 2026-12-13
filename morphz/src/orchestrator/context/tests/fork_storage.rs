@@ -478,6 +478,7 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     };
     let request = engine
         .prepare_branch(DelegatePlan {
+            parent_root: None,
             scope,
             context,
             execution: Execution::Sealed {},

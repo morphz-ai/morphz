@@ -50,6 +50,7 @@ pub struct Commission {
     pub(crate) mode: String,
     pub(crate) command: String,
     pub(crate) active_limit: usize,
+    pub(crate) parent_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub struct BranchPolicy {
 
 #[derive(Debug, Clone)]
 pub struct Handoff {
+    pub audit: Option<Event>,
     pub receipt: BranchReceipt,
     pub start: Option<Event>,
 }
@@ -320,6 +322,7 @@ macro_rules! backend {
                     return Ok(Handoff {
                         receipt: serde_json::from_str(&prior.try_get::<String, _>("receipt")?)?,
                         start: None,
+                        audit:None,
                     });
                 }
                 let pinned = crate::memory::cognitive_snapshot::$name::pin_branch(
@@ -469,6 +472,14 @@ macro_rules! backend {
                                         .as_object().unwrap().clone());
                     $append(&mut tx, &material).await?;
                 }
+                let mut audit=Event::new(format!("fork_receipt_{}",request.command),"System-Delegation".into(),
+                    "runtime_control".into(),"runtime/cognitive_branch_committed".into(),
+                    json!({"context_id":parent.context_id,"session_id":parent.session_id,
+                       "root_turn_id":request.parent_root,"child_context_id":ctx,"child_session_id":sid,
+                       "child_root":start_id,"delegation_id":receipt.delegation_id,
+                       "source_event_id":format!("delegate_request_{}",request.command),"receipt":receipt,
+                       "snapshot_id":receipt.snapshot_id,"status":"committed"}).as_object().unwrap().clone());
+                audit.sequence=Some(u64::try_from($append(&mut tx,&audit).await?)?);
                 let mut start = Event::new(
                     start_id,
                     "System-Delegation".into(),
@@ -488,6 +499,7 @@ macro_rules! backend {
                 Ok(Handoff {
                     receipt,
                     start: Some(start),
+                    audit:Some(audit),
                 })
             }
         }

@@ -370,6 +370,7 @@ pub(crate) struct DelegatePlan {
     pub reasoning_effort: Option<String>,
     pub mode: String,
     pub active_limit: usize,
+    pub parent_root: Option<String>,
 }
 
 impl ContextEngine {
@@ -493,6 +494,7 @@ impl ContextEngine {
             mode: plan.mode,
             command: plan.command,
             active_limit: plan.active_limit,
+            parent_root: plan.parent_root,
         })
     }
 }

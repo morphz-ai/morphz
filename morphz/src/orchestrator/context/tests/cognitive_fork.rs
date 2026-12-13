@@ -535,6 +535,7 @@ async fn branch_request(
     };
     engine
         .prepare_branch(DelegatePlan {
+            parent_root: None,
             scope,
             context: plan,
             execution: Execution::Sealed {},

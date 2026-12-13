@@ -1802,6 +1802,7 @@ impl Orchestrator {
             let commission = self
                 .context_engine
                 .prepare_branch(DelegatePlan {
+                    parent_root: parent_thread.as_ref().map(|t| t.root_turn_id.clone()),
                     scope,
                     context: spec.initial_context.ok_or("Missing cognitive selection")?,
                     execution: spec.execution,
@@ -1820,6 +1821,9 @@ impl Orchestrator {
                 .commission_cognitive_branch(&commission)
                 .await?;
             self.register_session_context(&child_session_id, &child_context_id);
+            if let Some(audit) = handoff.audit {
+                self.bus.dispatch_persisted(audit).await?;
+            }
             if let Some(start) = handoff.start {
                 self.store.committed_event_hint();
                 self.bus.dispatch_persisted_child_handoff(start).await?;
