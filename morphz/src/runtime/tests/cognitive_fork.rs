@@ -193,8 +193,8 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refused_fork_genesis_never_substitutes_a_recovery_projection() -> Result<(), RuntimeError>
 {
-    use crate::llm::ModelFailureKind::{ContextLimit, SafetyRefusal};
-    for kind in [ContextLimit, SafetyRefusal] {
+    use crate::llm::ModelFailureKind::{ContextLimit, SafetyRefusal, TransientNetwork};
+    for kind in [ContextLimit, SafetyRefusal, TransientNetwork] {
         run_with_failure(false, false, Some(kind)).await?;
     }
     Ok(())

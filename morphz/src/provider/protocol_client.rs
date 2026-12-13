@@ -836,7 +836,9 @@ impl ProtocolClient {
                     delay
                 }
                 Err(failure)
-                    if failure.kind.is_provider_transient() && attempt < self.max_retries =>
+                    if failure.kind.is_provider_transient()
+                        && attempt < self.max_retries
+                        && !crate::llm::is_fork_request() =>
                 {
                     tracing::warn!(
                         protocol = protocol.as_str(),
@@ -978,7 +980,9 @@ impl ProtocolClient {
                     delay
                 }
                 Err(failure)
-                    if failure.kind.is_provider_transient() && attempt < self.max_retries =>
+                    if failure.kind.is_provider_transient()
+                        && attempt < self.max_retries
+                        && !crate::llm::is_fork_request() =>
                 {
                     tracing::warn!(
                         protocol = protocol.as_str(),

@@ -19,6 +19,10 @@ tokio::task_local! {
     pub(crate) static FORK_REQUEST:Option<Arc<ForkRequestAudit>>;
 }
 
+pub(crate) fn is_fork_request() -> bool {
+    FORK_REQUEST.try_with(Option::is_some).unwrap_or(false)
+}
+
 /// A send intent is evidence of the adapter payload, not of provider receipt.
 /// Only the digest, model and causal identifiers leave this operation.
 pub(crate) async fn audit_fork_send(

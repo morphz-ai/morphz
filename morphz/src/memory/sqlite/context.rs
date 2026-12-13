@@ -134,6 +134,18 @@ impl ContextStore for SqliteStore {
         crate::memory::fork_recall::sqlite::branch_page(&self.pool, request, seek).await
     }
 
+    async fn cognitive_dispatch_pending(
+        &self,
+        ctx: &str,
+        session: &str,
+        activation: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::cognitive_branch::sqlite::pending_dispatch(
+            &self.pool, ctx, session, activation,
+        )
+        .await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,

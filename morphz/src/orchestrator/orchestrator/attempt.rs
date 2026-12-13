@@ -2264,6 +2264,18 @@ impl Orchestrator {
                 None,
             );
             let mut restored_full = false;
+            if branch.is_some() && request_index==0 && self.context_engine.snapshot_store()?
+                .cognitive_dispatch_pending(&context_id,session_id,&activation.id).await? {
+                self.record_model_attempt_terminal_state(session_id,&model_attempt_id,"outcome_unknown",
+                    Some("FORK_OUTCOME_UNKNOWN")).await?;
+                return Box::pin(self.publish_runtime_failure(
+                    session_id,&model_attempt_id,"fork_outcome_unknown",
+                    &ModelFailure::new(ModelFailureKind::IncompleteResponse,
+                        "FORK_OUTCOME_UNKNOWN: earlier dispatch has no durable result; not resending"),
+                    context.parent_session_id.as_deref(),
+                    FailedModelRequest {configuration_snapshot:None,provider_resource_snapshot:None,policy:&request_policy},
+                )).await;
+            }
             let model_choices_changed = crate::model_selection::project_model_choices(
                 &mut tools, &self.context_engine.agent_allowed_evaluation_models(), &request_policy.model_alias,
             );
@@ -2535,6 +2547,20 @@ impl Orchestrator {
                 )
                 .await;
             if let Err(error) = &completion {
+                if branch.is_some() && !error.is_runtime_failure() && matches!(error.failure().kind,
+                    ModelFailureKind::TransientNetwork | ModelFailureKind::FirstByteTimeout |
+                    ModelFailureKind::StreamStalled | ModelFailureKind::HardDeadlineExceeded |
+                    ModelFailureKind::StreamIdleTimeout | ModelFailureKind::Unknown) {
+                    self.record_model_attempt_terminal_state(session_id,&model_attempt_id,"outcome_unknown",
+                        Some("FORK_OUTCOME_UNKNOWN")).await?;
+                    return Box::pin(self.publish_runtime_failure(
+                        session_id,&model_attempt_id,"fork_outcome_unknown",
+                        &ModelFailure::new(ModelFailureKind::IncompleteResponse,
+                            "FORK_OUTCOME_UNKNOWN: transport ended without a confirmed response; not resending"),
+                        context.parent_session_id.as_deref(),
+                        FailedModelRequest::from_completion(error,&request_policy),
+                    )).await;
+                }
                 // A resumable Provider boundary may have already streamed
                 // public text even though it did not return a full Response.
                 if !error.is_runtime_failure() && !error.partial_text.is_empty() {

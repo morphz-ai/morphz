@@ -710,6 +710,13 @@ pub trait ContextStore: Send + Sync {
         Box<dyn std::error::Error + Send + Sync>,
     >;
 
+    async fn cognitive_dispatch_pending(
+        &self,
+        ctx: &str,
+        session: &str,
+        activation: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
+
     async fn get_context_state(
         &self,
         context_id: &str,

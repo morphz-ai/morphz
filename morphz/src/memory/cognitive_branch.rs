@@ -31,6 +31,9 @@ pub(crate) const SCHEMA:&[&str]=&[
         context_id TEXT NOT NULL REFERENCES cognitive_branch_audit(context_id),collection BIGINT NOT NULL,
         identity TEXT NOT NULL,ordinal BIGINT NOT NULL,descriptor TEXT NOT NULL,PRIMARY KEY(context_id,collection,identity))",
     "CREATE INDEX IF NOT EXISTS idx_branch_changes_ordinal ON cognitive_branch_changes(context_id,collection,ordinal)",
+    "CREATE TABLE IF NOT EXISTS cognitive_dispatches (
+        context_id TEXT NOT NULL REFERENCES cognitive_branches(context_id),
+        activation_id TEXT NOT NULL, attempt_id TEXT NOT NULL, PRIMARY KEY(context_id,activation_id))",
     "CREATE TABLE IF NOT EXISTS cognitive_material (
         digest TEXT PRIMARY KEY, body TEXT NOT NULL, bytes BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS cognitive_material_terms (
@@ -648,6 +651,16 @@ macro_rules! backend {
                 Ok(head)
             }
 
+            pub(crate) async fn pending_dispatch(pool:&Pool, ctx:&str, session:&str, activation:&str)->Result<bool,Error>{
+                let mut tx=pool.begin().await?;
+                let p=authorized(&mut tx,ctx).await?.ok_or("Branch unavailable")?;
+                if p.session_id!=session {return Err("Branch unavailable".into());}
+                let pending=sqlx::query("SELECT attempt_id FROM cognitive_dispatches WHERE context_id=$1 AND activation_id=$2")
+                    .bind(ctx).bind(activation).fetch_optional(&mut *tx).await?.is_some();
+                tx.commit().await?;
+                Ok(pending)
+            }
+
             // Commit a minimal parent-side trace alongside the source fact. Never
             // copy provider raw usage, reasoning text, arguments, credentials or errors.
             pub(crate) async fn execution_fact(tx: &mut Tx<'_>, event: &Event) -> Result<(), Error> {
@@ -742,6 +755,24 @@ macro_rules! backend {
                 let Some(ordinal)=sqlx::query_scalar::<_,i64>("UPDATE cognitive_branch_audit SET execution_count=execution_count+1 WHERE context_id=$1
                     AND EXISTS(SELECT 1 FROM cognitive_branches f WHERE f.context_id=$1 AND f.session_id=$2) RETURNING execution_count")
                     .bind(ctx).bind(session).fetch_optional(&mut **tx).await? else{return Ok(())};
+                // This state transition is appended under the Activation claim
+                // before any adapter can send. The PK prevents a second owner
+                // crossing the same boundary after lease expiry or a crash.
+                if event.topic=="runtime/model_attempt_state" {
+                    let text=|k:&str|event.payload.get(k).and_then(|v|v.as_str());
+                    if let (Some(a),Some(id),Some(state))=(text("activation_id"),text("attempt_id"),text("state")) {
+                        if state=="streaming" {
+                            let created=sqlx::query("INSERT INTO cognitive_dispatches(context_id,activation_id,attempt_id)
+                                VALUES($1,$2,$3) ON CONFLICT(context_id,activation_id) DO NOTHING")
+                                .bind(ctx).bind(a).bind(id).execute(&mut **tx).await?;
+                            if created.rows_affected()!=1 {return Err("FORK_OUTCOME_UNKNOWN".into());}
+                        } else if event.payload.get("terminal").and_then(|v|v.as_bool())==Some(true)
+                            && !matches!(state,"runtime_persistence"|"runtime_internal"|"outcome_unknown") {
+                            sqlx::query("DELETE FROM cognitive_dispatches WHERE context_id=$1 AND activation_id=$2 AND attempt_id=$3")
+                                .bind(ctx).bind(a).bind(id).execute(&mut **tx).await?;
+                        }
+                    }
+                }
                 sqlx::query("INSERT INTO cognitive_branch_changes(context_id,collection,identity,ordinal,descriptor) VALUES($1,4,$2,$3,$4)")
                  .bind(ctx).bind(&event.id).bind(ordinal-1).bind(descriptor).execute(&mut **tx).await?;
                 Ok(())

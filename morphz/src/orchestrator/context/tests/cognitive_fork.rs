@@ -1551,3 +1551,82 @@ async fn sealed_capability_is_checked_at_job_plan_message_and_nested_entry() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn interrupted_dispatch_survives_restart_and_late_receipts_do_not_unlock_it(
+) -> Result<(), DynError> {
+    let (dir, store, engine) = fixture().await;
+    let req = branch_request(&store, &engine).await;
+    let h = store.commission_cognitive_branch(&req).await?;
+    let ctx = h.receipt.context_id;
+    let session = h.receipt.session_id;
+    let state = |event: &str, attempt: &str, s: &str, terminal: bool| {
+        Event::new(
+            event.to_owned(),
+            "Runtime-Orchestrator".into(),
+            "runtime_control".into(),
+            "runtime/model_attempt_state".into(),
+            json!({"context_id":ctx,"session_id":session,
+            "activation_id":"once","attempt_id":attempt,"state":s,"terminal":terminal})
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+    };
+    store
+        .append(state("queued", "before", "queued", false))
+        .await?;
+    assert!(
+        !store
+            .cognitive_dispatch_pending(&ctx, &session, "once")
+            .await?
+    );
+    store
+        .append(state("start", "first", "streaming", false))
+        .await?;
+    store.pool().close().await;
+    drop(engine);
+    drop(store);
+    let db = SqliteStore::new(dir.path().join("fork.db").to_str().unwrap()).await?;
+    assert!(
+        db.cognitive_dispatch_pending(&ctx, &session, "once")
+            .await?
+    );
+    assert!(
+        !db.cognitive_dispatch_pending(&ctx, &session, "other")
+            .await?
+    );
+    assert!(db
+        .cognitive_dispatch_pending(&ctx, "origin", "once")
+        .await
+        .is_err());
+    let second = state("second-start", "second", "streaming", false);
+    assert!(db
+        .append(second.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("FORK_OUTCOME_UNKNOWN"));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM events WHERE id='second-start'")
+            .fetch_one(db.pool())
+            .await?,
+        0
+    );
+    db.append(state("first-result", "first", "failed", true))
+        .await?;
+    assert!(
+        !db.cognitive_dispatch_pending(&ctx, &session, "once")
+            .await?
+    );
+    db.append(second).await?;
+    db.append(state("first-late", "first", "completed", true))
+        .await?;
+    db.append(state("lost", "second", "outcome_unknown", true))
+        .await?;
+    assert!(
+        db.cognitive_dispatch_pending(&ctx, &session, "once")
+            .await?
+    );
+    Ok(())
+}

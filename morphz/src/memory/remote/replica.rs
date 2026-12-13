@@ -1540,6 +1540,7 @@ mod tests {
             "cognitive_payloads",
             "cognitive_material_terms",
             "cognitive_branch_changes",
+            "cognitive_dispatches",
         ] {
             assert!(
                 source.tables.iter().any(|t| t.name == name),
