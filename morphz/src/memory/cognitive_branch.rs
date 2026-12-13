@@ -329,6 +329,7 @@ macro_rules! backend {
                     &mut tx,
                     parent,
                     &receipt.snapshot_id,
+                    ctx,
                 )
                 .await?;
                 if pinned != request.pinned {

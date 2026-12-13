@@ -510,3 +510,139 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
+    use crate::orchestrator::context::cognitive_fork::{
+        DelegatePlan, Execution, InitialContext, Patch, Selection,
+    };
+    let (dir, store, _) = fixture().await;
+    let mut config = OrchestratorConfig::default();
+    config.context_hard_token_limit = 1_048_576;
+    let engine = ContextEngine::new(store.clone(), config)
+        .with_context_store(store.clone())
+        .with_session_store(store.clone())
+        .with_session_projection_store(store.clone())
+        .with_recall_projection_store(store.clone());
+    let scope = super::cognitive_fork::authorized_origin(&store).await;
+    let extended = std::env::var("MORPHZ_FORK_STORAGE_PROBE").as_deref() == Ok("1");
+    let (frames, copies) = if extended { (256, 100) } else { (8, 3) };
+    let input = (0..frames)
+        .map(|n| format!("(create f{n} (note \"{}\"))", "token ".repeat(682)))
+        .collect::<String>();
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            &format!("(context-tx (base-version 0) {input})"),
+        )
+        .await?;
+    let view = ContextViewManifest::context_wide(
+        "parent",
+        1,
+        store.event_tail_checkpoint().await?.sequence,
+        [],
+        [],
+    );
+    let before = disk_bytes(&dir);
+    let start = Instant::now();
+    let captured = engine
+        .capture_cognitive_snapshot(&scope, &view, "first")
+        .await?;
+    let capture_us = start.elapsed().as_micros();
+    let start = Instant::now();
+    let repeat = engine
+        .capture_cognitive_snapshot(&scope, &view, "second")
+        .await?;
+    let repeat_us = start.elapsed().as_micros();
+    assert_eq!(captured.manifest_digest, repeat.manifest_digest);
+    let count = |sql: &'static str| sqlx::query_scalar::<_, i64>(sql).fetch_one(store.pool());
+    let directory = count("SELECT sum(length(descriptor)) FROM cognitive_manifest_members").await?;
+    eprintln!("fork input_bytes={} capture_us={capture_us} repeat_us={repeat_us} directory_bytes={directory}",input.len());
+    let mut timings: [Vec<u128>; 4] = std::array::from_fn(|_| Vec::new());
+    for i in 1..=copies {
+        let mut context = InitialContext {
+            snapshot_id: captured.snapshot_id.clone(),
+            mind: Selection::All { exclude: vec![] },
+            inbox: Selection::All { exclude: vec![] },
+            patch: vec![],
+        };
+        if i % 3 == 2 {
+            context.mind = Selection::All {
+                exclude: vec![format!("f{}", frames / 2)],
+            };
+        } else if i % 3 == 0 {
+            context.patch.push(Patch::ReplaceFrame {
+                id: "f2".into(),
+                expected_revision: 1,
+                body: "(note replaced)".into(),
+            });
+        }
+        let start = Instant::now();
+        let request = engine
+            .prepare_branch(DelegatePlan {
+                scope: scope.clone(),
+                context,
+                execution: Execution::Sealed {},
+                task: "test".into(),
+                success_when: None,
+                model: None,
+                reasoning_effort: None,
+                parent_root: None,
+                mode: "detached".into(),
+                command: format!("{i:064x}"),
+                active_limit: 128,
+            })
+            .await?;
+        let receipt = store.commission_cognitive_branch(&request).await?.receipt;
+        let ctx = &receipt.context_id;
+        timings[0].push(start.elapsed().as_micros());
+        let start = Instant::now();
+        assert_eq!(
+            store.get_context_state(ctx).await?.unwrap().state,
+            request.state
+        );
+        timings[1].push(start.elapsed().as_micros());
+        let start = Instant::now();
+        engine
+            .apply_context_transaction(
+                ctx,
+                &receipt.session_id,
+                "(context-tx (base-version 0) (revise f1 (fact local)))",
+            )
+            .await?;
+        timings[2].push(start.elapsed().as_micros());
+        let start = Instant::now();
+        let head = store.get_context_state_head(ctx).await?.unwrap();
+        let restored = engine
+            .resolve_captured_mind(&head, store.event_tail_checkpoint().await?.sequence)
+            .await?;
+        assert_eq!(restored.frames[1].body, "(fact local)");
+        timings[3].push(start.elapsed().as_micros());
+        if [1, 10, 100].contains(&i) || i == copies {
+            let base = count("SELECT sum(byte_count) FROM contextdb_fork_bases").await?;
+            let lex = count("SELECT sum(bytes) FROM contextdb_fork_docs").await?;
+            let local=count("SELECT sum(length(body_sexpr)) FROM contextdb_nodes WHERE context_id LIKE 'fork-ctx-%'").await?;
+            let events =
+                count("SELECT sum(length(payload)) FROM events WHERE context_id LIKE 'fork-ctx-%'")
+                    .await?;
+            let snapshots=count("SELECT sum(length(state_json)) FROM mind_snapshots WHERE context_id LIKE 'fork-ctx-%'").await?;
+            let index=count("SELECT coalesce(sum(length(searchable_text)),0) FROM recall_documents WHERE context_id LIKE 'fork-ctx-%'").await?;
+            let percentiles = timings.clone().map(|mut values| {
+                values.sort_unstable();
+                (
+                    values[(i - 1) / 2],
+                    values[(i * 95_usize).div_ceil(100) - 1],
+                )
+            });
+            eprintln!("fork branches={i} shared[ast,index]=[{base},{lex}] local[ast,events,snapshots,index]=[{local},{events},{snapshots},{index}] disk_delta={} us_p50_p95[derive,read,write,recover]={percentiles:?}",disk_bytes(&dir) as i64-before as i64);
+            assert_eq!(
+                count("SELECT count(*) FROM contextdb_fork_docs").await?,
+                frames as i64
+            );
+            assert_eq!(count("SELECT count(*) FROM contextdb_fork_bases").await?, 1);
+            assert!(local + snapshots + index + events < (i as i64) * 32 * 1024);
+        }
+    }
+    Ok(())
+}

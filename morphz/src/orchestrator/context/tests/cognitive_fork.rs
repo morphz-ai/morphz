@@ -125,7 +125,7 @@ async fn pinned_mind_seek_replays_from_genesis_or_the_preceding_checkpoint() {
 
 use crate::memory::cognitive_snapshot::{Collection, Directory, Scope};
 
-async fn authorized_origin(store: &SqliteStore) -> Scope {
+pub(super) async fn authorized_origin(store: &SqliteStore) -> Scope {
     store
         .ensure_principal(NewPrincipal {
             id: "owner".into(),
@@ -650,4 +650,85 @@ async fn atomic_fork_rolls_back_last_write_and_replays_one_handoff() {
     assert!(store.cognitive_branch_policy(ctx).await.is_err());
     assert!(engine.find_event(ctx, "fork_obs_1").await.is_err());
     assert!(store.commission_cognitive_branch(&request).await.is_err());
+}
+
+#[tokio::test]
+async fn partial_manifest_collection_refills_on_recapture_and_expires_on_write() {
+    let (_dir, store, engine) = fixture().await;
+    let scope = authorized_origin(&store).await;
+    let ops = (0..155)
+        .map(|i| format!(" (create f{i} (fact v{i}))"))
+        .collect::<String>();
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            &format!("(context-tx (base-version 0){ops})"),
+        )
+        .await
+        .unwrap();
+    let view = ContextViewManifest::context_wide(
+        "parent",
+        1,
+        store.event_tail_checkpoint().await.unwrap().sequence,
+        [],
+        [],
+    );
+    let capture = |command| engine.capture_cognitive_snapshot(&scope, &view, command);
+    let count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_manifest_members")
+            .fetch_one(store.pool())
+    };
+    let one = capture("one").await.unwrap();
+    let two = capture("two").await.unwrap();
+    assert_eq!(count().await.unwrap(), 155);
+    assert!(store
+        .release_cognitive_snapshot(
+            &Scope {
+                principal_id: "intruder".to_owned(),
+                ..scope.clone()
+            },
+            &one.snapshot_id
+        )
+        .await
+        .is_err());
+    store
+        .release_cognitive_snapshot(&scope, &one.snapshot_id)
+        .await
+        .unwrap();
+    assert_eq!(count().await.unwrap(), 155);
+    store
+        .release_cognitive_snapshot(&scope, &two.snapshot_id)
+        .await
+        .unwrap();
+    assert_eq!(count().await.unwrap(), 27);
+    let three = capture("three").await.unwrap();
+    assert_eq!(one.manifest_digest, three.manifest_digest);
+    assert_eq!(count().await.unwrap(), 155);
+    assert!(capture("two").await.is_err());
+    sqlx::query("UPDATE cognitive_snapshots SET expires_at=0 WHERE id=$1")
+        .bind(&three.snapshot_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(store
+        .read_cognitive_snapshot(&scope, &three.snapshot_id)
+        .await
+        .is_err());
+    let four = capture("four").await.unwrap();
+    assert_eq!(count().await.unwrap(), 155);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT owner FROM cognitive_manifest_pins")
+            .fetch_all(store.pool())
+            .await
+            .unwrap(),
+        vec![four.snapshot_id.clone()]
+    );
+    for expected in [27, 0, 0] {
+        store
+            .release_cognitive_snapshot(&scope, &four.snapshot_id)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap(), expected);
+    }
 }

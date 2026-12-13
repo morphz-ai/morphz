@@ -126,6 +126,13 @@ pub(crate) const SCHEMA:&[&str]=&[
  ON cognitive_snapshots(session_id, released, expires_at, id)",
 "CREATE INDEX IF NOT EXISTS idx_cognitive_snapshot_digest ON cognitive_snapshots(digest, id)",
 "CREATE INDEX IF NOT EXISTS idx_cognitive_snapshot_gc ON cognitive_snapshots(released,expires_at,id)",
+"CREATE TABLE IF NOT EXISTS cognitive_manifest_epochs (
+    session_id TEXT PRIMARY KEY, revision BIGINT NOT NULL)",
+"CREATE TABLE IF NOT EXISTS cognitive_manifest_pins (
+    owner TEXT PRIMARY KEY, digest TEXT NOT NULL)",
+"CREATE INDEX IF NOT EXISTS idx_cognitive_manifest_pin ON cognitive_manifest_pins(digest,owner)",
+"CREATE TABLE IF NOT EXISTS cognitive_manifest_gc (
+    session_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(session_id,digest))",
 "CREATE TABLE IF NOT EXISTS cognitive_manifest_members (
     digest TEXT NOT NULL, collection BIGINT NOT NULL, ordinal BIGINT NOT NULL,
     identity TEXT NOT NULL, descriptor TEXT NOT NULL, PRIMARY KEY(digest,collection,ordinal),
@@ -312,14 +319,25 @@ macro_rules! backend {
                 Ok(Some(snapshot))
             }
 
-            pub(crate) async fn pin_branch(tx:&mut Tx<'_>,scope:&Scope,id:&str)->Result<Snapshot,Error>{
+            // A waiter on a PG Session lock may still have a stale repeatable-read
+            // snapshot. Touching the epoch also conflicts at the MVCC level.
+            async fn serialize(tx:&mut Tx<'_>,session:&str)->Result<(),Error>{
+                sqlx::query("INSERT INTO cognitive_manifest_epochs(session_id,revision) VALUES($1,1)
+                    ON CONFLICT(session_id) DO UPDATE SET revision=cognitive_manifest_epochs.revision+1")
+                    .bind(session).execute(&mut **tx).await?;
+                Ok(())
+            }
+
+            pub(crate) async fn pin_branch(tx:&mut Tx<'_>,scope:&Scope,id:&str,ctx:&str)->Result<Snapshot,Error>{
                 let (_,bound_at,_,_)=authority(tx,scope,true).await?;
+                serialize(tx,&scope.session_id).await?;
                 let snapshot=authorized(tx,scope,id,None).await?.ok_or("Cognitive snapshot unavailable")?;
                 if snapshot.bound_at!=bound_at{return Err("Branch authority changed".into());}
-                if $bind_visibility {
-                    sqlx::query("SELECT id FROM cognitive_snapshots WHERE id=$1 AND released=0 FOR SHARE")
-                        .bind(id).fetch_one(&mut **tx).await?;
-                }
+                let pin=sqlx::query("INSERT INTO cognitive_manifest_pins(owner,digest)
+                    SELECT $1,digest FROM cognitive_manifest_pins WHERE owner=$2 AND digest=$3")
+                    .bind(format!("branch:{ctx}")).bind(id).bind(&snapshot.receipt.manifest_digest)
+                    .execute(&mut **tx).await?;
+                if pin.rows_affected()!=1{return Err("Snapshot retention lost".into());}
                 Ok(snapshot)
             }
 
@@ -366,14 +384,51 @@ macro_rules! backend {
                 Ok(Page{items,next_cursor})
             }
 
+            async fn unpin(tx:&mut Tx<'_>,session:&str,owner:&str)->Result<(),Error>{
+                sqlx::query("INSERT INTO cognitive_manifest_gc(session_id,digest)
+                   SELECT $1,digest FROM cognitive_manifest_pins WHERE owner=$2
+                   ON CONFLICT(session_id,digest) DO NOTHING")
+                   .bind(session).bind(owner).execute(&mut **tx).await?;
+                sqlx::query("DELETE FROM cognitive_manifest_pins WHERE owner=$1")
+                    .bind(owner).execute(&mut **tx).await?;
+                Ok(())
+            }
+
+            // Bounded work on writes only. A repeat release resumes interrupted collection.
+            async fn collect(tx:&mut Tx<'_>,session:&str,now:i64)->Result<(),Error>{
+                let expired=sqlx::query_scalar::<_,String>("UPDATE cognitive_snapshots SET released=1 WHERE id IN (
+                    SELECT id FROM cognitive_snapshots WHERE session_id=$1 AND released=0 AND expires_at<=$2
+                    ORDER BY expires_at,id LIMIT 16) RETURNING id")
+                    .bind(session).bind(now).fetch_all(&mut **tx).await?;
+                for id in expired {unpin(tx,session,&id).await?;}
+                let Some(digest)=sqlx::query_scalar::<_,String>("SELECT digest FROM cognitive_manifest_gc
+                    WHERE session_id=$1 ORDER BY digest LIMIT 1").bind(session).fetch_optional(&mut **tx).await?
+                    else{return Ok(())};
+                let removed=sqlx::query("DELETE FROM cognitive_manifest_members WHERE digest=$1 AND
+                    NOT EXISTS(SELECT 1 FROM cognitive_manifest_pins WHERE digest=$1)
+                    AND (collection,ordinal) IN (SELECT collection,ordinal FROM cognitive_manifest_members
+                        WHERE digest=$1 ORDER BY collection,ordinal LIMIT 128)")
+                    .bind(&digest).execute(&mut **tx).await?.rows_affected();
+                if removed<128 {
+                    sqlx::query("DELETE FROM cognitive_manifest_gc WHERE session_id=$1 AND digest=$2")
+                        .bind(session).bind(&digest).execute(&mut **tx).await?;
+                }
+                Ok(())
+            }
             pub(crate) async fn release(pool:&Pool,scope:&Scope,id:&str)->Result<(),Error>{
+                let mut tx=pool.begin_with($begin).await?;
+                authority(&mut tx,scope,true).await?;
+                serialize(&mut tx,&scope.session_id).await?;
                 let changed=sqlx::query("UPDATE cognitive_snapshots SET released=1
                     WHERE context_id=$1 AND session_id=$2 AND principal_id=$3 AND id=$4 AND EXISTS(
                     SELECT 1 FROM session_principal_bindings b WHERE b.session_id=cognitive_snapshots.session_id
                     AND b.principal_id=cognitive_snapshots.principal_id AND b.unbound_at IS NULL AND b.bound_at=cognitive_snapshots.bound_at)")
                     .bind(&scope.context_id).bind(&scope.session_id).bind(&scope.principal_id).bind(id)
-                    .execute(pool).await?;
+                    .execute(&mut *tx).await?;
                 if changed.rows_affected()!=1 {return Err("Cognitive snapshot unavailable".into());}
+                unpin(&mut tx,&scope.session_id,id).await?;
+                collect(&mut tx,&scope.session_id,Utc::now().timestamp_millis()).await?;
+                tx.commit().await?;
                 Ok(())
             }
 
@@ -392,6 +447,8 @@ macro_rules! backend {
                     return Err("VIEW_CHANGED".into());
                 }
                 let now=Utc::now();
+                serialize(&mut tx,&scope.session_id).await?;
+                collect(&mut tx,&scope.session_id,now.timestamp_millis()).await?;
                 let count=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM (SELECT id FROM cognitive_snapshots
                   WHERE session_id=$1 AND released=0 AND expires_at>$2 ORDER BY expires_at,id LIMIT $3) AS handles")
                     .bind(&scope.session_id).bind(now.timestamp_millis()).bind(MAX_OPEN_PER_SESSION)
@@ -431,8 +488,8 @@ macro_rules! backend {
                     visibility_fingerprint:input.visibility_fingerprint.clone(),
                     counts:[prepared.frames.len(),prepared.relations.len(),inbox.len()],
                 };
-                let shared=sqlx::query_scalar::<_,String>("SELECT id FROM cognitive_snapshots
-                    WHERE digest=$1 ORDER BY id LIMIT 1").bind(&digest).fetch_optional(&mut *tx).await?;
+                let shared=sqlx::query_scalar::<_,String>("SELECT owner FROM cognitive_manifest_pins
+                    WHERE digest=$1 ORDER BY owner LIMIT 1").bind(&digest).fetch_optional(&mut *tx).await?;
                 if shared.is_none() {
                     let mut budget=MAX_METADATA_BYTES;
                     for (kind,members) in [&prepared.frames,&prepared.relations,&inbox].iter().enumerate() {
@@ -450,6 +507,7 @@ macro_rules! backend {
                             q.push_values(&batch,|mut b,(ordinal,id,body)|{
                                 b.push_bind(&digest).push_bind(kind as i64).push_bind(*ordinal).push_bind(id).push_bind(body);
                             });
+                            q.push(" ON CONFLICT(digest,collection,ordinal) DO NOTHING");
                             q.build().execute(&mut *tx).await?;
                         }
                     }
@@ -461,6 +519,8 @@ macro_rules! backend {
                     .bind(&scope.principal_id).bind(&snapshot.agent_id).bind(&snapshot.bound_at)
                     .bind(&key).bind(&request_hash).bind(&digest).bind(serde_json::to_string(&snapshot)?)
                     .bind(snapshot.receipt.expires_at.timestamp_millis()).execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO cognitive_manifest_pins(owner,digest) VALUES($1,$2)")
+                    .bind(&snapshot.receipt.snapshot_id).bind(&digest).execute(&mut *tx).await?;
                 tx.commit().await?;
                 Ok(snapshot)
             }

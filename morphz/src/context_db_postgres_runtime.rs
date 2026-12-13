@@ -131,7 +131,7 @@ impl PostgresContextDbRuntimeAdapter {
             backfill_runtime_heads!(transaction, "octet_length(body_sexpr)");
         }
         if !sqlx::query_scalar::<_, bool>(
-            "SELECT to_regclass('contextdb_resolved_nodes') IS NOT NULL",
+            "SELECT to_regclass(quote_ident(current_schema()) || '.contextdb_resolved_nodes') IS NOT NULL",
         )
         .fetch_one(&mut **transaction)
         .await?
