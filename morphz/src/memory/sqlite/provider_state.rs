@@ -78,7 +78,7 @@ pub(super) fn provider_model_catalog_from_sqlite_row(
 
 #[async_trait::async_trait]
 impl ProviderModelCatalogStore for SqliteStore {
-    async fn replace_provider_model_catalog(
+    async fn replace_observed_model_catalog(
         &self,
         provider_instance_id: &str,
         auth_account_id: &str,
@@ -88,10 +88,16 @@ impl ProviderModelCatalogStore for SqliteStore {
         source: &str,
         physical_models: &[String],
         observed_at: DateTime<Utc>,
+        endpoint: &str,
+        profiles: &std::collections::BTreeMap<String, crate::config::ProviderModelConfig>,
     ) -> Result<Vec<ProviderModelCatalogRecord>, Box<dyn std::error::Error + Send + Sync>> {
         if provider_instance_id.trim().is_empty() || auth_account_id.trim().is_empty() {
             return Err("Provider Instance 与 Auth Account ID 不能为空".into());
         }
+        if !crate::memory::catalog_within_budget(physical_models) {
+            return Err("Provider model catalog exceeds the model count or ID size budget".into());
+        }
+        let endpoint_hash = crate::provider::media_endpoint_hash(endpoint);
         let mut models = physical_models
             .iter()
             .map(|model| model.trim().to_string())
@@ -99,7 +105,7 @@ impl ProviderModelCatalogStore for SqliteStore {
             .collect::<Vec<_>>();
         models.sort();
         models.dedup();
-        let observed_at = observed_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let timestamp = observed_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "DELETE FROM provider_model_catalog WHERE provider_instance_id = ? AND auth_account_id = ?",
@@ -112,8 +118,8 @@ impl ProviderModelCatalogStore for SqliteStore {
             sqlx::query(
                 r#"INSERT INTO provider_model_catalog
                    (provider_instance_id, auth_account_id, physical_model, adapter_id,
-                    adapter_version, protocol, source, observed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+                    adapter_version, protocol, source, observed_at, input_modalities_json, media_endpoint_hash)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
             )
             .bind(provider_instance_id)
             .bind(auth_account_id)
@@ -122,23 +128,25 @@ impl ProviderModelCatalogStore for SqliteStore {
             .bind(adapter_version)
             .bind(protocol)
             .bind(source)
-            .bind(&observed_at)
+            .bind(&timestamp)
+            .bind(profiles.get(model).and_then(|p| p.input_modalities.as_ref()).map(serde_json::to_string).transpose()?)
+            .bind(&endpoint_hash)
             .execute(&mut *tx)
             .await?;
         }
-        let rows = sqlx::query(
-            r#"SELECT * FROM provider_model_catalog
-               WHERE provider_instance_id = ? AND auth_account_id = ?
-               ORDER BY physical_model"#,
-        )
-        .bind(provider_instance_id)
-        .bind(auth_account_id)
-        .fetch_all(&mut *tx)
-        .await?;
         tx.commit().await?;
-        Ok(rows
-            .iter()
-            .map(provider_model_catalog_from_sqlite_row)
+        Ok(models
+            .into_iter()
+            .map(|physical_model| ProviderModelCatalogRecord {
+                provider_instance_id: provider_instance_id.into(),
+                auth_account_id: auth_account_id.into(),
+                physical_model,
+                adapter_id: adapter_id.into(),
+                adapter_version: adapter_version.into(),
+                protocol: protocol.into(),
+                source: source.into(),
+                observed_at,
+            })
             .collect())
     }
 
@@ -146,7 +154,8 @@ impl ProviderModelCatalogStore for SqliteStore {
         &self,
     ) -> Result<Vec<ProviderModelCatalogRecord>, Box<dyn std::error::Error + Send + Sync>> {
         let rows = sqlx::query(
-            r#"SELECT * FROM provider_model_catalog
+            r#"SELECT provider_instance_id, auth_account_id, physical_model, adapter_id,
+                      adapter_version, protocol, source, observed_at FROM provider_model_catalog
                ORDER BY provider_instance_id, auth_account_id, physical_model"#,
         )
         .fetch_all(&self.pool)
@@ -160,6 +169,24 @@ impl ProviderModelCatalogStore for SqliteStore {
 
 #[async_trait::async_trait]
 impl ProviderAccountStateStore for SqliteStore {
+    async fn observed_input_modalities(
+        &self,
+        binding: &crate::llm::ModelAttemptBinding,
+    ) -> Result<Option<Vec<crate::config::InputModality>>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let value = sqlx::query_scalar::<_, String>(crate::memory::OBSERVED_MEDIA_SQL)
+            .bind(&binding.provider_instance_id)
+            .bind(&binding.auth_account_id)
+            .bind(&binding.physical_model)
+            .bind(&binding.protocol)
+            .bind(&binding.provider_adapter)
+            .bind(&binding.provider_adapter_version)
+            .bind(crate::provider::media_endpoint_hash(&binding.endpoint))
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(value.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
     async fn get_provider_account_state(
         &self,
         account_id: &str,

@@ -145,6 +145,7 @@ impl Client for ScriptClient {
             endpoint: "http://127.0.0.1:1/v1".into(),
             request_session_id: Some(request.session_id.clone()),
             capabilities: vec![],
+            observed_input_modalities: None,
             model_input_limits: Default::default(),
         })
     }

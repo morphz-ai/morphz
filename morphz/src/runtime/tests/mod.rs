@@ -13,6 +13,7 @@ mod approvals_and_delivery;
 mod computer_approval;
 mod core_and_ingress;
 mod economics;
+mod native_audio;
 mod objectives_and_streaming;
 mod scheduler_and_harnesses;
 mod support;

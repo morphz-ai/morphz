@@ -1346,9 +1346,23 @@ pub enum AnthropicThinkingConfig {
     Disabled,
 }
 
+/// Non-text inputs for a physical model. Text is always supported.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum InputModality {
+    Image,
+    Audio,
+    Video,
+    Pdf,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderModelConfig {
+    /// None uses endpoint defaults. An empty list explicitly selects text only.
+    /// A declaration cannot add a representation missing from the wire protocol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<InputModality>>,
     /// Native, distinct reasoning levels for this exact endpoint/model pair.
     /// None leaves capability knowledge unspecified; [] explicitly disables
     /// the dial. This is endpoint metadata, never a task's selected effort.

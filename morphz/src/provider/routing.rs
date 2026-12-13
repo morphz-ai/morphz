@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 
-const ROUTE_ADAPTER_VERSION: &str = "1";
+pub(crate) const ROUTE_ADAPTER_VERSION: &str = "1";
 
 fn split_discovered_catalog(
     catalog: Vec<DiscoveredProviderModel>,
@@ -38,7 +38,8 @@ fn split_discovered_catalog(
     let mut models = Vec::with_capacity(catalog.len());
     let mut profiles = BTreeMap::new();
     for discovered in catalog {
-        let has_capacity = discovered.profile.supported_reasoning_efforts.is_some()
+        let has_capacity = discovered.profile.input_modalities.is_some()
+            || discovered.profile.supported_reasoning_efforts.is_some()
             || discovered.profile.context_window_tokens.is_some()
             || discovered.profile.max_input_tokens.is_some()
             || discovered.profile.max_output_tokens.is_some()
@@ -322,6 +323,23 @@ impl EffectiveProviderCatalog {
         }
         profiles
     }
+
+    fn media_profiles(
+        &self,
+        binding: &ModelAttemptBinding,
+        provider: &ProviderInstanceConfig,
+    ) -> BTreeMap<String, crate::config::ProviderModelConfig> {
+        let mut models =
+            self.request_profiles(&binding.route_id, provider, &binding.physical_model);
+        if let Some(inputs) = &binding.observed_input_modalities {
+            models
+                .entry(binding.physical_model.clone())
+                .or_default()
+                .input_modalities
+                .get_or_insert_with(|| inputs.clone());
+        }
+        models
+    }
 }
 
 fn validate_provider_adapter_protocol(
@@ -444,6 +462,7 @@ struct RoutingState {
 
 struct CachedProtocolClient {
     credential_revision: Option<u64>,
+    observed_inputs: Option<Vec<crate::config::InputModality>>,
     client: Arc<ProtocolClient>,
 }
 
@@ -721,6 +740,7 @@ impl RoutedClient {
             endpoint: provider.base_url.clone(),
             request_session_id: None,
             capabilities: candidate.capabilities,
+            observed_input_modalities: None,
             model_input_limits,
         }
     }
@@ -802,16 +822,13 @@ impl RoutedClient {
             .map_err(|_| "Provider routing table lock is poisoned".to_string())
     }
 
-    /// Builds the protocol's local Prompt counter without crossing the
-    /// request-binding boundary. In particular, this path deliberately does
-    /// not consult or mutate the durable Provider account store and does not
-    /// materialize OAuth credentials. Counting serializes a request locally;
-    /// authentication is relevant only when the real attempt is bound.
-    fn local_prompt_counter(
+    /// Local measurement never acquires credentials or updates durable
+    /// account scheduling state. Only media needs the catalog point read.
+    fn measurement_binding(
         &self,
         requested_model: Option<&str>,
         scope: &str,
-    ) -> Result<Arc<ProtocolClient>, ProviderError> {
+    ) -> Result<(EffectiveProviderCatalog, ModelAttemptBinding), ProviderError> {
         let alias = requested_model
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -826,15 +843,39 @@ impl RoutedClient {
             objective_id: None,
             required_capabilities: Vec::new(),
         };
-        let (candidate, _) =
+        let (candidate, account) =
             self.select_candidate_and_account_local(&catalog, route_id, route, &request, None)?;
+        let binding =
+            self.binding_from_selection(&catalog, &alias, route_id, route, candidate, account);
+        Ok((catalog, binding))
+    }
+
+    #[cfg(test)]
+    fn local_prompt_counter(
+        &self,
+        requested_model: Option<&str>,
+        scope: &str,
+    ) -> Result<Arc<ProtocolClient>, ProviderError> {
+        let (catalog, binding) = self.measurement_binding(requested_model, scope)?;
+        self.counter_for_binding(&catalog, &binding)
+    }
+
+    fn counter_for_binding(
+        &self,
+        catalog: &EffectiveProviderCatalog,
+        binding: &ModelAttemptBinding,
+    ) -> Result<Arc<ProtocolClient>, ProviderError> {
         let provider = catalog
             .provider_instances
-            .get(&candidate.provider)
+            .get(&binding.provider_instance_id)
             .expect("validated route provider");
         let cache_key = format!(
-            "{}:{}:{}:{}",
-            candidate.provider, provider.adapter, candidate.model, route_id
+            "{}:{}:{}:{}:{:?}",
+            binding.provider_instance_id,
+            provider.adapter,
+            binding.physical_model,
+            binding.route_id,
+            binding.observed_input_modalities
         );
         if let Some(client) = self
             .prompt_counters
@@ -850,7 +891,7 @@ impl RoutedClient {
             base_url: provider.base_url.clone(),
             chat_token_limit_parameter: provider.chat_token_limit_parameter,
             credential: None,
-            models: catalog.request_profiles(route_id, provider, &candidate.model),
+            models: catalog.media_profiles(binding, provider),
             headers: provider.headers.clone(),
             // Sensitive transport headers are unnecessary for local request
             // serialization and resolving them here would violate the Client
@@ -865,7 +906,7 @@ impl RoutedClient {
         let client = Arc::new(ProtocolClient::new_with_adapter(
             &physical,
             &provider.adapter,
-            candidate.model,
+            binding.physical_model.clone(),
             None,
             &llm,
         )?);
@@ -1733,6 +1774,16 @@ impl RoutedClient {
             "{}:{}:{}",
             binding.provider_instance_id, binding.auth_account_id, binding.physical_model
         );
+        let provider = catalog
+            .provider_instances
+            .get(&binding.provider_instance_id)
+            .ok_or("Bound Provider Instance is no longer configured")?;
+        if provider.base_url != binding.endpoint
+            || provider.protocol.as_str() != binding.protocol
+            || provider.adapter != binding.provider_adapter
+        {
+            return Err("Bound Provider endpoint changed before dispatch".into());
+        }
         if !oauth {
             if let Some(client) = self
                 .clients
@@ -1740,20 +1791,12 @@ impl RoutedClient {
                 .map_err(|_| "Provider Client cache lock is poisoned")?
                 .get(&cache_key)
                 .filter(|cached| cached.credential_revision == credential_revision)
+                .filter(|cached| cached.observed_inputs == binding.observed_input_modalities)
                 .map(|cached| Arc::clone(&cached.client))
             {
                 return Ok(client);
             }
         }
-        let provider = catalog
-            .provider_instances
-            .get(&binding.provider_instance_id)
-            .ok_or_else(|| {
-                format!(
-                    "Attempt Binding references missing Provider Instance '{}'",
-                    binding.provider_instance_id
-                )
-            })?;
         let mut headers = provider.headers.clone();
         let mut request_context = BTreeMap::new();
         let credential = match account.auth_adapter.as_str() {
@@ -1822,12 +1865,13 @@ impl RoutedClient {
                 return Err(format!("Auth Adapter '{adapter}' is not registered").into());
             }
         };
+        let models = catalog.media_profiles(binding, provider);
         let physical = ProviderConfig {
             protocol: provider.protocol,
             base_url: provider.base_url.clone(),
             chat_token_limit_parameter: provider.chat_token_limit_parameter,
             credential: None,
-            models: catalog.request_profiles(&binding.route_id, provider, &binding.physical_model),
+            models,
             headers,
             env_headers: provider.env_headers.clone(),
         };
@@ -1852,6 +1896,7 @@ impl RoutedClient {
                     cache_key,
                     CachedProtocolClient {
                         credential_revision,
+                        observed_inputs: binding.observed_input_modalities.clone(),
                         client: Arc::clone(&client),
                     },
                 );
@@ -1926,6 +1971,7 @@ impl RoutedClient {
             request_session_id: (!request.session_id.trim().is_empty())
                 .then(|| request.session_id.clone()),
             capabilities: candidate.capabilities,
+            observed_input_modalities: None,
             model_input_limits,
         })
     }
@@ -2086,6 +2132,50 @@ impl Client for RoutedClient {
 
     fn provider_resource_key_for_binding(&self, binding: &ModelAttemptBinding) -> String {
         format!("model-route:{}", binding.route_id)
+    }
+
+    async fn bind_media_inputs(
+        &self,
+        binding: &mut ModelAttemptBinding,
+    ) -> Result<(), ProviderError> {
+        if let Some(store) = self.account_store() {
+            binding.observed_input_modalities = store.observed_input_modalities(binding).await?;
+        }
+        Ok(())
+    }
+
+    fn bound_model_input_usage(
+        &self,
+        binding: &ModelAttemptBinding,
+        messages: &[Message],
+        _host: crate::model_input::ModelInputUsage,
+    ) -> Result<crate::model_input::ModelInputUsage, ProviderError> {
+        let policy = {
+            let catalog = self
+                .catalog
+                .read()
+                .map_err(|_| "Provider routing table lock is poisoned")?;
+            let provider = catalog
+                .provider_instances
+                .get(&binding.provider_instance_id)
+                .ok_or("Bound media provider is no longer configured")?;
+            if provider.protocol.as_str() != binding.protocol
+                || provider.base_url != binding.endpoint
+            {
+                return Err("Bound media endpoint changed before request admission".into());
+            }
+            super::media::InputPolicy::new(
+                provider.protocol,
+                &provider.base_url,
+                &binding.physical_model,
+                provider
+                    .models
+                    .get(&binding.physical_model)
+                    .and_then(|p| p.input_modalities.as_deref())
+                    .or(binding.observed_input_modalities.as_deref()),
+            )
+        };
+        policy.usage(messages)
     }
 
     fn prefers_structured_delta_cache_transport(&self, requested_model: Option<&str>) -> bool {
@@ -2302,6 +2392,7 @@ impl Client for RoutedClient {
                 endpoint: provider.base_url.clone(),
                 request_session_id: None,
                 capabilities: Vec::new(),
+                observed_input_modalities: None,
                 model_input_limits,
             }
         };
@@ -2408,8 +2499,7 @@ impl Client for RoutedClient {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> Result<Option<PromptTokenCount>, ProviderError> {
-        self.local_prompt_counter(None, scope)?
-            .count_prompt_tokens(scope, messages, tools)
+        self.count_prompt_tokens_for_requested_model(scope, None, messages, tools)
             .await
     }
 
@@ -2420,7 +2510,14 @@ impl Client for RoutedClient {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> Result<Option<PromptTokenCount>, ProviderError> {
-        self.local_prompt_counter(requested_model, scope)?
+        let (catalog, mut binding) = self.measurement_binding(requested_model, scope)?;
+        if messages
+            .iter()
+            .any(|m| m.name.as_deref() == Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME))
+        {
+            self.bind_media_inputs(&mut binding).await?;
+        }
+        self.counter_for_binding(&catalog, &binding)?
             .count_prompt_tokens(scope, messages, tools)
             .await
     }
@@ -2437,9 +2534,15 @@ impl Client for RoutedClient {
             );
         }
         let alias = self.alias()?;
-        let binding = self
+        let mut binding = self
             .bind_control_plane_attempt_for_alias(alias, "direct-completion")
             .await?;
+        if messages
+            .iter()
+            .any(|m| m.name.as_deref() == Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME))
+        {
+            self.bind_media_inputs(&mut binding).await?;
+        }
         let _lease = AccountLease::acquire(&binding.auth_account_id, Arc::clone(&self.state))?;
         let result = self
             .protocol_client(&binding)
@@ -2464,9 +2567,15 @@ impl Client for RoutedClient {
             );
         }
         let alias = self.alias()?;
-        let binding = self
+        let mut binding = self
             .bind_control_plane_attempt_for_alias(alias, "direct-completion-stream")
             .await?;
+        if messages
+            .iter()
+            .any(|m| m.name.as_deref() == Some(crate::llm::MODEL_ATTACHMENT_MESSAGE_NAME))
+        {
+            self.bind_media_inputs(&mut binding).await?;
+        }
         self.create_completion_bound_stream(&binding, messages, tools, measurement, stream)
             .await
     }
@@ -2606,6 +2715,292 @@ mod tests {
         app
     }
 
+    const OLD_CATALOG: &str = "CREATE TABLE provider_model_catalog (
+        provider_instance_id TEXT NOT NULL, auth_account_id TEXT NOT NULL, physical_model TEXT NOT NULL,
+        adapter_id TEXT NOT NULL, adapter_version TEXT NOT NULL, protocol TEXT NOT NULL,
+        source TEXT NOT NULL, observed_at TEXT NOT NULL,
+        PRIMARY KEY(provider_instance_id, auth_account_id, physical_model))";
+    const OLD_MODEL: &str = "INSERT INTO provider_model_catalog VALUES
+        ('direct','account-a','physical-model-alpha','openai-compatible','1','openai_responses',
+        'remote_provider','2026-01-01T00:00:00Z')";
+
+    #[tokio::test]
+    async fn observed_media_uses_bound_account_and_survives_restart() {
+        use crate::config::InputModality::Audio;
+        use crate::memory::ProviderAccountStateStore;
+        use crate::memory::ProviderModelCatalogStore;
+        let database = TempSqliteDb::new().unwrap();
+        let path = database.path().to_str().unwrap();
+        let app = routed_config();
+        let client = RoutedClient::new(&app, "coding".into()).unwrap();
+        let mut binding = client.primary_binding().unwrap();
+        binding.auth_account_id = "account-a".into();
+        let model = binding.physical_model.clone();
+        let inputs = vec![
+            crate::llm::attachment_message(vec![crate::llm::ModelAttachment {
+                name: "clip.wav".into(),
+                media_type: "audio/wav".into(),
+                data_base64: "YQ==".into(),
+            }])
+            .unwrap(),
+        ];
+        let host = crate::model_input::inspect_model_input_messages(&inputs).unwrap();
+        {
+            let old = sqlx::SqlitePool::connect(&format!("sqlite://{path}"))
+                .await
+                .unwrap();
+            sqlx::query(OLD_CATALOG).execute(&old).await.unwrap();
+            sqlx::query(OLD_MODEL).execute(&old).await.unwrap();
+            old.close().await;
+            let db = crate::memory::sqlite::SqliteStore::new(path).await.unwrap();
+            assert_eq!(db.list_provider_model_catalog().await.unwrap().len(), 1);
+            assert_eq!(db.observed_input_modalities(&binding).await.unwrap(), None);
+            sqlx::query("WITH RECURSIVE t(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM t WHERE i<10000)
+              INSERT INTO provider_model_catalog SELECT 'direct','noise-'||i,'physical-model-alpha',
+              'openai-compatible','1','openai_responses','remote_provider','2026-01-01T00:00:00Z',NULL,NULL FROM t")
+                .execute(db.pool()).await.unwrap();
+            let sql = format!("EXPLAIN QUERY PLAN {}", crate::memory::OBSERVED_MEDIA_SQL);
+            let (_, _, _, plan): (i64, i64, i64, String) = sqlx::query_as(&sql)
+                .bind("direct")
+                .bind("account-a")
+                .bind(&model)
+                .bind(&binding.protocol)
+                .bind(&binding.provider_adapter)
+                .bind(&binding.provider_adapter_version)
+                .bind(crate::provider::media_endpoint_hash(&binding.endpoint))
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+            assert!(plan.contains("SEARCH provider_model_catalog USING INDEX sqlite_autoindex_provider_model_catalog") && plan.contains("physical_model=?"),"{plan}");
+            for (account, allowed) in [("account-a", vec![Audio]), ("account-b", vec![])] {
+                db.replace_observed_model_catalog(
+                    "direct",
+                    account,
+                    &binding.provider_adapter,
+                    "1",
+                    &binding.protocol,
+                    "remote_provider",
+                    std::slice::from_ref(&model),
+                    Utc::now(),
+                    &binding.endpoint,
+                    &BTreeMap::from([(
+                        model.clone(),
+                        ProviderModelConfig {
+                            input_modalities: Some(allowed),
+                            ..Default::default()
+                        },
+                    )]),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let db = Arc::new(crate::memory::sqlite::SqliteStore::new(path).await.unwrap());
+        client.attach_provider_account_state_store(db.clone());
+        let counter = client
+            .count_prompt_tokens("media", &inputs, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(counter.tokens >= 16_384);
+        for (account, expected) in [
+            ("account-a", true),
+            ("account-b", false),
+            ("account-a", false),
+        ] {
+            binding.auth_account_id = account.into();
+            client.bind_media_inputs(&mut binding).await.unwrap();
+            let usage = client
+                .bound_model_input_usage(&binding, &inputs, host)
+                .unwrap();
+            assert_eq!(usage.attachment_count, usize::from(expected));
+            let physical = client.protocol_client(&binding).await.unwrap();
+            let body = physical.request_for_model(&model, &inputs, &[]);
+            assert_eq!(
+                body["input"][0]["content"][0]["type"] == "input_audio",
+                expected
+            );
+            if expected {
+                let mut other = binding.clone();
+                other.endpoint.push_str("/other");
+                client.bind_media_inputs(&mut other).await.unwrap();
+                assert_eq!(other.observed_input_modalities, None);
+                db.replace_observed_model_catalog(
+                    "direct",
+                    account,
+                    &binding.provider_adapter,
+                    "1",
+                    &binding.protocol,
+                    "remote_provider",
+                    std::slice::from_ref(&model),
+                    Utc::now(),
+                    &binding.endpoint,
+                    &BTreeMap::from([(
+                        model.clone(),
+                        ProviderModelConfig {
+                            input_modalities: Some(vec![]),
+                            ..Default::default()
+                        },
+                    )]),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let counter = client
+            .count_prompt_tokens("media", &inputs, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(counter.tokens < 1_000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated PostgreSQL test database"]
+    async fn observed_media_postgres() {
+        use crate::config::InputModality::Audio;
+        use crate::memory::{ProviderAccountStateStore, ProviderModelCatalogStore};
+        let url = std::env::var("MORPHZ_TEST_POSTGRES_URL").expect("dedicated PostgreSQL required");
+        let schema = format!(
+            "media_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        );
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let scoped = format!("{url}{sep}options=-csearch_path%3D{schema}%2Cpublic");
+        let old = sqlx::PgPool::connect(&scoped).await.unwrap();
+        sqlx::query(OLD_CATALOG).execute(&old).await.unwrap();
+        sqlx::query(OLD_MODEL).execute(&old).await.unwrap();
+        old.close().await;
+        let db = crate::memory::postgres::PostgresStore::new(&scoped, 4)
+            .await
+            .unwrap();
+        let mut binding = RoutedClient::new(&routed_config(), "coding".into())
+            .unwrap()
+            .primary_binding()
+            .unwrap();
+        binding.auth_account_id = "account-a".into();
+        assert_eq!(db.list_provider_model_catalog().await.unwrap().len(), 1);
+        assert_eq!(db.observed_input_modalities(&binding).await.unwrap(), None);
+        sqlx::query("INSERT INTO provider_model_catalog SELECT 'direct','noise-'||i,'physical-model-alpha',
+            'openai-compatible','1','openai_responses','remote_provider','2026-01-01T00:00:00Z',NULL,NULL FROM generate_series(1,10000) i")
+            .execute(db.pool()).await.unwrap();
+        let model = &binding.physical_model;
+        db.replace_observed_model_catalog(
+            "direct",
+            "account-a",
+            &binding.provider_adapter,
+            &binding.provider_adapter_version,
+            &binding.protocol,
+            "remote_provider",
+            std::slice::from_ref(model),
+            Utc::now(),
+            &binding.endpoint,
+            &BTreeMap::from([(
+                model.clone(),
+                ProviderModelConfig {
+                    input_modalities: Some(vec![Audio]),
+                    ..Default::default()
+                },
+            )]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            db.observed_input_modalities(&binding).await.unwrap(),
+            Some(vec![Audio])
+        );
+        sqlx::query("ANALYZE provider_model_catalog")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let sql = format!(
+            "EXPLAIN (ANALYZE, FORMAT JSON) {}",
+            crate::memory::OBSERVED_MEDIA_SQL
+        );
+        let plan: serde_json::Value = sqlx::query_scalar(&sql)
+            .bind("direct")
+            .bind("account-a")
+            .bind(model)
+            .bind(&binding.protocol)
+            .bind(&binding.provider_adapter)
+            .bind(&binding.provider_adapter_version)
+            .bind(crate::provider::media_endpoint_hash(&binding.endpoint))
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            plan[0]["Plan"]["Index Name"], "provider_model_catalog_pkey",
+            "{plan}"
+        );
+        assert_eq!(plan[0]["Plan"]["Actual Rows"], 1);
+        db.pool().close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn physical_media_admission_matches_wire_across_hot_reload() {
+        use crate::config::InputModality::{Audio, Image};
+        let mut app = routed_config();
+        let alias = app.llm.model.clone();
+        let client = RoutedClient::new(&app, alias.clone()).unwrap();
+        let messages = vec![crate::llm::attachment_message(vec![
+            crate::llm::ModelAttachment {
+                name: "a.wav".into(),
+                media_type: "audio/wav".into(),
+                data_base64: "YWJj".into(),
+            },
+            crate::llm::ModelAttachment {
+                name: "b.jpg".into(),
+                media_type: "image/jpeg".into(),
+                data_base64: "ZA==".into(),
+            },
+        ])
+        .unwrap()];
+        let host = crate::model_input::inspect_model_input_messages(&messages).unwrap();
+        assert_eq!(host.total_bytes, 4);
+        for (inputs, expected) in [(vec![Image], 1), (vec![Image, Audio], 4), (vec![], 0)] {
+            let profile = app
+                .provider_instances
+                .get_mut("direct")
+                .unwrap()
+                .models
+                .get_mut("physical-model-alpha")
+                .unwrap();
+            profile.input_modalities = Some(inputs);
+            profile.max_input_attachments = Some(1);
+            client.replace_provider_catalog(&app).unwrap();
+            let binding = client.primary_binding().unwrap();
+            let usage = client
+                .bound_model_input_usage(&binding, &messages, host)
+                .unwrap();
+            assert_eq!(usage.total_bytes, expected);
+            assert_eq!(
+                crate::model_input::validate_model_input_usage(
+                    usage,
+                    binding.model_input_limits,
+                    "test"
+                )
+                .is_ok(),
+                expected != 4
+            );
+            let physical = client.protocol_client(&binding).await.unwrap();
+            let wire = physical
+                .request_for_model(&binding.physical_model, &messages, &[])
+                .to_string();
+            assert_eq!(wire.contains("YWJj"), expected == 4);
+            assert_eq!(wire.contains("ZA=="), expected != 0);
+        }
+    }
+
     #[tokio::test]
     async fn cached_static_clients_follow_secret_rotation_and_revocation() {
         use crate::secret_store::{HostEnvFileSecretBackend, SecretScopeKind, SecretStore};
@@ -2689,6 +3084,7 @@ mod tests {
             key,
             CachedProtocolClient {
                 credential_revision: Some(secrets.credential_revision() - 1),
+                observed_inputs: None,
                 client: Arc::clone(&first),
             },
         );

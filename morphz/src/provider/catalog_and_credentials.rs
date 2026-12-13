@@ -136,6 +136,7 @@ pub(in crate::provider) fn discovered_model_profile(
     let max_input_attachment_total_bytes =
         positive_usize(row.get("max_input_attachment_total_bytes"));
     ProviderModelConfig {
+        input_modalities: super::media::discovered_modalities(row),
         supported_reasoning_efforts,
         anthropic_thinking: None,
         prompt_cache_strategy: PromptCacheStrategy::Auto,

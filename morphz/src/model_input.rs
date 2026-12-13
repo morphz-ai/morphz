@@ -1023,6 +1023,15 @@ pub fn validate_model_input_usage(
 pub fn inspect_model_input_messages(
     messages: &[Message],
 ) -> Result<ModelInputUsage, ModelInputError> {
+    inspect_selected_model_inputs(messages, |_| true)
+}
+
+/// The host has already accounted for the entire envelope. A physical
+/// provider only receives the supported subset of these media bytes.
+pub(crate) fn inspect_selected_model_inputs(
+    messages: &[Message],
+    include: impl Fn(&ModelAttachment) -> bool,
+) -> Result<ModelInputUsage, ModelInputError> {
     let mut usage = ModelInputUsage::default();
     for message in messages {
         if message.name.as_deref() != Some(MODEL_ATTACHMENT_MESSAGE_NAME) {
@@ -1030,7 +1039,7 @@ pub fn inspect_model_input_messages(
         }
         let attachments: Vec<ModelAttachment> = serde_json::from_str(&message.content)
             .map_err(|error| format!("invalid model input attachment envelope: {error}"))?;
-        for attachment in attachments {
+        for attachment in attachments.iter().filter(|item| include(item)) {
             usage.add(decoded_base64_len(&attachment.data_base64)?)?;
         }
     }

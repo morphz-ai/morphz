@@ -58,6 +58,8 @@ pub const SDK_CONTRACT_VERSION: &str = "1";
 pub struct MorphzSdk {
     pub(super) runtime: MorphzRuntime,
     pub(super) pending_oauth_setups: Arc<RwLock<HashMap<String, PendingOAuthProviderSetup>>>,
+    pending_discovery:
+        Arc<std::sync::Mutex<std::collections::VecDeque<secrets_and_providers::SetupCatalog>>>,
     pub(super) provider_settings_lock: Arc<tokio::sync::Mutex<()>>,
 }
 

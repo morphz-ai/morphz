@@ -2490,7 +2490,10 @@ async fn setup_model_discovery_uses_ephemeral_api_key_without_catalog_state() {
     )
     .await
     .unwrap();
-    assert_eq!(models, ["model-a", "model-b"]);
+    assert_eq!(
+        models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["model-a", "model-b"]
+    );
 }
 
 #[tokio::test]

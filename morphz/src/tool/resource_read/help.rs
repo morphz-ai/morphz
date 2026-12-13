@@ -27,6 +27,7 @@ Choose view and select for the resource:
 - CSV/TSV/XLSX: rows with limit and optional columns [first,last]; XLSX also accepts sheet.
 - Directory or archive: entries. ZIP/TAR: select.entry for an exact member. Use bytes for a small byte window, where supported.
 - Audio/video: auto gives metadata; frames uses at_ms or start_ms+end_ms (up to 6 frames); clip requires start_ms+end_ms (at most 10 seconds); transcript reads existing timed subtitles.
+  For sound only, select an audio track index from metadata with select.track. If the route omits the media, do not infer its contents or retry the same clip.
 
 Pages and columns start at 1; offsets and milliseconds start at 0. Time intervals exclude their end. If more is needed, pass next unchanged; legacy file text uses next_offset. complete applies to the requested view. Support depends on the source and execution node; metadata may list available_views.
 

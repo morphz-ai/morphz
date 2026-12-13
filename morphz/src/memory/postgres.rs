@@ -563,6 +563,10 @@ impl PostgresStore {
                     store.migrate_provider_accounts(),
                 )
                 .await?;
+            store.run_versioned_migration("20261213_01_provider_media", async {
+                sqlx::query("ALTER TABLE provider_model_catalog ADD COLUMN IF NOT EXISTS input_modalities_json TEXT, ADD COLUMN IF NOT EXISTS media_endpoint_hash TEXT").execute(&store.pool).await?;
+                Ok(())
+            }).await?;
             store
                 .run_versioned_migration(
                     "20260901_01_agent_provider_bindings",

@@ -460,6 +460,7 @@ async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_r
                 endpoint: "http://127.0.0.1/synthetic-admission".into(),
                 request_session_id: Some(request.session_id.clone()),
                 capabilities: Vec::new(),
+                observed_input_modalities: None,
                 model_input_limits: Default::default(),
             })
         }
@@ -1780,6 +1781,120 @@ fn prompt_cache_transport_rebases_for_context_commit_but_not_delta_retirement() 
     assert!(prompt_cache_seed_requires_rebase(&seed, &retire_seed));
 }
 
+#[tokio::test]
+async fn media_shape_fences_persisted_and_resident_usage_anchors() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("usage-anchor.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let config = crate::config::OrchestratorConfig::default();
+    let context_engine = Arc::new(
+        ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
+            .with_session_store(Arc::clone(&store) as Arc<dyn crate::memory::SessionStore>),
+    );
+    let orchestrator = Orchestrator::new_test_with_context_engine(
+        Arc::new(InMemoryEventBus::new()),
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        None,
+        Arc::clone(&store) as Arc<dyn crate::memory::ActionGroupStore>,
+        Arc::new(NeverCalledClient),
+        Arc::new(Registry::new()),
+        config,
+        context_engine,
+        Arc::new(TimerEngine::new(Arc::clone(&store) as Arc<dyn TimerStore>)),
+        None,
+    )
+    .unwrap();
+    store
+        .create_agent_bundle(
+            NewAgent {
+                id: "a".into(),
+                title: "Media Agent".into(),
+                root_context_id: "c".into(),
+            },
+            NewCognitiveContext {
+                id: "c".into(),
+                agent_id: "a".into(),
+                title: "Media Context".into(),
+            },
+            NewSession {
+                id: "s".into(),
+                agent_id: "a".into(),
+                context_id: "c".into(),
+                parent_session_id: None,
+                title: "Media Session".into(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+    let payload = json!({"context_id":"c","session_id":"s","model":"m","counter_source":"provider","calibration_shape":123,
+        "attempt_id":"clip","local_base_estimate_tokens":500,"usage":{"input_tokens":530}});
+    store
+        .append(Event::new(
+            "u".into(),
+            "client".into(),
+            "runtime_control".into(),
+            "runtime/model_usage".into(),
+            payload.as_object().unwrap().clone(),
+        ))
+        .await
+        .unwrap();
+    for shape in [Some(456), Some(123), None, Some(456), Some(123)] {
+        let anchor = orchestrator
+            .restore_prompt_usage_anchor("c", "s", "m", "provider", shape)
+            .await
+            .unwrap();
+        assert_eq!(anchor.is_some(), shape == Some(123));
+    }
+    assert_eq!(orchestrator.prompt_usage_anchors.len(), 1);
+
+    let view = orchestrator
+        .context_engine
+        .build_context_encoding("c", "s", &HashSet::new())
+        .await
+        .unwrap();
+    let weights = |len| {
+        let text = |role: &str| Message {
+            role: role.into(),
+            content: "hello".into(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        };
+        let marker = crate::llm::attachment_message(vec![crate::llm::ModelAttachment {
+            media_type: "audio/wav".into(),
+            name: "clip.wav".into(),
+            data_base64: "A".repeat(len),
+        }])
+        .unwrap();
+        let result = attribute_prompt_components(
+            &view,
+            &[text("system"), text("user"), text("tool"), marker],
+            &[],
+            1200,
+        );
+        assert_eq!(
+            result
+                .components
+                .iter()
+                .map(|c| c.estimated_tokens)
+                .sum::<usize>(),
+            1200
+        );
+        result
+            .components
+            .iter()
+            .find(|c| c.kind == "tool_transcript")
+            .unwrap()
+            .weight_units
+    };
+    assert_eq!(weights(4096), weights(512_000));
+    assert!(weights(4096) < 512);
+}
+
 #[test]
 fn durable_usage_anchor_applies_signed_local_prompt_delta() {
     assert_eq!(apply_prompt_estimate_delta(1_000, 1_150, 900), 1_250);
@@ -2652,6 +2767,7 @@ async fn model_usage_is_persisted_without_reasoning_or_public_reply() {
         endpoint: "https://provider.invalid/v1".to_string(),
         request_session_id: Some("session-1".to_string()),
         capabilities: Vec::new(),
+        observed_input_modalities: None,
         model_input_limits: Default::default(),
     };
     let route = vec![("model_binding".to_string(), json!(binding))];

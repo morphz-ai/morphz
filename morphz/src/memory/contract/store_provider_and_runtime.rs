@@ -118,6 +118,17 @@ pub struct ProviderRefreshLeaseRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+// Numeric placeholders work on both stores. Test the very same statement with EXPLAIN.
+pub(crate) const OBSERVED_MEDIA_SQL: &str =
+    "SELECT input_modalities_json FROM provider_model_catalog
+    WHERE provider_instance_id = $1 AND auth_account_id = $2 AND physical_model = $3
+    AND protocol = $4 AND adapter_id = $5 AND adapter_version = $6
+    AND media_endpoint_hash = $7 AND input_modalities_json IS NOT NULL";
+
+pub(crate) fn catalog_within_budget(models: &[String]) -> bool {
+    models.len() <= 4096 && models.iter().all(|id| id.len() <= 512)
+}
+
 /// One physical model observed from a Provider's remote catalog.
 ///
 /// This projection is deliberately separate from the operator-authored
@@ -298,6 +309,35 @@ pub trait ProviderModelCatalogStore: Send + Sync {
         source: &str,
         physical_models: &[String],
         observed_at: DateTime<Utc>,
+    ) -> Result<Vec<ProviderModelCatalogRecord>, Box<dyn std::error::Error + Send + Sync>> {
+        self.replace_observed_model_catalog(
+            provider_instance_id,
+            auth_account_id,
+            adapter_id,
+            adapter_version,
+            protocol,
+            source,
+            physical_models,
+            observed_at,
+            "",
+            &Default::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn replace_observed_model_catalog(
+        &self,
+        provider_instance_id: &str,
+        auth_account_id: &str,
+        adapter_id: &str,
+        adapter_version: &str,
+        protocol: &str,
+        source: &str,
+        physical_models: &[String],
+        observed_at: DateTime<Utc>,
+        endpoint: &str,
+        profiles: &std::collections::BTreeMap<String, crate::config::ProviderModelConfig>,
     ) -> Result<Vec<ProviderModelCatalogRecord>, Box<dyn std::error::Error + Send + Sync>>;
 
     async fn list_provider_model_catalog(
@@ -308,6 +348,12 @@ pub trait ProviderModelCatalogStore: Send + Sync {
 /// Durable authority for multi-account routing and OAuth refresh fencing.
 #[async_trait::async_trait]
 pub trait ProviderAccountStateStore: Send + Sync {
+    /// One authorized, selected physical model. Never enumerate a catalog for inference.
+    async fn observed_input_modalities(
+        &self,
+        binding: &crate::llm::ModelAttemptBinding,
+    ) -> Result<Option<Vec<crate::config::InputModality>>, Box<dyn std::error::Error + Send + Sync>>;
+
     async fn get_provider_account_state(
         &self,
         account_id: &str,

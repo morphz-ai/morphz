@@ -661,6 +661,7 @@ pub(in crate::provider) fn prompt_cache_wire_content_block_kind(block: &Value) -
     match block.get("type").and_then(Value::as_str) {
         Some("input_text") => "input-text",
         Some("input_image") => "input-image",
+        Some("input_audio") => "input-audio",
         Some("input_file") => "input-file",
         Some(_) => "other-content",
         None => "unknown-content",

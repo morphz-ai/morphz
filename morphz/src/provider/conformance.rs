@@ -94,6 +94,7 @@ fn decode_sse_chunks(payload: &[u8], split_at: usize) -> Vec<String> {
 #[test]
 fn openai_chat_uses_the_current_completion_budget_field() {
     let request = build_openai_chat_request(
+        media::InputPolicy::new(ModelProtocol::OpenaiChat, "", "", None),
         "gpt-test",
         Some(4096),
         None,
@@ -137,6 +138,7 @@ fn openai_chat_replays_reasoning_content_on_the_assistant_tool_call_message() {
     ];
 
     let request = build_openai_chat_request(
+        media::InputPolicy::new(ModelProtocol::OpenaiChat, "", "", None),
         "deepseek",
         None,
         None,
@@ -190,6 +192,7 @@ fn openai_responses_replays_the_exact_reasoning_item_before_tool_protocol_items(
     ];
 
     let request = build_openai_responses_request(
+        media::InputPolicy::new(ModelProtocol::OpenaiResponses, "", "", None),
         "gateway-model",
         None,
         None,
@@ -668,6 +671,7 @@ fn anthropic_signed_blocks_survive_stream_and_tool_result_round_trip_in_order() 
         },
     ];
     let request = build_anthropic_request(
+        media::InputPolicy::new(ModelProtocol::AnthropicMessages, "", "", None),
         "claude-test",
         None,
         None,
@@ -732,6 +736,7 @@ fn anthropic_interleaved_text_and_tools_keep_native_order_without_thinking() {
     ];
     validate_anthropic_native_blocks(&messages).unwrap();
     let request = build_anthropic_request(
+        media::InputPolicy::new(ModelProtocol::AnthropicMessages, "", "", None),
         "claude-test",
         None,
         None,
@@ -832,6 +837,7 @@ fn anthropic_explicit_cache_breakpoints_are_bounded_and_off_is_silent() {
         .count();
     assert_eq!(tools_only_message_markers, 3);
     let off = build_anthropic_request(
+        media::InputPolicy::new(ModelProtocol::AnthropicMessages, "", "", None),
         "claude-test",
         None,
         None,
@@ -2401,6 +2407,7 @@ fn gemini_parallel_calls_preserve_native_ids_in_both_directions() {
         tool_calls: None,
     };
     let request = build_gemini_request(
+        media::InputPolicy::new(ModelProtocol::GeminiContent, "", "", None),
         None,
         None,
         &[
@@ -2491,6 +2498,7 @@ fn gemini_replays_native_thought_signature_with_the_exact_function_call_part() {
         tool_result("native-b", 2),
     ];
     let request = build_gemini_request(
+        media::InputPolicy::new(ModelProtocol::GeminiContent, "", "", None),
         None,
         None,
         &messages,
@@ -2578,6 +2586,7 @@ fn gemini_replays_signed_text_and_thought_parts_in_native_order() {
     ];
     validate_gemini_native_parts(&messages).unwrap();
     let request = build_gemini_request(
+        media::InputPolicy::new(ModelProtocol::GeminiContent, "", "", None),
         None,
         None,
         &messages,
@@ -2788,6 +2797,7 @@ fn gemini_never_attaches_a_signature_to_a_modified_function_call() {
         },
     ];
     let request = build_gemini_request(
+        media::InputPolicy::new(ModelProtocol::GeminiContent, "", "", None),
         None,
         None,
         &messages,

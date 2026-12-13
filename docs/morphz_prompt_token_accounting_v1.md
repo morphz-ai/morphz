@@ -167,15 +167,24 @@ predicted_current
 
 这与“只按字节估算整个请求”有本质区别：绝对基线来自 Provider 真值，本地算法只负责测量请求相对锚点增加或减少了多少。
 
+原生媒体只在协议的内容块中计量。估算副本用占位符替换传输用的 Base64，不修改请求正文，
+也不解析工具参数或 Schema 中的同名字段。`read` 返回的 PCM WAV 只需读取有界文件头：
+[Responses](https://developers.openai.com/api/docs/guides/audio-understanding) 估算每秒 10 个上下文 Token；
+[Gemini](https://ai.google.dev/gemini-api/docs/tokens) 每秒约 32 个，Chat 兼容接口暂用同一保守估值。
+未知时长的音频、视频、PDF 和图片按每件 16,384 个 Token 启发式预留，不能视为精确值或上限。
+媒体类型、长度和估值参与校准隔离。以上仅用于上下文压力，不替代 Provider usage，不额外乘计费倍率。
+
 ### 4.2 锚点作用域
 
 锚点按以下维度隔离：
 
 ```text
-Context + Session + model + local counter source
+Context + Session + model + local counter source + calibration shape
 ```
 
 共享 Mind 不代表不同 Session 的请求形状或工具转录完全相同，因此不能跨 Session 共用锚点。
+Runtime 在同一计数器作用域内只保留最近一份持久用量锚点，恢复和复用都核对请求形状。
+不同工具目录或媒体形状不匹配时，保留 Provider 本地估值，不为每个媒体片段扫描历史。
 
 内存缓存用于快速读取；Runtime 重启后，从当前 Context/Session 最近的 `runtime/model_usage` 事件中恢复最新兼容锚点。恢复查询有界，不重放整个 Event History。
 
@@ -216,6 +225,7 @@ component_estimated_tokens
   ÷ complete_request_weight
 ```
 
+原生媒体的临时封装不进入工具转录的文本权重；无法归属到文本的媒体开销留在 wrapper。
 最后一个 wrapper 组件吸收整数除法余数，因此所有组件的估算 Token 之和严格等于本轮 `PromptPressure.estimated_tokens`。
 
 ### 5.2 组件范围

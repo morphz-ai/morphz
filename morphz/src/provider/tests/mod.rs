@@ -12,6 +12,8 @@ pub(super) use axum::{
 };
 pub(super) use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "media.rs"]
+mod media_inputs;
 mod protocol_and_streaming;
 mod wire_and_catalog;
 
@@ -247,7 +249,15 @@ pub(super) fn prepare_incremental_request(
     }
     messages[1].content = serde_json::to_string(&segmented).unwrap();
     (
-        build_openai_responses_request("gpt-5.6-sol", None, None, &messages, &[], wire_mode),
+        build_openai_responses_request(
+            media::InputPolicy::new(ModelProtocol::OpenaiResponses, "", "", None),
+            "gpt-5.6-sol",
+            None,
+            None,
+            &messages,
+            &[],
+            wire_mode,
+        ),
         cohort_key,
     )
 }

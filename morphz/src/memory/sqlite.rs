@@ -1563,6 +1563,18 @@ impl SqliteStore {
 
         sqlx::query(ddl).execute(&pool).await?;
         let mut provider_policy_migration = begin_immediate_sqlite_transaction(&pool).await?;
+        for column in ["input_modalities_json", "media_endpoint_hash"] {
+            let present: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('provider_model_catalog') WHERE name = ?)",
+            ).bind(column).fetch_one(&mut *provider_policy_migration).await?;
+            if present == 0 {
+                sqlx::query(&format!(
+                    "ALTER TABLE provider_model_catalog ADD COLUMN {column} TEXT"
+                ))
+                .execute(&mut *provider_policy_migration)
+                .await?;
+            }
+        }
         let provider_policy_columns =
             sqlx::query("PRAGMA table_info(agent_provider_binding_scopes)")
                 .fetch_all(&mut *provider_policy_migration)

@@ -517,6 +517,15 @@ async fn api_connection_read_and_update_require_operator_credentials() {
 
 #[tokio::test]
 async fn dashboard_provider_setup_atomically_persists_a_complete_catalog() {
+    let api = axum::Router::new().route(
+        "/v1/models",
+        get(|| async {
+            Json(json!({"data":[{"id":"physical-model","input_modalities":["text","audio"]}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
     let tmp = tempfile::tempdir().unwrap();
     let database_path = tmp.path().join("morphz.db");
     let (state, _runtime) = test_state_at_with_config_auth_and_secrets(
@@ -529,6 +538,23 @@ async fn dashboard_provider_setup_atomically_persists_a_complete_catalog() {
     .await;
     let managed_config_path = state.managed_config_path.clone().unwrap();
 
+    let protocol = crate::config::ModelProtocol::OpenaiResponses;
+    let ids = state
+        .sdk
+        .discover_provider_models(protocol, &endpoint, "dashboard-secret-value")
+        .await
+        .unwrap();
+    assert_eq!(ids, ["physical-model"]);
+    assert!(state
+        .sdk
+        .setup_discovery(protocol, &endpoint, "different-key")
+        .is_none());
+    assert!(state
+        .sdk
+        .setup_discovery(protocol, &endpoint, "dashboard-secret-value")
+        .is_some());
+    server.abort();
+
     let response = handle_put_provider_catalog_setup(
         State(Arc::clone(&state)),
         HeaderMap::new(),
@@ -538,7 +564,7 @@ async fn dashboard_provider_setup_atomically_persists_a_complete_catalog() {
             provider: ProviderInstanceConfig {
                 adapter: "openai-compatible".to_string(),
                 protocol: crate::config::ModelProtocol::OpenaiResponses,
-                base_url: "http://localhost:9912/v1".to_string(),
+                base_url: endpoint.clone(),
                 accounts: vec!["dashboard-account".to_string()],
                 ..ProviderInstanceConfig::default()
             },
@@ -607,6 +633,15 @@ async fn dashboard_provider_setup_atomically_persists_a_complete_catalog() {
         ["dashboard/model"]
     );
     assert_eq!(managed.llm.model, "dashboard-model");
+    assert!(state
+        .sdk
+        .setup_discovery(protocol, &endpoint, "dashboard-secret-value")
+        .is_none());
+    let store = crate::memory::sqlite::SqliteStore::new(database_path.to_str().unwrap())
+        .await
+        .unwrap();
+    let modalities:String=sqlx::query_scalar("SELECT input_modalities_json FROM provider_model_catalog WHERE provider_instance_id='dashboard-provider' AND auth_account_id='dashboard-account' AND physical_model='physical-model'").fetch_one(store.pool()).await.unwrap();
+    assert_eq!(modalities, r#"["audio"]"#);
     assert!(!std::fs::read_to_string(&managed_config_path)
         .unwrap()
         .contains("dashboard-secret-value"));
@@ -1382,6 +1417,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
         Query(AuthQuery::default()),
         Json(PutProviderAccountModelsRequest {
             models: vec![ProviderAccountModelSelection {
+                input_modalities: Some(vec![crate::config::InputModality::Audio]),
                 supported_reasoning_efforts: Some(vec![
                     ReasoningEffort::High,
                     ReasoningEffort::XHigh,
@@ -1432,6 +1468,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
         Query(AuthQuery::default()),
         Json(PutProviderAccountModelsRequest {
             models: vec![ProviderAccountModelSelection {
+                input_modalities: None,
                 supported_reasoning_efforts: None,
                 anthropic_thinking: None,
                 prompt_cache_strategy: None,
@@ -1459,6 +1496,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
 
     let managed_before_rejection =
         std::fs::read_to_string(state.managed_config_path.as_deref().unwrap()).unwrap();
+    assert!(managed_before_rejection.contains("input_modalities = [\"audio\"]"));
     let rejected = handle_put_provider_account_models(
         State(Arc::clone(&state)),
         Path("subscription-account".to_string()),
@@ -1485,6 +1523,7 @@ async fn enabled_account_models_remain_visible_without_discovery_cache() {
         Query(AuthQuery::default()),
         Json(PutProviderAccountModelsRequest {
             models: vec![ProviderAccountModelSelection {
+                input_modalities: None,
                 supported_reasoning_efforts: None,
                 anthropic_thinking: None,
                 prompt_cache_strategy: None,
@@ -2489,6 +2528,7 @@ async fn local_provider_setup_discovery_enablement_switch_probe_capacity_and_res
                     "data": [
                         {
                             "id": "model-a",
+                            "input_modalities": ["text", "audio"],
                             "context_window_tokens": 200_000,
                             "max_input_tokens": 190_000,
                             "max_output_tokens": 10_000
@@ -2750,6 +2790,14 @@ async fn local_provider_setup_discovery_enablement_switch_probe_capacity_and_res
         190_000
     );
     assert_eq!(refreshed["health_verified"], true);
+    let mut bound = routed_client.primary_binding().unwrap();
+    crate::llm::Client::bind_media_inputs(routed_client.as_ref(), &mut bound)
+        .await
+        .unwrap();
+    assert_eq!(
+        bound.observed_input_modalities,
+        Some(vec![crate::config::InputModality::Audio])
+    );
 
     let enabled = handle_put_provider_account_models(
         State(Arc::clone(&state)),
@@ -2759,6 +2807,7 @@ async fn local_provider_setup_discovery_enablement_switch_probe_capacity_and_res
         Json(PutProviderAccountModelsRequest {
             models: vec![
                 ProviderAccountModelSelection {
+                    input_modalities: None,
                     supported_reasoning_efforts: None,
                     anthropic_thinking: None,
                     prompt_cache_strategy: None,
@@ -2772,6 +2821,7 @@ async fn local_provider_setup_discovery_enablement_switch_probe_capacity_and_res
                     max_input_attachment_total_bytes: Some(192 * 1024 * 1024),
                 },
                 ProviderAccountModelSelection {
+                    input_modalities: None,
                     supported_reasoning_efforts: None,
                     anthropic_thinking: None,
                     prompt_cache_strategy: None,
@@ -2846,6 +2896,10 @@ async fn local_provider_setup_discovery_enablement_switch_probe_capacity_and_res
         toml::from_str(&std::fs::read_to_string(managed_config_path).unwrap()).unwrap();
     assert_eq!(persisted.llm.provider, None);
     assert_eq!(persisted.llm.model, "model-b");
+    assert_eq!(
+        persisted.provider_instances["local-provider"].models["model-a"].input_modalities,
+        None
+    );
     assert_eq!(
         persisted.provider_instances["local-provider"].models["model-a"].max_input_attachments,
         Some(64)
