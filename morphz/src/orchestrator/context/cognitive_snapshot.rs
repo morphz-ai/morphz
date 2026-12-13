@@ -117,6 +117,18 @@ impl ContextEngine {
         if state.frames.len() + state.relations.len() > MAX_MEMBERS {
             return Err("Cognitive snapshot exceeds member budget".into());
         }
+        let (frames, relations) = Self::describe_mind(&state);
+        let prepared = Prepared {
+            capture,
+            head,
+            frames,
+            relations,
+            protected: state.protected,
+        };
+        Ok(store.commit_cognitive_snapshot(&prepared).await?.receipt)
+    }
+
+    pub(super) fn describe_mind(state: &MindState) -> (Vec<Member>, Vec<Member>) {
         let frames = state
             .frames
             .iter()
@@ -138,13 +150,6 @@ impl ContextEngine {
                 revision: r.created_version,
             })
             .collect();
-        let prepared = Prepared {
-            capture,
-            head,
-            frames,
-            relations,
-            protected: state.protected,
-        };
-        Ok(store.commit_cognitive_snapshot(&prepared).await?.receipt)
+        (frames, relations)
     }
 }

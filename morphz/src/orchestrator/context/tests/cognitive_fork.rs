@@ -340,3 +340,136 @@ async fn tool_snapshot_requires_trusted_scope_and_is_idempotent_per_call() {
         )
         .await;
 }
+
+use crate::orchestrator::context::cognitive_fork::{Execution, InitialContext, Patch, Selection};
+
+#[tokio::test]
+async fn frozen_projection_is_independent_of_later_membership_and_sources() {
+    let (_dir, store, engine) = fixture().await;
+    let scope = authorized_origin(&store).await;
+    message(&store, "one").await;
+    message(&store, "two").await;
+    engine.apply_context_transaction("parent","origin","(context-tx (base-version 0) (derive f (from one) (fact secret-frame)) (create g (fact another)) (relate f supports g))").await.unwrap();
+    let view = ContextViewManifest::context_wide(
+        "parent",
+        1,
+        store.event_tail_checkpoint().await.unwrap().sequence,
+        [],
+        [],
+    );
+    let receipt = engine
+        .capture_cognitive_snapshot(&scope, &view, "freeze")
+        .await
+        .unwrap();
+    let mut plan = InitialContext {
+        snapshot_id: receipt.snapshot_id.clone(),
+        mind: Selection::All { exclude: vec![] },
+        inbox: Selection::Only {
+            include: vec!["two".into(), "one".into()],
+        },
+        patch: Vec::new(),
+    };
+    let (_, a) = engine.project_snapshot(&scope, &plan).await.unwrap();
+    assert_eq!(a.inbox[0].id, "one");
+    assert_eq!(a.mind.frames[0].sources, ["fork_obs_1"]);
+    message(&store, "later").await;
+    engine.apply_context_transaction("parent","origin","(context-tx (base-version 1) (reason update) (retire one) (revise f (fact changed)) (relate g related f))").await.unwrap();
+    for (has_e, has_f) in [(true, true), (true, false), (false, true), (false, false)] {
+        plan.mind = Selection::All {
+            exclude: if has_f { vec![] } else { vec!["f".into()] },
+        };
+        plan.inbox = Selection::Only {
+            include: if has_e { vec!["one".into()] } else { vec![] },
+        };
+        let (_, group) = engine.project_snapshot(&scope, &plan).await.unwrap();
+        assert_eq!(group.inbox.len(), usize::from(has_e));
+        assert_eq!(group.mind.frames.len(), 1 + usize::from(has_f));
+        assert_eq!(group.mind.relations.len(), usize::from(has_f));
+        assert_eq!(group.pruned_edges.len(), usize::from(!has_f));
+        if has_f {
+            assert_eq!(group.mind.frames[0].body, "(fact secret-frame)");
+            assert_eq!(group.mind.frames[0].sources.len(), usize::from(has_e));
+        }
+        let text = serde_json::to_string(&group.mind).unwrap();
+        for secret in ["one", "later", "changed", "origin", "owner"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+    for invalid in [
+        vec!["later".into()],
+        vec!["f".into()],
+        vec!["one".into(), "one".into()],
+    ] {
+        plan.inbox = Selection::Only { include: invalid };
+        assert!(engine.project_snapshot(&scope, &plan).await.is_err());
+    }
+    plan.inbox = Selection::All { exclude: vec![] };
+    sqlx::query(
+        "DELETE FROM cognitive_manifest_members WHERE digest=$1 AND collection=2 AND ordinal=0",
+    )
+    .bind(&receipt.manifest_digest)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(engine.project_snapshot(&scope, &plan).await.is_err());
+}
+
+#[test]
+fn branch_patch_is_ordered_typed_and_all_or_nothing() {
+    use crate::orchestrator::context::cognitive_fork::Projection;
+    let parent = MindState::default();
+    let mut plan: InitialContext = serde_json::from_value(json!({
+    "snapshot_id":"snap","mind":{"base":"only","include":[]},"inbox":{"base":"all"},
+    "patch":[
+        {"op":"add_frame","id":"a","body":"(fact first)"},
+        {"op":"add_frame","id":"b","body":"(fact second)"},
+        {"op":"relate","from":"a","type":"supports","to":"b"},
+        {"op":"replace_frame","id":"a","expected_revision":1,"body":"(fact third)"},
+        {"op":"append_observation","text":"hello"}
+    ]}))
+    .unwrap();
+    let project = |p: &InitialContext| Projection::compile(&parent, &[], p);
+    let valid = project(&plan).unwrap();
+    assert_eq!(valid.mind.frames[0].revision, 2);
+    assert_eq!(valid.mind.frames[0].body, "(fact third)");
+    assert_eq!(valid.mind.relations.len(), 1);
+    assert_eq!(valid.simulated, ["hello"]);
+    assert_eq!(valid.constructed.len(), 2);
+    for illegal in [
+        plan.patch[0].clone(),
+        plan.patch[2].clone(),
+        plan.patch[3].clone(),
+        Patch::AddFrame {
+            id: "c".into(),
+            body: "(a (retire b))".into(),
+        },
+        Patch::Relate {
+            from: "a".into(),
+            relation: "supports".into(),
+            to: "missing".into(),
+        },
+        Patch::RemoveFrame {
+            id: "missing".into(),
+        },
+    ] {
+        plan.patch.push(illegal);
+        assert!(project(&plan).is_err());
+        assert!(parent.frames.is_empty());
+        plan.patch.pop();
+    }
+    plan.patch.push(Patch::Unrelate {
+        from: "a".into(),
+        relation: "supports".into(),
+        to: "b".into(),
+    });
+    assert!(project(&plan).unwrap().mind.relations.is_empty());
+    plan.patch.pop();
+    plan.patch.push(Patch::RemoveFrame { id: "b".into() });
+    assert_eq!(project(&plan).unwrap().pruned_edges.len(), 1);
+    plan.patch.push(plan.patch[1].clone());
+    assert!(project(&plan).is_err());
+    assert!(
+        serde_json::from_value::<Execution>(json!({"profile":"sealed","network":"off"})).is_err()
+    );
+    assert!(serde_json::from_value::<Selection>(json!({"base":"all","include":[]})).is_err());
+}

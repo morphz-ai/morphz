@@ -240,7 +240,7 @@ fn random_handle() -> Result<String, Error> {
     ))
 }
 
-fn manifest_key(
+pub(crate) fn manifest_key(
     head: &ContextStateHead,
     session: &str,
     frames: &[Member],
