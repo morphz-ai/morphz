@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, renameSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
+import development from "../apps/desktop/mac-development.cjs";
 
 export const desktopIdentity = Object.freeze({
   name: "Morphz",
   bundleId: "ai.morphz.desktop",
   helperBundleId: "ai.morphz.desktop.helper",
-  runtimeId: "ai.morphz.runtime",
+  runtimeId: development.runtimeId,
   morphlinkId: "ai.morphz.morphlink",
 });
 

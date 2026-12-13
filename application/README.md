@@ -193,6 +193,10 @@ npm --prefix application run test:runtime-identity
 或旧相邻仓库。可用 `MORPHZ_APP_RUNTIME_BINARY` 显式选择测试二进制；这不会更换正在运行
 的用户 Runtime。本地 SQLite、HTTP 和 Session IO 集成均使用隔离测试数据。
 
+在 Mac 上用开发版 Desktop 操作电脑时，配置好[本机签名与独立助手](../docs/architecture/browser_and_computer_use.md#10-mac-上的连接许可与升级)后，
+每次更新 Runtime 都要在仓库根目录构建 release，再运行 `npm --prefix application run desktop:install-runtime:mac`。
+首次安装后，Desktop 默认启动已验签的独立副本，日常编译不会自动切换正在使用的版本。
+
 Runtime 0.1.3 的 Session IO 是默认可用的正式功能，不需要实验编译或启动开关。
 旧实验参数不再接受，也没有启用／关闭开关。`[session_io]` 仅用于按需注册自定义消息格式，普通使用无需配置。
 

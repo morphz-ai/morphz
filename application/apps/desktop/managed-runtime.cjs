@@ -3,6 +3,11 @@ const { spawn } = require("node:child_process");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { createServer } = require("node:net");
 const { isAbsolute, join, basename, dirname } = require("node:path");
+const {
+  developmentRuntimePath,
+  runtimeId,
+  verifyPinnedSignature,
+} = require("./mac-development.cjs");
 
 const PREFERRED_PORT_START = 48190;
 const PREFERRED_PORT_END = 48210;
@@ -19,8 +24,33 @@ function isRegularExecutableFile(filePath, platform = process.platform) {
   return (info.mode & 0o111) !== 0;
 }
 
-function devRuntimeBinaryCandidates(repoRoot, platform = process.platform) {
+function devRuntimeBinaryCandidates(
+  repoRoot,
+  platform = process.platform,
+  verify = verifyPinnedSignature,
+) {
   if (!repoRoot || !isAbsolute(repoRoot)) return [];
+  // The macOS dev installer opts this checkout into a signed runtime.
+  // An ordinary cargo build must never change which executable is trusted.
+  if (platform === "darwin") {
+    const installed = developmentRuntimePath(repoRoot);
+    try {
+      const info = lstatSync(installed, { throwIfNoEntry: false });
+      if (info) {
+        if (!info.isFile() || !(info.mode & 0o111)) {
+          throw new Error("Expected a regular executable");
+        }
+        verify(installed, runtimeId);
+        return [installed];
+      }
+    } catch (error) {
+      console.warn(
+        "Invalid development Runtime. Run npm run desktop:install-runtime:mac.",
+        error.message,
+      );
+      return [];
+    }
+  }
   const binName = runtimeBinaryName(platform);
   const candidates = [
     { path: join(repoRoot, "target", "release", binName), priority: 0 },

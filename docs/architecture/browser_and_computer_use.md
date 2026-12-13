@@ -382,6 +382,13 @@ mini M4 是跨设备操作的控制端。未测试四台不同被控电脑同时
   `~/Library/Application Support/Morphz/Development/local-codesign.sha1`。该文件只存公开指纹，不存私钥。
   独立辅助应用和 Desktop 打包在默认或 `auto` 模式下优先用该指纹。指纹错误或密钥不可用时构建失败，
   避免用临时签名覆盖已授权版本。未配置指纹的开发机仍可使用原有签名选择逻辑。
+- 在已配置开发证书和独立助手的 Mac 上，更新本地开发版 Desktop 的 Runtime 时，先编译
+  `target/release/morphz`，再从仓库根目录运行 `npm --prefix application run desktop:install-runtime:mac`。
+  安装器核对助手签名，给本次 Cargo 构建的副本签名并验签，通过后才替换
+  `.morphz/desktop-runtime/morphz`。已用同一证书签名的 Runtime 可直接安装。运行中的任务不切换版本。
+  开发版 Desktop 下次正常启动时优先用这份副本，此后每次更新都要重新运行安装命令。
+  普通编译和 `cargo clean` 不会覆盖它。副本验签失败时停止自动选择，修复后重新安装。
+  显式的 `MORPHZ_APP_RUNTIME_BINARY` 和正式应用内置的 Runtime 仍有更高优先级。
 - 对外分发时用 `MORPHZ_CODESIGN_IDENTITY` 显式指定同一团队的 Developer ID Application 身份，覆盖本地开发设置。
   升级验收需双向检查新旧应用的签名要求，再用新版本的 `--check` 和一次真实操作验证权限。
 

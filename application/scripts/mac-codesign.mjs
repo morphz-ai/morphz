@@ -1,26 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import development from "../apps/desktop/mac-development.cjs";
+
+const { localSigningPin } = development;
 
 export const LOCAL_DEV_CERT_NAME = "Morphz Local Dev";
-
-// A self-signed development leaf need not be a system trust root. It may
-// be absent from 'security find-identity -v'. Give codesign the exact
-// Keychain fingerprint and let signing fail if that key is unavailable.
-function localSigningPin() {
-  if (process.platform !== "darwin") return undefined;
-  const file = join(
-    homedir(),
-    "Library/Application Support/Morphz/Development/local-codesign.sha1",
-  );
-  try {
-    return readFileSync(file, "utf8");
-  } catch (error) {
-    if (error.code === "ENOENT") return undefined;
-    throw error;
-  }
-}
 
 /**
  * Parses `security find-identity -v -p codesigning` output into display names.

@@ -81,6 +81,7 @@
     "start": "node dist/service/apps/service/src/main.js",
     "desktop": "node scripts/desktop.mjs",
     "desktop:dev": "node scripts/desktop-dev.mjs",
+    "desktop:install-runtime:mac": "node scripts/install-desktop-runtime-mac.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:cognitive-input-old-reader": "node --import tsx --test scripts/cognitive-input-old-reader-smoke.ts",
     "test:e2e": "npm run build && playwright test",

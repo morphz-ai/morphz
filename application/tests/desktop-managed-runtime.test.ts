@@ -20,6 +20,9 @@ import test from "node:test";
 const require = createRequire(import.meta.url);
 const { runtimeBinaryPath } = require("../scripts/runtime-path.mjs");
 const {
+  installDesktopRuntime,
+} = require("../scripts/install-desktop-runtime-mac.mjs");
+const {
   ManagedRuntimeManager,
   resolveRuntimeBinary,
   devRuntimeBinaryCandidates,
@@ -246,6 +249,71 @@ test("ManagedRuntimeManager upgrades v1 single-token config in place to v2 trust
     await manager.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Mac development installs a verified copy which survives Cargo rebuilds and failed updates", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-mac-install-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const release = join(root, "target", "release");
+  const source = join(release, "morphz");
+  const helper = join(root, "Applications", "Morphz Computer Use.app");
+  const installed = join(root, ".morphz", "desktop-runtime", "morphz");
+  mkdirSync(release, { recursive: true });
+  writeFileSync(source, "cargo", { mode: 0o755 });
+  const config = { identity: "A".repeat(40), source: "local-pin" };
+  const verify = (file: string, role: string, pin = config.identity) => {
+    assert.equal(pin, config.identity);
+    if (file === helper) {
+      assert.equal(role, "ai.morphz.computer-use");
+      return;
+    }
+    assert.equal(role, "ai.morphz.runtime");
+    if (readFileSync(file, "utf8") !== "signed") throw new Error("wrong leaf");
+  };
+  const sign = (file: string) => {
+    assert.notEqual(file, source);
+    assert.notEqual(file, installed);
+    writeFileSync(file, "signed");
+  };
+  const options = { root, home: root, config, verify, sign };
+  assert.equal(installDesktopRuntime(options), installed);
+  assert.equal(readFileSync(source, "utf8"), "cargo");
+  writeFileSync(source, "newer ad hoc build");
+  assert.deepEqual(devRuntimeBinaryCandidates(root, "darwin", verify), [installed]);
+  assert.deepEqual(devRuntimeBinaryCandidates(root, "linux", verify), [source]);
+  assert.equal(
+    resolveRuntimeBinary({
+      env: { MORPHZ_APP_RUNTIME_BINARY: source },
+      binaryCandidates: devRuntimeBinaryCandidates(root, "darwin", verify),
+    }),
+    source,
+  );
+
+  assert.throws(
+    () => installDesktopRuntime({ ...options, config: { source: "default" } }),
+    /pinned/,
+  );
+  assert.throws(
+    () =>
+      installDesktopRuntime({
+        ...options,
+        verify: () => {
+          throw new Error("wrong helper");
+        },
+      }),
+    /wrong helper/,
+  );
+  assert.throws(
+    () => installDesktopRuntime({ ...options, sign: () => {} }),
+    /wrong leaf/,
+  );
+  assert.equal(readFileSync(installed, "utf8"), "signed");
+  writeFileSync(source, "signed");
+  installDesktopRuntime({ ...options, sign: () => assert.fail("already signed") });
+  writeFileSync(installed, "untrusted");
+  const warning = t.mock.method(console, "warn", () => {});
+  assert.deepEqual(devRuntimeBinaryCandidates(root, "darwin", verify), []);
+  assert.equal(warning.mock.callCount(), 1);
 });
 
 test("devRuntimeBinaryCandidates prefers newest executable between release and debug with tie-break to release", () => {
