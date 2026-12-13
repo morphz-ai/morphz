@@ -203,7 +203,10 @@ impl SessionDirectoryStore for SqliteStore {
             r#"INSERT INTO session_principal_bindings
                (session_id, principal_id, bound_at, unbound_at)
                VALUES (?, ?, ?, NULL)
-               ON CONFLICT(session_id, principal_id) DO UPDATE SET unbound_at = NULL"#,
+               ON CONFLICT(session_id, principal_id) DO UPDATE SET
+                 bound_at = CASE WHEN session_principal_bindings.unbound_at IS NULL
+                                 THEN session_principal_bindings.bound_at ELSE excluded.bound_at END,
+                 unbound_at = NULL"#,
         )
         .bind(session_id)
         .bind(principal_id)
@@ -235,7 +238,7 @@ impl SessionDirectoryStore for SqliteStore {
                    SELECT 1 FROM session_principal_bindings AS active
                    WHERE active.session_id = s.id AND active.unbound_at IS NULL
                  )
-               ON CONFLICT(session_id, principal_id) DO UPDATE SET unbound_at = NULL
+               ON CONFLICT(session_id, principal_id) DO UPDATE SET bound_at = excluded.bound_at, unbound_at = NULL
                WHERE session_principal_bindings.unbound_at IS NOT NULL"#,
         )
         .bind(principal_id)

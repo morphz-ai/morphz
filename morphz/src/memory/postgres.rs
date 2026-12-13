@@ -304,6 +304,12 @@ impl PostgresStore {
                 .await?;
             store
                 .run_versioned_migration(
+                    "20261214_01_cognitive_snapshots",
+                    store.migrate_cognitive_snapshots(),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
                     "20260720_02_cognitive_clock",
                     store.migrate_cognitive_clock(),
                 )
@@ -1423,10 +1429,23 @@ impl PostgresStore {
         Ok(())
     }
 
-    async fn migrate_recall_outbox_attention_projection(&self) -> Result<(), StoreError> {
-        for statement in [
+    async fn migrate_cognitive_snapshots(&self) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_pg_events_mind_tail
              ON events(context_id, sequence) WHERE topic = 'chat/context_tx_committed'",
+        )
+        .execute(&mut *tx)
+        .await?;
+        for statement in crate::memory::cognitive_snapshot::SCHEMA {
+            sqlx::query(statement).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn migrate_recall_outbox_attention_projection(&self) -> Result<(), StoreError> {
+        for statement in [
             r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_topic_time
                ON events(context_id, topic, timestamp, sequence)"#,
             r#"CREATE TABLE IF NOT EXISTS recall_projection_outbox (

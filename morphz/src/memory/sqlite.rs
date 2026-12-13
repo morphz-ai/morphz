@@ -2136,6 +2136,14 @@ impl SqliteStore {
             }
         }
         migrate_bounded_read_model(&pool).await?;
+        if !sqlite_migration_applied(&pool, "20261214_01_cognitive_snapshots").await? {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for statement in crate::memory::cognitive_snapshot::SCHEMA {
+                sqlx::query(statement).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            mark_sqlite_migration(&pool, "20261214_01_cognitive_snapshots").await?;
+        }
         if !objective_columns
             .iter()
             .any(|row| row.get::<String, _>("name") == "status_reason")

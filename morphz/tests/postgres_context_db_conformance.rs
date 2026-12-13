@@ -924,6 +924,122 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
 }
 
 #[tokio::test]
+async fn postgres_cognitive_snapshot_fences_late_commits_and_reuses_directory(
+) -> Result<(), TestError> {
+    use morphz::memory::{
+        cognitive_snapshot::{Collection, Directory, Scope},
+        NewPrincipal,
+    };
+    use morphz::orchestrator::context::{ContextEngine, ContextViewManifest};
+    let Ok(url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    let (admin, schema, scoped) = isolated_database_url(&url, "cognitive_fork").await?;
+    let store = Arc::new(PostgresStore::new(&scoped, 6).await?);
+    create_bundle(&store, "agent", "parent", "origin").await;
+    store
+        .ensure_principal(NewPrincipal {
+            id: "owner".into(),
+            provider_id: "test".into(),
+            assurance: "test".into(),
+            display_name: None,
+        })
+        .await?;
+    store.bind_session_principal("origin", "owner").await?;
+    let scope = Scope {
+        principal_id: "owner".into(),
+        session_id: "origin".into(),
+        context_id: "parent".into(),
+    };
+    let engine = ContextEngine::new(store.clone(), Default::default())
+        .with_session_store(store.clone())
+        .with_context_store(store.clone())
+        .with_session_projection_store(store.clone())
+        .with_recall_projection_store(store.clone());
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            "(context-tx (base-version 0) (create f (fact initial)))",
+        )
+        .await?;
+    let mut delayed = store.pool().begin().await?;
+    let seq:i64=sqlx::query_scalar("INSERT INTO events(id,timestamp,actor,type,topic,context_id,session_id,payload)
+        VALUES ('low',$1,'User','user_message','chat/user_message','parent','origin',$2) RETURNING sequence")
+        .bind(chrono::Utc::now().to_rfc3339()).bind(json!({"context_id":"parent","session_id":"origin","text":"late"}))
+        .fetch_one(&mut *delayed).await?;
+    sqlx::query(
+        "INSERT INTO session_projections(event_id,context_id,session_id,event_sequence)
+       VALUES ('low','parent','origin',$1)",
+    )
+    .bind(seq)
+    .execute(&mut *delayed)
+    .await?;
+    store
+        .append(Event::new(
+            "high".into(),
+            "User".into(),
+            morphz::event::TYPE_USER_MESSAGE.into(),
+            "chat/user_message".into(),
+            json!({"context_id":"parent","session_id":"origin","text":"seen"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ))
+        .await?;
+    let root = store
+        .read_context_encoding_state_snapshot("parent", &["origin".to_string()], false, None)
+        .await?;
+    assert!(root.event_sequence_upper_bound > seq as u64);
+    let mut view =
+        ContextViewManifest::context_wide("parent", 1, root.event_sequence_upper_bound, [], []);
+    view.event_visibility_snapshot = root.event_visibility_snapshot;
+    let first = engine
+        .capture_cognitive_snapshot(&scope, &view, "capture")
+        .await?;
+    delayed.commit().await?;
+    assert_eq!(
+        engine
+            .capture_cognitive_snapshot(&scope, &view, "capture")
+            .await?,
+        first
+    );
+    assert!(engine
+        .capture_cognitive_snapshot(&scope, &view, "stale")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("VIEW_CHANGED"));
+    let page = store
+        .list_cognitive_snapshot(
+            &scope,
+            &Directory {
+                snapshot_id: first.snapshot_id.clone(),
+                collection: Collection::Inbox,
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .await?;
+    assert_eq!(page.items.len(), 1);
+    assert!(
+        matches!(&page.items[0],morphz::memory::cognitive_snapshot::Member::Observation{id,..} if id=="high")
+    );
+    store
+        .release_cognitive_snapshot(&scope, &first.snapshot_id)
+        .await?;
+    assert!(store
+        .read_cognitive_snapshot(&scope, &first.snapshot_id)
+        .await
+        .is_err());
+    store.pool().close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_restartable_when_configured(
 ) -> Result<(), TestError> {
     let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {

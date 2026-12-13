@@ -3221,8 +3221,9 @@ impl Orchestrator {
                                                                                     &execution_arguments,
                                                                                 )
                                                                                 .await,
-                                                                            None => crate::tool::CURRENT_CALLING_MODEL
-                                                                                .scope(calling_model, tool.execute_result(&execution_arguments))
+                                                                            None => crate::tool::CURRENT_LOGICAL_CALL_ID
+                                                                                .scope(call.id.clone(), crate::tool::CURRENT_CALLING_MODEL
+                                                                                    .scope(calling_model, tool.execute_result(&execution_arguments)))
                                                                                 .await,
                                                                         },
                                                                         None => Err(format!(

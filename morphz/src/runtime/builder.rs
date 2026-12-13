@@ -1151,6 +1151,9 @@ pub(in crate::runtime) fn register_default_tools(dependencies: DefaultToolDepend
     } = dependencies;
     if config.orchestrator.context_transactions_enabled {
         registry.register(Arc::new(ContextTxTool::new(Arc::clone(context_engine))));
+        registry.register(Arc::new(crate::context_tools::ContextSnapshotTool(
+            Arc::clone(context_engine),
+        )));
     }
     registry.register(Arc::new(crate::steering::SteerTool {
         context: Arc::clone(context_engine),

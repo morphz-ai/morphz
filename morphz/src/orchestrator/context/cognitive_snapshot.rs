@@ -64,3 +64,87 @@ impl ContextEngine {
         Ok(state)
     }
 }
+
+use crate::memory::cognitive_snapshot::{Capture, Member, Prepared, Receipt, Scope, MAX_MEMBERS};
+
+impl ContextEngine {
+    pub(crate) fn snapshot_store(&self) -> Result<&dyn ContextStore, DynError> {
+        self.context_store
+            .as_deref()
+            .ok_or_else(|| "ContextStore required".into())
+    }
+
+    /// Engine callers supply the authenticated Session route and the View
+    /// which produced this command. Neither may come from tool arguments.
+    pub async fn capture_cognitive_snapshot(
+        &self,
+        scope: &Scope,
+        view: &ContextViewManifest,
+        command: &str,
+    ) -> Result<Receipt, DynError> {
+        self.capture_at_invocation(scope, view, command, None).await
+    }
+
+    pub(crate) async fn capture_at_invocation(
+        &self,
+        scope: &Scope,
+        view: &ContextViewManifest,
+        command: &str,
+        invoking_event: Option<String>,
+    ) -> Result<Receipt, DynError> {
+        view.validate_for_context(&scope.context_id)?;
+        let store = self
+            .context_store
+            .as_deref()
+            .ok_or("ContextStore required")?;
+        let capture = Capture {
+            scope: scope.clone(),
+            expected_mind_version: view.mind_version,
+            through: view.event_sequence_upper_bound,
+            event_visibility: view.event_visibility_snapshot.clone(),
+            visibility_fingerprint: view.visibility_fingerprint.clone(),
+            command: command.to_owned(),
+            invoking_event,
+        };
+        if let Some(existing) = store.existing_cognitive_capture(&capture).await? {
+            return Ok(existing);
+        }
+        let head = store.cognitive_capture_head(scope).await?;
+        if head.revision != view.mind_version {
+            return Err("VIEW_CHANGED".into());
+        }
+        let state = self.resolve_captured_mind(&head, capture.through).await?;
+        if state.frames.len() + state.relations.len() > MAX_MEMBERS {
+            return Err("Cognitive snapshot exceeds member budget".into());
+        }
+        let frames = state
+            .frames
+            .iter()
+            .map(|f| Member::Frame {
+                id: f.id.clone(),
+                revision: f.revision,
+                retired: state.retired.contains(&f.id),
+                retiring: state.retiring.contains_key(&f.id),
+                protected: state.protected.contains(&f.id),
+            })
+            .collect();
+        let relations = state
+            .relations
+            .iter()
+            .map(|r| Member::Relation {
+                from: r.subject.clone(),
+                relation: r.relation.clone(),
+                to: r.object.clone(),
+                revision: r.created_version,
+            })
+            .collect();
+        let prepared = Prepared {
+            capture,
+            head,
+            frames,
+            relations,
+            protected: state.protected,
+        };
+        Ok(store.commit_cognitive_snapshot(&prepared).await?.receipt)
+    }
+}

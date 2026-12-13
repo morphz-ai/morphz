@@ -3229,6 +3229,54 @@ impl CountingContextStore {
 
 #[async_trait::async_trait]
 impl crate::memory::ContextStore for CountingContextStore {
+    async fn cognitive_capture_head(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.cognitive_capture_head(scope).await
+    }
+    async fn commit_cognitive_snapshot(
+        &self,
+        prepared: &crate::memory::cognitive_snapshot::Prepared,
+    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.commit_cognitive_snapshot(prepared).await
+    }
+    async fn read_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        id: &str,
+    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.read_cognitive_snapshot(scope, id).await
+    }
+    async fn list_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        page: &crate::memory::cognitive_snapshot::Directory,
+    ) -> Result<crate::memory::cognitive_snapshot::Page, Box<dyn std::error::Error + Send + Sync>>
+    {
+        self.inner.list_cognitive_snapshot(scope, page).await
+    }
+    async fn release_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.inner.release_cognitive_snapshot(scope, id).await
+    }
+
+    async fn existing_cognitive_capture(
+        &self,
+        capture: &crate::memory::cognitive_snapshot::Capture,
+    ) -> Result<
+        Option<crate::memory::cognitive_snapshot::Receipt>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        self.inner.existing_cognitive_capture(capture).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,

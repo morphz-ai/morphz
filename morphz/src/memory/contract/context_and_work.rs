@@ -617,6 +617,38 @@ pub struct ContextStateSummary {
 /// and frozen A/B test boundaries.
 #[async_trait::async_trait]
 pub trait ContextStore: Send + Sync {
+    async fn cognitive_capture_head(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+    ) -> Result<crate::context_store::ContextStateHead, Box<dyn std::error::Error + Send + Sync>>;
+    async fn commit_cognitive_snapshot(
+        &self,
+        prepared: &crate::memory::cognitive_snapshot::Prepared,
+    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>;
+    async fn read_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        id: &str,
+    ) -> Result<crate::memory::cognitive_snapshot::Snapshot, Box<dyn std::error::Error + Send + Sync>>;
+    async fn list_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        page: &crate::memory::cognitive_snapshot::Directory,
+    ) -> Result<crate::memory::cognitive_snapshot::Page, Box<dyn std::error::Error + Send + Sync>>;
+    async fn release_cognitive_snapshot(
+        &self,
+        scope: &crate::memory::cognitive_snapshot::Scope,
+        id: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    async fn existing_cognitive_capture(
+        &self,
+        capture: &crate::memory::cognitive_snapshot::Capture,
+    ) -> Result<
+        Option<crate::memory::cognitive_snapshot::Receipt>,
+        Box<dyn std::error::Error + Send + Sync>,
+    >;
+
     async fn get_context_state(
         &self,
         context_id: &str,
