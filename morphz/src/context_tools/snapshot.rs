@@ -8,6 +8,8 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
+    Capabilities {},
+    Help {},
     Audit {
         delegation_id: String,
         collection: crate::memory::cognitive_branch::AuditKind,
@@ -56,10 +58,10 @@ impl Tool for ContextSnapshotTool {
         ToolDefinition {
             name: self.name().into(),
             description:
-                "Pin current_session for delegation; list selectable IDs or release the snapshot."
+                "Pin current_session for delegate, list IDs, audit or release. Use help for examples."
                     .into(),
             parameters: json!({"type":"object","required":["op"],"additionalProperties":false,"properties":{
-                "op":{"type":"string","enum":["capture","list","release","audit"]},
+                "op":{"type":"string","enum":["capture","list","release","audit","capabilities","help"]},
                 "delegation_id":{"type":"string"},
                 "scope":{"type":"string","enum":["current_session"]},
                 "snapshot_id":{"type":"string"},
@@ -84,6 +86,38 @@ impl Tool for ContextSnapshotTool {
         crate::memory::cognitive_branch::reject_external(&[&scope.context_id, &scope.session_id])?;
         view.validate_for_context(&scope.context_id)?;
         match op {
+            Operation::Capabilities {} | Operation::Help {} => {
+                // Probe the authenticated store, not the client version. A
+                // capability describes the protocol; it never grants a project.
+                self.0
+                    .snapshot_store()?
+                    .cognitive_capture_head(&scope)
+                    .await?;
+                let mut result = json!({
+                    "protocol":"cognitive_fork/v1",
+                    "profiles":{
+                        "normal":{"shared":true},
+                        "sealed":{"external_input":false},
+                        "independent":{"node":"yao_offline_v1","network":["off","pinned"],
+                        "requires":"authorized workspace_ref","processes":false}
+                    },
+                    "snapshot":{"scope":"current_session","page":100,"max_members":crate::memory::cognitive_snapshot::MAX_MEMBERS},
+                    "max_patch":256
+                });
+                if matches!(op, Operation::Help {}) {
+                    result["capture"] = json!({"op":"capture","scope":"current_session"});
+                    result["list"] = json!({"op":"list","snapshot_id":"<id>","collection":"mind"});
+                    result["delegate"] = json!({"task":"<task>","execution":{"profile":"sealed"},
+                        "initial_context":{"snapshot_id":"<id>","mind":{"base":"all","exclude":[]},
+                        "inbox":{"base":"only","include":[]},"patch":[]}});
+                    result["rules"]=json!("Use mind and inbox independently. all optionally excludes IDs, only requires include. Keep original order. Do not mix with context_scope. Unsupported inputs fail. Query audit by delegation_id.");
+                    result["ordered_patch"] = json!({"add_frame":["id","body"],"replace_frame":["id","expected_revision","body"],
+                        "remove_frame":["id"],"relate":["from","type","to"],"unrelate":["from","type","to"],"append_observation":["text"]});
+                    result["patch_example"] =
+                        json!({"op":"add_frame","id":"note","body":"(fact example)"});
+                }
+                Ok(result.to_string())
+            }
             Operation::Audit {
                 delegation_id,
                 collection,

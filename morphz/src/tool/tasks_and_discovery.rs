@@ -699,7 +699,12 @@ impl Tool for DelegateTool {
                     .try_with(Clone::clone)?
                     .ok_or("Missing delegation View")?;
                 let snap = engine
-                    .capture_at_invocation(&scope, &view, &suffix, Some(format!("call_{attempt}")))
+                    .capture_at_invocation(
+                        &scope,
+                        &view,
+                        &format!("implicit:{suffix}"),
+                        Some(format!("call_{attempt}")),
+                    )
                     .await?;
                 let select = |all| {
                     if all {

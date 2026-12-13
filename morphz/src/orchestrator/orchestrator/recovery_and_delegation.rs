@@ -1826,7 +1826,11 @@ impl Orchestrator {
             let commission = self
                 .context_engine
                 .prepare_branch(DelegatePlan {
-                    parent_root: parent_thread.as_ref().map(|t| t.root_turn_id.clone()),
+                    parent_route: crate::memory::cognitive_branch::ParentFence {
+                        thread: required_payload_str(event, "thread_id")?.to_owned(),
+                        root: required_payload_str(event, "root_turn_id")?.to_owned(),
+                        activation: required_payload_str(event, "activation_id")?.to_owned(),
+                    },
                     scope,
                     context: spec.initial_context.ok_or("Missing cognitive selection")?,
                     execution: spec.execution,

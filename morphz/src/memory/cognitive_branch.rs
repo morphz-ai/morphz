@@ -60,6 +60,13 @@ pub struct DelegationSeed {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct ParentFence {
+    pub root: String,
+    pub thread: String,
+    pub activation: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct Commission {
     pub(crate) pinned: Snapshot,
     pub(crate) base: MindState,
@@ -77,7 +84,7 @@ pub struct Commission {
     pub(crate) mode: String,
     pub(crate) command: String,
     pub(crate) active_limit: usize,
-    pub(crate) parent_root: Option<String>,
+    pub(crate) parent_route: ParentFence,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -220,6 +227,8 @@ pub struct BranchReceipt {
     pub selected_mind: usize,
     pub selected_inbox: usize,
     pub specification_digest: String,
+    /// Commit to the selected policy and immutable project, never a host path.
+    pub environment_digest: String,
     pub pruned_relations: usize,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
@@ -316,6 +325,7 @@ impl Commission {
                 ),
             )?,
             task_digest: hash(b"branch-task-v1", &self.task)?,
+            environment_digest: hash(b"branch-environment-v1", &self.execution)?,
             specification_digest: hash(
                 b"branch-spec-v1",
                 &(&self.plan, &self.execution, &self.mode, &self.success_when),
@@ -1057,10 +1067,32 @@ macro_rules! backend {
                     parent,
                     &receipt.snapshot_id,
                     ctx,
+                    &request.command,
                 )
                 .await?;
                 if pinned != request.pinned {
                     return Err("Stale cognitive snapshot".into());
+                }
+                // Preparing immutable material can take longer than a control
+                // transition. Fence this original call in the handoff transaction.
+                // Detached work can outlast a successfully completed caller.
+                {
+                    let route = &request.parent_route;
+                    let current = sqlx::query(&format!(
+                        "SELECT t.id FROM threads t JOIN thread_activations a
+                         ON a.root_turn_id=t.root_turn_id AND a.generation=t.generation
+                         AND a.agent_id=t.agent_id AND a.context_id=t.context_id AND a.session_id=t.session_id
+                         WHERE t.id=$1 AND a.id=$2 AND t.root_turn_id=$3 AND t.agent_id=$4
+                         AND t.context_id=$5 AND t.session_id=$6 AND t.control_state='active'
+                         AND (t.status='open' OR (t.status='completed' AND $7='detached'))
+                         AND a.status IN ('running','completed')
+                         AND (a.initiating_principal_id IS NULL OR a.initiating_principal_id=$8){}", $lock))
+                        .bind(&route.thread).bind(&route.activation).bind(&route.root).bind(agent)
+                        .bind(&parent.context_id).bind(&parent.session_id).bind(&request.mode).bind(principal)
+                        .fetch_optional(&mut *tx).await?;
+                    if current.is_none() {
+                        return Err("Stale cognitive delegation route".into());
+                    }
                 }
                 let active = sqlx::query_scalar::<_, i64>(
                     "SELECT count(*) FROM (SELECT id FROM delegations
@@ -1225,7 +1257,7 @@ macro_rules! backend {
                 let mut audit=Event::new(format!("fork_receipt_{}",request.command),"System-Delegation".into(),
                     "runtime_control".into(),"runtime/cognitive_branch_committed".into(),
                     json!({"context_id":parent.context_id,"session_id":parent.session_id,
-                       "root_turn_id":request.parent_root,"child_context_id":ctx,"child_session_id":sid,
+                       "root_turn_id":request.parent_route.root,"child_context_id":ctx,"child_session_id":sid,
                        "child_root":start_id,"delegation_id":receipt.delegation_id,
                        "source_event_id":format!("delegate_request_{}",request.command),"receipt":receipt,
                        "snapshot_id":receipt.snapshot_id,"status":"committed"}).as_object().unwrap().clone());

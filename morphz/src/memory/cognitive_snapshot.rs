@@ -427,7 +427,7 @@ macro_rules! backend {
                 Ok(())
             }
 
-            pub(crate) async fn pin_branch(tx:&mut Tx<'_>,scope:&Scope,id:&str,ctx:&str)->Result<Snapshot,Error>{
+            pub(crate) async fn pin_branch(tx:&mut Tx<'_>,scope:&Scope,id:&str,ctx:&str,command:&str)->Result<Snapshot,Error>{
                 let (_,bound_at,_,_)=authority(tx,scope,true).await?;
                 serialize(tx,&scope.session_id).await?;
                 let snapshot=authorized(tx,scope,id,None).await?.ok_or("Cognitive snapshot unavailable")?;
@@ -437,6 +437,13 @@ macro_rules! backend {
                     .bind(format!("branch:{ctx}")).bind(id).bind(&snapshot.receipt.manifest_digest)
                     .execute(&mut **tx).await?;
                 if pin.rows_affected()!=1{return Err("Snapshot retention lost".into());}
+                // Only delegate's private capture has this command key. Transfer
+                // its pin in the same transaction; never close an explicit handle.
+                let key=hash(b"snapshot-command-v1", &(scope,format!("implicit:{command}")))?;
+                if sqlx::query("UPDATE cognitive_snapshots SET released=1 WHERE id=$1 AND command_key=$2 AND released=0")
+                    .bind(id).bind(key).execute(&mut **tx).await?.rows_affected()==1 {
+                    unpin(tx,&scope.session_id,id).await?;
+                }
                 Ok(snapshot)
             }
 

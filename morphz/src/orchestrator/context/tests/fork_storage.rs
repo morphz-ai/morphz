@@ -450,6 +450,16 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     })
     .await?;
     db.bind_session_principal("pg-parent", "owner").await?;
+    for sql in [
+        super::cognitive_fork::PARENT_THREAD,
+        super::cognitive_fork::PARENT_ACT,
+    ] {
+        sqlx::query(sql)
+            .bind("source")
+            .bind("pg-parent")
+            .execute(db.pool())
+            .await?;
+    }
     db.append(Event::new(
         "pg-observation".into(),
         "User".into(),
@@ -490,7 +500,7 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     };
     let request = engine
         .prepare_branch(DelegatePlan {
-            parent_root: None,
+            parent_route: super::cognitive_fork::parent_fence(),
             scope,
             context,
             execution: Execution::Sealed {},
@@ -696,6 +706,40 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
     let count = |sql: &'static str| sqlx::query_scalar::<_, i64>(sql).fetch_one(store.pool());
     let directory = count("SELECT sum(length(descriptor)) FROM cognitive_manifest_members").await?;
     eprintln!("fork input_bytes={} capture_us={capture_us} repeat_us={repeat_us} directory_bytes={directory}",input.len());
+    // Collect log traffic only in a dedicated single-writer benchmark.
+    // Checkpoint samples change I/O timing; keep them out of normal timing runs.
+    let sample_log = extended && std::env::var("MORPHZ_FORK_LOG_PROBE").as_deref() == Ok("1");
+    let checkpoint = || {
+        sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(RESTART)")
+            .fetch_one(store.pool())
+    };
+    let mut log_frames = 0;
+    if sample_log {
+        assert_eq!(checkpoint().await?.0, 0);
+        let mut samples = Vec::new();
+        for i in 0..20 {
+            let start = Instant::now();
+            let snap = engine
+                .capture_cognitive_snapshot(&scope, &view, &format!("sample-{i}"))
+                .await?;
+            samples.push(start.elapsed().as_micros());
+            assert_eq!(snap.manifest_digest, captured.manifest_digest);
+            let (busy, frames, written) = checkpoint().await?;
+            assert_eq!((busy, frames), (0, written));
+            assert!((1..1000).contains(&frames));
+            log_frames += frames;
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "repeat_capture samples=20 p50_us={} p95_us={} wal_frames={log_frames}",
+            samples[9], samples[18]
+        );
+        assert_eq!(
+            count("SELECT sum(length(descriptor)) FROM cognitive_manifest_members").await?,
+            directory
+        );
+        log_frames = 0;
+    }
     let mut timings: [Vec<u128>; 4] = std::array::from_fn(|_| Vec::new());
     for i in 1..=copies {
         let mut context = InitialContext {
@@ -725,7 +769,7 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
                 success_when: None,
                 model: None,
                 reasoning_effort: None,
-                parent_root: None,
+                parent_route: super::cognitive_fork::parent_fence(),
                 mode: "detached".into(),
                 command: format!("{i:064x}"),
                 active_limit: 128,
@@ -756,6 +800,18 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
             .await?;
         assert_eq!(restored.frames[1].body, "(fact local)");
         timings[3].push(start.elapsed().as_micros());
+        if sample_log {
+            let (busy, frames, written) = checkpoint().await?;
+            assert_eq!((busy, frames), (0, written));
+            assert!((1..1000).contains(&frames));
+            log_frames += frames;
+            if matches!(i, 1 | 10 | 100) {
+                eprintln!(
+                    "log branches={i} sampled_wal_frames={log_frames} page_bytes={}",
+                    count("PRAGMA page_size").await?
+                );
+            }
+        }
         if [1, 10, 100].contains(&i) || i == copies {
             let base = count("SELECT sum(byte_count) FROM contextdb_fork_bases").await?;
             let lex = count("SELECT sum(bytes) FROM contextdb_fork_docs").await?;

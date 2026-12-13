@@ -125,6 +125,18 @@ async fn pinned_mind_seek_replays_from_genesis_or_the_preceding_checkpoint() {
 
 use crate::memory::cognitive_snapshot::{Collection, Directory, Scope};
 
+pub(super) fn parent_fence() -> crate::memory::cognitive_branch::ParentFence {
+    crate::memory::cognitive_branch::ParentFence {
+        thread: "caller".into(),
+        root: "caller-root".into(),
+        activation: "caller-act".into(),
+    }
+}
+pub(super) const PARENT_THREAD:&str="INSERT INTO threads(id,agent_id,context_id,session_id,initiating_principal_id,root_turn_id,kind,status,executor_kind,created_at,updated_at)
+            VALUES('caller','agent',$1,$2,'owner','caller-root','dialogue_turn','open','agent','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')";
+pub(super) const PARENT_ACT:&str="INSERT INTO thread_activations(id,agent_id,context_id,session_id,initiating_principal_id,trigger_event_id,trigger_sequence,trigger_kind,root_turn_id,status,created_at,updated_at)
+            VALUES('caller-act','agent',$1,$2,'owner','caller-trigger',1,'user_message','caller-root','running','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')";
+
 pub(super) async fn authorized_origin(store: &SqliteStore) -> Scope {
     store
         .ensure_principal(NewPrincipal {
@@ -139,6 +151,14 @@ pub(super) async fn authorized_origin(store: &SqliteStore) -> Scope {
         .bind_session_principal("origin", "owner")
         .await
         .unwrap();
+    for sql in [PARENT_THREAD, PARENT_ACT] {
+        sqlx::query(sql)
+            .bind("parent")
+            .bind("origin")
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
     Scope {
         context_id: "parent".into(),
         session_id: "origin".into(),
@@ -319,6 +339,33 @@ async fn tool_snapshot_requires_trusted_scope_and_is_idempotent_per_call() {
         CURRENT_LOGICAL_CALL_ID.scope(call.to_string(), tool.execute(args))
     };
     let run = async {
+        let help: serde_json::Value =
+            serde_json::from_str(&exec("help", r#"{"op":"help"}"#).await.unwrap()).unwrap();
+        let caps: serde_json::Value =
+            serde_json::from_str(&exec("caps", r#"{"op":"capabilities"}"#).await.unwrap()).unwrap();
+        assert_eq!(caps["protocol"], "cognitive_fork/v1");
+        assert_eq!(
+            caps["profiles"]["independent"]["network"],
+            json!(["off", "pinned"])
+        );
+        assert!(caps.get("delegate").is_none());
+        assert!(
+            crate::orchestrator::context::cognitive_fork::Fork::parse(&help["delegate"])
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            exec("bad", r#"{"op":"capabilities","scope":"current_session"}"#)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_snapshots")
+                .fetch_one(store.pool())
+                .await
+                .unwrap(),
+            0
+        );
         assert!(exec(
             "1",
             r#"{"op":"capture","scope":"current_session","context_id":"other"}"#
@@ -554,7 +601,7 @@ async fn branch_request(
     };
     engine
         .prepare_branch(DelegatePlan {
-            parent_root: None,
+            parent_route: parent_fence(),
             scope,
             context: plan,
             execution: Execution::Sealed {},
@@ -568,6 +615,94 @@ async fn branch_request(
         })
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn delegate_private_snapshot_transfers_only_its_own_pin() -> Result<(), DynError> {
+    let (_dir, store, engine) = fixture().await;
+    let mut request = branch_request(&store, &engine).await;
+    let owner = request.pinned.owner.clone();
+    let explicit = request.plan.snapshot_id.clone();
+    let view = ContextViewManifest::context_wide(
+        "parent",
+        1,
+        store.event_tail_checkpoint().await?.sequence,
+        [],
+        [],
+    );
+    let scratch = engine
+        .capture_cognitive_snapshot(&owner, &view, &format!("implicit:{}", request.command))
+        .await?
+        .snapshot_id;
+    request.plan.snapshot_id = scratch.clone();
+    request.pinned = store.read_cognitive_snapshot(&owner, &scratch).await?;
+    let receipt = store.commission_cognitive_branch(&request).await?.receipt;
+    assert!(store
+        .read_cognitive_snapshot(&owner, &scratch)
+        .await
+        .is_err());
+    assert!(store
+        .read_cognitive_snapshot(&owner, &explicit)
+        .await
+        .is_ok());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_snapshots WHERE released=0")
+            .fetch_one(store.pool())
+            .await?,
+        1
+    );
+    assert_eq!(
+        store
+            .commission_cognitive_branch(&request)
+            .await?
+            .receipt
+            .environment_digest,
+        receipt.environment_digest
+    );
+    assert_eq!(
+        store
+            .get_context_state(&receipt.context_id)
+            .await?
+            .unwrap()
+            .state,
+        request.state
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn handoff_fences_stale_parent_after_preflight() -> Result<(), DynError> {
+    let (_dir, store, engine) = fixture().await;
+    let mut req = branch_request(&store, &engine).await;
+    for update in [
+        "UPDATE threads SET status='cancelled'",
+        "UPDATE threads SET status='open',generation=2",
+        "UPDATE threads SET status='completed',generation=1",
+    ] {
+        sqlx::query(update).execute(store.pool()).await?;
+        assert!(store
+            .commission_cognitive_branch(&req)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Stale cognitive delegation route"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_branches")
+                .fetch_one(store.pool())
+                .await?,
+            0
+        );
+    }
+    req.mode = "detached".into();
+    sqlx::query("UPDATE thread_activations SET status='completed'")
+        .execute(store.pool())
+        .await?;
+    assert!(store
+        .commission_cognitive_branch(&req)
+        .await?
+        .start
+        .is_some());
+    Ok(())
 }
 
 #[tokio::test]
@@ -1112,7 +1247,7 @@ async fn branch_keywords_continue_past_equal_versions_and_reject_stale_views(
     };
     let request = engine
         .prepare_branch(DelegatePlan {
-            parent_root: None,
+            parent_route: parent_fence(),
             scope,
             context: plan,
             execution: Execution::Sealed {},
@@ -1186,7 +1321,7 @@ async fn snapshot_detects_changed_observation_at_the_same_locator() -> Result<()
         .execute(store.pool())
         .await?;
     let make = |context| DelegatePlan {
-        parent_root: None,
+        parent_route: parent_fence(),
         scope: original.pinned.owner.clone(),
         context,
         execution: Execution::Sealed {},
