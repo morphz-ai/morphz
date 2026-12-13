@@ -289,7 +289,7 @@ export class BrowserBroker {
       key: createHash("sha256").update(key).digest(),
       seen: this.now(),
     });
-    return { registered: true };
+    return { registered: true, scopedActions: true };
   }
   async exchange(raw: unknown, key: string, access: AccessContext) {
     this.expire();
@@ -425,8 +425,15 @@ export class BrowserBroker {
     )
       throw new DomainError(
         "conflict",
-        "尚未授权或页面已变化，请等待人允许并重新读取页面。",
+        "尚未授权或页面已变化，请重新读取页面。",
       );
+    const grant = route.browser_access;
+    if (
+      grant?.mode !== "current-page" ||
+      grant.pageId !== page.state.pageId ||
+      grant.epoch !== page.state.epoch
+    )
+      throw new DomainError("forbidden", "当前网页操作缺少有效的运行时授权。");
     if (args.action.type !== "snapshot") {
       if (
         this.journal.requiresReconciliation(page.state.pageId, page.state.epoch)

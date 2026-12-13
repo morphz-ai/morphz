@@ -304,7 +304,7 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
       }),
       contentType: "image/png",
     });
-    await page.keyboard.press("Escape");
+    await page.getByLabel("引用 1 的评论（可选）").press("Escape");
     await expect(
       page
         .getByRole("group", { name: "选文与评论" })
@@ -337,6 +337,9 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
       .click();
     const reopen = page.locator(".composer-reopen");
     await expect(reopen).toBeVisible();
+    await expect(page.locator(".composer-dock:has(.composer-reopen)")).toHaveCSS(
+      "background-color", "rgba(0, 0, 0, 0)",
+    );
     // A guest has a separate compositor hit-test surface. DOM elementFromPoint
     // alone cannot prove that the collapsed Dock's blank margin passes clicks.
     const footerPoint = await desktop.evaluate(async ({ webContents }) => {
@@ -769,11 +772,31 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
         "长提示使用内部滚动而不是越过阅读/Dock边界",
       ).toBeGreaterThan(expectedHeight === undefined ? -1 : 0);
       await text.focus();
-      await text.press("End");
+      // At 200% zoom, scrollTop can pass the integer threshold while the
+      // native scroll is still animating. Finish key scrolling before reversing
+      // direction or handing off to the wheel.
+      const scrollKey = async (key: "End" | "Home") => {
+        await text.evaluate((element, key) => {
+          const delta = key === "End"
+            ? element.scrollHeight - element.clientHeight - element.scrollTop
+            : element.scrollTop;
+          const done = () => Reflect.set(element, "keyScrollComplete", true);
+          if (delta <= 0) done();
+          else {
+            Reflect.set(element, "keyScrollComplete", false);
+            element.addEventListener("scrollend", done, { once: true });
+          }
+        }, key);
+        await text.press(key);
+        await expect.poll(() => text.evaluate((element) =>
+          Reflect.get(element, "keyScrollComplete"),
+        )).toBe(true);
+      };
+      await scrollKey("End");
       await expect
         .poll(() => text.evaluate((element) => element.scrollTop))
         .toBeGreaterThanOrEqual(maximum - 1);
-      await text.press("Home");
+      await scrollKey("Home");
       await expect
         .poll(() => text.evaluate((element) => element.scrollTop))
         .toBe(0);
@@ -935,6 +958,9 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
       return noticeGeometry;
     };
     const dragTo = async (height: number) => {
+      // Wait for stable hit testing after a native zoom change before taking
+      // the baseline. The guest and the host have separate input surfaces.
+      await resize.hover();
       const baseline = await settledReading();
       const reading = baseline.aria;
       const r = baseline.handle;
@@ -950,6 +976,7 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
       });
       await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
       await page.mouse.down();
+      await expect(page.locator(".exchange-resize-shield")).toBeVisible();
       await page.mouse.move(
         r.x + r.width / 2,
         r.y + r.height / 2 + reading - height,
@@ -1106,7 +1133,7 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
     await expectDraft("keyboard reopen after delayed hide frames");
     await expect(
       page.getByRole("button", { name: "允许 Agent 协助", exact: true }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     expect(before.node).toBe("undefined");
     expect(before.bridge).toBe("undefined");
     await page
@@ -1325,7 +1352,7 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
     await expect(
       cleanQuote.locator("header, blockquote, footer, button"),
     ).toHaveCount(0);
-    await page.keyboard.press("Escape");
+    await page.getByLabel("引用 1 的评论（可选）").press("Escape");
     await expectDraft("native 200 percent selection comment Escape", false);
     await expect(cleanDraft).toHaveAttribute(
       "title",

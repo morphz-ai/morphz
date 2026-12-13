@@ -26,7 +26,9 @@ export type BrowserView = {
   granted: boolean;
   visible: boolean;
   error: string;
-  pending: { id: string; label: string; action: string } | null;
+  agentAllowed?: boolean;
+  paused?: boolean;
+  operationId?: string | null;
 };
 export type BrowserStateFrame = {
   generation: number;
@@ -194,6 +196,7 @@ declare global {
         cancelMicrophone(): Promise<void>;
       };
       browser: {
+        agentAccess?(generation: string, enabled?: boolean): Promise<boolean>;
         hasTasksDriver?(): Promise<boolean>;
         tasks?(projectId: string): Promise<void>;
         open(
@@ -209,9 +212,8 @@ declare global {
             | "takeover"
             | "back"
             | "forward"
-            | "reload"
-            | "approve"
-            | "reject",
+            | "reload",
+          operationId?: string,
         ): Promise<BrowserView>;
         visibility(pageId: string, visible: boolean): Promise<void>;
         onInput?(callback: () => void): () => void;

@@ -38,7 +38,7 @@ function pageAction(action, snapshotId) {
         return true;
     return false;
   }
-  if (action.site && needsLogin(document)) return login();
+  if ((action.site || action.foreground) && needsLogin(document)) return login();
   // Host-only probe. Handback must not take a snapshot of a sign-in form.
   if (action.site && action.type === "checkLogin") return { ready: true };
   function visible(el) {
@@ -301,7 +301,7 @@ function pageAction(action, snapshotId) {
       const element = node.nodeType === Node.ELEMENT_NODE;
       const descend = element && visible(node);
       if (descend && node.shadowRoot) {
-        if (action.site && needsLogin(node.shadowRoot)) return login(state);
+        if ((action.site || action.foreground) && needsLogin(node.shadowRoot)) return login(state);
         state.observe(node.shadowRoot);
       }
       if (

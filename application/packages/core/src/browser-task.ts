@@ -18,7 +18,7 @@ const modes = z.enum([
   "publish",
 ]);
 const access = { site: text(512), mode: modes, purpose: text(512) };
-export const browserAccessSchema = z
+const taskAccessSchema = z
   .object({
     ...access,
     account: text(160).nullable(),
@@ -27,6 +27,10 @@ export const browserAccessSchema = z
     ref: text(64).optional(),
   })
   .strict();
+export const browserAccessSchema = z.union([
+  taskAccessSchema,
+  z.object({ mode: z.literal("current-page"), pageId: z.uuid(), epoch: z.uuid() }).strict(),
+]);
 const ref = { snapshotId: z.uuid(), ref: z.string().regex(/^e[0-9]{1,3}$/) };
 const url = z.string().min(1).max(4000);
 export const browserTaskCommandSchema = z.discriminatedUnion("type", [
@@ -106,6 +110,7 @@ export function checkedBrowserTask(input: BrowserTask, access?: BrowserAccess) {
   const { site, mode, purpose, account, pageId, epoch, command } = input;
   if (
     !access ||
+    access.mode === "current-page" ||
     access.site !== site ||
     access.mode !== mode ||
     access.purpose !== purpose ||

@@ -677,7 +677,7 @@ test("网页与窄窗检查器、悬浮 Dock 叠放，不改变网页尺寸或�
   ).toEqual([1, 0]);
   await expect(
     page.getByRole("button", { name: "允许 Agent 协助" }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(await openInput(page)).toHaveValue(draft);
   await finish();
 });

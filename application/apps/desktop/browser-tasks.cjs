@@ -157,7 +157,11 @@ class TaskPage {
         this.window.hide();
       }
     });
+    const unsubscribe = settings.access.subscribe((allowed) => {
+      if (!allowed && this.status === "agent") this.pause("browser_disabled");
+    });
     web.once("destroyed", () => {
+      unsubscribe();
       this.disposed = true;
       manager.files.revoke(this);
       settings.routes.delete(id);
@@ -221,6 +225,7 @@ class TaskPage {
       !this.disposed &&
       this.status === "agent" &&
       this.manager.live &&
+      this.settings.access.enabled &&
       !this.account.pending(this.hostname)
     );
   }
@@ -246,6 +251,7 @@ class TaskPage {
     const current = () =>
       !this.disposed &&
       this.manager.live &&
+      this.settings.access.enabled &&
       this.awaitingLogin() &&
       epoch === this.epoch &&
       !this.busy &&
@@ -277,6 +283,7 @@ class TaskPage {
       this.window.show();
     } else if (action === "return") {
       if (
+        !this.settings.access.enabled ||
         this.status !== "human" ||
         this.reason === "login_required" ||
         this.stopped ||
@@ -459,7 +466,7 @@ class BrowserTasks {
     this.files = new TaskFiles();
   }
   create(settings, site, owner, parent, workspace) {
-    if (!this.live || this.pages.size >= 64) return;
+    if (!this.live || !settings.access.enabled || this.pages.size >= 64) return;
     const page = new TaskPage(this, settings, site, owner, parent);
     this.pages.set(page.pageId, page);
     page.workspace = workspace;
@@ -502,6 +509,8 @@ class BrowserTasks {
     const boot = await this.boot();
     if (!this.live || boot.principalId !== owner.principalId)
       return rejection("account_changed");
+    const settings = profileFor(boot, this.center);
+    if (!settings.access.enabled) return rejection("browser_disabled");
     const key = taskOwner(owner, task, boot),
       cmd = task.command;
     if (cmd.type === "pages") {
@@ -527,7 +536,7 @@ class BrowserTasks {
       if (!sameSite(cmd.url, task.site, this.center))
         return rejection("outside_site");
       page = this.create(
-        profileFor(boot, this.center),
+        settings,
         task.site,
         key,
         undefined,
@@ -628,7 +637,7 @@ class BrowserTasks {
           : command(
               login ? "确认账号并交还" : "交还给 Morphz",
               login ? "login" : "return",
-              !page.changedAccount && !page.stopped && !page.busy,
+              page.settings.access.enabled && !page.changedAccount && !page.stopped && !page.busy,
             ),
         ...(page.window.isVisible() ? [command("收起窗口", "hide")] : []),
         { type: "separator" },

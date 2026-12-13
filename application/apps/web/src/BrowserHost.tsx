@@ -7,10 +7,10 @@ import {
   ExternalLink,
   Home,
   RotateCw,
-  Hand,
+  Play,
   Globe,
   PanelsTopLeft,
-  ShieldCheck,
+  Square,
   MessageCircle,
   X,
 } from "lucide-react";
@@ -91,9 +91,7 @@ export function BrowserHost({
           | "takeover"
           | "back"
           | "forward"
-          | "reload"
-          | "approve"
-          | "reject",
+          | "reload",
       ) => Promise<void>)
     | null
   >(null);
@@ -188,7 +186,9 @@ export function BrowserHost({
     [desktop],
   );
   useEffect(() => {
-    latestOnPage.current?.(activeView ? page : null);
+    latestOnPage.current?.(
+      activeView && page?.agentAllowed !== false && !page?.paused ? page : null,
+    );
   }, [
     activeView,
     page?.pageId,
@@ -196,6 +196,8 @@ export function BrowserHost({
     page?.url,
     page?.title,
     page?.granted,
+    page?.agentAllowed,
+    page?.paused,
   ]);
   const active = useRef<string | null>(null);
   const mounted = useRef(true);
@@ -312,6 +314,11 @@ export function BrowserHost({
         document.querySelector("dialog[open]")
       )
         return;
+      if (page?.operationId && event.key === "Escape") {
+        event.preventDefault();
+        void control("takeover");
+        return;
+      }
       const mod = event.metaKey || event.ctrlKey;
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
@@ -334,7 +341,7 @@ export function BrowserHost({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, page?.pageId]);
+  }, [activeView, page?.pageId, page?.operationId]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -548,16 +555,14 @@ export function BrowserHost({
       | "takeover"
       | "back"
       | "forward"
-      | "reload"
-      | "approve"
-      | "reject",
+      | "reload",
   ) {
     if (!desktop || !page) return;
     const id = page.pageId,
       revision = stateCursor.current.revision;
     try {
       setError("");
-      const next = await desktop.control(id, action);
+      const next = await desktop.control(id, action, page?.operationId ?? undefined);
       if (
         mounted.current &&
         active.current === id &&
@@ -591,7 +596,7 @@ export function BrowserHost({
           <Button
             unstyled
             aria-label="网页后退"
-            disabled={!page?.canGoBack}
+            disabled={!page?.canGoBack || !!page.operationId}
             onClick={() => void control("back")}
           >
             <ChevronLeft />
@@ -599,7 +604,7 @@ export function BrowserHost({
           <Button
             unstyled
             aria-label="网页前进"
-            disabled={!page?.canGoForward}
+            disabled={!page?.canGoForward || !!page.operationId}
             onClick={() => void control("forward")}
           >
             <ChevronRight />
@@ -612,7 +617,7 @@ export function BrowserHost({
                 ? "正在加载网页"
                 : "重新载入网页 · ⌘R / Ctrl+R"
             }
-            disabled={!page}
+            disabled={!page || !!page.operationId}
             onClick={() => void control("reload")}
           >
             {opening || page?.loading ? (
@@ -837,23 +842,26 @@ export function BrowserHost({
             <PanelsTopLeft />
           </Button>
         )}
-        {desktop && (
+        {desktop && page?.operationId && (
           <Button
             unstyled
             className="browser-assistance"
-            aria-label={page?.granted ? "我来接管" : "允许 Agent 协助"}
-            aria-pressed={!!page?.granted}
-            data-active={page?.granted ? "true" : undefined}
-            disabled={!page}
-            title={
-              page?.granted
-                ? "Morphz 协助已开启 · 点击切回手动接管"
-                : "仅协助当前页。允许读取和填写，点击前询问你"
-            }
-            onClick={() => void control(page?.granted ? "takeover" : "grant")}
+            aria-label="停止 Agent 操作"
+            title="停止 Agent 操作 · Esc"
+            onClick={() => void control("takeover")}
           >
-            {page?.granted ? <Hand /> : <ShieldCheck />}
-            <span>{page?.granted ? "我来接管" : "允许 Agent 协助"}</span>
+            <Square fill="currentColor" />
+            <span>停止</span>
+          </Button>
+        )}
+        {desktop && page?.paused && page.agentAllowed && (
+          <Button
+            unstyled
+            aria-label="恢复 Agent 操作"
+            title="恢复 Agent 操作"
+            onClick={() => void control("grant")}
+          >
+            <Play />
           </Button>
         )}
         {onInput && (
@@ -969,41 +977,13 @@ export function BrowserHost({
         </div>
       ) : (
         <>
-          {page.granted && !page.pending && (
-            <div className="browser-assist-banner" role="status">
-              <span>
-                Morphz 协助已开启（可读取和填写页面；操作页面或点击「我来接管」将立即收回）。
-              </span>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void control("takeover")}
-              >
-                收回控制
-              </Button>
-            </div>
-          )}
-          {page.pending && (
-            <div className="browser-confirm" role="status">
-              <span>
-                Agent 请求点击：
-                <strong>{page.pending.label || "无名称元素"}</strong>
-                。请核对页面及填写内容。
-              </span>
-              <Button variant="secondary" size="sm" onClick={() => void control("reject")}>
-                拒绝
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                className="primary"
-                onClick={() => void control("approve")}
-              >
-                允许这次点击
-              </Button>
-            </div>
-          )}
-          <div ref={slot} className="browser-slot" aria-label="隔离的网页区域">
+          <div
+            ref={slot}
+            className="browser-slot"
+            aria-label="隔离的网页区域"
+            aria-busy={!!page.operationId}
+            inert={!!page.operationId}
+          >
             {createElement("webview", {
               key: page.pageId,
               className: "browser-guest",

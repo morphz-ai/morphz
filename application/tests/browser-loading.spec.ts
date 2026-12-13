@@ -101,7 +101,7 @@ test("慢网页加载有就地反馈，结束或失败后停止，不遮住网�
   ).toBeEnabled();
   await expect(
     page.getByRole("button", { name: "允许 Agent 协助", exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
 });
 
 test("地址栏提交时不丢焦点、不覆盖新输入，并响应宿主快捷方式动作", async ({

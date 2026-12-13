@@ -120,6 +120,8 @@ contextBridge.exposeInMainWorld(
       cancelMicrophone: () => ipcRenderer.invoke("voice:cancel-microphone"),
     }),
     browser: Object.freeze({
+      agentAccess: (generation, enabled) =>
+        ipcRenderer.invoke("browser:agentAccess", generation, enabled),
       hasTasksDriver: () => ipcRenderer.invoke("browser:tasks", null),
       tasks: (projectId) => ipcRenderer.invoke("browser:tasks", projectId),
       open: (artifactId) => ipcRenderer.invoke("browser:open", artifactId),
@@ -131,8 +133,8 @@ contextBridge.exposeInMainWorld(
       },
       navigate: (pageId, url) =>
         ipcRenderer.invoke("browser:navigate", pageId, url),
-      control: (pageId, action) =>
-        ipcRenderer.invoke("browser:control", pageId, action),
+      control: (pageId, action, operationId) =>
+        ipcRenderer.invoke("browser:control", pageId, action, operationId),
       visibility: (pageId, visible) =>
         ipcRenderer.invoke("browser:visibility", pageId, visible),
       onInput: (callback) => {

@@ -47,7 +47,7 @@ test("浏览器控制：授权、版本、接管、超时和未知结果都不�
   const broker = fixture.createBroker(() => now);
   const invoke = (
     args: unknown,
-    invocation = route,
+    invocation: HostInvocation = { ...route, browser_access: { mode: "current-page", pageId: state.pageId, epoch: state.epoch } },
     projectId = fixture.projectId,
   ) =>
     broker.callAuthorized(args, invocation, projectId, localAccess.principalId);
@@ -72,6 +72,12 @@ test("浏览器控制：授权、版本、接管、超时和未知结果都不�
   state = { ...state, granted: true };
   await broker.exchange({ state, receipts: [] }, key, localAccess);
   const args = request();
+  assert.throws(() => invoke(args, route), /运行时授权/);
+  for (const value of [{ pageId: randomUUID() }, { epoch: randomUUID() }]) {
+    assert.throws(() => invoke(args, { ...route, browser_access: {
+      mode: "current-page", pageId: state.pageId, epoch: state.epoch, ...value,
+    } }), /运行时授权/);
+  }
   const r = invoke(args) as { id: string };
   assert.equal((await broker.waitForResult(r.id, 1)).status, "queued");
   assert.deepEqual(invoke(args), r);
@@ -111,7 +117,7 @@ test("浏览器控制：授权、版本、接管、超时和未知结果都不�
   state = { ...state, granted: true };
   await broker.exchange({ state, receipts: [] }, key, localAccess);
   assert.throws(
-    () => invoke(request(), { ...route, job_id: "before-refresh" }),
+    () => invoke(request(), { ...route, job_id: "before-refresh", browser_access: { mode: "current-page", pageId: state.pageId, epoch: state.epoch } }),
     /重新读取页面/,
   );
   now += 11000;
@@ -291,7 +297,7 @@ test("浏览器回执重启后仍可读取，且不会伪造工作区输入", as
         epoch: state.epoch,
         action: { type: "snapshot" },
       },
-      route,
+      { ...route, browser_access: { mode: "current-page", pageId: state.pageId, epoch: state.epoch } },
       fixture.projectId,
       localAccess.principalId,
     ) as { id: string };
@@ -456,7 +462,10 @@ test("正式 Agent 浏览器工具以 Runtime 来源和 Platform 项目授权访
       ).pages.length,
       1,
     );
-    const pending = tools.call(route, scope, {
+    const pending = tools.call({
+      ...route,
+      browser_access: { mode: "current-page", pageId: state.pageId, epoch: state.epoch },
+    }, scope, {
       action: "browser",
       browser: {
         pageId: state.pageId,

@@ -1,7 +1,7 @@
 import { _electron, expect } from "@playwright/test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { WorkspaceStore } from "../packages/application/src/store.js";
@@ -12,6 +12,7 @@ import {
 } from "../packages/application/src/browser.js";
 import { createAppServer } from "../apps/service/src/http.js";
 import { assertNoLegacyBusinessTables } from "../tests/host-transport-invariant.js";
+import { openSettings } from "../tests/settings-helpers.js";
 import { localAccess } from "../packages/core/src/model.js";
 import type { HostInvocation } from "../packages/application/src/agent-tools.js";
 
@@ -46,7 +47,10 @@ center.on("request", (request) => {
 });
 const site = createServer((_request, response) => {
   response.setHeader("Content-Type", "text/html; charset=utf-8");
-  response.end("<!doctype html><title>合成网页</title><h1>浏览器验收页</h1>");
+  response.end(`<!doctype html><title>合成网页</title>
+    <style>body{background:repeating-linear-gradient(165deg,#222328 0 20px,#30323a 20px 22px);color:white} #below{position:fixed;bottom:0;left:0;right:0;height:64px}</style>
+    <h1>浏览器验收页</h1><button onclick="this.textContent='已执行'">检查点击</button>
+    <div id="below" onclick="this.dataset.hit=String(Number(this.dataset.hit||0)+1)"></div>`);
 });
 let app: Awaited<ReturnType<typeof _electron.launch>> | undefined;
 try {
@@ -73,6 +77,21 @@ try {
   ui.setDefaultTimeout(20_000);
   const launch = ui.getByRole("button", { name: "打开浏览器", exact: true });
   await expect(launch).toBeVisible();
+  const prefs = await openSettings(ui, "浏览器");
+  const access = prefs.getByLabel("允许 Agent 使用内置浏览器");
+  await expect(access).toBeChecked();
+  await access.click();
+  await expect(access).not.toBeChecked();
+  await ui.keyboard.press("Escape");
+  await expect(prefs).toBeHidden();
+  await ui.reload();
+  await openSettings(ui, "浏览器");
+  await expect(access).toBeEnabled();
+  await expect(access).not.toBeChecked();
+  await access.click();
+  await expect(access).toBeChecked();
+  await ui.keyboard.press("Escape");
+  await expect(prefs).toBeHidden();
   await launch.click();
   // A remote center with no local task driver must not advertise local control.
   await expect(
@@ -159,22 +178,54 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 1800));
   assert.equal(exchangeCalls, beforeIdle, "健康guest不能每700ms交换状态");
   assert.equal(
-    (await ui.evaluate(() => (window as any).__browserFrames.at(-1))).value
-      .granted,
-    false,
+    (await ui.evaluate(() => (window as any).__browserFrames.at(-1))).value.granted,
+    true,
   );
-  await ui.getByRole("button", { name: "允许 Agent 协助" }).click();
-  await expect
-    .poll(
-      async () =>
-        (await ui.evaluate(() => window.morphzDesktop!.browser.state()))
-          ?.granted,
-    )
-    .toBe(true);
+  await expect(ui.locator(".browser-assist-banner, .browser-confirm, .browser-assistance")).toHaveCount(0);
+  const collapse = ui.getByRole("button", { name: "收起 AI 输入框" });
+  if (await collapse.isVisible()) await collapse.click();
+  const entry = ui.locator(".composer-reopen");
+  await expect(entry).toBeVisible();
+  const dock = ui.locator(".composer-dock:has(.composer-reopen)");
+  await expect(dock).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const bounds = (await dock.boundingBox())!;
+  await ui.mouse.click(bounds.x + 8, bounds.y + bounds.height / 2);
+  const readGuest = (expression: string) => app!.evaluate(
+    ({ webContents }, { id, expression }) =>
+      webContents.fromId(id)!.executeJavaScript(expression),
+    { id: isolation.guestId, expression },
+  );
+  await expect.poll(() => readGuest("document.querySelector('#below').dataset.hit")).toBe("1");
+  await ui.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(() => ui.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)).toBe(true);
+  await expect(dock).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await ui.mouse.click(bounds.x + bounds.width - 8, bounds.y + bounds.height / 2);
+  await expect.poll(() => readGuest("document.querySelector('#below').dataset.hit")).toBe("2");
+  if (process.env.MORPHZ_BROWSER_TEST_IMAGE) {
+    // Capture the composited window. Chromium's renderer-only capture can
+    // omit the separate guest surface behind a transparent overlay.
+    await ui.evaluate(async () => {
+      await Promise.all(document.getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations === 1)
+        .map((a) => a.finished.catch(() => {})));
+    });
+    const png = await app.evaluate(async ({ BrowserWindow }, rect) => {
+      const window = BrowserWindow.getAllWindows().find((w) => w.webContents.getType() === "window")!;
+      const image = await window.webContents.capturePage({
+        x: Math.floor(rect.x) - 36,
+        y: Math.floor(rect.y) - 64,
+        width: Math.floor(rect.width) + 72,
+        height: Math.floor(rect.height) + 73,
+      });
+      return image.toPNG().toString("base64");
+    }, bounds);
+    writeFileSync(process.env.MORPHZ_BROWSER_TEST_IMAGE, Buffer.from(png, "base64"));
+  }
   const current = (
     await ui.evaluate(() => (window as any).__browserFrames.at(-1))
   ).value;
   const invocation: HostInvocation = {
+    browser_access: { mode: "current-page", pageId: current.pageId, epoch: current.epoch },
     context_id: "browser-smoke",
     session_id: "browser-smoke",
     job_id: "snapshot-on-push",
@@ -201,18 +252,53 @@ try {
     "真实queued事件应立即推送并执行受授权snapshot",
   );
   assert.match(result.result!, /浏览器验收页/);
-  await ui.getByRole("button", { name: "我来接管" }).click();
-  await expect
-    .poll(
-      async () =>
-        (await ui.evaluate(() => window.morphzDesktop!.browser.state()))
-          ?.granted,
-    )
-    .toBe(false);
-  await ui.getByRole("button", { name: "允许 Agent 协助" }).click();
-  await expect
-    .poll(() => ui.evaluate(() => window.morphzDesktop!.browser.state()))
-    .toMatchObject({ granted: true });
+  const snapshot = JSON.parse(result.result!);
+  const click = broker.callAuthorized(
+    {
+      pageId: current.pageId,
+      epoch: current.epoch,
+      action: { type: "click", snapshotId: snapshot.snapshotId,
+        ref: snapshot.elements.find((e: any) => e.role === "button").ref },
+    },
+    { ...invocation, tool_call_id: "click" }, current.projectId, localAccess.principalId,
+  ) as { id: string };
+  assert.equal((await broker.waitForResult(click.id)).status, "succeeded");
+  assert.equal(await readGuest("document.querySelector('button').textContent"), "已执行");
+  // Login is a human boundary even when ordinary page interaction is allowed.
+  await readGuest("document.body.insertAdjacentHTML('beforeend','<input type=password>')");
+  const login = broker.callAuthorized(
+    { pageId: current.pageId, epoch: current.epoch, action: { type: "snapshot" } },
+    { ...invocation, tool_call_id: "login" }, current.projectId, localAccess.principalId,
+  ) as { id: string };
+  const blocked = await broker.waitForResult(login.id);
+  assert.equal(blocked.status, "rejected");
+  assert.match(blocked.result!, /login_required/);
+  await readGuest("document.querySelector('input').remove()");
+  // Hold acknowledgement before dispatch, just as a slow connection would.
+  const exchange = broker.exchange.bind(broker);
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => { resume = resolve; });
+  broker.exchange = async (raw: any, key, auth) => {
+    const response = await exchange(raw, key, auth);
+    if (raw.receipts.some((item: any) => item.status === "executing")) await wait;
+    return response;
+  };
+  try {
+    broker.callAuthorized(
+      { pageId: current.pageId, epoch: current.epoch, action: { type: "snapshot" } },
+      { ...invocation, tool_call_id: "stop" }, current.projectId, localAccess.principalId,
+    );
+    await expect(ui.locator(".browser-slot")).toHaveAttribute("inert", "");
+    await ui.getByRole("button", { name: "停止 Agent 操作" }).click();
+    await expect(ui.locator(".browser-slot")).not.toHaveAttribute("inert", "");
+  } finally {
+    resume();
+    broker.exchange = exchange;
+  }
+  const state = () => ui.evaluate(() => window.morphzDesktop!.browser.state());
+  await expect.poll(state).toMatchObject({ granted: false, paused: true });
+  await ui.getByRole("button", { name: "恢复 Agent 操作" }).click();
+  await expect.poll(state).toMatchObject({ granted: true, paused: false });
   const beforeReload = await ui.evaluate(() =>
     window.morphzDesktop!.browser.state(),
   );
@@ -230,7 +316,7 @@ try {
     )
     .toBe(false);
   // The existing application restores an explicitly saved address as a NEW
-  // guest. It must never retain the old live page, epoch, or temporary grant.
+  // guest. The default remains enabled, but actions for the old epoch expire.
   await expect
     .poll(() => ui.evaluate(() => window.morphzDesktop!.browser.state()))
     .not.toBeNull();
@@ -240,7 +326,7 @@ try {
   assert.ok(restored);
   assert.notEqual(restored.pageId, beforeReload.pageId);
   assert.notEqual(restored.epoch, beforeReload.epoch);
-  assert.equal(restored.granted, false);
+  await expect.poll(state).toMatchObject({ granted: true, paused: false });
   // A saved address may restore on reload, but a subsequent terminal host
   // close must not automatically reclaim that guest from the saved URL.
   await expect(ui.locator(".browser-slot")).toBeVisible();
@@ -270,7 +356,7 @@ try {
     /尚未授权/,
   );
   console.log(
-    "PASS: real isolated guest navigation/title push, idle zero exchange, queued action push, explicit authorization, reload cleanup and terminal host close",
+    "PASS: real isolated guest navigation/title push, idle zero exchange, transparent entry, scoped actions, human stop, login protection, reload cleanup and terminal host close",
   );
 } finally {
   await app?.close();

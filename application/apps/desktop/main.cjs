@@ -988,6 +988,7 @@ else {
         "navigate",
         "control",
         "visibility",
+        "agentAccess",
         "close",
         "state",
         "reveal",

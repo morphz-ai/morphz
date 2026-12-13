@@ -524,7 +524,7 @@ test("浏览器截图先等待原生网页恢复，选完恢复模态遮挡且�
     .not.toBeNull();
   await expect(
     page.getByRole("button", { name: "允许 Agent 协助" }),
-  ).toBeVisible();
+  ).toHaveCount(0);
 });
 
 test("截图先预览，确认才上传，并保留当前对象关联", async ({ page }) => {

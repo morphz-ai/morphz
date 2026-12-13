@@ -12,20 +12,53 @@ pub(crate) struct Access {
     pub(crate) grant: Value,
 }
 
-fn task(args: &Value) -> Option<&Value> {
+fn browser(args: &Value) -> Option<&Value> {
     match args.get("action")?.as_str()? {
-        "browser" => args.pointer("/browser/task"),
+        "browser" => args.pointer("/browser"),
         "operations"
             if args.pointer("/operations/action")?.as_str()? == "invoke"
                 && args.pointer("/operations/operationId")?.as_str()? == "browser.control" =>
         {
-            args.pointer("/operations/parameters/browser/task")
+            args.pointer("/operations/parameters/browser")
         }
         _ => None,
     }
 }
 fn parse(args: &Value) -> Result<Option<Access>, Error> {
-    let Some(t) = task(args) else { return Ok(None) };
+    let Some(input) = browser(args) else {
+        return Ok(None);
+    };
+    // Foreground operations share one thread grant for the visible document.
+    // Navigation and a Human stop rotate the epoch in Desktop. A page listing
+    // or receipt lookup does not authorize driving a page.
+    if let Some(action) = input.get("action") {
+        if ["task", "requestId", "taskReceipt"]
+            .iter()
+            .any(|key| input.get(key).is_some())
+            || !matches!(action["type"].as_str(), Some("snapshot" | "fill" | "click"))
+        {
+            return Err("expected a single foreground browser action".into());
+        }
+        let grant = json!({
+            "mode":"current-page",
+            "pageId":max_string(&input["pageId"], 36)?,
+            "epoch":max_string(&input["epoch"], 36)?,
+        });
+        return Ok(Some(Access {
+            action: ApprovalAction::ToolOperation {
+                tool: BROWSER_USE.into(),
+                operation: grant.to_string(),
+                target: None,
+            },
+            why: "在这项任务中读取内置浏览器当前页面、点击或填写表单。网页变化或停止操作后失效。"
+                .into(),
+            scope: ApprovalScope::Thread,
+            grant,
+        }));
+    }
+    let Some(t) = input.get("task") else {
+        return Ok(None);
+    };
     // The embedded broker lists only pages belonging to this task. An old
     // epoch identifies one particular view and cannot scope a list request.
     match t.pointer("/command/type").and_then(Value::as_str) {
@@ -207,6 +240,68 @@ mod tests {
     fn request() -> Value {
         json!({"action":"browser","browser":{"task":{"site":"https://shop.test","mode":"interact","purpose":"Filter reports","command":{"type":"open","url":"https://shop.test/reports"}}}})
     }
+    #[test]
+    fn foreground_page_uses_the_permission_profile_and_one_document_grant() {
+        use crate::approval::DenyAllApprovalProvider;
+        use crate::permission::{PermissionConfig, PermissionMode, PermissionProfile};
+        use std::sync::Arc;
+        let mut args = json!({"action":"browser","browser":{"pageId":"page","epoch":"v1","action":{"type":"snapshot"}}});
+        let a = parse(&args).unwrap().unwrap();
+        assert_eq!(
+            a.grant,
+            json!({"mode":"current-page","pageId":"page","epoch":"v1"})
+        );
+        for op in ["fill", "click"] {
+            args["browser"]["action"] = json!({"type":op,"ref":"e1","snapshotId":"snapshot"});
+            let catalog = json!({"action":"operations","operations":{"action":"invoke","operationId":"browser.control","parameters":{"browser":args["browser"]}}});
+            assert_eq!(a.action, parse(&catalog).unwrap().unwrap().action);
+            assert_eq!(a.action.scope_for_request(&catalog), ApprovalScope::Thread);
+        }
+        for key in ["pageId", "epoch"] {
+            let mut next = args.clone();
+            next["browser"][key] = json!("changed");
+            assert_ne!(a.action, parse(&next).unwrap().unwrap().action);
+            next["browser"][key] = Value::Null;
+            assert!(parse(&next).is_err());
+        }
+        args["browser"]["task"] = json!({});
+        assert!(parse(&args).is_err());
+        assert!(
+            parse(&json!({"action":"browser","browser":{"requestId":"r"}}))
+                .unwrap()
+                .is_none()
+        );
+        let root = tempfile::tempdir().unwrap();
+        for mode in [
+            PermissionMode::FullAccess,
+            PermissionMode::AutoReview,
+            PermissionMode::RequestApproval,
+        ] {
+            let profile = PermissionProfile::from_config(&PermissionConfig {
+                mode,
+                workspace_root: root.path().to_string_lossy().into_owned(),
+                ..PermissionConfig::default()
+            })
+            .unwrap();
+            let check = |profile| {
+                PermissionBroker::new(
+                    Arc::new(profile),
+                    Arc::new(DenyAllApprovalProvider::new("unexpected prompt")),
+                )
+                .approval_requirement_for_delta(
+                    a.action.clone(),
+                    CapabilityDelta::default(),
+                    a.why.clone(),
+                )
+            };
+            assert_eq!(
+                check(profile.clone()).unwrap().is_none(),
+                mode == PermissionMode::FullAccess
+            );
+            assert!(check(profile.confine_to_workspace()).is_err());
+        }
+    }
+
     #[test]
     fn catalog_and_direct_have_identical_boundaries() {
         let args = request();

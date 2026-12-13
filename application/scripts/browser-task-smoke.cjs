@@ -135,6 +135,11 @@ const run = async () => {
   });
   await shell.loadURL("data:text/html,<title>user view</title>");
   try {
+    const { access } = profileFor(boot, site);
+    assert.equal(access.enabled, true);
+    access.set(false);
+    assert.equal((await go({ type: "open", url: site + "/" })).reason, "browser_disabled");
+    access.set(true);
     check(await go({ type: "open", url: site + "/" }));
     const first = page.pageId;
     const renewed = page.epoch;

@@ -85,7 +85,10 @@ function guestFixture() {
     initialURL: "https://example.com/",
     view: null,
     attaching: true,
-    pending: null,
+    operationId: null as string | null,
+    access: { enabled: true },
+    scopedActions: true,
+    ready: true,
     results: [],
     handled: new Set(),
     busy: false,
@@ -223,12 +226,12 @@ test("native 已销毁但 destroyed 尚未派发时 focus 复原安全发布，�
     };
     f.c.state.granted = true;
     const pendingId = randomUUID();
-    (f.c as any).pending = {
+    f.c.operationId = pendingId;
+    const running = f.browser.perform(f.c, {
       id: pendingId,
       epoch: f.c.state.epoch,
-      label: "待确认提交",
       action: { type: "click" },
-    };
+    });
     f.destroy(false);
     const calls = f.nativeCalls;
     assert.doesNotThrow(() => f.window.emit("focus"));
@@ -252,7 +255,8 @@ test("native 已销毁但 destroyed 尚未派发时 focus 复原安全发布，�
     assert.equal(after.visible, before.visible);
     assert.equal(after.granted, false);
     assert.notEqual(after.epoch, before.epoch);
-    assert.equal(after.pending, null);
+    await running;
+    assert.equal(after.operationId, null);
     assert.equal(after.canGoBack, false);
     assert.equal(after.canGoForward, false);
     assert.equal(after.loading, false, "已退出不是一直加载");
@@ -501,7 +505,7 @@ test("Broker按真实queued唤醒，活动订阅维持lease，关闭撤销旧授
   now += 90_000;
   const receipt = broker.callAuthorized(
     { pageId: page.pageId, epoch: page.epoch, action: { type: "snapshot" } },
-    route,
+    { ...route, browser_access: { mode: "current-page", pageId: page.pageId, epoch: page.epoch } },
     f.projectId,
     localAccess.principalId,
   ) as { id: string };
@@ -637,7 +641,7 @@ test("并发同page观察只有一个lease，失败观察不撤销成功观察�
   assert.doesNotThrow(() =>
     broker.callAuthorized(
       { pageId: page.pageId, epoch: page.epoch, action: { type: "snapshot" } },
-      route,
+      { ...route, browser_access: { mode: "current-page", pageId: page.pageId, epoch: page.epoch } },
       f.projectId,
       localAccess.principalId,
     ),
@@ -709,7 +713,7 @@ test("真实HTTP Browser通知拒绝坏key、外来page与旧csrf，正常流严
   );
   options.browser!.callAuthorized(
     { pageId: page.pageId, epoch: page.epoch, action: { type: "snapshot" } },
-    route,
+    { ...route, browser_access: { mode: "current-page", pageId: page.pageId, epoch: page.epoch } },
     f.projectId,
     localAccess.principalId,
   );
@@ -823,5 +827,46 @@ test("native未ready通知有界握手超时取消并进入恢复，不健康轮
     assert.equal(f.browser.current, null);
   } finally {
     f.browser.stop();
+  }
+});
+
+test("当前页就绪后自动可用，停止只作用于眼前动作，原生输入和旧动作互斥", async () => {
+  const f = guestFixture();
+  try {
+    await until(() => f.requests > 0 && !f.c.busy);
+    f.c.scopedActions = false;
+    f.guest.emit("dom-ready");
+    assert.equal(f.c.state.granted, false);
+    f.c.scopedActions = true;
+    f.guest.emit("dom-ready");
+    assert.equal(f.c.state.granted, true);
+    await f.browser.drain(f.c);
+    const { pageId, epoch } = f.c.state;
+    const id = randomUUID();
+    f.c.operationId = id;
+    await assert.rejects(f.browser.control(pageId, "takeover", randomUUID()), /已结束/);
+    assert.equal(f.c.operationId, id);
+    let blocked = 0;
+    const input = { preventDefault: () => blocked++ };
+    f.guest.emit("before-mouse-event", input, { type: "mouseDown" });
+    f.guest.emit("before-input-event", input, { type: "keyDown", key: "x" });
+    assert.equal(blocked, 2);
+    const run = f.browser.perform(f.c, { id, epoch, action: { type: "click" } });
+    f.guest.emit("before-input-event", input, { type: "keyDown", key: "Escape" });
+    await run;
+    assert.equal(f.evaluations, 0);
+    assert.equal(f.browser.state(false).paused, true);
+    assert.notEqual(f.c.state.epoch, epoch);
+    f.guest.emit("dom-ready");
+    assert.equal(f.c.state.granted, false);
+    await f.browser.control(pageId, "grant");
+    assert.equal(f.c.state.granted, true);
+    f.c.access.enabled = false;
+    f.browser.invalidate(f.c);
+    f.guest.emit("dom-ready");
+    assert.equal(f.c.state.granted, false);
+    await assert.rejects(f.browser.control(pageId, "grant"), /关闭/);
+  } finally {
+    f.close();
   }
 });

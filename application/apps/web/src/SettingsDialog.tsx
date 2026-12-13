@@ -1,8 +1,9 @@
 import type { ComposerPreferences } from "./useComposerPreferences.js";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Bell,
   Cloud,
+  Compass,
   Globe,
   Keyboard,
   Laptop,
@@ -47,6 +48,7 @@ export type SettingsSection =
   | "input"
   | "notifications"
   | "channels"
+  | "browser"
   | "web-search"
   | "connection"
   | "execution-nodes"
@@ -99,6 +101,9 @@ export function SettingsDialog({
     { id: "input" as const, label: "输入", icon: Keyboard },
     { id: "notifications" as const, label: "通知", icon: Bell },
     { id: "channels" as const, label: "消息通道", icon: MessageSquare },
+    ...(typeof window !== "undefined" && window.morphzDesktop?.browser?.agentAccess
+      ? [{ id: "browser" as const, label: "浏览器", icon: Compass }]
+      : []),
     ...(client.boot!.capabilities.webSearchSettings
       ? [{ id: "web-search" as const, label: "网页搜索", icon: Globe }]
       : []),
@@ -470,6 +475,12 @@ export function SettingsDialog({
               />
             </div>
           )}
+          {active === "browser" && client.boot && (
+            <BrowserAccessSettings
+              key={client.boot.csrfToken}
+              generation={client.boot.csrfToken}
+            />
+          )}
           {active === "web-search" &&
             client.boot?.capabilities.webSearchSettings && (
               <WebSearchSettings
@@ -520,5 +531,48 @@ export function SettingsDialog({
         </div>
       </div>
     </Dialog>
+  );
+}
+
+function BrowserAccessSettings({ generation }: { generation: string }) {
+  const [enabled, setEnabled] = useState<boolean>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const access = window.morphzDesktop?.browser?.agentAccess;
+  useEffect(() => {
+    let active = true;
+    access?.(generation).then(
+      (value) => { if (active) setEnabled(value); },
+      () => { if (active) setError("无法读取浏览器设置，请重新打开设置。"); },
+    );
+    return () => { active = false; };
+  }, [generation, access]);
+  async function change(value: boolean) {
+    if (!access || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      setEnabled(await access(generation, value));
+    } catch {
+      setError("未能更改浏览器设置，请重试。");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <>
+      <label className="settings-row">
+        <span>允许 Agent 使用内置浏览器</span>
+        <Switch
+          checked={enabled === true}
+          disabled={saving || enabled === undefined}
+          onChange={(event) => void change(event.target.checked)}
+        />
+      </label>
+      <p className="settings-description">
+        Agent 可以按你选择的审批方式操作当前网页和后台任务页。关闭后，你仍可自行浏览。
+      </p>
+      {error && <small role="status">{error}</small>}
+    </>
   );
 }

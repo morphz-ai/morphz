@@ -64,6 +64,7 @@ class DesktopBrowser {
     if (this.current !== c || c.view !== view) return;
     // Native guest destruction is not an explicit Human close. Keep the page,
     // partition, URL and identity, but retire this guest's ephemeral authority.
+    c.ready = false;
     c.view = null;
     c.attaching = false;
     c.error = "网页视图已退出，请重新打开网站。";
@@ -139,7 +140,7 @@ class DesktopBrowser {
       c.observing = false;
       c.connected = false;
       this.invalidate(c);
-      c.error ||= "浏览器协助连接中断，请重新允许协助。";
+      c.error ||= "浏览器连接已中断。";
       this.publish(c);
       // Recovery backoff only while disconnected, never a healthy page poll.
       if ((c.retries = (c.retries ?? 0) + 1) <= 8)
@@ -181,7 +182,8 @@ class DesktopBrowser {
           clearTimeout(c.handshake);
           c.connected = true;
           c.retries = 0;
-          if (c.error === "浏览器协助连接中断，请重新允许协助。") c.error = "";
+          if (sequence === 1) this.allowReadyPage(c);
+          if (c.error === "浏览器连接已中断。") c.error = "";
           this.changed(c);
         },
         disconnected,
@@ -256,6 +258,22 @@ class DesktopBrowser {
     if (!r.ok) throw new Error("浏览器与应用的连接失效，请关闭后重新打开。");
     return r.json();
   }
+  async agentAccess(generation, enabled) {
+    const boot = await this.boot();
+    if (this.stopped || !generation || boot.csrfToken !== generation)
+      throw new Error("工作空间已切换，请重新打开设置。");
+    const { access } = profileFor(boot, this.centerURL);
+    return enabled === undefined ? access.enabled : access.set(enabled);
+  }
+  allowReadyPage(c) {
+    if (this.current === c && c.access?.enabled && c.scopedActions && !c.paused &&
+        c.ready && c.connected && c.state.visible && this.liveView(c))
+      c.state.granted = true;
+  }
+  stopAction(c) {
+    c.paused = true;
+    this.invalidate(c);
+  }
   async open(target) {
     const artifactId = typeof target === "string" ? target : null;
     if (
@@ -294,8 +312,12 @@ class DesktopBrowser {
     if (generation !== this.generation)
       throw new Error("页面打开已取消或被替换。");
     const url = browserURL(artifact?.content.url ?? target.url, this.centerURL);
-    const { partition } = profileFor(boot, this.centerURL);
+    const { partition, access } = profileFor(boot, this.centerURL);
     const c = {
+      access,
+      ready: false,
+      paused: false,
+      operationId: null,
       view: null,
       partition,
       initialURL: url,
@@ -314,15 +336,25 @@ class DesktopBrowser {
         visible: false,
         granted: false,
       },
-      pending: null,
       results: [],
       handled: new Set(),
       busy: false,
       error: "",
     };
     this.current = c;
+    c.unsubscribeAccess = access.subscribe((enabled) => {
+      if (this.current !== c) return;
+      if (!enabled) this.invalidate(c);
+      else {
+        this.allowReadyPage(c);
+        this.changed(c);
+      }
+    });
     try {
-      await this.post("/api/browser/desktop/register", c.state, c);
+      const registration = await this.post("/api/browser/desktop/register", c.state, c);
+      // Remote Hosts may have a different version. Manual browsing still
+      // works, but never forward actions from a Host without scoped approval.
+      c.scopedActions = registration?.scopedActions === true;
       if (this.current !== c || generation !== this.generation)
         throw new Error("页面打开已取消或被替换。");
       void this.observe(c);
@@ -407,16 +439,27 @@ class DesktopBrowser {
       checkNavigation(details, details.url),
     );
     view.webContents.on("did-start-navigation", (details) => {
-      if (details.isMainFrame && ownsView()) this.invalidate(c);
+      if (details.isMainFrame && ownsView()) {
+        c.ready = false;
+        this.invalidate(c);
+      }
     });
     view.webContents.on("did-navigate", (_e, url) => {
       if (!ownsView()) return;
       c.state.url = url;
       this.changed(c);
     });
+    view.webContents.on("dom-ready", () => {
+      if (!ownsView()) return;
+      c.ready = true;
+      this.allowReadyPage(c);
+      this.changed(c);
+    });
     view.webContents.on("did-navigate-in-page", (_e, url, main) => {
       if (main && ownsView()) {
         c.state.url = url;
+        c.ready = true;
+        this.allowReadyPage(c);
         this.changed(c);
       }
     });
@@ -435,6 +478,11 @@ class DesktopBrowser {
       });
     view.webContents.on("before-input-event", (event, input) => {
       if (!ownsView()) return;
+      if (c.operationId) {
+        event.preventDefault();
+        if (input.type === "keyDown" && input.key === "Escape") this.stopAction(c);
+        return;
+      }
       if (
         input.type === "keyDown" &&
         !input.isAutoRepeat &&
@@ -470,15 +518,19 @@ class DesktopBrowser {
           return;
         }
       }
-      if (input.type === "keyDown") this.invalidate(c);
+      if (input.type === "keyDown" && c.hasSnapshot) this.invalidate(c, true);
       if (input.type === "keyUp") captureSelection();
     });
-    view.webContents.on("before-mouse-event", (_e, mouse) => {
+    view.webContents.on("before-mouse-event", (event, mouse) => {
       if (!ownsView()) return;
-      if (mouse.type === "mouseDown" || mouse.type === "mouseWheel")
-        this.invalidate(c);
-      if (mouse.type === "mouseDown" || mouse.type === "mouseWheel")
+      if (c.operationId) {
+        event.preventDefault();
+        return;
+      }
+      if (mouse.type === "mouseDown" || mouse.type === "mouseWheel") {
+        if (c.hasSnapshot) this.invalidate(c, true);
         this.window.webContents.send("browser:selection", null);
+      }
     });
     let selectionTimer;
     const captureSelection = () => {
@@ -525,6 +577,7 @@ class DesktopBrowser {
     });
     view.webContents.on("render-process-gone", () => {
       if (!ownsView()) return;
+      c.ready = false;
       this.invalidate(c);
       c.error = "网页进程已退出，请重新打开。";
       this.changed(c);
@@ -533,6 +586,7 @@ class DesktopBrowser {
       "did-fail-load",
       (_event, code, _description, _url, main) => {
         if (main && code !== -3 && ownsView()) {
+          c.ready = false;
           this.invalidate(c);
           c.error = "网页未能载入，请检查地址或重新载入。";
           this.changed(c);
@@ -555,6 +609,7 @@ class DesktopBrowser {
           c.navigation === generation &&
           e.code !== "ERR_ABORTED"
         ) {
+          c.ready = false;
           this.invalidate(c);
           c.error = "网页未能载入，请检查地址或重新载入。";
           this.changed(c);
@@ -567,25 +622,22 @@ class DesktopBrowser {
     if (!c || c.state.pageId !== pageId) throw new Error("网站已关闭。");
     return c;
   }
-  invalidate(c) {
+  invalidate(c, keepAccess = false) {
     if (this.current !== c) return;
     c.state.epoch = randomUUID();
     c.state.granted = false;
-    if (c.pending) {
-      c.results.push({
-        id: c.pending.id,
-        status: "rejected",
-        result: "人已接管或页面发生变化，旧动作未执行。",
-      });
-      c.pending = null;
-    }
+    c.operationId = null;
+    c.hasSnapshot = false;
+    if (keepAccess) this.allowReadyPage(c);
     this.changed(c);
   }
   visibility(pageId, visible) {
     const c = this.require(pageId);
     if (typeof visible !== "boolean") throw new Error("页面可见状态无效。");
-    if (!visible && c.state.visible) this.invalidate(c);
+    const wasVisible = c.state.visible;
     c.state.visible = visible;
+    if (!visible && wasVisible) this.invalidate(c);
+    if (visible) this.allowReadyPage(c);
     if (!visible) this.window.webContents.send("browser:selection", null);
     this.changed(c);
   }
@@ -642,15 +694,11 @@ class DesktopBrowser {
     return c
       ? {
           ...c.state,
+          agentAllowed: c.access?.enabled ?? false,
+          paused: !!c.paused,
+          operationId: c.operationId ?? null,
           surface: { partition: c.partition, src: c.initialURL },
           ...snapshot,
-          pending: c.pending
-            ? {
-                id: c.pending.id,
-                label: c.pending.label,
-                action: c.pending.action.type,
-              }
-            : null,
           error: c.error,
         }
       : null;
@@ -658,58 +706,48 @@ class DesktopBrowser {
   async navigate(pageId, value) {
     const c = this.require(pageId);
     const url = browserURL(value, this.centerURL);
+    if (c.operationId) throw new Error("请先停止网页操作。");
+    c.ready = false;
     this.invalidate(c);
     this.load(c, url);
     return this.state();
   }
-  async control(pageId, action) {
+  async control(pageId, action, operationId) {
     const c = this.require(pageId);
-    if (action === "takeover") this.invalidate(c);
+    // Bind stop to the action actually shown to the user.
+    if (action === "takeover") {
+      if (!operationId || operationId !== c.operationId)
+        throw new Error("此操作已结束。");
+    } else if (c.operationId) throw new Error("请先停止网页操作。");
+    if (action === "takeover") this.stopAction(c);
     else if (action === "grant") {
       const view = this.requireView(c);
-      if (!c.state.visible || !c.connected)
-        throw new Error("页面或协助连接尚不可用。");
+      if (!c.state.visible || !c.connected || !c.access?.enabled || !c.ready)
+        throw new Error("网页尚未就绪或已关闭浏览器协助。");
       this.invalidate(c);
       if (this.current !== c || this.requireView(c) !== view)
         throw new Error("网页视图已退出，请重新打开网站。");
-      c.state.granted = true;
+      c.paused = false;
+      this.allowReadyPage(c);
     } else if (action === "back") {
       const view = this.requireView(c);
-      this.invalidate(c);
+      this.invalidate(c, true);
       this.native(c, view, (contents) => {
         if (contents.navigationHistory.canGoBack())
           contents.navigationHistory.goBack();
       });
     } else if (action === "forward") {
       const view = this.requireView(c);
-      this.invalidate(c);
+      this.invalidate(c, true);
       this.native(c, view, (contents) => {
         if (contents.navigationHistory.canGoForward())
           contents.navigationHistory.goForward();
       });
     } else if (action === "reload") {
       const view = this.requireView(c);
+      c.ready = false;
       this.invalidate(c);
       this.native(c, view, (contents) => contents.reload());
-    } else if (["approve", "reject"].includes(action)) {
-      const r = c.pending;
-      if (!r || r.epoch !== c.state.epoch || !c.state.granted)
-        throw new Error("待确认操作已过期。");
-      c.pending = null;
-      if (action === "reject")
-        c.results.push({
-          id: r.id,
-          status: "rejected",
-          result: "用户拒绝了操作。",
-        });
-      else {
-        c.busy = true;
-        try {
-          await this.perform(c, r);
-        } finally {
-          c.busy = false;
-        }
-      }
     } else throw new Error("不支持的操作。");
     this.changed(c);
     await this.drain(c);
@@ -749,12 +787,13 @@ class DesktopBrowser {
       return;
     }
     try {
-      const result = await this.evaluate(c, r.action);
+      if (r.action.type === "snapshot") c.hasSnapshot = true;
+      const result = await this.evaluate(c, { ...r.action, foreground: true });
       const serialized = JSON.stringify(result);
       if (serialized.length > 45000) throw new Error("页面读取超出回执预算。");
       c.results.push({
         id: r.id,
-        status: "succeeded",
+        status: result?.rejected ? "rejected" : "succeeded",
         result: serialized,
       });
     } catch {
@@ -788,19 +827,10 @@ class DesktopBrowser {
       )
         return;
       c.handled.add(r.id);
-      if (r.action.type === "click") {
-        try {
-          const info = await this.evaluate(c, { ...r.action, type: "inspect" });
-          if (r.epoch === c.state.epoch && c.state.granted)
-            c.pending = { ...r, label: info.label };
-        } catch {
-          c.results.push({
-            id: r.id,
-            status: "rejected",
-            result: "目标已变化，请重新读取页面。",
-          });
-        }
-      } else await this.perform(c, r);
+      c.operationId = r.id;
+      this.publish(c);
+      // The Host queues only Runtime-authorized actions for this page and epoch.
+      await this.perform(c, r);
     } catch (e) {
       if (this.current === c) {
         c.connected = false;
@@ -810,6 +840,7 @@ class DesktopBrowser {
         c.observing = false;
       }
     } finally {
+      c.operationId = null;
       c.busy = false;
       this.publish(c);
       if (c.results.length) c.dirty = true;
@@ -819,6 +850,7 @@ class DesktopBrowser {
     const c = this.current;
     if (!pageId || c?.state.pageId === pageId) this.generation++;
     if (!c || (pageId && c.state.pageId !== pageId)) return;
+    c.unsubscribeAccess?.();
     this.invalidate(c);
     c.state.visible = false;
     void this.post(
@@ -841,6 +873,7 @@ class DesktopBrowser {
     }
   }
   stop() {
+    this.stopped = true;
     this.window.removeListener?.("focus", this.onFocus);
     this.close();
   }
