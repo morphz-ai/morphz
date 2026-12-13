@@ -6824,6 +6824,7 @@ summary:focus-visible {
 }
 .message-attachments {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   padding: 4px 0 8px;
@@ -6833,6 +6834,8 @@ summary:focus-visible {
 }
 .message-attachment {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 .message-attachments .attachment-preview-button > img {
   display: block;
@@ -7147,17 +7150,6 @@ summary:focus-visible {
 }
 .dictation-consent {
   max-width: 440px;
-}
-.attachment-file {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 28px 10px 10px;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border: 1px solid var(--line);
-  border-radius: 6px;
 }
 @media (max-width: 850px) {
 .app .browser-toolbar {
@@ -14626,25 +14618,49 @@ button.needs-input::before,
 .composer-drop-hint-content:not([data-shallow]) .composer-drop-copy > strong {
   font-size: clamp(25px, 3vw, 36px);
 }
-.composer-execution-file > svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-.composer-execution-file {
-  display: flex;
+.message-file-chip {
+  display: inline-flex;
   align-items: center;
-  gap: var(--ui-space-2);
+  gap: 6px;
+  min-width: 0;
   max-width: 100%;
-  padding: 3px var(--ui-space-2);
+  min-height: 34px;
+  padding: 2px var(--ui-space-2);
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-control);
   background: var(--studio-surface-raised);
+  color: var(--studio-ink);
+  font-size: var(--text-base);
+  line-height: 1.4;
 }
-.app .composer-execution-file > .remove-attachment {
+.message-file-chip > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--studio-ink-secondary);
+}
+.message-file-chip > [data-file-kind="uploaded"] {
+  color: var(--studio-accent);
+}
+.message-file-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.app .message-file-chip > .remove-attachment {
   position: relative;
   inset: auto;
   flex: none;
+  background: none;
+  border: 0;
+}
+.message-attachment > .attachment-preview-button.message-file-chip {
+  padding-inline-end: 36px;
+}
+.app .attachment-preview-button.message-file-chip + .remove-attachment {
+  top: calc(50% - 12px);
+  right: var(--ui-space-1);
   background: none;
   border: 0;
 }
@@ -14665,18 +14681,6 @@ button.needs-input::before,
 .composer-file-upload > svg {
   width: 15px;
   height: 15px;
-}
-.composer-execution-file-label {
-  display: grid;
-  min-width: 0;
-}
-.composer-execution-file-label span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.composer-execution-file-label .muted {
-  font-size: var(--text-xs);
 }
 .app .composer:has(.composer-action-bar) > .composer-writing {
   display: flex;

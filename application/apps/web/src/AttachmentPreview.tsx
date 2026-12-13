@@ -3,6 +3,7 @@ import { Check, Copy, Download, FileText } from "lucide-react";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import { copyText } from "./clipboard-text.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
+import { MessageFileLabel } from "./MessageFileLabel.js";
 import {
   Button,
   Dialog,
@@ -62,7 +63,12 @@ export function AttachmentPreview({
     <>
       <Button
         unstyled
-        className="attachment-preview-button"
+        className={
+          image
+            ? "attachment-preview-button"
+            : "attachment-preview-button message-file-chip"
+        }
+        aria-description="已上传"
         title={a.name}
         aria-label={`预览附件 ${a.name}`}
         onClick={() => setOpen(true)}
@@ -70,10 +76,7 @@ export function AttachmentPreview({
         {image ? (
           <img src={url} alt={a.name} />
         ) : (
-          <span className="attachment-file">
-            <FileText />
-            {a.name}
-          </span>
+          <MessageFileLabel name={a.name} kind="uploaded" />
         )}
       </Button>
       {open && <Preview a={a} url={url} onClose={() => setOpen(false)} />}

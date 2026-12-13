@@ -272,8 +272,7 @@ export function useComposerExecutionFiles(
       ...browserWorkspaceEntries(draft.browserWorkspace).map((workspace) => ({
         key: workspace.path,
         name: workspace.name,
-        label: workspace.path === "/workspace" ? "当前浏览器" : "本机文件夹",
-        directory: workspace.path !== "/workspace",
+        directory: true,
         remove: () =>
           update((current) => {
             const remaining = browserWorkspaceEntries(
@@ -288,7 +287,6 @@ export function useComposerExecutionFiles(
       ...(draft.browserFiles ?? []).map((file) => ({
         key: file.id,
         name: file.name,
-        label: "当前浏览器",
         remove: () => replaceBrowserFile(file),
         ...(browserScope && generation
           ? {
@@ -322,11 +320,6 @@ export function useComposerExecutionFiles(
               : file.targetId + "/" + index,
           name: file.name,
           directory,
-          label: directory
-            ? "本机文件夹"
-            : file.kind === "machine"
-              ? "本机路径"
-              : "当前浏览器",
           remove: () => replaceMachineFile(file, index),
           ...(nativeFiles && desktopScope && generation && source
             ? {

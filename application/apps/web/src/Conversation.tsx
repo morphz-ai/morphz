@@ -13,6 +13,7 @@ import { observeSupplementAttention } from "./supplement-attention.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { isMachineDirectory } from "../../../packages/core/src/execution-files.js";
 import { BrowserInputFile } from "./BrowserInputFile.js";
+import { MessageFileLabel } from "./MessageFileLabel.js";
 import { RuntimeMessageError } from "./RuntimeMessageError.js";
 import { presentRuntimeErrors } from "./runtime-error-presentation.js";
 import { EvaluationMessage } from "./EvaluationMessage.js";
@@ -1255,9 +1256,10 @@ export function Conversation({
                     )}
                     {item ? (
                       <>
-                        {!!item.executionFiles?.length && (
+                        {(!!item.executionFiles?.length ||
+                          !!item.attachments?.length) && (
                           <div className="message-attachments">
-                            {item.executionFiles.map((file, fileIndex) =>
+                            {item.executionFiles?.map((file, fileIndex) =>
                               file.kind === "browser" && client.boot ? (
                                 <BrowserInputFile
                                   key={file.id}
@@ -1271,31 +1273,22 @@ export function Conversation({
                                 />
                               ) : (
                                 <span
-                                  className="message-attachment composer-execution-file"
+                                  className="message-attachment message-file-chip"
                                   key={file.targetId + fileIndex}
                                 >
-                                  <span className="composer-execution-file-label">
-                                    <span title={file.name}>{file.name}</span>
-                                    <span className="muted">
-                                      {file.kind === "machine"
-                                        ? isMachineDirectory(file)
-                                          ? "本机文件夹"
-                                          : "本机路径"
-                                        : file.kind === "browser-workspace"
-                                          ? file.path === "/workspace"
-                                            ? "执行工作区"
-                                            : "本机文件夹"
-                                          : "浏览器文件"}
-                                    </span>
-                                  </span>
+                                  <MessageFileLabel
+                                    name={file.name}
+                                    kind={
+                                      file.kind === "browser-workspace" ||
+                                      isMachineDirectory(file)
+                                        ? "folder"
+                                        : "file"
+                                    }
+                                  />
                                 </span>
                               ),
                             )}
-                          </div>
-                        )}
-                        {!!item.attachments?.length && (
-                          <div className="message-attachments">
-                            {item.attachments.map((a, index) => (
+                            {item.attachments?.map((a, index) => (
                               <AttachmentPreview
                                 key={a.assetId + index}
                                 attachment={a}

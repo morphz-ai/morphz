@@ -356,6 +356,9 @@ test("＋可以选本地或附件，同一个草稿里的本地文件上传失�
   ).toBeVisible();
   expect(requests).toBe(0);
   await page.reload();
+  const chip = page.locator(".composer .message-file-chip");
+  await expect(chip).toHaveText(name);
+  await expect(chip.locator('[data-file-kind="file"]')).toBeVisible();
   const convert = page.getByRole("button", { name: "转为附件 " + name });
   await convert.click();
   await expect(page.getByRole("alert")).toContainText("TEST 附件服务暂不可用");
@@ -370,6 +373,8 @@ test("＋可以选本地或附件，同一个草稿里的本地文件上传失�
   ).toHaveCount(0);
   await expect(input).toHaveValue("TEST 保留原草稿");
   expect(requests).toBe(2);
+  await expect(chip).toHaveText(name);
+  await expect(chip.locator('[data-file-kind="uploaded"]')).toBeVisible();
 
   await plus.click();
   const explicit = page.waitForEvent("filechooser");
@@ -452,4 +457,49 @@ test("云端会话明确字节上传，浏览器本地读取给出独立说明",
   await expect(
     page.getByRole("button", { name: "供 AI 读取本地文件", exact: true }),
   ).toBeVisible();
+});
+
+test("窄屏长文件名在草稿与消息中都只显示一行，上传标记保留", async ({
+  page,
+}, info) => {
+  const name = "TEST-采访提纲与时间线核对".repeat(6) + ".txt";
+  await page.getByLabel("AI 输入内容").fill("TEST 核对提纲");
+  await page.setViewportSize({ width: 390, height: 780 });
+  await dragFiles(page, [{ name }], { target: "input" });
+  const draft = page.locator(".composer .message-file-chip");
+  await expect(draft).toHaveText(name);
+  await expect(draft.locator('[data-file-kind="file"]')).toBeVisible();
+  const checkFit = async (chip: typeof draft) => {
+    await expect(chip).toHaveText(name);
+    const label = chip.locator(".message-file-name");
+    await expect(label).toHaveAttribute("title", name);
+    expect(
+      await label.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const row = el.closest(".message-attachments")!;
+        return (
+          style.textOverflow === "ellipsis" &&
+          el.scrollWidth > el.clientWidth &&
+          el.clientWidth > 0 &&
+          el.getBoundingClientRect().height <=
+            Math.ceil(parseFloat(style.lineHeight)) &&
+          row.scrollWidth <= row.clientWidth + 1
+        );
+      }),
+    ).toBe(true);
+  };
+  await checkFit(draft);
+  await page.getByRole("button", { name: "转为附件 " + name }).click();
+  await expect(draft.locator('[data-file-kind="uploaded"]')).toBeVisible();
+  await checkFit(draft);
+  await page
+    .locator(".composer")
+    .screenshot({ path: info.outputPath("draft-narrow.png") });
+  await page.getByRole("button", { name: "保存输入", exact: true }).click();
+  const sent = page
+    .locator(".human-message")
+    .getByRole("button", { name: "预览附件 " + name, exact: true });
+  await expect(sent.locator('[data-file-kind="uploaded"]')).toBeVisible();
+  await checkFit(sent);
+  await sent.screenshot({ path: info.outputPath("sent-narrow.png") });
 });

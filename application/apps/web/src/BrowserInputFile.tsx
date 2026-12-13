@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileText } from "lucide-react";
+import { MessageFileLabel } from "./MessageFileLabel.js";
 import type { BrowserConversation } from "../../../packages/browser-edge/src/client.js";
 import {
   importedFilePath,
@@ -41,7 +41,7 @@ export function BrowserInputFile({
       <Button
         unstyled
         type="button"
-        className="message-attachment composer-execution-file"
+        className="message-attachment message-file-chip"
         disabled={loading}
         onClick={async () => {
           const identity = applicationIdentity();
@@ -69,11 +69,7 @@ export function BrowserInputFile({
           }
         }}
       >
-        <FileText aria-hidden="true" />
-        <span className="composer-execution-file-label">
-          <span title={file.name}>{file.name}</span>
-          <span className="muted">浏览器文件</span>
-        </span>
+        <MessageFileLabel name={file.name} kind="file" />
       </Button>
       {(preview || error) && (
         <RemoteFilePreviewModal

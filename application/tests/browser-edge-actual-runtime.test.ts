@@ -1690,6 +1690,9 @@ test(
       await expect(
         page.getByText("FOLDER_READ_OK", { exact: true }),
       ).toBeVisible({ timeout: 18000 });
+      const sent = page.locator(".human-message .message-file-chip");
+      await expect(sent).toHaveText("本机资料");
+      await expect(sent.locator('[data-file-kind="folder"]')).toBeVisible();
       assert.deepEqual(uploads, []);
       assert.equal(fixture.realCalls, 0);
     } finally {
@@ -1816,6 +1819,14 @@ test(
       ).toBeVisible();
       await dropPaths(page, [folder]);
       await expect(removeFolder).toHaveCount(1);
+      const files = page.locator(".composer .message-file-chip");
+      await expect(files).toHaveText(["测试 文件夹", name]);
+      await expect(
+        files.first().locator('[data-file-kind="folder"]'),
+      ).toBeVisible();
+      await expect(
+        files.last().locator('[data-file-kind="file"]'),
+      ).toBeVisible();
       const screenshotDir = process.env.MORPHZ_BROWSER_EDGE_SCREENSHOTS;
       if (screenshotDir)
         await page
@@ -1831,6 +1842,13 @@ test(
         page.getByText("FOLDER_READ_OK", { exact: true }),
       ).toBeVisible({ timeout: 20000 });
       assert.equal(fixture.realCalls, 0);
+      const sent = page.locator(".human-message .message-file-chip");
+      await expect(sent).toHaveText("测试 文件夹");
+      await expect(sent.locator('[data-file-kind="folder"]')).toBeVisible();
+      if (screenshotDir)
+        await sent.screenshot({
+          path: join(screenshotDir, "desktop-sent-folder.png"),
+        });
       await input.fill("TEST 未发送的草稿。");
       await dropPaths(
         page,
@@ -1934,6 +1952,7 @@ test(
       renameSync(path, path + ".moved");
       await convert.click();
       await expect(page.getByRole("alert")).toContainText("请重新添加");
+      await expect(files.locator('[data-file-kind="file"]')).toBeVisible();
       await expect(convert).toBeEnabled();
       await expect(uploaded).toHaveCount(0);
       renameSync(path + ".moved", path);
@@ -1941,6 +1960,12 @@ test(
       await expect(uploaded).toHaveCount(1);
       await expect(local).toHaveCount(0);
       await expect(input).toHaveValue("TEST 未发送的草稿。");
+      await expect(files).toHaveText(name);
+      await expect(files.locator('[data-file-kind="uploaded"]')).toBeVisible();
+      if (screenshotDir)
+        await page.locator(".composer").screenshot({
+          path: join(screenshotDir, "desktop-uploaded-file.png"),
+        });
       await page.getByRole("button", { name: "预览附件 " + name }).click();
       await expect(
         page.getByText("TEST existing local bytes", { exact: true }),

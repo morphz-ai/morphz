@@ -9,7 +9,6 @@ import { createPortal, flushSync } from "react-dom";
 import {
   AppWindow,
   CloudUpload,
-  FilePlus,
   FilePenLine,
   Film,
   FolderOpen,
@@ -32,6 +31,7 @@ import {
 } from "./composer-creation-model.js";
 import type { InputIntent } from "../../../packages/core/src/input-intent.js";
 import { AttachmentPreview } from "./AttachmentPreview.js";
+import { MessageFileLabel } from "./MessageFileLabel.js";
 import { restoreInputToolFocus } from "./input-tool-focus.js";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
@@ -51,7 +51,6 @@ export type ComposerFileDrop = {
   references: {
     key: string;
     name: string;
-    label: string;
     directory?: boolean;
     remove(): void;
     upload?(): Promise<void>;
@@ -495,18 +494,13 @@ export function MessageAttachments({
           <div className="message-attachments" aria-label="消息附件">
             {fileDrop?.references.map((entry) => (
               <div
-                className="message-attachment composer-execution-file"
+                className="message-attachment message-file-chip"
                 key={entry.key}
               >
-                {entry.directory ? (
-                  <FolderOpen aria-hidden="true" />
-                ) : (
-                  <FilePlus aria-hidden="true" />
-                )}
-                <span className="composer-execution-file-label">
-                  <span title={entry.name}>{entry.name}</span>
-                  <span className="muted">{entry.label}</span>
-                </span>
+                <MessageFileLabel
+                  name={entry.name}
+                  kind={entry.directory ? "folder" : "file"}
+                />
                 {entry.upload && (
                   <Button
                     unstyled
