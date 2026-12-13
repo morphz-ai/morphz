@@ -1,9 +1,8 @@
-//! Optional cache evidence only. A page over its row or byte budget must
-//! produce a new canonical Context, not an apparently complete partial lineage.
-
+//! A directory of call references, an exact Seed, and a complete continuation.
+//! Historical Seed bodies are never part of a directory or continuation page.
 const RECENT_CALLS: i64 = 32;
 const LINEAGE_ROWS: i64 = 256;
-const PAGE_BYTES: i64 = 4 * 1024 * 1024;
+const CHUNK_BYTES: i64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub enum PromptCacheWindow<'a> {
@@ -18,9 +17,57 @@ pub enum PromptCacheWindow<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct PromptCacheRead<'a> {
     pub session_id: &'a str,
+    /// Upper bound on the selected projection, independent of chunk size.
+    pub max_bytes: usize,
     pub through: u64,
     pub visibility_snapshot: Option<&'a str>,
     pub window: PromptCacheWindow<'a>,
+}
+
+// Project only a pointer from each recent call. Never return historical
+// Contexts or appended blocks just to select a candidate.
+fn projection(window: PromptCacheWindow<'_>, pg: bool) -> &'static str {
+    match (window, pg) {
+        (PromptCacheWindow::RecentCalls, false) => "json_object(
+            'root_turn_id',root_turn_id,
+            'seed_version',json_extract(payload,'$.prompt_cache_transport_seed.version'),
+            'step_version',json_extract(payload,'$.prompt_cache_lineage_step.version'),
+            'seed_event_id',json_extract(payload,'$.prompt_cache_lineage_step.seed_event_id'),
+            'seed_event_sequence',json_extract(payload,'$.prompt_cache_lineage_step.seed_event_sequence'))",
+        (PromptCacheWindow::RecentCalls, true) => "jsonb_build_object(
+            'root_turn_id',root_turn_id,
+            'seed_version',payload#>'{prompt_cache_transport_seed,version}',
+            'step_version',payload#>'{prompt_cache_lineage_step,version}',
+            'seed_event_id',payload#>'{prompt_cache_lineage_step,seed_event_id}',
+            'seed_event_sequence',payload#>'{prompt_cache_lineage_step,seed_event_sequence}')::text",
+        (PromptCacheWindow::Seed(_), false) => "json_object(
+            'session_id',json_extract(payload,'$.session_id'),'root_turn_id',root_turn_id,
+            'prompt_cache_transport_seed',json_extract(payload,'$.prompt_cache_transport_seed'))",
+        (PromptCacheWindow::Seed(_), true) => "jsonb_build_object(
+            'session_id',payload->'session_id','root_turn_id',root_turn_id,
+            'prompt_cache_transport_seed',payload->'prompt_cache_transport_seed')::text",
+        // Text for tool outputs comes from the current authorized Observation.
+        // Only context_tx needs the original receipt to fence a committed write.
+        (PromptCacheWindow::Lineage { .. }, false) => "CASE WHEN type='agent_call' THEN json_object(
+            'attempt_id',payload->'attempt_id','text',payload->'text',
+            'terminal_outcome',payload->'terminal_outcome',
+            'tool_calls',json(coalesce(payload->'continuation_tool_calls',payload->'transcript_tool_calls',payload->'tool_calls','[]')),
+            'prompt_cache_lineage_step',payload->'prompt_cache_lineage_step')
+            ELSE json_object('attempt_id',payload->'attempt_id','tool_call_id',payload->'tool_call_id',
+            'tool_name',payload->'tool_name','text',CASE WHEN payload->>'tool_name'='context_tx' THEN payload->>'text' END,
+            'io_message',json_object('format',json_object('id',payload->'$.io_message.format.id')),
+            'has_attachments',json_array_length(payload,'$.model_attachments')) END",
+        (PromptCacheWindow::Lineage { .. }, true) => "(CASE WHEN type='agent_call' THEN jsonb_build_object(
+            'attempt_id',payload->'attempt_id','text',payload->'text',
+            'terminal_outcome',payload->'terminal_outcome',
+            'tool_calls',coalesce(payload->'continuation_tool_calls',payload->'transcript_tool_calls',payload->'tool_calls','[]'::jsonb),
+            'prompt_cache_lineage_step',payload->'prompt_cache_lineage_step')
+            ELSE jsonb_build_object('attempt_id',payload->'attempt_id','tool_call_id',payload->'tool_call_id',
+            'tool_name',payload->'tool_name','text',CASE WHEN payload->>'tool_name'='context_tx' THEN payload->>'text' END,
+            'io_message',jsonb_build_object('format',jsonb_build_object('id',payload#>'{io_message,format,id}')),
+            'has_attachments',CASE WHEN jsonb_typeof(payload->'model_attachments')='array'
+            THEN jsonb_array_length(payload->'model_attachments') END) END)::text",
+    }
 }
 
 // Other Event kinds count towards the physical lineage window, but the Store
@@ -33,11 +80,8 @@ const RELEVANT: &str = "((type = 'agent_call' AND topic = 'chat/assistant_call')
 const PG_VISIBLE: &str = "pg_visible_in_snapshot(append_xid, CAST(";
 
 pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'static, sqlx::Sqlite> {
-    let size = "length(CAST(payload AS BLOB))+length(CAST(id AS BLOB))+\
-        length(CAST(type AS BLOB))+length(CAST(topic AS BLOB))+\
-        length(CAST(actor AS BLOB))+length(CAST(timestamp AS BLOB))";
     let mut q = sqlx::QueryBuilder::new(
-        "WITH candidates AS MATERIALIZED (SELECT rowid AS sequence, CASE WHEN ",
+        "WITH RECURSIVE candidates AS MATERIALIZED (SELECT rowid AS sequence, CASE WHEN ",
     );
     q.push(RELEVANT);
     if let PromptCacheWindow::Lineage {
@@ -47,7 +91,9 @@ pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'sta
     {
         q.push(" AND root_turn_id = ").push_bind(root.to_owned());
     }
-    q.push(" THEN ").push(size).push(" + 64 END AS bytes FROM ");
+    q.push(" THEN CAST(")
+        .push(projection(read.window, false))
+        .push(" AS BLOB) END AS body FROM ");
     match read.window {
         PromptCacheWindow::RecentCalls => {
             q.push("events INDEXED BY idx_events_session_topic WHERE topic='chat/assistant_call'");
@@ -70,21 +116,15 @@ pub(super) fn sqlite_query(read: PromptCacheRead<'_>) -> sqlx::QueryBuilder<'sta
         PromptCacheWindow::Lineage { .. } => " ORDER BY rowid",
         PromptCacheWindow::Seed(_) => "",
     });
-    finish(
-        q,
-        read.window,
-        "payload",
-        "events AS e ON e.rowid=c.sequence ",
-    )
+    finish(q, read, "c.body", "events AS e ON e.rowid=c.sequence ")
 }
 
 pub(super) fn postgres_query(
     read: PromptCacheRead<'_>,
 ) -> sqlx::QueryBuilder<'static, sqlx::Postgres> {
-    let size = "octet_length(payload::text)+octet_length(id)+octet_length(type)+\
-        octet_length(topic)+octet_length(actor)+octet_length(timestamp)";
-    let mut q =
-        sqlx::QueryBuilder::new("WITH candidates AS MATERIALIZED (SELECT sequence, CASE WHEN ");
+    let mut q = sqlx::QueryBuilder::new(
+        "WITH RECURSIVE candidates AS MATERIALIZED (SELECT sequence, CASE WHEN ",
+    );
     q.push(RELEVANT);
     if let Some(snapshot) = read.visibility_snapshot {
         q.push(" AND ")
@@ -99,9 +139,9 @@ pub(super) fn postgres_query(
     {
         q.push(" AND root_turn_id = ").push_bind(root.to_owned());
     }
-    q.push(" THEN ")
-        .push(size)
-        .push(" + 64 END AS bytes FROM events WHERE ");
+    q.push(" THEN convert_to(")
+        .push(projection(read.window, true))
+        .push(",'UTF8') END AS body FROM events WHERE ");
     let through = i64::try_from(read.through).unwrap_or(i64::MAX);
     let session = read.session_id;
     // Closed range of the exact composite key. ORDER BY includes the leading
@@ -139,43 +179,99 @@ pub(super) fn postgres_query(
     }
     // An exact unique-key read for each bounded Event; do not allow a
     // many-row join plan to turn a cache budget into a table scan.
-    finish(q, read.window, "payload::text", "LATERAL (SELECT id,timestamp,actor,type,topic,payload FROM events WHERE sequence=c.sequence LIMIT 1) e ON TRUE ")
+    finish(q, read, "c.body", "LATERAL (SELECT id,timestamp,actor,type,topic FROM events WHERE sequence=c.sequence LIMIT 1) e ON TRUE ")
 }
 
 fn finish<DB: sqlx::Database>(
     mut q: sqlx::QueryBuilder<'static, DB>,
-    window: PromptCacheWindow<'_>,
-    payload: &str,
+    read: PromptCacheRead<'_>,
+    blob: &str,
     source: &str,
 ) -> sqlx::QueryBuilder<'static, DB>
 where
     i64: sqlx::Type<DB> + sqlx::Encode<'static, DB>,
 {
-    let (limit, overflows) = match window {
-        // A capped recent tail is a bounded seed search, not a claim that
-        // earlier seeds do not exist. Only Lineage requires completeness.
+    let (limit, overflows) = match read.window {
         PromptCacheWindow::RecentCalls => (RECENT_CALLS, false),
         PromptCacheWindow::Seed(_) => (1, false),
         PromptCacheWindow::Lineage { .. } => (LINEAGE_ROWS, true),
     };
-    q.push(" LIMIT ")
-        .push_bind(limit)
-        .push("), bounds AS MATERIALIZED (SELECT CASE WHEN COALESCE(SUM(bytes),0)<=")
-        .push_bind(PAGE_BYTES);
+    // Completeness is checked over the *projected* range. The request budget
+    // and physical row guard bound reconstruction. CHUNK_BYTES only frames
+    // transport; a large base or step is never truncated at a chunk boundary.
+    q.push(" LIMIT ").push_bind(limit)
+        .push("), sized AS MATERIALIZED (SELECT sequence, CAST(length(body) AS BIGINT) AS bytes FROM candidates), \
+            bounds AS MATERIALIZED (SELECT CASE WHEN COALESCE(SUM(bytes),0)<=")
+        .push_bind(i64::try_from(read.max_bytes).unwrap_or(i64::MAX));
     if overflows {
         q.push(" AND COUNT(*)<").push_bind(limit);
     }
     q.push(
-        " THEN 1 ELSE 0 END AS fits FROM candidates) \
-        SELECT bounds.fits,c.sequence,e.id,e.timestamp,e.actor,e.type,e.topic,e.",
+        " THEN 1 ELSE 0 END AS fits FROM sized), \
+        parts(seq,pos,bytes) AS (SELECT sequence, CAST(0 AS BIGINT), bytes FROM sized \
+            WHERE bytes IS NOT NULL AND (SELECT fits FROM bounds)=1 UNION ALL \
+            SELECT seq,pos+",
     )
-    .push(payload)
+    .push_bind(CHUNK_BYTES)
+    .push(",bytes FROM parts WHERE pos+")
+    .push_bind(CHUNK_BYTES)
     .push(
-        " AS payload FROM bounds \
-            LEFT JOIN candidates c ON bounds.fits=1 AND c.bytes IS NOT NULL LEFT JOIN ",
+        "<bytes) SELECT bounds.fits,c.sequence,e.id,e.timestamp,e.actor,e.type,e.topic, \
+            p.pos,p.bytes,substr(",
+    )
+    .push(blob)
+    .push(",CAST(p.pos+1 AS INT),CAST(")
+    .push_bind(CHUNK_BYTES)
+    .push(
+        " AS INT)) AS payload FROM bounds LEFT JOIN parts p ON bounds.fits=1 \
+            LEFT JOIN candidates c ON c.sequence=p.seq LEFT JOIN ",
     );
-    q.push(source).push("ORDER BY c.sequence");
+    q.push(source).push("ORDER BY c.sequence,p.pos");
     q
+}
+
+/// Decode only complete immutable records. Byte offsets (not character
+/// offsets) also let a UTF-8 character span two chunks.
+#[derive(Default)]
+pub(super) struct Chunks {
+    pub(super) events: Vec<crate::event::Event>,
+    pending: Vec<u8>,
+    sequence: Option<i64>,
+}
+
+impl Chunks {
+    pub(super) fn push(
+        &mut self,
+        sequence: i64,
+        pos: i64,
+        bytes: i64,
+        slice: &[u8],
+    ) -> Result<
+        Option<serde_json::Map<String, serde_json::Value>>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        if pos != self.pending.len() as i64
+            || self.sequence.is_some_and(|id| id != sequence)
+            || slice.is_empty()
+            || slice.len() as i64 > CHUNK_BYTES
+            || pos + slice.len() as i64 > bytes
+        {
+            return Err("invalid cache fragment boundary".into());
+        }
+        self.pending.extend_from_slice(slice);
+        if self.pending.len() as i64 != bytes {
+            self.sequence = Some(sequence);
+            return Ok(None);
+        }
+        self.sequence = None;
+        let body = serde_json::from_slice(&self.pending)?;
+        self.pending.clear();
+        Ok(Some(body))
+    }
+
+    pub(super) fn finish(self) -> Option<Vec<crate::event::Event>> {
+        self.pending.is_empty().then_some(self.events)
+    }
 }
 
 #[cfg(test)]

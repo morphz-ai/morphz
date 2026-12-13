@@ -1833,70 +1833,56 @@ impl Orchestrator {
     async fn resolve_session_seed_from_call(
         &self,
         req: &SessionDeltaCacheRequest<'_>,
-        recent_calls: &[Event],
         call: &Event,
-        allow_point_read: bool,
     ) -> Result<Option<(Event, PromptCacheTransportSeed)>, DynError> {
-        if let Some(seed) = call
-            .payload
-            .get("prompt_cache_transport_seed")
-            .and_then(|value| {
-                serde_json::from_value::<PromptCacheTransportSeed>(value.clone()).ok()
-            })
+        let version = Some(u64::from(PROMPT_CACHE_TRANSPORT_SEED_VERSION));
+        let (id, sequence) = if call.payload.get("seed_version").and_then(|v| v.as_u64()) == version
         {
-            return Ok(Some((call.clone(), seed)));
-        }
-        let Some(step) = call
-            .payload
-            .get("prompt_cache_lineage_step")
-            .and_then(|value| serde_json::from_value::<PromptCacheLineageStep>(value.clone()).ok())
+            (call.id.as_str(), call.sequence)
+        } else if call.payload.get("step_version").and_then(|v| v.as_u64()) == version {
+            let Some(id) = call.payload.get("seed_event_id").and_then(|v| v.as_str()) else {
+                return Ok(None);
+            };
+            let sequence = call
+                .payload
+                .get("seed_event_sequence")
+                .and_then(|v| v.as_u64());
+            if sequence >= call.sequence {
+                return Ok(None);
+            }
+            (id, sequence)
+        } else {
+            return Ok(None);
+        };
+        let Some(seq) = sequence.filter(|n| *n > 0 && *n <= req.event_sequence_upper_bound) else {
+            return Ok(None);
+        };
+        let Some(mut rows) = self
+            .store
+            .read_prompt_cache_events(req.cache_read(
+                crate::memory::prompt_cache_page::PromptCacheWindow::Seed(id),
+            ))
+            .await?
         else {
             return Ok(None);
         };
-        if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
-            || step.seed_event_sequence == 0
-            || step.seed_event_sequence > req.event_sequence_upper_bound
-        {
+        let Some(mut seed_event) = rows.pop() else {
             return Ok(None);
-        }
-        let seed_event = if let Some(found) = recent_calls
-            .iter()
-            .find(|event| event.id == step.seed_event_id)
-        {
-            found.clone()
-        } else {
-            if !allow_point_read {
-                return Ok(None);
-            }
-            let Some(mut rows) = self
-                .store
-                .read_prompt_cache_events(req.cache_read(
-                    crate::memory::prompt_cache_page::PromptCacheWindow::Seed(&step.seed_event_id),
-                ))
-                .await?
-            else {
-                return Ok(None);
-            };
-            let Some(found) = rows.pop() else {
-                return Ok(None);
-            };
-            found
         };
-        if seed_event.sequence != Some(step.seed_event_sequence)
+        if seed_event.id != id
+            || seed_event.sequence != Some(seq)
             || seed_event
                 .payload
                 .get("session_id")
-                .and_then(serde_json::Value::as_str)
+                .and_then(|v| v.as_str())
                 != Some(req.session_id)
         {
             return Ok(None);
         }
         let Some(seed) = seed_event
             .payload
-            .get("prompt_cache_transport_seed")
-            .and_then(|value| {
-                serde_json::from_value::<PromptCacheTransportSeed>(value.clone()).ok()
-            })
+            .remove("prompt_cache_transport_seed")
+            .and_then(|v| serde_json::from_value::<PromptCacheTransportSeed>(v).ok())
         else {
             return Ok(None);
         };
@@ -1966,37 +1952,27 @@ impl Orchestrator {
         else {
             return Ok(None);
         };
-        // Only one out-of-tail seed point is needed for an optimization.
-        // Prefer the most recent call; a same-root fallback may use seeds
-        // already present in this bounded tail without reading more bodies.
-        let mut candidate: Option<(Event, PromptCacheTransportSeed, bool)> = None;
-        if let Some(latest_call) = recent_calls.last() {
-            if let Some((seed_event, seed)) = self
-                .resolve_session_seed_from_call(&req, &recent_calls, latest_call, true)
-                .await?
-            {
-                if let Some(is_same_root) = Self::seed_is_compatible(&req, &seed_event, &seed) {
-                    candidate = Some((seed_event, seed, is_same_root));
-                }
-            }
-        }
-        // Preserve same-root fallback if the tail call belonged to a coordination
-        // helper or pre-annotation step within the active root turn.
-        if candidate.is_none() {
-            for call in recent_calls.iter().rev() {
-                let call_root = call
-                    .payload
-                    .get("root_turn_id")
-                    .and_then(serde_json::Value::as_str);
-                if call_root != Some(req.root_turn_id) {
-                    continue;
-                }
-                if let Some((seed_event, seed)) = self
-                    .resolve_session_seed_from_call(&req, &recent_calls, call, false)
-                    .await?
-                {
-                    if Self::seed_is_compatible(&req, &seed_event, &seed) == Some(true) {
-                        candidate = Some((seed_event, seed, true));
+        // The directory contains pointers only. Try the latest call and, if
+        // needed, the newest cache-bearing call of this root. Never chase a
+        // different Session or read an older sequence of full Contexts.
+        let mut candidate = None;
+        let Some((latest, earlier)) = recent_calls.split_last() else {
+            return Ok(None);
+        };
+        let same_root = earlier.iter().rev().find(|call| {
+            call.payload.get("root_turn_id").and_then(|v| v.as_str()) == Some(req.root_turn_id)
+                && ["seed_version", "step_version"].iter().any(|key| {
+                    call.payload.get(*key).and_then(|v| v.as_u64())
+                        == Some(u64::from(PROMPT_CACHE_TRANSPORT_SEED_VERSION))
+                })
+        });
+        for (call, allow_cross_turn) in
+            std::iter::once((latest, true)).chain(same_root.map(|call| (call, false)))
+        {
+            if let Some((event, seed)) = self.resolve_session_seed_from_call(&req, call).await? {
+                if let Some(same) = Self::seed_is_compatible(&req, &event, &seed) {
+                    if same || allow_cross_turn {
+                        candidate = Some((event, seed, same));
                         break;
                     }
                 }
@@ -2206,9 +2182,9 @@ impl Orchestrator {
                 };
                 if output
                     .payload
-                    .get("model_attachments")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|items| !items.is_empty())
+                    .get("has_attachments")
+                    .and_then(serde_json::Value::as_u64)
+                    .is_some_and(|n| n > 0)
                 {
                     return Ok(None);
                 }

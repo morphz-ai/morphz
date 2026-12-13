@@ -427,29 +427,38 @@ impl EventStore for SqliteStore {
                 "a PostgreSQL cache visibility snapshot cannot be evaluated by SQLite".into(),
             );
         }
-        let rows = crate::memory::prompt_cache_page::sqlite_query(read)
-            .build()
-            .fetch_all(&self.pool)
-            .await?;
-        let mut events = Vec::new();
-        for row in rows {
+        use crate::memory::prompt_cache_page::{sqlite_query, Chunks};
+        use futures_util::TryStreamExt;
+        let mut query = sqlite_query(read);
+        let mut rows = query.build().fetch(&self.pool);
+        let mut chunks = Chunks::default();
+        while let Some(row) = rows.try_next().await? {
             if row.try_get::<i64, _>("fits")? == 0 {
                 return Ok(None);
             }
             let Some(sequence) = row.try_get::<Option<i64>, _>("sequence")? else {
                 continue;
             };
-            events.push(Event {
+            let Some(payload) = chunks.push(
+                sequence,
+                row.try_get("pos")?,
+                row.try_get("bytes")?,
+                row.try_get::<&[u8], _>("payload")?,
+            )?
+            else {
+                continue;
+            };
+            chunks.events.push(Event {
                 id: row.try_get("id")?,
                 sequence: Some(u64::try_from(sequence)?),
                 timestamp: parse_time(row.try_get::<&str, _>("timestamp")?),
                 actor: row.try_get("actor")?,
                 event_type: row.try_get("type")?,
                 topic: row.try_get("topic")?,
-                payload: serde_json::from_str(row.try_get::<&str, _>("payload")?)?,
+                payload,
             });
         }
-        Ok(Some(events))
+        Ok(chunks.finish())
     }
 
     async fn list_thread_event_sources(

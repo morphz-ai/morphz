@@ -1940,6 +1940,9 @@ impl Orchestrator {
             let prior_output_ids = continuation.delivered_output_ids.clone();
             let structured = self
                 .structured_delta_cache_transport_for_session(SessionDeltaCacheRequest {
+                    // Bound stored JSON by the active text window, not by
+                    // attachment limits or by the size of an I/O fragment.
+                    max_bytes: cache_projection_budget(context.pressure.hard_limit, &current_context_message),
                     session_id,
                     root_turn_id: &activation.root_turn_id,
                     activation_id: &activation.id,
@@ -1969,15 +1972,29 @@ impl Orchestrator {
                     .prompt_cache_transport_seed
                     .as_ref()
                     .expect("Structured ContextDelta transport must carry its Context seed");
-                let candidate_messages = vec![
+                let mut candidate_messages = vec![
                     messages[0].clone(),
                     structured_context_delta_message(
                         &seed.context_message,
                         &structured.structured_deltas,
                     )?,
                 ];
-                if let Some(measured) = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
-                    &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await {
+                let baseline = request_prompt_measurement.as_ref();
+                let count = self.count_encoding_tokens(&context, &candidate_messages, &tools,
+                    &initial_request_policy.model_alias).await;
+                let oversized = count.as_ref().zip(baseline).is_some_and(|(new, full)| {
+                    new.tokens > full.tokens || new.base_estimate_tokens > full.base_estimate_tokens
+                });
+                let mut measured = count.and_then(|value|
+                    receipt_delta_candidate_measurement(baseline, value, &context.pressure));
+                if measured.is_none() && oversized {
+                    if let Some(compact) = compact_delta_message(&seed.context_message, &structured.structured_deltas)? {
+                        candidate_messages[1] = compact;
+                        measured = self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
+                            &initial_request_policy.model_alias, baseline).await;
+                    }
+                }
+                if let Some(measured) = measured {
                     full_fallback = Some(DeltaFallback::capture(
                         &initial_request_policy, &mut messages, candidate_messages,
                         structured.delivered_output_ids.difference(&prior_output_ids).cloned().collect(),
