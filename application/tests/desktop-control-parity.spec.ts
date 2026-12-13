@@ -580,6 +580,7 @@ test("scoped approval requires explicit scope review; delegated Agent stop uses 
     write_roots: ["/Users/fixture/Library/Application Support/agently-cli"],
   };
   const approval = {
+    status: "pending_human" as const,
     requested_at: stamp,
     fingerprint: "a".repeat(64),
     request: {

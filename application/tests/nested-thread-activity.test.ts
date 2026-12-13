@@ -417,6 +417,7 @@ test("聚合read不扩展cancel/approval：明确选child scope才能控制它�
     job("sibling-job", "TEST-sibling"),
   ];
   const approval = {
+    status: "pending_human" as const,
     requested_at: stamp,
     request: {
       approval_id: "approve-child",

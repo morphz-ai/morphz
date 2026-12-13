@@ -710,6 +710,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
                   );
                 if (revokeDuringRead) humanValid = false;
                 const approval = {
+                  status: "pending_human" as const,
                   requested_at: "2026-09-30T00:00:00.000Z",
                   request: {
                     approval_id: "approval-one",

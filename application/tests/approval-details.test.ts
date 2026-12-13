@@ -8,6 +8,7 @@ function details(requested: Record<string, unknown>) {
   return renderToStaticMarkup(
     createElement(ApprovalDetails, {
       approval: {
+        status: "pending_human" as const,
         requested_at: "2026-09-13T00:00:00Z",
         fingerprint: "a".repeat(64),
         request: {
@@ -63,10 +64,59 @@ test("unknown or malformed capability fields are shown raw, never summarized as 
   }
 });
 
+test("browser origin, purpose and transfer scope are visible, while technical handles stay folded", () => {
+  const operation = JSON.stringify({
+    extension: "TEST-browser-profile",
+    grant: {
+      mode: "upload",
+      site: "https://example.test",
+      file: "/TEST/document.pdf",
+      purpose: "核对上传文件",
+      pageId: "TEST-page-handle",
+      snapshotId: "TEST-snapshot",
+    },
+  });
+  const html = renderToStaticMarkup(
+    createElement(ApprovalDetails, {
+      approval: {
+        status: "pending_human",
+        requested_at: "2026-09-13T00:00:00Z",
+        fingerprint: "e".repeat(64),
+        request: {
+          approval_id: "TEST-browser",
+          session_id: "TEST-session",
+          context_id: "TEST-context",
+          justification: "Browser · TEST-browser-profile",
+          action: { kind: "tool_operation", tool: "browser_use", operation },
+          requested: { network: false, read_roots: ["/TEST/document.pdf"] },
+        },
+      },
+    }),
+  );
+  const visible = html.split("<details")[0]!;
+  for (const value of [
+    "上传至网站",
+    "https://example.test",
+    "核对上传文件",
+    "/TEST/document.pdf",
+    "读取：",
+  ])
+    assert.ok(visible.includes(value), value);
+  for (const id of [
+    "TEST-browser-profile",
+    "TEST-page-handle",
+    "TEST-snapshot",
+  ]) {
+    assert.ok(html.includes(id));
+    assert.ok(!visible.includes(id));
+  }
+});
+
 test("tool_operation and boilerplate justifications render readable Chinese labels while preserving agent justifications", () => {
   const remoteHtml = renderToStaticMarkup(
     createElement(ApprovalDetails, {
       approval: {
+        status: "pending_human" as const,
         requested_at: "2026-09-13T00:00:00Z",
         fingerprint: "b".repeat(64),
         request: {
@@ -93,6 +143,7 @@ test("tool_operation and boilerplate justifications render readable Chinese labe
   const agentAuthoredHtml = renderToStaticMarkup(
     createElement(ApprovalDetails, {
       approval: {
+        status: "pending_human" as const,
         requested_at: "2026-09-13T00:00:00Z",
         fingerprint: "c".repeat(64),
         request: {

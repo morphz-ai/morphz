@@ -235,6 +235,7 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
   const calls: { action: { type: string; revision?: number } }[] = [];
   let approvals = [
     {
+      status: "pending_human" as const,
       requested_at: "2026-09-08T00:00:00Z",
       fingerprint: "a".repeat(64),
       request: {

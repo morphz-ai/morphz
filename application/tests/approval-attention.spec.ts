@@ -123,6 +123,7 @@ test("审批在外层和授权页可见，旧消息不必在当前页；状态�
     },
     approval: {
       fingerprint: "TEST-fingerprint",
+      status: "pending_human" as const,
       requested_at: stamp,
       request: {
         approval_id: "TEST-pending-approval",
@@ -357,6 +358,7 @@ test("审批结果未确认后核对最新状态按审批 ID 点读，区分仍�
     },
     approval: {
       fingerprint: "a".repeat(64),
+      status: "pending_human" as const,
       requested_at: stamp,
       request: {
         approval_id: "TEST-recheck-approval",
@@ -530,7 +532,7 @@ test("审批结果未确认后核对最新状态按审批 ID 点读，区分仍�
   approvalMode = "resolved";
   await recheckButton.click();
   await expect(
-    panel.getByText("审批已处理或已失效，不再需要操作。", { exact: true }),
+    panel.getByText("此请求当前无需你处理。", { exact: true }),
   ).toBeVisible();
   await expect(panel.getByText("没有待审批请求", { exact: true })).toBeVisible();
   await expect(permissionTab.locator(".subject-approval-count")).toHaveCount(

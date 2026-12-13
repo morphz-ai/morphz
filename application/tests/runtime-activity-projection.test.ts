@@ -1470,7 +1470,7 @@ test("unassociated inspector reads bounded real commands and receipts, rejects f
     }
     const result = await f.session().executionResult({ scope, jobId: job.id });
     assert.equal(result.text, "/actual/workspace");
-    assert.ok(!calls.some((p) => p === "/api/admin/approvals"));
+    assert.ok(!calls.some((p) => p === "/api/admin/approvals?human_only=true"));
     await assert.rejects(
       f.session().executionControl({
         scope,

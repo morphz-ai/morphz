@@ -180,6 +180,7 @@ test("approval continuation reads one native page without reopening Jobs and ret
     const second = url.searchParams.get("cursor") === "native-approval-next";
     return {
       approvals: Array.from({ length: second ? 1 : 50 }, (_, i) => ({
+        status: "pending_human" as const,
         requested_at: "2026-11-01T00:00:00Z",
         request: {
           approval_id: `a-${second ? 50 : i}`,

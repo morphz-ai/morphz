@@ -6,6 +6,7 @@ import {
 } from "../packages/application/src/execution.js";
 import {
   approvalSchema,
+  computerApproval,
   executionControlSchema,
   reusableApprovalScopes,
 } from "../packages/core/src/execution.js";
@@ -20,6 +21,7 @@ const binding = {
 };
 function approval() {
   return approvalSchema.parse({
+    status: "pending_human" as const,
     requested_at: "2026-10-26T00:00:00Z",
     request: {
       approval_id: "a",
@@ -47,6 +49,163 @@ function approval() {
     },
   });
 }
+
+function computer(verb = "click") {
+  const row = approval();
+  const window = "24-72-16999999-000321";
+  const operation = verb + ":" + window;
+  row.request.action = {
+    kind: "tool_operation",
+    tool: "computer_use",
+    operation,
+    target: null,
+  };
+  row.request.requested = {};
+  Object.assign(row.request.lease_offer!, {
+    scope: "thread",
+    scope_id: "t",
+    capability: "computer_use:" + operation,
+    capabilities: [
+      verb === "observe"
+        ? "computer_use:observe:" + window
+        : "computer_use:app_interaction:72-16999999-000321",
+    ],
+    requested: {
+      network: false,
+      read_roots: [],
+      write_roots: [],
+      secret_env: [],
+    },
+  });
+  return row;
+}
+
+test("computer authority requires the exact offer and receipt; one-time, observe and application grants stay distinct", async () => {
+  for (const verb of [
+    "observe",
+    "observe_control",
+    "focus",
+    "click",
+    "double_click",
+    "right_click",
+    "hover",
+    "scroll",
+    "horizontal_scroll",
+    "press",
+    "show_menu",
+    "set_scroll",
+  ]) {
+    const row = computer(verb);
+    const interaction = verb !== "observe";
+    assert.equal(
+      computerApproval(row),
+      interaction ? "app_interaction" : "observe",
+    );
+    assert.deepEqual(reusableApprovalScopes(row), ["thread"]);
+    const writes: unknown[] = [];
+    let receipt = "thread";
+    const controls = new ExecutionControls(
+      async (path, method, body) => {
+        assert.equal(path, "/api/admin/approvals/a");
+        if (!method) return row;
+        writes.push(body);
+        return { accepted: true, approval_id: "a", scope: receipt };
+      },
+      () => binding,
+    );
+    const key = { approvalId: "a", fingerprint: approvalFingerprint(row) };
+    const command = executionControlSchema.parse({
+      scope,
+      action: { type: "allow-thread", ...key, appInteraction: interaction },
+    });
+    await assert.rejects(
+      controls.control({ scope, action: { type: "allow-session", ...key } }),
+    );
+    await assert.rejects(
+      controls.control({
+        scope,
+        action: { type: "allow-thread", ...key, appInteraction: !interaction },
+      }),
+    );
+    assert.equal(writes.length, 0);
+    await controls.control({ scope, action: { type: "allow-once", ...key } });
+    await controls.control(command);
+    assert.deepEqual(writes, [
+      { decision: "allow_once", rationale: "用户通过 Morphz 明确决定此次操作" },
+      {
+        decision: "allow_thread",
+        ...(interaction ? { app_interaction: true } : {}),
+        rationale: "用户通过 Morphz 明确决定此次操作",
+      },
+    ]);
+    receipt = "session";
+    await assert.rejects(controls.control(command), /回执/);
+  }
+});
+
+test("a changed app instance, different owner, broader capability or mismatched action cannot be approved as a thread lease", () => {
+  for (const variant of [
+    { scope_id: "other" },
+    { scope: "session" },
+    { thread_id: "other" },
+    { session_id: "other" },
+    { duration_secs: 0 },
+    { target_id: "" },
+    { capabilities: [] },
+    { requested: { network: true } },
+    { capabilities: ["computer_use:app_interaction:72-16999999-000322"] },
+    {
+      capabilities: [
+        "computer_use:app_interaction:72-16999999-000321",
+        "clipboard",
+      ],
+    },
+  ]) {
+    const row = computer();
+    Object.assign(row.request.lease_offer!, variant);
+    assert.deepEqual(reusableApprovalScopes(row), []);
+  }
+  for (const action of ["type", "key", "clipboard_write", "shortcut", "drag"]) {
+    assert.deepEqual(reusableApprovalScopes(computer(action)), []);
+  }
+});
+
+test("operator lists are human-only and an automatic or unclassified request cannot consume a human action", async () => {
+  const row = approval();
+  const command = {
+    scope,
+    action: {
+      type: "allow-once" as const,
+      approvalId: "a",
+      fingerprint: approvalFingerprint(row),
+    },
+  };
+  for (const status of ["pending_auto", "allowed", undefined]) {
+    let writes = 0;
+    const controls = new ExecutionControls(
+      async (path, method) => {
+        if (method) writes++;
+        if (path.includes("?")) {
+          assert.equal(
+            new URL(path, "http://test").searchParams.get("human_only"),
+            "true",
+          );
+          return { approvals: [{ ...row, status: "pending_auto" }, row] };
+        }
+        return { ...row, status };
+      },
+      () => binding,
+    );
+    assert.equal(await controls.pendingApprovalCount(scope), 1);
+    if (status === "pending_auto")
+      assert.deepEqual(await controls.approval(scope, "a"), {
+        status: "resolved",
+        approval: null,
+      });
+    await assert.rejects(controls.control(command), /审批已结束或内容已变化/);
+    assert.equal(writes, 0);
+  }
+});
 
 test("explicit Objective and Session approvals retain the complete boundary fingerprint and native scoped receipt", async () => {
   for (const type of ["allow-objective", "allow-session"] as const) {

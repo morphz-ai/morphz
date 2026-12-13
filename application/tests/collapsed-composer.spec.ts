@@ -200,6 +200,7 @@ test("收起入口跟随真实形状的运行、并行、等待、重试、审�
     {
       scope: { ...f.scope, artifactId: null, inputId: "collapsed-current" },
       approval: {
+        status: "pending_human" as const,
         requested_at: stamp,
         fingerprint: "f".repeat(64),
         request: {

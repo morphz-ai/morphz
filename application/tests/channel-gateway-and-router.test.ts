@@ -836,20 +836,26 @@ class MockMorphzRuntime {
     return seq;
   }
 
-  emitApprovalRequested(sessionId: string, rootTurnId: string): number {
+  emitApprovalRequested(
+    sessionId: string,
+    rootTurnId: string,
+    status: "pending_auto" | "pending_human" = "pending_human",
+    topic = "runtime/approval_requested",
+  ): number {
     const sess = this.sessions.get(sessionId);
     assert.ok(sess, `missing session ${sessionId}`);
     const seq = ++sess.seq;
     this.emitSessionEvent(sess, {
       id: `appr_${randomUUID().slice(0, 12)}`,
       timestamp: new Date().toISOString(),
-      topic: "runtime/approval_requested",
-      type: "approval_requested",
+      topic,
+      type: topic === "runtime/approval_requested" ? "approval_requested" : "approval_escalation",
       sequence: seq,
       payload: {
         session_id: sessionId,
         root_turn_id: rootTurnId,
         approval_id: `ap_${seq}`,
+        status,
       },
     });
     return seq;
@@ -1384,8 +1390,9 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
       "Telegram 不应发送中间 progress_chunk",
     );
 
-    // Approval requested -> non-sensitive IM notice
-    runtimeMock.emitApprovalRequested(tgRuntimeSessionId, rootEventId);
+    // Automatic review stays silent. Only its escalation should notify.
+    runtimeMock.emitApprovalRequested(tgRuntimeSessionId, rootEventId, "pending_auto");
+    runtimeMock.emitApprovalRequested(tgRuntimeSessionId, rootEventId, "pending_human", "runtime/approval_escalated");
     await waitFor(() =>
       gateway.outbounds.some(
         (o) =>
@@ -1406,6 +1413,9 @@ test("Host Platform 多通道端到端：0账号不拉起网关、扫码/6位认
     );
 
     // Wait for `delivery_receipt` SSE settlement -> `delivered` in DB & SSE
+    assert.equal(gateway.outbounds.filter((o) =>
+      o.mode === "proactive_text" && String(o.text).includes("确认一项操作授权"),
+    ).length, 1);
     await waitFor(() =>
       receivedSseEvents.some(
         (e) => e.type === "delivery_receipt" && e.state === "delivered",

@@ -192,6 +192,7 @@ test("只有新鲜审批触发等待批准；未知Objective状态不能编造�
       },
       approval: {
         fingerprint: "a".repeat(64),
+        status: "pending_human" as const,
         requested_at: stamp,
         request: {
           approval_id: "approval-one",

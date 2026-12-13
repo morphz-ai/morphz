@@ -50,6 +50,14 @@ function thread(overrides: Partial<ActivityThread> = {}): ActivityThread {
   };
 }
 
+test("a Job waiting on permission without a human approval stays a background wait", () => {
+  const job = thread({ phase: "waiting", waitKinds: ["permission"] });
+  assert.deepEqual(
+    executionActivityGroupStatus(job, [job], true, { available: true, approvals: [] }),
+    { kind: "waiting", label: "等待授权" },
+  );
+});
+
 test("real descendant approval overrides a generic parent wait without changing phase or marking unrelated siblings", () => {
   const parent = thread({
     id: "parent",
@@ -83,6 +91,7 @@ test("real descendant approval overrides a generic parent wait without changing 
         },
         approval: {
           fingerprint: "exact-fingerprint",
+          status: "pending_human" as const,
           requested_at: stamp,
           request: {
             approval_id: "approval-child",

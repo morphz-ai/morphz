@@ -511,6 +511,7 @@ test("Platform 持续会话：跨项目完整历史、真实执行根、独立 S
     }
     const before = store.runtimeState();
     const pending = (inputId: string) => ({
+      status: "pending_human" as const,
       requested_at: "2026-09-09T00:00:00Z",
       request: {
         approval_id: "approval-" + inputId,

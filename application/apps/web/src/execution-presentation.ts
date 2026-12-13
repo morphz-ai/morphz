@@ -327,7 +327,7 @@ const windowActions = new Map(
     release: "交还窗口",
   }),
 );
-function interactionTitle(tool: string, action?: string) {
+export function interactionTitle(tool: string, action?: string) {
   if (!action) return;
   if (tool === "browser_use") return tabActions.get(action);
   if (tool === "computer_use") return windowActions.get(action);

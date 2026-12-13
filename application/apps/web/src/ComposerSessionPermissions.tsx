@@ -616,7 +616,7 @@ export function ComposerSessionPermissions({
       : workspace?.ready && workspace.workspaceRoot
         ? "默认目录"
         : "待核对";
-  const scopeNote = snapshot ? "发送时采用当前选择，已发送的工作沿用原设置。" : "";
+  const scopeNote = "发送时采用当前选择，进行中的任务和待审批请求沿用原设置。";
 
   function cancelFullAccess() {
     setConfirmFull(false);
@@ -636,6 +636,7 @@ export function ComposerSessionPermissions({
         menuLabel="审批方式选项"
         triggerClassName="composer-approval-select"
         menuClassName="composer-approval-menu"
+        header={<small className="composer-approval-scope">{scopeNote}</small>}
         triggerDisabled={!!unavailable || !open}
         singleChoice
         align="start"
@@ -1052,7 +1053,7 @@ export function ComposerSessionPermissions({
           aria-label="确认完全访问"
         >
           <p>
-            之后以「完全访问」发送的请求在执行工具时无需确认，仍受系统和项目权限约束。
+            之后以「完全访问」发送的请求在执行工具时无需确认，仍受系统和项目权限约束。进行中的任务和待审批请求沿用原设置。
           </p>
           <div className="composer-permission-actions">
             <Button

@@ -760,6 +760,7 @@ test("三种已读回审批模式有不同图形与颜色，触发器和审批�
     name: "审批方式选项",
     exact: true,
   });
+  await expect(choices.getByText(/进行中的任务和待审批请求沿用原设置/)).toBeVisible();
   expect(await choices.getByRole("menuitemradio").allTextContents()).toEqual([
     "询问批准",
     "自动审批",
@@ -963,6 +964,7 @@ test("完全访问须明确确认，确认后仅随下一次请求提交", async
     await expect(confirm).toBeVisible();
     await expect(confirm).toContainText("执行工具时无需确认");
     await expect(confirm).toContainText("仍受系统和项目权限约束");
+    await expect(confirm).toContainText("进行中的任务和待审批请求沿用原设置");
     await expect(
       confirm.getByRole("button", { name: "取消", exact: true }),
     ).toBeFocused();

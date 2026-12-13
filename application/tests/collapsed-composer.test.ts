@@ -375,6 +375,7 @@ test("approval, failed input, stop confirmation and offline remain static and do
         inputId: "input-a",
       },
       approval: {
+        status: "pending_human" as const,
         requested_at: stamp,
         fingerprint: "f".repeat(64),
         request: {

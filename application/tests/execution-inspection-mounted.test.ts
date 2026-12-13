@@ -969,6 +969,7 @@ test(
           threads: [root, child],
           approvals: [
             {
+              status: "pending_human" as const,
               requested_at: stamp,
               fingerprint: "a".repeat(64),
               request: {

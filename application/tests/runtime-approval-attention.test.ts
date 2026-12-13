@@ -52,6 +52,7 @@ async function fixture() {
     updatedAt: "2026-10-25T06:04:21Z",
   };
   const approval = {
+    status: "pending_human" as const,
     requested_at: "2026-10-25T06:04:21Z",
     request: {
       approval_id: "pending-approval",
@@ -68,7 +69,7 @@ async function fixture() {
   bridge.request = async (path: string, method = "GET") => {
     assert.equal(method, "GET", "attention discovery must never mutate work");
     reads.push(path);
-    if (path === "/api/admin/approvals") return { approvals: [approval] };
+    if (path === "/api/admin/approvals?human_only=true") return { approvals: [approval] };
     if (path === "/api/admin/approvals/pending-approval") return approval;
     if (path.includes("/execution-records?")) {
       const query = new URL(path, "http://test").searchParams;
@@ -122,6 +123,25 @@ async function fixture() {
   return { f, bridge, delivery, binding, approval, reads, dialogueId };
 }
 
+test("automatic review stays out of human attention and incurs no ownership reads until escalation", async () => {
+  const x = await fixture();
+  try {
+    const request = x.bridge.request;
+    x.bridge.request = async (path: string) => {
+      assert.equal(path, "/api/admin/approvals?human_only=true");
+      return { approvals: [{ ...x.approval, status: "pending_auto" }] };
+    };
+    await x.bridge.refreshAttention();
+    assert.equal(x.bridge.attention.available, true);
+    assert.equal(x.bridge.attention.approvals.length, 0);
+    x.bridge.request = request;
+    await x.bridge.refreshAttention();
+    assert.deepEqual(x.bridge.attention.approvals.map((x: any) => x.approval.status), ["pending_human"]);
+  } finally {
+    await x.f.close();
+  }
+});
+
 test("scheduled child approval is visible in navigation even when its original input is not on screen", async () => {
   const x = await fixture();
   try {
@@ -143,7 +163,7 @@ test("scheduled child approval is visible in navigation even when its original i
       attention.approvals[0]!.approval.fingerprint,
       approvalFingerprint(x.approval),
     );
-    assert.deepEqual(x.reads, ["/api/admin/approvals"]);
+    assert.deepEqual(x.reads, ["/api/admin/approvals?human_only=true"]);
     assert.equal(
       x.f.runtime.platformNavigationSnapshot(localAccess, ["unrelated"]).runtime
         .attention!.approvals.length,
@@ -329,7 +349,7 @@ test("pending approvals read exactly one explicit continuation and never expose 
     const paths: string[] = [];
     x.bridge.request = async (path: string) => {
       paths.push(path);
-      if (path === "/api/admin/approvals")
+      if (path === "/api/admin/approvals?human_only=true")
         return {
           approvals: [first],
           has_more: true,
@@ -337,6 +357,7 @@ test("pending approvals read exactly one explicit continuation and never expose 
         };
       const query = new URL(path, "http://test").searchParams;
       assert.equal(query.get("cursor"), "opaque-operator-cursor");
+      assert.equal(query.get("human_only"), "true");
       assert.equal(query.get("limit"), "50");
       return { approvals: [second], has_more: false, next_cursor: null };
     };
@@ -366,7 +387,7 @@ test("a failed continuation retains requests and the same cursor for explicit re
     let fail = true;
     const cursors: string[] = [];
     x.bridge.request = async (path: string) => {
-      if (path === "/api/admin/approvals")
+      if (path === "/api/admin/approvals?human_only=true")
         return {
           approvals: [x.approval],
           has_more: true,
@@ -411,7 +432,7 @@ test("a committed invalidation received during continuation is retained and read
       },
     };
     x.bridge.request = async (path: string) => {
-      if (path === "/api/admin/approvals") {
+      if (path === "/api/admin/approvals?human_only=true") {
         heads++;
         return {
           approvals: [heads > 1 ? latest : x.approval],
@@ -448,6 +469,7 @@ test("executionApproval point-reads page-2 approvals, enforces ownership, and re
   const childRootId = "point-read-child-root";
   const threadId = "point-read-thread";
   let pendingStatus: 200 | 404 | 500 = 200;
+  let automatic = false;
   const requests: string[] = [];
 
   const approvalFor = (
@@ -458,6 +480,7 @@ test("executionApproval point-reads page-2 approvals, enforces ownership, and re
       root_turn_id: string;
     }> = {},
   ) => ({
+    status: "pending_human" as const,
     requested_at: "2026-10-25T06:04:21Z",
     request: {
       approval_id: id,
@@ -523,7 +546,10 @@ test("executionApproval point-reads page-2 approvals, enforces ownership, and re
         res.end(JSON.stringify({ error: "server error" }));
         return;
       }
-      res.end(JSON.stringify(approvalFor("pending-approval")));
+      res.end(JSON.stringify({
+        ...approvalFor("pending-approval"),
+        ...(automatic ? { status: "pending_auto" } : {}),
+      }));
       return;
     }
     if (url.pathname === "/api/admin/approvals/foreign-thread-approval") {
@@ -670,6 +696,27 @@ test("executionApproval point-reads page-2 approvals, enforces ownership, and re
       "transient error must not delete cached approval",
     );
 
+    pendingStatus = 200;
+    automatic = true;
+    requests.length = 0;
+    assert.deepEqual(
+      await f.session().executionApproval({ scope, approvalId: "pending-approval" }),
+      { status: "resolved", approval: null },
+    );
+    assert.deepEqual(requests, ["/api/admin/approvals/pending-approval"]);
+    assert.equal(
+      bridge.attention.approvals.some(
+        (entry: any) => entry.approval.request.approval_id === "pending-approval",
+      ),
+      false,
+    );
+    automatic = false;
+    await bridge.refreshAttention();
+    assert.equal(
+      (await f.session().executionApproval({ scope, approvalId: "pending-approval" })).status,
+      "pending",
+      "a later human escalation with the same id must remain actionable",
+    );
     pendingStatus = 404;
     requests.length = 0;
     const resolved = await f.session().executionApproval({
@@ -717,6 +764,7 @@ test("late in-flight /api/admin/approvals list does not resurrect resolved or re
   });
 
   const makeApproval = (id: string, justification: string) => ({
+    status: "pending_human" as const,
     requested_at: "2026-10-25T06:04:21Z",
     request: {
       approval_id: id,
@@ -880,6 +928,7 @@ test("executionApproval rechecks Platform read permission after Runtime read com
   });
 
   const makeApproval = (id: string) => ({
+    status: "pending_human" as const,
     requested_at: "2026-10-25T06:04:21Z",
     request: {
       approval_id: id,
@@ -1027,6 +1076,7 @@ test("out-of-order point reads and 500-entry eviction never resurrect a resolved
   });
 
   const makeApproval = (id: string, justification = `TEST ${id}`) => ({
+    status: "pending_human" as const,
     requested_at: "2026-10-25T06:04:21Z",
     request: {
       approval_id: id,
@@ -1254,6 +1304,7 @@ test("executionApproval locates target delivery via O(1) index without scanning 
   let resolveTargetApproval = false;
 
   const makeApproval = (id: string, opts: { rootId: string; threadId: string }) => ({
+    status: "pending_human" as const,
     requested_at: "2026-10-25T06:04:21Z",
     request: {
       approval_id: id,
@@ -1578,6 +1629,7 @@ test("team-mode child-thread executionApproval uses pure-read transport (0 sessi
       }
       res.end(
         JSON.stringify({
+          status: "pending_human" as const,
           requested_at: "2026-10-25T06:04:21Z",
           request: {
             approval_id: "team-child-approval",
@@ -1782,6 +1834,7 @@ test("team-mode child-thread executionApproval uses pure-read transport (0 sessi
 test("client createExecutionApprovalReader ignores late stale pending response after resolved and protects in-flight reads during pruneCommitted", async () => {
   const mkApproval = (id: string, justification: string) => {
     const base = {
+      status: "pending_human" as const,
       requested_at: "2026-10-25T06:04:21Z",
       request: {
         approval_id: id,
@@ -1926,6 +1979,7 @@ test("hard-cap 10,000 eviction invalidates in-flight stale point reads and disca
   let updatedJustification = "updated justification v2";
 
   const makeApproval = (id: string, justification = `TEST ${id}`) => ({
+    status: "pending_human" as const,
     requested_at: "2026-10-25T06:04:21Z",
     request: {
       approval_id: id,

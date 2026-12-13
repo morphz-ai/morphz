@@ -4,10 +4,12 @@ import { z } from "zod";
 import { DomainError } from "../../../packages/core/src/model.js";
 import {
   approvalSchema,
+  humanApprovalRows,
   jobSchema,
   executionControlSchema,
   isExecutionThreadControl,
   reusableApprovalScopes,
+  computerApproval,
   type ExecutionApprovalStatus,
   type ExecutionScope,
   type ExecutionReadScope,
@@ -46,6 +48,20 @@ const sessionIds = (binding: NonNullable<Binding>) => [
 const runtimeJobSchema = jobSchema.omit({ annotation: true });
 export const approvalFingerprint = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** The admin point read also serves automatic reviewers. A matching, active
+ * automatic review has no human decision; never surface it as a read error. */
+export function exactHumanApproval(raw: unknown, approvalId: string) {
+  const automatic = z.object({
+    status: z.literal("pending_auto"),
+    request: z.object({ approval_id: z.literal(approvalId) }),
+  });
+  if (automatic.safeParse(raw).success) return null;
+  const parsed = approvalSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.request.approval_id !== approvalId)
+    throw new DomainError("conflict", "审批已结束或内容已变化，请重新查看。");
+  return parsed.data;
+}
 /** Uses only scoped Runtime reads and control APIs, never its database. */
 export class ExecutionControls {
   constructor(
@@ -57,6 +73,7 @@ export class ExecutionControls {
       context_id: binding.contextId,
       session_id: binding.sessionId,
       limit: "50",
+      human_only: "true",
     });
     if (cursor) query.set("cursor", cursor);
     if (binding.threadId && !binding.additionalRoot)
@@ -73,7 +90,7 @@ export class ExecutionControls {
     }
     const data = z
       .object({
-        approvals: z.array(approvalSchema).max(50),
+        approvals: humanApprovalRows(50),
         has_more: z.boolean().optional(),
         next_cursor: z.string().nullish(),
       })
@@ -492,7 +509,8 @@ export class ExecutionControls {
       if (isNotFound) return { status: "resolved", approval: null };
       throw error;
     }
-    const exact = approvalSchema.parse(raw);
+    const exact = exactHumanApproval(raw, approvalId);
+    if (!exact) return { status: "resolved", approval: null };
     const approval = await this.verifyApproval(scope, approvalId, exact);
     return { status: "pending", approval };
   }
@@ -671,23 +689,27 @@ export class ExecutionControls {
         cancelRequested: !!updated.cancel_requested_at,
       };
     }
-    const loaded = approvalSchema.safeParse(
+    const loaded = exactHumanApproval(
       await this.request(
         `/api/admin/approvals/${encodeURIComponent(action.approvalId)}`,
       ),
-    );
-    if (!loaded.success)
-      throw new DomainError("conflict", "审批已结束或内容已变化，请重新查看。");
-    const approval = await this.verifyApproval(
-      scope,
       action.approvalId,
-      loaded.data,
     );
+    if (!loaded)
+      throw new DomainError("conflict", "审批已结束或内容已变化，请重新查看。");
+    const approval = await this.verifyApproval(scope, action.approvalId, loaded);
     if (!approval || approval.fingerprint !== action.fingerprint)
       throw new DomainError("conflict", "审批已结束或内容已变化，请重新查看。");
-    const reusable =
-      action.type === "allow-objective" || action.type === "allow-session";
-    if (reusable) {
+    const desired = (
+      {
+        "allow-thread": "thread",
+        "allow-objective": "objective",
+        "allow-session": "session",
+        "allow-once": null,
+        deny: null,
+      } as const
+    )[action.type];
+    if (desired) {
       const offer = approval.request.lease_offer;
       if (!binding.principalId || offer?.principal_id !== binding.principalId)
         throw new DomainError(
@@ -706,10 +728,17 @@ export class ExecutionControls {
               threadId: approval.request.thread_id,
             })
           : undefined;
-      const desired =
-        action.type === "allow-objective" ? "objective" : "session";
       if (!reusableApprovalScopes(approval, records?.jobs).includes(desired))
         throw new DomainError("conflict", "持续授权范围不可用，请重新查看。");
+      if (
+        action.type === "allow-thread" &&
+        action.appInteraction !==
+          (computerApproval(approval) === "app_interaction")
+      )
+        throw new DomainError(
+          "conflict",
+          "电脑操作授权范围不一致，请重新查看。",
+        );
     }
     const receipt = z
       .object({ accepted: z.literal(true) })
@@ -722,21 +751,23 @@ export class ExecutionControls {
             decision: {
               "allow-once": "allow_once",
               deny: "deny",
+              "allow-thread": "allow_thread",
               "allow-objective": "allow_objective",
               "allow-session": "allow_session",
             }[action.type],
+            ...(action.type === "allow-thread" && action.appInteraction
+              ? { app_interaction: true }
+              : {}),
             rationale: "用户通过 Morphz 明确决定此次操作",
           },
         ),
       );
     if (
-      reusable &&
+      desired &&
       !z
         .object({
           approval_id: z.literal(action.approvalId),
-          scope: z.literal(
-            action.type === "allow-objective" ? "objective" : "session",
-          ),
+          scope: z.literal(desired),
         })
         .safeParse(receipt).success
     )

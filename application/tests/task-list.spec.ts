@@ -654,6 +654,7 @@ test("Agent 待确认卡片保留系统边界与停止控制，打开记录不�
 }) => {
   const { prefix, agent, projectId } = await seed(page);
   const approval = {
+    status: "pending_human" as const,
     requested_at: "2026-09-13T00:00:00Z",
     fingerprint: "b".repeat(64),
     request: {

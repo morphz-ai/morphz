@@ -10653,6 +10653,41 @@ summary:focus-visible {
   margin: 6px 0;
   font-size: 12px;
 }
+.approval-interaction {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.approval-interaction > strong {
+  font-weight: 600;
+}
+.approval-interaction > span {
+  color: var(--accent-strong);
+}
+.approval-interaction > p,
+.approval-computer > p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.approval-computer {
+  flex-basis: 100%;
+  border-top: 1px solid var(--studio-border);
+  padding-top: 10px;
+}
+.approval-computer > p + p {
+  margin-top: 4px;
+}
+.approval-computer > p > span {
+  white-space: nowrap;
+}
 .approval-operation > span {
   color: var(--muted);
   white-space: nowrap;
@@ -15639,7 +15674,15 @@ button.needs-input::before,
   flex: 0 0 auto;
 }
 .app .composer-options.composer-approval-menu {
-  width: 180px;
+  width: 220px;
+}
+.composer-approval-menu > .composer-approval-scope {
+  display: block;
+  padding: 6px 8px 9px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: normal;
 }
 .app .composer-options.composer-target-menu {
   width: 236px;

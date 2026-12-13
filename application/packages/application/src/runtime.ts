@@ -250,10 +250,11 @@ import { localAccess } from "../../../packages/core/src/model.js";
 import {
   ExecutionControls,
   approvalFingerprint,
+  exactHumanApproval,
   type RuntimeRequest,
 } from "./execution.js";
 import {
-  approvalSchema,
+  humanApprovalRows,
   jobSchema,
   executionControlSchema,
   executionSnapshotSchema,
@@ -3113,8 +3114,11 @@ export class RuntimeBridge {
           : null;
       const visibility = raw.payload.model_output_visibility;
       if (visibility !== undefined && visibility !== "public") return;
-      const isRelevantChannelEvent =
-        event.topic === "runtime/approval_requested" || kind !== null;
+      const humanApproval =
+        (event.topic === "runtime/approval_requested" ||
+          event.topic === "runtime/approval_escalated") &&
+        raw.payload.status === "pending_human";
+      const isRelevantChannelEvent = humanApproval || kind !== null;
       if (typeof raw.sequence !== "number" || !Number.isFinite(raw.sequence)) {
         // Real Runtime process-local EventBus pushes live WS frames with `sequence`
         // omitted before/around SQL sequence assignment. Pull durable sequenced events
@@ -3132,7 +3136,7 @@ export class RuntimeBridge {
           .map((key) => raw.payload[key])
           .find((val): val is string => typeof val === "string") ?? event.id;
 
-      if (event.topic === "runtime/approval_requested") {
+      if (humanApproval) {
         seenSequences.add(seq);
         if (seenSequences.size > 1000) {
           seenSequences.delete(seenSequences.values().next().value!);
@@ -6779,11 +6783,12 @@ export class RuntimeBridge {
               `/api/execution-jobs/${encodeURIComponent(target.jobId)}`,
             ),
           )
-        : approvalSchema.parse(
+        : exactHumanApproval(
             await request(
               `/api/admin/approvals/${encodeURIComponent(target.approvalId!)}`,
             ),
-          ).request;
+            target.approvalId!,
+          )?.request;
       if (!owner)
         throw new DomainError("not_found", "执行不属于当前工作对话。");
       const matches = controls.filter(
@@ -7021,6 +7026,11 @@ export class RuntimeBridge {
         )
           throw new DomainError("forbidden", "当前对话的读取权限已变化。");
       };
+      const noHumanDecision = async () => {
+        await recheck();
+        this.reconcileCachedApproval(approvalId, null, read.seq, initialEndpointKey);
+        return { status: "resolved" as const, approval: null };
+      };
       let raw: unknown;
       try {
         raw = await this.request(
@@ -7034,16 +7044,7 @@ export class RuntimeBridge {
         );
       } catch (error) {
         if (error instanceof UpstreamError) {
-          if (error.status === 404) {
-            await recheck();
-            this.reconcileCachedApproval(
-              approvalId,
-              null,
-              read.seq,
-              initialEndpointKey,
-            );
-            return { status: "resolved", approval: null };
-          }
+          if (error.status === 404) return await noHumanDecision();
           throw new DomainError(
             error.status === 409 ? "conflict" : "invalid",
             error.status === 409
@@ -7053,10 +7054,9 @@ export class RuntimeBridge {
         }
         throw error;
       }
-      const exact = approvalSchema.parse(raw);
+      const exact = exactHumanApproval(raw, approvalId);
+      if (!exact) return await noHumanDecision();
       const req = exact.request;
-      if (req.approval_id !== approvalId)
-        throw new DomainError("forbidden", "审批不属于选中的执行。");
       const entry = grouped.get(`${req.session_id}\u0000${req.context_id}`);
       if (!entry) throw new DomainError("forbidden", "审批不属于当前工作对话。");
       if (scope.threadId && req.thread_id !== scope.threadId)
@@ -12422,12 +12422,14 @@ export class RuntimeBridge {
         (!this.attentionNextCursor || this.attentionPageScope !== initialKey)
       )
         return;
-      const query = loadMore
-        ? `?${new URLSearchParams({ limit: "50", cursor: this.attentionNextCursor! })}`
-        : "";
+      const query = new URLSearchParams({ human_only: "true" });
+      if (loadMore) {
+        query.set("limit", "50");
+        query.set("cursor", this.attentionNextCursor!);
+      }
       const data = z
         .object({
-          approvals: z.array(approvalSchema).max(200),
+          approvals: humanApprovalRows(200),
           has_more: z.boolean().optional().default(false),
           next_cursor: z
             .string()
@@ -12437,7 +12439,7 @@ export class RuntimeBridge {
             .optional()
             .default(null),
         })
-        .parse(await this.request(`/api/admin/approvals${query}`));
+        .parse(await this.request(`/api/admin/approvals?${query}`));
       if (data.has_more && !data.next_cursor)
         throw new DomainError("invalid", "审批续页凭据缺失。");
       const sessions = this.activeSessions();

@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, MessagesSquare, Shield, Target } from "lucide-react";
 import {
+  emptyApprovalDelta,
   reusableApprovalScopes,
+  computerApproval,
   type ExecutionApprovalControl,
   type ExecutionAttention,
   type ExecutionSnapshot,
 } from "../../../packages/core/src/execution.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { ApprovalInteraction } from "./ApprovalInteraction.js";
 import type { WorkspaceClient } from "./client.js";
 import {
   Button,
@@ -104,10 +107,10 @@ export function ApprovalDetails({
 }) {
   const action = approval.request.action;
   const requested = approval.request.requested;
-  const operationSummary = formatApprovalOperation(action);
-  const justificationText = formatApprovalJustification(
-    approval.request.justification,
-  );
+  const interaction =
+    action.kind === "tool_operation" &&
+    (action.tool === "computer_use" || action.tool === "browser_use");
+  const operationSummary = interaction ? null : formatApprovalOperation(action);
   const knownScope = Object.entries(requested).every(([key, value]) =>
     key === "network"
       ? typeof value === "boolean"
@@ -123,64 +126,82 @@ export function ApprovalDetails({
           需要你的批准
         </h3>
       )}
-      <p>{justificationText}</p>
-      <div className="approval-operation">
-        <span>{operationSummary.label}</span>
-        <code>{operationSummary.text}</code>
-      </div>
+      {operationSummary ? (
+        <>
+          <p>{formatApprovalJustification(approval.request.justification)}</p>
+          <div className="approval-operation">
+            <span>{operationSummary.label}</span>
+            <code>{operationSummary.text}</code>
+          </div>
+        </>
+      ) : (
+        <ApprovalInteraction request={approval.request} />
+      )}
       {action.cwd != null && (
         <div className="approval-operation">
           <span>工作目录</span>
           <code>{String(action.cwd)}</code>
         </div>
       )}
-      <div className="approval-operation">
-        <span>新增权限</span>
-        {knownScope ? (
-          <div className="approval-capabilities">
-            <span>
-              {requested.network === true ? "允许联网" : "不额外授权联网"}
-            </span>
-            {(
-              [
-                ["read_roots", "读取："],
-                ["write_roots", "写入："],
-                ["secret_env", "传入凭据变量："],
-              ] as const
-            ).map(
-              ([key, label]) =>
-                Array.isArray(requested[key]) &&
-                requested[key].length > 0 && (
-                  <div className="approval-capability" key={key}>
-                    <span>{label}</span>
-                    {(requested[key] as string[]).map((value, index) => (
-                      <span key={index}>
-                        {index > 0 && "、"}
-                        <code>{value}</code>
-                      </span>
-                    ))}
-                  </div>
-                ),
-            )}
-          </div>
-        ) : (
-          <code>{JSON.stringify(requested)}</code>
-        )}
-      </div>
+      {(!interaction || !emptyApprovalDelta(requested)) && (
+        <div className="approval-operation">
+          <span>新增权限</span>
+          {knownScope ? (
+            <div className="approval-capabilities">
+              <span>
+                {requested.network === true ? "允许联网" : "不额外授权联网"}
+              </span>
+              {(
+                [
+                  ["read_roots", "读取："],
+                  ["write_roots", "写入："],
+                  ["secret_env", "传入凭据变量："],
+                ] as const
+              ).map(
+                ([key, label]) =>
+                  Array.isArray(requested[key]) &&
+                  requested[key].length > 0 && (
+                    <div className="approval-capability" key={key}>
+                      <span>{label}</span>
+                      {(requested[key] as string[]).map((value, index) => (
+                        <span key={index}>
+                          {index > 0 && "、"}
+                          <code>{value}</code>
+                        </span>
+                      ))}
+                    </div>
+                  ),
+              )}
+            </div>
+          ) : (
+            <code>{JSON.stringify(requested)}</code>
+          )}
+        </div>
+      )}
       {extraRows}
       <details className="approval-raw">
         <summary>查看完整请求</summary>
         <pre>
           {JSON.stringify(
-            { action, requested, lease_offer: approval.request.lease_offer },
+            {
+              action,
+              requested,
+              justification: approval.request.justification,
+              thread_id: approval.request.thread_id,
+              lease_offer: approval.request.lease_offer,
+            },
             null,
             2,
           )}
         </pre>
       </details>
-      <small className="muted">
-        {reusable ? "授权仅覆盖本次确认的范围和执行节点。" : "仅授权本次操作。"}
-      </small>
+      {(!interaction || reusable) && (
+        <small className="muted">
+          {reusable
+            ? "授权仅覆盖本次确认的范围和执行节点。"
+            : "仅授权本次操作。"}
+        </small>
+      )}
     </>
   );
 }
@@ -224,6 +245,7 @@ export function ApprovalCard({
       recheckAbort.current = null;
     };
   }, [identity]);
+  if (approval.status !== "pending_human") return null;
   const previouslySubmitted = client.approvalSubmitted(
     approval.request.approval_id,
     approval.fingerprint,
@@ -247,7 +269,7 @@ export function ApprovalCard({
       );
       if (controller.signal.aborted) return;
       if (result.status === "resolved") {
-        const message = "审批已处理或已失效，不再需要操作。";
+        const message = "此请求当前无需你处理。";
         setRechecked({ kind: "resolved" });
         setNotice(message);
         onRecheckNotice?.(message);
@@ -332,7 +354,9 @@ export function ApprovalCard({
         </div>
       )}
       {!reconciled && <ApprovalDetails approval={approval} />}
-      {!reconciled && !available && <p role="status">审批状态待确认，暂不能操作。</p>}
+      {!reconciled && !available && (
+        <p role="status">审批状态待确认，暂不能操作。</p>
+      )}
       {notice && <p role="status">{notice}</p>}
       {!reconciled &&
         previouslySubmitted &&
@@ -383,13 +407,65 @@ export function ApprovalActions({
     approval: typeof approval;
   } | null>(null);
   const scopes = reusableApprovalScopes(approval, jobs);
-  const action = (
-    type: ExecutionApprovalControl["type"],
-  ): ExecutionApprovalControl => ({
+  const access = computerApproval(approval);
+  const action = (type: "allow-once" | "deny"): ExecutionApprovalControl => ({
     type,
     approvalId: approval.request.approval_id,
     fingerprint: approval.fingerprint,
   });
+  if (approval.status !== "pending_human") return null;
+  if (access) {
+    const interaction = access === "app_interaction";
+    return (
+      <div className="approval-computer" role="group" aria-label="电脑操作权限">
+        <p>
+          本任务内有效，最长{" "}
+          <span>
+            {approvalLifetime(approval.request.lease_offer!.duration_secs)}。
+          </span>
+        </p>
+        <p>
+          {interaction
+            ? "可查看和聚焦此应用的所有窗口，单击、双击、右键、悬停、滚动、按下控件或显示菜单。输入文字、剪贴板和快捷键需另行授权。其他应用及重启后的应用不在范围内。"
+            : "只能查看这个窗口，不能操作窗口或查看其他窗口。"}
+        </p>
+        <div className="execution-actions approval-actions">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={disabled}
+            onClick={() => void onDecide(action("deny"))}
+          >
+            拒绝
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={disabled}
+            onClick={() => {
+              void onDecide({
+                type: "allow-thread",
+                approvalId: approval.request.approval_id,
+                fingerprint: approval.fingerprint,
+                appInteraction: interaction,
+              });
+            }}
+          >
+            本任务内允许
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            aria-label="仅允许这一次"
+            disabled={disabled}
+            onClick={() => void onDecide(action("allow-once"))}
+          >
+            允许一次
+          </Button>
+        </div>
+      </div>
+    );
+  }
   return (
     <>
       <Button
@@ -418,13 +494,15 @@ export function ApprovalActions({
             triggerIcon={<ChevronDown />}
             triggerClassName="icon-button approval-scope-trigger"
             menuClassName="approval-scope-menu"
-            options={scopes.map((scope) => ({
-              label:
-                scope === "objective" ? "在此目标内允许…" : "在此会话内允许…",
-              text: scope === "objective" ? "此目标内允许" : "此会话内允许",
-              icon: scope === "objective" ? <Target /> : <MessagesSquare />,
-              onSelect: () => setConfirmation({ scope, approval }),
-            }))}
+            options={scopes
+              .filter((scope) => scope !== "thread")
+              .map((scope) => ({
+                label:
+                  scope === "objective" ? "在此目标内允许…" : "在此会话内允许…",
+                text: scope === "objective" ? "此目标内允许" : "此会话内允许",
+                icon: scope === "objective" ? <Target /> : <MessagesSquare />,
+                onSelect: () => setConfirmation({ scope, approval }),
+              }))}
           />
         )}
       </div>
@@ -432,7 +510,11 @@ export function ApprovalActions({
         <ScopedApprovalConfirmation
           approval={confirmation.approval}
           scope={confirmation.scope}
-          disabled={disabled || !scopes.includes(confirmation.scope)}
+          disabled={
+            disabled ||
+            !scopes.includes(confirmation.scope) ||
+            confirmation.approval.fingerprint !== approval.fingerprint
+          }
           onClose={() => setConfirmation(null)}
           onConfirm={async () => {
             const captured = confirmation;
@@ -452,6 +534,14 @@ export function ApprovalActions({
   );
 }
 
+function approvalLifetime(duration: number) {
+  return duration % 3600 === 0
+    ? `${duration / 3600} 小时`
+    : duration % 60 === 0
+      ? `${duration / 60} 分钟`
+      : `${duration} 秒`;
+}
+
 function ScopedApprovalConfirmation({
   approval,
   scope,
@@ -467,12 +557,7 @@ function ScopedApprovalConfirmation({
 }) {
   const offer = approval.request.lease_offer!;
   const duration = offer.duration_secs;
-  const lifetime =
-    duration % 3600 === 0
-      ? `${duration / 3600} 小时`
-      : duration % 60 === 0
-        ? `${duration / 60} 分钟`
-        : `${duration} 秒`;
+  const lifetime = approvalLifetime(duration);
   return (
     <Dialog
       className="execution-control-dialog"
@@ -500,7 +585,13 @@ function ScopedApprovalConfirmation({
           extraRows={
             <div className="approval-operation">
               <span>执行节点</span>
-              <code>{offer.target_id}</code>
+              {["computer_use", "browser_use"].includes(
+                String(approval.request.action.tool),
+              ) ? (
+                <span>仅当前请求所在的节点</span>
+              ) : (
+                <code>{offer.target_id}</code>
+              )}
             </div>
           }
         />

@@ -107,6 +107,7 @@ export const jobSchema = z.object({
     .optional(),
 });
 export const approvalSchema = z.object({
+  status: z.literal("pending_human"),
   requested_at: z.string(),
   request: z.object({
     approval_id: z.string(),
@@ -136,6 +137,19 @@ export const approvalSchema = z.object({
       .optional(),
   }),
 });
+/** Only human decisions belong in the operator UI. The bounded transport page
+ * can contain other states while refreshing. Never infer authority from a Job. */
+export function humanApprovalRows(limit: number) {
+  return z
+    .array(
+      z.union([
+        approvalSchema,
+        z.object({ status: z.literal("pending_auto") }).transform(() => null),
+      ]),
+    )
+    .max(limit)
+    .transform((rows) => rows.filter((row) => row !== null));
+}
 /** Authorized read projection of real Runtime Threads, not another activity
  * ledger. Roots and parent links retain each execution's original identity. */
 export const executionThreadSchema = z.object({
@@ -238,6 +252,14 @@ export const executionControlSchema = z
           fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
         })
         .strict(),
+      z
+        .object({
+          type: z.literal("allow-thread"),
+          approvalId: id,
+          fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+          appInteraction: z.boolean(),
+        })
+        .strict(),
       z.object({ type: z.literal("cancel-delegation") }).strict(),
     ]),
   })
@@ -281,12 +303,63 @@ export function isExecutionApprovalControl(
 ): action is ExecutionApprovalControl {
   return "approvalId" in action;
 }
+
+export type ComputerApproval = "observe" | "app_interaction";
+const computerAction =
+  /^(observe|observe_control|focus|click|double_click|right_click|hover|scroll|horizontal_scroll|press|show_menu|set_scroll):([1-9]\d*-([1-9]\d*-\d+-\d+))$/;
+export function emptyApprovalDelta(delta: Record<string, unknown>): boolean {
+  return Object.entries(delta).every(([key, value]) =>
+    key === "network"
+      ? value === false
+      : ["read_roots", "write_roots", "secret_env"].includes(key) &&
+        Array.isArray(value) &&
+        value.length === 0,
+  );
+}
+
+/** The lease is tied to a window or to one running app (PID and start time).
+ * A new instance of the same app has a different identity. The user must see
+ * exactly the same boundary as the Host validates on the fresh point read. */
+export function computerApproval(
+  approval: z.infer<typeof approvalSchema>,
+): ComputerApproval | undefined {
+  const {
+    action,
+    lease_offer: offer,
+    thread_id,
+    session_id,
+  } = approval.request;
+  if (
+    action.kind !== "tool_operation" ||
+    action.tool !== "computer_use" ||
+    typeof action.operation !== "string" ||
+    !offer ||
+    offer.scope !== "thread" ||
+    !thread_id ||
+    !offer.target_id ||
+    offer.thread_id !== thread_id ||
+    offer.scope_id !== thread_id ||
+    offer.session_id !== session_id ||
+    !(offer.duration_secs > 0) ||
+    !emptyApprovalDelta(offer.requested) ||
+    !emptyApprovalDelta(approval.request.requested) ||
+    offer.capability !== `computer_use:${action.operation}` ||
+    offer.capabilities.length !== 1
+  )
+    return;
+  const match = computerAction.exec(action.operation);
+  if (!match) return;
+  const access = match[1] === "observe" ? "observe" : "app_interaction";
+  const resource = access === "observe" ? match[2] : match[3];
+  if (offer.capabilities[0] !== `computer_use:${access}:${resource}`) return;
+  return access;
+}
 /** Reusable grants require an actual, finite Runtime offer. A displayed
  * goal association is not proof of causal supervision of this approval. */
 export function reusableApprovalScopes(
   approval: z.infer<typeof approvalSchema>,
   jobs: z.infer<typeof jobSchema>[] = [],
-): ("objective" | "session")[] {
+): ("thread" | "objective" | "session")[] {
   const request = approval.request,
     offer = request.lease_offer;
   if (
@@ -294,6 +367,17 @@ export function reusableApprovalScopes(
     offer.session_id !== request.session_id ||
     offer.thread_id !== request.thread_id ||
     !(offer.duration_secs > 0)
+  )
+    return [];
+  if (computerApproval(approval)) return ["thread"];
+  // Reject inconsistent or overbroad offers instead of falling through
+  // to the general Objective/Session controls.
+  if (
+    (request.action.tool === "computer_use" &&
+      computerAction.test(String(request.action.operation))) ||
+    [offer.capability, ...offer.capabilities].some((value) =>
+      /^computer_use:(observe|app_interaction):/.test(value),
+    )
   )
     return [];
   const objective =

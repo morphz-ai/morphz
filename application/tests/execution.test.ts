@@ -91,6 +91,7 @@ test("共享 Session 的执行详情、结果与审批必须限定到原始工�
       if (path.split("?")[0] === "/api/admin/approvals")
         return {
           approvals: ["a", "b"].map((key) => ({
+            status: "pending_human" as const,
             requested_at: "2026-09-09T00:00:00Z",
             request: {
               approval_id: "approve-" + key,
@@ -153,6 +154,7 @@ const job = {
   claim_token: "must-never-reach-renderer",
 };
 const approval = {
+  status: "pending_human" as const,
   requested_at: "2026-09-08T00:00:00Z",
   request: {
     approval_id: "approval-1",

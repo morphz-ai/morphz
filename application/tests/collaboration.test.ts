@@ -877,6 +877,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             result_event_id: `result-${item.event.taskId}`,
           });
           c.approvals.push({
+            status: "pending_human" as const,
             requested_at: "2026-09-30T12:00:00Z",
             request: {
               approval_id: `approval-${item.event.taskId}`,

@@ -93,7 +93,7 @@ test("纯 Platform Runtime 轮询投影不解析旧工作区快照", async () =>
     let unknownRoots = 0;
     let rootId = "root-platform";
     internals.request = async (path) => {
-      if (path === "/api/admin/approvals") return { approvals: [] };
+      if (path === "/api/admin/approvals?human_only=true") return { approvals: [] };
       if (path.includes("/events/")) {
         assert.ok(path.endsWith("/unverified-root"));
         unknownRoots++;
@@ -216,7 +216,7 @@ test("正式 Host 保留旧待投递记录，但不会发送或改动其状态",
       if (path === "/api/admin/status") return { model: "test-model" };
       if (path === "/api/session-io/capabilities")
         return { enabled: false, formats: [] };
-      if (path === "/api/admin/approvals") return { approvals: [] };
+      if (path === "/api/admin/approvals?human_only=true") return { approvals: [] };
       throw new Error(`意外请求：${path}`);
     };
     await bridge.tick();
@@ -225,7 +225,7 @@ test("正式 Host 保留旧待投递记录，但不会发送或改动其状态",
     assert.deepEqual(paths, [
       "/api/admin/status",
       "/api/session-io/capabilities",
-      "/api/admin/approvals",
+      "/api/admin/approvals?human_only=true",
     ]);
     internals.state.deliveries[0]!.state = "sending";
     store.saveRuntimeBridgeState(internals.state);
@@ -313,7 +313,7 @@ test("Platform 消息失败回执不回退到旧输入快照", async () => {
       if (path === "/api/admin/status") return { model: "test-model" };
       if (path === "/api/session-io/capabilities")
         return { enabled: true, harnesses: [], formats: [] };
-      if (path === "/api/admin/approvals") return { approvals: [] };
+      if (path === "/api/admin/approvals?human_only=true") return { approvals: [] };
       if (path.includes("/scheduler?")) return { threads: [] };
       throw new Error(`意外请求：${path}`);
     };
@@ -326,7 +326,7 @@ test("Platform 消息失败回执不回退到旧输入快照", async () => {
       String(internals.state.deliveries[0]?.error),
       /missing-harness/,
     );
-    assert.ok(paths.includes("/api/admin/approvals"));
+    assert.ok(paths.includes("/api/admin/approvals?human_only=true"));
     assert.equal(snapshot.calls(), 0);
     snapshot.restore();
   } finally {

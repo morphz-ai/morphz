@@ -1123,7 +1123,7 @@ test("actual RuntimeBridge persists upload readiness, causality and terminal res
             ],
           };
         if (path.includes("/scheduler?")) return { threads: [] };
-        if (path === "/api/admin/approvals") return { approvals: [] };
+        if (path === "/api/admin/approvals?human_only=true") return { approvals: [] };
         throw new Error(`Unexpected controlled Runtime read ${path}`);
       },
     );

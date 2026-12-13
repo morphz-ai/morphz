@@ -183,6 +183,7 @@ function approval(inputId: string) {
     scope: { projectId: "first-project", artifactId: null, inputId },
     approval: {
       fingerprint: "a".repeat(64),
+      status: "pending_human" as const,
       requested_at: stamp,
       request: {
         approval_id: "TEST-approval",

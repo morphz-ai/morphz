@@ -109,6 +109,7 @@ test("Logo真实状态更新不抢导航与焦点，点击只打开活动或授�
       },
       approval: {
         fingerprint: "a".repeat(64),
+        status: "pending_human" as const,
         requested_at: stamp,
         request: {
           approval_id: "logo-approval",

@@ -3417,6 +3417,7 @@ test("Logo头像由 Runtime 的真实阶段驱动，未知状态静止而非假�
       },
       approval: {
         fingerprint: "a".repeat(64),
+        status: "pending_human" as const,
         requested_at: stamp,
         request: {
           approval_id: "TEST-approval",

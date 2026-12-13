@@ -605,6 +605,7 @@ test("pending approvals remain visible across work surfaces; inline decisions us
   const inputs: PlatformHistory["inputs"] = [];
   const fixture = await mockPlatformConversation(page, () => {
     const approval = {
+      status: "pending_human" as const,
       requested_at: "2026-09-13T00:00:00Z",
       fingerprint: "a".repeat(64),
       request: {

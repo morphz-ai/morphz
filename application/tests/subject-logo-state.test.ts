@@ -64,6 +64,7 @@ const approvals: NonNullable<ConversationRuntime["attention"]>["approvals"] = [
     },
     approval: {
       fingerprint: "a".repeat(64),
+      status: "pending_human" as const,
       requested_at: stamp,
       request: {
         approval_id: "logo-approval",

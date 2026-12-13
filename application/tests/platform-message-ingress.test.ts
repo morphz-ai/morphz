@@ -800,6 +800,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
     if (path === "/api/admin/approvals")
       return send(200, {
         approvals: [...sentSessions].map(([inputId, scopedSessionId]) => ({
+          status: "pending_human" as const,
           requested_at: "2030-01-01T00:00:00.000Z",
           request: {
             approval_id: `approval-${inputId}`,
@@ -819,6 +820,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       );
       const scopedSessionId = sentSessions.get(inputId);
       return send(200, {
+        status: "pending_human" as const,
         requested_at: "2030-01-01T00:00:00.000Z",
         request: {
           approval_id: `approval-${inputId}`,
