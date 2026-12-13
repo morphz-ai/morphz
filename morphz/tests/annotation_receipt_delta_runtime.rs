@@ -419,7 +419,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
     let first = source_for_call(&events, "delta-receipt-1");
     let seed = &first.payload["prompt_cache_transport_seed"];
     assert_eq!(
-        seed["version"], 4,
+        seed["version"], 5,
         "the actual request must persist its canonical seed"
     );
     assert!(seed["initial_deltas"].as_array().unwrap().is_empty());
@@ -434,7 +434,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         .unwrap();
     assert_eq!(first_queued.payload["configured_reasoning_effort"], "low");
     let base_digest = digest(&json!({
-        "version":4,"model_alias":MODEL,"reasoning_effort":"low",
+        "version":5,"model_alias":MODEL,"reasoning_effort":"low",
         "phase":first_queued.payload["phase"],"system_role":requests[0].messages[0].role,
         "system_content":model_visible_message_text(&requests[0].messages[0]),
         "tools":requests[0].tools,

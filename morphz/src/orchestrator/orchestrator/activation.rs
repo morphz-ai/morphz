@@ -1889,11 +1889,11 @@ impl Orchestrator {
         Ok(Some((seed_event, seed)))
     }
 
-    fn seed_is_compatible(
+    pub(super) fn compatible_seed_evaluation(
         req: &SessionDeltaCacheRequest<'_>,
         seed_event: &Event,
         seed: &PromptCacheTransportSeed,
-    ) -> Option<bool> {
+    ) -> Option<(bool, Vec<SExpr>)> {
         if seed.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
             || seed.session_contract_digest.as_deref() != Some(req.session_contract_digest)
             || seed.context_version != Some(req.context_version)
@@ -1914,27 +1914,27 @@ impl Orchestrator {
             if seed.contract_digest != req.legacy_contract_digest {
                 return None;
             }
-            return Some(true);
-        }
-        let cross_turn_ok = req.allow_cross_turn
-            && seed.session_directory_fingerprint.as_deref()
-                == Some(req.session_directory_fingerprint)
-            && seed.observation_state_fingerprint.as_deref()
-                == Some(req.observation_state_fingerprint);
-        if !cross_turn_ok {
+        } else if !req.allow_cross_turn
+            || seed.session_directory_fingerprint.as_deref()
+                != Some(req.session_directory_fingerprint)
+            || seed.observation_state_fingerprint.as_deref()
+                != Some(req.observation_state_fingerprint)
+            || req.context_observations.iter().any(|obs| {
+                seed.context_observation_ids.contains(&obs.id)
+                    && !context_observation_is_reusable(obs)
+            })
+        {
             return None;
         }
-        let obs_map = req
-            .context_observations
-            .iter()
-            .map(|obs| (obs.id.as_str(), obs))
-            .collect::<HashMap<_, _>>();
-        let seed_obs_intact = seed.context_observation_ids.iter().all(|id| {
-            obs_map
-                .get(id.as_str())
-                .is_some_and(|obs| context_observation_supports_delta(obs))
-        });
-        seed_obs_intact.then_some(false)
+        // Check the rendered seed prefix while parsing both views for this
+        // evaluation. A matching usage counter alone cannot prove visibility.
+        let forms = current_evaluation_forms(
+            &seed.context_message,
+            req.current_context_message,
+            req.context_message_prefix,
+            (!is_same_root).then_some(seed.context_observation_ids.len()),
+        )?;
+        Some((is_same_root, forms))
     }
 
     /// Bounded, indexed reconstruction of an immutable Context seed plus ordered
@@ -1970,15 +1970,15 @@ impl Orchestrator {
             std::iter::once((latest, true)).chain(same_root.map(|call| (call, false)))
         {
             if let Some((event, seed)) = self.resolve_session_seed_from_call(&req, call).await? {
-                if let Some(same) = Self::seed_is_compatible(&req, &event, &seed) {
+                if let Some((same, forms)) = Self::compatible_seed_evaluation(&req, &event, &seed) {
                     if same || allow_cross_turn {
-                        candidate = Some((event, seed, same));
+                        candidate = Some((event, seed, same, forms));
                         break;
                     }
                 }
             }
         }
-        let Some((seed_event, seed, is_same_root)) = candidate else {
+        let Some((seed_event, seed, is_same_root, forms)) = candidate else {
             return Ok(None);
         };
         let Some(seed_sequence) = seed_event.sequence else {
@@ -2290,13 +2290,6 @@ impl Orchestrator {
 
         // One final current-state block for *every* continuation, including
         // a tool step under the same root, whether annotations are on or off.
-        let Some(forms) = current_evaluation_forms(
-            &seed.context_message,
-            req.current_context_message,
-            req.context_message_prefix,
-        ) else {
-            return Ok(None);
-        };
         let anchor_sequence = req
             .context_observations
             .iter()

@@ -3173,6 +3173,225 @@ fn session_directory_structural_fingerprint_ignores_active_session_activity_but_
 }
 
 #[test]
+fn delta_cross_turn_keeps_unchanged_usage_but_checks_the_history() {
+    let prefix = "Context:";
+    let mut observed = receipt_delta_test_observation("observed", 1);
+    observed.usage.reference_count_total = 3;
+    observed.usage.recall_count_total = 1;
+    let message = |body: &str, usage: usize, extra: &str| Message {
+        role: "user".into(),
+        content: format!(
+            "{prefix}\n(context (inbox (observation (ref @e1) (text {body})) {extra}) \
+             (observation-state (state (ref @e1) (usage (reference-count-total {usage}) \
+             (recall-count-total 1)))) (kernel (active-principal (id alice))) \
+             (evaluation-environment) (evaluate))"
+        ),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+    };
+    let base = message("original", 3, "");
+    let next = message("original", 3, "(observation (ref @e2))");
+    let state = |m: &Message| context_section_fingerprint(m, prefix, "observation-state").unwrap();
+    let seed = prompt_cache_transport_seed(
+        "previous".into(),
+        &base,
+        BTreeSet::from([observed.id.clone()]),
+        vec![],
+    )
+    .with_session_metadata(PromptCacheSessionSeedMetadata {
+        session_contract_digest: Some("contract".into()),
+        root_turn_id: Some("first".into()),
+        context_version: Some(1),
+        session_directory_fingerprint: Some("directory".into()),
+        observation_state_fingerprint: Some(state(&base)),
+        pressure_level: Some("normal".into()),
+        seed_max_observation_sequence: Some(1),
+    });
+    let event = Event::new(
+        "seed".into(),
+        "runtime".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/assistant_call".into(),
+        Default::default(),
+    );
+    let check = |current: &Message, obs: &ContextObservation, retired: &BTreeSet<String>| {
+        let observations = [obs.clone(), receipt_delta_test_observation("next", 2)];
+        let req = SessionDeltaCacheRequest {
+            max_bytes: 65536,
+            session_id: "s",
+            root_turn_id: "second",
+            activation_id: "act",
+            event_sequence_upper_bound: 2,
+            event_visibility_snapshot: None,
+            legacy_contract_digest: "now",
+            session_contract_digest: "contract",
+            posture: SessionPosture::Chat,
+            allow_cross_turn: true,
+            context_version: 1,
+            session_directory_fingerprint: "directory",
+            observation_state_fingerprint: &state(current),
+            pressure_level: "normal",
+            retired_observation_ids: retired,
+            context_observations: &observations,
+            protocol: ResponseAnnotationProtocol::On,
+            current_context_message: current,
+            context_message_prefix: prefix,
+        };
+        Orchestrator::compatible_seed_evaluation(&req, &event, &seed).is_some()
+    };
+    let empty = BTreeSet::new();
+    assert!(check(&next, &observed, &empty));
+    assert!(
+        !context_observation_supports_delta(&observed),
+        "new observations still need a complete state representation"
+    );
+    assert!(!check(&message("edited", 3, ""), &observed, &empty));
+    assert!(!check(&message("original", 4, ""), &observed, &empty));
+    let mut other = next.clone();
+    other.content = other.content.replace("(id alice)", "(id bob)");
+    assert!(!check(&other, &observed, &empty));
+    other.content = next
+        .content
+        .replace("(inbox ", "(inbox (observation (ref @e0)) ");
+    assert!(!check(&other, &observed, &empty));
+    assert!(!check(&next, &observed, &seed.context_observation_ids));
+    let mut changed = observed.clone();
+    changed.protected = true;
+    assert!(!check(&next, &changed, &empty));
+    changed = observed.clone();
+    changed.retrievable = false;
+    assert!(!check(&next, &changed, &empty));
+    changed = observed.clone();
+    changed.freshness.latest = Some(false);
+    assert!(!check(&next, &changed, &empty));
+    changed = observed.clone();
+    changed.id = "other".into();
+    assert!(!check(&next, &changed, &empty));
+}
+
+// Decode the wire description against the original seed, without using
+// the encoder's position map. The order and ALL fields must round-trip.
+fn expand_thread_rows(seed: &SExpr, scheduler: &SExpr) -> SExpr {
+    let rows = |tree: &SExpr| {
+        let SExpr::List(items) = tree else {
+            panic!("expected list")
+        };
+        let index = crate::sexpr::find_sub_idx_in_list(items, "threads").unwrap();
+        let SExpr::List(rows) = &items[index] else {
+            unreachable!()
+        };
+        rows[1..].to_vec()
+    };
+    let original = rows(seed);
+    let position = |id: &SExpr| {
+        original
+            .iter()
+            .position(|row| row.get_path(&["id"]) == Some(id))
+            .unwrap()
+    };
+    let mut decoded = vec![];
+    for item in rows(scheduler) {
+        let SExpr::List(parts) = &item else {
+            panic!("expected thread")
+        };
+        if parts[0] == delta_atom("seed-threads") {
+            assert!((2..=3).contains(&parts.len()));
+            let start = position(&parts[1]);
+            let end = position(parts.last().unwrap());
+            assert!(start <= end);
+            decoded.extend_from_slice(&original[start..=end]);
+        } else {
+            assert_eq!(parts[0], delta_atom("thread"));
+            decoded.push(item);
+        }
+    }
+    let mut full = scheduler.clone();
+    *full.get_path_mut(&["threads"]).unwrap() = delta_list("threads", decoded);
+    full
+}
+
+#[test]
+fn delta_scheduler_round_trips_reordering_replacements_and_removals() {
+    let scheduler = |ids: &[usize], extra: &str| {
+        let rows = ids
+            .iter()
+            .map(|i| format!("(thread (id t{i}) (phase running) (result row-{i}))"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        crate::sexpr::parse(&format!(
+            "(thread-scheduler (threads {rows} {extra}) \
+             (thread-groups (group (id g))) (queue (scheduled (id q))))"
+        ))
+        .unwrap()
+    };
+    let base = scheduler(&(0..21).collect::<Vec<_>>(), "");
+    for ids in [
+        (1..20).collect::<Vec<_>>(),
+        vec![4, 1, 2, 3, 6, 5],
+        vec![8, 9, 11, 12, 0, 1, 18],
+        (0..20).rev().collect::<Vec<_>>(),
+        vec![3],
+    ] {
+        let current = scheduler(
+            &ids,
+            "(thread (id t20) (phase cancelled)) (thread (id new) (phase running))",
+        );
+        let compressed = compact_thread_scheduler(&base, &current).unwrap();
+        assert!(compressed.to_string().len() < current.to_string().len());
+        let parsed = crate::sexpr::parse(&compressed.to_string()).unwrap();
+        assert_eq!(expand_thread_rows(&base, &parsed), current);
+        if ids.len() == 19 {
+            assert!(compressed.to_string().contains("(seed-threads t1 t19)"));
+            assert!(!compressed.to_string().contains("row-"));
+        }
+    }
+    // No ambiguous references, even if the duplicated rows are identical.
+    let duplicate = scheduler(&[1, 1, 2], "");
+    assert!(compact_thread_scheduler(&duplicate, &base).is_none());
+    assert!(compact_thread_scheduler(&base, &duplicate).is_none());
+    assert!(compact_thread_scheduler(&base, &scheduler(&[23], "")).is_none());
+    assert!(compact_thread_scheduler(&base, &scheduler(&[], "")).is_none());
+    assert!(
+        compact_thread_scheduler(&base, &scheduler(&[1], "(thread (phase running))")).is_none()
+    );
+}
+
+#[test]
+fn delta_scheduler_reuses_unchanged_threads() {
+    let mk = |rows: &str| Message {
+        role: "user".into(),
+        content: format!(
+            "Context:\n(context (kernel (thread-scheduler (threads {rows}) \
+             (thread-groups) (queue))) (evaluation-environment) (evaluate))"
+        ),
+        name: None,
+        tool_calls: None,
+        tool_call_id: None,
+    };
+    let stable =
+        "(thread (id a) (phase idle) (result unique-stable-text)) (thread (id b) (phase idle))";
+    let seed = mk(&format!(
+        "(thread (id retired)) {stable} (thread (id c) (phase running))"
+    ));
+    let now = mk(&format!(
+        "{stable} (thread (id c) (phase idle)) (thread (id d) (phase running))"
+    ));
+    let forms = current_evaluation_forms(&seed, &now, "Context:", None).unwrap();
+    let delta = prompt_cache_turn_entry_delta("r", "act", 8, forms);
+    assert!(!delta.text.contains("unique-stable-text"));
+    assert!(delta.text.contains("(seed-threads a b)"));
+    assert!(delta.text.contains("(thread (id c) (phase idle))"));
+    assert!(delta.text.contains("(thread (id d) (phase running))"));
+    assert!(!delta.text.contains("retired"));
+    let changed = current_evaluation_forms(&seed, &now, "Context:", Some(1));
+    assert!(
+        changed.is_none(),
+        "a missing inbox cannot verify a cross-turn seed"
+    );
+}
+
+#[test]
 fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
     let prefix = "Context:";
     let make = |tokens: usize, wake: &str, extra: &str| {
@@ -3190,7 +3409,7 @@ fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
     let seed = make(100, "a", "");
     let step = make(200, "b", "(thread-scheduler (current b))");
     let current = |base: &Message, view: &Message| {
-        current_evaluation_forms(base, view, prefix)
+        current_evaluation_forms(base, view, prefix, None)
             .map(|forms| prompt_cache_turn_entry_delta("root", "act", 1, forms))
     };
     let changed = current(&seed, &step).unwrap();
@@ -3244,7 +3463,7 @@ fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_z
         },
     )
     .unwrap();
-    let forms = current_evaluation_forms(&seed, &seed, prefix).unwrap();
+    let forms = current_evaluation_forms(&seed, &seed, prefix, None).unwrap();
     let turn_entry = prompt_cache_turn_entry_delta("root-2", "act-2", 5, forms);
     let combined = structured_context_delta_message(&seed, &[turn_entry]).unwrap();
     let before = segmented_model_text(&combined).unwrap();

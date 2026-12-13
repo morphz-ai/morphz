@@ -500,8 +500,8 @@ pub(in crate::orchestrator::orchestrator) fn validate_schedule_tx_response(
     Ok(())
 }
 
-pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 4;
-pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 2;
+pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 5;
+pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 3;
 pub(super) const MAX_DELTA_BLOCKS: usize = 128;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -1052,13 +1052,105 @@ fn form_name(form: &SExpr) -> Option<&str> {
     }
 }
 
+/// A changed scheduler replaces the whole field. Describe its current thread
+/// order with literal rows and runs of identical seed rows. IDs are stable
+/// across reordering, unlike positions in a previous evaluation.
+pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<SExpr> {
+    fn thread_id(row: &SExpr) -> Option<&str> {
+        match (form_name(row), row.get_path(&["id"])?) {
+            (Some("thread"), SExpr::Atom(id)) if !id.is_empty() => Some(id),
+            _ => None,
+        }
+    }
+
+    let SExpr::List(old) = named_form(seed, "threads")? else {
+        return None;
+    };
+    let SExpr::List(sections) = current else {
+        return None;
+    };
+    let idx = crate::sexpr::find_sub_idx_in_list(sections, "threads")?;
+    let current_threads = &sections[idx];
+    let SExpr::List(rows) = current_threads else {
+        return None;
+    };
+    let mut positions = HashMap::with_capacity(old.len());
+    for (i, row) in old.iter().enumerate().skip(1) {
+        if positions.insert(thread_id(row)?, i).is_some() {
+            return None;
+        }
+    }
+    let mut seen = HashSet::with_capacity(rows.len());
+    for row in rows.iter().skip(1) {
+        if !seen.insert(thread_id(row)?) {
+            return None;
+        }
+    }
+
+    let mut encoded = Vec::new();
+    let mut i = 1;
+    let mut reused = false;
+    while i < rows.len() {
+        let id = thread_id(&rows[i])?;
+        if let Some(&start) = positions.get(id) {
+            let count = rows[i..]
+                .iter()
+                .zip(&old[start..])
+                .take_while(|(a, b)| a == b)
+                .count();
+            if count > 0 {
+                let mut ids = vec![delta_atom(id)];
+                if count > 1 {
+                    ids.push(delta_atom(thread_id(&rows[i + count - 1])?));
+                }
+                encoded.push(delta_list("seed-threads", ids));
+                reused = true;
+                i += count;
+                continue;
+            }
+        }
+        encoded.push(rows[i].clone());
+        i += 1;
+    }
+    if !reused {
+        return None;
+    }
+    let compact = delta_list("threads", encoded);
+    if compact.to_string().len() >= current_threads.to_string().len() {
+        return None;
+    }
+    // Preserve the current queue, groups and any future scheduler fields.
+    let mut scheduler = Vec::with_capacity(sections.len());
+    scheduler.extend_from_slice(&sections[..idx]);
+    scheduler.push(compact);
+    scheduler.extend_from_slice(&sections[idx + 1..]);
+    Some(SExpr::List(scheduler))
+}
+
 pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
     seed: &Message,
     current: &Message,
     prefix: &str,
+    cross_turn_seed_len: Option<usize>,
 ) -> Option<Vec<SExpr>> {
     let base = parse_context_sexpr_body(seed, prefix).ok()?;
     let view = parse_context_sexpr_body(current, prefix).ok()?;
+    if let Some(count) = cross_turn_seed_len {
+        // A seed already carries its own usage metadata. Reuse it only if
+        // all old rows (including order, references and previews) are still
+        // the exact leading projection and their state is unchanged.
+        let (SExpr::List(before), SExpr::List(now)) =
+            (named_form(&base, "inbox")?, named_form(&view, "inbox")?)
+        else {
+            return None;
+        };
+        if before.len() != count + 1
+            || !now.starts_with(before)
+            || named_form(&base, "observation-state")? != named_form(&view, "observation-state")?
+        {
+            return None;
+        }
+    }
     // Changed non-appendable sections invalidate the seed. In particular,
     // never replay an old principal, model capability set or Mind revision.
     for name in [
@@ -1104,8 +1196,14 @@ pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
     }
     for field in new_fields.iter().skip(1) {
         let name = form_name(field)?;
-        if name == "context-pressure" || named_form(old, name) != Some(field) {
-            changed.push(field.clone());
+        let previous = named_form(old, name);
+        if name == "context-pressure" || previous != Some(field) {
+            let compact = if name == "thread-scheduler" {
+                previous.and_then(|seed| compact_thread_scheduler(seed, field))
+            } else {
+                None
+            };
+            changed.push(compact.unwrap_or_else(|| field.clone()));
         }
     }
     let mut forms = Vec::new();
@@ -1170,7 +1268,7 @@ fn encode_delta_message<'a>(
         let text = if index == 0 {
             // Exactly one short rule per segment. Bare seeds and Full requests
             // pay nothing. Persist only semantic blocks, never this wire hint.
-            format!("\n(context-delta (encoding {} \"Append inbox entries in order. Only the last set-active-evaluation applies: replace listed seed sections and named kernel fields; inherit omissions from the seed.\") {})",
+            format!("\n(context-delta (encoding {} \"Append inbox entries in order. Only the last set-active-evaluation applies: replace listed seed sections and named kernel fields; inherit omissions from the seed. In a replacement threads list, (seed-threads A) copies thread ID A and (seed-threads A B) copies seed rows from ID A through ID B inclusive, in seed order. Omitted threads are gone.\") {})",
                 STRUCTURED_CONTEXT_DELTA_VERSION, delta.text.strip_prefix("(context-delta ").ok_or("Invalid ContextDelta block")?)
         } else {
             format!("\n{}", delta.text)
@@ -1240,13 +1338,15 @@ pub(in crate::orchestrator::orchestrator) fn delta_list(
     SExpr::List(items)
 }
 
+pub(super) fn context_observation_is_reusable(observation: &ContextObservation) -> bool {
+    !observation.protected && observation.retrievable && observation.freshness == Default::default()
+}
+
 pub(in crate::orchestrator::orchestrator) fn context_observation_supports_delta(
     observation: &ContextObservation,
 ) -> bool {
-    !observation.protected
-        && observation.retrievable
-        && observation.freshness == Default::default()
-        && observation.usage == Default::default()
+    // An appended observation has no seed state to inherit.
+    context_observation_is_reusable(observation) && observation.usage == Default::default()
 }
 
 pub(in crate::orchestrator::orchestrator) fn extract_format_definition_refs_from_sexpr(
