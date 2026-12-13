@@ -1,3 +1,10 @@
+import type { LocalFiles } from "./local-files.js";
+import {
+  DirectoryLeases,
+  directoryLeaseSchema,
+  requestRoots,
+  selectedRoots,
+} from "./directory-leases.js";
 import { randomBytes as computerTokenBytes } from "node:crypto";
 import { computerReceipt, type ComputerRequest } from "../../core/src/computer-use.js";
 import { discussionTimelinePage } from "../../core/src/native-comment-discussions.js";
@@ -831,6 +838,7 @@ const storedSchema = z.object({
       // Missing on older records means the POST boundary cannot be proven.
       // A known false value proves a failed delivery stopped before POST.
       runtimePostAttempted: z.boolean().optional(),
+      writeLease: directoryLeaseSchema.nullable().optional(),
       // Frozen first-creation intent, not a task override or model authority.
       initialSessionEvaluation: sessionEvaluationDefaultsSchema.optional(),
       requestedDispatchMode: inputDispatchModeSchema.optional(),
@@ -4796,6 +4804,8 @@ export class RuntimeBridge {
   }
   private busyCompletion: Promise<void> | null = null;
   private stopped = false;
+  private directoryLeases = new DirectoryLeases<StoredDelivery>();
+  private directorySelections?: LocalFiles;
   private authorizePlatformInput?: (
     source: PlatformInputTarget,
   ) => Promise<{ sharedDefault: boolean }>;
@@ -4910,6 +4920,7 @@ export class RuntimeBridge {
       if (this.dirtyDeliveries.has(delivery.inputId))
         throw new Error(`Runtime 投递标识重复：${delivery.inputId}`);
       this.deliveriesByInputId.set(delivery.inputId, { delivery, index });
+      this.directoryLeases.index(delivery);
       // Validate/recover every retained row once, including parsed defaults.
       // Subsequent commits contain only mutations explicitly marked below.
       this.markDeliveryDirty(delivery);
@@ -4966,8 +4977,51 @@ export class RuntimeBridge {
     authorize?: (
       source: PlatformInputTarget,
     ) => Promise<{ sharedDefault: boolean }>,
+    directorySelections?: LocalFiles,
   ) {
     this.authorizePlatformInput = authorize;
+    this.directorySelections = directorySelections;
+  }
+
+  private checkDirectoryTarget(author: AccessContext, target?: string) {
+    const endpoint = new URL(this.config.url);
+    if (
+      !this.directorySelections ||
+      !this.canAuthorizeRequestApproval ||
+      author.principalId !== localAccess.principalId ||
+      author.actantId !== localAccess.actantId ||
+      !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname) ||
+      (target !== undefined && target !== "target-default")
+    )
+      throw new DomainError(
+        "forbidden",
+        "读写目录仅适用于本机执行节点，未发送。",
+      );
+  }
+
+  async removeDirectorySelection(
+    id: string,
+    access: AccessContext,
+    forget: () => void,
+  ) {
+    return this.directoryLeases.exclusive(async () => {
+      await this.directoryLeases.remove(
+        id,
+        access,
+        (path, method, body, author) =>
+          this.request(
+            path,
+            method,
+            body,
+            author,
+            undefined,
+            "json",
+            method === "GET",
+          ),
+        (d) => this.save(d),
+      );
+      forget();
+    });
   }
   bindPlatformReadAuthority(
     authorize?: (
@@ -7199,6 +7253,7 @@ export class RuntimeBridge {
     route: HostInvocation,
     path: string,
     expectedSha256?: string,
+    writeRoot?: string,
   ) {
     const read = async (sha256?: string) => {
       const scope = await this.toolScope(route);
@@ -7218,9 +7273,18 @@ export class RuntimeBridge {
           await this.request(
             `/api/execution-jobs/${encodeURIComponent(route.job_id)}/workspace-file`,
             "POST",
-            { tool_call_id: route.tool_call_id, path, sha256 },
+            {
+              tool_call_id: route.tool_call_id,
+              path,
+              sha256,
+              write_root: writeRoot,
+            },
             scope.access,
-          ),
+          ).catch((error: unknown) => {
+            if (error instanceof UpstreamError && error.status === 403)
+              throw new DomainError("forbidden", "当前任务无法读取此文件，请检查目录授权或文件版本。");
+            throw error;
+          }),
         );
       const bytes = Buffer.from(value.data_base64, "base64");
       if (
@@ -7517,10 +7581,11 @@ export class RuntimeBridge {
       access.actantId === localAccess.actantId &&
       Boolean(
         body &&
-          typeof body === "object" &&
-          "activation" in body &&
-          (body as { activation?: { permission_mode?: unknown } }).activation
-            ?.permission_mode,
+        typeof body === "object" &&
+        "activation" in body &&
+        ((body as { activation?: { permission_mode?: unknown } }).activation
+          ?.permission_mode ||
+          requestRoots(body as Record<string, unknown>).length),
       );
     if (this.pendingTrustedGatewayUpgrade && !useOperatorAdmin)
       await this.completeTrustedGatewayUpgrade();
@@ -7537,9 +7602,6 @@ export class RuntimeBridge {
       "Content-Type": binary ? "application/octet-stream" : "application/json",
       ...(binary ? { "X-Morphz-Upload-Offset": String(binary.offset) } : {}),
       ...(!useOperatorAdmin ? this.principalHeaders(access) : {}),
-      ...(sendDelegatedOperatorToken
-        ? { "X-Morphz-Operator-Token": this.config.operatorToken! }
-        : {}),
     };
     // Only the center can assert this mapping. A browser never supplies a Runtime identity.
     // Claiming is idempotent and rechecked on every request, including after revocation.
@@ -7562,9 +7624,13 @@ export class RuntimeBridge {
       );
       if (!claim.ok) throw new UpstreamError(claim.status);
     }
+    // Only the input POST needs delegated authority. A membership claim
+    // and all ordinary requests keep their gateway-only credentials.
     const response = await this.runtimeFetch(this.config.url + path, {
       method,
-      headers,
+      headers: sendDelegatedOperatorToken
+        ? { ...headers, "X-Morphz-Operator-Token": this.config.operatorToken! }
+        : headers,
       body: binary
         ? new Uint8Array(binary.bytes)
         : body === undefined
@@ -13317,6 +13383,16 @@ export class RuntimeBridge {
         previous?.rootId || previous?.acceptedEventId ? "receipt" : "prepare",
     };
     const route = await authorize(target);
+    if (input.directories?.length && target.phase !== "receipt") {
+      this.checkDirectoryTarget(input.author, input.executionTargetId);
+      if (
+        input.executionFiles?.some((file) => file.targetId !== "target-default")
+      )
+        throw new DomainError(
+          "forbidden",
+          "本机目录不能随其他执行节点的文件发送。",
+        );
+    }
     if (input.attachments?.length && !this.messageAttachments)
       throw new DomainError("invalid", "消息附件 Store 不可用，未发送。");
     const resourceUploads = [] as Array<{
@@ -13428,6 +13504,8 @@ export class RuntimeBridge {
     });
     const activation: Record<string, unknown> = { ...prepared.activation };
     if (previous) {
+      // An old admitted command cannot silently acquire a lease on replay.
+      if (!requestRoots(previous.request).length) delete activation.write_roots;
       const retained =
         previous.request.io_version === "1"
           ? (previous.request.activation as Record<string, unknown> | undefined)
@@ -15001,18 +15079,80 @@ export class RuntimeBridge {
               this.save(delivery);
             }
           }
-          delivery.runtimePostAttempted = true;
-          this.save(delivery);
-          const receipt = z
-            .object({ accepted: z.literal(true), event_id: z.string() })
-            .parse(
-              await this.request(
-                `/api/sessions/${delivery.sessionId}/${delivery.request.io_version === "1" ? "io/messages" : "messages"}`,
+          const roots = requestRoots(delivery.request);
+          const post = async () => {
+            const source = delivery.platformSource!;
+            const selected = source.directories ?? [];
+            if (roots.length || selected.length) {
+              this.checkDirectoryTarget(
+                author,
+                (delivery.request.activation as { target_id?: string })
+                  ?.target_id,
+              );
+              if (
+                source.continuation ||
+                delivery.request.io_version !== "1" ||
+                !isDeepStrictEqual(roots, selectedRoots(selected))
+              )
+                throw new DomainError(
+                  "forbidden",
+                  "该消息的目录授权已变化，请重新选择并发送。",
+                );
+              // Uploads and Session setup may have raced a revoke. Resolve
+              // each frozen choice again at the last possible Host boundary.
+              for (const ref of selected)
+                this.directorySelections!.validateDirectory(
+                  ref,
+                  source.projectId,
+                  source.conversationId,
+                  author,
+                );
+            }
+            const firstPost = !delivery.runtimePostAttempted || delivery.writeLease === null;
+            delivery.runtimePostAttempted = true;
+            if (roots.length && delivery.writeLease === null)
+              delivery.writeLease = undefined;
+            this.directoryLeases.index(delivery);
+            this.save(delivery);
+            try {
+              const raw = await this.request(
+                "/api/sessions/" +
+                  delivery.sessionId +
+                  "/" +
+                  (delivery.request.io_version === "1"
+                    ? "io/messages"
+                    : "messages"),
                 "POST",
                 delivery.request,
                 this.usesTrustedGateway ? author : undefined,
-              ),
-            );
+              );
+              const receipt = z
+                .object({
+                  accepted: z.literal(true),
+                  event_id: z.string().min(1),
+                  write_lease: z.unknown().optional(),
+                })
+                .parse(raw);
+              if (roots.length)
+                this.directoryLeases.accepted(delivery, receipt.write_lease);
+              return receipt;
+            } catch (error) {
+              if (
+                roots.length &&
+                firstPost &&
+                error instanceof UpstreamError &&
+                [400, 401, 403, 404, 422].includes(error.status)
+              ) {
+                delivery.writeLease = null;
+                this.directoryLeases.index(delivery);
+              }
+              throw error;
+            }
+          };
+          const receipt =
+            delivery.platformSource.directories?.length || roots.length
+              ? await this.directoryLeases.exclusive(post)
+              : await post();
           if (isDirectedContinuation(delivery.platformSource.continuation)) {
             // This receipt identifies the steering event, NOT a new execution root.
             delivery.acceptedEventId = receipt.event_id;

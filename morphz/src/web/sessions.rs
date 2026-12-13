@@ -1635,11 +1635,18 @@ pub(super) async fn handle_get_session_event(
 /// Resolve an accepted input without scanning Session history. Authorization
 /// is identical to exact Event reads; a client-supplied message ID is only a
 /// lookup key and never grants access to the Event or its presentation data.
+#[derive(Default, serde::Deserialize)]
+pub(super) struct SessionMessageRead {
+    pub(super) principal_id: Option<String>,
+    #[serde(default)]
+    pub(super) include_write_lease: bool,
+}
+
 pub(super) async fn handle_get_session_message_by_client_id(
     State(state): State<Arc<AppState>>,
     Path((session_id, client_message_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(query): Query<SessionMessageRead>,
 ) -> Response {
     if !is_authorized(&state, &headers) {
         return unauthorized_response();
@@ -1657,7 +1664,40 @@ pub(super) async fn handle_get_session_message_by_client_id(
         .session_message_event(&session_id, &client_message_id)
         .await
     {
-        Ok(Some(event)) => Json(json!({ "event": event })).into_response(),
+        Ok(Some(event)) => {
+            // Recover a lost admission or revocation response without retrying
+            // the input or enumerating the principal's other leases.
+            let mut result = json!({ "event": &event });
+            if query.include_write_lease {
+                let principal =
+                    match request_principal(&state, &headers, query.principal_id.as_deref()) {
+                        Ok(caller) => caller,
+                        Err(error) => return sdk_error_response(error),
+                    };
+                let Some(receipt) = crate::permission::write_roots::receipt(&event) else {
+                    return error_response(StatusCode::NOT_FOUND, "Message has no directory lease");
+                };
+                match state
+                    .runtime
+                    .get_owned_capability_lease(&receipt.id, &principal.principal_id)
+                    .await
+                {
+                    Ok(Some(lease)) if lease.session_id == session_id => {
+                        result["write_lease"] = json!({
+                            "id":lease.id, "revision":lease.revision, "expires_at":lease.expires_at,
+                            "status":lease.status, "requested":lease.requested,
+                        });
+                    }
+                    Ok(_) => {
+                        return error_response(StatusCode::NOT_FOUND, "Directory lease not found")
+                    }
+                    Err(error) => {
+                        return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                    }
+                }
+            }
+            Json(result).into_response()
+        }
         Ok(None) => error_response(StatusCode::NOT_FOUND, "Session message not found"),
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }

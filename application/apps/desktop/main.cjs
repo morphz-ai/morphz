@@ -1401,8 +1401,8 @@ else {
           const result = await dialog.showOpenDialog(window, {
             title: "授权 Agent 读写目录",
             buttonLabel: "允许读写",
-            message: "允许此对话中的 Agent 读写文本文件，可随时撤销。",
-            properties: ["openDirectory"],
+            message: "此对话在本机执行时，Agent 可在所选目录读写文件和运行命令。可随时撤销。",
+            properties: ["openDirectory", "multiSelections"],
           });
           requireMain(event);
           if (result.canceled || !result.filePaths[0]) return null;
@@ -1417,8 +1417,8 @@ else {
             { projectId, conversationId },
             { identityGeneration: current.csrfToken },
           );
-          return host.localFiles.authorizeDirectory(
-            result.filePaths[0],
+          return host.localFiles.selectDirectories(
+            result.filePaths,
             projectId,
             conversationId,
             { principalId: current.principalId, actantId: current.actantId },

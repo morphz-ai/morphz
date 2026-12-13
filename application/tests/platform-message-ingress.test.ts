@@ -163,6 +163,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       mime: string;
     }
   >();
+  let receivedRoots: string[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -644,7 +645,24 @@ test("Platform-only project sends a durable Runtime input without a legacy works
         ),
       });
     }
+    const leaseId = "lease_write_" + "b".repeat(64);
+    const expiry = "2099-01-01T00:00:00Z";
+    if (
+      path === "/api/capability-leases/" + leaseId &&
+      request.method === "DELETE"
+    ) {
+      assert.equal(body.expected_revision, 1);
+      return send(200, {
+        id: leaseId,
+        revision: 2,
+        status: "revoked",
+        expires_at: expiry,
+        requested: { write_roots: receivedRoots },
+      });
+    }
     if (path.endsWith("/io/messages")) {
+      if (body.activation?.write_roots)
+        receivedRoots = body.activation.write_roots;
       if (body.lane && discussionAdmission) {
         discussionAdmission.entered();
         await discussionAdmission.gate;
@@ -748,7 +766,10 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       events.set(sessionId, scoped);
       return send(200, {
         accepted: true,
-        event_id: `root-${body.client_message_id}`,
+        ...(body.activation.write_roots
+          ? { write_lease: { id: leaseId, revision: 1, expires_at: expiry } }
+          : {}),
+        event_id: "root-" + body.client_message_id,
       });
     }
     if (path.endsWith("/events")) {

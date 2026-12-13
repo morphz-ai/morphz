@@ -509,6 +509,9 @@ test("模型推理绑定真实新输入；后续菜单与目录撤销不能修�
   expect(frozen.request.activation?.model_alias).toBe(modelId);
   expect(frozen.request.activation?.reasoning_effort).toBe("high");
   expect(frozen.platformSource.directories).toEqual(grants);
+  expect(frozen.request.activation).toMatchObject({
+    write_roots: grants.map((g) => g.path),
+  });
   const nextInput = await openInput(page);
   await nextInput.fill("TEST 下一条尚未发送的草稿");
   await openComposerSettings(page);

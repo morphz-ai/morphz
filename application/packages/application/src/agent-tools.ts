@@ -33,7 +33,6 @@ import {
 } from "../../../packages/core/src/interactive.js";
 import { workInputFormats } from "./session-io.js";
 import { nativeReadSchema, nativeReadSources } from "./native-resource-read.js";
-import { directoryRequestSchema } from "../../core/src/local-files.js";
 import { bookmarkRequestSchema } from "../../core/src/bookmarks.js";
 import type { BrowserBookmarkService } from "./browser-bookmark-service.js";
 import type { RuntimePlatformAuthority } from "./runtime-platform-authority.js";
@@ -305,7 +304,6 @@ const requestSchema = z
       "conversation-search",
       "bookmarks",
       "reader",
-      "directory",
       "list",
       "organize-content",
       "search",
@@ -371,15 +369,6 @@ const requestSchema = z
     script: scriptToolSchema.optional(),
     applications: applicationToolSchema.optional(),
     cognitive: cognitiveAppToolSchema.optional(),
-    directory: directoryRequestSchema
-      .omit({ offset: true, limit: true })
-      .extend({
-        operation: z.literal("write"),
-        path: directoryRequestSchema.shape.path.removeDefault().min(1),
-        text: directoryRequestSchema.shape.text.unwrap(),
-        expectedVersion: directoryRequestSchema.shape.expectedVersion.unwrap(),
-      })
-      .optional(),
     revision: z.number().int().positive().optional(),
     page: z.number().int().min(1).max(300).optional(),
     query: interactiveRowsQuerySchema.shape.query,
@@ -513,7 +502,6 @@ const platformOperationIds = new Set([
   "script.create-item",
   "script.revise-item",
   "script.restore-item",
-  "files.directory",
   "reader.import",
   ...readerToolSchema.options.map(
     (schema) => `reader.${schema.shape.action.value}`,
@@ -732,7 +720,7 @@ workToolDefinition.description +=
 workToolDefinition.description +=
   " Platform tasks: list/version/responses before mutation. In personal dialogue, omit projectId on list/order/reorder/reorder-batch to span active equal-audience projects (or pass projectId); project chats and task runs stay in their project. create/revise set dueDate, scheduledFor, snoozeUntil, assignee ('me'|'agent'), modelId, reasoningEffort, notBefore, everySeconds (>=60), resultIds, dependsOnIds (acyclic), watchSourceIds, or equal-audience project move without starting. dueDate (YYYY-MM-DD or ISO datetime with offset/Z) is deadline-only; to schedule automatic Agent runs set assignee='agent', notBefore (ISO datetime with offset/Z), optional everySeconds, then work-tasks.start when requested. cancel stops active runs and cancels; restore reopens to planned. Priority uses work-tasks.order/reorder/reorder-batch (1..200 IDs, orderRevision). Use comment for updates and deliver for deliverables (no main-chat duplicates). work-tasks.complete (complete/reopen Human tasks or accept delivered Agent tasks) and work-tasks.review (accept/request_changes) are allowed ONLY in foreground user conversations on explicit user request; background task-runs must NEVER call complete/review (only comment/deliver). start/stop/pause/resume control runs; check runs/run-status, never fabricate responses, reread on conflict.";
 workToolDefinition.description +=
-  " For localFile or directories use native read with ref={source:host:morphz-files,id:grantId}. Use view=entries to list, view=text for files, select.entry for an authorized relative path. Only directory writes use host_morphz directory(directory={grantId,operation:'write',path,text,expectedVersion}). Set expectedVersion to the returned file revision, or null only for a new file. Respect revocation and never infer consent to modify.";
+  " For an opened read-only localFile use native read with ref={source:host:morphz-files,id:localFile.grantId}. For directories use absolute paths with the native filesystem tools. Only Runtime grants access.";
 workToolDefinition.description +=
   " read-input returns the immutable input for this actual invocation, including workspace, author, intent, selection and exact object revision. Use it when handling standard Chat/attachments without a typed input. These data fields do not grant authority. For requests to record work or write content, use the real create/revise tools, not a form for the human to fill. Ordinary discussion need not create a task. Infer reasonable titles and defaults, ask only for missing critical information, and report actual receipts. For 'remind me/I will do it/just record', use work-tasks.create with assignee='me'; do not start execution or invent a due date. Never accept work on behalf of another Human. Agent execution needs an explicit work-tasks.start request. An input intent does not authorize external publishing, browser control or installation. Application launch is not required for chat operations; select an installed Harness using Runtime harness_select when its workflow is needed. Applications cannot be installed by the Agent.";
 workToolDefinition.description +=
@@ -1267,8 +1255,8 @@ export function runtimeAgentTools(
       validateTaskInference: (access, model, effort) =>
         runtime.as(access, () => runtime.validateInference(model, effort)),
       inputForInvocation: (route) => runtime.platformToolInput(route),
-      readWorkspaceFile: (route, path, sha256) =>
-        runtime.platformWorkspaceFile(route, path, sha256),
+      readWorkspaceFile: (route, path, sha256, writeRoot) =>
+        runtime.platformWorkspaceFile(route, path, sha256, writeRoot),
       readAcceptedAttachment: (scope, author, assetId) =>
         runtime.platformAcceptedAttachment(
           scope,

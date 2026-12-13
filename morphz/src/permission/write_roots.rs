@@ -18,7 +18,7 @@ pub struct WriteLeaseReceipt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct Directory {
+pub(crate) struct Directory {
     path: PathBuf,
     #[cfg(unix)]
     device: u64,
@@ -29,6 +29,20 @@ struct Directory {
 }
 
 impl Directory {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn verify_handle(&self, directory: &std::fs::File) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = directory.metadata().map_err(|e| e.to_string())?;
+        if metadata.dev() != self.device || metadata.ino() != self.inode {
+            return Err("Selected directory changed during open".into());
+        }
+        Ok(())
+    }
+
     fn open(input: &str, profile: &PermissionProfile) -> Result<Self, PermissionError> {
         let raw = Path::new(input);
         if input.len() > 4096
@@ -200,6 +214,16 @@ pub(crate) fn scope(
 tokio::task_local! {
     pub(crate) static REQUEST: Option<Arc<Scope>>;
     pub(crate) static ACTIVE: Vec<PathBuf>;
+}
+
+impl Scope {
+    pub(crate) fn directory(&self, path: &Path) -> Option<Directory> {
+        self.roots
+            .directories
+            .iter()
+            .find(|d| d.path == path)
+            .cloned()
+    }
 }
 
 pub(crate) fn current() -> Option<Arc<Scope>> {

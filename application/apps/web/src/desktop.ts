@@ -165,7 +165,7 @@ declare global {
           projectId: string,
           conversationId: string,
         ): Promise<
-          | import("../../../packages/core/src/local-files.js").DirectoryGrant
+          | import("../../../packages/core/src/local-files.js").DirectoryGrant[]
           | null
         >;
       };

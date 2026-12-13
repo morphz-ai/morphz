@@ -36,7 +36,6 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
     "table.create": "create-interactive",
     "table.revise": "revise-interactive",
     "table.patch": "patch-interactive",
-    "files.directory": "directory",
     "browser.control": "browser",
     "reader.import": "reader-import",
   };
@@ -566,7 +565,6 @@ export function executionPresentation(
     projects: "项目",
     conversations: "会话",
     bookmarks: "浏览器收藏",
-    directory: "目录",
     browser: "浏览器",
     applications: "应用",
     profile: "智能体资料",
@@ -616,7 +614,6 @@ export function executionPresentation(
   const nested = record(
     args.management ??
       args.bookmarks ??
-      args.directory ??
       args.localFile ??
       args.browser ??
       args.applications ??

@@ -96,6 +96,12 @@ macOS / Linux 使用系统的 Poppler、FFmpeg、Tesseract（OCR 需要对应语
 冻结的调用身份，读确切对象，逐页重查授权。Host 可返回小结构化片段，也可提供受限字节
 让内置格式读取器解码；返回的对象、版本、视图和预算都由 Runtime 复核。
 
+Desktop 的原生目录选择器只记录用户选定的目录和适用范围。发送本机新请求时，Host 校验身份、范围和目录身份，在 Session IO 的 activation.write_roots 中提交去重后的绝对路径。附件、文件引用、拖入的路径和定向补充均不会自行授予目录权限。远程和浏览器执行节点不接收本机目录。
+
+Runtime 负责线程级授权。Agent 直接使用绝对路径调用原生 read、list_files、search、write 和 edit。默认工作目录、沙盒和审批方式不变。每次调用重查租约和目录身份。Reader 导入时使用同一执行任务的 workspace-file 接口，write_root 只用于选择已授权的根，文件路径仍为相对路径。
+
+Desktop 将 write_lease 与原消息的投递回执一起保存。移除目录时，按原身份逐一缩小涉及它的租约，剩余目录继续有效。最后一个目录被移除时撤销整份租约。若回执丢失，按原消息 ID 查询当前租约，避免重发消息。已经启动的进程不会因此终止，其他独立授权仍然有效。
+
 Agent 通过 `read` 读原件。普通文件沿用 `path` 或执行节点引用。Desktop 注册以下来源。
 
 | 来源 | 资源标识 | 读取方式 |
@@ -103,7 +109,7 @@ Agent 通过 `read` 读原件。普通文件沿用 `path` 或执行节点引用�
 | `host:morphz-objects` | 当前项目的内容 ID，版本是十进制字符串 | 文档正文、已保存的 PDF 页文本或图片说明用 `text`。原图片需要相应的图片来源 |
 | 同上 | 表格内容 ID | `rows` 按匹配记录分页，`select.query` 筛选，`select.sort` 指定列和方向，`select.columns` 选取连续列。统计覆盖全部匹配记录。大行可按单元格返回 `fragment`，按 `next` 续读 |
 | 同上 | 读物内容 ID | `entries` 分页列章节，`text` 通过 `select.entry` 选章节 ID 或 `select.page` 选章节序号。引用保留位置，OCR 保留识别版本及行坐标。委派给子代理的阅读权限只覆盖原项目的读物与文档 |
-| `host:morphz-files` | 原输入实际授权的 grantId | `entries` 列目录，`text` 读文件，`select.entry` 为授权范围内的相对路径。目录写入仍按原授权与版本检查 |
+| `host:morphz-files` | 原输入已打开的只读 localFile.grantId | 仅查看该版本。目录条目使用 entries，文本使用 text，select.entry 选择相对路径。不能访问读写目录 |
 | `host:morphz-apps` | `JSON.stringify({appId, version, connectionId, object:{objectId, versionRef}})` | 第三方应用原件由原网关复核。保留不透明的版本标识，默认返回结构化 JSON，超出单页则分页读 JSON 文字 |
 
 ```json

@@ -104,10 +104,7 @@ test("全部注册操作显示具体动作，不以内部路由或笼统操作�
         operations: {
           action: "invoke",
           operationId: operation.id,
-          parameters:
-            operation.id === "files.directory"
-              ? { directory: { operation: "list" } }
-              : {},
+          parameters: {},
         },
       },
       state,

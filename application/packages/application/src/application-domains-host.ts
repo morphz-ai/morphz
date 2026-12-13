@@ -1691,7 +1691,7 @@ export async function openApplicationDomainsHost(
               );
           }
           return route;
-        });
+        }, localFiles);
         runtime.bindPlatformReadAuthority((scope, access) =>
           human.withSession(
             access,

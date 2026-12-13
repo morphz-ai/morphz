@@ -386,13 +386,6 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     );
   }
   simple(
-    "files.directory",
-    "向授权目录写入文件，需确切版本",
-    "write",
-    "directory",
-    "directory",
-  );
-  simple(
     "browser.control",
     "在授权范围内打开任务页、查找控件与操作网页，也可协助当前页",
     "execute",

@@ -31,7 +31,8 @@ SQLite／PostgreSQL 事务、目录投影补偿与 Human 导入保持同一规�
 `host_morphz` 的模型工具名称、说明或参数 Schema，不按输入场景过滤工具。
 来源为当前已接收输入的附件，或该输入中已获授权目录里的相对路径；不得读取
 草稿附件、伪造其他输入／身份／项目、凭摘要读取任意附件，或越过目录／符号链接。
-不开放一个绕过现有授权的任意本机路径入口。文件字节由 Host 传给 Reader，
+目录导入由 Runtime 按当前 Job 读取。Host 用原始输入的 grantId 确定 write_root，
+Runtime 在打开和提交前复核线程租约、执行节点和目录身份。文件字节由 Host 传给 Reader，
 不经过模型的文本／base64 参数；目录文件沿用 Reader 的 32 MiB 上限和格式解析。
 
 Host 从实际 Runtime 调用派生 Human、项目、原始输入和稳定 commandId；同一调用

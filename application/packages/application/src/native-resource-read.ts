@@ -4,7 +4,6 @@ import { cognitiveReadIdSchema } from "../../core/src/cognitive-app-tool.js";
 import { domainWireLimits } from "../../cognitive-app-sdk/src/domain-wire.js";
 import { DomainError, id } from "../../core/src/model.js";
 import {
-  directoryGrantSchema,
   localFileReferenceSchema,
 } from "../../core/src/local-files.js";
 import type { PlatformActor } from "../../platform/src/store.js";
@@ -479,8 +478,8 @@ async function objectPage(
   return result;
 }
 
-// Both reads and writes resolve grants exclusively from the persisted input.
-export async function inputFileGrants(
+// Only read-only viewer references belong to the Host.
+async function inputFileGrants(
   domain: PlatformAgentDomain,
   route: HostInvocation,
   projectId: string,
@@ -496,7 +495,6 @@ export async function inputFileGrants(
       author_actant_id: z.literal(identity.humanActantId),
       conversation_id: z.string().min(1),
       localFile: localFileReferenceSchema.optional(),
-      directories: z.array(directoryGrantSchema).max(8).optional(),
     })
     .parse(await inputForInvocation(route));
   const author = {
@@ -541,40 +539,15 @@ async function filePage(
       denied();
   };
   await checkProject();
-  const grant = input.directories?.find((g) => g.grantId === ref.id);
   const local =
     input.localFile?.grantId === ref.id ? input.localFile : undefined;
   const { offset } = position;
   const limit = Math.min(select.limit ?? 3000, 3500);
   const options = { path: select.entry, offset, limit };
-  const page = local
-    ? await files.forAgent(local, scope.projectId, author, options)
-    : grant
-      ? await files.directoryForAgent(
-          grant,
-          scope.projectId,
-          input.conversation_id,
-          author,
-          {
-            grantId: grant.grantId,
-            operation:
-              request.view === "entries" || !select.entry ? "list" : "read",
-            ...options,
-            path: select.entry ?? "",
-          },
-          "",
-        )
-      : denied();
-  if (!("reference" in page)) denied();
+  if (!local) denied();
+  const page = await files.forAgent(local, scope.projectId, author, options);
   await checkProject();
-  if (local) files.validate(local, scope.projectId, author);
-  else if (grant)
-    files.validateDirectory(
-      grant,
-      scope.projectId,
-      input.conversation_id,
-      author,
-    );
+  files.validate(local, scope.projectId, author);
   const { reference, location } = page;
   const revision = reference.version;
   if ("entries" in page && page.entries) {

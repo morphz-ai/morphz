@@ -3834,7 +3834,15 @@ export class ApplicationSession {
           .some((g) => g.grantId === request.grantId)
       )
         throw new DomainError("forbidden", "目录不属于此对话。");
-      files.revoke(request.grantId, request.projectId, this.access);
+      const grantId = request.grantId;
+      await this.runtime().removeDirectorySelection(
+        grantId,
+        this.access,
+        () => {
+          this.active();
+          files.revoke(grantId, request.projectId, this.access, true);
+        },
+      );
     }
     return files.directories(
       request.projectId,

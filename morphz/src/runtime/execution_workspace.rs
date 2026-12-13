@@ -3,7 +3,7 @@
 use super::*;
 use crate::execution_target::{route_snapshot_from_job, ExecutionRouteSnapshot};
 use crate::memory::{ExecutionTargetKind, ExecutionTargetRecord, ExecutionTargetStatus};
-use crate::permission::PermissionProfile;
+use crate::permission::{write_roots, PermissionProfile};
 #[cfg(unix)]
 use crate::permission::{FilesystemAccess, PathDecision};
 use base64::Engine;
@@ -45,6 +45,8 @@ fn current_local_workspace(
 pub struct ExecutionWorkspaceRead {
     pub tool_call_id: String,
     pub path: String,
+    /// Selector only. The current Job's live Runtime lease supplies authority.
+    pub write_root: Option<String>,
     pub sha256: Option<String>,
 }
 
@@ -76,12 +78,17 @@ fn relative_path(path: &str) -> Result<&Path, String> {
 }
 
 #[cfg(unix)]
-fn read_file(profile: &PermissionProfile, path: &str) -> Result<(String, Vec<u8>), String> {
+fn read_file(
+    profile: &PermissionProfile,
+    path: &str,
+    selected: Option<&write_roots::Directory>,
+) -> Result<(String, Vec<u8>), String> {
     use nix::fcntl::{open, openat, OFlag};
     use nix::sys::stat::Mode;
     use std::os::unix::fs::MetadataExt;
     let relative = relative_path(path)?;
-    let candidate = profile.workspace_root.join(relative);
+    let root = selected.map_or(profile.workspace_root.as_path(), |r| r.path());
+    let candidate = root.join(relative);
     if !matches!(
         profile
             .inspect_path(&candidate.to_string_lossy(), FilesystemAccess::Read)
@@ -93,11 +100,16 @@ fn read_file(profile: &PermissionProfile, path: &str) -> Result<(String, Vec<u8>
     // Walk handles, not string prefixes: a concurrent directory symlink swap
     // cannot redirect the read outside the already-authorized workspace.
     let mut directory = open(
-        &profile.workspace_root,
+        root,
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
         Mode::empty(),
     )
     .map_err(|e| e.to_string())?;
+    if let Some(selected) = selected {
+        let handle = std::fs::File::from(directory);
+        selected.verify_handle(&handle)?;
+        directory = handle.into();
+    }
     let parts: Vec<_> = relative.components().collect();
     for part in &parts[..parts.len() - 1] {
         directory = openat(
@@ -140,8 +152,12 @@ fn read_file(profile: &PermissionProfile, path: &str) -> Result<(String, Vec<u8>
 }
 
 #[cfg(not(unix))]
-fn read_file(_profile: &PermissionProfile, _path: &str) -> Result<(String, Vec<u8>), String> {
-    Err("This execution backend does not yet provide handle-confined workspace byte reads; use an accepted attachment or directory grant".into())
+fn read_file(
+    _profile: &PermissionProfile,
+    _path: &str,
+    _selected: Option<&write_roots::Directory>,
+) -> Result<(String, Vec<u8>), String> {
+    Err("This execution backend does not yet provide handle-confined workspace byte reads; use an accepted attachment".into())
 }
 
 impl MorphzRuntime {
@@ -152,18 +168,30 @@ impl MorphzRuntime {
         request: ExecutionWorkspaceRead,
     ) -> Result<ExecutionWorkspaceFile, String> {
         relative_path(&request.path)?;
-        let (job, profile) = self
-            .workspace_read_authority(principal, job_id, &request.tool_call_id)
+        let (job, profile, root) = self
+            .workspace_read_authority(
+                principal,
+                job_id,
+                &request.tool_call_id,
+                request.write_root.as_deref(),
+            )
             .await?;
         let policy = Arc::clone(&profile);
         let path = request.path.clone();
-        let (name, bytes) = tokio::task::spawn_blocking(move || read_file(&profile, &path))
-            .await
-            .map_err(|e| e.to_string())??;
-        let (_, current_profile) = self
-            .workspace_read_authority(principal, job_id, &request.tool_call_id)
+        let selected = root.clone();
+        let (name, bytes) =
+            tokio::task::spawn_blocking(move || read_file(&profile, &path, selected.as_ref()))
+                .await
+                .map_err(|e| e.to_string())??;
+        let (_, current_profile, current_root) = self
+            .workspace_read_authority(
+                principal,
+                job_id,
+                &request.tool_call_id,
+                request.write_root.as_deref(),
+            )
             .await?;
-        if current_profile.as_ref() != policy.as_ref() {
+        if current_root != root || current_profile.as_ref() != policy.as_ref() {
             return Err("Workspace permission profile changed during read".into());
         }
         use sha2::Digest;
@@ -189,7 +217,15 @@ impl MorphzRuntime {
         principal: &str,
         job_id: &str,
         call: &str,
-    ) -> Result<(ExecutionJobRecord, Arc<PermissionProfile>), String> {
+        write_root: Option<&str>,
+    ) -> Result<
+        (
+            ExecutionJobRecord,
+            Arc<PermissionProfile>,
+            Option<write_roots::Directory>,
+        ),
+        String,
+    > {
         let job = self
             .inner
             .store
@@ -221,6 +257,7 @@ impl MorphzRuntime {
             .find_event(&job.context_id, &activation.root_turn_id)
             .await
             .map_err(|error| error.to_string())?;
+        let scope = write_roots::scope(input.as_ref(), &job.agent_id).map_err(|e| e.to_string())?;
         let mode =
             crate::permission::request_permission_mode(input).map_err(|error| error.to_string())?;
         let profile = self
@@ -241,7 +278,36 @@ impl MorphzRuntime {
         if !current_local_workspace(&route, &target, &profile) {
             return Err("The invoking Job's workspace route is unavailable or changed; no Host-local fallback is allowed".into());
         }
-        Ok((job, profile))
+        let Some(root) = write_root else {
+            return Ok((job, profile, None));
+        };
+        // This HTTP handoff runs outside the tool task. Re-establish the
+        // original input scope and use the exact same live check as read.
+        let selected = scope
+            .as_ref()
+            .and_then(|scope| scope.directory(Path::new(root)))
+            .ok_or("Directory does not belong to this input")?;
+        let active = write_roots::REQUEST
+            .scope(
+                scope,
+                write_roots::live(
+                    self.inner.store.as_ref(),
+                    &target,
+                    &job.thread_id,
+                    &job.agent_id,
+                    &job.session_id,
+                    Some(principal),
+                    &profile,
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        if !active.iter().any(|p| p == selected.path()) {
+            return Err("Directory is no longer authorized for this Job".into());
+        }
+        let mut profile = profile.as_ref().clone().with_enforce_protected_paths(true);
+        profile.read_roots.push(selected.path().to_owned());
+        Ok((job, Arc::new(profile), Some(selected)))
     }
 }
 
@@ -261,7 +327,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("史记.md"), "# 张仪\n原文").unwrap();
         let p = profile(root.path());
-        let (name, bytes) = read_file(&p, "史记.md").unwrap();
+        let (name, bytes) = read_file(&p, "史记.md", None).unwrap();
         assert_eq!(name, "史记.md");
         assert_eq!(bytes, "# 张仪\n原文".as_bytes());
         for bad in [
@@ -273,7 +339,7 @@ mod tests {
             "a//b",
             "a\\b",
         ] {
-            assert!(read_file(&p, bad).is_err(), "{bad}");
+            assert!(read_file(&p, bad, None).is_err(), "{bad}");
         }
     }
     #[test]
@@ -285,17 +351,17 @@ mod tests {
         symlink(outside.path(), root.path().join("escape")).unwrap();
         symlink(outside.path().join("book.md"), root.path().join("book.md")).unwrap();
         let mut p = profile(root.path());
-        assert!(read_file(&p, "escape/book.md").is_err());
-        assert!(read_file(&p, "book.md").is_err());
+        assert!(read_file(&p, "escape/book.md", None).is_err());
+        assert!(read_file(&p, "book.md", None).is_err());
         std::fs::write(root.path().join("secret.md"), "private").unwrap();
         p.protected_paths.push("secret.md".into());
-        assert!(read_file(&p, "secret.md").is_err());
-        assert!(read_file(&p, "escape").is_err());
+        assert!(read_file(&p, "secret.md", None).is_err());
+        assert!(read_file(&p, "escape", None).is_err());
         std::fs::File::create(root.path().join("large.pdf"))
             .unwrap()
             .set_len(MAX_BYTES + 1)
             .unwrap();
-        assert!(read_file(&p, "large.pdf").is_err());
+        assert!(read_file(&p, "large.pdf", None).is_err());
     }
     #[test]
     fn workspace_read_requires_live_owner_call_and_lease() {

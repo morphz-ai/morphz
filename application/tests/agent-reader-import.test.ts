@@ -111,8 +111,43 @@ for (const backend of ["sqlite", "postgres"] as const) {
         if (admin)
           for (const schema of Object.values(schemas))
             await admin.query(`CREATE SCHEMA "${schema}"`);
+        let allowedThread = "",
+          allowedRoot = "",
+          revoked = false;
+        let beforeCommit: () => void = () => {};
+        // Simulate only the Runtime byte handoff. The transport and Rust
+        // suites exercise the real file and lease boundary.
         f = await agentDomainFixture({
-          localFiles: files,
+          readWorkspaceFile: async (call, path, expected, root) => {
+            const check = () => {
+              if (
+                revoked ||
+                call.thread_id !== allowedThread ||
+                root !== allowedRoot
+              )
+                throw new Error("此任务没有目录授权");
+              if (path === "large.epub") throw new Error("32 MB");
+              if (!["book.epub", "bad.epub", "changed.md"].includes(path))
+                throw new Error("未授权");
+              const bytes = readFileSync(join(directory, path));
+              return {
+                bytes,
+                sha256: createHash("sha256").update(bytes).digest("hex"),
+              };
+            };
+            const file = check();
+            if (expected && expected !== file.sha256)
+              throw new Error("版本已变化");
+            return {
+              ...file,
+              name: path,
+              assertSource: async () => {
+                beforeCommit();
+                if (check().sha256 !== file.sha256)
+                  throw new Error("导入期间已变化");
+              },
+            };
+          },
           readAcceptedAttachment: async (scope, author, assetId) => {
             assert.equal(scope.projectId, f!.projectId);
             assert.equal(author.principalId, localAccess.principalId);
@@ -162,6 +197,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
           undefined,
           { directories: [grant] },
         );
+        allowedThread = route.thread_id;
+        allowedRoot = grant.path;
         const discovery = await h.call<{ operations: { id: string }[] }>(
           {
             action: "operations",
@@ -402,7 +439,6 @@ for (const backend of ["sqlite", "postgres"] as const) {
           /授权/,
         );
 
-        const originalReadingFile = files.readingFile.bind(files);
         const otherGrant = files.authorizeDirectory(
           directory,
           h.projectId,
@@ -438,16 +474,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ),
           /32 MB/,
         );
-        files.readingFile = (...args) => {
-          const file = originalReadingFile(...args);
-          return {
-            ...file,
-            assertSource: () => {
-              writeFileSync(join(directory, "changed.md"), "# 已变化\n新内容");
-              file.assertSource();
-            },
-          };
-        };
+        beforeCommit = () =>
+          writeFileSync(join(directory, "changed.md"), "# 已变化，新的内容");
         await assert.rejects(
           h.call(
             invoke({
@@ -459,7 +487,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ),
           /导入期间已变化/,
         );
-        files.readingFile = originalReadingFile;
+        beforeCommit = () => {};
 
         const uploaded = await h.withHuman((actor) =>
           h.domains.messageAttachments.service.upload(
@@ -506,15 +534,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
             attached,
           ),
         );
-        files.readingFile = (...args) => {
-          const file = originalReadingFile(...args);
-          return {
-            ...file,
-            assertSource: () => {
-              files.revoke(grant.grantId, h.projectId, localAccess);
-              file.assertSource();
-            },
-          };
+        beforeCommit = () => {
+          revoked = true;
         };
         await assert.rejects(
           h.call(
@@ -527,7 +548,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ),
           /授权/,
         );
-        files.readingFile = originalReadingFile;
+        beforeCommit = () => {};
         await assert.rejects(async () => h.tools.call(envelope), /授权/);
         const catalog = await h.call<{ books: { artifactId: string }[] }>({
           action: "reader",

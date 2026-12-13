@@ -413,7 +413,17 @@ POST /api/sessions/{session_id}/messages
   原样重试同一 `client_message_id` 返回原回执，不延长或恢复权限；更改目录列表请换新 ID。
   撤销时以原 Principal 调用 `DELETE /api/capability-leases/{id}`，
   JSON 正文为 `{"expected_revision":1}`（使用回执中的版本）。
-  撤销或到期后，后续工具调用回到基础权限；不会终止已启动的进程，也不撤销其他独立授权。
+  要保留同一租约中的其他目录，可改用 `PATCH /api/capability-leases/{id}`，提交
+  `expected_revision`、`requested.write_roots`（剩余目录）和原 `expires_at`。
+  最后一个目录用 DELETE 撤销。撤销或到期后，后续工具调用回到基础权限，
+  已启动的进程和其他独立授权不受影响。
+- 收不到写入或撤销回执时，原 Principal 可调用
+  `GET /api/sessions/{session_id}/messages/by-client-id/{client_message_id}?include_write_lease=true`。
+  返回的 `write_lease` 包含当前版本、状态、到期时间和剩余范围。只查询该条消息对应的租约，
+  不重发请求。无匹配租约时返回 404。常规消息查询不需要此参数。
+- Reader 通过 `POST /api/execution-jobs/{job_id}/workspace-file` 获取文件时，
+  `path` 仍为相对路径。可选的 `write_root` 仅能指定当前执行线程仍有权使用的目录，
+  省略时沿用默认工作目录。每次读取都验证调用者、运行中的 Job、执行节点和文件版本。
 
 #### 附件与引用
 

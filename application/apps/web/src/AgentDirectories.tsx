@@ -167,9 +167,7 @@ export function AgentDirectories({
       <span className="directory-scope">Agent 可读写</span>
       {grants.map((grant) => (
         <span className="directory-grant" key={grant.grantId}>
-          <span
-            title={`${grant.path}\n仅当前对话与工作空间，持续有效直到撤销；不是消息附件。`}
-          >
+          <span title={`${grant.path}\n仅此对话在本机执行时可用，可随时撤销。`}>
             {variant === "settings" ? (
               <>
                 <strong>{grant.name}</strong>
@@ -207,7 +205,7 @@ export function AgentDirectories({
         }
         type="button"
         aria-label="授权 Agent 读写目录"
-        title="授权 Agent 读写目录（仅当前对话与工作空间）"
+        title="仅此对话在本机执行时，可读写所选目录"
         disabled={disabled || busy || grants.length >= 8}
         onClick={() => void choose()}
       >

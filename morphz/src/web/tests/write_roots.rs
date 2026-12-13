@@ -108,6 +108,25 @@ async fn write_roots_http_is_optional_operator_only_bounded_and_idempotent() {
             .unwrap()
             .unwrap();
         assert_eq!(lease.session_id, session.id());
+        let recovered = handle_get_session_message_by_client_id(
+            State(state.clone()),
+            Path((session.id().to_owned(), id.clone())),
+            gateway_headers(Some("principal-web-test")),
+            Query(SessionMessageRead {
+                include_write_lease: true,
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(recovered.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(recovered.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["write_lease"]["id"], lease.id);
+        assert_eq!(body["write_lease"]["requested"], lease.requested);
         assert_eq!(
             lease.thread_id,
             crate::memory::stable_thread_id(new["event_id"].as_str().unwrap())

@@ -108,6 +108,12 @@ export async function localInputFixture(
       },
     },
   });
+  const revocations: unknown[] = [];
+  const lease = {
+    id: "lease_write_" + "5".repeat(64),
+    revision: 1,
+    expires_at: "2099-12-01T00:00:00Z",
+  };
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -132,10 +138,27 @@ export async function localInputFixture(
         principal_id: "fixture-human",
         capabilities: [],
       });
+    if (
+      path === "/api/capability-leases/" + lease.id &&
+      request.method === "DELETE"
+    ) {
+      assert.deepEqual(body, { expected_revision: 1 });
+      revocations.push(body);
+      const roots = Array.from(accepted.values()).find(
+        (v) => v.body.activation.write_roots,
+      )?.body.activation.write_roots;
+      return send({
+        ...lease,
+        revision: 2,
+        status: "revoked",
+        requested: { write_roots: roots },
+      });
+    }
     if (path.endsWith("/io/messages")) {
       accepted.set(body.client_message_id, { sessionId, body });
       return send({
         accepted: true,
+        ...(body.activation.write_roots ? { write_lease: lease } : {}),
         event_id: `root-${body.client_message_id}`,
       });
     }
@@ -271,6 +294,10 @@ export async function localInputFixture(
   };
   return {
     app,
+    revocations,
+    deliveredRoots(id: string) {
+      return accepted.get(id)?.body.activation.write_roots;
+    },
     input(id: string): RecordedInput {
       const source = delivery(id).platformSource;
       return {

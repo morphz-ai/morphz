@@ -8,7 +8,6 @@ import { LocalFiles } from "../packages/application/src/local-files.js";
 import { PlatformAgentTools } from "../packages/application/src/platform-agent-tools.js";
 import type { PlatformAgentDomain } from "../packages/application/src/platform-agent-tools.js";
 import type {
-  AgentToolArguments,
   HostInvocation,
   ToolScope,
 } from "../packages/application/src/agent-tools.js";
@@ -40,7 +39,7 @@ test("Platform Agent reads only the actual input's local grants and revocation f
       localFile: localFile.reference,
       directories: [directory],
     };
-    let archived = false;
+    const readonly = files.select(work, "project-one", human);
     const tools = new PlatformAgentTools({
       authority: {
         withInvocation: async (
@@ -66,7 +65,7 @@ test("Platform Agent reads only the actual input's local grants and revocation f
         platform: {
           getProject: async () => ({
             deleted_at: null,
-            archived_at: archived ? new Date().toISOString() : null,
+            archived_at: null,
           }),
         },
       },
@@ -82,7 +81,6 @@ test("Platform Agent reads only the actual input's local grants and revocation f
       projectId: "project-one",
       inputId: "input-one",
     } as ToolScope;
-    const invoke = (args: AgentToolArguments) => tools.call(route, scope, args);
 
     const open = (id: string, entry?: string) =>
       tools.readResource(route, scope, {
@@ -97,9 +95,11 @@ test("Platform Agent reads only the actual input's local grants and revocation f
       "原位文本 v1",
     );
     writeFileSync(join(work, "emoji.txt"), "🦀下一页");
+    await assert.rejects(open(directory.grantId, "note.txt"), /范围/);
+    source = { ...source, localFile: readonly.reference };
     const request = {
       protocol: 1,
-      ref: { source: "host:morphz-files", id: directory.grantId },
+      ref: { source: "host:morphz-files", id: readonly.reference.grantId },
       view: "text",
       select: { entry: "emoji.txt", limit: 1 },
       cursor: null,
@@ -130,46 +130,11 @@ test("Platform Agent reads only the actual input's local grants and revocation f
     );
     writeFileSync(join(work, "emoji.txt"), "不同版本");
     await assert.rejects(tools.readResource(route, scope, next), /版本已变化/);
-    const read = (await open(directory.grantId, "note.txt")).value as {
-      reference: { version: string };
-    };
-    assert.ok(read.reference.version);
-    const written = (await invoke({
-      action: "directory",
-      directory: {
-        grantId: directory.grantId,
-        operation: "write",
-        path: "note.txt",
-        text: "原位文本 v2",
-        expectedVersion: read.reference.version,
-      },
-    } as AgentToolArguments)) as { written: boolean };
-    assert.equal(written.written, true);
-    await assert.rejects(
-      open(localFile.reference.grantId),
-      /已变化/,
-      "the exact selected file version must not silently follow later writes",
-    );
-    archived = true;
-    await assert.rejects(
-      invoke({
-        action: "directory",
-        directory: {
-          grantId: directory.grantId,
-          operation: "write",
-          path: "next.txt",
-          text: "不应写入",
-          expectedVersion: null,
-        },
-      } as AgentToolArguments),
-      /已归档/,
-    );
-    archived = false;
-    source = { ...source, conversation_id: "another-conversation" };
-    await assert.rejects(open(directory.grantId), /对话/);
-    source = { ...source, conversation_id: "conversation-one" };
-    files.revoke(directory.grantId, "project-one", human);
-    await assert.rejects(open(directory.grantId), /未获授权/);
+    source = { ...source, localFile: localFile.reference };
+    writeFileSync(join(work, "note.txt"), "原位文本 v2");
+    await assert.rejects(open(localFile.reference.grantId), /已变化/);
+    files.revoke(localFile.reference.grantId, "project-one", human);
+    await assert.rejects(open(localFile.reference.grantId), /未获授权/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

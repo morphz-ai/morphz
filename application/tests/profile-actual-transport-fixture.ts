@@ -1,3 +1,4 @@
+import { LocalFiles } from "../packages/application/src/local-files.js";
 /** Real isolated Rust Runtime, shared Host domains and HTTP adapter. Only the
  * model provider response is deterministic: captured requests are real outbound
  * HTTP bytes, not mocked Profile RPC or a replacement Context compiler. */
@@ -300,6 +301,8 @@ export async function profileActualTransportFixture(
     /** Exercise the real personal Cloud owner HTTP policy with a fixture token. */
     cloudOwner?: boolean;
     permissionNetwork?: boolean;
+    desktopDirectories?: boolean;
+    loseRestrictionReceipt?: boolean;
     /** Extra synthetic routes for live default-policy boundary tests only. */
     additionalModels?: readonly string[];
     /** Trusted descriptor selection for this test-owned startup manifest only.
@@ -881,8 +884,18 @@ export async function profileActualTransportFixture(
         request: async (url, init) => {
           const response = await fetch(url, init);
           if (
+            options.loseRestrictionReceipt &&
+            init?.method === "PATCH" &&
+            String(url).includes("/api/capability-leases/") &&
+            response.ok
+          ) {
+            options.loseRestrictionReceipt = false;
+            await response.body?.cancel();
+            throw new Error("TEST lost restriction receipt");
+          }
+          if (
             !options.realProvider &&
-            options.workspaceFiles &&
+            (options.workspaceFiles || options.desktopDirectories) &&
             !response.ok &&
             new URL(String(url)).pathname.endsWith("/workspace-file")
           ) {
@@ -901,7 +914,14 @@ export async function profileActualTransportFixture(
         },
       },
     );
-    const bindingAuthority = domains.bindRuntime(runtime);
+    const localFiles = options.desktopDirectories
+      ? new LocalFiles(
+          join(directory, "test-selections.json"),
+          store.identity(),
+        )
+      : undefined;
+    const bindingAuthority = domains.bindRuntime(runtime, localFiles);
+    if (localFiles) hostOptions.localFiles = localFiles;
     hostOptions.runtime = runtime;
     if (options.localModelManagement) {
       writeFileSync(
@@ -970,6 +990,7 @@ export async function profileActualTransportFixture(
         return connected;
       },
       requests,
+      localFiles,
       modelReplies,
       workspaceReadFailures,
       harnessInstallations,

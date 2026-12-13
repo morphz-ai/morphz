@@ -1,3 +1,4 @@
+import { DirectoryLeases } from "../packages/application/src/directory-leases.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -6,7 +7,6 @@ import {
   writeFileSync,
   readFileSync,
   symlinkSync,
-  linkSync,
   renameSync,
   rmSync,
 } from "node:fs";
@@ -17,7 +17,6 @@ import { LocalFiles } from "../packages/application/src/local-files.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess } from "../packages/core/src/model.js";
 import { workInputRequest } from "../packages/application/src/session-io.js";
-import type { DirectoryRequest } from "../packages/core/src/local-files.js";
 import {
   assertNoLocalBusinessData,
   localInputFixture,
@@ -105,80 +104,49 @@ test("目录权限独立于附件/打开文件，按身份、工作空间和对�
   }
 });
 
-test("目录工具原位读写、版本冲突、幂等重试、路径和链接边界、撤销均由 Host 执行", async () => {
+test("多选一次落盘，不扫描内容、不扩大只读授权，选择失败不保留部分目录", () => {
   const f = fixture();
-  const invoke = (
-    request: Omit<DirectoryRequest, "grantId">,
-    key = randomUUID(),
-    files = f.files,
-  ) =>
-    files.directoryForAgent(
-      f.ref,
-      "first-project",
-      "first-project",
-      localAccess,
-      { ...request, grantId: f.ref.grantId },
-      key,
-    );
   try {
-    const original = (await invoke({ operation: "read", path: "main.ts" })) as {
-      reference: { version: string };
-      text: string;
-    };
-    const args = {
-      operation: "write" as const,
-      path: "main.ts",
-      expectedVersion: original.reference.version,
-      text: "export const value = 2;\n",
-    };
-    const key = randomUUID();
-    const receipt = await invoke(args, key);
-    assert.equal(readFileSync(join(f.root, "main.ts"), "utf8"), args.text);
-    const reopened = new LocalFiles(f.config, f.store.identity());
-    assert.deepEqual(await invoke(args, key, reopened), receipt);
-    writeFileSync(join(f.root, "main.ts"), "human edit\n");
-    assert.deepEqual(
-      await invoke(args, key, reopened),
-      receipt,
-      "retry is a receipt, not a second overwrite",
+    const second = join(f.dir, "second");
+    const link = join(f.dir, "link");
+    mkdirSync(second);
+    symlinkSync(second, link);
+    const choose = (paths: string[]) =>
+      f.files.selectDirectories(
+        paths,
+        "first-project",
+        "first-project",
+        localAccess,
+      );
+    assert.throws(() => choose([second, link]));
+    const list = (files = f.files) =>
+      files.directories("first-project", "first-project", localAccess);
+    assert.deepEqual(list(), [f.ref]);
+    assert.deepEqual(list(new LocalFiles(f.config, f.store.identity())), [
+      f.ref,
+    ]);
+    assert.throws(() => choose(Array(9).fill(second)));
+    const selections = choose([second, f.root, second]);
+    assert.equal(selections.length, 2);
+    assert.equal(list().length, 2);
+    assert.throws(() =>
+      f.files.read(f.ref.grantId, "main.ts", "first-project", localAccess),
     );
-    assert.equal(readFileSync(join(f.root, "main.ts"), "utf8"), "human edit\n");
-    await assert.rejects(invoke(args), /修改/);
-    await assert.rejects(
-      invoke({ ...args, text: "changed tool args" }, key),
-      /相同工具调用/,
+    assert.throws(() =>
+      f.files.revoke(f.ref.grantId, "first-project", localAccess),
     );
-    const create = {
-      operation: "write" as const,
-      path: "new.ts",
-      expectedVersion: null,
-      text: "new file\n",
-    };
-    await invoke(create);
-    await assert.rejects(invoke(create), /已存在/);
-    for (const path of [
-      "../escape.ts",
-      "/tmp/escape.ts",
-      "a/../../escape.ts",
-      ".env",
-      ".git/config",
-      "x.key",
-    ])
-      await assert.rejects(invoke({ ...create, path }));
-    writeFileSync(join(f.dir, "outside.ts"), "outside");
-    symlinkSync(f.dir, join(f.root, "linked"));
-    symlinkSync(join(f.dir, "outside.ts"), join(f.root, "linked.ts"));
-    linkSync(join(f.dir, "outside.ts"), join(f.root, "hard.ts"));
-    for (const path of ["linked/new.ts", "linked.ts", "hard.ts"])
-      await assert.rejects(invoke({ ...create, path }));
-    assert.equal(readFileSync(join(f.dir, "outside.ts"), "utf8"), "outside");
-    assertNoLocalBusinessData(f.dir);
-    f.files.revoke(f.ref.grantId, "first-project", localAccess);
-    await assert.rejects(
-      invoke({ operation: "read", path: "main.ts" }),
-      /未获授权/,
+    renameSync(second, second + "-old");
+    mkdirSync(second);
+    assert.throws(
+      () =>
+        f.files.validateDirectory(
+          selections[0]!,
+          "first-project",
+          "first-project",
+          localAccess,
+        ),
+      /替换/,
     );
-    await assert.rejects(invoke(create), /未获授权/);
   } finally {
     f.store.close();
     rmSync(f.dir, { recursive: true, force: true });
@@ -223,15 +191,31 @@ test("持久输入固定目录授权，Agent 不可利用另一会话或旧输�
       },
       arguments: { grantId: f.ref.grantId, entry: "main.ts" },
     };
-    assert.match(
-      ((await agent.call(envelope)) as { text: string }).text,
-      /value = 1/,
+    const activation = workInputRequest(input).activation;
+    assert.ok("write_roots" in activation);
+    assert.deepEqual(activation.write_roots, [f.ref.path]);
+    assert.deepEqual(inputFixture.deliveredRoots(input.id), [f.ref.path]);
+    await assert.rejects(agent.call(envelope), /范围/);
+    await assert.rejects(
+      app.platformMessage({
+        commandId: randomUUID(),
+        operation: { ...operation, executionTargetId: "remote-machine" },
+      }),
+      /本机执行节点/,
+    );
+    await assert.rejects(
+      app.platformMessage({
+        commandId: randomUUID(),
+        operation: { ...operation, directories: [{ ...f.ref, path: f.dir }] },
+      }),
+      /授权/,
     );
     const noDirectories = await inputFixture.send({
       commandId: randomUUID(),
       operation: { ...operation, directories: undefined },
     });
     activeInput = noDirectories.entityId;
+    assert.equal(inputFixture.deliveredRoots(activeInput), undefined);
     await assert.rejects(
       Promise.resolve().then(() => agent.call(envelope)),
       /范围/,
@@ -254,8 +238,9 @@ test("持久输入固定目录授权，Agent 不可利用另一会话或旧输�
     );
     await assert.rejects(
       Promise.resolve().then(() => agent.call(envelope)),
-      /未获授权/,
+      /范围/,
     );
+    assert.equal(inputFixture.revocations.length, 1);
     assert.deepEqual(await app.platformMessage(command), receipt);
     await assert.rejects(
       app.platformMessage({
@@ -278,6 +263,84 @@ test("持久输入固定目录授权，Agent 不可利用另一会话或旧输�
     );
   } finally {
     await inputFixture?.close();
+    f.store.close();
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test("撤销等待在途接收，并在重开后按原消息核对丢失的回执，不重发或遍历历史", async () => {
+  const f = fixture();
+  try {
+    const make = (key: string) => ({
+      inputId: key,
+      sessionId: "session",
+      rootId: null,
+      runtimePostAttempted: true,
+      request: { activation: { write_roots: [f.ref.path] } },
+      platformSource: { author: localAccess, directories: [f.ref] },
+    });
+    const recovered = make("lost");
+    const leases = new DirectoryLeases<ReturnType<typeof make>>();
+    leases.index(structuredClone(recovered));
+    const issued = (digit: string) => ({
+      id: "lease_write_" + digit.repeat(64),
+      revision: 1,
+      expires_at: "2099-12-01T00:00:00Z",
+    });
+    const active = make("in-flight");
+    const order: string[] = [];
+    const posting = leases.exclusive(async () => {
+      await Promise.resolve();
+      leases.accepted(active, issued("a"));
+      order.push("received");
+    });
+    const saved: string[] = [];
+    const removal = leases.exclusive(() =>
+      leases.remove(
+        f.ref.grantId,
+        localAccess,
+        async (path, method, body, author) => {
+          assert.deepEqual(author, localAccess);
+          order.push(method);
+          if (method === "GET") {
+            assert.equal(
+              path,
+              "/api/sessions/session/messages/by-client-id/lost?include_write_lease=true",
+            );
+            return {
+              event: {
+                id: "accepted",
+                payload: { session_id: "session", client_message_id: "lost" },
+              },
+              write_lease: {
+                ...issued("b"),
+                status: "active",
+                requested: { write_roots: [f.ref.path] },
+              },
+            };
+          }
+          assert.equal(method, "DELETE");
+          assert.deepEqual(body, { expected_revision: 1 });
+          return {
+            ...issued(path.endsWith("a") ? "a" : "b"),
+            revision: 2,
+            status: "revoked",
+            requested: { write_roots: [f.ref.path] },
+          };
+        },
+        (item) => saved.push(item.inputId),
+      ),
+    );
+    await Promise.all([posting, removal]);
+    assert.deepEqual(order, ["received", "GET", "DELETE", "DELETE"]);
+    assert.deepEqual(saved, ["lost", "in-flight"]);
+    await leases.remove(
+      f.ref.grantId,
+      localAccess,
+      async () => assert.fail("already revoked"),
+      () => assert.fail(),
+    );
+  } finally {
     f.store.close();
     rmSync(f.dir, { recursive: true, force: true });
   }

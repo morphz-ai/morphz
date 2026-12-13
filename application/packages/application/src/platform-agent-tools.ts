@@ -21,7 +21,6 @@ import {
   patchInteractiveRows,
 } from "./document-service.js";
 import {
-  inputFileGrants,
   readResource,
   type NativeRead,
 } from "./native-resource-read.js";
@@ -150,6 +149,7 @@ export type PlatformAgentDomain = {
     route: HostInvocation,
     path: string,
     sha256?: string,
+    writeRoot?: string,
   ) => Promise<{
     name: string;
     bytes: Uint8Array;
@@ -438,33 +438,26 @@ export class PlatformAgentTools {
         sha256: string;
         assertSource?: () => void | Promise<void>;
       };
-      if (source.kind === "workspace") {
+      if (source.kind !== "attachment") {
         if (!this.domain.readWorkspaceFile)
           throw new DomainError(
             "forbidden",
             "当前执行节点未提供 workspace 文件读取。",
           );
+        const root =
+          source.kind === "directory"
+            ? input!.directories?.find((g) => g.grantId === source.grantId)
+                ?.path
+            : undefined;
+        if (source.kind === "directory" && !root)
+          throw new DomainError("forbidden", "本次输入没有此目录的授权。");
+        // This input selects a root. Only Runtime can open a file in it,
+        // with the invoking Job's live lease checked again before commit.
         file = await this.domain.readWorkspaceFile(
           route,
           source.path,
           source.sha256,
-        );
-      } else if (source.kind === "directory") {
-        const grant = input!.directories?.find(
-          (g) => g.grantId === source.grantId,
-        );
-        if (!grant || !this.domain.localFiles)
-          throw new DomainError(
-            "forbidden",
-            "本次输入没有此目录的授权；请附带文件或授权其所在目录。",
-          );
-        file = this.domain.localFiles.readingFile(
-          grant,
-          projectId,
-          input!.conversation_id,
-          author,
-          source.path,
-          source.sha256,
+          root,
         );
       } else {
         const declaration = input!.attachments?.find(
@@ -768,46 +761,6 @@ export class PlatformAgentTools {
         },
       );
       return result(published);
-    }
-    if (args.action === "directory") {
-      const request = args.directory;
-      if (
-        platformSource !== "input" ||
-        !request ||
-        request.operation !== "write"
-      )
-        throw new DomainError("invalid", "授权目录仅接受写入操作。");
-      const { files, input, author } = await inputFileGrants(
-        this.domain,
-        route,
-        projectId,
-        identity,
-        inputId,
-      );
-      const reference = input.directories?.find(
-        (grant) => grant.grantId === request.grantId,
-      );
-      if (!reference)
-        throw new DomainError("forbidden", "本次输入没有此目录的读写授权。");
-      const project = await content.platform.getProject(actor, projectId);
-      if (project.deleted_at || project.archived_at)
-        throw new DomainError(
-          "forbidden",
-          "项目已删除或已归档，不能写入授权目录。",
-        );
-      return files.directoryForAgent(
-        reference,
-        projectId,
-        input.conversation_id,
-        author,
-        request,
-        JSON.stringify([
-          route.context_id,
-          route.job_id,
-          route.tool_call_id,
-          inputId,
-        ]),
-      );
     }
     if (args.action === "reader") {
       const reader = this.domain.reader;

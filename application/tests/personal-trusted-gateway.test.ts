@@ -1,3 +1,4 @@
+import { LocalFiles } from "../packages/application/src/local-files.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -330,7 +331,8 @@ async function startDualTokenGatewayRuntime(_namespace: string) {
       if ((sub === "io/messages" || sub === "messages") && method === "POST") {
         if (
           sub === "io/messages" &&
-          body?.activation?.permission_mode != null &&
+          (body?.activation?.permission_mode != null ||
+            body?.activation?.write_roots?.length) &&
           req.headers["x-morphz-operator-token"] !== operatorToken
         ) {
           return replyJson(403, {
@@ -358,7 +360,19 @@ async function startDualTokenGatewayRuntime(_namespace: string) {
           },
         };
         eventsBySession.get(id)!.push(event);
-        return replyJson(200, { accepted: true, event_id: eventId });
+        return replyJson(200, {
+          accepted: true,
+          event_id: eventId,
+          ...(body.activation?.write_roots?.length
+            ? {
+                write_lease: {
+                  id: "lease_write_" + "a".repeat(64),
+                  revision: 1,
+                  expires_at: "2099-01-01T00:00:00Z",
+                },
+              }
+            : {}),
+        });
       }
       const eventLookup = /^events\/([^/]+)$/.exec(sub);
       if (eventLookup) {
@@ -429,8 +443,10 @@ test("personal trusted_gateway operates full Owner flows with dual tokens withou
 
   const bridge = new RuntimeBridge(store, config);
   const domains = await openApplicationDomainsHost(dir, store);
-  domains.bindRuntime(bridge);
+  const files = new LocalFiles(join(dir, "local-files.json"), store.identity());
+  domains.bindRuntime(bridge, files);
   const app = new Application(store, {
+    localFiles: files,
     runtime: bridge,
     platformWork: domains.work,
     workspaceChanges: domains.workspaceChanges,
@@ -517,6 +533,39 @@ test("personal trusted_gateway operates full Owner flows with dual tokens withou
           approvalSubmit.entityId,
       ),
       "per-request permissionMode submission must be accepted into Runtime events",
+    );
+
+    const directory = files.authorizeDirectory(
+      dir,
+      dialogueId,
+      dialogueId,
+      localAccess,
+    );
+    await app.session(localAccess).platformMessage({
+      commandId: randomUUID(),
+      operation: {
+        type: "record-input",
+        projectId: dialogueId,
+        conversationId: dialogueId,
+        artifactId: null,
+        artifactRevision: null,
+        selection: "",
+        body: "只带目录，不改审批方式",
+        targetActantId: "morphz-agent",
+        directories: [directory],
+      },
+    });
+    await bridge.tick();
+    const posts = rt.sessionRequests.filter(
+      (r) => r.method === "POST" && r.path.endsWith("/io/messages"),
+    );
+    assert.equal(posts.length, 3);
+    assert.equal(posts[2]!.delegatedOperatorToken, rt.operatorToken);
+    assert.equal(posts[2]!.principal, ownerDeliveryReqs[0]!.principal);
+    assert.ok(
+      rt.sessionRequests
+        .filter((r) => !r.path.endsWith("/io/messages"))
+        .every((r) => !r.delegatedOperatorToken),
     );
 
     const perm = await app.session(localAccess).readSessionPermissions({

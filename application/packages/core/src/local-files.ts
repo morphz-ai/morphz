@@ -9,22 +9,6 @@ export const directoryGrantSchema = z
   })
   .strict();
 export type DirectoryGrant = z.infer<typeof directoryGrantSchema>;
-export const directoryRequestSchema = z
-  .object({
-    grantId: z.uuid(),
-    operation: z.enum(["list", "read", "write"]),
-    path: z.string().max(4096).default(""),
-    text: z.string().max(500000).optional(),
-    expectedVersion: z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .nullable()
-      .optional(),
-    offset: z.number().int().min(0).max(2000000).optional(),
-    limit: z.number().int().min(1).max(24000).optional(),
-  })
-  .strict();
-export type DirectoryRequest = z.infer<typeof directoryRequestSchema>;
 
 export const localFileReferenceSchema = z
   .object({

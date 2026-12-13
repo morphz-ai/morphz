@@ -453,7 +453,9 @@ export async function submitExchangeDraft(
           ...(captured.scriptGeneration
             ? { scriptGeneration: captured.scriptGeneration }
             : {}),
-          ...(canAuthorizeDirectories && directoryState.grants.length
+          ...(canAuthorizeDirectories &&
+          (!executionTargetId || executionTargetId === "target-default") &&
+          directoryState.grants.length
             ? { directories: directoryState.grants }
             : {}),
           ...(captured.attachments?.length

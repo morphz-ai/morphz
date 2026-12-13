@@ -10,9 +10,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  linkSync,
-  unlinkSync,
-  fsyncSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -33,14 +30,11 @@ import {
   type LocalFileReference,
   type LocalFileView,
   directoryGrantSchema,
-  directoryRequestSchema,
   type DirectoryGrant,
-  type DirectoryRequest,
 } from "../../core/src/local-files.js";
 import { readTextEnd } from "./read-text-end.js";
 import { extractPdf } from "./pdf.js";
 import type { Stats } from "node:fs";
-import { maxReadingFileBytes } from "../../core/src/reader.js";
 
 const grantSchema = z
   .object({
@@ -124,8 +118,16 @@ export class LocalFiles {
     path: string,
     projectId: string,
     access: AccessContext,
+  ): LocalFileView {
+    return this.remember(path, projectId, access);
+  }
+  private remember(
+    path: string,
+    projectId: string,
+    access: AccessContext,
     conversationId?: string,
   ): LocalFileView {
+    const writing = conversationId !== undefined;
     if (!isAbsolute(path) || lstatSync(path).isSymbolicLink())
       throw new Error("请直接选择原文件或目录。");
     const root = realpathSync(path),
@@ -133,7 +135,11 @@ export class LocalFiles {
     if (
       (!info.isFile() && !info.isDirectory()) ||
       (conversationId !== undefined && !info.isDirectory()) ||
-      !permitted(root) ||
+      (!writing && !permitted(root)) ||
+      (writing &&
+        (Buffer.byteLength(root) > 4096 ||
+          root.trim() !== root ||
+          /[\p{Cc}]/u.test(root))) ||
       [
         parse(root).root,
         homedir(),
@@ -175,20 +181,19 @@ export class LocalFiles {
     }
     try {
       // Directory authorization does not scan or preview its contents.
-      const view: LocalFileView =
-        conversationId !== undefined
-          ? {
-              location: root,
-              reference: {
-                grantId: grant.id,
-                path: "",
-                name: basename(root),
-                kind: "directory",
-                version: hash(`${info.dev}:${info.ino}`),
-              },
-            }
-          : this.read(grant.id, "", projectId, access);
-      this.save();
+      const view: LocalFileView = writing
+        ? {
+            location: root,
+            reference: {
+              grantId: grant.id,
+              path: "",
+              name: basename(root),
+              kind: "directory",
+              version: hash(`${info.dev}:${info.ino}`),
+            },
+          }
+        : this.read(grant.id, "", projectId, access);
+      if (!writing) this.save();
       return view;
     } catch (e) {
       if (!existing)
@@ -225,14 +230,48 @@ export class LocalFiles {
     conversationId: string,
     access: AccessContext,
   ) {
-    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(conversationId))
-      throw new Error("对话范围无效。");
-    if (this.directories(projectId, conversationId, access).length >= 8)
-      throw new Error("此对话最多授权 8 个目录，请先撤销不再使用的目录。");
-    const view = this.select(path, projectId, access, conversationId);
-    return this.directoryView(
-      this.grant(view.reference.grantId, projectId, access),
-    );
+    return this.selectDirectories(
+      [path],
+      projectId,
+      conversationId,
+      access,
+    )[0]!;
+  }
+  // Only remember the native picker's choices. Runtime grants access when
+  // it accepts a new message. The whole selection is saved atomically.
+  selectDirectories(
+    paths: string[],
+    projectId: string,
+    conversationId: string,
+    access: AccessContext,
+  ) {
+    if (
+      !/^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ||
+      !/^[a-zA-Z0-9_-]{1,100}$/.test(conversationId)
+    )
+      throw new Error("目录范围无效。");
+    if (!paths.length || paths.length > 8)
+      throw new Error("一次请选择 1 到 8 个目录。");
+    const saved = this.saved.grants;
+    this.saved.grants = saved.slice();
+    try {
+      const selected: DirectoryGrant[] = [];
+      for (const path of paths) {
+        const view = this.remember(path, projectId, access, conversationId);
+        const grant = this.grant(view.reference.grantId, projectId, access);
+        if (!selected.some((row) => row.path === grant.root))
+          selected.push(this.directoryView(grant));
+      }
+      if (this.directories(projectId, conversationId, access).length > 8)
+        throw new Error(
+          "每条消息最多可使用 8 个读写目录，请移除不再使用的目录。",
+        );
+      this.save();
+      return selected;
+    } catch (error) {
+      this.saved.grants = saved;
+      throw error;
+    }
   }
   validateDirectory(
     raw: DirectoryGrant,
@@ -253,183 +292,6 @@ export class LocalFiles {
         "目录未获此对话的读写授权，或授权已经撤销。",
       );
     return g;
-  }
-  async directoryForAgent(
-    reference: DirectoryGrant,
-    projectId: string,
-    conversationId: string,
-    author: AccessContext,
-    raw: DirectoryRequest,
-    operationKey: string,
-  ) {
-    const request = directoryRequestSchema.parse(raw);
-    const g = this.validateDirectory(
-      reference,
-      projectId,
-      conversationId,
-      author,
-    );
-    if (request.grantId !== g.id)
-      throw new DomainError("forbidden", "目录授权不匹配。");
-    if (request.operation !== "write") {
-      const view = this.read(g.id, request.path, projectId, author);
-      if ((request.operation === "list") !== !!view.entries)
-        throw new DomainError(
-          "invalid",
-          "请对目录使用 list，对文件使用 read。",
-        );
-      return this.agentPage(view, request);
-    }
-    if (
-      request.text === undefined ||
-      request.expectedVersion === undefined ||
-      request.text.includes("\0")
-    )
-      throw new DomainError(
-        "invalid",
-        "写入需要 UTF-8 text 和 expectedVersion；新文件必须显式传 null。",
-      );
-    const path = request.path;
-    if (
-      !path ||
-      isAbsolute(path) ||
-      path.includes("\\") ||
-      path.split("/").some((p) => !p || p === "." || p === "..") ||
-      !permitted(path)
-    )
-      throw new DomainError("forbidden", "只能写入授权目录内的普通文件。");
-    if (/\.(?:pdf|epub|png|jpe?g|webp|zip|exe|dmg)$/i.test(path))
-      throw new DomainError("invalid", "目录写入目前只支持文本文件。");
-    const target = resolve(g.root, path),
-      parent = dirname(target),
-      parentInfo = lstatSync(parent);
-    if (
-      realpathSync(parent) !== parent ||
-      !parentInfo.isDirectory() ||
-      parentInfo.isSymbolicLink()
-    )
-      throw new DomainError("forbidden", "不能通过符号链接写入文件。");
-    const verifyParent = () => {
-      this.validateDirectory(reference, projectId, conversationId, author);
-      const now = lstatSync(parent);
-      if (
-        realpathSync(parent) !== parent ||
-        now.dev !== parentInfo.dev ||
-        now.ino !== parentInfo.ino
-      )
-        throw new DomainError("conflict", "目录在写入前发生变化，未继续写入。");
-    };
-    const currentVersion = () => {
-      verifyParent();
-      let info;
-      try {
-        info = lstatSync(target);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw e;
-      }
-      if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1)
-        throw new DomainError("forbidden", "不能覆盖链接或非普通文件。");
-      const view = this.read(g.id, path, projectId, author);
-      if (view.reference.kind !== "text")
-        throw new DomainError("invalid", "目录写入目前只支持文本文件。");
-      return view.reference.version;
-    };
-    const after = hash(Buffer.from(request.text, "utf8"));
-    const fingerprint = hash(
-      JSON.stringify({ projectId, conversationId, author, reference, request }),
-    );
-    const receiptDir = this.file + ".writes";
-    mkdirSync(receiptDir, { recursive: true, mode: 0o700 });
-    const receiptPath = resolve(receiptDir, hash(operationKey) + ".json");
-    const receiptSchema = z
-      .object({
-        fingerprint: z.string(),
-        before: z.string().nullable(),
-        after: z.string(),
-        status: z.enum(["pending", "done"]),
-      })
-      .strict();
-    let receipt: z.infer<typeof receiptSchema> | undefined;
-    try {
-      receipt = receiptSchema.parse(
-        JSON.parse(readFileSync(receiptPath, "utf8")),
-      );
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    if (receipt && receipt.fingerprint !== fingerprint)
-      throw new DomainError("conflict", "相同工具调用不能更换写入内容。");
-    const result = {
-      path,
-      version: after,
-      bytes: Buffer.byteLength(request.text, "utf8"),
-      written: true,
-    };
-    if (receipt?.status === "done") return result;
-    const persist = (status: "pending" | "done") => {
-      const temp = receiptPath + "." + randomUUID();
-      const fd = openSync(temp, "wx", 0o600);
-      try {
-        writeFileSync(
-          fd,
-          JSON.stringify({
-            fingerprint,
-            before: request.expectedVersion,
-            after,
-            status,
-          }),
-        );
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(temp, receiptPath);
-    };
-    const version = currentVersion();
-    if (receipt && version === after) {
-      persist("done");
-      return result;
-    }
-    if (version !== request.expectedVersion)
-      throw new DomainError(
-        "conflict",
-        "文件已被修改或已存在。请重新读取并核对，不要覆盖他人的修改。",
-      );
-    persist("pending");
-    const temporary = resolve(parent, ".morphz-write-" + randomUUID());
-    const mode = version === null ? 0o600 : lstatSync(target).mode & 0o777;
-    const fd = openSync(
-      temporary,
-      constants.O_CREAT |
-        constants.O_EXCL |
-        constants.O_WRONLY |
-        constants.O_NOFOLLOW,
-      mode,
-    );
-    try {
-      writeFileSync(fd, request.text, "utf8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    try {
-      if (currentVersion() !== version)
-        throw new DomainError("conflict", "文件在写入前发生变化，未覆盖。");
-      if (version === null) {
-        linkSync(temporary, target);
-        unlinkSync(temporary);
-      } else renameSync(temporary, target);
-    } catch (e) {
-      try {
-        unlinkSync(temporary);
-      } catch {
-        /* already moved */
-      }
-      throw e;
-    }
-    persist("done");
-    return result;
   }
   private grant(id: string, projectId: string, access: AccessContext) {
     const grant = this.saved.grants.find(
@@ -461,6 +323,8 @@ export class LocalFiles {
   ) {
     const grant = this.grant(id, projectId, access);
     if (
+      // A picker selection must never double as a Host file handle.
+      grant.access === "read-write" ||
       path.length > 4096 ||
       isAbsolute(path) ||
       path.includes("\\") ||
@@ -566,41 +430,6 @@ export class LocalFiles {
     return { location: target, reference: reference("text", version), text };
   }
 
-  /** Same granted path boundary as ordinary reads; only the Reader consumes
-   * these bytes. Binary books are never serialized into a model response. */
-  readingFile(
-    reference: DirectoryGrant,
-    projectId: string,
-    conversationId: string,
-    author: AccessContext,
-    path: string,
-    expectedSha256?: string,
-  ) {
-    const read = () => {
-      this.validateDirectory(reference, projectId, conversationId, author);
-      const { target, info } = this.resolveFile(
-        reference.grantId,
-        path,
-        projectId,
-        author,
-      );
-      const bytes = this.readBytes(target, info, maxReadingFileBytes);
-      this.validateDirectory(reference, projectId, conversationId, author);
-      return { name: basename(target), bytes, sha256: hash(bytes) };
-    };
-    const file = read();
-    if (expectedSha256 && file.sha256 !== expectedSha256)
-      throw new DomainError("conflict", "文件版本已变化，未导入。");
-    return {
-      ...file,
-      assertSource: () => {
-        const current = read();
-        if (current.sha256 !== file.sha256)
-          throw new DomainError("conflict", "文件在导入期间已变化，未提交。");
-      },
-    };
-  }
-
   private readBytes(target: string, info: Stats, maximum: number) {
     if (!info.isFile() || info.size > maximum)
       throw new Error(`仅支持不超过 ${maximum / 1024 / 1024} MB 的普通文件。`);
@@ -660,18 +489,30 @@ export class LocalFiles {
       throw new DomainError("invalid", "选区与原文件内容不符。");
     return view;
   }
-  revoke(id: string, projectId: string, access: AccessContext) {
+  revoke(
+    id: string,
+    projectId: string,
+    access: AccessContext,
+    directory = false,
+  ) {
     if (
       !this.saved.grants.some(
         (g) =>
           g.id === id &&
+          (g.access === "read-write") === directory &&
           g.projectId === projectId &&
           g.principalId === access.principalId,
       )
     )
       throw new DomainError("forbidden", "文件引用不属于当前身份。");
-    this.saved.grants = this.saved.grants.filter((g) => g.id !== id);
-    this.save();
+    const before = this.saved.grants;
+    this.saved.grants = before.filter((g) => g.id !== id);
+    try {
+      this.save();
+    } catch (error) {
+      this.saved.grants = before;
+      throw error;
+    }
   }
   async forAgent(
     reference: LocalFileReference,
