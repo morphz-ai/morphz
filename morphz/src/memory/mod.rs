@@ -17,6 +17,7 @@ pub(crate) mod inventory;
 pub use inventory::{RuntimeInventoryKind, RuntimeInventoryPage, RuntimeInventoryQuery};
 pub mod activity_page;
 pub mod audit_page;
+pub mod cognitive_branch;
 pub mod cognitive_snapshot;
 pub mod dependency_head;
 pub(crate) mod directory;

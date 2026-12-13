@@ -50,6 +50,31 @@ impl ContextStore for SqliteStore {
         crate::memory::cognitive_snapshot::sqlite::existing(&self.pool, capture).await
     }
 
+    async fn commission_cognitive_branch(
+        &self,
+        request: &crate::memory::cognitive_branch::Commission,
+    ) -> Result<crate::memory::cognitive_branch::Handoff, Box<dyn std::error::Error + Send + Sync>>
+    {
+        crate::memory::cognitive_branch::sqlite::commission(&self.pool, request).await
+    }
+    async fn cognitive_branch_policy(
+        &self,
+        context_id: &str,
+    ) -> Result<
+        Option<crate::memory::cognitive_branch::BranchPolicy>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        crate::memory::cognitive_branch::sqlite::policy(&self.pool, context_id).await
+    }
+
+    async fn cognitive_branch_materials(
+        &self,
+        context_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::cognitive_branch::sqlite::materials(&self.pool, context_id, ids).await
+    }
+
     async fn get_context_state(
         &self,
         context_id: &str,

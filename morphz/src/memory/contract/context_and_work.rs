@@ -649,6 +649,24 @@ pub trait ContextStore: Send + Sync {
         Box<dyn std::error::Error + Send + Sync>,
     >;
 
+    async fn commission_cognitive_branch(
+        &self,
+        request: &crate::memory::cognitive_branch::Commission,
+    ) -> Result<crate::memory::cognitive_branch::Handoff, Box<dyn std::error::Error + Send + Sync>>;
+    async fn cognitive_branch_policy(
+        &self,
+        context_id: &str,
+    ) -> Result<
+        Option<crate::memory::cognitive_branch::BranchPolicy>,
+        Box<dyn std::error::Error + Send + Sync>,
+    >;
+
+    async fn cognitive_branch_materials(
+        &self,
+        context_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>>;
+
     async fn get_context_state(
         &self,
         context_id: &str,

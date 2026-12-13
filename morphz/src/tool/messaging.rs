@@ -83,6 +83,11 @@ impl Tool for SendMessageTool {
             .get_session(target_session_id)
             .await?
             .ok_or_else(|| format!("Target Session '{target_session_id}' does not exist"))?;
+        if crate::memory::cognitive_branch::restricted(&source.context_id)
+            || crate::memory::cognitive_branch::restricted(&target.context_id)
+        {
+            return Err("Branch communication unavailable".into());
+        }
         if source.agent_id != target.agent_id {
             return Err(
                 "send_message can deliver only to a Session owned by the same Agent".into(),
@@ -240,6 +245,11 @@ impl Tool for SessionSignalTool {
             .get_session(target_session_id)
             .await?
             .ok_or_else(|| format!("Target Session '{target_session_id}' does not exist"))?;
+        if crate::memory::cognitive_branch::restricted(&source.context_id)
+            || crate::memory::cognitive_branch::restricted(&target.context_id)
+        {
+            return Err("Branch communication unavailable".into());
+        }
         if source.agent_id != target.agent_id {
             return Err("session_signal does not currently allow cross-Agent delivery".into());
         }

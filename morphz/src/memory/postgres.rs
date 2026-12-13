@@ -77,6 +77,46 @@ mod batch2_migration;
 mod custom;
 mod delegation;
 mod delivery;
+
+pub(crate) async fn append_branch_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &crate::event::Event,
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
+    let appended = append_event_with_sequence_in_tx(tx, event).await?;
+    if !appended.inserted {
+        return Err("Duplicate branch event".into());
+    }
+    Ok(appended.sequence)
+}
+pub(crate) async fn save_branch_checkpoint(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ctx: &str,
+    state: &serde_json::Value,
+    hash: &str,
+    seed: &str,
+    date: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    insert_snapshot_in_tx(tx, ctx, 0, state, hash, seed, date).await
+}
+pub(crate) async fn signal_branch(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent: &str,
+    ctx: &str,
+    sid: &str,
+    event: &crate::event::Event,
+    seq: i64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    delivery::append_dialogue_signal_in_tx(
+        tx,
+        agent,
+        ctx,
+        sid,
+        event,
+        seq,
+        crate::memory::MessageDispatchMode::Parallel,
+    )
+    .await
+}
 mod edge;
 mod event_and_recall;
 mod execution;
@@ -728,6 +768,12 @@ impl PostgresStore {
                 context_db,
                 ..store
             };
+            store.run_versioned_migration("20261214_02_cognitive_branches",async{
+                let mut tx=store.pool.begin().await?;
+                for ddl in crate::memory::cognitive_branch::SCHEMA{sqlx::query(ddl).execute(&mut *tx).await?;}
+                tx.commit().await?;
+                Ok(())
+            }).await?;
             store
                 .run_versioned_migration(
                     "20260719_01_session_projections",

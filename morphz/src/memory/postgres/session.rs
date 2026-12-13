@@ -329,6 +329,9 @@ impl SessionDirectoryStore for PostgresStore {
         session_id: &str,
         principal_id: &str,
     ) -> Result<SessionPrincipalBinding, StoreError> {
+        if crate::memory::cognitive_branch::restricted(session_id) {
+            return Err("Branch cannot be rebound".into());
+        }
         let now = now_text();
         let row = sqlx::query(
             r#"INSERT INTO session_principal_bindings
@@ -957,6 +960,9 @@ impl SessionDirectoryStore for PostgresStore {
     }
 
     async fn create_session(&self, session: NewSession) -> Result<SessionRecord, StoreError> {
+        if crate::memory::cognitive_branch::restricted(&session.context_id) {
+            return Err("Branch cannot be mounted".into());
+        }
         crate::memory::product_page::validate_title(&session.title)?;
         let context = self
             .get_context(&session.context_id)
@@ -1038,6 +1044,9 @@ impl SessionDirectoryStore for PostgresStore {
         principal_id: &str,
         options: crate::memory::InitialSessionOptions,
     ) -> Result<SessionRecord, StoreError> {
+        if crate::memory::cognitive_branch::restricted(&session.context_id) {
+            return Err("Branch cannot be mounted".into());
+        }
         let evaluation = options.evaluation;
         let context_sharing = options.context_sharing;
         crate::memory::product_page::validate_title(&session.title)?;

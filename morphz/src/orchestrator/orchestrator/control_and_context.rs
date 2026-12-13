@@ -221,6 +221,9 @@ impl Orchestrator {
         )>,
         DynError,
     > {
+        if context_id.starts_with("fork-ctx-") {
+            return Ok(None);
+        }
         let active = self
             .objective_evaluations
             .get_for_activation(&activation.id);

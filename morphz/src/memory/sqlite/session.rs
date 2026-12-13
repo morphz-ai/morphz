@@ -198,6 +198,9 @@ impl SessionDirectoryStore for SqliteStore {
         session_id: &str,
         principal_id: &str,
     ) -> Result<SessionPrincipalBinding, Box<dyn std::error::Error + Send + Sync>> {
+        if crate::memory::cognitive_branch::restricted(session_id) {
+            return Err("Branch cannot be rebound".into());
+        }
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         sqlx::query(
             r#"INSERT INTO session_principal_bindings
@@ -832,6 +835,9 @@ impl SessionDirectoryStore for SqliteStore {
         &self,
         session: NewSession,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        if crate::memory::cognitive_branch::restricted(&session.context_id) {
+            return Err("Branch cannot be mounted".into());
+        }
         crate::memory::product_page::validate_title(&session.title)?;
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let context = self
@@ -925,6 +931,9 @@ impl SessionDirectoryStore for SqliteStore {
         principal_id: &str,
         options: crate::memory::InitialSessionOptions,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        if crate::memory::cognitive_branch::restricted(&session.context_id) {
+            return Err("Branch cannot be mounted".into());
+        }
         let evaluation = options.evaluation;
         let context_sharing = options.context_sharing;
         crate::memory::product_page::validate_title(&session.title)?;

@@ -312,6 +312,17 @@ macro_rules! backend {
                 Ok(Some(snapshot))
             }
 
+            pub(crate) async fn pin_branch(tx:&mut Tx<'_>,scope:&Scope,id:&str)->Result<Snapshot,Error>{
+                let (_,bound_at,_,_)=authority(tx,scope,true).await?;
+                let snapshot=authorized(tx,scope,id,None).await?.ok_or("Cognitive snapshot unavailable")?;
+                if snapshot.bound_at!=bound_at{return Err("Branch authority changed".into());}
+                if $bind_visibility {
+                    sqlx::query("SELECT id FROM cognitive_snapshots WHERE id=$1 AND released=0 FOR SHARE")
+                        .bind(id).fetch_one(&mut **tx).await?;
+                }
+                Ok(snapshot)
+            }
+
             pub(crate) async fn existing(pool:&Pool,capture:&Capture)->Result<Option<Receipt>,Error>{
                 let key=capture.key()?;
                 let request_hash=hash(b"snapshot-request-v1",capture)?;

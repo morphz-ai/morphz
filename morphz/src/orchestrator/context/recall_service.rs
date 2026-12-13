@@ -142,7 +142,7 @@ impl ContextEngine {
                 ..Default::default()
             },
             None => QueryFilter {
-                event_id: Some(event_id.to_string()),
+                event_id: Some(Self::physical_branch_reference(context_id, event_id)?),
                 context_id: Some(context_id.to_string()),
                 through_sequence,
                 event_visibility_snapshot,
@@ -150,7 +150,9 @@ impl ContextEngine {
                 ..Default::default()
             },
         };
-        let event = self.store.query(filter).await?.into_iter().next();
+        let mut events = self.store.query(filter).await?;
+        self.hydrate_branch_events(context_id, &mut events).await?;
+        let event = events.into_iter().next();
         if by_reference.is_some() && event.as_ref().is_some_and(|event| !is_observation(event)) {
             return Err(format!(
                 "Context short reference '{event_id}' does not identify a visible observation; control-plane Events must not be guessed"
@@ -237,17 +239,21 @@ impl ContextEngine {
         physical_ids.sort();
         physical_ids.dedup();
         if !physical_ids.is_empty() {
-            let events = self
+            let mut events = self
                 .store
                 .query(QueryFilter {
                     context_id: Some(context_id.to_string()),
-                    event_ids: physical_ids.clone(),
+                    event_ids: physical_ids
+                        .iter()
+                        .map(|id| Self::physical_branch_reference(context_id, id))
+                        .collect::<Result<Vec<_>, _>>()?,
                     through_sequence,
                     event_visibility_snapshot: event_visibility_snapshot.map(str::to_string),
                     top_k: Some(physical_ids.len()),
                     ..Default::default()
                 })
                 .await?;
+            self.hydrate_branch_events(context_id, &mut events).await?;
             for event in events {
                 resolved.insert(event.id.clone(), event);
             }
@@ -1262,8 +1268,9 @@ impl ContextEngine {
                 .resolve(&message.format, message.content.encoding(), "registered")
                 .ok()
         });
-        let (preview, truncated) = if event.event_type != TYPE_TOOL_OUTPUT
-            && crate::session_io::event_message(event).is_some()
+        let (preview, truncated) = if event.topic == "context/fork_observation"
+            || (event.event_type != TYPE_TOOL_OUTPUT
+                && crate::session_io::event_message(event).is_some())
         {
             // Typed input/delivery content has its own structural projection
             // and paging contract; never turn its value into sliced JSON.

@@ -1760,6 +1760,72 @@ impl Orchestrator {
             )
             .into());
         }
+        if context_scope == "initial_context" || event.payload.contains_key("cognitive_fork") {
+            use crate::orchestrator::context::cognitive_fork::{DelegatePlan, Execution, Fork};
+            if context_scope != "initial_context"
+                || crate::memory::cognitive_branch::restricted(&parent_context_id)
+            {
+                return Err("Invalid cognitive delegation route".into());
+            }
+            let spec: Fork = serde_json::from_value(
+                event
+                    .payload
+                    .get("cognitive_fork")
+                    .ok_or("Missing fork plan")?
+                    .clone(),
+            )?;
+            if matches!(spec.execution, Execution::Independent { .. }) {
+                return Err("ISOLATION_UNAVAILABLE".into());
+            }
+            let principal =
+                initiating_principal_id.ok_or("Cognitive delegation requires a Principal")?;
+            let command = Fork::command_id(
+                &parent_context_id,
+                &parent_session_id,
+                &principal,
+                required_payload_str(event, "activation_id")?,
+                required_payload_str(event, "model_attempt_id")?,
+                required_payload_str(event, "fork_call_id")?,
+            )?;
+            if delegation_id != format!("delegation_{command}")
+                || event.id != format!("delegate_request_{command}")
+                || crate::memory::cognitive_branch::ids(&command, &spec.execution)
+                    != (child_context_id.clone(), child_session_id.clone())
+            {
+                return Err("Cognitive delegation identity mismatch".into());
+            }
+            let scope = crate::memory::cognitive_snapshot::Scope {
+                context_id: parent_context_id,
+                session_id: parent_session_id,
+                principal_id: principal,
+            };
+            let commission = self
+                .context_engine
+                .prepare_branch(DelegatePlan {
+                    scope,
+                    context: spec.initial_context.ok_or("Missing cognitive selection")?,
+                    execution: spec.execution,
+                    command,
+                    task,
+                    success_when,
+                    model: model_selection.model,
+                    reasoning_effort: model_selection.reasoning_effort,
+                    mode: required_payload_str(event, "mode")?.to_owned(),
+                    active_limit,
+                })
+                .await?;
+            let handoff = self
+                .context_engine
+                .snapshot_store()?
+                .commission_cognitive_branch(&commission)
+                .await?;
+            self.register_session_context(&child_session_id, &child_context_id);
+            if let Some(start) = handoff.start {
+                self.store.committed_event_hint();
+                self.bus.dispatch_persisted_child_handoff(start).await?;
+            }
+            return Ok(());
+        }
         if !matches!(
             context_scope.as_str(),
             "current_session" | "mind_only" | "blank"
@@ -2097,6 +2163,21 @@ impl Orchestrator {
         let Some(session_store) = self.context_engine.session_store() else {
             return Ok(None);
         };
+        if let Some(policy) = self
+            .context_engine
+            .branch_policy(&delegation.child_context_id, &delegation.child_session_id)
+            .await?
+        {
+            return Ok(session_store
+                .get_thread_by_root(&policy.start_event_id)
+                .await?
+                .filter(|t| {
+                    t.agent_id == delegation.agent_id
+                        && t.context_id == policy.context_id
+                        && t.session_id == policy.session_id
+                        && t.root_turn_id == policy.start_event_id
+                }));
+        }
         let starts = self
             .store
             .query(QueryFilter {

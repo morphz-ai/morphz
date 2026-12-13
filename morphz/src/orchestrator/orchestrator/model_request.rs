@@ -282,6 +282,18 @@ impl Orchestrator {
         let stream_context_id = self
             .context_id_for_session(session_id)
             .map_err(ModelCompletionError::internal)?;
+        if let Some(policy) = self
+            .context_engine
+            .branch_policy(&stream_context_id, session_id)
+            .await
+            .map_err(ModelCompletionError::internal)?
+        {
+            if tools.iter().any(|t| !policy.allows_tool(&t.name)) {
+                return Err(ModelCompletionError::internal(
+                    "Branch tool policy changed".into(),
+                ));
+            }
+        }
         let trace_route = self.activation_route(trace_attempt_id);
         let trace_root_turn_id = trace_route.as_ref().map(|route| route.root_turn_id.clone());
         if let Some(root_turn_id) = trace_root_turn_id.as_deref() {

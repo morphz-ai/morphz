@@ -421,6 +421,88 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
         .fetch_all(db.pool()).await?.join("\n");
     eprintln!("{plan}");
     assert!(!plan.contains("Seq Scan on contextdb_fork_nodes"), "{plan}");
+    use crate::orchestrator::context::cognitive_fork::{
+        DelegatePlan, Execution, InitialContext, Selection,
+    };
+    db.ensure_principal(NewPrincipal {
+        id: "owner".into(),
+        provider_id: "test".into(),
+        assurance: "test".into(),
+        display_name: None,
+    })
+    .await?;
+    // Only this test constructs a raw AST without its rev-0 Event.
+    // Use an ordinary second Context as the real delegation source.
+    db.create_context(NewCognitiveContext {
+        id: "source".into(),
+        agent_id: "agent".into(),
+        title: "source".into(),
+    })
+    .await?;
+    db.create_session(NewSession {
+        id: "pg-parent".into(),
+        context_id: "source".into(),
+        agent_id: "agent".into(),
+        parent_session_id: None,
+        title: "origin".into(),
+        mount_kind: SessionMountKind::NewBlankContext,
+    })
+    .await?;
+    db.bind_session_principal("pg-parent", "owner").await?;
+    let scope = crate::memory::cognitive_snapshot::Scope {
+        context_id: "source".into(),
+        session_id: "pg-parent".into(),
+        principal_id: "owner".into(),
+    };
+    engine
+        .apply_context_transaction(
+            "source",
+            "pg-parent",
+            "(context-tx (base-version 0) (create f (fact frozen)))",
+        )
+        .await?;
+    let view = db
+        .read_context_encoding_state_snapshot("source", &["pg-parent".to_owned()], false, None)
+        .await?;
+    let mut boundary =
+        ContextViewManifest::context_wide("source", 1, view.event_sequence_upper_bound, [], []);
+    boundary.event_visibility_snapshot = view.event_visibility_snapshot;
+    let snap = engine
+        .capture_cognitive_snapshot(&scope, &boundary, "pg-fork")
+        .await?;
+    let context = InitialContext {
+        snapshot_id: snap.snapshot_id,
+        mind: Selection::All { exclude: vec![] },
+        inbox: Selection::All { exclude: vec![] },
+        patch: vec![],
+    };
+    let request = engine
+        .prepare_branch(DelegatePlan {
+            scope,
+            context,
+            execution: Execution::Sealed {},
+            task: "Read K".into(),
+            success_when: None,
+            model: None,
+            reasoning_effort: None,
+            mode: "attached".into(),
+            command: "c".repeat(64),
+            active_limit: 8,
+        })
+        .await?;
+    let (a, b) = tokio::try_join!(
+        db.commission_cognitive_branch(&request),
+        db.commission_cognitive_branch(&request)
+    )?;
+    assert_eq!(a.receipt, b.receipt);
+    assert_ne!(a.start.is_some(), b.start.is_some());
+    assert_eq!(
+        db.get_context_state(&a.receipt.context_id)
+            .await?
+            .unwrap()
+            .state,
+        request.state
+    );
     db.pool().close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

@@ -2125,6 +2125,10 @@ impl Orchestrator {
         options: ToolExecutionOptions,
     ) -> Result<ToolExecutionOutcome, DynError> {
         let context_id = self.context_id_for_session(session_id)?;
+        let branch = self
+            .context_engine
+            .branch_policy(&context_id, session_id)
+            .await?;
         if options
             .context_view_manifest
             .as_ref()
@@ -2180,7 +2184,12 @@ impl Orchestrator {
         let mut context_tx_calls = Vec::new();
         let mut unavailable_tool_calls = Vec::new();
         for call in requested_tool_calls {
-            if invalid_tool_arguments.contains_key(&call.id) {
+            if branch
+                .as_ref()
+                .is_some_and(|policy| !policy.allows_tool(&call.func_name))
+            {
+                unavailable_tool_calls.push(call);
+            } else if invalid_tool_arguments.contains_key(&call.id) {
                 // Syntax rejection cannot grant phase authority. It creates
                 // only this call's receipt, even when its visible schema is
                 // not currently executable; no tool/preflight is entered.
@@ -2255,6 +2264,13 @@ impl Orchestrator {
         selected_tool_calls.retain(|call| {
             if call.func_name != "delegate" || invalid_tool_arguments.contains_key(&call.id) {
                 return true;
+            }
+            // Two deliberately identical trials are independent commands.
+            // Only the same tool call is a retry for a cognitive fork.
+            if serde_json::from_str::<serde_json::Value>(&call.arguments).is_ok_and(|value| {
+                value.get("initial_context").is_some() || value.get("execution").is_some()
+            }) {
+                return seen_delegations.insert(format!("fork-call:{}", call.id));
             }
             let key = normalized_delegate_key(&call.arguments)
                 .unwrap_or_else(|| call.arguments.trim().to_string());

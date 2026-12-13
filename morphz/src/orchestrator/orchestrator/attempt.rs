@@ -939,6 +939,7 @@ impl Orchestrator {
             None,
         );
         let context_id = activation.context_id.clone();
+        let branch=self.context_engine.branch_policy(&context_id,session_id).await?;
         // Tool protocol state is activation-local, not a second Context. Read
         // the latest Mind first, then build only the one-shot Provider envelope
         // for the tool batch that triggered this Activation. Earlier settled
@@ -1226,7 +1227,11 @@ impl Orchestrator {
             }
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
-        let stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        let mut stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        if let Some(policy)=branch.as_ref(){
+            stable_work_tools.retain(|tool|policy.allows_tool(&tool.name));
+            stable_chat_tools.retain(|tool|policy.allows_tool(&tool.name));
+        }
         let (mut active_posture, posture_reason) = self.determine_initial_posture(
             session_id,
             prompt_mode,
@@ -1613,7 +1618,7 @@ impl Orchestrator {
         // another mounted entry point. The participant results wake a
         // successor Activation, which performs the local synthesis exactly
         // once.
-        if activation.trigger_event_id == activation.root_turn_id {
+        if branch.is_none() && activation.trigger_event_id == activation.root_turn_id {
             let root = root_event.as_ref().ok_or_else(|| {
                 format!(
                     "required coordination is missing root request Event '{}'",
@@ -2806,6 +2811,9 @@ impl Orchestrator {
                     );
                     restrict_tools_to_scope(&mut recovery_allowed_tools, plan_infer_tools.as_ref());
                     recovery_allowed_tools.push(no_reply_tool_definition());
+                    if let Some(policy)=branch.as_ref(){
+                        recovery_allowed_tools.retain(|tool|policy.allows_tool(&tool.name));
+                    }
                     if schedule_receipt {
                         recovery_allowed_tools.retain(|tool| tool.name == NO_REPLY_TOOL_NAME || tool.name == "deliver_message");
                     }

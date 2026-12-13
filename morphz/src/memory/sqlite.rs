@@ -107,6 +107,52 @@ mod batch2_migration;
 mod context;
 mod delegation;
 mod delivery;
+
+pub(crate) async fn append_branch_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    event: &crate::event::Event,
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
+    append_event_in_transaction(tx, event).await
+}
+pub(crate) async fn save_branch_checkpoint(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ctx: &str,
+    state: &serde_json::Value,
+    hash: &str,
+    seed: &str,
+    date: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    insert_mind_snapshot_in_transaction(
+        tx,
+        ctx,
+        0,
+        &serde_json::to_string(state)?,
+        hash,
+        seed,
+        date,
+    )
+    .await
+}
+pub(crate) async fn signal_branch(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    _agent: &str,
+    _ctx: &str,
+    sid: &str,
+    event: &crate::event::Event,
+    seq: i64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let row=sqlx::query("SELECT s.*,sm.attention_state,sm.attention_revision,sm.attention_reason,sm.attention_changed_at,sm.attention_event_id
+        FROM sessions s JOIN session_mounts sm ON sm.session_id=s.id AND sm.unmounted_at IS NULL WHERE s.id=?")
+        .bind(sid).fetch_one(&mut **tx).await?;
+    append_dialogue_signal_in_transaction(
+        tx,
+        &session_from_row(&row),
+        event,
+        seq,
+        crate::memory::MessageDispatchMode::Parallel,
+    )
+    .await
+}
 mod edge;
 mod event_and_recall;
 mod execution;
@@ -2274,6 +2320,14 @@ impl SqliteStore {
 
         let context_db =
             crate::context_db_runtime::ContextDbRuntimeAdapter::attach(pool.clone()).await?;
+        if !sqlite_migration_applied(&pool, "20261214_02_cognitive_branches").await? {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for ddl in crate::memory::cognitive_branch::SCHEMA {
+                sqlx::query(ddl).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            mark_sqlite_migration(&pool, "20261214_02_cognitive_branches").await?;
+        }
         mark_sqlite_migration(&pool, BATCH2_CONTEXTDB_MIGRATION).await?;
 
         migrate_session_projections(&pool, &context_db).await?;

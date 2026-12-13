@@ -13,6 +13,9 @@ impl MorphzRuntime {
         &self,
         initial: &ThreadInputSourceView,
     ) -> Result<Option<ThreadInputSource>, RuntimeError> {
+        if initial.thread.context_id.starts_with("fork-ctx-") {
+            return Ok(None);
+        }
         if !matches!(
             initial.source.as_ref(),
             Some(ThreadInputSource::Input { input_event, .. })

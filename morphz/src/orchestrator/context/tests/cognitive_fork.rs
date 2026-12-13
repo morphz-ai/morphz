@@ -473,3 +473,180 @@ fn branch_patch_is_ordered_typed_and_all_or_nothing() {
     );
     assert!(serde_json::from_value::<Selection>(json!({"base":"all","include":[]})).is_err());
 }
+
+#[test]
+fn cognitive_fork_delegate_contract_distinguishes_legacy_presence_from_defaults() {
+    use crate::orchestrator::context::cognitive_fork::Fork;
+    let legacy = json!({"task":"k","context_scope":"current_session"});
+    assert_eq!(Fork::parse(&legacy).unwrap(), None);
+    let mut request = json!({"task":"k","execution":{"profile":"sealed"},"initial_context":{
+        "snapshot_id":"s","mind":{"base":"all"},"inbox":{"base":"only","include":[]}}});
+    let fork = Fork::parse(&request).unwrap().unwrap();
+    assert!(matches!(fork.execution, Execution::Sealed {}));
+    for bad in ["execution", "initial_context"] {
+        let mut invalid = request.clone();
+        invalid[bad] = json!(null);
+        assert!(Fork::parse(&invalid).is_err());
+    }
+    request["context_scope"] = json!("current_session");
+    assert!(Fork::parse(&request).is_err());
+    let id = |call| {
+        Fork::command_id("parent", "origin", "owner", "activation", "attempt", call).unwrap()
+    };
+    assert_eq!(id("a"), id("a"));
+    assert_ne!(id("a"), id("b"));
+    assert_eq!(id("a").len(), 64);
+    assert!(id("a").bytes().all(|c| c.is_ascii_hexdigit()));
+}
+
+async fn branch_request(
+    store: &SqliteStore,
+    engine: &ContextEngine,
+) -> crate::memory::cognitive_branch::Commission {
+    use crate::orchestrator::context::cognitive_fork::DelegatePlan;
+    let scope = authorized_origin(store).await;
+    message(store, "one").await;
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            "(context-tx (base-version 0) (derive f (from one) (fact shared)))",
+        )
+        .await
+        .unwrap();
+    let view = ContextViewManifest::context_wide(
+        "parent",
+        1,
+        store.event_tail_checkpoint().await.unwrap().sequence,
+        [],
+        [],
+    );
+    let snap = engine
+        .capture_cognitive_snapshot(&scope, &view, "freeze")
+        .await
+        .unwrap();
+    let plan = InitialContext {
+        snapshot_id: snap.snapshot_id,
+        mind: Selection::All { exclude: vec![] },
+        inbox: Selection::All { exclude: vec![] },
+        patch: vec![Patch::AppendObservation {
+            text: "constructed".into(),
+        }],
+    };
+    engine
+        .prepare_branch(DelegatePlan {
+            scope,
+            context: plan,
+            execution: Execution::Sealed {},
+            task: "Read K".into(),
+            success_when: None,
+            model: None,
+            reasoning_effort: None,
+            mode: "attached".into(),
+            command: "a".repeat(64),
+            active_limit: 8,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn atomic_fork_rolls_back_last_write_and_replays_one_handoff() {
+    let (_dir, store, engine) = fixture().await;
+    let request = branch_request(&store, &engine).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_fork_signal BEFORE INSERT ON thread_signals
+       BEGIN SELECT RAISE(ABORT,'injected signal error'); END",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let err = store
+        .commission_cognitive_branch(&request)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("injected signal error"), "{err}");
+    for table in [
+        "cognitive_branches",
+        "contextdb_forks",
+        "contextdb_fork_nodes",
+        "delegations",
+        "cognitive_material",
+        "cognitive_observations",
+    ] {
+        let count = sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    sqlx::query("DROP TRIGGER fail_fork_signal")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        store.commission_cognitive_branch(&request),
+        store.commission_cognitive_branch(&request)
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.receipt, b.receipt);
+    assert_ne!(a.start.is_some(), b.start.is_some());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_signals")
+            .fetch_one(store.pool())
+            .await
+            .unwrap(),
+        1
+    );
+
+    let ctx = &a.receipt.context_id;
+    let mut altered = request.clone();
+    altered.task = "changed".into();
+    assert!(store.commission_cognitive_branch(&altered).await.is_err());
+    let owner = &request.pinned.owner;
+    store
+        .release_cognitive_snapshot(owner, &request.plan.snapshot_id)
+        .await
+        .unwrap();
+    let mut fresh = request.clone();
+    fresh.command = "b".repeat(64);
+    assert!(store.commission_cognitive_branch(&fresh).await.is_err());
+    assert_eq!(
+        store
+            .commission_cognitive_branch(&request)
+            .await
+            .unwrap()
+            .receipt,
+        a.receipt
+    );
+    assert_eq!(
+        store.get_context_state(ctx).await.unwrap().unwrap().state,
+        request.state
+    );
+    let record = store
+        .get_latest_context_snapshot(ctx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        engine.decode_mind_anchor(ctx, &record).await.unwrap().0,
+        request.state
+    );
+    assert!(store.cognitive_branch_policy(ctx).await.unwrap().is_some());
+    let real = engine.find_event(ctx, "fork_obs_1").await.unwrap().unwrap();
+    let simulated = engine.find_event(ctx, "fork_obs_2").await.unwrap().unwrap();
+    assert_eq!(event_text(&real), "SECRET-one");
+    assert_eq!(event_text(&simulated), "constructed");
+    assert_eq!(simulated.actor, "Parent-Constructed-Material");
+    assert!(!crate::event::is_input_event(&simulated));
+    assert!(engine.find_event(ctx, "one").await.unwrap().is_none());
+    sqlx::query(
+        "UPDATE session_principal_bindings SET unbound_at=bound_at WHERE session_id='origin'",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(store.cognitive_branch_policy(ctx).await.is_err());
+    assert!(engine.find_event(ctx, "fork_obs_1").await.is_err());
+    assert!(store.commission_cognitive_branch(&request).await.is_err());
+}
