@@ -10,6 +10,7 @@ import {
   htmlPreviewDocumentPath,
 } from "./packages/core/src/resource-policy.js";
 import { STARTUP_THEME_SYNC_SCRIPT } from "./packages/core/src/startup-theme-sync.js";
+import { browserExtensionDownload } from "./browser-extension-download.js";
 
 function developmentHtmlPreview(): import("vite").Plugin {
   return {
@@ -232,6 +233,7 @@ export default defineConfig({
   root: "apps/web",
   plugins: [
     developmentHtmlPreview(),
+    browserExtensionDownload(),
     react(),
     pdfAssets(),
     startupPreloadPlugin(),
@@ -261,7 +263,10 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         app: resolve("apps/web/index.html"),
-        "browser-connector":resolve("apps/web/browser-connector.html"),
+        "browser-connector": resolve("apps/web/browser-connector.html"),
+        ...(process.env.MORPHZ_APP_DESKTOP_BUNDLE === "1"
+          ? {}
+          : { "browser-extension": resolve("apps/web/browser-extension.html") }),
         ocr: resolve("apps/web/ocr.html"),
         "startup-preload": resolve("apps/web/src/startup-preload.ts"),
       },

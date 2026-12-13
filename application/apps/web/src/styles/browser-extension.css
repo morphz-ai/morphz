@@ -1,0 +1,194 @@
+@layer components {
+  body {
+    margin: 0;
+    font: var(--text-md) / 1.7 var(--font-ui);
+    color: var(--studio-ink);
+    background: var(--studio-ambient-wash), var(--studio-canvas);
+    min-height: 100dvh;
+  }
+  main {
+    max-width: 38rem;
+    margin-inline: auto;
+    padding: clamp(28px, 10vh, 112px) clamp(18px, 5vw, 44px);
+  }
+  h1,
+  h2,
+  p {
+    margin: 0;
+  }
+  h1 {
+    font-size: var(--text-xl);
+  }
+  h2 {
+    font-size: var(--text-lg);
+  }
+  p {
+    color: var(--studio-ink-secondary);
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-3);
+    margin-bottom: var(--ui-space-4);
+  }
+  header p {
+    font-size: var(--text-base);
+  }
+  header > img {
+    border-radius: var(--radius-control);
+  }
+  header a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding-inline: var(--ui-space-3);
+    margin-left: auto;
+    gap: var(--ui-space-2);
+    background: var(--studio-accent);
+    color: var(--studio-on-accent);
+    font-weight: 600;
+    border-radius: var(--radius-control);
+    text-decoration: none;
+  }
+  header svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  header a:hover {
+    background: var(--studio-accent-strong);
+  }
+  header a span {
+    font-weight: 400;
+    font-size: var(--text-sm);
+  }
+  ol {
+    list-style: none;
+    padding: 0;
+    margin: var(--ui-space-6) 0;
+    counter-reset: step;
+  }
+  li {
+    position: relative;
+    padding-inline-start: 36px;
+    counter-increment: step;
+    margin-top: var(--ui-space-6);
+  }
+  li::before {
+    content: counter(step);
+    position: absolute;
+    inset: 1px auto auto 0;
+    width: 24px;
+    height: 24px;
+    line-height: 24px;
+    border-radius: 50%;
+    font-size: var(--text-base);
+    font-weight: 600;
+    text-align: center;
+    color: var(--studio-accent-strong);
+    background: var(--studio-accent-soft);
+  }
+  li p {
+    margin-top: var(--ui-space-1);
+  }
+  code {
+    font: var(--text-base) / 1.6 var(--font-mono);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .addresses {
+    margin-block: var(--ui-space-3);
+    padding-inline: var(--ui-space-3);
+    background: var(--studio-surface-subtle);
+    border-radius: var(--radius-card);
+    border: 1px solid var(--studio-border);
+  }
+  .addresses > div {
+    display: grid;
+    grid-template-columns: 18px 5em 1fr auto;
+    align-items: center;
+    gap: var(--ui-space-2);
+    padding-block: var(--ui-space-1);
+    min-height: 36px;
+    font-size: var(--text-base);
+    font-weight: 500;
+  }
+  .addresses > div + div {
+    border-top: 1px solid var(--studio-border);
+  }
+  button {
+    color: var(--studio-accent-strong);
+    background: none;
+    border: 0;
+    font: inherit;
+    cursor: pointer;
+    min-height: var(--ui-dialog-control-height);
+    min-width: 4em;
+    border-radius: var(--radius-control);
+  }
+  button:hover {
+    background: var(--studio-accent-soft);
+  }
+  :focus-visible {
+    outline: 2px solid var(--studio-accent);
+    outline-offset: 3px;
+  }
+  details {
+    font-size: var(--text-base);
+    border-top: 1px solid var(--studio-border);
+    padding-top: var(--ui-space-2);
+  }
+  summary {
+    color: var(--studio-ink-secondary);
+    cursor: pointer;
+    line-height: 36px;
+  }
+  summary:hover {
+    color: var(--studio-ink);
+  }
+  output {
+    display: block;
+    position: absolute;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  @media (pointer: coarse) {
+    button,
+    header a {
+      min-height: 44px;
+    }
+    summary {
+      line-height: 44px;
+    }
+  }
+  @media (max-width: 32rem) {
+    main {
+      padding-block: var(--ui-space-6);
+    }
+    header a {
+      width: 100%;
+    }
+    .addresses {
+      margin-left: -36px;
+    }
+    .addresses > div {
+      grid-template-columns: 18px 1fr auto;
+      row-gap: 0;
+    }
+    .addresses code {
+      grid-area: 2 / 1 / 3 / 3;
+      font-size: var(--text-sm);
+    }
+    .addresses button {
+      grid-area: 1 / 3 / 3 / 4;
+    }
+  }
+}

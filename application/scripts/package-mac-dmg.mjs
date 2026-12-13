@@ -523,6 +523,7 @@ async function main() {
     const viteBin = resolve(appRoot, "node_modules/.bin/vite");
     execFileSync(viteBin, ["build", "--emptyOutDir", "--outDir", webDest], {
       cwd: appRoot,
+      env: { ...process.env, MORPHZ_APP_DESKTOP_BUNDLE: "1" },
       stdio: "inherit",
     });
 

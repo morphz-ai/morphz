@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmod,
   copyFile,
   mkdir,
   mkdtemp,
@@ -12,13 +11,13 @@ import {
   readdir,
   rename,
   rm,
-  utimes,
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { crc32 } from "node:zlib";
+import { zipSync } from "fflate";
 import { fromBufferPromise } from "yauzl";
 
 const { values } = parseArgs({ options: { "out-dir": { type: "string" } } });
@@ -64,9 +63,6 @@ async function build(staging) {
       entries.map(async (entry) => {
         assert.ok(entry.isFile(), entry.name);
         const path = join(source, entry.name);
-        // The archive must not vary with mtimes, the user's umask or timezone.
-        await chmod(path, 0o644);
-        await utimes(path, 946684800, 946684800);
         const bytes = await readFile(path);
         assert.ok(bytes.length, entry.name);
         if (entry.name.endsWith(".js"))
@@ -86,21 +82,24 @@ async function build(staging) {
   assert.deepEqual(manifest.optional_permissions, ["cookies", "downloads"]);
   for (const p of manifest.optional_permissions)
     assert.ok(!manifest.permissions.includes(p));
-  return { source, contents, manifest, id: result.id };
+  return { contents, manifest, id: result.id };
 }
 
-async function archive(staging, { source, contents, manifest, id }) {
+async function archive(staging, { contents, manifest, id }) {
   const name = "Morphz-Browser-" + manifest.version;
   const zip = name + ".zip";
-  execFileSync(
-    "/usr/bin/zip",
-    ["-X", "-q", "-9", join(staging, zip), ...files],
-    {
-      cwd: source,
-      env: { TZ: "UTC", COPYFILE_DISABLE: "1" },
-    },
+  // The web build also ships this archive. Do not depend on a system zip
+  // binary, filesystem timestamps, local timezone, readdir order or umask.
+  const bytes = Buffer.from(
+    zipSync(
+      Object.fromEntries(files.map((file) => [file, contents.get(file)])),
+      {
+        level: 9,
+        mtime: new Date(2000, 0, 1),
+      },
+    ),
   );
-  const bytes = await readFile(join(staging, zip));
+  await writeFile(join(staging, zip), bytes);
   const pkg = await fromBufferPromise(bytes, { strictFileNames: true });
   const entries = [];
   for await (const entry of pkg.eachEntry()) {
