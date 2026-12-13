@@ -616,6 +616,11 @@ impl Tool for DelegateTool {
         let parent_context_id = CURRENT_CONTEXT_ID
             .try_with(Clone::clone)
             .map_err(|_| "delegate is missing the current Context route")?;
+        if crate::memory::cognitive_branch::restricted(&parent_context_id)
+            || crate::memory::cognitive_branch::restricted(&parent_session_id)
+        {
+            return Err("Nested delegation unavailable".into());
+        }
         let mut suffix = chrono::Utc::now()
             .timestamp_nanos_opt()
             .unwrap_or(0)
@@ -623,9 +628,6 @@ impl Tool for DelegateTool {
         if let Some(spec) = fork.as_mut() {
             use crate::orchestrator::context::cognitive_fork::{InitialContext, Selection};
             crate::memory::fork_workspace::check(&spec.execution)?;
-            if crate::memory::cognitive_branch::restricted(&parent_context_id) {
-                return Err("Nested delegation unavailable".into());
-            }
             let principal = CURRENT_PRINCIPAL_ID
                 .try_with(Clone::clone)?
                 .ok_or("Branch requires a Principal")?;

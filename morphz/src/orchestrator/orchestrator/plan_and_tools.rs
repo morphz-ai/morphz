@@ -446,6 +446,7 @@ impl Orchestrator {
         route: PlanExecutionRoute,
         program: crate::sexpr_eval::Program,
     ) -> PlanExecutionResult<serde_json::Value> {
+        crate::memory::cognitive_branch::reject_external(&[&route.context_id, &route.session_id])?;
         // Plan runners may resume in a new task or after restart. Recover the
         // permission choice from the same accepted root as the Evaluation.
         let session_store = self
@@ -954,6 +955,12 @@ impl Orchestrator {
         route: &PlanExecutionRoute,
         plan: &PlanExecutionRecord,
     ) -> PlanExecutionResult<()> {
+        crate::memory::cognitive_branch::reject_external(&[
+            &route.context_id,
+            &route.session_id,
+            &plan.context_id,
+            &plan.session_id,
+        ])?;
         let machine: crate::sexpr_eval::PlanMachine =
             serde_json::from_value(plan.state_json.clone())?;
         let effect = machine

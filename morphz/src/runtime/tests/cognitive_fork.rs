@@ -7,6 +7,7 @@ use crate::orchestrator::context::ContextViewManifest;
 
 #[derive(Default)]
 struct Probe {
+    rejection: Option<crate::llm::ModelFailureKind>,
     wire: Option<String>,
     sent: std::sync::atomic::AtomicUsize,
     requests: std::sync::Mutex<Vec<(String, Vec<String>)>>,
@@ -64,7 +65,7 @@ impl Client for Probe {
                 calls.push(ToolCallRepr{id:format!("trial_{index}"),r#type:"function".into(),func_name:"delegate".into(),
                     arguments:json!({"task":"identical-K-matter","success_when":"HIDDEN-SCORING-KEY","mode":"detached",
                         "execution":execution,"initial_context":input}).to_string()});
-                if self.project.get().is_some() && index == 1 {
+                if self.rejection.is_some() || (self.project.get().is_some() && index == 1) {
                     break;
                 }
             }
@@ -82,6 +83,12 @@ impl Client for Probe {
         else {
             return Ok(text_response("Parent receipt accepted"));
         };
+        if let Some(kind) = self.rejection {
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(
+                crate::llm::ModelFailure::new(kind, "fixed initial request rejected").into(),
+            );
+        }
         if let Some(url) = &self.wire {
             let model = branch_request.physical_model.clone();
             let client = crate::provider::ProtocolClient::new(
@@ -180,11 +187,29 @@ async fn independent_node_via_delegate_and_model_tools() -> Result<(), RuntimeEr
 }
 
 async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError> {
+    run_with_failure(multi, independent, None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_fork_genesis_never_substitutes_a_recovery_projection() -> Result<(), RuntimeError>
+{
+    use crate::llm::ModelFailureKind::{ContextLimit, SafetyRefusal};
+    for kind in [ContextLimit, SafetyRefusal] {
+        run_with_failure(false, false, Some(kind)).await?;
+    }
+    Ok(())
+}
+
+async fn run_with_failure(
+    multi: bool,
+    independent: bool,
+    rejection: Option<crate::llm::ModelFailureKind>,
+) -> Result<(), RuntimeError> {
     let database = TempSqliteDb::new()?;
     let incoming = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
     let mut wire = None;
     let mut server = None;
-    if !multi && !independent {
+    if !multi && !independent && rejection.is_none() {
         use axum::{routing::post, Json, Router};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         wire = Some(format!("http://{}", listener.local_addr()?));
@@ -208,6 +233,7 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
         }));
     }
     let probe = Arc::new(Probe {
+        rejection,
         wire,
         multi,
         ..Default::default()
@@ -293,6 +319,29 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
     session
         .send("PARENT-PRIVATE-TRIAL", "Test", Some("experiment".into()))
         .await?;
+    if let Some(kind) = rejection {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let e = returns.recv().await.unwrap();
+                if e.payload.get("subagent_session_id").is_none() {
+                    continue;
+                }
+                assert_eq!(
+                    e.payload["tool_status"], "error",
+                    "{kind:?} {:?}",
+                    e.payload
+                );
+                break;
+            }
+        })
+        .await?;
+        assert_eq!(
+            probe.sent.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{kind:?}"
+        );
+        return Ok(());
+    }
     if multi {
         tokio::time::timeout(
             std::time::Duration::from_secs(20),

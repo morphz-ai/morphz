@@ -81,6 +81,7 @@ impl Tool for ContextSnapshotTool {
         let view = CURRENT_CONTEXT_VIEW_MANIFEST
             .try_with(Clone::clone)?
             .ok_or("Snapshot requires a Runtime Context View")?;
+        crate::memory::cognitive_branch::reject_external(&[&scope.context_id, &scope.session_id])?;
         view.validate_for_context(&scope.context_id)?;
         match op {
             Operation::Audit {

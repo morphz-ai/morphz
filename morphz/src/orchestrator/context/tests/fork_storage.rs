@@ -320,6 +320,7 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     let separator = if url.contains('?') { '&' } else { '?' };
     let scoped = format!("{url}{separator}options=-csearch_path%3D{schema}%2Cpublic");
     let db = Arc::new(PostgresStore::new(&scoped, 6).await?);
+    pg_large_plans(db.pool()).await?;
     let ctx = "child";
     db.create_agent_bundle(
         NewAgent {
@@ -916,5 +917,121 @@ async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles
         .find_event("ordinary-2", &events[0].id)
         .await?
         .is_none());
+    Ok(())
+}
+
+// Real SQL plans with a populated tail. Keep the data local to the
+// fixture and roll all synthetic history back before returning.
+const MEMBER_SEEK:&str="SELECT ordinal,descriptor FROM cognitive_manifest_members WHERE digest='seek' AND collection=0 AND ordinal>=8176 ORDER BY ordinal LIMIT 9";
+const GC_SEEK:&str="SELECT collection,ordinal FROM cognitive_manifest_members WHERE digest='seek' ORDER BY collection,ordinal LIMIT 128";
+const TERM_SEEK:&str="SELECT ordinal FROM contextdb_fork_terms WHERE digest='seek' AND term='needle' AND ordinal BETWEEN 8189 AND 8192 ORDER BY ordinal LIMIT 4";
+const REVERSE_SEEK:&str="SELECT id FROM cognitive_snapshots WHERE session_id='fake' AND released=0 AND expires_at<=999999 ORDER BY expires_at,id LIMIT 16";
+const MIND_SEEK:&str="SELECT revision FROM mind_snapshots WHERE context_id='parent' AND revision<=8192 ORDER BY revision DESC LIMIT 1";
+fn large_plans_data(postgres: bool) -> Vec<String> {
+    let rows = if postgres {
+        "generate_series(1,8192) AS n(i)"
+    } else {
+        "(WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i<8192) SELECT i FROM r) AS n"
+    };
+    vec![format!("INSERT INTO cognitive_manifest_members(digest,collection,ordinal,identity,descriptor) SELECT 'seek',0,i,'n'||i,'{{}}' FROM {rows}"),
+ format!("INSERT INTO contextdb_fork_terms(digest,term,ordinal) SELECT 'seek','needle',i FROM {rows}"),
+ format!("INSERT INTO cognitive_snapshots(id,context_id,session_id,principal_id,agent_id,bound_at,command_key,request_hash,digest,receipt,expires_at) SELECT 'h'||i,'parent',CASE WHEN i>8160 THEN 'fake' ELSE 'other_'||i END,'user','agent','now','key'||i,'key','seek','{{}}',i FROM {rows}")]
+}
+
+#[tokio::test]
+async fn sqlite_branch_hot_queries_seek_through_large_history() -> Result<(), DynError> {
+    use sqlx::Row;
+    let (_dir, store, _) = fixture().await;
+    let mut tx = store.pool().begin().await?;
+    for stmt in large_plans_data(false) {
+        sqlx::query(&stmt).execute(&mut *tx).await?;
+    }
+    let step = crate::memory::mind_replay::SQLITE_STEP
+        .replace("?1", "'parent'")
+        .replace("?2", "8191")
+        .replace("?3", "8200")
+        .replace("?4", "4096");
+    for (stmt, expected) in [
+        (MEMBER_SEEK, "ordinal>?"),
+        (GC_SEEK, "digest=?"),
+        (TERM_SEEK, "ordinal>?"),
+        (REVERSE_SEEK, "idx_cognitive_snapshot_owner"),
+        (MIND_SEEK, "revision<?"),
+        (step.as_str(), "idx_events_mind_tail"),
+    ] {
+        let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {stmt}"))
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|r| r.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        eprintln!("sqlite fork seek {plan}");
+        assert!(
+            plan.contains(expected) && !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+    }
+    let page = sqlx::query(MEMBER_SEEK).fetch_all(&mut *tx).await?;
+    assert_eq!(page.len(), 9);
+    assert_eq!(page[0].get::<i64, _>("ordinal"), 8176);
+    let hits = sqlx::query_scalar::<_, i64>(TERM_SEEK)
+        .fetch_all(&mut *tx)
+        .await?;
+    assert_eq!(hits, [8189, 8190, 8191, 8192]);
+    let handles = sqlx::query_scalar::<_, String>(REVERSE_SEEK)
+        .fetch_all(&mut *tx)
+        .await?;
+    assert_eq!((&handles[0][..], handles.len()), ("h8161", 16));
+    tx.rollback().await?;
+    Ok(())
+}
+
+async fn pg_large_plans(pool: &sqlx::PgPool) -> Result<(), DynError> {
+    let mut tx = pool.begin().await?;
+    for stmt in large_plans_data(true) {
+        sqlx::query(&stmt).execute(&mut *tx).await?;
+    }
+    sqlx::query("INSERT INTO events(id,timestamp,actor,type,topic,context_id,payload) SELECT 'seek_'||i,'2026-01-01T00:00:00Z','System','test',CASE WHEN i%7=0 THEN 'chat/context_tx_committed' ELSE 'other' END,'parent','{}'::jsonb FROM generate_series(1,8192) AS n(i)").execute(&mut *tx).await?;
+    for name in [
+        "cognitive_manifest_members",
+        "contextdb_fork_terms",
+        "cognitive_snapshots",
+        "events",
+    ] {
+        sqlx::query(&format!("ANALYZE {name}"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    let step = crate::memory::mind_replay::PG_STEP
+        .replace("$1", "'parent'")
+        .replace("$2", "8176")
+        .replace("$3", "8215")
+        .replace("$4", "4096");
+    for (stmt, needed) in [
+        (MEMBER_SEEK, "ordinal >="),
+        (GC_SEEK, "digest"),
+        (TERM_SEEK, "ordinal >="),
+        (REVERSE_SEEK, "idx_cognitive_snapshot_owner"),
+        (step.as_str(), "sequence >"),
+    ] {
+        let plan = sqlx::query_scalar::<_, String>(&format!("EXPLAIN (ANALYZE,BUFFERS) {stmt}"))
+            .fetch_all(&mut *tx)
+            .await?
+            .join("\n");
+        eprintln!("pg fork seek {plan}");
+        assert!(
+            plan.contains("Index")
+                && plan.contains(needed)
+                && !plan.contains("Seq Scan")
+                && !plan.contains("Sort "),
+            "non-seeking: {plan}"
+        );
+    }
+    let handles = sqlx::query_scalar::<_, String>(REVERSE_SEEK)
+        .fetch_all(&mut *tx)
+        .await?;
+    assert_eq!((&handles[0][..], handles.len()), ("h8161", 16));
+    tx.rollback().await?;
     Ok(())
 }

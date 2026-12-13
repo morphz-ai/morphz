@@ -1302,3 +1302,117 @@ async fn committed_fork_lost_wake_is_claimed_once_across_cold_workers() -> Resul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn sealed_capability_is_checked_at_job_plan_message_and_nested_entry() -> Result<(), DynError>
+{
+    use crate::memory::{ExecutionJobStore, ExecutionRetrySafety, NewExecutionJob};
+    use crate::plan_execution::{
+        PlanArtifactBinding, PlanExecutionCoordinator, PlanExecutionRoute,
+    };
+    use crate::tool::{
+        DelegateTool, Registry, SendMessageTool, Tool, CURRENT_ATTEMPT_ID, CURRENT_CONTEXT_ID,
+        CURRENT_SESSION_ID,
+    };
+    let (_dir, store, engine) = fixture().await;
+    let req = branch_request(&store, &engine).await;
+    let receipt = store.commission_cognitive_branch(&req).await?.receipt;
+    let ctx = receipt.context_id;
+    let sid = receipt.session_id;
+    for (index, name) in [
+        "exec",
+        "host_external",
+        "read",
+        "search",
+        "list_skills",
+        "infer",
+        "eval",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let job = NewExecutionJob {
+            id: format!("external-{index}"),
+            activation_id: "unused".into(),
+            thread_id: "unused".into(),
+            agent_id: "agent".into(),
+            context_id: ctx.clone(),
+            session_id: sid.clone(),
+            initiating_principal_id: Some("owner".into()),
+            target_id: "target-default".into(),
+            tool_call_id: "call".into(),
+            tool_name: name.into(),
+            request: json!({}),
+            retry_safety: ExecutionRetrySafety::Idempotent,
+            requires_approval: index % 2 == 0,
+        };
+        let error = store.create_execution_job(job).await.unwrap_err();
+        assert!(error.to_string().contains("Isolated branch"), "{error}");
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM execution_jobs WHERE context_id=$1")
+            .bind(&ctx)
+            .fetch_one(store.pool())
+            .await?,
+        0
+    );
+    let registry = Arc::new(Registry::new());
+    let program = crate::sexpr_eval::validate(
+        "(eval (host.view runtime.context (returns Json)))",
+        &registry,
+        &crate::sexpr_eval::AllowList::new(std::iter::empty::<&str>()),
+    )?;
+    let coord = PlanExecutionCoordinator::new(store.clone(), registry);
+    let route = PlanExecutionRoute {
+        activation_id: "unused".into(),
+        thread_id: "unused".into(),
+        agent_id: "agent".into(),
+        context_id: ctx.clone(),
+        session_id: sid.clone(),
+        initiating_principal_id: Some("owner".into()),
+        tool_call_id: "tool".into(),
+        objective_id: None,
+        objective_evaluation_id: None,
+    };
+    assert!(coord
+        .ensure(route, &program, PlanArtifactBinding::default())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Isolated branch"));
+
+    let bus = Arc::new(crate::event::InMemoryEventBus::new());
+    let send = SendMessageTool::new(bus.clone(), store.clone());
+    for (from, session, to) in [
+        (ctx.as_str(), sid.as_str(), "origin"),
+        ("parent", "origin", sid.as_str()),
+    ] {
+        let input = json!({"session_id":to,"content":"PRIVATE"}).to_string();
+        let err = CURRENT_CONTEXT_ID
+            .scope(
+                from.to_owned(),
+                CURRENT_SESSION_ID.scope(
+                    session.to_owned(),
+                    CURRENT_ATTEMPT_ID.scope("trial".into(), send.execute(&input)),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Branch communication"), "{err}");
+    }
+    let nested = DelegateTool::new(bus);
+    for input in [
+        json!({"task":"forbidden"}),
+        json!({"task":"forbidden","execution":{"profile":"normal"}}),
+    ] {
+        let err = CURRENT_CONTEXT_ID
+            .scope(
+                ctx.clone(),
+                CURRENT_SESSION_ID.scope(sid.clone(), nested.execute(&input.to_string())),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Nested delegation"), "{err}");
+    }
+    Ok(())
+}

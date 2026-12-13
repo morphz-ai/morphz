@@ -2705,6 +2705,20 @@ impl Orchestrator {
                     )
                     .await?;
 
+                    // A provider-side limit discovered after local preflight
+                    // must not silently turn a pinned experiment into a slice.
+                    if fork_genesis {
+                        return Box::pin(self.publish_runtime_failure(
+                            session_id,
+                            &model_attempt_id,
+                            "fork_initial_input",
+                            &ModelFailure::new(ModelFailureKind::InvalidModelOrRequest,
+                                "INPUT_TOO_LARGE: provider rejected the fixed initial Context"),
+                            context.parent_session_id.as_deref(),
+                            FailedModelRequest::from_completion(&error, &request_policy),
+                        )).await;
+                    }
+
                     let gate = self
                         .context_maintenance_gates
                         .entry(context_id.clone())
@@ -3000,7 +3014,7 @@ impl Orchestrator {
                     )
                     .await?;
                     safety_refusal_retries = safety_refusal_retries.saturating_add(1);
-                    if safety_refusal_retries > MAX_SAFETY_REFUSAL_RECOVERY_RETRIES {
+                    if fork_genesis || safety_refusal_retries > MAX_SAFETY_REFUSAL_RECOVERY_RETRIES {
                         return Box::pin(self.publish_runtime_failure(
                             session_id,
                             &model_attempt_id,

@@ -1554,6 +1554,10 @@ impl Orchestrator {
         let delegation_id = required_payload_str(event, "delegation_id")?.to_string();
         let parent_context_id = required_payload_str(event, "parent_context_id")?.to_string();
         let parent_session_id = required_payload_str(event, "parent_session_id")?.to_string();
+        crate::memory::cognitive_branch::reject_external(&[
+            &parent_context_id,
+            &parent_session_id,
+        ])?;
         let child_context_id = required_payload_str(event, "child_context_id")?.to_string();
         let child_session_id = required_payload_str(event, "child_session_id")?.to_string();
         let mut initiating_principal_id = event

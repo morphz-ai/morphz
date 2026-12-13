@@ -134,7 +134,6 @@ pub(crate) const SCHEMA:&[&str]=&[
 "CREATE INDEX IF NOT EXISTS idx_cognitive_snapshot_owner
  ON cognitive_snapshots(session_id, released, expires_at, id)",
 "CREATE INDEX IF NOT EXISTS idx_cognitive_snapshot_digest ON cognitive_snapshots(digest, id)",
-"CREATE INDEX IF NOT EXISTS idx_cognitive_snapshot_gc ON cognitive_snapshots(released,expires_at,id)",
 "CREATE TABLE IF NOT EXISTS cognitive_manifest_epochs (
     session_id TEXT PRIMARY KEY, revision BIGINT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS cognitive_manifest_pins (
