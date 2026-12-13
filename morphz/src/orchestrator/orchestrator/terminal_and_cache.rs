@@ -657,7 +657,19 @@ impl ToolContinuationEnvelope {
     }
 }
 
+/// Storage guard, not a token counter. Use at least the already serialized
+/// Context and the local estimate's four bytes per token. Allow space for
+/// both sides of a tool exchange and the nested JSON escaping in an Event.
+/// Actual admission still uses the measured request and model pressure.
+pub(super) fn cache_projection_budget(hard_limit: usize, context: &Message) -> usize {
+    hard_limit
+        .saturating_mul(4)
+        .max(context.content.len())
+        .saturating_mul(2 * 2 * 2)
+}
+
 pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
+    pub(in crate::orchestrator::orchestrator) max_bytes: usize,
     pub(in crate::orchestrator::orchestrator) session_id: &'a str,
     pub(in crate::orchestrator::orchestrator) root_turn_id: &'a str,
     pub(in crate::orchestrator::orchestrator) activation_id: &'a str,
@@ -684,6 +696,7 @@ impl SessionDeltaCacheRequest<'_> {
         window: crate::memory::prompt_cache_page::PromptCacheWindow<'a>,
     ) -> crate::memory::prompt_cache_page::PromptCacheRead<'a> {
         crate::memory::prompt_cache_page::PromptCacheRead {
+            max_bytes: self.max_bytes,
             session_id: self.session_id,
             through: self.event_sequence_upper_bound,
             visibility_snapshot: self.event_visibility_snapshot,
@@ -1076,12 +1089,19 @@ pub(in crate::orchestrator::orchestrator) fn current_evaluation_forms(
             return None;
         }
     }
-    // A missing field is not an unchanged field. Rebase instead of inventing
-    // a model-visible tombstone protocol for optional scheduler sections.
-    for field in old_fields.iter().skip(1) {
-        named_form(new, form_name(field)?)?;
-    }
     let mut changed = Vec::new();
+    // The renderer elides this list exactly when empty. Explicitly replace
+    // the seed's old list so finished peers do not remain visible. Missing
+    // fields without a defined empty representation still require a rebase.
+    for field in old_fields.iter().skip(1) {
+        let name = form_name(field)?;
+        if named_form(new, name).is_none() {
+            if name != "concurrent-activations" {
+                return None;
+            }
+            changed.push(delta_list(name, Vec::new()));
+        }
+    }
     for field in new_fields.iter().skip(1) {
         let name = form_name(field)?;
         if name == "context-pressure" || named_form(old, name) != Some(field) {
@@ -1104,9 +1124,40 @@ pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
     context_message: &Message,
     deltas: &[PromptCacheStructuredDelta],
 ) -> Result<Message, DynError> {
+    encode_delta_message(context_message, deltas.iter())
+}
+
+/// Only the last set-active-evaluation applies, relative to the original
+/// seed. When strict append exceeds admission, discard *only* superseded
+/// evaluations on the wire. Never drop a receipt, change the durable lineage
+/// or remove the current evaluation (including its physical return binding).
+pub(super) fn compact_delta_message(
+    context_message: &Message,
+    deltas: &[PromptCacheStructuredDelta],
+) -> Result<Option<Message>, DynError> {
+    let Some((current, history)) = deltas.split_last() else {
+        return Ok(None);
+    };
+    if current.kind != PromptCacheDeltaKind::TurnEntry
+        || !history
+            .iter()
+            .any(|d| d.kind == PromptCacheDeltaKind::TurnEntry)
+    {
+        return Ok(None);
+    }
+    let kept = history
+        .iter()
+        .filter(|d| d.kind != PromptCacheDeltaKind::TurnEntry);
+    encode_delta_message(context_message, kept.chain(std::iter::once(current))).map(Some)
+}
+
+fn encode_delta_message<'a>(
+    context_message: &Message,
+    deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
+) -> Result<Message, DynError> {
     let context = segmented_model_text(context_message)
         .ok_or("Structured ContextDelta transport requires a segmented Context message")?;
-    let mut parts = Vec::with_capacity(1 + deltas.len());
+    let mut parts = Vec::with_capacity(1 + deltas.size_hint().0);
     parts.push(ModelTextPart {
         // The seed is one complete, closed Context block. Internal Context
         // segmentation belongs to the canonical/default transport and must
@@ -1115,7 +1166,7 @@ pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
         cache_boundary_after: true,
         cache_boundary_candidate_after: false,
     });
-    for (index, delta) in deltas.iter().enumerate() {
+    for (index, delta) in deltas.enumerate() {
         let text = if index == 0 {
             // Exactly one short rule per segment. Bare seeds and Full requests
             // pay nothing. Persist only semantic blocks, never this wire hint.

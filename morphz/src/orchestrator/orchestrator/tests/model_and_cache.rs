@@ -1489,6 +1489,38 @@ fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_bl
         seed.context_observation_ids,
         BTreeSet::from(["seed-output".to_string()])
     );
+
+    // A shorter retry may omit only superseded evaluations. Preserve the
+    // seed, receipt order, newest state, and cache key on the wire.
+    let entry = |seq| {
+        prompt_cache_turn_entry_delta(
+            "root",
+            "activation",
+            seq,
+            vec![
+                delta_list("kernel", vec![delta_pair("tick", delta_atom(seq))]),
+                delta_list("evaluation-environment", vec![]),
+                delta_list("evaluate", vec![]),
+            ],
+        )
+    };
+    let mut observation = delta.clone();
+    observation.kind = PromptCacheDeltaKind::Observation;
+    observation.text = observation.text.replace("@e9", "@e11");
+    let history = [delta, entry(10), observation, entry(12)];
+    let compact = compact_delta_message(&context, &history).unwrap().unwrap();
+    let parts = segmented_model_text(&compact).unwrap();
+    assert_eq!(parts.prompt_cache_key, restored_parts.prompt_cache_key);
+    assert_eq!(parts.parts.len(), 4);
+    assert_eq!(parts.parts[..2], restored_parts.parts);
+    assert!(parts.parts[2].text.contains("@e11"));
+    assert_eq!(parts.parts[3].text.trim(), history[3].text);
+    assert!(compact_delta_message(&context, &history[..2])
+        .unwrap()
+        .is_none());
+    assert!(compact_delta_message(&context, &history[..3])
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -3181,6 +3213,12 @@ fn delta_state_always_targets_the_seed_and_keeps_whole_single_child_sections() {
         current(&step, &seed).is_none(),
         "removed seed field must rebase"
     );
+    let busy = make(100, "a", "(concurrent-activations (activation (id peer)))");
+    let cleared = current(&busy, &seed).unwrap();
+    assert!(cleared.is_valid_cached_form());
+    assert!(cleared.text.contains("(concurrent-activations)"));
+    assert!(!cleared.text.contains("peer"));
+    assert!(current(&seed, &busy).unwrap().text.contains("(id peer)"));
     let mut other = step.clone();
     other.content = other.content.replace("(id p)", "(id another)");
     assert!(current(&seed, &other).is_none());

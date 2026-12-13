@@ -3,9 +3,90 @@ use sqlx::{Execute, Row};
 
 const ASSISTANT: &str = "chat/assistant_call";
 
+#[test]
+fn incomplete_or_discontinuous_chunks_never_return_partial_events() {
+    let mut missing = Chunks::default();
+    assert!(missing.push(1, 0, 2, b"{").unwrap().is_none());
+    assert!(missing.finish().is_none());
+    let mut fragment = Chunks::default();
+    assert!(fragment.push(1, 0, 2, b"{").unwrap().is_none());
+    assert!(fragment.push(2, 1, 2, b"}").is_err());
+    assert!(fragment.push(1, 0, 2, b"}").is_err());
+}
+
+#[tokio::test]
+async fn sqlite_prompt_cache_resolves_seed_outside_large_recent_tail() {
+    use crate::memory::{sqlite::SqliteStore, EventStore};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(dir.path().join("large.db").to_str().unwrap())
+        .await
+        .unwrap();
+    // 32 recent calls carry >12 MiB between them, but the latest step
+    // points to a single eligible seed that is not in that directory.
+    sqlx::raw_sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33)
+        INSERT INTO events(rowid,id,session_id,root_turn_id,type,topic,timestamp,actor,payload)
+        SELECT i,'call-'||i,'sparse','root','agent_call','chat/assistant_call','2026-01-01T00:00:00Z','test',
+        CASE WHEN i=33 THEN json_object('session_id','sparse','prompt_cache_lineage_step',
+            json_object('version',4,'seed_event_id','call-1','seed_event_sequence',1,'appended_deltas',json_array()))
+        ELSE json_object('session_id','sparse','prompt_cache_transport_seed',
+            json_object('version',4,'content',hex(zeroblob(210000)))) END FROM n;")
+        .execute(store.pool()).await.unwrap();
+    let read = PromptCacheRead {
+        max_bytes: 512 * 1024,
+        through: 33,
+        ..windows()[0]
+    };
+    let tail = store.read_prompt_cache_events(read).await.unwrap().unwrap();
+    assert_eq!(tail.len(), 32);
+    assert_eq!(tail[0].sequence, Some(2));
+    assert!(serde_json::to_vec(&tail).unwrap().len() < 16 * 1024);
+    let latest = tail.last().unwrap();
+    let id = latest.payload["seed_event_id"].as_str().unwrap();
+    let seed = store
+        .read_prompt_cache_events(PromptCacheRead {
+            window: PromptCacheWindow::Seed(id),
+            ..read
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seed.len(), 1);
+    assert_eq!(
+        seed[0].sequence,
+        latest.payload["seed_event_sequence"].as_u64()
+    );
+    assert_eq!(
+        seed[0].payload["prompt_cache_transport_seed"]["content"]
+            .as_str()
+            .unwrap()
+            .len(),
+        420000
+    );
+    let chain = store
+        .read_prompt_cache_events(PromptCacheRead {
+            window: PromptCacheWindow::Lineage {
+                from: 1,
+                root_turn_id: Some("root"),
+            },
+            ..read
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain.len(), 33);
+    assert!(chain
+        .iter()
+        .all(|e| !e.payload.contains_key("prompt_cache_transport_seed")));
+    assert_eq!(
+        chain[32].payload["prompt_cache_lineage_step"]["seed_event_id"],
+        "call-1"
+    );
+}
+
 fn windows() -> [PromptCacheRead<'static>; 4] {
     let read = PromptCacheRead {
         session_id: "sparse",
+        max_bytes: 2 * CHUNK_BYTES as usize,
         through: 26000,
         visibility_snapshot: None,
         window: PromptCacheWindow::RecentCalls,
@@ -87,14 +168,50 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
         assert!(detail.contains(index), "{detail}");
         assert!(!detail.contains("SCAN events"), "{detail}");
     }
-    sqlx::query(
-        "UPDATE events SET payload=json_object('text',hex(zeroblob(?))) WHERE id='event-2'",
-    )
-    .bind(PAGE_BYTES / 2)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let row = sqlite_query(windows()[0])
+    sqlx::query("UPDATE events SET payload=json_object('session_id','sparse','prompt_cache_transport_seed',json_object('version',4,'data',hex(zeroblob(?)))) WHERE id='event-2'").bind(CHUNK_BYTES/2+100).execute(&pool).await.unwrap();
+    let tail = sqlite_query(windows()[0])
+        .build()
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tail.len(), 2);
+    let pointer = tail[0].get::<Vec<u8>, _>("payload");
+    assert!(pointer.len() < 512);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&pointer).unwrap()["seed_version"],
+        4
+    );
+    let chunks = sqlite_query(windows()[1])
+        .build()
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(chunks.len(), 2);
+    let mut decoded = Chunks::default();
+    let mut result = None;
+    for chunk in chunks {
+        result = decoded
+            .push(
+                chunk.get("sequence"),
+                chunk.get("pos"),
+                chunk.get("bytes"),
+                chunk.get("payload"),
+            )
+            .unwrap();
+    }
+    let record = result.unwrap();
+    assert!(
+        record["prompt_cache_transport_seed"]["data"]
+            .as_str()
+            .unwrap()
+            .len()
+            > CHUNK_BYTES as usize
+    );
+    let too_large = PromptCacheRead {
+        max_bytes: CHUNK_BYTES as usize,
+        ..windows()[1]
+    };
+    let row = sqlite_query(too_large)
         .build()
         .fetch_one(&pool)
         .await
@@ -102,7 +219,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
     assert_eq!(
         (
             row.get::<i64, _>("fits"),
-            row.get::<Option<String>, _>("payload")
+            row.get::<Option<Vec<u8>>, _>("payload")
         ),
         (0, None)
     );
@@ -118,7 +235,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
     assert_eq!(
         (
             row.get::<i64, _>("fits"),
-            row.get::<Option<String>, _>("payload")
+            row.get::<Option<Vec<u8>>, _>("payload")
         ),
         (1, None)
     );
@@ -133,7 +250,7 @@ async fn sqlite_prompt_cache_windows_seek_and_enforce_budget() {
             .await
             .unwrap()
             .get::<i64, _>("fits"),
-        0
+        1
     );
 }
 
@@ -221,14 +338,50 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
             .collect::<Vec<_>>(),
         vec![2, 26000]
     );
-    sqlx::query(
-        "UPDATE events SET payload=jsonb_build_object('text',repeat('界', $1)) WHERE id='event-2'",
-    )
-    .bind((PAGE_BYTES / 3) as i32)
-    .execute(&mut *connection)
-    .await
-    .unwrap();
-    let row = postgres_query(windows()[0])
+    sqlx::query("UPDATE events SET payload=jsonb_build_object('session_id','sparse','prompt_cache_transport_seed',jsonb_build_object('version',4,'data',repeat('界', $1))) WHERE id='event-2'").bind((CHUNK_BYTES/3+100) as i32).execute(&mut *connection).await.unwrap();
+    let tail = postgres_query(windows()[0])
+        .build()
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(tail.len(), 2);
+    let pointer = tail[0].get::<Vec<u8>, _>("payload");
+    assert!(pointer.len() < 512);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&pointer).unwrap()["seed_version"],
+        4
+    );
+    let chunks = postgres_query(windows()[1])
+        .build()
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(chunks.len(), 2);
+    let mut decoded = Chunks::default();
+    let mut result = None;
+    for chunk in chunks {
+        result = decoded
+            .push(
+                chunk.get("sequence"),
+                chunk.get("pos"),
+                chunk.get("bytes"),
+                chunk.get("payload"),
+            )
+            .unwrap();
+    }
+    let record = result.unwrap();
+    assert!(
+        record["prompt_cache_transport_seed"]["data"]
+            .as_str()
+            .unwrap()
+            .len()
+            > CHUNK_BYTES as usize
+    );
+    let too_large = PromptCacheRead {
+        max_bytes: CHUNK_BYTES as usize,
+        ..windows()[1]
+    };
+    let row = postgres_query(too_large)
         .build()
         .fetch_one(&mut *connection)
         .await
@@ -236,7 +389,7 @@ async fn postgres_prompt_cache_windows_seek_and_enforce_budget() {
     assert_eq!(
         (
             row.get::<i32, _>("fits"),
-            row.get::<Option<String>, _>("payload")
+            row.get::<Option<Vec<u8>>, _>("payload")
         ),
         (0, None)
     );
