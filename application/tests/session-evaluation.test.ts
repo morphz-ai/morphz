@@ -366,6 +366,25 @@ test("容量环以总容量为分母，保留回答区段；上限编辑仍转�
   assert.equal(unknown.reservedRatio, 0);
 });
 
+test("独立的 1M 输入上限不因输出额度变大或缩小", () => {
+  const input = 1024 * 1024;
+  const limit = {
+    physicalInputTokens: input,
+    inputTokens: input,
+    outputTokens: 32768,
+  };
+  for (const windowTokens of [null, input + 65536]) {
+    const capacity = contextCapacityPresentation(
+      { ...limit, windowTokens },
+      169651,
+    );
+    assert.equal(capacity.totalTokens, input);
+    assert.equal(capacity.maxTotalTokens, input);
+    assert.equal(capacity.reservedTokens, 0);
+    assert.equal(capacity.remainingTokens, input - 169651);
+  }
+});
+
 test("context capacity uses the authorized Session budget and never creates a Session", async () => {
   const t = await fixture();
   try {

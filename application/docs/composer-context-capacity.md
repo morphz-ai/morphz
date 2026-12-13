@@ -1,13 +1,12 @@
 # Composer context capacity
 
 Desktop's input bar uses only a segmented ring, without visible numbers or text.
-Clicking it reveals used input / total capacity, percentage, measurement time,
-reserved answer space, remaining input space and an editable total maximum.
-The continuous bar runs left to right as reserved → used → remaining, with the
-same clockwise order starting at the top of the icon ring. The legend follows
-that order. Remaining space uses a visible pale theme track, without white gaps or
-a reservation pinned after free space. The range and K-value field edit a local
-draft; Apply commits it, and Auto removes the explicit ceiling. K means 1024
+Clicking it reveals usage, total capacity, percentage, remaining space and an
+editable maximum. The bar and legend show used and remaining space. A reply
+segment precedes them only when the Runtime actually reserved space in the
+window. The ring follows the same order clockwise from the top. Remaining
+space uses a pale theme track. The slider and K-value field edit a local draft.
+Apply commits it, and Auto removes the explicit ceiling. K means 1024
 tokens. Both composers use `packages/core/src/context-usage.ts` to display
 the latest request input divided by total capacity for the selected Context,
 Session and model. Provider `usage.input_tokens` already includes cache hits.
@@ -18,17 +17,19 @@ measurements stay unknown. A reported zero is a valid measurement.
 The existing Runtime owns the shared Context budget and revision. Desktop uses
 the same token-budget compare-and-swap operation as Dashboard. It respects the
 selected model's physical input ceiling after output reservation. Presentation
-adds the declared output reservation to the effective input ceiling: 224K input
-plus 32K reserved output is shown as a 256K total maximum. An edited 128K total
-with 32K reserved output writes a 96K input budget through the unchanged Runtime
-API. The reservation is never written into input capacity or counted twice.
-Used percentage divides measured input by total capacity; the reserved segment
+adds the reply allowance only when it explains the difference between the
+declared window and physical input limit. A 256K window with a 224K input
+limit and 32K for replies displays 256K. With an independent 1M input limit,
+an output limit alone neither increases the displayed capacity nor reduces
+the input limit saved by the editor. An edited 128K total with 32K reserved
+for replies writes a 96K input budget through the existing Runtime API.
+Runtime's maintenance threshold is separate from this calculation.
+Used percentage divides measured input by total capacity. The reserved segment
 keeps its own share. Overflow cannot erase that segment or fabricate free space.
 Unknown usage remains unknown, and an undeclared reservation is not inferred.
-A change takes
-effect on a later request and does not interrupt an in-flight evaluation. Other
-conversations sharing this Context also share its ceiling; this is stated in the
-editor. This does not create another per-Session budget or renderer persistence.
+A change takes effect on a later request and leaves work in progress alone.
+Conversations in the same Context share its ceiling. Measurement timestamps
+remain available for ordering and stay out of the popover.
 
 `session-context-budget.read` reuses authorized Session/Context/principal binding.
 A missing Session stays missing. `session-context-budget.update` follows the

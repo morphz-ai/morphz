@@ -46,6 +46,7 @@ async function fixture(page: Page, host: Host, missing = false) {
     runtimeModel: model,
     loseWrite: false,
     failCapacity: false,
+    independentLimits: null as { outputTokens: number | null } | null,
     loseCapacityWrite: false,
     holdCapacity() {
       capacityGate = new Promise<void>((resolve) => {
@@ -87,6 +88,57 @@ async function fixture(page: Page, host: Host, missing = false) {
       fingerprint: state.missing ? null : "1".repeat(64),
     };
   }
+  function budgetReply(request: ApplicationInvocation): ApplicationReply {
+    const policy = snapshot(
+      request.params as { projectId: string; conversationId: string },
+    );
+    const smaller = policy.defaults.model === other;
+    const separate = state.independentLimits;
+    const physicalInput = separate ? 262144 : smaller ? 114688 : 229376;
+    return {
+      ok: true,
+      value: {
+        scope: policy.scope,
+        source: policy.source,
+        inputTokens: state.missing
+          ? null
+          : Math.min(requestedCapacity ?? physicalInput, physicalInput),
+        windowTokens:
+          state.missing || separate ? null : smaller ? 131072 : 262144,
+        outputTokens: state.missing
+          ? null
+          : separate
+            ? separate.outputTokens
+            : smaller
+              ? 16384
+              : 32768,
+        model: policy.defaults.model,
+        capacitySource:
+          separate && !separate.outputTokens
+            ? "runtime-default"
+            : "provider-route-model-config",
+        contextId: "TEST-context",
+        runtimeSessionId: "TEST-session",
+        requestedTokens: requestedCapacity,
+        physicalInputTokens: physicalInput,
+        revision: capacityRevision,
+        canUpdate: policy.canUpdate,
+        usage: state.missing
+          ? null
+          : {
+              contextId: "TEST-context",
+              sessionId: "TEST-session",
+              model: policy.defaults.model ?? model,
+              physicalModel: policy.defaults.model ?? model,
+              inputTokens: separate ? 169651 : smaller ? 32768 : 209715,
+              accuracy: separate ? "exact" : "heuristic-estimate",
+              providerReported: !!separate,
+              measuredAt: "2026-10-28T00:00:00Z",
+              sequence: 1,
+            },
+      },
+    };
+  }
   await page.exposeBinding(
     "__evaluationHostInvoke",
     async (
@@ -105,56 +157,7 @@ async function fixture(page: Page, host: Host, missing = false) {
               message: "TEST 容量读取失败",
             },
           };
-        const scope = request.params as {
-          projectId: string;
-          conversationId: string;
-        };
-        const policy = snapshot(scope);
-        return {
-          ok: true,
-          value: {
-            scope: policy.scope,
-            source: state.missing ? "not_started" : "runtime",
-            inputTokens: state.missing
-              ? null
-              : Math.min(
-                  requestedCapacity ??
-                    (policy.defaults.model === other ? 114688 : 229376),
-                  policy.defaults.model === other ? 114688 : 229376,
-                ),
-            windowTokens: state.missing
-              ? null
-              : policy.defaults.model === other
-                ? 131072
-                : 262144,
-            outputTokens: state.missing
-              ? null
-              : policy.defaults.model === other
-                ? 16384
-                : 32768,
-            model: policy.defaults.model,
-            capacitySource: "provider-route-model-config",
-            contextId: "TEST-context",
-            runtimeSessionId: "TEST-session",
-            requestedTokens: requestedCapacity,
-            physicalInputTokens:
-              policy.defaults.model === other ? 114688 : 229376,
-            revision: capacityRevision,
-            canUpdate: !state.missing,
-            usage: state.missing
-              ? null
-              : {
-                  contextId: "TEST-context",
-                  sessionId: "TEST-session",
-                  model: policy.defaults.model ?? model,
-                  physicalModel: policy.defaults.model ?? model,
-                  inputTokens: policy.defaults.model === other ? 32768 : 209715,
-                  accuracy: "heuristic-estimate",
-                  measuredAt: "2026-10-28T00:00:00Z",
-                  sequence: 1,
-                },
-          },
-        };
+        return budgetReply(request);
       }
       if (request.method === "session-context-budget.update") {
         const params = request.params as {
@@ -183,44 +186,7 @@ async function fixture(page: Page, host: Host, missing = false) {
             },
           };
         }
-        const scope = request.params as {
-          projectId: string;
-          conversationId: string;
-        };
-        const policy = snapshot(scope);
-        return {
-          ok: true,
-          value: {
-            scope: policy.scope,
-            source: "runtime",
-            inputTokens: Math.min(
-              requestedCapacity ??
-                (policy.defaults.model === other ? 114688 : 229376),
-              policy.defaults.model === other ? 114688 : 229376,
-            ),
-            windowTokens: policy.defaults.model === other ? 131072 : 262144,
-            outputTokens: policy.defaults.model === other ? 16384 : 32768,
-            model: policy.defaults.model,
-            capacitySource: "provider-route-model-config",
-            contextId: "TEST-context",
-            runtimeSessionId: "TEST-session",
-            requestedTokens: requestedCapacity,
-            physicalInputTokens:
-              policy.defaults.model === other ? 114688 : 229376,
-            revision: capacityRevision,
-            canUpdate: true,
-            usage: {
-              contextId: "TEST-context",
-              sessionId: "TEST-session",
-              model: policy.defaults.model ?? model,
-              physicalModel: policy.defaults.model ?? model,
-              inputTokens: policy.defaults.model === other ? 32768 : 209715,
-              accuracy: "heuristic-estimate",
-              measuredAt: "2026-10-28T00:00:00Z",
-              sequence: 1,
-            },
-          },
-        };
+        return budgetReply(request);
       }
       if (request.method === "session-evaluation.read")
         return {
@@ -631,7 +597,7 @@ test("上下文容量按需读回，模型选择和编辑正文不引起轮询",
   f.state.releaseCapacity();
   await expect(capacity).toHaveText("");
   await expect(capacity).toHaveAttribute("aria-description", /128K/);
-  await expect(page.getByText("预留 16K", { exact: true })).toBeVisible();
+  await expect(page.getByText("回复预留 16K", { exact: true })).toBeVisible();
   const bar = page.getByRole("progressbar", {
     name: "已用上下文",
     exact: true,
@@ -676,7 +642,7 @@ test("上下文容量按需读回，模型选择和编辑正文不引起轮询",
   expect(f.messages()).toHaveLength(0);
   await page.setViewportSize({ width: 1050, height: 850 });
   await capacity.click();
-  await expect(page.getByText("最大上下文", { exact: true })).toBeVisible();
+  await expect(page.getByText("最大容量", { exact: true })).toBeVisible();
   const bounds = await page
     .locator(".composer-capacity-menu:popover-open")
     .boundingBox();
@@ -752,12 +718,73 @@ test("容量读取失败只影响容量入口，重读不改模型、正文或�
   ).toBeVisible();
   f.state.failCapacity = false;
   f.state.runtimeModel = other;
-  await page.getByRole("button", { name: "重新读取", exact: true }).click();
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
   await expect(capacity).toHaveText("");
   await expect(capacity).toHaveAttribute("aria-description", /128K/);
   await page.keyboard.press("Escape");
   await expect(f.input).toHaveValue("TEST 容量暂不可读时保留正文");
   expect(f.writes()).toHaveLength(0);
+  expect(f.messages()).toHaveLength(0);
+});
+
+test("未设置回复预留时，容量环、进度条和图例只显示已用与剩余", async ({
+  page,
+  messageHost,
+}, info) => {
+  const f = await fixture(page, messageHost);
+  await page.keyboard.press("Escape");
+  f.state.independentLimits = { outputTokens: null };
+  await page.emulateMedia({ colorScheme: "dark" });
+  const capacity = page.getByRole("button", {
+    name: "上下文容量",
+    exact: true,
+  });
+  await capacity.click();
+  const details = page.locator(".composer-capacity-details");
+  await expect(capacity).toHaveAttribute(
+    "aria-description",
+    "已用 165.7K，共 256K，占 65%",
+  );
+  await expect(capacity.locator(".capacity-ring-reserved")).toHaveCount(0);
+  await expect(
+    details.locator(".capacity-bar-reserved, .capacity-key-reserved"),
+  ).toHaveCount(0);
+  await expect(details.locator(".composer-capacity-legend > span")).toHaveText([
+    "已用",
+    "剩余 90.3K",
+  ]);
+  await expect(details).not.toContainText(
+    /共享|未声明|预留|最近请求|下次请求|当前模型上限|\d{1,2}:\d{2}/,
+  );
+  await settleTransitions(page);
+  await page
+    .locator(".composer-capacity-menu:popover-open")
+    .screenshot({ path: info.outputPath("capacity-no-reserve.png") });
+  const field = details.getByRole("spinbutton");
+  await expect(field).toHaveValue("256");
+  await field.fill("0");
+  await expect(details.locator(".composer-capacity-hint")).toHaveText(
+    "请输入大于 0 的容量。",
+  );
+  await expect(
+    details.getByRole("button", { name: "应用", exact: true }),
+  ).toBeDisabled();
+  // A newly reported, separate output limit does not change the input budget.
+  f.state.independentLimits.outputTokens = 32768;
+  await field.fill("192");
+  await field.press("Enter");
+  await expect(capacity).toHaveAttribute(
+    "aria-description",
+    "已用 165.7K，共 192K，占 86%",
+  );
+  expect(
+    f.state.calls.find((c) => c.method === "session-context-budget.update")
+      ?.params,
+  ).toMatchObject({ requestedTokens: 192 * 1024 });
+  await page.keyboard.press("Escape");
+  await capacity.click();
+  await expect(field).toHaveValue("192");
+  await expect(details).not.toContainText(/预留|刷新/);
   expect(f.messages()).toHaveLength(0);
 });
 
@@ -771,7 +798,7 @@ test("输入环以同一次请求的实际输入替代估算，草稿不计入�
     name: "上下文容量",
     exact: true,
   });
-  await expect(capacity).toHaveAttribute("aria-description", /估算.*256K/);
+  await expect(capacity).toHaveAttribute("aria-description", /已用约.*256K/);
   await f.input.fill("尚未发送的草稿");
   await capacity.click();
   await expect(page.locator(".composer-capacity-estimate")).toBeVisible();
@@ -798,11 +825,11 @@ test("输入环以同一次请求的实际输入替代估算，草稿不计入�
   }, model);
   await expect(capacity).toHaveAttribute(
     "aria-description",
-    /实际输入 180K \/ 256K.*70%/,
+    /已用 180K，共 256K，占 70%/,
   );
   await expect(page.locator(".composer-capacity-estimate")).toHaveCount(0);
-  await expect(page.locator(".composer-capacity-measured")).toContainText(
-    "最近请求实际输入",
+  await expect(page.locator(".composer-capacity-details")).not.toContainText(
+    /共享上限|最近请求|下次请求|当前模型上限|未声明|\d{1,2}:\d{2}/,
   );
   await settleTransitions(page);
   await page.screenshot({ path: info.outputPath("capacity-actual.png") });
@@ -811,7 +838,7 @@ test("输入环以同一次请求的实际输入替代估算，草稿不计入�
   await f.input.fill("新草稿".repeat(500));
   await expect(capacity).toHaveAttribute(
     "aria-description",
-    /实际输入 180K \/ 256K.*70%/,
+    /已用 180K，共 256K，占 70%/,
   );
   expect(
     f.state.calls.filter((c) => c.method === "session-context-budget.read"),
@@ -868,14 +895,14 @@ test("用量沿现有事件流更新；容量可调、可恢复自动，回车�
   await f.input.fill("TEST 主输入草稿保持，容量操作不发送消息");
   await capacity.click();
   const value = page.getByRole("spinbutton", {
-    name: "最大上下文 K",
+    name: "最大容量 K",
     exact: true,
   });
   await expect(value).toBeEnabled();
   await expect(value).toHaveValue("256");
   await value.fill("99999");
   await expect(page.locator(".composer-capacity-hint")).toContainText(
-    "请输入有效数值",
+    "最多可设为 256K",
   );
   await expect(
     page.getByRole("button", { name: "应用", exact: true }),
@@ -951,13 +978,13 @@ test("容量写入回执未知时停止重放；重新读取确认实际值并�
   await f.input.fill("TEST 容量写入结果未知也保留正文");
   await page.getByRole("button", { name: "上下文容量", exact: true }).click();
   const value = page.getByRole("spinbutton", {
-    name: "最大上下文 K",
+    name: "最大容量 K",
     exact: true,
   });
   await expect(value).toBeEnabled();
   await value.fill("99999");
   await expect(page.locator(".composer-capacity-hint")).toContainText(
-    "请输入有效数值",
+    "最多可设为 256K",
   );
   await expect(
     page.getByRole("button", { name: "应用", exact: true }),
@@ -971,7 +998,7 @@ test("容量写入回执未知时停止重放；重新读取确认实际值并�
     f.state.calls.filter((c) => c.method === "session-context-budget.update"),
   ).toHaveLength(1);
   await expect(value).toBeDisabled();
-  await page.getByRole("button", { name: "重新读取", exact: true }).click();
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
   await expect(value).toBeEnabled();
   await expect(value).toHaveValue("128");
   await expect(

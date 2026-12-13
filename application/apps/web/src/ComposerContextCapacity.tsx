@@ -114,7 +114,7 @@ export function ComposerContextCapacity({
           value.scope.projectId !== scope.projectId ||
           value.scope.conversationId !== scope.conversationId
         )
-          throw new Error("上下文容量的会话范围不匹配。");
+          throw new Error("对话已切换，请重新查看容量。");
         composerPopoverCache.set(cacheKey, value);
         setState({ key: expected, value, loading: false });
         setWriteFailure(undefined);
@@ -169,11 +169,7 @@ export function ComposerContextCapacity({
   const ratio = capacity.inputRatio;
   const percent = ratio === null ? null : Math.round(ratio * 100);
   const estimated = usage?.accuracy !== "exact";
-  const measurementLabel = usage?.providerReported
-    ? "最近请求实际输入"
-    : estimated
-      ? "最近请求输入估算"
-      : "最近请求输入计数";
+  const hasReserve = capacity.reservedRatio > 0;
   const editKey = JSON.stringify([key, actual?.revision, actual?.model]);
   const draft =
     edit?.key === editKey
@@ -250,12 +246,13 @@ export function ComposerContextCapacity({
         result.scope.projectId !== scope.projectId ||
         result.scope.conversationId !== scope.conversationId
       )
-        throw new Error("容量写入回执的会话范围不匹配。");
+        throw new Error("对话已切换，请重新查看容量。");
       if (
-        result.outputTokens !== actual.outputTokens ||
+        contextCapacityPresentation(result, null).reservedTokens !==
+          capacity.reservedTokens ||
         (requested !== null && result.inputTokens !== requested)
       )
-        throw new Error("模型容量或预留已变化，请重新读取确认实际设置。");
+        throw new Error("可用容量有变化，请刷新后再确认。");
       composerPopoverCache.set(cacheKey, result);
       setState({ key: expected, value: result, loading: false });
       setEdit(undefined);
@@ -267,7 +264,7 @@ export function ComposerContextCapacity({
           message:
             error instanceof Error
               ? error.message
-              : "容量保存结果未确认，请重新读取。",
+              : "暂时无法确认是否保存成功，请刷新查看。",
         });
     } finally {
       writing.current = false;
@@ -277,18 +274,11 @@ export function ComposerContextCapacity({
   if (!scope) return null;
   const description =
     usage && inputTokens
-      ? measurementLabel +
-        " " +
-        formatContextCapacity(usage.inputTokens) +
-        " / " +
-        amount +
-        " 总容量，占用 " +
-        percent +
-        "%" +
-        (actual?.outputTokens
-          ? "，回答预留 " + formatContextCapacity(actual.outputTokens)
+      ? `已用${estimated ? "约" : ""} ${formatContextCapacity(usage.inputTokens)}，共 ${amount}，占 ${percent}%` +
+        (hasReserve
+          ? `，回复预留 ${formatContextCapacity(capacity.reservedTokens)}`
           : "")
-      : "查看并调整当前上下文容量";
+      : "查看上下文容量";
   return (
     <ComposerOptions
       label="上下文容量"
@@ -309,7 +299,7 @@ export function ComposerContextCapacity({
         >
           <g transform="rotate(-90 10 10)">
             <circle className="capacity-ring-track" cx="10" cy="10" r="7.5" />
-            {capacity.reservedRatio > 0 && (
+            {hasReserve && (
               <circle
                 className="capacity-ring-reserved"
                 cx="10"
@@ -350,10 +340,10 @@ export function ComposerContextCapacity({
           }}
         >
           <div className="composer-capacity-heading">
-            <span>上下文</span>
+            <span>上下文{!online && actual ? " · 离线" : ""}</span>
             <span className="composer-capacity-percent">
               {percent === null
-                ? "暂无数据"
+                ? "暂无用量"
                 : (estimated ? "≈ " : "") + percent + "%"}
             </span>
           </div>
@@ -375,10 +365,10 @@ export function ComposerContextCapacity({
             aria-valuenow={
               percent === null ? undefined : Math.min(percent, 100)
             }
-            aria-valuetext={usage ? description : "当前模型暂无输入用量"}
+            aria-valuetext={usage ? description : "暂无用量"}
             data-pressure={capacity.overflowTokens > 0 ? "over" : undefined}
           >
-            {capacity.reservedRatio > 0 && (
+            {hasReserve && (
               <span
                 className="capacity-bar-reserved"
                 style={{ width: capacity.reservedRatio * 100 + "%" }}
@@ -394,40 +384,31 @@ export function ComposerContextCapacity({
               }}
             />
           </div>
-          <div className="composer-capacity-legend">
-            <span>
-              <i className="capacity-key-reserved" />
-              预留{" "}
-              {actual?.outputTokens
-                ? formatContextCapacity(actual.outputTokens)
-                : "未声明"}
-            </span>
-            <span>
-              <i className="capacity-key-used" />
-              已用
-            </span>
-            <span>
-              <i className="capacity-key-free" />
-              剩余{" "}
-              {capacity.remainingTokens === null
-                ? "—"
-                : formatContextCapacity(capacity.remainingTokens)}
-            </span>
-          </div>
-          <p className="composer-capacity-measured">
-            {usage
-              ? (!online ? "离线 · " : "") +
-                measurementLabel +
-                " · " +
-                new Date(usage.measuredAt).toLocaleTimeString("zh-CN", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })
-              : "发送请求后显示输入用量"}
-          </p>
+          {(hasReserve || usage) && (
+            <div className="composer-capacity-legend">
+              {hasReserve && (
+                <span>
+                  <i className="capacity-key-reserved" />
+                  回复预留 {formatContextCapacity(capacity.reservedTokens)}
+                </span>
+              )}
+              {usage && (
+                <span>
+                  <i className="capacity-key-used" />
+                  已用
+                </span>
+              )}
+              {capacity.remainingTokens !== null && (
+                <span>
+                  <i className="capacity-key-free" />
+                  剩余 {formatContextCapacity(capacity.remainingTokens)}
+                </span>
+              )}
+            </div>
+          )}
           {capacity.overflowTokens > 0 && (
             <p className="composer-capacity-overflow">
-              最近输入超出可用空间{" "}
+              上次输入超出可用容量{" "}
               {formatContextCapacity(capacity.overflowTokens)}
             </p>
           )}
@@ -437,7 +418,7 @@ export function ComposerContextCapacity({
               aria-busy={loading || saving}
             >
               <div className="composer-capacity-setting-title">
-                <label htmlFor={valueId}>最大上下文</label>
+                <label htmlFor={valueId}>最大容量</label>
                 <Button
                   variant="ghost"
                   size="xs"
@@ -458,7 +439,9 @@ export function ComposerContextCapacity({
               <div className="composer-capacity-input-row">
                 <Slider
                   unstyled
-                  aria-label="最大上下文滑块"
+                  aria-label="最大容量滑块"
+                  aria-valuetext={`${rangeValue}K`}
+                  title={`最多 ${formatContextCapacity(maxTokens)}`}
                   min={rangeMin}
                   max={Math.max(1, rangeMax)}
                   value={rangeValue}
@@ -474,7 +457,7 @@ export function ComposerContextCapacity({
                   <Input
                     unstyled
                     id={valueId}
-                    aria-label="最大上下文 K"
+                    aria-label="最大容量 K"
                     type="number"
                     inputMode="decimal"
                     min={(capacity.reservedTokens + 1) / 1024}
@@ -486,36 +469,6 @@ export function ComposerContextCapacity({
                   />
                   <span>K</span>
                 </span>
-              </div>
-              <p className="composer-capacity-limit">
-                当前模型上限 {formatContextCapacity(maxTokens)}
-                {actual.windowTokens && actual.windowTokens !== maxTokens
-                  ? ` · 总容量 ${formatContextCapacity(actual.windowTokens)}`
-                  : ""}
-              </p>
-              {!draft.automatic && !valid && !(blocked || state.error) && (
-                <p className="composer-capacity-hint" aria-live="polite">
-                  请输入有效数值：需高于保留长度（
-                  {formatContextCapacity(capacity.reservedTokens)}）且不超过{" "}
-                  {formatContextCapacity(
-                    Math.min(
-                      maxTokens,
-                      capacity.reservedTokens +
-                        (actual?.physicalInputTokens ?? maxTokens),
-                    ),
-                  )}
-                  。
-                </p>
-              )}
-              {(blocked || state.error) && (
-                <p className="composer-capacity-error" role="alert">
-                  {blocked ? writeFailure.message : state.error}
-                </p>
-              )}
-              <div className="composer-capacity-footer">
-                <span title="同一共享上下文内的对话共用此上限；正在发出的请求不会被打断。">
-                  共享上限 · 下次请求生效
-                </span>
                 {blocked || state.error ? (
                   <Button
                     variant="link"
@@ -523,7 +476,7 @@ export function ComposerContextCapacity({
                     onClick={refresh}
                     disabled={!online || saving}
                   >
-                    重新读取
+                    刷新
                   </Button>
                 ) : actual.canUpdate ? (
                   <Button
@@ -536,26 +489,40 @@ export function ComposerContextCapacity({
                     {saving ? "应用中…" : "应用"}
                   </Button>
                 ) : (
-                  <span>只读</span>
+                  <span className="composer-capacity-readonly">只读</span>
                 )}
               </div>
+              {!draft.automatic && !valid && !(blocked || state.error) && (
+                <p className="composer-capacity-hint" aria-live="polite">
+                  {requested !== null && requested > 0
+                    ? `最多可设为 ${formatContextCapacity(maxTokens)}。`
+                    : hasReserve
+                      ? `容量需大于回复预留的 ${formatContextCapacity(capacity.reservedTokens)}。`
+                      : "请输入大于 0 的容量。"}
+                </p>
+              )}
+              {(blocked || state.error) && (
+                <p className="composer-capacity-error" role="alert">
+                  {blocked ? writeFailure.message : state.error}
+                </p>
+              )}
             </section>
           )}
           {actual?.source === "not_started" && (
-            <p>首次发送后可调整当前上下文容量。</p>
+            <p>发送第一条消息后即可调整容量。</p>
           )}
           {!actual && (
             <p>
               {!online
                 ? "连接后可查看容量。"
                 : state.key === key && state.error
-                  ? "容量暂时无法读取。"
-                  : "正在读取当前上下文…"}
+                  ? "暂时无法查看容量。"
+                  : "正在加载…"}
             </p>
           )}
           {!actual && state.key === key && state.error && online && (
             <Button variant="link" className="text-button" onClick={refresh}>
-              重新读取
+              刷新
             </Button>
           )}
         </div>

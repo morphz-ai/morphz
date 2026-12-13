@@ -1004,9 +1004,18 @@ interface ContextTokenBudget {
   capacity_source: string
 }
 
+function budgetCapacity(budget: ContextTokenBudget | null, used: number | null = null) {
+  return contextCapacityPresentation({
+    inputTokens: budget?.effective_hard_token_limit ?? null,
+    physicalInputTokens: budget?.physical_prompt_token_limit ?? null,
+    windowTokens: budget?.physical_context_window_tokens ?? null,
+    outputTokens: budget?.max_output_tokens ?? null,
+  }, used)
+}
+
 function contextBudgetK(budget: ContextTokenBudget): string {
   return budget.requested_hard_token_limit == null ? ''
-    : String((budget.requested_hard_token_limit + (budget.max_output_tokens ?? 0)) / 1024)
+    : String((budget.requested_hard_token_limit + budgetCapacity(budget).reservedTokens) / 1024)
 }
 
 interface ContextCapabilityBinding {
@@ -6010,12 +6019,7 @@ export default function App() {
   const recentInput = selectedBudget ? latestContextUsage([...initialUsages, ...liveUsages], {
     contextId: selectedContextId, sessionId: selectedSessionId, model: selectedBudget.model,
   }) : null
-  const capacity = contextCapacityPresentation({
-    inputTokens: selectedBudget?.effective_hard_token_limit ?? null,
-    physicalInputTokens: selectedBudget?.physical_prompt_token_limit ?? null,
-    windowTokens: selectedBudget?.physical_context_window_tokens ?? null,
-    outputTokens: selectedBudget?.max_output_tokens ?? null,
-  }, recentInput?.inputTokens ?? null)
+  const capacity = budgetCapacity(selectedBudget, recentInput?.inputTokens ?? null)
   const capacityLabel = capacity.totalTokens ? formatContextCapacity(capacity.totalTokens) : '—'
   const recentLabel = recentInput
     ? (recentInput.accuracy === 'exact' ? '' : '≈ ') + formatContextCapacity(recentInput.inputTokens)
@@ -8700,8 +8704,8 @@ export default function App() {
     && !hasConnectedUserExecutionTarget
   const contextBudgetModelLabel = resolveSelectedModelOption(
     modelOptions,
-    contextTokenBudget?.model,
-  )?.label ?? t('model.unavailable')
+    selectedBudget?.model,
+  )?.label
   const cognitiveCoordinationHealthyPeers = cognitiveCoordinationStatus?.peers.filter(peer => peer.healthy).length ?? 0
   const cognitiveCoordinationHasFailedPeers = cognitiveCoordinationStatus?.peers.some(peer => !peer.healthy) ?? false
   const cognitiveCoordinationNetworkAvailable = cognitiveCoordination?.feature?.available
@@ -10930,13 +10934,19 @@ export default function App() {
                     onToggle={event => setContextTokenBudgetOpen(event.currentTarget.matches(':popover-open'))}
                   >
                     <header>
-                      <span>
-                        <small>{t('contextBudget.eyebrow').toUpperCase()}</small>
-                        <strong>{t('contextBudget.title')}</strong>
-                      </span>
-                      <em>{shortId(selectedSessionId || selectedBudget.context_id, 22)}</em>
+                      <strong>{t('contextBudget.title')}</strong>
+                      {contextBudgetModelLabel && <em>{contextBudgetModelLabel}</em>}
                     </header>
-                    <p>{t('contextBudget.description')}</p>
+                    <div className="context-budget-metrics">
+                      <span><small>{t('contextBudget.used')}</small><strong>{recentLabel}</strong></span>
+                      <span><small>{t('contextBudget.remaining')}</small><strong>
+                        {capacity.remainingTokens === null ? '—' : formatContextCapacity(capacity.remainingTokens)}
+                      </strong></span>
+                      {capacity.reservedRatio > 0 && (
+                        <span><small>{t('contextBudget.reserve')}</small><strong>{formatContextCapacity(capacity.reservedTokens)}</strong></span>
+                      )}
+                      <span><small>{t('contextBudget.effective')}</small><strong>{capacityLabel}</strong></span>
+                    </div>
                     <div className="context-budget-mode">
                       <button
                         className={contextTokenBudgetDraft.trim() === '' ? 'is-selected' : ''}
@@ -10965,36 +10975,29 @@ export default function App() {
                       value={contextTokenBudgetSliderValue}
                       onChange={event => setContextTokenBudgetDraft(event.target.value)}
                     />
-                    <label className="context-budget-exact">
-                      <span>{t('contextBudget.requested')}</span>
-                      <input
-                        inputMode="decimal"
-                        min={(capacity.reservedTokens + 1) / 1024}
-                        max={contextTokenBudgetSliderMax}
-                        step="any"
-                        placeholder={t('contextBudget.autoPlaceholder', { capacity: capacityLabel })}
-                        type="number"
-                        value={contextTokenBudgetDraft}
-                        onChange={event => setContextTokenBudgetDraft(event.target.value)}
-                      />
-                    </label>
-                    <div className="context-budget-metrics">
-                      <span><small>{t('contextBudget.effective')}</small><strong>{capacityLabel}</strong></span>
-                      <span><small>{t('contextBudget.physical')}</small><strong>{formatContextCapacity(capacity.maxTotalTokens!)}</strong></span>
-                      <span><small>{t('contextBudget.recent')}</small><strong>{recentLabel}</strong></span>
-                      <span><small>{t('contextBudget.reserve')}</small><strong>{selectedBudget.max_output_tokens ? formatContextCapacity(capacity.reservedTokens) : '—'}</strong></span>
-                    </div>
-                    <div className="context-budget-source">
-                      <span>{selectedBudget.provider ?? t('runtime.providerUnknown')} · {contextBudgetModelLabel}</span>
-                      <code>{selectedBudget.capacity_source}</code>
-                    </div>
                     {!contextTokenBudgetDraftValid && (
-                      <p className="context-budget-validation">{t('contextBudget.invalid', {
-                        reserve: formatContextCapacity(capacity.reservedTokens), maximum: formatContextCapacity(capacity.maxTotalTokens!),
-                      })}</p>
+                      <p className="context-budget-validation" role="alert">
+                        {parsedContextTokenBudgetDraft !== null && parsedContextTokenBudgetDraft > 0
+                          ? t('contextBudget.tooLarge', { maximum: formatContextCapacity(capacity.maxTotalTokens!) })
+                          : capacity.reservedTokens > 0
+                            ? t('contextBudget.tooSmall', { reserve: formatContextCapacity(capacity.reservedTokens) })
+                            : t('contextBudget.positive')}
+                      </p>
                     )}
                     <footer>
-                      <small>{t('contextBudget.nextEvaluation')}</small>
+                      <label className="context-budget-exact">
+                        <span>{t('contextBudget.requested')}</span>
+                        <input
+                          inputMode="decimal"
+                          min={(capacity.reservedTokens + 1) / 1024}
+                          max={contextTokenBudgetSliderMax}
+                          step="any"
+                          placeholder={t('contextBudget.autoPlaceholder', { capacity: capacityLabel })}
+                          type="number"
+                          value={contextTokenBudgetDraft}
+                          onChange={event => setContextTokenBudgetDraft(event.target.value)}
+                        />
+                      </label>
                       <button
                         type="button"
                         disabled={!contextTokenBudgetChanged || changingContextTokenBudget}
@@ -11053,8 +11056,7 @@ export default function App() {
             <div className="composer-telemetry" aria-label={t('nav.runtime')}>
               <span
                 className={`token-usage pressure-${capacity.overflowTokens > 0 ? 'critical' : 'normal'}`}
-                title={t(recentInput?.providerReported ? 'model.actualInput' : !recentInput
-                  ? 'model.unknownInput' : recentInput.accuracy === 'exact' ? 'model.countedInput' : 'model.estimatedInput',
+                title={t(recentInput ? 'model.inputUsage' : 'model.unknownInput',
                   { used: recentLabel, limit: capacityLabel })}
               >
                 {recentLabel} / {capacityLabel}

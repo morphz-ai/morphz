@@ -14932,8 +14932,7 @@ button.needs-input::before,
   margin-top: 12px;
 }
 .composer-capacity-setting-title,
-.composer-capacity-input-row,
-.composer-capacity-footer {
+.composer-capacity-input-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -15047,17 +15046,12 @@ button.needs-input::before,
   outline: none;
   box-shadow: none;
 }
-.composer-capacity-details .composer-capacity-limit,
-.composer-capacity-details .composer-capacity-measured {
-  font-size: 11px;
+.composer-capacity-input-row > button,
+.composer-capacity-readonly {
+  flex-shrink: 0;
+}
+.composer-capacity-readonly {
   color: var(--muted);
-}
-.composer-capacity-footer {
-  margin-top: 12px;
-  min-height: 30px;
-}
-.composer-capacity-footer > span {
-  color: var(--studio-muted);
   font-size: 11px;
 }
 .composer-capacity-details .composer-capacity-error {

@@ -135,3 +135,20 @@ test('Total capacity is displayed in binary K. The input ceiling deducts the all
     assert.equal(saved.remainingTokens, 131072 - (reserve ?? 0))
   }
 })
+
+test('An output cap without a shared window does not change the input limit when reopening or saving', () => {
+  const budget = {
+    windowTokens: null,
+    physicalInputTokens: 1048576,
+    inputTokens: 1048576,
+    outputTokens: 65536,
+  }
+  const full = contextCapacityPresentation(budget, 169651)
+  assert.equal(full.totalTokens, 1048576)
+  assert.equal(full.reservedRatio, 0)
+  const requested = requestedInputTokens('256', full.reservedTokens)
+  assert.equal(requested, 262144)
+  const saved = contextCapacityPresentation({ ...budget, inputTokens: requested }, 169651)
+  assert.equal(formatContextCapacity(saved.totalTokens!), '256K')
+  assert.equal(formatContextCapacity(saved.remainingTokens!), '90.3K')
+})

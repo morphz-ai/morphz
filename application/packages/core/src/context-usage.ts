@@ -27,8 +27,9 @@ export function formatContextCapacity(tokens: number) {
   return `${kilo.format(value)}K`;
 }
 
-/** Presentation adds the declared answer reservation to the input budget.
- * Runtime's stored Context ceiling remains an input-token limit. */
+/** Runtime stores an input limit. Only restore an output allowance when
+ * it actually accounts for the gap between the window and the physical
+ * input ceiling. A separate output limit need not consume any input. */
 export function contextCapacityPresentation(
   budget: {
     inputTokens: number | null;
@@ -38,7 +39,13 @@ export function contextCapacityPresentation(
   },
   usedTokens: number | null,
 ) {
-  const reservedTokens = budget.outputTokens ?? 0;
+  const reservedTokens =
+    budget.windowTokens !== null &&
+    budget.physicalInputTokens !== null &&
+    budget.outputTokens !== null &&
+    budget.windowTokens - budget.physicalInputTokens === budget.outputTokens
+      ? budget.outputTokens
+      : 0;
   const totalTokens =
     budget.inputTokens === null ? null : budget.inputTokens + reservedTokens;
   const maxTotalTokens =
