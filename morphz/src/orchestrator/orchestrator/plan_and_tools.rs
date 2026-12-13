@@ -3128,6 +3128,7 @@ impl Orchestrator {
                                                                             attachment_event_store.as_ref(),
                                                                             &context_id,
                                                                             Some(&session_id),
+                                                                            output_principal_id.as_deref(),
                                                                             &args.path,
                                                                         )
                                                                         .await?;

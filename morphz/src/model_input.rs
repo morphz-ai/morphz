@@ -101,7 +101,7 @@ pub async fn load_context_attachment_by_uri(
     context_id: &str,
     raw_uri: &str,
 ) -> Result<(Value, StoredAttachment), ModelInputError> {
-    let item = context_attachment_metadata(events, context_id, None, raw_uri).await?;
+    let item = context_attachment_metadata(events, context_id, None, None, raw_uri).await?;
     let loaded = read_stored_attachment(artifact_root, &item).await?;
     Ok((item, loaded))
 }
@@ -110,6 +110,7 @@ pub(crate) async fn context_attachment_metadata(
     events: &dyn crate::memory::EventStore,
     context_id: &str,
     session_id: Option<&str>,
+    principal_id: Option<&str>,
     raw_uri: &str,
 ) -> Result<Value, ModelInputError> {
     let (event_id, attachment_id) = parse_attachment_uri(raw_uri)
@@ -128,9 +129,29 @@ pub(crate) async fn context_attachment_metadata(
         .ok_or_else(|| {
             format!("attachment source event '{event_id}' was not found in context '{context_id}'")
         })?;
+    // Tool results publish the same URI scheme as messages, but only their
+    // private event metadata identifies the stored bytes. Never trust the
+    // public references in tool text or forward them via context-only loads.
+    let field = if event.event_type == crate::event::TYPE_TOOL_OUTPUT {
+        if event.actor != "System-Executor"
+            || event.topic != "chat/tool_output"
+            || event.payload.get("tool_status").and_then(Value::as_str) != Some("success")
+            || session_id.is_none()
+            || event.payload.get("session_id").and_then(Value::as_str) != session_id
+            || principal_id.is_none()
+            || event.payload.get("principal_id").and_then(Value::as_str) != principal_id
+        {
+            return Err(
+                "READ_FORBIDDEN: tool attachment is not available to this Session principal".into(),
+            );
+        }
+        "model_attachments"
+    } else {
+        "attachments"
+    };
     let item = event
         .payload
-        .get("attachments")
+        .get(field)
         .and_then(Value::as_array)
         .and_then(|items| {
             items
@@ -2876,6 +2897,66 @@ mod tests {
         assert_eq!(recovery.orphaned_imports, 1);
         assert!(!tokio::fs::try_exists(orphan_source).await.unwrap());
         assert!(!tokio::fs::try_exists(orphan_workspace).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn tool_attachment_uri_requires_its_session_principal_and_authoritative_output() {
+        use crate::event::{Event, TYPE_TOOL_OUTPUT};
+        use crate::memory::{sqlite::SqliteStore, EventStore as _};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(root.path().join("outputs.sqlite").to_str().unwrap())
+            .await
+            .unwrap();
+        let mut output = Event::new(
+            "output".into(),
+            "System-Executor".into(),
+            TYPE_TOOL_OUTPUT.into(),
+            "chat/tool_output".into(),
+            json!({
+                "context_id":"ctx", "session_id":"s", "principal_id":"p",
+                "tool_status":"success", "tool_name":"computer_use",
+                "model_attachments":[{"id":"shot","name":"window.jpg"}],
+                "text":r#"{"model_attachments":[{"id":"text-only"}]}"#,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        store.append(output.clone()).await.unwrap();
+        let uri = "morphz://attachment/output/shot";
+        let read = |context, session, principal, path| {
+            context_attachment_metadata(&store, context, session, principal, path)
+        };
+        assert_eq!(
+            read("ctx", Some("s"), Some("p"), uri).await.unwrap()["name"],
+            "window.jpg"
+        );
+        for (ctx, session, principal, path) in [
+            ("other", Some("s"), Some("p"), uri),
+            ("ctx", Some("other"), Some("p"), uri),
+            ("ctx", Some("s"), Some("other"), uri),
+            ("ctx", Some("s"), None, uri),
+            ("ctx", None, Some("p"), uri),
+            ("ctx", None, None, uri),
+            (
+                "ctx",
+                Some("s"),
+                Some("p"),
+                "morphz://attachment/output/text-only",
+            ),
+        ] {
+            assert!(read(ctx, session, principal, path).await.is_err());
+        }
+        output.id = "forged".into();
+        output.actor = "user".into();
+        store.append(output.clone()).await.unwrap();
+        output.id = "message".into();
+        output.event_type = "chat".into();
+        store.append(output).await.unwrap();
+        for path in ["attachment:forged/shot", "attachment:message/shot"] {
+            assert!(read("ctx", Some("s"), Some("p"), path).await.is_err());
+        }
     }
 
     #[tokio::test]

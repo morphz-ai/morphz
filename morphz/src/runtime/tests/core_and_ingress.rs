@@ -3060,6 +3060,7 @@ async fn native_attachment_read_uses_one_runtime_job_and_delivers_real_pixels_to
         runtime.inner.store.as_ref(),
         &runtime.identity().context_id,
         Some("different-session"),
+        None,
         &uri
     )
     .await

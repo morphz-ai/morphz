@@ -168,6 +168,7 @@ impl ExecutionTargetDispatcher {
                 events.as_ref(),
                 &job.context_id,
                 Some(&job.session_id),
+                job.initiating_principal_id.as_deref(),
                 &args.path,
             )
             .await?;

@@ -1,7 +1,20 @@
 //! End-to-end approval ordering with only the model and native Mac driver replaced.
 use super::*;
+use base64::Engine as _;
 
-struct Navigate(AtomicU64);
+#[derive(Default)]
+struct Navigate {
+    step: AtomicU64,
+    first_screenshot: std::sync::OnceLock<String>,
+}
+
+fn fixture_jpeg() -> String {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([91, 91, 91])))
+        .write_to(&mut bytes, image::ImageFormat::Jpeg)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+}
 
 #[async_trait::async_trait]
 impl Client for Navigate {
@@ -10,20 +23,23 @@ impl Client for Navigate {
         messages: Vec<Message>,
         _: Vec<ToolDefinition>,
     ) -> Result<Response, RuntimeError> {
-        let i = self.0.fetch_add(1, Ordering::SeqCst);
+        let i = self.step.fetch_add(1, Ordering::SeqCst);
         let window = if i < 4 {
             "52-400-123-456"
         } else {
             "77-400-123-456"
         };
-        let frame = || -> Result<String, RuntimeError> {
-            let content = messages
+        let result = || -> Result<&str, RuntimeError> {
+            Ok(messages
                 .iter()
                 .rev()
                 .find(|m| m.role == "tool")
                 .ok_or("no tool result")?
                 .content
-                .as_str();
+                .as_str())
+        };
+        let frame = || -> Result<String, RuntimeError> {
+            let content = result()?;
             let value = content
                 .split_once("frame")
                 .ok_or_else(|| format!("missing test frame: {content}"))?
@@ -38,11 +54,43 @@ impl Client for Navigate {
             0 => {
                 json!({"action":"observe","window":window,"access":"control","justification":"Browse this test application"})
             }
-            1 => json!({"action":"focus","window":window,"frame":frame()?}),
+            1 => {
+                let uri = result()?
+                    .split_once(crate::model_input::ATTACHMENT_URI_PREFIX)
+                    .ok_or("missing screenshot URI")?
+                    .1
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || "-_./".contains(c)))
+                    .next()
+                    .unwrap();
+                self.first_screenshot
+                    .set(format!(
+                        "{}{uri}",
+                        crate::model_input::ATTACHMENT_URI_PREFIX
+                    ))
+                    .unwrap();
+                json!({"action":"focus","window":window,"frame":frame()?})
+            }
             2 | 4 => json!({"action":"observe","window":window}),
             3 => json!({"action":"click","window":window,"frame":frame()?,"x":0.3,"y":0.5}),
             5 => json!({"action":"press","window":window,"frame":frame()?,"element":"0.1"}),
-            6 => return Ok(text_response("navigation-complete")),
+            6 => json!({"action":"release","window":"52-400-123-456"}),
+            // A crop distinguishes the new read result from the old full-frame image.
+            7 => {
+                json!({"path":self.first_screenshot.get().unwrap(),"view":"image","select":{"crop":[1,1,3,2]}})
+            }
+            8 => {
+                let image = messages
+                    .iter()
+                    .filter_map(crate::llm::model_attachments)
+                    .flatten()
+                    .find(|a| a.name == "image-preview.png")
+                    .ok_or("re-reading the released window did not return pixels")?;
+                let png = base64::engine::general_purpose::STANDARD.decode(image.data_base64)?;
+                let crop = image::load_from_memory(&png)?.to_rgb8();
+                assert_eq!(crop.dimensions(), (3, 2));
+                assert_eq!(crop.get_pixel(1, 1).0, [91, 91, 91]);
+                return Ok(text_response("navigation-complete"));
+            }
             _ => return Err("extra model evaluation".into()),
         };
         Ok(Response {
@@ -50,7 +98,7 @@ impl Client for Navigate {
             tool_calls: vec![ToolCallRepr {
                 id: format!("navigate-{i}"),
                 r#type: "function".into(),
-                func_name: "computer_use".into(),
+                func_name: if i == 7 { "read" } else { "computer_use" }.into(),
                 arguments: args.to_string(),
             }],
         })
@@ -58,7 +106,7 @@ impl Client for Navigate {
 }
 
 #[tokio::test]
-async fn computer_use_six_jobs_share_one_auto_review_or_none_with_full_access() {
+async fn computer_use_shares_one_auto_review_and_can_read_screenshot_after_release() {
     for (mode, count) in [
         (PermissionMode::AutoReview, 1),
         (PermissionMode::FullAccess, 0),
@@ -73,9 +121,11 @@ async fn computer_use_six_jobs_share_one_auto_review_or_none_with_full_access() 
             calls: AtomicU64::new(0),
         });
         let mut config = AppConfig::default();
+        let artifacts = tempfile::tempdir().unwrap();
+        config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
         config.permissions.mode = mode;
         config.orchestrator.session_posture.enabled = false;
-        let runtime = MorphzRuntime::builder(config, Arc::new(Navigate(AtomicU64::new(0))))
+        let runtime = MorphzRuntime::builder(config, Arc::new(Navigate::default()))
             .database_path(db.path().to_string_lossy())
             .tool_policy(RuntimeToolPolicy {
                 context_only: false,
@@ -87,7 +137,7 @@ async fn computer_use_six_jobs_share_one_auto_review_or_none_with_full_access() 
             .unwrap();
         let driver = crate::computer_use::Computer::testing(|args| match args["action"].as_str() {
             Some("observe") => Ok(
-                json!({"source":{"window":args["window"],"app":"Fixture"},"local_revision":"1","jpeg":"YWJj","elements":[{"element":"0.1","role":"AXButton"}]}),
+                json!({"source":{"window":args["window"],"app":"Fixture"},"local_revision":"1","jpeg":fixture_jpeg(),"elements":[{"element":"0.1","role":"AXButton"}]}),
             ),
             Some("focus" | "click" | "press") => Ok(json!({"delivered":true})),
             _ => Err("unexpected fixture operation".into()),
@@ -163,7 +213,8 @@ async fn computer_use_six_jobs_share_one_auto_review_or_none_with_full_access() 
             .await
             .unwrap();
         assert_eq!(reply.payload["text"], "navigation-complete", "{jobs:?}");
-        assert_eq!(jobs.len(), 6);
+        assert_eq!(jobs.len(), 8);
+        assert_eq!(jobs.iter().filter(|job| job.tool_name == "read").count(), 1);
         assert!(
             jobs.iter()
                 .all(|job| job.status == crate::memory::ExecutionJobStatus::Succeeded),
