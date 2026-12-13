@@ -227,11 +227,22 @@ async fn snapshot_directory_is_stable_reusable_and_revocable() {
     );
     assert!(!serde_json::to_string(&m).unwrap().contains("secret-frame"));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cognitive_manifest_members")
-            .fetch_one(db.pool())
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM cognitive_manifest_members WHERE collection IN (0,1,2)"
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap(),
         5
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM cognitive_manifest_members WHERE collection=3"
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap(),
+        1
     );
     let other = Scope {
         principal_id: "other".into(),
@@ -483,7 +494,15 @@ fn cognitive_fork_delegate_contract_distinguishes_legacy_presence_from_defaults(
         "snapshot_id":"s","mind":{"base":"all"},"inbox":{"base":"only","include":[]}}});
     let fork = Fork::parse(&request).unwrap().unwrap();
     assert!(matches!(fork.execution, Execution::Sealed {}));
-    for bad in ["execution", "initial_context"] {
+    for bad in [
+        "execution",
+        "initial_context",
+        "model",
+        "reasoning_effort",
+        "mode",
+        "success_when",
+        "context_scope",
+    ] {
         let mut invalid = request.clone();
         invalid[bad] = json!(null);
         assert!(Fork::parse(&invalid).is_err());
@@ -625,6 +644,11 @@ async fn atomic_fork_rolls_back_last_write_and_replays_one_handoff() {
     let page = store.audit_cognitive_branch(owner, &audit).await.unwrap();
     assert_eq!(page.items[0]["entry"]["id"], "one");
     assert_eq!(page.items[0]["selected"], true);
+    audit.collection = AuditKind::Sources;
+    let sources = store.audit_cognitive_branch(owner, &audit).await.unwrap();
+    assert_eq!(sources.items[0]["entry"]["source"], "one");
+    assert_eq!(sources.items[0]["entry"]["frame"], "f");
+    assert_eq!(sources.items[0]["selected"], true);
     fresh.command = "b".repeat(64);
     assert!(store.commission_cognitive_branch(&fresh).await.is_err());
     assert_eq!(
@@ -1191,5 +1215,90 @@ async fn snapshot_detects_changed_observation_at_the_same_locator() -> Result<()
     assert!(request.state.frames[0].sources.is_empty());
     assert_eq!(request.observations.len(), 1);
     assert_eq!(request.observations[0].text, "constructed");
+    let committed = store.commission_cognitive_branch(&request).await?;
+    let mapping = store
+        .audit_cognitive_branch(
+            &request.pinned.owner,
+            &crate::memory::cognitive_branch::AuditRequest {
+                delegation_id: committed.receipt.delegation_id,
+                collection: crate::memory::cognitive_branch::AuditKind::Sources,
+                limit: 1,
+                cursor: None,
+            },
+        )
+        .await?;
+    assert_eq!(mapping.items[0]["entry"]["source"], "one");
+    assert_eq!(mapping.items[0]["selected"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn committed_fork_lost_wake_is_claimed_once_across_cold_workers() -> Result<(), DynError> {
+    use crate::memory::{NewThreadActivation, NewThreadSignal};
+    let (dir, store, engine) = fixture().await;
+    let req = branch_request(&store, &engine).await;
+    let h = store.commission_cognitive_branch(&req).await?;
+    let start = h.start.unwrap();
+    let ctx = h.receipt.context_id;
+    let sid = h.receipt.session_id;
+    // Simulate a crash between commit and EventBus wakeup. No subscribers.
+    store
+        .release_cognitive_snapshot(&req.pinned.owner, &req.plan.snapshot_id)
+        .await?;
+    store.pool().close().await;
+    drop(engine);
+    drop(store);
+    let path = dir.path().join("fork.db");
+    let a = Arc::new(SqliteStore::new(path.to_str().unwrap()).await?);
+    let b = Arc::new(SqliteStore::new(path.to_str().unwrap()).await?);
+    assert!(a.commission_cognitive_branch(&req).await?.start.is_none());
+    let original = a.get_thread_by_root(&start.id).await?.unwrap();
+    let msg = a.next_pending_thread_signal(&original.id).await?.unwrap();
+    assert_eq!(msg.event_id, start.id);
+    let signal = NewThreadSignal {
+        id: msg.id.clone(),
+        thread_id: original.id.clone(),
+        thread_generation: msg.thread_generation,
+        event_id: start.id.clone(),
+        principal_id: msg.principal_id.clone(),
+        sequence: msg.sequence,
+        kind: msg.kind.clone(),
+        parent_activation_id: None,
+    };
+    let activation = NewThreadActivation {
+        id: "fork_recover".into(),
+        agent_id: "agent".into(),
+        context_id: ctx.clone(),
+        session_id: sid,
+        initiating_principal_id: msg.principal_id,
+        trigger_event_id: start.id.clone(),
+        trigger_sequence: msg.sequence,
+        trigger_kind: msg.kind,
+        root_turn_id: start.id.clone(),
+        parent_activation_id: None,
+    };
+    let (left, right) = tokio::try_join!(
+        a.claim_thread_signal_batch(signal.clone(), activation.clone(), 32),
+        b.claim_thread_signal_batch(signal, activation, 32)
+    )?;
+    assert!(left.is_some() || right.is_some());
+    for claimed in [left, right].into_iter().flatten() {
+        assert_eq!(claimed.root_turn_id, start.id);
+        assert_eq!(claimed.id, "fork_recover");
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_activations WHERE context_id=$1")
+            .bind(&ctx)
+            .fetch_one(a.pool())
+            .await?,
+        1
+    );
+    assert!(b.next_pending_thread_signal(&original.id).await?.is_none());
+    let recovered = engine_for(&b);
+    assert_eq!(recovered.load_current_mind(&ctx, None).await?, req.state);
+    assert_eq!(
+        event_text(&recovered.find_event(&ctx, "fork_obs_1").await?.unwrap()),
+        "SECRET-one"
+    );
     Ok(())
 }

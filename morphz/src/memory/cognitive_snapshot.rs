@@ -71,6 +71,11 @@ impl Collection {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Member {
+    Source {
+        frame: String,
+        source: String,
+        source_kind: Collection,
+    },
     Frame {
         id: String,
         revision: u64,
@@ -109,6 +114,7 @@ pub struct Page {
 
 #[derive(Debug, Clone)]
 pub struct Prepared {
+    pub sources: Vec<Member>,
     pub capture: Capture,
     pub head: ContextStateHead,
     pub frames: Vec<Member>,
@@ -305,6 +311,9 @@ pub(crate) fn observation_version(
 
 fn identity(member: &Member) -> String {
     match member {
+        Member::Source { frame, source, .. } => {
+            crate::context_store::relation_logical_id(frame, "from", source)
+        }
         Member::Frame { id, .. } | Member::Observation { id, .. } => id.clone(),
         Member::Relation {
             from, relation, to, ..
@@ -592,7 +601,11 @@ macro_rules! backend {
                     WHERE digest=$1 ORDER BY owner LIMIT 1").bind(&digest).fetch_optional(&mut *tx).await?;
                 if shared.is_none() {
                     let mut budget=MAX_METADATA_BYTES;
-                    for (kind,members) in [&prepared.frames,&prepared.relations,&inbox].iter().enumerate() {
+                    // Stored once alongside the manifest. A source ID outside
+                    // this Session's authority never enters the audit index.
+                    let eligible=prepared.frames.iter().chain(inbox.iter()).map(identity).collect::<std::collections::HashSet<_>>();
+                    let sources=prepared.sources.iter().filter(|s|matches!(s,Member::Source{source,..} if eligible.contains(source))).cloned().collect::<Vec<_>>();
+                    for (kind,members) in [&prepared.frames,&prepared.relations,&inbox,&sources].iter().enumerate() {
                         for (offset,chunk) in members.chunks(64).enumerate(){
                             let mut batch=Vec::with_capacity(chunk.len());
                             for (pos,member) in chunk.iter().enumerate(){

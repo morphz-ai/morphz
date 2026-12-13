@@ -616,6 +616,9 @@ impl Fork {
         if !obj.contains_key("execution") && !obj.contains_key("initial_context") {
             return Ok(None);
         }
+        if obj.values().any(serde_json::Value::is_null) {
+            return Err("Omit unused cognitive delegation fields instead of passing null".into());
+        }
         if obj.keys().any(|key| {
             !matches!(
                 key.as_str(),

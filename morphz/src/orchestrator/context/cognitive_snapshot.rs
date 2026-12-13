@@ -118,7 +118,30 @@ impl ContextEngine {
             return Err("Cognitive snapshot exceeds member budget".into());
         }
         let (frames, relations) = Self::describe_mind(&state);
+        let ids = state
+            .frames
+            .iter()
+            .map(|f| f.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let mut sources = Vec::new();
+        for f in &state.frames {
+            for id in &f.sources {
+                if sources.len() >= MAX_MEMBERS {
+                    return Err("Snapshot exceeds source mapping budget".into());
+                }
+                sources.push(Member::Source {
+                    frame: f.id.clone(),
+                    source: id.clone(),
+                    source_kind: if ids.contains(id.as_str()) {
+                        crate::memory::cognitive_snapshot::Collection::Mind
+                    } else {
+                        crate::memory::cognitive_snapshot::Collection::Inbox
+                    },
+                });
+            }
+        }
         let prepared = Prepared {
+            sources,
             capture,
             head,
             frames,

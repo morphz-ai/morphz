@@ -134,7 +134,7 @@ impl Client for Probe {
                 2 => json!({"op":"compile"}),
                 3 => json!({"op":"test"}),
                 4 => json!({"op":"patch"}),
-                _ => return Ok(text_response(&format!("Patch: {source}"))),
+                _ => return Ok(text_response(format!("Patch: {source}"))),
             };
             return Ok(Response {
                 content: String::new(),
@@ -289,6 +289,7 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
             .await?;
         probe.project.set(handle).unwrap();
     }
+    let mut returns = runtime.subscribe("chat/tool_output", 64);
     session
         .send("PARENT-PRIVATE-TRIAL", "Test", Some("experiment".into()))
         .await?;
@@ -424,6 +425,38 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
             probe.requests.lock().unwrap().len()
         );
     }
+    // Observe publication and verify the durable receipt as well: neither
+    // a provider request nor an unrelated progress answer ends a delegation.
+    if !multi {
+        let mut returned = std::collections::BTreeMap::new();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while returned.len() < if independent { 2 } else { 4 } {
+                let e = returns.recv().await.unwrap();
+                if e.payload.get("subagent_session_id").is_none() {
+                    continue;
+                }
+                assert_eq!(e.payload["context_id"], ctx);
+                assert_eq!(e.payload["session_id"], session.id());
+                assert_eq!(e.payload["tool_status"], "success");
+                let id = e.payload["delegation_id"].as_str().unwrap().to_owned();
+                assert!(returned.insert(id, e).is_none());
+            }
+        })
+        .await?;
+        for d in runtime.list_delegations().await? {
+            let result = &returned[&d.id];
+            assert_eq!(d.result_event_id.as_ref(), Some(&result.id));
+            assert_eq!(result.payload["subagent_session_id"], d.child_session_id);
+            let text: serde_json::Value =
+                serde_json::from_str(result.payload["text"].as_str().unwrap())?;
+            assert_eq!(text["status"], "completed");
+            assert_eq!(text["result_event_id"], result.payload["source_event_id"]);
+            if independent {
+                assert!(text["result"].as_str().unwrap().contains("Patch:"))
+            }
+            assert!(!db.commit_delegation_result(&d.id, result).await?);
+        }
+    }
     if independent {
         let runs = probe.edits.lock().unwrap();
         assert_eq!(runs.len(), 2);
@@ -476,6 +509,32 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
     }
     if let Some(server) = server {
         server.abort();
+        use crate::memory::cognitive_branch::{AuditKind, AuditRequest};
+        let mut audited = std::collections::BTreeSet::new();
+        for child in runtime.list_delegations().await? {
+            let mut page = AuditRequest {
+                collection: AuditKind::Execution,
+                delegation_id: child.id,
+                limit: 1,
+                cursor: None,
+            };
+            for _ in 0..20 {
+                let batch = db.audit_cognitive_branch(&scope, &page).await?;
+                assert!(batch.items.len() <= 1);
+                for item in batch.items {
+                    let descriptor = &item["entry"];
+                    assert!(!descriptor.to_string().contains("PINNED-"));
+                    if let Some(value) = descriptor["payload_digest"].as_str() {
+                        assert!(audited.insert(value.to_string()));
+                    }
+                }
+                if batch.next_cursor.is_none() {
+                    break;
+                }
+                page.cursor = batch.next_cursor;
+            }
+        }
+        assert_eq!(audited.len(), 4);
         let events = runtime
             .query_events(crate::memory::QueryFilter {
                 topics: vec!["runtime/cognitive_send_intent".into()],
@@ -504,6 +563,7 @@ async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError
                 assert!(!text.contains(secret), "wire leaked {secret}");
             }
             let digest = crate::memory::cognitive_snapshot::hash(b"provider-payload-v1", body)?;
+            assert!(audited.contains(&digest));
             assert_eq!(
                 events
                     .iter()

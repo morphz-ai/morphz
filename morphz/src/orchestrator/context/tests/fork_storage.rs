@@ -469,7 +469,7 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
         .apply_context_transaction(
             "source",
             "pg-parent",
-            "(context-tx (base-version 0) (create f (fact frozen)))",
+            "(context-tx (base-version 0) (derive f (from pg-observation) (fact frozen)))",
         )
         .await?;
     let view = db
@@ -517,6 +517,29 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
     };
     let page = db.audit_cognitive_branch(owner, &query).await?;
     assert_eq!(page.items[0]["entry"]["id"], "pg-observation");
+    let mut sources = query.clone();
+    sources.collection = crate::memory::cognitive_branch::AuditKind::Sources;
+    let page = db.audit_cognitive_branch(owner, &sources).await?;
+    assert_eq!(page.items[0]["entry"]["source"], "pg-observation");
+    assert_eq!(page.items[0]["selected"], true);
+    let request_page = RecallSearchRequest {
+        context_id: a.receipt.context_id.clone(),
+        query: "quasar".into(),
+        start_time: None,
+        end_time: None,
+        limit: 1,
+        cursor: None,
+        view_manifest: None,
+    };
+    let hits = engine.search_recall(request_page.clone()).await?;
+    assert_eq!(hits.matches[0].document_id, "fork_obs_1");
+    let frames = engine
+        .search_recall(RecallSearchRequest {
+            query: "frozen".into(),
+            ..request_page
+        })
+        .await?;
+    assert_eq!(frames.matches[0].document_id, "f");
     assert_eq!(
         db.search_recall_documents(&a.receipt.context_id, "quasar", 1)
             .await?[0]
@@ -576,8 +599,10 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
         DelegatePlan, Execution, InitialContext, Patch, Selection,
     };
     let (dir, store, _) = fixture().await;
-    let mut config = OrchestratorConfig::default();
-    config.context_hard_token_limit = 1_048_576;
+    let config = OrchestratorConfig {
+        context_hard_token_limit: 1_048_576,
+        ..Default::default()
+    };
     let engine = ContextEngine::new(store.clone(), config)
         .with_context_store(store.clone())
         .with_session_store(store.clone())

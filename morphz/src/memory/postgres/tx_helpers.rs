@@ -409,6 +409,7 @@ pub(in crate::memory::postgres) async fn append_event_with_sequence_in_tx(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(sequence) = inserted_sequence {
+        crate::memory::cognitive_branch::postgres::execution_fact(tx, event).await?;
         project_session_timeline_in_tx(tx, event, sequence).await?;
         if let Some(context_id) = context_id {
             project_attention_acknowledgement_in_tx(

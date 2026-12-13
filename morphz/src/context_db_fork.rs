@@ -128,29 +128,6 @@ struct Checkpoint {
     local: Vec<ContextNodeRecord>,
 }
 
-fn decode_row(
-    id: String,
-    parent: Option<String>,
-    order: i64,
-    domain: String,
-    revision: i64,
-    body: String,
-    content: String,
-    subtree: String,
-) -> ContextDbResult<ContextNodeRecord> {
-    Ok(ContextNodeRecord {
-        node_id: id,
-        parent_id: parent,
-        order_key: order,
-        owner_domain: crate::context_db::AuthorityDomain::from_storage(&domain)?,
-        node_revision: u64::try_from(revision)
-            .map_err(|_| ContextDbError::Corrupt("Invalid node revision".into()))?,
-        body_sexpr: body,
-        content_hash: content,
-        subtree_hash: subtree,
-    })
-}
-
 /// A rollback replaces the logical Mind, not the immutable base. Diff against
 /// the verified, branch-visible state so excluded leaves never become visible.
 pub(crate) fn replacement_patch(
@@ -262,16 +239,17 @@ macro_rules! backend {
                 }
                 rows.into_iter()
                     .map(|r| {
-                        decode_row(
-                            r.try_get(0)?,
-                            r.try_get(1)?,
-                            r.try_get(2)?,
-                            r.try_get(3)?,
-                            r.try_get(4)?,
-                            r.try_get(5)?,
-                            r.try_get(6)?,
-                            r.try_get(7)?,
-                        )
+                        Ok(ContextNodeRecord {
+                            node_id: r.try_get("node_id")?,
+                            parent_id: r.try_get("parent_id")?,
+                            order_key: r.try_get("order_key")?,
+                            owner_domain: crate::context_db::AuthorityDomain::from_storage(r.try_get("owner_domain")?)?,
+                            node_revision: u64::try_from(r.try_get::<i64,_>("node_revision")?)
+                                .map_err(|_| ContextDbError::Corrupt("Invalid node revision".into()))?,
+                            body_sexpr: r.try_get("body_sexpr")?,
+                            content_hash: r.try_get("content_hash")?,
+                            subtree_hash: r.try_get("subtree_hash")?,
+                        })
                     })
                     .collect()
             }

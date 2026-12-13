@@ -26,7 +26,7 @@ pub(crate) const SCHEMA:&[&str]=&[
         digest TEXT NOT NULL,done BIGINT NOT NULL CHECK(done IN (0,1)))",
     "CREATE TABLE IF NOT EXISTS cognitive_branch_audit (
         context_id TEXT PRIMARY KEY REFERENCES cognitive_branches(context_id),
-        mind_all BIGINT NOT NULL,inbox_all BIGINT NOT NULL)",
+        mind_all BIGINT NOT NULL,inbox_all BIGINT NOT NULL,execution_count BIGINT NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS cognitive_branch_changes (
         context_id TEXT NOT NULL REFERENCES cognitive_branch_audit(context_id),collection BIGINT NOT NULL,
         identity TEXT NOT NULL,ordinal BIGINT NOT NULL,descriptor TEXT NOT NULL,PRIMARY KEY(context_id,collection,identity))",
@@ -87,6 +87,8 @@ pub enum AuditKind {
     Inbox,
     Relations,
     Patch,
+    Execution,
+    Sources,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +170,26 @@ fn audit_changes(request: &Commission) -> Result<(i64, i64, Vec<AuditItem>), Err
     };
     let mind = selection(0, &request.plan.mind);
     let inbox = selection(2, &request.plan.inbox);
+    // Only edits change the initial source relation independently of
+    // visibility. Mark those endpoints, not every inherited source pair.
+    let mut changed = std::collections::BTreeSet::new();
+    for step in &request.plan.patch {
+        use crate::orchestrator::context::cognitive_fork::Patch;
+        match step {
+            Patch::RemoveFrame { id } => {
+                changed.insert((6, id.clone()));
+            }
+            Patch::ReplaceFrame { id, .. } => {
+                changed.insert((5, id.clone()));
+            }
+            _ => {}
+        }
+    }
+    items.extend(
+        changed
+            .into_iter()
+            .map(|(kind, id)| (kind, id, 0, "{}".into())),
+    );
     items.extend(
         request
             .pruned_edges
@@ -616,6 +638,105 @@ macro_rules! backend {
                 Ok(head)
             }
 
+            // Commit a minimal parent-side trace alongside the source fact. Never
+            // copy provider raw usage, reasoning text, arguments, credentials or errors.
+            pub(crate) async fn execution_fact(tx: &mut Tx<'_>, event: &Event) -> Result<(), Error> {
+                let Some(ctx) = event
+                    .payload
+                    .get("context_id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|c| c.starts_with("fork-ctx-"))
+                else {
+                    return Ok(());
+                };
+                if !matches!(
+                    (event.topic.as_str(), event.actor.as_str()),
+                    ("runtime/model_attempt_state", "Runtime-Orchestrator")
+                        | (
+                            "runtime/model_usage" | "runtime/cognitive_send_intent",
+                            "Model-Provider"
+                        )
+                ) {
+                    return Ok(());
+                }
+                let Some(session) = event
+                    .payload
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    return Ok(());
+                };
+                let mut item =
+                    serde_json::json!({"event_id":event.id,"timestamp":event.timestamp,"topic":event.topic});
+                for key in [
+                    "attempt_id",
+                    "model_attempt_id",
+                    "model",
+                    "requested_model",
+                    "effective_reasoning_effort",
+                    "state",
+                    "terminal",
+                    "ordinal",
+                    "payload_digest",
+                    "branch_tools_digest",
+                ] {
+                    if let Some(value) = event
+                        .payload
+                        .get(key)
+                        .filter(|v| !v.is_array() && !v.is_object())
+                    {
+                        item[key] = value.clone();
+                    }
+                }
+                if let Some(binding) = event.payload.get("model_binding") {
+                    for key in ["requested_alias", "physical_model"] {
+                        if let Some(v) = binding.get(key).and_then(serde_json::Value::as_str) {
+                            item[key] = serde_json::json!(v);
+                        }
+                    }
+                }
+                if event.topic == "runtime/model_usage" {
+                    item["usage"] = serde_json::Value::Null;
+                    if let Some(usage) = event.payload.get("usage") {
+                        for key in [
+                            "input_tokens",
+                            "cached_input_tokens",
+                            "uncached_input_tokens",
+                            "cache_write_input_tokens",
+                            "output_tokens",
+                            "reasoning_tokens",
+                            "total_tokens",
+                        ] {
+                            if let Some(n) = usage.get(key).and_then(serde_json::Value::as_u64) {
+                                item["usage"][key] = serde_json::json!(n);
+                            }
+                        }
+                    }
+                    item["charge"] = event
+                        .payload
+                        .get("charge")
+                        .and_then(|v| {
+                            serde_json::from_value::<crate::context_economics::Charge>(v.clone()).ok()
+                        })
+                        .map(serde_json::to_value)
+                        .transpose()?
+                        .unwrap_or_default();
+                }
+                let mut descriptor = serde_json::to_string(&item)?;
+                if descriptor.len() > 4096 {
+                    descriptor = serde_json::json!({"event_id":event.id,"topic":event.topic,"incomplete":true})
+                        .to_string();
+                }
+                // Counter is scoped to one child, so two committing PG writers cannot
+                // make a late lower ordinal appear behind an accepted cursor.
+                let Some(ordinal)=sqlx::query_scalar::<_,i64>("UPDATE cognitive_branch_audit SET execution_count=execution_count+1 WHERE context_id=$1
+                    AND EXISTS(SELECT 1 FROM cognitive_branches f WHERE f.context_id=$1 AND f.session_id=$2) RETURNING execution_count")
+                    .bind(ctx).bind(session).fetch_optional(&mut **tx).await? else{return Ok(())};
+                sqlx::query("INSERT INTO cognitive_branch_changes(context_id,collection,identity,ordinal,descriptor) VALUES($1,4,$2,$3,$4)")
+                 .bind(ctx).bind(&event.id).bind(ordinal-1).bind(descriptor).execute(&mut **tx).await?;
+                Ok(())
+            }
+
             pub(crate) async fn audit(
                 pool: &Pool,
                 scope: &crate::memory::cognitive_snapshot::Scope,
@@ -650,7 +771,7 @@ macro_rules! backend {
                         .ok_or("Invalid audit cursor")?
                         .0
                         .parse::<i64>()?;
-                    if n <= 0 || n > 16384 || audit_cursor(scope, page, &receipt, n)? != *token {
+                    if n <= 0 || (page.collection!=AuditKind::Execution && n > 16384) || audit_cursor(scope, page, &receipt, n)? != *token {
                         return Err("Invalid audit cursor".into());
                     }
                     n
@@ -662,12 +783,35 @@ macro_rules! backend {
                     AuditKind::Relations => (1, 1),
                     AuditKind::Inbox => (2, row.try_get::<i64, _>("inbox_all")?),
                     AuditKind::Patch => (3, 1),
+                    AuditKind::Execution => (4, 1),
+                    AuditKind::Sources => (5,1),
                 };
                 let limit = (page.limit + 1) as i64;
-                let entries = if kind == 3 {
+                let entries = if kind==5 {
+                    // Resolve the page's two endpoints against the exact
+                    // selection and patch masks in this authorized view.
+                    let field=|name:&str|if $lock.is_empty(){format!("json_extract(m.descriptor,'$.{name}')")}else{
+                        format!("(CAST(m.descriptor AS jsonb)->>'{name}')")
+                    };
+                    let frame=field("frame");
+                    let source=field("source");
+                    let typ=field("source_kind");
+                    let sql=format!("SELECT m.ordinal,m.descriptor,CASE WHEN
+                     (CASE WHEN a.identity IS NULL THEN CAST($4 AS BIGINT) ELSE 1-CAST($4 AS BIGINT) END)=1
+                     AND ((CASE WHEN b.identity IS NULL THEN 0 ELSE 1 END) <>
+                      CASE WHEN {typ}='mind' THEN CAST($4 AS BIGINT) ELSE CAST($5 AS BIGINT) END)
+                     AND NOT EXISTS(SELECT 1 FROM cognitive_branch_changes x WHERE x.context_id=$1 AND x.collection IN (5,6) AND x.identity={frame})
+                     AND NOT EXISTS(SELECT 1 FROM cognitive_branch_changes x WHERE x.context_id=$1 AND x.collection=6 AND x.identity={source})
+                     THEN 0 ELSE 1 END AS flip FROM cognitive_manifest_members m
+                     LEFT JOIN cognitive_branch_changes a ON a.context_id=$1 AND a.collection=0 AND a.identity={frame}
+                     LEFT JOIN cognitive_branch_changes b ON b.context_id=$1 AND b.collection=CASE WHEN {typ}='mind' THEN 0 ELSE 2 END AND b.identity={source}
+                     WHERE m.digest=$2 AND m.collection=3 AND m.ordinal>=$3 ORDER BY m.ordinal LIMIT $6");
+                    sqlx::query(&sql).bind(&ctx).bind(&receipt.manifest_digest).bind(start)
+                        .bind(row.try_get::<i64,_>("mind_all")?).bind(row.try_get::<i64,_>("inbox_all")?).bind(limit).fetch_all(&mut *tx).await?
+                }else if kind >= 3 {
                     sqlx::query("SELECT ordinal,descriptor,0 AS flip FROM cognitive_branch_changes
-                                    WHERE context_id=$1 AND collection=3 AND ordinal>=$2 ORDER BY ordinal LIMIT $3")
-                                    .bind(&ctx).bind(start).bind(limit).fetch_all(&mut *tx).await?
+                                    WHERE context_id=$1 AND collection=$2 AND ordinal>=$3 ORDER BY ordinal LIMIT $4")
+                                    .bind(&ctx).bind(kind).bind(start).bind(limit).fetch_all(&mut *tx).await?
                 } else {
                     sqlx::query("SELECT m.ordinal,m.descriptor,CASE WHEN x.identity IS NULL THEN 0 ELSE 1 END AS flip
                                      FROM cognitive_manifest_members m LEFT JOIN cognitive_branch_changes x

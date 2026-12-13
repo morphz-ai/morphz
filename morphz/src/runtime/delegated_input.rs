@@ -172,7 +172,7 @@ impl MorphzRuntime {
         session_id: &str,
         project: &crate::memory::fork_workspace::YaoProject,
     ) -> Result<String, RuntimeError> {
-        let scope = self.yao_owner(session_id).await?;
+        let scope = self.branch_owner(session_id).await?;
         self.inner
             .store
             .register_fork_project(&scope, project)
@@ -183,10 +183,28 @@ impl MorphzRuntime {
         session_id: &str,
         handle: &str,
     ) -> Result<(), RuntimeError> {
-        let scope = self.yao_owner(session_id).await?;
+        let scope = self.branch_owner(session_id).await?;
         self.inner.store.revoke_fork_project(&scope, handle).await
     }
-    async fn yao_owner(
+    /// Trusted Host retention decision. Repeat with the same delegation and
+    /// digest until the receipt says complete. No UI or model dispatch.
+    pub async fn end_branch_retention(
+        &self,
+        session_id: &str,
+        delegation_id: &str,
+        expected_initial_digest: &str,
+    ) -> Result<crate::memory::cognitive_branch::RetentionReceipt, RuntimeError> {
+        let owner = self.branch_owner(session_id).await?;
+        self.inner
+            .store
+            .end_branch_retention(&crate::memory::cognitive_branch::EndRetention {
+                owner,
+                delegation_id: delegation_id.into(),
+                expected_initial_digest: expected_initial_digest.into(),
+            })
+            .await
+    }
+    async fn branch_owner(
         &self,
         session_id: &str,
     ) -> Result<crate::memory::cognitive_snapshot::Scope, RuntimeError> {

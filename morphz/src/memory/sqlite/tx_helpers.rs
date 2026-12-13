@@ -270,6 +270,7 @@ pub(super) async fn append_event_in_transaction(
     .execute(&mut **tx)
     .await?;
     let sequence = inserted.last_insert_rowid();
+    crate::memory::cognitive_branch::sqlite::execution_fact(tx, event).await?;
     project_session_timeline_in_transaction(tx, event, sequence).await?;
     if let Some(context_id) = context_id {
         project_attention_acknowledgement_in_transaction(
@@ -1174,6 +1175,7 @@ pub(super) async fn append_event_idempotent_in_transaction(
     .await?;
     if inserted.rows_affected() == 1 {
         let sequence = inserted.last_insert_rowid();
+        crate::memory::cognitive_branch::sqlite::execution_fact(tx, event).await?;
         project_session_timeline_in_transaction(tx, event, sequence).await?;
         if let Some(context_id) = context_id {
             let sequence = u64::try_from(sequence).map_err(|_| "Event sequence 不能为负数")?;

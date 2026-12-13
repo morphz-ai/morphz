@@ -63,7 +63,7 @@ impl Tool for ContextSnapshotTool {
                 "delegation_id":{"type":"string"},
                 "scope":{"type":"string","enum":["current_session"]},
                 "snapshot_id":{"type":"string"},
-                "collection":{"type":"string","enum":["mind","relations","inbox","patch"]},
+                "collection":{"type":"string","enum":["mind","relations","inbox","patch","execution","sources"]},
                 "limit":{"type":"integer","minimum":1,"maximum":100},
                 "cursor":{"type":"string"}
             }}),

@@ -390,7 +390,7 @@ macro_rules! backend{
                     let mut candidates = Vec::new();
                     for row in rows.iter().take(cap) {
                         let size = row.try_get::<i64, _>("bytes")?;
-                        if size < 0 || size > 8 * 1024 * 1024 {
+                        if !(0..=8 * 1024 * 1024).contains(&size) {
                             return Err("Branch record exceeds read budget".into());
                         }
                         if size > bytes {
