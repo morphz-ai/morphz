@@ -249,6 +249,178 @@ async fn run_managed_ssh_target_approval_case(
 }
 
 #[tokio::test]
+async fn managed_ssh_spawn_uses_full_access_session_with_restricted_startup() {
+    use crate::execution_target::{ManagedSshAuthMode, ManagedSshBackend, ManagedSshEndpoint};
+    const TARGET: &str = "managed-ssh-on-demand";
+    const STOP: &str = "UNBOUND_SSH_FIXTURE_KEY";
+    struct SpawnAndInspect {
+        spawned: AtomicBool,
+        inspected: AtomicBool,
+    }
+    #[async_trait::async_trait]
+    impl Client for SpawnAndInspect {
+        async fn create_completion(
+            &self,
+            messages: Vec<Message>,
+            _: Vec<ToolDefinition>,
+        ) -> Result<Response, RuntimeError> {
+            let call = |name: &str, args: serde_json::Value| ToolCallRepr {
+                id: format!("ssh-{name}"),
+                r#type: "function".into(),
+                func_name: name.into(),
+                arguments: args.to_string(),
+            };
+            let text = messages
+                .iter()
+                .map(crate::llm::model_visible_message_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let current = text.rsplit("(evaluate ").next().unwrap();
+            let tool_calls = if !self.spawned.swap(true, Ordering::SeqCst) {
+                vec![call(
+                    "schedule_tx",
+                    json!({"operations":[{"op":"spawn","intent":"SSH_CHILD_FIXTURE","target":TARGET,"lifetime":"attached"}]}),
+                )]
+            } else if !current.contains("(kind dialogue-turn)")
+                && current.contains("SSH_CHILD_FIXTURE")
+                && !self.inspected.swap(true, Ordering::SeqCst)
+            {
+                vec![
+                    call("exec", json!({"command":"printf test"})),
+                    call("list_skills", json!({})),
+                ]
+            } else {
+                return Ok(text_response("done"));
+            };
+            Ok(Response {
+                content: String::new(),
+                tool_calls,
+            })
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::default();
+    config.permissions.mode = PermissionMode::RequestApproval;
+    config.permissions.workspace_root = temp.path().display().to_string();
+    config.background_task.artifact_dir = temp.path().join("artifacts").display().to_string();
+    config.orchestrator.session_posture.enabled = false;
+    let runtime = MorphzRuntime::builder(
+        config,
+        Arc::new(SpawnAndInspect {
+            spawned: AtomicBool::new(false),
+            inspected: AtomicBool::new(false),
+        }),
+    )
+    .database_path(temp.path().join("jobs.sqlite").display().to_string())
+    .tool_policy(RuntimeToolPolicy {
+        context_only: false,
+        coding_eval: false,
+    })
+    .build()
+    .await
+    .unwrap();
+    let inner = &runtime.inner;
+    // Use the production backend and broker, but never dial. The first
+    // credential lookup after authorization must hit the absent test alias.
+    let endpoint = ManagedSshEndpoint {
+        destination: None,
+        host: "127.0.0.1".into(),
+        user: None,
+        port: 22,
+        known_hosts_file: temp.path().join("hosts"),
+        approved: true,
+        config_digest: None,
+        auth_mode: ManagedSshAuthMode::KeyOnly,
+        private_key_secret: Some(STOP.into()),
+        private_key_passphrase_secret: None,
+        password_secret: None,
+    };
+    inner
+        .execution_targets
+        .register_backend(Arc::new(ManagedSshBackend::new(
+            inner.store.clone(),
+            Arc::new(std::sync::RwLock::new(std::collections::HashMap::from([(
+                "fixture".into(),
+                endpoint,
+            )]))),
+            inner.artifact_transfer_stages.clone(),
+            inner.permissions.clone(),
+            inner.secret_store.clone(),
+        )));
+    runtime.start().await.unwrap();
+    inner.store.register_execution_target(crate::memory::ExecutionTargetRegistration{
+        id:TARGET.into(),owner_principal_id:Some(runtime.identity().principal_id.clone()),provider_node_id:None,
+        kind:crate::memory::ExecutionTargetKind::ManagedSsh,name:TARGET.into(),status:crate::memory::ExecutionTargetStatus::Online,
+        platform:None,workspace_root:None,capabilities:vec!["exec".into(),"list_skills".into()],
+        metadata:json!({"backend":"managed_ssh","execution_location":"runtime","endpoint_ref":"fixture"}),
+        policy_digest:"fixture".into(),last_seen_at:Some(chrono::Utc::now()),
+    }).await.unwrap();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-ssh-scoped".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "scoped SSH".into(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime
+        .update_session(
+            session.id(),
+            SessionUpdate {
+                permission_mode: Some(Some(PermissionMode::FullAccess)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut outputs = runtime.subscribe("chat/tool_output", 16);
+    session
+        .send("Inspect the SSH target", "Test", Some("ssh-spawn".into()))
+        .await
+        .unwrap();
+    let mut results = Vec::new();
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+        while results.len() < 2 {
+            let event = outputs.recv().await.unwrap();
+            if matches!(
+                event.payload.get("tool_name").and_then(|v| v.as_str()),
+                Some("exec" | "list_skills")
+            ) {
+                results.push(event);
+            }
+        }
+    })
+    .await;
+    let jobs = inner
+        .store
+        .list_execution_jobs(crate::memory::ExecutionJobFilter {
+            session_id: Some(session.id().into()),
+            target_id: Some(TARGET.into()),
+            include_terminal: true,
+            limit: Some(3),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(finished.is_ok() && jobs.len() == 2, "{jobs:?} {results:?}");
+    assert_eq!(jobs[0].thread_id, jobs[1].thread_id);
+    for name in ["exec", "list_skills"] {
+        let job = jobs.iter().find(|j| j.tool_name == name).unwrap();
+        assert!(job.approval_ref.is_none());
+        assert!(
+            job.error
+                .as_deref()
+                .is_some_and(|error| error.contains(STOP)),
+            "{:?}",
+            job.error
+        );
+    }
+}
+
+#[tokio::test]
 async fn full_access_managed_ssh_skips_runtime_approval() {
     run_managed_ssh_target_approval_case(PermissionMode::FullAccess, "full-access", 0, 0, 0).await;
 }
