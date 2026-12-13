@@ -16,6 +16,7 @@ mod economics;
 mod objectives_and_streaming;
 mod scheduler_and_harnesses;
 mod support;
+mod write_roots;
 
 pub(super) use self::support::complete_scripted_with_options;
 pub(in crate::runtime::tests) use self::support::*;

@@ -2,6 +2,7 @@ mod multi_target_physical;
 mod providers_and_admin;
 mod routes_and_auth;
 mod sessions_and_threads;
+mod write_roots;
 
 pub(super) use super::*;
 pub(super) use crate::config::AppConfig;

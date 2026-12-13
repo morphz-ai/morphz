@@ -127,12 +127,14 @@ pub(super) async fn send(
         Ok(value) => value,
         Err(error) => return io_error(error),
     };
-    if request.activation.permission_mode.is_some()
-        && !is_delegated_operator_authorized(&state, &headers)
+    if (!request.activation.write_roots.is_empty() && state.auth_token.is_none())
+        || (request.activation.permission_mode.is_some()
+            || !request.activation.write_roots.is_empty())
+            && !is_delegated_operator_authorized(&state, &headers)
     {
         return io_error(IoError::new(
             "forbidden",
-            "Changing the execution approval preset requires Runtime operator authority",
+            "Execution permission overrides require Runtime operator authority",
         ));
     }
     match state
@@ -140,11 +142,22 @@ pub(super) async fn send(
         .send_io_message(&principal, &session, request)
         .await
     {
-        Ok(event) => Json(
-            json!({"io_version":"1","status":"accepted","accepted":true,"message_id":event.id,"event_id":event.id,
-            "session_id":session,"cursor":cursor(&session, event.sequence.unwrap_or(0)),
-            "binding":event.payload.get("session_io").and_then(|io| io.get("binding"))}),
-        )
+        Ok(event) => Json(SessionIoReceipt {
+            io_version: "1",
+            status: "accepted",
+            accepted: true,
+            message_id: event.id.clone(),
+            event_id: event.id.clone(),
+            cursor: cursor(&session, event.sequence.unwrap_or(0)),
+            session_id: session,
+            binding: event
+                .payload
+                .get("session_io")
+                .and_then(|io| io.get("binding"))
+                .cloned()
+                .unwrap_or_default(),
+            write_lease: crate::permission::write_roots::receipt(&event),
+        })
         .into_response(),
         Err(error) => io_error(error),
     }

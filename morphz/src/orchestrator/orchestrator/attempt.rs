@@ -74,6 +74,8 @@ impl Orchestrator {
                 .context_engine
                 .find_event(&activation.context_id, &activation.root_turn_id)
                 .await?;
+            let roots =
+                crate::permission::write_roots::scope(event.as_ref(), &activation.agent_id)?;
             let mode = crate::permission::request_permission_mode(event)?;
             let mut refresh_context_snapshot = false;
             loop {
@@ -95,7 +97,10 @@ impl Orchestrator {
                     attempt,
                 );
                 let outcome = crate::permission::CURRENT_REQUEST_PERMISSION_MODE
-                    .scope((session_id.to_string(), mode), attempt)
+                    .scope(
+                        (session_id.to_string(), mode),
+                        crate::permission::write_roots::REQUEST.scope(roots.clone(), attempt),
+                    )
                     .await;
                 match outcome {
                     Err(error)

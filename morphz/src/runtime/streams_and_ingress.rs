@@ -36,6 +36,9 @@ impl Drop for RuntimeEventStream {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MessageReceipt {
+    /// Initial receipt, not a claim that a replayed lease is still active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_lease: Option<crate::permission::WriteLeaseReceipt>,
     pub event_id: String,
     pub client_message_id: String,
     pub duplicate: bool,
@@ -51,6 +54,8 @@ pub struct MessageReceipt {
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionMessageOptions {
+    /// Trusted host assertion for this request's local execution scope only.
+    pub write_roots: Vec<String>,
     pub interrupt_if_pending: Option<crate::session_io::ConditionalInterrupt>,
     pub permission_mode: Option<crate::permission::PermissionMode>,
     /// One-shot request choice, resolved once and frozen on the resulting Thread.

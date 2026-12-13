@@ -343,8 +343,67 @@ async fn conditional_interruption_is_scoped(
     Ok(())
 }
 
+async fn write_roots_are_not_replayed_across_threads(
+    runtime: &MorphzRuntime,
+    store: &dyn RuntimeStore,
+) -> Result<(), TestError> {
+    let dir = TempDir::new()?;
+    // The normal dialogue lane admits only one running Activation per Session.
+    // Test both interrupt directions separately, as well as pending admission.
+    for active in ["pending", "plain", "granted"] {
+        let session = session(runtime, &format!("roots-{active}")).await?;
+        let first = session
+            .send_io_as_principal(request("plain", None), PRINCIPAL)
+            .await?;
+        let mut activation = None;
+        if active == "plain" {
+            activation = Some(running(store, &session, &first).await?);
+        }
+        let mut input = request("granted", None);
+        input.activation.write_roots = vec![dir.path().display().to_string()];
+        let granted = session
+            .send_io_as_principal(input.clone(), PRINCIPAL)
+            .await?;
+        assert_eq!(
+            session.send_io_as_principal(input, PRINCIPAL).await?.id,
+            granted.id
+        );
+        assert!(session
+            .send_io_as_principal(request("granted", None), PRINCIPAL)
+            .await
+            .is_err());
+        if active == "granted" {
+            activation = Some(running(store, &session, &granted).await?);
+        }
+        let last = session
+            .send_io_as_principal(request("last", None), PRINCIPAL)
+            .await?;
+        for event in [&first, &granted, &last] {
+            let thread = store.get_thread_by_root(&event.id).await?.unwrap();
+            assert_eq!(thread.id, morphz::memory::stable_thread_id(&event.id));
+            let leases = store
+                .list_capability_leases(morphz::memory::CapabilityLeaseFilter {
+                    principal_id: Some(PRINCIPAL.into()),
+                    thread_id: Some(thread.id),
+                    limit: Some(2),
+                    ..Default::default()
+                })
+                .await?;
+            assert_eq!(leases.len(), usize::from(event.id == granted.id));
+        }
+        if let Some(id) = activation {
+            assert_eq!(
+                store.get_thread_activation(&id).await?.unwrap().status,
+                ThreadActivationStatus::Running
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn assertions(store: Arc<dyn RuntimeStore>, workspace: &Path) -> Result<(), TestError> {
     let runtime = runtime(store.clone(), workspace).await?;
+    write_roots_are_not_replayed_across_threads(&runtime, store.as_ref()).await?;
     conditional_interruption_is_scoped(&runtime, store.as_ref()).await?;
     for with_reference in [false, true] {
         // A real Session reference forces PostgreSQL's general transactional

@@ -3307,6 +3307,7 @@ async fn trusted_gateway_requires_principal_and_fences_cross_identity_sessions()
         gateway_headers(Some("site-user-2")),
         Query(AuthQuery::default()),
         Json(SendMessageRequest {
+            write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,
             text: "I am user 1".to_string(),
@@ -3934,6 +3935,7 @@ async fn trusted_gateway_requires_principal_and_fences_cross_identity_sessions()
             ..Default::default()
         }),
         Json(SendMessageRequest {
+            write_roots: Vec::new(),
             response_annotations: None,
             input_destination: None,
             text: "operator must not impersonate".to_string(),

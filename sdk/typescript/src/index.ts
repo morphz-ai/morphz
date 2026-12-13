@@ -235,6 +235,8 @@ export type SessionEventsOptions = {
 };
 
 export interface MessageReceipt {
+  /** Original lease receipt. Retrying a send never renews a revoked or expired lease. */
+  write_lease?: { id: string; revision: number; expires_at: string };
   accepted: boolean;
   duplicate: boolean;
   event_id: string;
@@ -306,6 +308,8 @@ export interface CreateMessageAttachmentStageInput {
 }
 
 export interface SendMessageOptions {
+  /** Operator only. Up to 8 absolute local directories for this Thread's sandbox. */
+  write_roots?: string[];
   input_destination?:
     | { kind: 'thread'; thread_id: string; generation: number }
     | { kind: 'objective'; objective_id: string; generation: number; reply_to_request_id?: string }
@@ -561,6 +565,23 @@ export class MorphzClient {
           text,
           client_message_id: clientMessageId,
         }),
+      },
+    );
+  }
+
+  /** Revoke an owned lease at its observed revision. No operator token is required. */
+  revokeCapabilityLease(
+    principal: MorphzPrincipal,
+    id: string,
+    expectedRevision: number,
+    reason?: string,
+  ): Promise<{ id: string; revision: number; status: "revoked"; expires_at: string }> {
+    return this.call(
+      `/api/capability-leases/${encodeURIComponent(id)}`,
+      principal,
+      {
+        method: "DELETE",
+        body: JSON.stringify({ expected_revision: expectedRevision, reason }),
       },
     );
   }

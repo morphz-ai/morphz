@@ -500,6 +500,13 @@ impl DeliveryIngressStore for SqliteStore {
                 )
                 .await?;
             }
+            if let Some(lease) =
+                crate::permission::write_roots::new_lease(&claimed_event, &session.agent_id)?
+            {
+                if super::approval::insert_lease(&mut *tx, &lease).await? != 1 {
+                    return Err("Cannot bind write_roots to the new Thread".into());
+                }
+            }
             sqlx::query("UPDATE sessions SET updated_at = ?, last_activity_at = ? WHERE id = ?")
                 .bind(&timestamp)
                 .bind(&timestamp)

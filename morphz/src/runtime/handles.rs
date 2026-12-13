@@ -88,6 +88,7 @@ impl SessionHandle {
         }
         let activation = &accepted.request.activation;
         let options = SessionMessageOptions {
+            write_roots: activation.write_roots.clone(),
             interrupt_if_pending: activation.interrupt_if_pending.clone(),
             permission_mode: activation.permission_mode,
             response_annotations: activation.response_annotations,
@@ -268,6 +269,7 @@ impl SessionHandle {
         mut io: Option<crate::session_io::AcceptedInput>,
     ) -> Result<MessageReceipt, RuntimeError> {
         let SessionMessageOptions {
+            write_roots,
             response_annotations,
             input_destination,
             requested_harness,
@@ -282,7 +284,8 @@ impl SessionHandle {
             permission_mode,
         } = options;
         if input_destination.is_some()
-            && (model_alias.is_some()
+            && (!write_roots.is_empty()
+                || model_alias.is_some()
                 || reasoning_effort.is_some()
                 || target_id.is_some()
                 || requested_harness.is_some()
@@ -508,6 +511,78 @@ impl SessionHandle {
         } else {
             None
         };
+        let mut target_id = target_id;
+        let request_roots = if write_roots.is_empty() {
+            None
+        } else {
+            let local = crate::execution_target::DEFAULT_EXECUTION_TARGET_ID;
+            let config = self.runtime.config();
+            if !config.execution_targets.local_enabled
+                || !config.edge_execution.capability_leases_enabled
+                || target_id
+                    .as_deref()
+                    .or(session.default_target_id.as_deref())
+                    .is_some_and(|id| id != local)
+            {
+                return Err(Box::new(MessageIngressError::new(
+                    MessageIngressErrorKind::Forbidden,
+                    "write_roots requires enabled leases on the local execution node",
+                )));
+            }
+            let target = self
+                .runtime
+                .inner
+                .store
+                .get_execution_target(local)
+                .await?
+                .filter(|target| {
+                    target.kind == crate::memory::ExecutionTargetKind::InProcessLocal
+                        && target.status.accepts_jobs()
+                        && target
+                            .owner_principal_id
+                            .as_ref()
+                            .is_none_or(|id| id == &principal_id)
+                })
+                .ok_or_else(|| {
+                    MessageIngressError::new(
+                        MessageIngressErrorKind::Forbidden,
+                        "Local execution node is unavailable",
+                    )
+                })?;
+            target_id = Some(local.to_owned());
+            let profile = self.runtime.inner.permissions.startup_profile();
+            let prepared = crate::permission::write_roots::prepare(
+                write_roots.clone(),
+                &profile,
+                target.policy_digest,
+                config.edge_execution.capability_lease_ttl.as_secs(),
+            );
+            match prepared {
+                Ok(roots) => Some(serde_json::to_value(roots)?),
+                // A lost response can be retried after unmount. Use only the
+                // requested paths for the store's authorized fingerprint match.
+                // Without directory identities this cannot issue a new lease:
+                // new_lease() would reject it and roll the transaction back.
+                Err(_)
+                    if io.is_none()
+                        && self
+                            .runtime
+                            .inner
+                            .store
+                            .message_event_id(&self.id, &client_message_id)
+                            .await?
+                            .is_some() =>
+                {
+                    Some(json!({"paths": write_roots}))
+                }
+                Err(e) => {
+                    return Err(Box::new(MessageIngressError::new(
+                        MessageIngressErrorKind::InvalidArgument,
+                        format!("Invalid write_roots: {e}"),
+                    )))
+                }
+            }
+        };
         let event_id = runtime_id("msg");
         // Keep the admission lease through claim_message's durable root/Thread
         // commit; collection must not observe a gap between selection and ownership.
@@ -679,6 +754,9 @@ impl SessionHandle {
         }
         if let Some(mode) = permission_mode {
             payload.insert("request_permission_mode".into(), json!(mode));
+        }
+        if let Some(roots) = request_roots {
+            payload.insert(crate::permission::write_roots::KEY.into(), roots);
         }
         if let Some(lane) = lane {
             payload.insert("lane".into(), serde_json::to_value(lane)?);
@@ -890,6 +968,16 @@ impl SessionHandle {
                     dispatch_mode
                 };
                 Ok(MessageReceipt {
+                    write_lease: if event
+                        .payload
+                        .contains_key(crate::permission::write_roots::KEY)
+                    {
+                        crate::permission::write_roots::receipt(
+                            &self.io_input_event(&existing_event_id).await?,
+                        )
+                    } else {
+                        None
+                    },
                     event_id: existing_event_id,
                     client_message_id,
                     duplicate: true,
@@ -1033,6 +1121,7 @@ impl SessionHandle {
                         .notify_dialogue_interruption(&self.id, interrupted);
                 }
                 let event_id = event.id.clone();
+                let write_lease = crate::permission::write_roots::receipt(&event);
                 let dispatch_started = std::time::Instant::now();
                 let dispatch = self.runtime.inner.bus.dispatch_persisted(event).await;
                 let dispatch_duration = dispatch_started.elapsed();
@@ -1054,6 +1143,7 @@ impl SessionHandle {
                 }
                 dispatch?;
                 Ok(MessageReceipt {
+                    write_lease,
                     event_id,
                     client_message_id,
                     duplicate: false,

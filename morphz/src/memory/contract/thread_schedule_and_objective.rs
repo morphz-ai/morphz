@@ -1142,6 +1142,11 @@ pub(crate) fn message_request_fingerprint(
 
     let mut digest = sha2::Sha256::new();
     digest.update(b"morphz.message-request.v1\0");
+    if let Some(roots) = payload.get("request_write_roots") {
+        digest.update(b"morphz.write-roots.v1\0");
+        digest_field(&mut digest, &serde_json::to_string(&roots["paths"])?);
+        digest_field(&mut digest, field(payload, "target_id")?);
+    }
     // Hash only an explicit caller choice, never the resolved Runtime default.
     // Omission must retain every pre-annotation transport retry fingerprint.
     if let Some(protocol) = payload.get("requested_response_annotations") {

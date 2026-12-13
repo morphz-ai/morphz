@@ -1067,40 +1067,38 @@ fn audit(
     }
 }
 
-#[async_trait::async_trait]
-impl CapabilityLeaseStore for PostgresStore {
-    async fn ensure_capability_lease(
-        &self,
-        lease: NewCapabilityLease,
-    ) -> Result<CapabilityLeaseMutation, StoreError> {
-        for (field, value) in [
-            ("id", lease.id.as_str()),
-            ("principal_id", lease.principal_id.as_str()),
-            ("agent_id", lease.agent_id.as_str()),
-            ("session_id", lease.session_id.as_str()),
-            ("thread_id", lease.thread_id.as_str()),
-            ("scope_id", lease.scope_id.as_str()),
-            ("target_id", lease.target_id.as_str()),
-            ("policy_digest", lease.policy_digest.as_str()),
-        ] {
-            if value.trim().is_empty() {
-                return Err(format!("Capability Lease {field} 不能为空").into());
-            }
+pub(super) async fn insert_lease<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    lease: &NewCapabilityLease,
+) -> Result<u64, Box<dyn std::error::Error + Send + Sync>> {
+    for (field, value) in [
+        ("id", lease.id.as_str()),
+        ("principal_id", lease.principal_id.as_str()),
+        ("agent_id", lease.agent_id.as_str()),
+        ("session_id", lease.session_id.as_str()),
+        ("thread_id", lease.thread_id.as_str()),
+        ("scope_id", lease.scope_id.as_str()),
+        ("target_id", lease.target_id.as_str()),
+        ("policy_digest", lease.policy_digest.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            return Err(format!("Capability Lease {field} 不能为空").into());
         }
-        if lease.capabilities.is_empty()
-            || lease
-                .capabilities
-                .iter()
-                .any(|value| value.trim().is_empty())
-        {
-            return Err("Capability Lease 至少需要一个非空 capability".into());
-        }
-        let now = Utc::now();
-        if lease.expires_at <= now {
-            return Err("Capability Lease expires_at 必须晚于当前时间".into());
-        }
-        let now_text = now_text();
-        let inserted = sqlx::query(
+    }
+    if lease.capabilities.is_empty()
+        || lease
+            .capabilities
+            .iter()
+            .any(|value| value.trim().is_empty())
+    {
+        return Err("Capability Lease 至少需要一个非空 capability".into());
+    }
+    let now = Utc::now();
+    if lease.expires_at <= now {
+        return Err("Capability Lease expires_at 必须晚于当前时间".into());
+    }
+    let now_text = now_text();
+    let inserted = sqlx::query(
             r#"INSERT INTO capability_leases
                (id, revision, principal_id, agent_id, scope, session_id, thread_id, scope_id, target_id,
                 capabilities_json, requested_json, policy_digest, status,
@@ -1126,8 +1124,18 @@ impl CapabilityLeaseStore for PostgresStore {
                 .expires_at
                 .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
         )
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
+    Ok(inserted.rows_affected())
+}
+
+#[async_trait::async_trait]
+impl CapabilityLeaseStore for PostgresStore {
+    async fn ensure_capability_lease(
+        &self,
+        lease: NewCapabilityLease,
+    ) -> Result<CapabilityLeaseMutation, StoreError> {
+        let inserted = insert_lease(&self.pool, &lease).await?;
         let current = self
             .get_capability_lease(&lease.id)
             .await?
@@ -1147,7 +1155,7 @@ impl CapabilityLeaseStore for PostgresStore {
         if !exact {
             return Ok(CapabilityLeaseMutation::Conflict { current });
         }
-        if inserted.rows_affected() == 1 {
+        if inserted == 1 {
             Ok(CapabilityLeaseMutation::Created(current))
         } else {
             Ok(CapabilityLeaseMutation::Existing(current))

@@ -170,6 +170,39 @@ test("every Session request carries the trusted Principal separately from conten
   assert.equal(headers.get("x-morphz-principal"), "site-user-42");
   assert.equal(headers.get("x-morphz-principal-name"), "Alice");
   assert.match(String(calls[0].init?.body), /somebody else/);
+  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+    text: "I am somebody else",
+    client_message_id: "message-1",
+  });
+});
+
+test("a host can select writable directories for just one send", async () => {
+  const lease = { id: "lease-1", revision: 1, expires_at: "2026-12-13T16:00:00Z" };
+  const bodies: Record<string, unknown>[] = [];
+  const client = new MorphzClient({
+    baseUrl: "https://runtime.example", serviceToken: "operator-secret",
+    fetch: async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (init?.method === "DELETE") {
+        assert.equal(String(url), "https://runtime.example/api/capability-leases/lease-1");
+        assert.deepEqual(body, { expected_revision: 1 });
+        assert.equal(new Headers(init.headers).get("x-morphz-principal"), "user");
+        return Response.json({ ...lease, status: "revoked", revision: 2 });
+      }
+      bodies.push(body);
+      return Response.json({accepted: true, duplicate: false, event_id: body.client_message_id,
+        ...(body.write_roots ? {write_lease: lease} : {})});
+    },
+  });
+  const write_roots = ["/projects/app", "/projects/lib"];
+  const principal = { id: "user" };
+  const response = await client.sendMessage(principal, "session", "build", "grant", { write_roots });
+  assert.deepEqual(bodies[0].write_roots, write_roots);
+  assert.deepEqual(response.write_lease, lease);
+  const revoked = await client.revokeCapabilityLease(principal, lease.id, lease.revision);
+  assert.equal(revoked.status, "revoked");
+  assert.equal((await client.sendMessage(principal, "session", "continue", "plain")).write_lease, undefined);
+  assert.equal("write_roots" in bodies[1], false);
 });
 
 test("structured HTTP errors preserve the stable SDK code", async () => {

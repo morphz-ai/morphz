@@ -114,6 +114,9 @@ async fn append_dialogue_signal_in_tx(
     let queued = if replacement.is_none()
         && dispatch_mode == MessageDispatchMode::Interrupt
         && event.event_type == crate::event::TYPE_USER_MESSAGE
+        && !event
+            .payload
+            .contains_key(crate::permission::write_roots::KEY)
     {
         sqlx::query(
             r#"SELECT activation.id AS activation_id, thread.id AS thread_id,
@@ -128,6 +131,7 @@ async fn append_dialogue_signal_in_tx(
              AND activation.trigger_kind = 'chat/user_message'
              AND root_event.type = 'user_message'
              AND root_event.topic = 'chat/user_message'
+             AND (root_event.payload -> 'request_write_roots') IS NULL
              AND thread.kind = 'dialogue_turn'
              AND thread.status = 'open'
              AND thread.control_state = 'active'
@@ -178,6 +182,9 @@ async fn append_dialogue_signal_in_tx(
     } else {
         let pending = if dispatch_mode == MessageDispatchMode::Interrupt
             && event.event_type == crate::event::TYPE_USER_MESSAGE
+            && !event
+                .payload
+                .contains_key(crate::permission::write_roots::KEY)
         {
             sqlx::query(
                 r#"SELECT thread.id AS thread_id, thread.generation AS thread_generation
@@ -191,6 +198,7 @@ async fn append_dialogue_signal_in_tx(
                  AND signal.status = 'pending'
                  AND root_event.type = 'user_message'
                  AND root_event.topic = 'chat/user_message'
+             AND (root_event.payload -> 'request_write_roots') IS NULL
                  AND COALESCE(root_event.payload ->> 'dispatch_mode', 'interrupt') = 'interrupt'
                  AND thread.initiating_principal_id IS NOT DISTINCT FROM $2
                  AND ($3 IS NULL OR thread.target_id IS NULL OR thread.target_id = $3)
@@ -353,6 +361,14 @@ async fn interrupt_dialogue_turn_in_tx(
     session_id: &str,
     event: &Event,
 ) -> Result<Option<InterruptedDialogueTurn>, StoreError> {
+    // Interrupt moves the previous inputs to a replacement Thread. Neither
+    // side of that replay may carry a request-specific filesystem authority.
+    if event
+        .payload
+        .contains_key(crate::permission::write_roots::KEY)
+    {
+        return Ok(None);
+    }
     // A context_tx pass completes its Activation, not its DialogueTurn.
     // Follow the current Thread generation rather than the original user's
     // activation_signals link. Include queued continuations and the durable
@@ -388,6 +404,8 @@ async fn interrupt_dialogue_turn_in_tx(
            JOIN threads thread
              ON thread.id = signal.thread_id
             AND thread.generation = signal.thread_generation
+           JOIN events authority ON authority.id = thread.root_turn_id
+            AND (authority.payload -> 'request_write_roots') IS NULL
            JOIN thread_activations activation
              ON activation.root_turn_id = thread.root_turn_id
             AND activation.generation = thread.generation
@@ -460,6 +478,8 @@ async fn interrupt_dialogue_turn_in_tx(
                JOIN threads thread
                  ON thread.id = signal.thread_id
                 AND thread.generation = signal.thread_generation
+               JOIN events authority ON authority.id = thread.root_turn_id
+                AND (authority.payload -> 'request_write_roots') IS NULL
                JOIN scheduler_dependencies dependency
                  ON dependency.owner_kind = 'thread'
                 AND dependency.owner_id = thread.id
@@ -1091,6 +1111,8 @@ async fn claim_ordered_message_fast_path(
              JOIN threads thread
                ON thread.id = signal.thread_id
               AND thread.generation = signal.thread_generation
+             JOIN events authority ON authority.id = thread.root_turn_id
+              AND (authority.payload -> 'request_write_roots') IS NULL
              JOIN thread_activations activation
                ON activation.root_turn_id = thread.root_turn_id
               AND activation.generation = thread.generation
@@ -1146,6 +1168,8 @@ async fn claim_ordered_message_fast_path(
              JOIN threads thread
                ON thread.id = signal.thread_id
               AND thread.generation = signal.thread_generation
+             JOIN events authority ON authority.id = thread.root_turn_id
+              AND (authority.payload -> 'request_write_roots') IS NULL
              JOIN scheduler_dependencies dependency
                ON dependency.owner_kind = 'thread'
               AND dependency.owner_id = thread.id
@@ -1200,6 +1224,7 @@ async fn claim_ordered_message_fast_path(
                AND NOT EXISTS (SELECT 1 FROM interrupted_candidate)
                AND root_event.type = 'user_message'
                AND root_event.topic = 'chat/user_message'
+             AND (root_event.payload -> 'request_write_roots') IS NULL
                AND thread.kind = 'dialogue_turn'
                AND thread.status = 'open'
                AND thread.control_state = 'active'
@@ -1232,6 +1257,7 @@ async fn claim_ordered_message_fast_path(
                AND thread.control_state = 'active'
                AND root_event.type = 'user_message'
                AND root_event.topic = 'chat/user_message'
+             AND (root_event.payload -> 'request_write_roots') IS NULL
                AND COALESCE(root_event.payload ->> 'dispatch_mode', 'interrupt') = 'interrupt'
                AND thread.initiating_principal_id IS NOT DISTINCT FROM $7
                AND ($15 IS NULL OR thread.target_id IS NULL OR thread.target_id = $15)
@@ -1777,6 +1803,9 @@ impl DeliveryIngressStore for PostgresStore {
             })
             .unwrap_or_default();
         if dispatch_mode == MessageDispatchMode::Parallel
+            && !event
+                .payload
+                .contains_key(crate::permission::write_roots::KEY)
             && !event.payload.contains_key("lane")
             && !event.payload.contains_key("input_destination")
             && !has_references
@@ -1798,6 +1827,9 @@ impl DeliveryIngressStore for PostgresStore {
         // Both ordered fast-path entry points use Session-wide predecessor
         // semantics. An exact client handle must stay in the scoped transaction.
         let ordered_fast_path = crate::session_io::interruption::handle(event).is_none()
+            && !event
+                .payload
+                .contains_key(crate::permission::write_roots::KEY)
             && !has_references
             && !event.payload.contains_key("lane")
             && !event.payload.contains_key("input_destination")
@@ -2304,6 +2336,11 @@ impl DeliveryIngressStore for PostgresStore {
                 dispatch_mode,
             )
             .await?;
+        }
+        if let Some(lease) = crate::permission::write_roots::new_lease(&claimed_event, &agent_id)? {
+            if super::approval::insert_lease(&mut *tx, &lease).await? != 1 {
+                return Err("Cannot bind write_roots to the new Thread".into());
+            }
         }
         let timestamp = event
             .timestamp

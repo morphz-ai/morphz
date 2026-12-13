@@ -49,6 +49,8 @@ pub(crate) struct ApiErrorEnvelope {
 
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct SendMessageResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) write_lease: Option<crate::permission::WriteLeaseReceipt>,
     pub(crate) accepted: bool,
     pub(crate) duplicate: bool,
     pub(crate) interrupted: bool,
@@ -301,9 +303,28 @@ pub(crate) struct UpdateSessionPolicyRequest {
     pub(crate) context_sharing: Option<crate::memory::SessionContextSharing>,
 }
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SessionIoReceipt {
+    pub io_version: &'static str,
+    pub status: &'static str,
+    pub accepted: bool,
+    pub message_id: String,
+    pub event_id: String,
+    pub session_id: String,
+    pub cursor: String,
+    pub binding: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_lease: Option<crate::permission::WriteLeaseReceipt>,
+}
+
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SendMessageRequest {
+    /// Operator only. Up to 8 absolute local directory paths. Adds read/write access
+    /// to this Thread, without changing cwd, Session defaults or approval mode.
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    pub(crate) write_roots: Vec<String>,
     #[serde(default)]
     pub(crate) response_annotations: Option<crate::response_annotations::Protocol>,
     #[serde(default)]

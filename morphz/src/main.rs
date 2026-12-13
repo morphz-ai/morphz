@@ -5222,6 +5222,7 @@ async fn run_once(
         .send_message(
             &principal,
             SendMessageCommand {
+                write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
                 session_id: session_id.clone(),
@@ -5676,6 +5677,7 @@ async fn run_interactive(
             if let Err(error) = rt.block_on(sdk.send_message(
                 &principal,
                 SendMessageCommand {
+                    write_roots: Vec::new(),
                     response_annotations: None,
                     input_destination: None,
                     session_id: console_session.id().to_string(),

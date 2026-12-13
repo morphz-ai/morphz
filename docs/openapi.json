@@ -1839,6 +1839,15 @@
           },
           "text": {
             "type": "string"
+          },
+          "write_roots": {
+            "default": [],
+            "description": "Operator only. Up to 8 absolute local directory paths. Adds read/write access to this Thread, without changing cwd, Session defaults or approval mode.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
           }
         },
         "required": [
@@ -1865,6 +1874,10 @@
           },
           "interrupted": {
             "type": "boolean"
+          },
+          "write_lease": {
+            "$ref": "#/components/schemas/WriteLeaseReceipt",
+            "nullable": true
           }
         },
         "required": [
@@ -2042,6 +2055,364 @@
         },
         "required": [
           "events"
+        ],
+        "type": "object"
+      },
+      "SessionIoActivation": {
+        "additionalProperties": false,
+        "properties": {
+          "dispatch_mode": {
+            "$ref": "#/components/schemas/MessageDispatchMode",
+            "nullable": true
+          },
+          "harness": {
+            "$ref": "#/components/schemas/ExactHarnessRef",
+            "nullable": true
+          },
+          "input_context": {
+            "$ref": "#/components/schemas/SessionIoInputContext",
+            "nullable": true
+          },
+          "input_destination": {
+            "$ref": "#/components/schemas/InputDestination",
+            "nullable": true
+          },
+          "interrupt_if_pending": {
+            "$ref": "#/components/schemas/SessionIoConditionalInterrupt",
+            "nullable": true
+          },
+          "mode": {
+            "default": "evaluate",
+            "type": "string"
+          },
+          "model_alias": {
+            "nullable": true,
+            "type": "string"
+          },
+          "permission_mode": {
+            "$ref": "#/components/schemas/PermissionMode",
+            "nullable": true
+          },
+          "reasoning_effort": {
+            "nullable": true,
+            "type": "string"
+          },
+          "response_annotations": {
+            "$ref": "#/components/schemas/Protocol",
+            "description": "Optional caller-owned response contract. Omission preserves the old request bytes and resolves the configured default only at acceptance.",
+            "nullable": true
+          },
+          "target_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "write_roots": {
+            "description": "Extra local directories readable and writable by this request's Thread.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SessionIoConditionalInterrupt": {
+        "additionalProperties": false,
+        "properties": {
+          "client_message_id": {
+            "type": "string"
+          },
+          "visible_reply": {
+            "$ref": "#/components/schemas/SessionIoVisibleReply",
+            "nullable": true
+          }
+        },
+        "required": [
+          "client_message_id"
+        ],
+        "type": "object"
+      },
+      "SessionIoContent": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "encoding": {
+                "enum": [
+                  "json"
+                ],
+                "type": "string"
+              },
+              "value": true
+            },
+            "required": [
+              "encoding",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "encoding": {
+                "enum": [
+                  "utf8"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "encoding",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "encoding": {
+                "enum": [
+                  "resource"
+                ],
+                "type": "string"
+              },
+              "resource_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "encoding",
+              "resource_id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionIoDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "accept_formats": {
+            "items": {
+              "$ref": "#/components/schemas/SessionIoOutputFormat"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "require_schema": {
+            "default": false,
+            "type": "boolean"
+          },
+          "required_formats": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SessionIoOutputFormat"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SessionIoFormat": {
+        "additionalProperties": false,
+        "properties": {
+          "contract_hash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "schema_hash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "SessionIoInputContext": {
+        "additionalProperties": false,
+        "properties": {
+          "frame_ids": {
+            "description": "Exact active Mind Frame IDs in the Session's Context. Presence selects the current input instead of the Session working-set history.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "frame_ids"
+        ],
+        "type": "object"
+      },
+      "SessionIoMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/SessionIoContent"
+          },
+          "format": {
+            "$ref": "#/components/schemas/SessionIoFormat"
+          },
+          "validation": {
+            "default": "registered",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "format"
+        ],
+        "type": "object"
+      },
+      "SessionIoOutputFormat": {
+        "additionalProperties": false,
+        "properties": {
+          "contract_hash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "schema_hash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "encoding",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "SessionIoReceipt": {
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "binding": true,
+          "cursor": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "io_version": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "write_lease": {
+            "$ref": "#/components/schemas/WriteLeaseReceipt",
+            "nullable": true
+          }
+        },
+        "required": [
+          "accepted",
+          "binding",
+          "cursor",
+          "event_id",
+          "io_version",
+          "message_id",
+          "session_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SessionIoRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "activation": {
+            "$ref": "#/components/schemas/SessionIoActivation",
+            "default": {
+              "dispatch_mode": null,
+              "harness": null,
+              "input_destination": null,
+              "mode": "evaluate",
+              "model_alias": null,
+              "reasoning_effort": null,
+              "target_id": null
+            }
+          },
+          "client_message_id": {
+            "type": "string"
+          },
+          "client_metadata": {
+            "description": "Client-owned presentation data persisted with the accepted input, but never projected into the model's typed message or execution authority.",
+            "nullable": true
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/SessionIoDelivery",
+            "default": {
+              "accept_formats": null,
+              "require_schema": false,
+              "required_formats": []
+            }
+          },
+          "io_version": {
+            "type": "string"
+          },
+          "lane": {
+            "$ref": "#/components/schemas/LaneInput",
+            "description": "An optional native Session Lane route. This groups presentation and independent parallel turns; it never grants source or Context access.",
+            "nullable": true
+          },
+          "message": {
+            "$ref": "#/components/schemas/SessionIoMessage"
+          }
+        },
+        "required": [
+          "client_message_id",
+          "io_version",
+          "message"
+        ],
+        "type": "object"
+      },
+      "SessionIoVisibleReply": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "output_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes",
+          "output_id",
+          "sha256"
         ],
         "type": "object"
       },
@@ -2670,6 +3041,28 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "WriteLeaseReceipt": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expires_at",
+          "id",
+          "revision"
+        ],
         "type": "object"
       }
     },
@@ -6918,6 +7311,70 @@
         "x-scenarios": []
       }
     },
+    "/api/edge/nodes/{node_id}/computer": {
+      "get": {
+        "description": "由 web.rs `computer::connect` 处理。",
+        "operationId": "getApiEdgeNodesByNodeIdComputer",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "GET /api/edge/nodes/:node_id/computer",
+        "tags": [
+          "Edge Nodes"
+        ],
+        "x-auth-scope": "EdgeNodeSignature",
+        "x-handler": "computer::connect",
+        "x-scenarios": []
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "node_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "由 web.rs `computer::answer` 处理。",
+        "operationId": "postApiEdgeNodesByNodeIdComputer",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "POST /api/edge/nodes/:node_id/computer",
+        "tags": [
+          "Edge Nodes"
+        ],
+        "x-auth-scope": "EdgeNodeSignature",
+        "x-handler": "computer::answer",
+        "x-scenarios": []
+      }
+    },
     "/api/edge/nodes/{node_id}/connect": {
       "parameters": [
         {
@@ -7831,6 +8288,46 @@
         ],
         "x-auth-scope": "GatewayOrOperatorToken",
         "x-handler": "handle_cancel_execution_job",
+        "x-scenarios": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/execution-jobs/{job_id}/computer": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "job_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "由 web.rs `computer::control` 处理。",
+        "operationId": "postApiExecutionJobsByJobIdComputer",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error response envelope"
+          }
+        },
+        "summary": "POST /api/execution-jobs/:job_id/computer",
+        "tags": [
+          "Sessions & Messaging"
+        ],
+        "x-auth-scope": "GatewayOrOperatorToken",
+        "x-handler": "computer::control",
         "x-scenarios": [
           "sessions"
         ]
@@ -10088,10 +10585,27 @@
         }
       ],
       "post": {
-        "description": "传入 io_version=\"1\"、message{format,content} 与可选 lane{id,publish_to_session,anchor}；anchor 一经创建不可修改。",
+        "description": "传入 io_version=\"1\"、message{format,content} 与可选 lane{id,publish_to_session,anchor}；anchor 一经创建不可修改。可选 activation.write_roots: string[] 在本次新线程增加最多 8 个本机可读写目录（绝对路径，仅 Operator）。省略或 [] 不增加权限；非空时返回顶层 write_lease{id,revision,expires_at}。定向补充不得扩权。",
         "operationId": "postApiSessionsBySessionIdIoMessages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionIoRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionIoReceipt"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "4XX": {
@@ -10412,7 +10926,7 @@
         }
       ],
       "post": {
-        "description": "传入稳定 client_message_id 保证断网重发幂等不重复触发模型求值；重复请求返回 200 OK (duplicate: true)。",
+        "description": "传入稳定 client_message_id 保证幂等，重复请求返回 200 (duplicate: true)。可选 write_roots 为当前线程增加最多 8 个本机可读写目录（绝对路径，仅 Operator）；省略或 [] 不增加权限。非空时返回 write_lease，可通过 DELETE /api/capability-leases/{lease_id} 撤销。",
         "operationId": "postApiSessionsBySessionIdMessages",
         "parameters": [
           {

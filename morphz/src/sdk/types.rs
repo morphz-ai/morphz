@@ -49,8 +49,11 @@ pub enum MessageReferenceInput {
     Session { session_id: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SendMessageCommand {
+    /// Trusted host only: local directories added to this request's sandbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write_roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_annotations: Option<crate::response_annotations::Protocol>,
     #[serde(default)]

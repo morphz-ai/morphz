@@ -351,6 +351,7 @@ impl crate::tool::Tool for SteerTool {
         event.sequence = None;
         event.timestamp = chrono::Utc::now();
         event.payload.remove("target_id");
+        event.payload.remove("request_write_roots");
         event.payload.remove("model_alias");
         event.payload.remove("reasoning_effort");
         for key in [
