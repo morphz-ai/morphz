@@ -199,10 +199,9 @@ fn managed_ssh_artifact_paths_expand_current_user_home_without_shell_injection()
     );
 }
 
-#[test]
-fn edge_route_carries_immutable_job_authority_scope() {
+fn remote_job_fixture() -> ExecutionJobRecord {
     let now = Utc::now();
-    let job = ExecutionJobRecord {
+    ExecutionJobRecord {
         id: "job-a".to_string(),
         revision: 0,
         activation_id: "activation-a".to_string(),
@@ -246,7 +245,12 @@ fn edge_route_carries_immutable_job_authority_scope() {
         started_at: None,
         updated_at: now,
         finished_at: None,
-    };
+    }
+}
+
+#[test]
+fn edge_route_carries_immutable_job_authority_scope() {
+    let job = remote_job_fixture();
     let route = edge_command_route_from_job(&job).unwrap();
     let scope = edge_execution_scope_from_route(&route).unwrap();
     assert_eq!(scope.principal_id, "principal-a");
@@ -1056,6 +1060,164 @@ fn managed_ssh_commands_enter_posix_sh_before_runtime_syntax() {
             .unwrap();
         assert!(output.status.success());
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "absent");
+    }
+}
+
+#[tokio::test]
+async fn managed_ssh_backend_checks_the_job_policy_not_startup_or_another_session() {
+    use crate::permission::{
+        DurableApprovalGrant, PermissionBroker, PermissionConfig, PermissionMode::*,
+        PermissionProfile, CURRENT_DURABLE_APPROVAL, CURRENT_REQUEST_PERMISSION_MODE,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let db = SqliteStore::new(temp.path().join("auth.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let now = Utc::now();
+    let mut job = remote_job_fixture();
+    let target = ExecutionTargetRecord {
+        id: job.target_id.clone(),
+        revision: 1,
+        owner_principal_id: job.initiating_principal_id.clone(),
+        provider_node_id: None,
+        kind: ExecutionTargetKind::ManagedSsh,
+        name: "test".into(),
+        status: ExecutionTargetStatus::Online,
+        platform: None,
+        workspace_root: None,
+        capabilities: vec!["exec".into(), "list_skills".into()],
+        metadata: serde_json::json!({"endpoint_ref":"test"}),
+        policy_digest: "test".into(),
+        created_at: now,
+        updated_at: now,
+        last_seen_at: Some(now),
+    };
+    attach_route_snapshot(&mut job.request, &ExecutionRouteSnapshot::freeze(&target)).unwrap();
+    // A missing target secret is our stop point AFTER authorization. Never dial.
+    let endpoint = ManagedSshEndpoint {
+        destination: None,
+        host: "fixture.invalid".into(),
+        user: None,
+        port: 22,
+        known_hosts_file: temp.path().join("hosts"),
+        approved: true,
+        config_digest: None,
+        auth_mode: ManagedSshAuthMode::KeyOnly,
+        private_key_secret: Some("ABSENT_TEST_KEY".into()),
+        private_key_passphrase_secret: None,
+        password_secret: None,
+    };
+    let store = Arc::new(db);
+    for startup in [RequestApproval, FullAccess] {
+        let permissions = Arc::new(PermissionBroker::new(
+            Arc::new(
+                PermissionProfile::from_config(&PermissionConfig {
+                    workspace_root: temp.path().to_string_lossy().into_owned(),
+                    mode: startup,
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            Arc::new(crate::approval::DenyAllApprovalProvider::new("test")),
+        ));
+        let backend = ManagedSshBackend::new(
+            store.clone(),
+            Arc::new(RwLock::new(HashMap::from([(
+                "test".into(),
+                endpoint.clone(),
+            )]))),
+            crate::artifact::ArtifactTransferStageStore::new(temp.path().join("stages")),
+            permissions.clone(),
+            test_secret_store(temp.path()),
+        );
+        let tools: [Arc<dyn Tool>; 2] = [
+            Arc::new(crate::tool::ExecuteCommandTool::new(Arc::new(
+                crate::event::InMemoryEventBus::new(),
+            ))),
+            Arc::new(crate::tool::ListSkillsTool::new()),
+        ];
+        for tool in tools {
+            job.tool_name = tool.name().into();
+            let context = TargetExecutionContext {
+                target: target.clone(),
+                job: job.clone(),
+            };
+            let run = || backend.execute(&context, tool.clone(), "{}");
+            let denied = |error: TargetExecutionError| {
+                assert!(
+                    error.to_string().contains("lacks valid approval"),
+                    "{error}"
+                )
+            };
+            let admitted = |error: TargetExecutionError| {
+                assert!(error.to_string().contains("ABSENT_TEST_KEY"), "{error}")
+            };
+            permissions.set_session_permission_mode(&job.session_id, Some(FullAccess));
+            admitted(run().await.err().unwrap());
+            denied(
+                CURRENT_REQUEST_PERMISSION_MODE
+                    .scope((job.session_id.clone(), Some(RequestApproval)), run())
+                    .await
+                    .err()
+                    .unwrap(),
+            );
+            permissions.set_session_permission_mode(&job.session_id, Some(AutoReview));
+            denied(run().await.err().unwrap());
+            denied(
+                CURRENT_REQUEST_PERMISSION_MODE
+                    .scope(("other".into(), Some(FullAccess)), run())
+                    .await
+                    .err()
+                    .unwrap(),
+            );
+            admitted(
+                CURRENT_REQUEST_PERMISSION_MODE
+                    .scope((job.session_id.clone(), Some(FullAccess)), run())
+                    .await
+                    .err()
+                    .unwrap(),
+            );
+            let mut grant = DurableApprovalGrant {
+                approval_id: "approved".into(),
+                grant_id: "capability-lease:fixture".into(),
+                policy_digest: crate::tool::CURRENT_SESSION_ID
+                    .sync_scope(job.session_id.clone(), || permissions.policy_digest()),
+                action: ApprovalAction::ToolOperation {
+                    tool: job.tool_name.clone(),
+                    operation: "execute_on_remote_target".into(),
+                    target: None,
+                },
+                requested: crate::approval::CapabilityDelta {
+                    network: true,
+                    secret_env: vec!["ABSENT_TEST_KEY".into()],
+                    ..Default::default()
+                },
+            };
+            admitted(
+                CURRENT_DURABLE_APPROVAL
+                    .scope(Some(grant.clone()), run())
+                    .await
+                    .err()
+                    .unwrap(),
+            );
+            grant.requested.network = false;
+            denied(
+                CURRENT_DURABLE_APPROVAL
+                    .scope(Some(grant.clone()), run())
+                    .await
+                    .err()
+                    .unwrap(),
+            );
+            grant.requested.network = true;
+            grant.policy_digest = "obsolete".into();
+            denied(
+                CURRENT_DURABLE_APPROVAL
+                    .scope(Some(grant), run())
+                    .await
+                    .err()
+                    .unwrap(),
+            );
+        }
     }
 }
 

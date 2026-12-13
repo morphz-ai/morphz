@@ -949,8 +949,6 @@ impl MorphzRuntimeBuilder {
             artifact_transfer_stages.clone(),
             Arc::clone(&permissions),
             Arc::clone(&secret_store),
-            permissions.policy_digest(),
-            !permissions.profile().full_access(),
         ));
         execution_targets.register_backend(Arc::clone(&managed_ssh_backend)
             as Arc<dyn crate::execution_target::ExecutionTargetBackend>);
