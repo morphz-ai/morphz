@@ -98,7 +98,9 @@ try {
   assert.ok(key);
   assert.equal((await a.fill()).reason, "page_or_control_changed");
   await assert.rejects(a.view({ action: "view", key: "0".repeat(32) }));
+  assert.equal(frames[0].text_input, undefined);
   const image = await a.view({ action: "view", key });
+  assert.equal(image.text_input, false);
   const click = {
     action: "input",
     key,
@@ -122,6 +124,7 @@ try {
   assert.ok((await a.view(click)).delivered);
   await assert.rejects(a.view(click));
   const beforeBlur = await a.view({ action: "view", key });
+  assert.equal(beforeBlur.text_input, true);
   await a.page.locator("button").focus();
   await assert.rejects(
     a.view({
@@ -133,8 +136,24 @@ try {
     }),
   );
   assert.equal(await a.page.locator("input").inputValue(), "");
+  const editing = async () =>
+    (await a.view({ action: "view", key })).text_input;
+  assert.equal(await editing(), false);
+  await a.page.locator("input").evaluate((field) => {
+    field.readOnly = true;
+    field.focus();
+  });
+  assert.equal(await editing(), false);
+  await a.page.evaluate(() => {
+    document.querySelector("input").readOnly = false;
+    const editor = document.body.appendChild(document.createElement("div"));
+    editor.contentEditable = "true";
+    editor.focus();
+  });
+  assert.equal(await editing(), true);
   await a.page.locator("input").focus();
   const again = await a.view({ action: "view", key });
+  assert.equal(again.text_input, true);
   assert.ok(
     (
       await a.view({

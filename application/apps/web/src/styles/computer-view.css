@@ -100,6 +100,8 @@
     isolation: isolate;
     min-width: 0;
     min-height: 0;
+    /* Only the controls follow the workspace. The video, pointer and status
+       light retain their own contrast and identity on every host. */
     color-scheme: dark;
     background: var(--studio-picture-matte);
     color: var(--studio-picture-ink);
@@ -238,25 +240,37 @@
     stroke-width: 1.8;
   }
   .computer-tile button:hover:not(:disabled) {
-    background: var(--studio-picture-hover);
+    background: color-mix(
+      in srgb,
+      var(--studio-accent) 23%,
+      var(--studio-picture-matte)
+    );
     color: var(--studio-picture-ink);
   }
   .computer-tile button:focus-visible,
   .computer-tile input:focus-visible {
-    outline: 2px solid var(--studio-picture-agent);
+    outline: 2px solid var(--studio-accent);
     outline-offset: -2px;
   }
   .computer-tile button.computer-handoff {
-    background: var(--studio-picture-hover);
-    -webkit-backdrop-filter: var(--studio-material-blur);
-    backdrop-filter: var(--studio-material-blur);
+    background: var(--studio-accent);
+    color: var(--studio-on-accent);
+    text-shadow: none;
     border-radius: var(--radius-pill);
     font-weight: 550;
     padding-inline: 12px;
   }
   .computer-tile button.computer-handoff:hover:not(:disabled) {
-    background: var(--studio-picture-ink);
-    color: var(--studio-picture-matte);
+    background: color-mix(
+      in srgb,
+      var(--studio-accent) 83%,
+      var(--studio-picture-ink)
+    );
+    color: var(--studio-on-accent);
+  }
+  .computer-tile button.computer-handoff:focus-visible {
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--studio-picture-matte);
   }
   .computer-tile button.computer-stop:hover:not(:disabled) {
     background: var(--studio-danger);
@@ -347,7 +361,7 @@
   .computer-pixels button {
     display: flex;
     margin: 6px auto 0;
-    color: var(--studio-picture-agent);
+    color: var(--studio-accent);
   }
   .computer-tile input {
     font: inherit;
@@ -356,9 +370,23 @@
     padding: 7px 9px;
     background: color-mix(in srgb, var(--studio-picture-ink) 11%, transparent);
     color: var(--studio-picture-ink);
-    caret-color: var(--studio-picture-agent);
+    caret-color: var(--studio-accent);
     border: 0;
     border-radius: var(--radius-control);
+  }
+  .computer-tile input:focus {
+    background: color-mix(
+      in srgb,
+      var(--studio-accent) 13%,
+      var(--studio-picture-matte)
+    );
+  }
+  .computer-tile input::selection {
+    background: var(--studio-accent);
+    color: var(--studio-on-accent);
+  }
+  .computer-tile form button[type="submit"]:enabled {
+    color: var(--studio-accent);
   }
   .computer-tile input::placeholder {
     color: var(--studio-picture-detail);
@@ -421,8 +449,8 @@
       gap: 1px;
     }
   }
-  .computer-tile .computer-activate {
-    color: var(--studio-picture-agent);
+  .computer-tile button.computer-activate {
+    color: var(--studio-accent);
   }
   .computer-pixels .computer-context {
     position: absolute;

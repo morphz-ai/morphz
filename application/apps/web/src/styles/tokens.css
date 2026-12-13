@@ -137,7 +137,6 @@
   --studio-picture-detail: #e1e5ea;
   --studio-picture-agent: #5de0e4;
   --studio-picture-glass: rgb(16 18 22 / 76%);
-  --studio-picture-hover: rgb(255 255 255 / 20%);
   --studio-shell: light-dark(#ececef, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
   --studio-mask-solid: #000000;
@@ -448,7 +447,7 @@
 }
 
 /* 4 Calibrated Brand Accents */
-.app[data-accent="iris"],
+:is(.app, .computer-stage)[data-accent="iris"],
 :root:has(.app[data-accent="iris"]) :is(.selection-actions, .reader-selection) {
   --studio-accent: light-dark(#684ed0, #a58cff);
   --studio-accent-strong: light-dark(#4f36b5, #9d84fa);
@@ -499,7 +498,7 @@
   );
 }
 
-.app[data-accent="coral"],
+:is(.app, .computer-stage)[data-accent="coral"],
 :root:has(.app[data-accent="coral"]) :is(.selection-actions, .reader-selection) {
   --studio-accent: light-dark(#bc5246, #f08a7e);
   --studio-accent-strong: light-dark(#963b31, #df7164);
@@ -550,7 +549,7 @@
   );
 }
 
-.app[data-accent="mono"],
+:is(.app, .computer-stage)[data-accent="mono"],
 :root:has(.app[data-accent="mono"]) :is(.selection-actions, .reader-selection) {
   --studio-accent: light-dark(#272930, #e2e4eb);
   --studio-accent-strong: light-dark(#111217, #ffffff);

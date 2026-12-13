@@ -29,6 +29,7 @@ import {
 import { listenComputerGestures } from "./features/execution/computer-gestures.js";
 import { bindComputerZoom } from "./features/execution/computer-zoom.js";
 import type { WorkspaceClient } from "./client.js";
+import type { InterfacePreferences } from "./interface-preferences.js";
 import { useObservedRead } from "./useObservedRead.js";
 
 const pictures = new EventTarget();
@@ -155,9 +156,11 @@ type ObservationClient = Pick<
 export function ComputerStage({
   identity,
   client,
+  accent,
 }: {
   identity: string;
   client?: ObservationClient;
+  accent: InterfacePreferences["accent"];
 }) {
   const [sources, setSources] = useState<ComputerSource[]>([]);
   const [pinnedThreads, setPinnedThreads] = useState<Set<string>>(
@@ -264,6 +267,7 @@ export function ComputerStage({
       ref={position}
       className="computer-stage"
       aria-label="电脑画面"
+      data-accent={accent}
       data-count={sources.length}
       data-external={!!external}
       data-multiple={sources.length > 1 && !solo && !full}
@@ -609,7 +613,8 @@ function ComputerTile({
             : frame?.jpeg
               ? "由 Agent 控制"
               : "连接中…";
-  const typing = mine && foreground;
+  const typing =
+    interactive && !hasMenu && !!frame?.frame && frame.text_input === true;
   const stateLabel = (
     <span
       className="computer-state"
@@ -799,7 +804,6 @@ function ComputerTile({
       </div>
       {typing && (
         <form
-          inert={hasMenu}
           onSubmit={async (event) => {
             event.preventDefault();
             if (!text || !available) return;
@@ -838,30 +842,34 @@ function ComputerTile({
           >
             <ArrowUp />
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            type="button"
-            onClick={() => key("select_all")}
-            disabled={!available}
-          >
-            全选
-          </Button>
-          {!browser && (
-            <Button
-              variant="ghost"
-              size="sm"
-              type="button"
-              onClick={() => key("save")}
-              disabled={!available}
-            >
-              保存
-            </Button>
-          )}
         </form>
       )}
       <footer>
         {!typing && stateLabel}
+        {mine && foreground && !hasMenu && (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              onClick={() => key("select_all")}
+              disabled={!available}
+            >
+              全选
+            </Button>
+            {!browser && (
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                onClick={() => key("save")}
+                disabled={!available}
+              >
+                保存
+              </Button>
+            )}
+          </>
+        )}
         {mine && !foreground && (
           <Button
             variant="ghost"

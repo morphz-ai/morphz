@@ -39,12 +39,14 @@ async function mount(t: TestContext) {
         jobs:[{id:"j",session_id:"s",context_id:"ctx",target_id:"mac",thread_id:"t",tool_name:"computer_use",computer_action:"observe",computer_surface:"a".repeat(64),created_at:"2026-12-13T00:00:00Z",status:"succeeded"}]};
       const scope={projectId:"p",artifactId:null,threadId:"t"};
       const root=createRoot(document.body.appendChild(document.createElement("div")));
+      let accent = "cyan";
+      window.setAccent = (name) => {accent=name;render()};
       const render=(client)=>root.render(
         <>
           <ComputerViewButton group={group} scope={scope} disabled={false}/>
           <ComputerViewButton group={{...group,jobs:[{...group.jobs[0],status:"waiting_approval"}]}} scope={scope} disabled={false}/>
           <ComputerViewButton group={{...group,thread:{...group.thread,lifecycle:"completed"}}} scope={scope} disabled={false}/>
-          <ComputerStage identity="fixture" client={client}/>
+          <ComputerStage identity="fixture" client={client} accent={accent}/>
         </>
       );
       render();
@@ -78,6 +80,7 @@ async function mount(t: TestContext) {
   let frameId = 0;
   let menu = false;
   let active = true;
+  let editing = true;
   await page.exposeFunction("invoke", (r: ComputerRequest) => {
     calls.push(r);
     if (r.action === "open")
@@ -100,6 +103,7 @@ async function mount(t: TestContext) {
         epoch,
         live: true,
         foreground: c.key ? active : undefined,
+        text_input: c.key ? editing : undefined,
         menu:
           menu && c.key
             ? [
@@ -148,6 +152,9 @@ async function mount(t: TestContext) {
     button,
     calls,
     inputs,
+    edit: (value: boolean) => {
+      editing = value;
+    },
     blur: () => {
       active = false;
     },
@@ -161,6 +168,94 @@ async function mount(t: TestContext) {
       ),
   };
 }
+for (const detached of [false, true]) {
+  test(
+    `four live accents leave the pointer, controller and draft unchanged (${detached ? "detached" : "inline"})`,
+    browserGate,
+    async (t) => {
+      const { button, page, calls, inputs, edit } = await mount(t);
+      edit(false);
+      if (detached)
+        await page.evaluate(
+          'window.morphzDesktop.armComputerPicture = async () => "test-picture"',
+        );
+      const host = detached
+        ? page.waitForEvent("popup")
+        : Promise.resolve(page);
+      await button.click();
+      const viewer = await host;
+      const stage = viewer.locator(".computer-stage");
+      const change = async (accent: string) => {
+        await page.evaluate(
+          (name) =>
+            (
+              window as unknown as { setAccent: (name: string) => void }
+            ).setAccent(name),
+          accent,
+        );
+        await viewer
+          .locator('.computer-stage[data-accent="' + accent + '"]')
+          .waitFor();
+      };
+      const control = stage.locator(".computer-handoff");
+      const dot = stage.locator(".computer-state i");
+      const pointer = stage.locator(".computer-pointer");
+      const text = stage.getByRole("textbox");
+      await pointer.waitFor();
+      const identity = await pointer.evaluate(
+        (el) => getComputedStyle(el).color,
+      );
+      const accents = new Map<string, string>();
+      for (const name of ["cyan", "iris", "coral", "mono"]) {
+        await change(name);
+        const color = await control.evaluate(
+          (el) => getComputedStyle(el).backgroundColor,
+        );
+        accents.set(name, color);
+        assert.equal(
+          await pointer.evaluate((el) => getComputedStyle(el).color),
+          identity,
+        );
+        assert.equal(
+          await dot.evaluate((el) => getComputedStyle(el).color),
+          identity,
+        );
+      }
+      assert.equal(new Set(accents.values()).size, 4);
+      await control.click();
+      await stage.getByText("由我控制").waitFor();
+      await stage.getByRole("button", { name: "全选" }).waitFor();
+      assert.equal(await text.count(), 0);
+      edit(true);
+      await text.fill("保留未发送的文字");
+      for (const [name, color] of accents) {
+        await change(name);
+        assert.equal(await text.inputValue(), "保留未发送的文字");
+        assert.equal(
+          await text.evaluate((el) => getComputedStyle(el).caretColor),
+          color,
+        );
+        assert.equal(
+          await text.evaluate((el) => getComputedStyle(el).outlineColor),
+          color,
+        );
+        assert.equal(
+          await dot.evaluate((el) => getComputedStyle(el).color),
+          identity,
+        );
+      }
+      edit(false);
+      await text.waitFor({ state: "detached" });
+      await stage.getByRole("button", { name: "交还" }).click();
+      await pointer.waitFor();
+      assert.equal(await text.count(), 0);
+      assert.deepEqual(inputs(), []);
+      assert.equal(calls.filter((r) => r.action === "open").length, 1);
+      assert.ok(!calls.some((r) => r.action === "close"));
+    },
+  );
+}
+
 test(
   "one live picture fills the surface, reveals its actions and leaves takeover coordinates unobstructed",
   browserGate,

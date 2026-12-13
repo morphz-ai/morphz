@@ -19,6 +19,18 @@ static BOOL supportsRangeEdit(id element) {
         && selection && AXUIElementIsAttributeSettable(el,kAXSelectedTextAttribute,&text)==kAXErrorSuccess && text;
 }
 
+// Only an insertion affordance for the human viewer. Never read field text
+// or infer editability from mere focus (buttons and read-only views focus too).
+static BOOL textInputFocused(id focused,id root) {
+    if (!focused || !belongs(focused,root) || secure(focused)) return NO;
+    NSString *role=attribute(focused,@"AXRole");
+    if (![role isEqual:@"AXTextField"] && ![role isEqual:@"AXTextArea"] &&
+        ![role isEqual:@"AXComboBox"] && ![role isEqual:@"AXSearchField"]) return NO;
+    if ([attribute(focused,@"AXEnabled") isEqual:@NO] ||
+        [attribute(focused,@"AXEditable") isEqual:@NO]) return NO;
+    return canWrite(focused) || supportsRangeEdit(focused);
+}
+
 static NSString *textRange(id element, NSUInteger start, NSUInteger length) {
     if (!length) return @"";
     CFRange range=CFRangeMake(start,length);

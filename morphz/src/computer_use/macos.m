@@ -365,7 +365,10 @@ static NSDictionary *run(NSDictionary *request) {
                     if (observe) [out addEntriesFromDictionary:controls(root,request[@"cursor"])];
                     BOOL foreground=front(app,root,[win[@"pid"] intValue]);
                     out[@"foreground"]=@(foreground);
-                    id menu=foreground ? shownMenu(app,root) : nil;
+                    id focused=foreground ? attribute(app,@"AXFocusedUIElement") : nil;
+                    id menu=foreground ? shownMenu(app,root,focused) : nil;
+                    if (preview && [request[@"operator"] boolValue])
+                        out[@"text_input"]=@(!menu && textInputFocused(focused,root));
                     if (menu) menuPage(out,menu,[request[@"menu_offset"] unsignedIntegerValue]);
                 } else out[@"accessibility"] = @"window_not_identified";
             }

@@ -79,6 +79,13 @@ int main(void) {
         dispatch_async(dispatch_get_main_queue(),^{
             id a=documentElement(@"One"),b=documentElement(@"Two");
             assert(a && b && ![a isEqual:b]);
+            id root=attribute(a,@"AXWindow");
+            assert(textInputFocused(a,root));
+            assert(!textInputFocused(nil,root) && !textInputFocused(b,root));
+            assert(!textInputFocused(root,root));
+            one.editable=NO;
+            assert(!textInputFocused(a,root));
+            one.editable=YES;
             assert([textLength(a) intValue]==4 && [textRange(b,1,2) isEqual:@"🌱"]);
             NSDictionary *change=@{@"old_text":@"🌱",@"offset":@1,@"text":@"成林"};
             BOOL (^valid)(void)=^BOOL{return YES;};

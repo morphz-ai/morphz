@@ -111,8 +111,7 @@ static NSDictionary *clipboard(NSDictionary *request, NSPasteboard *board) {
 
 // A context menu is often a separate surface and therefore absent from
 // a window screenshot. Read only a menu exposed by this foreground app.
-static id shownMenu(id app,id root) {
-    id focused=attribute(app,@"AXFocusedUIElement");
+static id shownMenu(id app,id root,id focused) {
     id menu=attribute(focused,@"AXShownMenuUIElement") ?: attribute(root,@"AXShownMenuUIElement")
         ?: attribute(app,@"AXShownMenuUIElement");
     if (!menu) {
@@ -164,7 +163,7 @@ static NSDictionary *menuAction(NSDictionary *request,id app,id root,pid_t pid) 
     id item=nil;
     if ([request[@"action"] isEqual:@"menu_item"]) {
         NSUInteger i=[request[@"index"] unsignedIntegerValue];
-        item=children(shownMenu(app,root),@"AXChildren",i,1).firstObject;
+        item=children(shownMenu(app,root,attribute(app,@"AXFocusedUIElement")),@"AXChildren",i,1).firstObject;
         if (!item || ![menuEntry(item,i) isEqual:request[@"expected_menu_item"]])
             return failure(@"menu_item_changed");
     } else {

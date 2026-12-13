@@ -178,6 +178,7 @@ export const computerReceipt = z.object({
   width: z.number().int().positive().max(2560).optional(),
   height: z.number().int().positive().max(2560).optional(),
   foreground: z.boolean().optional(),
+  text_input: z.boolean().optional(),
   pointer: z.object({ ...point, element: z.boolean() }).optional(),
   menu: z
     .array(

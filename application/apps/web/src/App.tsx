@@ -6645,7 +6645,7 @@ function WorkspaceApp({
             onNotice={setNotice}
           />
         )}
-      {client.boot && <ComputerStage key={client.boot.csrfToken} identity={client.boot.csrfToken} client={client} />}
+      {client.boot && <ComputerStage key={client.boot.csrfToken} identity={client.boot.csrfToken} client={client} accent={prefs.accent} />}
       <UserInputDialogHost
         client={client}
         ref={questionDialogs}

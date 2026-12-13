@@ -22,7 +22,8 @@ function viewport(site, epoch, controlling) {
   // documents rather than using a screenshot to cross an origin boundary.
   const state = globalThis.__morphzControl;
   const revisions = [];
-  function safe(win, depth, budget) {
+  let textInput = false;
+  function safe(win, depth, budget, active) {
     if (depth > 8 || --budget.left < 0 || win.location.origin !== site)
       return false;
     if (
@@ -31,6 +32,7 @@ function viewport(site, epoch, controlling) {
       )
     )
       return false;
+    let focusedChild;
     if (controlling) {
       // A rendered button can be replaced without any resize or navigation.
       // Keep this observer only for the operator's lease, in the isolated world.
@@ -77,6 +79,28 @@ function viewport(site, epoch, controlling) {
       let focus = win.document.activeElement;
       while (focus?.shadowRoot?.activeElement)
         focus = focus.shadowRoot.activeElement;
+      // Inactive frames can retain an activeElement of their own. Follow only
+      // the tab's actual focus chain, even on a background tab.
+      if (active && focus) {
+        if (focus.matches("iframe, frame")) focusedChild = focus.contentWindow;
+        else if (
+          !focus.matches(":disabled, [readonly]") &&
+          !focus.closest(
+            '[inert], [aria-disabled="true"], [aria-readonly="true"]',
+          )
+        ) {
+          textInput =
+            focus.isContentEditable ||
+            focus.matches("textarea") ||
+            (focus.matches("input") &&
+              ["text", "search", "url", "tel", "email", "number"].includes(
+                focus.type,
+              ) &&
+              !focus.matches(
+                '[autocomplete~="one-time-code" i], [autocomplete~="current-password" i], [autocomplete~="new-password" i]',
+              ));
+        }
+      }
       if ((stamp.focus?.deref() ?? null) !== focus) {
         stamp.focus = focus ? new WeakRef(focus) : undefined;
         stamp.focusRevision = (stamp.focusRevision ?? 0) + 1;
@@ -84,11 +108,14 @@ function viewport(site, epoch, controlling) {
       revisions.push(stamp.id, stamp.revision, stamp.focusRevision ?? 0);
     }
     for (let n = 0; n < win.frames.length; n++)
-      if (!safe(win.frames[n], depth + 1, budget)) return false;
+      if (
+        !safe(win.frames[n], depth + 1, budget, win.frames[n] === focusedChild)
+      )
+        return false;
     return true;
   }
   try {
-    if (!safe(window, 0, { left: 64 })) return false;
+    if (!safe(window, 0, { left: 64 }, true)) return false;
   } catch {
     return false;
   }
@@ -96,6 +123,7 @@ function viewport(site, epoch, controlling) {
   if (!vv || vv.scale !== 1 || !vv.width || !vv.height) return false;
   return {
     revisions,
+    textInput,
     w: vv.width,
     h: vv.height,
     x: vv.pageLeft,
@@ -476,6 +504,7 @@ export function bindViews({
         if (c.previous === preview) out.unchanged = true;
         else out.jpeg = data;
         if (mine) {
+          out.text_input = size.textInput;
           out.frame = token();
           s.frames = [
             {
