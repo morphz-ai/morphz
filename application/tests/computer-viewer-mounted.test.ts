@@ -12,7 +12,43 @@ const browserGate = {
     ? false
     : "set MORPHZ_TEST_BROWSER_EXECUTABLE or install Playwright Chromium",
 };
-async function mount(t: TestContext) {
+// Include the real utility layer and production light-dark() transform for
+// the pop-out. A standalone component sheet misses both cascade boundaries.
+async function pictureStyles() {
+  const [{ build: compile }, { default: tailwind }] = await Promise.all([
+    import("vite"),
+    import("@tailwindcss/postcss"),
+  ]);
+  const result = await compile({
+    configFile: false,
+    publicDir: false,
+    logLevel: "silent",
+    css: { postcss: { plugins: [tailwind()] } },
+    build: {
+      write: false,
+      rolldownOptions: {
+        input: ["app", "shell"].map((name) =>
+          resolve("apps/web/src/styles/" + name + ".css"),
+        ),
+      },
+    },
+  });
+  const output = Array.isArray(result) ? result[0] : result;
+  assert.ok(output && "output" in output);
+  return ["app", "shell"]
+    .map((name) => {
+      const styles = output.output.find(
+        (f) =>
+          f.fileName.endsWith(".css") && f.fileName.includes("/" + name + "-"),
+      );
+      assert.ok(styles?.type === "asset");
+      return typeof styles.source === "string"
+        ? styles.source
+        : new TextDecoder().decode(styles.source);
+    })
+    .join("\n");
+}
+async function mount(t: TestContext, productionStyles = false) {
   const bundle = await build({
     stdin: {
       contents: `
@@ -132,7 +168,9 @@ async function mount(t: TestContext) {
   );
   await page.goto("https://workspace.invalid/");
   await page.addStyleTag({
-    content: bundle.outputFiles.find((f) => f.path.endsWith(".css"))!.text,
+    content: productionStyles
+      ? await pictureStyles()
+      : bundle.outputFiles.find((f) => f.path.endsWith(".css"))!.text,
   });
   await page.addScriptTag({
     content: bundle.outputFiles.find((f) => f.path.endsWith(".js"))!.text,
@@ -173,7 +211,10 @@ for (const detached of [false, true]) {
     `four live accents leave the pointer, controller and draft unchanged (${detached ? "detached" : "inline"})`,
     browserGate,
     async (t) => {
-      const { button, page, calls, inputs, edit } = await mount(t);
+      const { button, page, calls, inputs, edit } = await mount(t, detached);
+      await page.evaluate(() => {
+        document.documentElement.dataset.appearance = "light";
+      });
       edit(false);
       if (detached)
         await page.evaluate(
@@ -204,6 +245,17 @@ for (const detached of [false, true]) {
       await pointer.waitFor();
       const identity = await pointer.evaluate(
         (el) => getComputedStyle(el).color,
+      );
+      const closeInk = await stage
+        .locator("header button")
+        .last()
+        .evaluate((el) => getComputedStyle(el).color);
+      assert.ok(
+        closeInk
+          .match(/\d+/g)
+          ?.slice(0, 3)
+          .every((n) => Number(n) > 180),
+        closeInk,
       );
       const accents = new Map<string, string>();
       for (const name of ["cyan", "iris", "coral", "mono"]) {

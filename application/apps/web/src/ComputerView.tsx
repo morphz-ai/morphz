@@ -727,6 +727,7 @@ function ComputerTile({
                 variant="ghost"
                 size="sm"
                 type="button"
+                className="text-brand"
                 onClick={() => void connection.current?.open()}
               >
                 <RotateCcw />
@@ -813,6 +814,7 @@ function ComputerTile({
           }}
         >
           <Input
+            unstyled
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={256}
@@ -837,6 +839,7 @@ function ComputerTile({
             variant="ghost"
             size="icon-sm"
             type="submit"
+            className="enabled:text-brand"
             aria-label="输入文字"
             disabled={!text || !available}
           >
@@ -875,7 +878,7 @@ function ComputerTile({
             variant="ghost"
             size="sm"
             type="button"
-            className="computer-activate"
+            className="computer-activate text-brand"
             disabled={!available}
             onClick={() => void control({ action: "focus" })}
           >
@@ -888,7 +891,7 @@ function ComputerTile({
               variant="ghost"
               size="icon-sm"
               type="button"
-              className="computer-stop"
+              className="computer-stop hover:bg-destructive hover:text-destructive-foreground"
               aria-label="停止窗口控制"
               title="停止窗口控制"
               disabled={busy}

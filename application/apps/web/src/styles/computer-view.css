@@ -100,9 +100,16 @@
     isolation: isolate;
     min-width: 0;
     min-height: 0;
-    /* Only the controls follow the workspace. The video, pointer and status
-       light retain their own contrast and identity on every host. */
-    color-scheme: dark;
+    /* The button primitive and the picture share the same dark surface,
+       including when the opener is a light workspace. */
+    --studio-ink-secondary: var(--studio-picture-detail);
+    --studio-ink: var(--studio-picture-ink);
+    --studio-hover: color-mix(
+      in srgb,
+      var(--studio-accent) 23%,
+      var(--studio-picture-matte)
+    );
+    --ring: var(--studio-accent);
     background: var(--studio-picture-matte);
     color: var(--studio-picture-ink);
     overflow: hidden;
@@ -240,11 +247,7 @@
     stroke-width: 1.8;
   }
   .computer-tile button:hover:not(:disabled) {
-    background: color-mix(
-      in srgb,
-      var(--studio-accent) 23%,
-      var(--studio-picture-matte)
-    );
+    background: var(--studio-hover);
     color: var(--studio-picture-ink);
   }
   .computer-tile button:focus-visible,
@@ -368,6 +371,7 @@
     min-inline-size: 0;
     flex: 1;
     padding: 7px 9px;
+    min-block-size: 32px;
     background: color-mix(in srgb, var(--studio-picture-ink) 11%, transparent);
     color: var(--studio-picture-ink);
     caret-color: var(--studio-accent);

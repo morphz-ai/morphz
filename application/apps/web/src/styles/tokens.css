@@ -117,7 +117,8 @@
 }
 
 :root[data-appearance="dark"],
-.app[data-appearance="dark"] {
+.app[data-appearance="dark"],
+.computer-stage {
   color-scheme: dark;
 }
 
@@ -126,6 +127,7 @@
    ========================================================================= */
 :root,
 .app,
+.computer-stage,
 .startup,
 .connection-screen,
 .selection-actions,
