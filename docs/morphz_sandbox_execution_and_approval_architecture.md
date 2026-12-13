@@ -372,6 +372,7 @@ Agent 可以请求类似 `require_escalated` 的语义，并说明理由，但 R
 - TUI、`exec` 和其他前台命令默认以启动目录（含 `--cwd`）为主工作区，并额外挂载 `~/.morphz/workspace`；
 - 显式 `permissions.workspace_root` / `MORPHZ_WORKSPACE_ROOT` 覆盖默认主工作区；
 - 重复的 `--add-dir` 或 `[permissions].write_roots` 增加独立可读写根，不改变 Sandbox 或审批模式。
+- [单次消息的可选 write_roots](http_api_agent_contract_v1.md#按本次请求授权本机目录可选) 只扩展该线程在本机执行节点上的工作区。接收输入和创建线程级 Capability Lease 在同一事务完成；原生工具在审批检查和实际执行前核对租约、执行节点、目录身份与策略。该授权不写回全局或 Session 配置，也不由模型参数推导。
 
 持久服务不能因为 systemd、launchd、SSH 或容器给出的偶然启动目录而获得额外写权限；前台命令则应自然地对用户正在进入的项目目录工作。额外根必须先存在并可规范化，符号链接逃逸仍由 canonical 路径判断阻止。
 

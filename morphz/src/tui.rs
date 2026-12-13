@@ -9244,6 +9244,7 @@ async fn submit_prompt(
         .send_message(
             &principal,
             SendMessageCommand {
+                write_roots: Vec::new(),
                 response_annotations: None,
                 input_destination: None,
                 session_id: session.id().to_string(),

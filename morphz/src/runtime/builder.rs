@@ -902,6 +902,10 @@ impl MorphzRuntimeBuilder {
                 Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
                 Arc::clone(&store) as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
             )
+            .with_write_root_authority(
+                Arc::clone(&store) as Arc<dyn crate::memory::CapabilityLeaseStore>,
+                Arc::clone(&permissions),
+            )
             .with_message_attachment_store(
                 Arc::clone(&store) as Arc<dyn EventStore>,
                 message_attachment_root.clone(),

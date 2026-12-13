@@ -364,6 +364,7 @@ impl MorphzSdk {
                 principal.principal_id.clone(),
                 command.client_message_id,
                 SessionMessageOptions {
+                    write_roots: command.write_roots,
                     interrupt_if_pending: None,
                     permission_mode: None,
                     response_annotations: command.response_annotations,

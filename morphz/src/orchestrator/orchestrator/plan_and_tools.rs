@@ -290,7 +290,19 @@ impl Orchestrator {
             || crate::browser_edge::is_browser_program(&target.id, tool.name())
             || crate::browser_use::browser_edge_action(&target.id, tool.name())
         {
-            tool.approval_requirement(&invocation.tool_arguments)?
+            let roots = dispatcher
+                .live_write_roots(
+                    &target,
+                    tool.name(),
+                    &thread.id,
+                    &thread.agent_id,
+                    &thread.session_id,
+                    thread.initiating_principal_id.as_deref(),
+                )
+                .await?;
+            crate::permission::write_roots::ACTIVE.sync_scope(roots, || {
+                tool.approval_requirement(&invocation.tool_arguments)
+            })?
         } else if self.durable_approvals.as_ref().is_some_and(|services| {
             services
                 .broker
@@ -440,21 +452,26 @@ impl Orchestrator {
             .context_engine
             .session_store()
             .ok_or("Yao Plan requires a persistent ThreadStore")?;
-        let mode = match session_store
+        let event = match session_store
             .get_thread_activation(&route.activation_id)
             .await?
         {
-            Some(activation) => crate::permission::request_permission_mode(
+            Some(activation) => {
                 self.context_engine
                     .find_event(&route.context_id, &activation.root_turn_id)
-                    .await?,
-            )?,
+                    .await?
+            }
             None => None,
         };
+        let roots = crate::permission::write_roots::scope(event.as_ref(), &route.agent_id)?;
+        let mode = crate::permission::request_permission_mode(event)?;
         crate::permission::CURRENT_REQUEST_PERMISSION_MODE
             .scope(
                 (route.session_id.clone(), mode),
-                Box::pin(self.execute_durable_plan_in_scope(route, program)),
+                crate::permission::write_roots::REQUEST.scope(
+                    roots,
+                    Box::pin(self.execute_durable_plan_in_scope(route, program)),
+                ),
             )
             .await
     }
@@ -1395,7 +1412,20 @@ impl Orchestrator {
             if tool.name() == crate::computer_use::TOOL {
                 crate::computer_use::describe_local_approval(&thread, &target.id, check)
             } else {
-                check()
+                match dispatcher
+                    .live_write_roots(
+                        &target,
+                        tool.name(),
+                        thread_id,
+                        agent_id,
+                        session_id,
+                        route.initiating_principal_id.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(roots) => crate::permission::write_roots::ACTIVE.sync_scope(roots, check),
+                    Err(error) => Err(error),
+                }
             }
         } else if target.kind == crate::memory::ExecutionTargetKind::EdgeNode {
             crate::execution_target::edge_node_preflight_approval_requirement(
@@ -3560,8 +3590,11 @@ impl Orchestrator {
                     .await
             });
             let handle = tokio::spawn(
-                crate::permission::CURRENT_REQUEST_PERMISSION_MODE
-                    .scope(permission_scope, Box::pin(task)),
+                crate::permission::CURRENT_REQUEST_PERMISSION_MODE.scope(
+                    permission_scope,
+                    crate::permission::write_roots::REQUEST
+                        .scope(crate::permission::write_roots::current(), Box::pin(task)),
+                ),
             );
             tasks.push(SpawnedToolTask { handle, metadata });
         }

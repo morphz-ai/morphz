@@ -174,7 +174,8 @@ fn operation_success_responses(
             ("202", "Retry accepted", true),
             ("200", "Idempotent duplicate receipt", true),
         ],
-        ("DELETE", "/api/admin/providers/oauth/:login_id/continue")
+        ("POST", "/api/edge/nodes/:node_id/computer")
+        | ("DELETE", "/api/admin/providers/oauth/:login_id/continue")
         | ("DELETE", "/api/admin/secrets/:name")
         | ("DELETE", "/api/sessions/:session_id/attachment-stages/:stage_id") => {
             &[("204", "No Content", false)]
@@ -372,6 +373,8 @@ pub fn collect_schemas() -> Map<String, Value> {
     register_schema::<UpdateSessionPolicyRequest>(&mut generator, &mut extra);
     register_schema::<SessionPermissionModePatch>(&mut generator, &mut extra);
     register_schema::<SessionListQuery>(&mut generator, &mut extra);
+    register_schema::<crate::session_io::Request>(&mut generator, &mut extra);
+    register_schema::<crate::web::SessionIoReceipt>(&mut generator, &mut extra);
     register_schema::<SendMessageRequest>(&mut generator, &mut extra);
     register_schema::<IncomingMessageAttachment>(&mut generator, &mut extra);
     register_schema::<CreateMessageAttachmentStageRequest>(&mut generator, &mut extra);
@@ -551,7 +554,7 @@ fn operation_catalog() -> BTreeMap<(&'static str, &'static str), OperationMeta> 
             ("POST", "/api/sessions/:session_id/messages"),
             OperationMeta {
                 summary: "幂等发送消息（支持中断/并行/排队策略、分段附件及跨会话引用）",
-                description: "传入稳定 client_message_id 保证断网重发幂等不重复触发模型求值；重复请求返回 200 OK (duplicate: true)。",
+                description: "传入稳定 client_message_id 保证幂等，重复请求返回 200 (duplicate: true)。可选 write_roots 为当前线程增加最多 8 个本机可读写目录（绝对路径，仅 Operator）；省略或 [] 不增加权限。非空时返回 write_lease，可通过 DELETE /api/capability-leases/{lease_id} 撤销。",
                 sdk_method: Some("sendMessage"),
                 request_schema: Some("SendMessageRequest"),
                 query_schema: Some("AuthQuery"),
@@ -599,11 +602,11 @@ fn operation_catalog() -> BTreeMap<(&'static str, &'static str), OperationMeta> 
             ("POST", "/api/sessions/:session_id/io/messages"),
             OperationMeta {
                 summary: "提交 Session IO v1 结构化消息（支持独立锚定支线 Lane）",
-                description: "传入 io_version=\"1\"、message{format,content} 与可选 lane{id,publish_to_session,anchor}；anchor 一经创建不可修改。",
+                description: "传入 io_version=\"1\"、message{format,content} 与可选 lane{id,publish_to_session,anchor}；anchor 一经创建不可修改。可选 activation.write_roots: string[] 在本次新线程增加最多 8 个本机可读写目录（绝对路径，仅 Operator）。省略或 [] 不增加权限；非空时返回顶层 write_lease{id,revision,expires_at}。定向补充不得扩权。",
                 sdk_method: None,
-                request_schema: None,
+                request_schema: Some("SessionIoRequest"),
                 query_schema: None,
-                response_schema: None,
+                response_schema: Some("SessionIoReceipt"),
                 scenarios: &["core", "io"],
             },
         ),
@@ -1003,6 +1006,7 @@ fn build_validated_examples() -> BTreeMap<&'static str, Value> {
                 "staged_attachment_ids": ["stage-pdf-01"]
             })),
             "response": serde_json::to_value(SendMessageResponse {
+                write_lease: None,
                 accepted: true,
                 duplicate: false,
                 interrupted: false,
@@ -2240,6 +2244,7 @@ mod tests {
             }
             let body = if let Some((module, name)) = route.handler.rsplit_once("::") {
                 let s = match module {
+                    "computer" => include_str!("web/computer.rs"),
                     "session_io_http" => io_src,
                     "session_lanes_http" => lanes_src,
                     "trajectories_http" => traj_src,

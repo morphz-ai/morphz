@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub type PermissionError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) mod write_roots;
+pub use write_roots::WriteLeaseReceipt;
 
 tokio::task_local! {
     /// One exact durable grant consumed atomically with the current physical
@@ -731,6 +733,22 @@ impl PermissionBroker {
     }
 
     pub fn profile(&self) -> Arc<PermissionProfile> {
+        let mut profile = self.base_profile();
+        write_roots::ACTIVE
+            .try_with(|roots| {
+                if !roots.is_empty() && !profile.workspace_boundary {
+                    let profile = Arc::make_mut(&mut profile);
+                    for root in roots {
+                        push_unique(&mut profile.read_roots, root.clone());
+                        push_unique(&mut profile.write_roots, root.clone());
+                    }
+                }
+            })
+            .ok();
+        profile
+    }
+
+    fn base_profile(&self) -> Arc<PermissionProfile> {
         if let Ok(Some(edge_override)) = CURRENT_EDGE_PERMISSION_OVERRIDE.try_with(Clone::clone) {
             return self.profile_with_edge_override(&edge_override);
         }
@@ -845,7 +863,7 @@ impl PermissionBroker {
     }
 
     pub fn policy_digest(&self) -> String {
-        let profile = self.profile();
+        let profile = self.base_profile();
         let auto_review_model = self
             .auto_review_model
             .read()

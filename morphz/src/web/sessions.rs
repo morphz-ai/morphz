@@ -858,6 +858,14 @@ pub(super) async fn handle_send_message(
     if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
+    if !request.write_roots.is_empty()
+        && (state.auth_token.is_none() || !is_delegated_operator_authorized(&state, &headers))
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "write_roots requires Runtime operator authority",
+        );
+    }
     let principal = match request_principal(&state, &headers, None) {
         Ok(principal) => principal,
         Err(error) => return sdk_error_response(error),
@@ -949,6 +957,7 @@ pub(super) async fn handle_send_message(
         .send_message(
             &principal,
             SendMessageCommand {
+                write_roots: request.write_roots,
                 response_annotations: request.response_annotations,
                 input_destination: request.input_destination,
                 session_id,
@@ -977,6 +986,7 @@ pub(super) async fn handle_send_message(
             let mut response = (
                 status,
                 Json(SendMessageResponse {
+                    write_lease: receipt.write_lease,
                     accepted: true,
                     duplicate: receipt.duplicate,
                     interrupted: receipt.interrupted,

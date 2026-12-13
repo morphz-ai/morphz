@@ -368,6 +368,9 @@ pub(super) async fn append_dialogue_signal_in_transaction(
     let queued = if replacement.is_none()
         && dispatch_mode == MessageDispatchMode::Interrupt
         && event.event_type == crate::event::TYPE_USER_MESSAGE
+        && !event
+            .payload
+            .contains_key(crate::permission::write_roots::KEY)
     {
         sqlx::query(
             r#"SELECT activation.id AS activation_id, thread.id AS thread_id,
@@ -382,6 +385,7 @@ pub(super) async fn append_dialogue_signal_in_transaction(
              AND activation.trigger_kind = 'chat/user_message'
              AND root_event.type = 'user_message'
              AND root_event.topic = 'chat/user_message'
+             AND json_extract(root_event.payload, '$.request_write_roots') IS NULL
              AND thread.kind = 'dialogue_turn'
              AND thread.status = 'open'
              AND thread.control_state = 'active'
@@ -442,6 +446,9 @@ pub(super) async fn append_dialogue_signal_in_transaction(
         // rather than racing a second DialogueTurn into existence.
         let pending = if dispatch_mode == MessageDispatchMode::Interrupt
             && event.event_type == crate::event::TYPE_USER_MESSAGE
+            && !event
+                .payload
+                .contains_key(crate::permission::write_roots::KEY)
         {
             sqlx::query(
                 r#"SELECT thread.id AS thread_id, thread.generation AS thread_generation
@@ -455,6 +462,7 @@ pub(super) async fn append_dialogue_signal_in_transaction(
                  AND signal.status = 'pending'
                  AND root_event.type = 'user_message'
                  AND root_event.topic = 'chat/user_message'
+             AND json_extract(root_event.payload, '$.request_write_roots') IS NULL
                  AND COALESCE(
                    json_extract(root_event.payload, '$.dispatch_mode'),
                    'interrupt'
@@ -628,6 +636,14 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
     session: &SessionRecord,
     event: &Event,
 ) -> Result<Option<InterruptedDialogueTurn>, Box<dyn std::error::Error + Send + Sync>> {
+    // Interrupt moves the previous inputs to a replacement Thread. Neither
+    // side of that replay may carry a request-specific filesystem authority.
+    if event
+        .payload
+        .contains_key(crate::permission::write_roots::KEY)
+    {
+        return Ok(None);
+    }
     // A context_tx pass completes its Activation, not its DialogueTurn.
     // Follow the current Thread generation rather than the original user's
     // activation_signals link. Include queued continuations and the durable
@@ -663,6 +679,8 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
            JOIN threads thread
              ON thread.id = signal.thread_id
             AND thread.generation = signal.thread_generation
+           JOIN events authority ON authority.id = thread.root_turn_id
+            AND json_extract(authority.payload, '$.request_write_roots') IS NULL
            JOIN thread_activations activation
              ON activation.root_turn_id = thread.root_turn_id
             AND activation.generation = thread.generation
@@ -737,6 +755,8 @@ pub(super) async fn interrupt_dialogue_turn_in_transaction(
                JOIN threads thread
                  ON thread.id = signal.thread_id
                 AND thread.generation = signal.thread_generation
+               JOIN events authority ON authority.id = thread.root_turn_id
+                AND json_extract(authority.payload, '$.request_write_roots') IS NULL
                JOIN scheduler_dependencies dependency
                  ON dependency.owner_kind = 'thread'
                 AND dependency.owner_id = thread.id

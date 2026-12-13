@@ -131,7 +131,8 @@ fn registered() -> String {
     "registered".into()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoFormat")]
 #[serde(deny_unknown_fields)]
 pub struct Format {
     pub id: String,
@@ -152,12 +153,20 @@ impl Format {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoContent")]
 #[serde(tag = "encoding", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Content {
-    Json { value: Data },
-    Utf8 { value: String },
-    Resource { resource_id: String },
+    Json {
+        #[schemars(with = "serde_json::Value")]
+        value: Data,
+    },
+    Utf8 {
+        value: String,
+    },
+    Resource {
+        resource_id: String,
+    },
 }
 impl Content {
     pub fn encoding(&self) -> &str {
@@ -182,7 +191,8 @@ impl Content {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoMessage")]
 #[serde(deny_unknown_fields)]
 pub struct Message {
     pub format: Format,
@@ -241,7 +251,8 @@ impl Message {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoOutputFormat")]
 #[serde(deny_unknown_fields)]
 pub struct OutputFormat {
     pub id: String,
@@ -275,7 +286,8 @@ impl OutputFormat {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoDelivery")]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     pub accept_formats: Option<Vec<OutputFormat>>,
@@ -285,7 +297,8 @@ pub struct Delivery {
     pub require_schema: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoInputContext")]
 #[serde(deny_unknown_fields)]
 pub struct InputContext {
     /// Exact active Mind Frame IDs in the Session's Context. Presence selects
@@ -312,7 +325,8 @@ impl InputContext {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoVisibleReply")]
 #[serde(deny_unknown_fields)]
 pub struct VisibleReply {
     pub output_id: String,
@@ -320,16 +334,22 @@ pub struct VisibleReply {
     pub sha256: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoConditionalInterrupt")]
 #[serde(deny_unknown_fields)]
 pub struct ConditionalInterrupt {
     pub client_message_id: String,
     pub visible_reply: Option<VisibleReply>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoActivation")]
 #[serde(deny_unknown_fields)]
 pub struct Activation {
+    /// Extra local directories readable and writable by this request's Thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8))]
+    pub write_roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupt_if_pending: Option<ConditionalInterrupt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,6 +372,7 @@ pub struct Activation {
 impl Default for Activation {
     fn default() -> Self {
         Self {
+            write_roots: Vec::new(),
             interrupt_if_pending: None,
             permission_mode: None,
             response_annotations: None,
@@ -367,7 +388,8 @@ impl Default for Activation {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(rename = "SessionIoRequest")]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub io_version: String,
@@ -380,6 +402,7 @@ pub struct Request {
     /// Client-owned presentation data persisted with the accepted input, but
     /// never projected into the model's typed message or execution authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Value>")]
     pub client_metadata: Option<Data>,
     #[serde(default)]
     pub activation: Activation,
@@ -731,7 +754,8 @@ impl Registry {
             ));
         }
         if request.activation.input_destination.is_some()
-            && (request.activation.model_alias.is_some()
+            && (!request.activation.write_roots.is_empty()
+                || request.activation.model_alias.is_some()
                 || request.activation.response_annotations.is_some()
                 || request.activation.reasoning_effort.is_some()
                 || request.activation.target_id.is_some()

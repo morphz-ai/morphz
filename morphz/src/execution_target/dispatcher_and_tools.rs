@@ -42,6 +42,10 @@ pub struct ExecutionTargetDispatcher {
     pub(super) message_attachment_store:
         Option<(Arc<dyn crate::memory::EventStore>, PathBuf, usize)>,
     attachment_sessions: Option<Arc<dyn crate::memory::SessionStore>>,
+    write_authority: Option<(
+        Arc<dyn crate::memory::CapabilityLeaseStore>,
+        Arc<crate::permission::PermissionBroker>,
+    )>,
     read_decoders: crate::tool::resource_read::Decoders,
 }
 
@@ -57,12 +61,54 @@ impl ExecutionTargetDispatcher {
             artifact_transfer_backends: RwLock::new(HashMap::new()),
             message_attachment_store: None,
             attachment_sessions: None,
+            write_authority: None,
             read_decoders: Default::default(),
         }
     }
 
     pub fn target_store(&self) -> &Arc<dyn ExecutionTargetStore> {
         &self.targets
+    }
+
+    pub(crate) fn with_write_root_authority(
+        mut self,
+        store: Arc<dyn crate::memory::CapabilityLeaseStore>,
+        broker: Arc<crate::permission::PermissionBroker>,
+    ) -> Self {
+        self.write_authority = Some((store, broker));
+        self
+    }
+
+    pub(crate) async fn live_write_roots(
+        &self,
+        target: &ExecutionTargetRecord,
+        tool: &str,
+        thread: &str,
+        agent: &str,
+        session: &str,
+        principal: Option<&str>,
+    ) -> Result<Vec<PathBuf>, TargetExecutionError> {
+        if !matches!(
+            tool,
+            "read" | "write" | "list_files" | "search" | "edit" | "exec"
+        ) || crate::permission::write_roots::current().is_none()
+        {
+            return Ok(Vec::new());
+        }
+        let (store, broker) = self
+            .write_authority
+            .as_ref()
+            .ok_or("Missing write_roots authority")?;
+        crate::permission::write_roots::live(
+            store.as_ref(),
+            target,
+            thread,
+            agent,
+            session,
+            principal,
+            &broker.startup_profile(),
+        )
+        .await
     }
 
     pub fn with_message_attachment_store(
@@ -377,18 +423,37 @@ impl ExecutionTargetDispatcher {
         {
             return Ok(result);
         }
+        let roots = self
+            .live_write_roots(
+                &target,
+                tool.name(),
+                &job.thread_id,
+                &job.agent_id,
+                &job.session_id,
+                job.initiating_principal_id.as_deref(),
+            )
+            .await?;
+        if !roots.is_empty()
+            && (target.policy_digest != route.policy_digest
+                || route.backend_kind != ExecutionTargetKind::InProcessLocal)
+        {
+            return Err("Execution node policy changed after workspace admission".into());
+        }
         target.provider_node_id = route.provider_node_id;
         target.kind = route.backend_kind;
         target.policy_digest = route.policy_digest;
         let backend = self.backend_for(&target)?;
-        backend
-            .execute(
-                &TargetExecutionContext {
-                    target,
-                    job: job.clone(),
-                },
-                tool,
-                arguments,
+        crate::permission::write_roots::ACTIVE
+            .scope(
+                roots,
+                backend.execute(
+                    &TargetExecutionContext {
+                        target,
+                        job: job.clone(),
+                    },
+                    tool,
+                    arguments,
+                ),
             )
             .await
     }

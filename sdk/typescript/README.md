@@ -53,6 +53,22 @@ hashing uploaded bytes. Exact inspect/upload/send retains recovery and binding
 semantics. Both of these page options use a 1–100 row budget and Runtime-owned
 cursors (up to 8192 characters), with no automatic continuation.
 
+## Optional local work directories
+
+Ordinary callers keep using `sendMessage(principal, sessionId, text, clientMessageId)`.
+Only a trusted operator acting on a user's directory selection supplies the fifth argument:
+
+```ts
+const receipt = await client.sendMessage(principal, sessionId, text, clientMessageId, {
+  write_roots: ["/Users/alice/src/app", "/Users/alice/src/lib"],
+});
+```
+
+This grants native tools, including sandboxed shell commands, access for this local
+Thread only. Omitting the field or passing an empty list grants nothing. Keep the
+optional `receipt.write_lease` for [early revocation](../../docs/http_api_agent_contract_v1.md#按本次请求授权本机目录可选).
+Use `client.revokeCapabilityLease(principal, lease.id, lease.revision)` with that receipt.
+
 ## Structured Context Custom
 
 Custom is a structured, read-only component of the model's Context. The canonical

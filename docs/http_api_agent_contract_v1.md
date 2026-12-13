@@ -382,6 +382,41 @@ POST /api/sessions/{session_id}/messages
 }
 ```
 
+#### 按本次请求授权本机目录（可选）
+
+普通消息不需要传任何目录参数。可信 Host 在用户选定目录后，**只增加一个字段**
+`write_roots`，无需另发一条消息、创建租约或设置审批模式。
+
+```json
+{
+  "text": "在项目目录里构建并测试",
+  "client_message_id": "build-001",
+  "write_roots": ["/Users/alice/src/app", "/Users/alice/src/lib"]
+}
+```
+
+- 普通 `POST /api/sessions/{session_id}/messages` 放在顶层；使用
+  `POST /api/sessions/{session_id}/io/messages` 时放在 `activation.write_roots`。
+  省略或 `[]` 等价，不新增授权、租约或返回字段，也不撤销任何已有授权。
+- 非空列表仅接受已配置密钥的 Runtime Operator。可信网关继续用网关凭证和
+  `X-Morphz-Principal` 指定真实调用者，另用 `X-Morphz-Operator-Token` 证明授权。
+  凭证只保留在可信服务端；由 Host 确认用户实际选择，不接受模型、消息正文或不可信客户端自报的目录。
+- 1–8 个已存在且规范化后不同的本机绝对目录，每个最多 4096 字节。
+  不接受文件系统根目录、受保护路径、末级符号链接或含 `..` 的路径。仅本机执行节点
+  `target-default`，不向浏览器或远程节点传递。不支持向已有线程或目标定向补充时带入授权。
+- 目录内可用原生读写、编辑、搜索和 Shell。主工作区和默认 cwd 不变；
+  使用绝对路径或显式指定 `exec.cwd`。目录外、受保护路径、网络、审批及沙盒规则不变。
+  授权仅用于当前 Principal、Agent、Session 下由该输入创建的线程及其后续工具调用。
+  不与其他输入自动合批或中断重放。下一次新请求需要目录时由 Host 再传。
+- 非空时，成功响应增加顶层 `write_lease`，例如
+  `{"id":"lease_write_…","revision":1,"expires_at":"2026-12-13T12:00:00Z"}`。
+  原样重试同一 `client_message_id` 返回原回执，不延长或恢复权限；更改目录列表请换新 ID。
+  撤销时以原 Principal 调用 `DELETE /api/capability-leases/{id}`，
+  JSON 正文为 `{"expected_revision":1}`（使用回执中的版本）。
+  撤销或到期后，后续工具调用回到基础权限；不会终止已启动的进程，也不撤销其他独立授权。
+
+#### 附件与引用
+
 带图片的消息：
 
 ```json
