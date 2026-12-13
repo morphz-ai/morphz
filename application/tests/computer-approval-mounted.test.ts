@@ -26,7 +26,7 @@ test(
           const [mode, set] = useState("pending_auto");
           screen.set = set;
           const id="101-7837-172929-3489";
-          const operation=mode+":"+id;
+          const operation=(mode==="unidentified"||mode==="old"?"focus":mode)+":"+id;
           const requested={network:false, read_roots:[], write_roots:[], secret_env:[]};
           const lease_offer={principal_id:"TEST-human",agent_id:"TEST-agent",target_id:"TEST-node",
             session_id:"TEST-session",thread_id:"TEST-thread",scope:"thread",scope_id:"TEST-thread",
@@ -35,7 +35,9 @@ test(
           const approval = { status:mode==="pending_auto"?mode:"pending_human", requested_at:"2026-10-25T06:04:21Z",
             fingerprint: mode[0].repeat(64), request:{approval_id:mode,session_id:"TEST-session",thread_id:"TEST-thread",
               context_id:"TEST-context", requested, lease_offer,
-              justification: (mode==="observe"?"查看窗口":"将窗口切到前台")+" · 微信 — 核对刚才选中的联系人。",
+              justification: mode==="unidentified" ? "将窗口切到前台 — 核对刚才选中的联系人。"
+                : mode==="old" ? "computer_use focus:"+id+" — 切换到窗口 "+id+" 核对联系人。"
+                : (mode==="observe"?"查看窗口":mode==="observe_control"?"查看窗口并请求操作应用":"将窗口切到前台")+" · 微信 — 核对刚才选中的联系人。",
               action:{kind:"tool_operation",tool:"computer_use",operation,target:null}
             }};
           return <main className="app" style={{display:"grid",placeContent:"center"}}>
@@ -142,6 +144,27 @@ test(
     await page.getByRole("button", { name: "仅允许这一次" }).click();
     assert.equal((await calls())[2].type, "allow-once");
     assert.equal("appInteraction" in (await calls())[2], false);
+    for (const mode of ["unidentified", "old"]) {
+      await set(mode);
+      await expect(card).toHaveAttribute("data-approval-id", mode);
+      await expect(card).toContainText("应用名称暂不可用，仅可批准本次操作");
+      await expect(scope).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "更多授权范围" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "仅允许这一次" }),
+      ).toBeEnabled();
+      await expect(page.getByRole("button", { name: "拒绝" })).toBeEnabled();
+      assert.doesNotMatch(await card.innerText(), /101-7837|computer_use|窗口\s*该窗口/);
+      if (mode === "old") await expect(card).toContainText("切换到该窗口核对联系人");
+      if (captures)
+        await card.screenshot({
+          path: join(captures, "approval-" + mode + ".png"),
+        });
+    }
+    await set("focus");
+    await expect(scope).toBeVisible();
     assert.deepEqual(errors, []);
   },
 );

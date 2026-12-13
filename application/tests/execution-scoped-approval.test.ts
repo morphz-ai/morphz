@@ -54,6 +54,7 @@ function computer(verb = "click") {
   const row = approval();
   const window = "24-72-16999999-000321";
   const operation = verb + ":" + window;
+  row.request.justification = "点击 · 微信 — 检查联系人。";
   row.request.action = {
     kind: "tool_operation",
     tool: "computer_use",
@@ -140,6 +141,41 @@ test("computer authority requires the exact offer and receipt; one-time, observe
     ]);
     receipt = "session";
     await assert.rejects(controls.control(command), /回执/);
+  }
+});
+
+test("an unknown app permits a single decision only, even when a reason resembles a cached app label", async () => {
+  for (const justification of [
+    "点击 — 理由 · 微信",
+    "点击 · 24-72-16999999-000321 — 处理消息",
+    "点击 · 0123456789abcdef0123456789abcdef",
+    "computer_use click:24-72-16999999-000321 — 点击 · 微信",
+    "点击",
+  ]) {
+    const row = computer();
+    row.request.justification = justification;
+    assert.equal(computerApproval(row), undefined);
+    assert.deepEqual(reusableApprovalScopes(row), []);
+    const writes: unknown[] = [];
+    const controls = new ExecutionControls(
+      async (_path, method, body) => {
+        if (!method) return row;
+        writes.push(body);
+        return { accepted: true, approval_id: "a" };
+      },
+      () => binding,
+    );
+    const key = { approvalId: "a", fingerprint: approvalFingerprint(row) };
+    await assert.rejects(
+      controls.control({
+        scope,
+        action: { type: "allow-thread", appInteraction: true, ...key },
+      }),
+    );
+    await controls.control({ scope, action: { type: "allow-once", ...key } });
+    assert.deepEqual(writes, [
+      { decision: "allow_once", rationale: "用户通过 Morphz 明确决定此次操作" },
+    ]);
   }
 });
 

@@ -1,4 +1,7 @@
-import type { ExecutionSnapshot } from "../../../packages/core/src/execution.js";
+import {
+  computerApprovalSubject,
+  type ExecutionSnapshot,
+} from "../../../packages/core/src/execution.js";
 import { interactionTitle } from "./execution-presentation.js";
 
 type Request = ExecutionSnapshot["approvals"][number]["request"];
@@ -20,11 +23,14 @@ function operationDetail(kind: string, operation: string) {
 
 function computerInteraction(request: Request, operation: string) {
   const kind = operation.split(":")[0]!;
+  const { window, application, reason } = computerApprovalSubject(request);
   const label =
     kind === "focus"
       ? "将窗口切到前台"
       : kind === "observe_control"
-        ? "查看窗口并请求操作应用"
+        ? application
+          ? "查看窗口并请求操作应用"
+          : "查看窗口内容"
         : interactionTitle(
             "computer_use",
             kind === "list_windows" ? "windows" : kind,
@@ -32,16 +38,18 @@ function computerInteraction(request: Request, operation: string) {
   const detail = operationDetail(kind, operation);
   // Action and scope come exclusively from Runtime fields. Justification is
   // descriptive, not authority. Do not surface the raw window handle.
-  const [subject, ...reason] = request.justification.split(" — ");
-  const name = subject?.split(" · ").slice(1).join(" · ").trim();
-  const why = reason.join(" — ");
-  const visibleName = name?.replace(/\b\d+(?:-\d+){3}\b/gu, "").trim();
   return {
     operation: label ?? "操作电脑",
-    target: visibleName,
+    target: application,
     detail,
-    reason: why?.replace(/\b\d+(?:-\d+){3}\b/gu, "该窗口").trim(),
-    warning: label ? undefined : "未识别的电脑操作，请先核对完整请求。",
+    reason: reason
+      .replace(/(?:(?:当前|此|该)?窗口\s*)?\b\d+(?:-\d+){3}\b\s*/gu, "该窗口")
+      .replace(/\b[a-f0-9]{24,}\b/giu, "…"),
+    warning: !label
+      ? "未识别的电脑操作，请先核对完整请求。"
+      : window && !application
+        ? "应用名称暂不可用，仅可批准本次操作。"
+        : undefined,
   };
 }
 

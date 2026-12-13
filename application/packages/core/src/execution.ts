@@ -307,6 +307,30 @@ export function isExecutionApprovalControl(
 export type ComputerApproval = "observe" | "app_interaction";
 const computerAction =
   /^(observe|observe_control|focus|click|double_click|right_click|hover|scroll|horizontal_scroll|press|show_menu|set_scroll):([1-9]\d*-([1-9]\d*-\d+-\d+))$/;
+/** Runtime formats the cached name before the first reason separator. The
+ * model's reason can itself contain " · " and is never an application label.
+ * A name may only restrict an offer; the process and permissions still come
+ * exclusively from the exact action and capability checked below. */
+export function computerApprovalSubject(
+  request: z.infer<typeof approvalSchema>["request"],
+) {
+  const operation = String(request.action.operation);
+  const window =
+    request.action.tool === "computer_use" &&
+    /^[a-z_]+:\d+(?:-\d+){3}(?::|$)/.test(operation);
+  const [header, ...reason] = request.justification.split(" — ");
+  const match = window && /^[\p{Script=Han}]+ · (.+)$/u.exec(header!);
+  const name = match ? match[1]!.trim() : "";
+  const application =
+    name &&
+    [...name].length <= 64 &&
+    !/[\p{Cc}\p{Cf}]|\d+(?:-\d+){3}|[a-f0-9]{24,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/iu.test(
+      name,
+    )
+      ? name
+      : undefined;
+  return { window, application, reason: reason.join(" — ").trim() };
+}
 export function emptyApprovalDelta(delta: Record<string, unknown>): boolean {
   return Object.entries(delta).every(([key, value]) =>
     key === "network"
@@ -348,7 +372,7 @@ export function computerApproval(
   )
     return;
   const match = computerAction.exec(action.operation);
-  if (!match) return;
+  if (!match || !computerApprovalSubject(approval.request).application) return;
   const access = match[1] === "observe" ? "observe" : "app_interaction";
   const resource = access === "observe" ? match[2] : match[3];
   if (offer.capabilities[0] !== `computer_use:${access}:${resource}`) return;
@@ -370,9 +394,11 @@ export function reusableApprovalScopes(
   )
     return [];
   if (computerApproval(approval)) return ["thread"];
+  const subject = computerApprovalSubject(request);
   // Reject inconsistent or overbroad offers instead of falling through
   // to the general Objective/Session controls.
   if (
+    (subject.window && !subject.application) ||
     (request.action.tool === "computer_use" &&
       computerAction.test(String(request.action.operation))) ||
     [offer.capability, ...offer.capabilities].some((value) =>
