@@ -188,7 +188,11 @@ test(
         host.options,
       );
       let pending = await host.waitRequest(inputMarker);
-      const tool = async (marker: string, cognitive: unknown) => {
+      const tool = async (
+        marker: string,
+        cognitive: unknown,
+        native = false,
+      ) => {
         assert.ok(
           Array.isArray(pending.tools),
           "Actual Rust request must offer Host tools",
@@ -197,10 +201,12 @@ test(
         // Hold the continuation of the same actual input before releasing its
         // current model request. Receipt reads never borrow a different source.
         host.hold(inputMarker);
-        host.releaseWithTool(inputMarker, objectToolName, {
-          action: "cognitive",
-          cognitive,
-        });
+        if (native) host.releaseWithTool(inputMarker, "read", cognitive);
+        else
+          host.releaseWithTool(inputMarker, objectToolName, {
+            action: "cognitive",
+            cognitive,
+          });
         const after = await host.waitRequest(inputMarker, since);
         pending = after;
         const candidates = after.messages
@@ -229,6 +235,17 @@ test(
         );
         assert.match(envelope.observation_ref, /^@e\d+$/);
         const value = parseProtocolValue(JSON.parse(envelope.result));
+        if (native) {
+          assert.ok(
+            value &&
+              typeof value === "object" &&
+              !Array.isArray(value) &&
+              "kind" in value &&
+              value.kind === "resource_read" &&
+              "content" in value,
+          );
+          return value.content;
+        }
         assert.ok(
           value &&
             typeof value === "object" &&
@@ -320,12 +337,16 @@ test(
       );
       assert.equal((read.result as { objects: unknown[] }).objects.length, 1);
       const exact = parseObjectReadResponse(
-        await tool("ACTUAL_COGNITIVE_EXACT", {
-          action: "read-object",
-          ...target,
-          object,
-          maxBytes: 262144,
-        }),
+        await tool(
+          "ACTUAL_COGNITIVE_EXACT",
+          {
+            ref: {
+              source: "host:morphz-apps",
+              id: JSON.stringify({ ...target, object }),
+            },
+          },
+          true,
+        ),
       );
       assert.equal(exact.object.versionRef, object.versionRef);
       assert.match(JSON.stringify(exact.content), /SYNTHETIC_PRIVATE_ORIGINAL/);

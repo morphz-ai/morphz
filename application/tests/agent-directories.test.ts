@@ -221,14 +221,7 @@ test("持久输入固定目录授权，Agent 不可利用另一会话或旧输�
         thread_id: "thread",
         target_id: "target",
       },
-      arguments: {
-        action: "directory" as const,
-        directory: {
-          grantId: f.ref.grantId,
-          operation: "read" as const,
-          path: "main.ts",
-        },
-      },
+      arguments: { grantId: f.ref.grantId, entry: "main.ts" },
     };
     assert.match(
       ((await agent.call(envelope)) as { text: string }).text,
@@ -241,7 +234,7 @@ test("持久输入固定目录授权，Agent 不可利用另一会话或旧输�
     activeInput = noDirectories.entityId;
     await assert.rejects(
       Promise.resolve().then(() => agent.call(envelope)),
-      /本次输入没有此目录的读写授权/,
+      /范围/,
     );
     await assert.rejects(
       app.platformMessage({

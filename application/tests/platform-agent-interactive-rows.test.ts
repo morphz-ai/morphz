@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -9,6 +10,19 @@ import {
 } from "../packages/core/src/interactive.js";
 import { localAccess } from "../packages/core/src/model.js";
 import { createScriptProduction } from "../packages/application/src/script-production-service.js";
+
+function query(
+  host: Awaited<ReturnType<typeof agentDomainFixture>>,
+  id: string,
+  select: Parameters<typeof resource>[2] = {},
+  route = host.route,
+) {
+  return readPage<InteractiveRowsPage & { offset: number }>(
+    host,
+    resource(id, "rows", select),
+    route,
+  );
+}
 
 const postgresUrl = process.env.MORPHZ_TEST_POSTGRES_URL;
 const other = {
@@ -94,6 +108,61 @@ const rows = (count: number) =>
     },
   }));
 
+test("超出单页的表格按单元格续读，精确还原整行与后一条记录", async () => {
+  const host = await agentDomainFixture();
+  try {
+    const columns = [0, 1, 2].map((i) => ({
+      id: "c" + i,
+      title: "列" + i,
+      type: "text" as const,
+      required: true,
+    }));
+    const cells = Object.fromEntries(
+      columns.map((column, i) => [
+        column.id,
+        String(i) + "汉".repeat(3198) + "😀" + "文".repeat(797),
+      ]),
+    );
+    const table = await host.call<Receipt>({
+      action: "create-interactive",
+      title: "分片测试",
+      interactive: {
+        ...emptyInteractive,
+        columns,
+        rows: [
+          { id: "a", cells },
+          { id: "b", cells: { c0: "后", c1: "一", c2: "条" } },
+        ],
+      },
+    });
+    const restored: Record<string, string> = {};
+    const ids: string[] = [];
+    let page = await query(host, table.contentId);
+    for (let i = 0; i < 12; i++) {
+      const row = page.rows[0]!;
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 24 * 1024);
+      ids.push(row.id);
+      if (row.id === "a") {
+        for (const [id, value] of Object.entries(row.cells)) {
+          assert.equal(typeof value, "string");
+          assert.equal(Buffer.from(String(value)).toString() === value, true);
+          restored[id] = (restored[id] ?? "") + String(value);
+        }
+      }
+      if (!page.nextCursor) break;
+      page = await query(host, table.contentId, {
+        revision: page.revision,
+        cursor: page.nextCursor,
+      });
+    }
+    assert.deepEqual(restored, cells);
+    assert.equal(ids.at(-1), "b");
+    assert.equal(page.nextCursor, null);
+  } finally {
+    await host.close();
+  }
+});
+
 for (const backend of ["sqlite", "postgres"] as const) {
   test(
     `${backend}: Agent 表格查询与行操作共用确切版本、真实回执和冷重开`,
@@ -115,49 +184,24 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.deepEqual(operations.operations.map((op) => op.id).sort(), [
           "table.create",
           "table.patch",
-          "table.query",
           "table.revise",
         ]);
-        const described = await f.host.call<{
-          operation: {
-            parameters: {
-              properties: {
-                limit: { maximum: number };
-                rowCursor: { maxLength: number };
-              };
-            };
-          };
-        }>({
-          action: "operations",
-          operations: { action: "describe", operationId: "table.query" },
-        });
-        assert.equal(
-          described.operation.parameters.properties.limit.maximum,
-          100,
+        await assert.rejects(
+          f.host.call({
+            action: "operations",
+            operations: { action: "describe", operationId: "table.query" },
+          }),
         );
-        assert.equal(
-          described.operation.parameters.properties.rowCursor.maxLength,
-          8192,
-        );
-        // The old read path used readObject(full rows). This guard proves both
-        // Agent row entrypoints use the production relational page query instead.
+        // Both rows and text must come from the bounded relational query.
         t.mock.method(f.host.domains.content.objects, "readObject", () => {
           throw new Error(
             "Agent row page must not materialize the full original",
           );
         });
-        const first = await f.host.call<InteractiveRowsPage>({
-          action: "operations",
-          operations: {
-            action: "invoke",
-            operationId: "table.query",
-            parameters: {
-              artifactId: original.contentId,
-              query: "记录",
-              rowSort: { columnId: "value", descending: true },
-              limit: 3,
-            },
-          },
+        const first = await query(f.host, original.contentId, {
+          query: "记录",
+          sort: { column_id: "value", descending: true },
+          limit: 3,
         });
         assert.equal(first.revision, 1);
         assert.equal(first.headRevision, 1);
@@ -171,33 +215,27 @@ for (const backend of ["sqlite", "postgres"] as const) {
           { id: "value", title: "数值", count: 205, sum: 20910, mean: 102 },
         ]);
         assert.ok(first.nextCursor);
-        const read = await f.host.call<{
-          interactive: typeof emptyInteractive;
-          rowOffset: number;
-          totalRows: number;
-          hasMoreRows: boolean;
-          textScope: string;
-          text: string;
-          totalCharacters?: number;
-        }>({
-          action: "read",
-          artifactId: original.contentId,
-          rowOffset: 110,
-          limit: 24000,
+        const read = await query(f.host, original.contentId, {
+          offset: 110,
+          limit: 50,
+          columns: [1, 2],
         });
-        assert.equal(read.rowOffset, 110);
-        assert.equal(read.totalRows, 205);
-        assert.equal(read.hasMoreRows, true);
-        assert.equal(read.interactive.rows.length, 50);
-        assert.equal(read.interactive.rows[0]!.id, "row_110");
-        assert.equal(read.interactive.rows.at(-1)!.id, "row_159");
-        assert.equal(read.textScope, "row-page");
-        assert.equal(
-          read.totalCharacters,
-          undefined,
-          "Page size is not passed off as full-table length",
+        assert.equal(read.offset, 110);
+        assert.equal(read.total, 205);
+        assert.equal(read.hasMore, true);
+        assert.equal(read.rows.length, 50);
+        assert.equal(read.rows[0]!.id, "row_110");
+        assert.equal(read.rows.at(-1)!.id, "row_159");
+        assert.deepEqual(Object.keys(read.rows[0]!.cells).sort(), [
+          "name",
+          "value",
+        ]);
+        const text = await readPage(
+          f.host,
+          resource(original.contentId, "text", { offset: 110, limit: 1 }),
         );
-        assert.ok(!read.text.includes("记录 204"));
+        assert.match(text.text, /记录 110/);
+        assert.ok(!text.text.includes("记录 204"));
         const patch = f.host.envelope({
           action: "operations",
           operations: {
@@ -235,12 +273,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
           committed,
           "Same actual tool call returns its durable receipt",
         );
-        const next = await f.host.call<InteractiveRowsPage>({
-          action: "query-interactive",
-          artifactId: original.contentId,
+        const next = await query(f.host, original.contentId, {
           query: "记录",
-          rowSort: { columnId: "value", descending: true },
-          rowCursor: first.nextCursor!,
+          sort: { column_id: "value", descending: true },
+          revision: first.revision,
+          cursor: first.nextCursor!,
           limit: 3,
         });
         assert.equal(
@@ -253,10 +290,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
           next.rows.map((row) => row.id),
           ["row_201", "row_200", "row_199"],
         );
-        const current = await f.host.call<InteractiveRowsPage>({
-          action: "query-interactive",
-          artifactId: original.contentId,
-          rowSort: { columnId: "value", descending: true },
+        const current = await query(f.host, original.contentId, {
+          sort: { column_id: "value", descending: true },
           limit: 1,
         });
         assert.equal(current.rows[0]!.cells.value, 777);
@@ -306,18 +341,14 @@ for (const backend of ["sqlite", "postgres"] as const) {
           committed,
           "Receipt survives cold domain reopen without replaying edits",
         );
-        const exact = await f.host.call<InteractiveRowsPage>({
-          action: "query-interactive",
-          artifactId: original.contentId,
+        const exact = await query(f.host, original.contentId, {
           revision: 1,
           limit: 1,
         });
         assert.equal(exact.revision, 1);
         assert.equal(exact.headRevision, 3);
         assert.equal(exact.rows[0]!.id, "row_0");
-        const head = await f.host.call<InteractiveRowsPage>({
-          action: "query-interactive",
-          artifactId: original.contentId,
+        const head = await query(f.host, original.contentId, {
           limit: 2,
         });
         assert.equal(head.total, 206);
@@ -325,9 +356,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           head.rows.map((row) => row.id),
           ["row_0", "inserted"],
         );
-        const empty = await f.host.call<InteractiveRowsPage>({
-          action: "query-interactive",
-          artifactId: original.contentId,
+        const empty = await query(f.host, original.contentId, {
           query: "不存在的过滤",
           limit: 10,
         });
@@ -373,19 +402,18 @@ for (const backend of ["sqlite", "postgres"] as const) {
             title: "另一应用原件",
           }),
         );
-        for (const contentId of [document.contentId, script.contentId])
-          for (const action of ["query-interactive", "patch-interactive"])
-            await assert.rejects(
-              f.host.call({
-                action,
-                artifactId: contentId,
-                revision: 1,
-                ...(action === "patch-interactive"
-                  ? { rowOperations: [{ type: "delete", rowId: "row_0" }] }
-                  : {}),
-              }),
-              /不属于当前表格/,
-            );
+        for (const contentId of [document.contentId, script.contentId]) {
+          await assert.rejects(query(f.host, contentId));
+          await assert.rejects(
+            f.host.call({
+              action: "patch-interactive",
+              artifactId: contentId,
+              revision: 1,
+              rowOperations: [{ type: "delete", rowId: "row_0" }],
+            }),
+            /不属于当前表格/,
+          );
+        }
         await f.host.withHuman((actor) =>
           f.host.domains.work.service.createProject(actor, {
             commandId: randomUUID(),
@@ -402,61 +430,48 @@ for (const backend of ["sqlite", "postgres"] as const) {
           },
           otherRoute,
         );
-        for (const action of ["query-interactive", "patch-interactive"])
-          await assert.rejects(
-            f.host.call({
-              action,
-              artifactId: external.contentId,
-              revision: 1,
-              ...(action === "patch-interactive"
-                ? { rowOperations: [{ type: "delete", rowId: "row_0" }] }
-                : {}),
-            }),
-            /超出原始输入的项目范围/,
-          );
-        const page = await f.host.call<InteractiveRowsPage>({
-          action: "query-interactive",
-          artifactId: original.contentId,
-          limit: 1,
-        });
-        assert.ok(page.nextCursor);
-        for (const args of [
-          { artifactId: second.contentId, rowCursor: page.nextCursor },
-          {
-            artifactId: original.contentId,
-            rowCursor: page.nextCursor,
-            query: "记录",
-          },
-          {
-            artifactId: original.contentId,
-            rowCursor: page.nextCursor,
-            rowSort: { columnId: "value", descending: true },
-          },
-          {
-            artifactId: original.contentId,
-            rowCursor: page.nextCursor,
-            revision: 99,
-          },
-        ])
-          await assert.rejects(
-            f.host.call({ action: "query-interactive", ...args }),
-            /游标.*不符/,
-          );
+        await assert.rejects(query(f.host, external.contentId), /范围/);
         await assert.rejects(
           f.host.call({
-            action: "query-interactive",
-            artifactId: original.contentId,
-            rowSort: { columnId: "unknown", descending: false },
+            action: "patch-interactive",
+            artifactId: external.contentId,
+            revision: 1,
+            rowOperations: [{ type: "delete", rowId: "row_0" }],
+          }),
+          /超出原始输入的项目范围/,
+        );
+        const page = await query(f.host, original.contentId, { limit: 1 });
+        assert.ok(page.nextCursor);
+        const next = { limit: 1, revision: 1, cursor: page.nextCursor };
+        await assert.rejects(query(f.host, second.contentId, next), /不匹配/);
+        for (const override of [
+          { query: "记录" },
+          { sort: { column_id: "value", descending: true } },
+          { revision: 2 },
+          { limit: 2 },
+        ])
+          await assert.rejects(
+            query(f.host, original.contentId, { ...next, ...override }),
+            /不匹配/,
+          );
+        await assert.rejects(
+          query(f.host, original.contentId, {
+            sort: { column_id: "unknown", descending: false },
           }),
           /字段|排序/,
         );
+        for (const invalid of [
+          { limit: 101 },
+          { query: "x".repeat(501) },
+          { cursor: "x".repeat(129) },
+          { columns: [3, 2] as [number, number] },
+        ])
+          await assert.rejects(query(f.host, original.contentId, invalid));
         await assert.rejects(
           f.host.call({
             action: "query-interactive",
             artifactId: original.contentId,
-            limit: 101,
           }),
-          /最多 100/,
         );
         await assert.rejects(
           f.host.call({
@@ -464,22 +479,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
             operations: {
               action: "invoke",
               operationId: "table.query",
-              parameters: { artifactId: original.contentId, limit: 101 },
+              parameters: { artifactId: original.contentId },
             },
-          }),
-        );
-        await assert.rejects(
-          f.host.call({
-            action: "query-interactive",
-            artifactId: original.contentId,
-            query: "x".repeat(501),
-          }),
-        );
-        await assert.rejects(
-          f.host.call({
-            action: "query-interactive",
-            artifactId: original.contentId,
-            rowCursor: "x".repeat(8193),
           }),
         );
         for (const rowOperations of [
@@ -526,9 +527,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               rowOperations,
             }),
           );
-        const preserved = await f.host.call<InteractiveRowsPage>({
-          action: "query-interactive",
-          artifactId: original.contentId,
+        const preserved = await query(f.host, original.contentId, {
           limit: 4,
         });
         assert.equal(preserved.headRevision, 1);
@@ -560,8 +559,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
           /幂等|相同|命令|请求|重复/,
         );
         await assert.rejects(
-          f.host.call(
-            { action: "query-interactive", artifactId: original.contentId },
+          query(
+            f.host,
+            original.contentId,
+            {},
             { ...f.host.route, principal_id: "forged-runtime-principal" },
           ),
           /未绑定到可验证的原始应用输入/,
@@ -583,12 +584,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ],
         );
         await assert.rejects(
-          f.host.call({
-            action: "query-interactive",
-            artifactId: original.contentId,
-            revision: 1,
-            rowCursor: page.nextCursor!,
-          }),
+          query(f.host, original.contentId, next),
           /身份|停用|权限|请求|不可用/,
         );
         await assert.rejects(

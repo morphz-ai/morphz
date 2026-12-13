@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -14,7 +15,6 @@ import {
 } from "../packages/application/src/reader-import.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 import {
-  DomainError,
   localAccess,
   type RecordedInput,
 } from "../packages/core/src/model.js";
@@ -136,23 +136,16 @@ test("Agent 直接跳转 PDF 的每一页及页内任意文字范围，不以保
         bytes: readFileSync(new URL("./fixtures/reader.pdf", import.meta.url)),
       }),
     );
-    const contents = await f.call<{
-      sections: { id: string; title: string }[];
-    }>({
-      action: "operations",
-      operations: {
-        action: "invoke",
-        operationId: "reader.contents",
-        parameters: { artifactId: imported.entityId, revision: 1 },
-      },
-    });
+    const contents = await readPage<{
+      entries: { id: string; title: string }[];
+    }>(f, resource(imported.entityId, "entries", { revision: 1 }));
     assert.deepEqual(
-      contents.sections.map((section) => section.id),
+      contents.entries.map((section) => section.id),
       ["page-1", "page-2"],
     );
     let windowId: string | undefined;
-    for (const section of contents.sections) {
-      const read = await f.call<{
+    for (const section of contents.entries) {
+      const read = await readPage<{
         text: string;
         location: {
           sourceId: string;
@@ -160,20 +153,15 @@ test("Agent 直接跳转 PDF 的每一页及页内任意文字范围，不以保
           start: number;
           end: number;
         };
-      }>({
-        action: "operations",
-        operations: {
-          action: "invoke",
-          operationId: "reader.read",
-          parameters: {
-            artifactId: imported.entityId,
-            revision: 1,
-            sectionId: section.id,
-            offset: 0,
-            limit: 1000,
-          },
-        },
-      });
+      }>(
+        f,
+        resource(imported.entityId, "text", {
+          revision: 1,
+          entry: section.id,
+          offset: 0,
+          limit: 1000,
+        }),
+      );
       assert.ok(read.text.length > 20);
       for (const start of [
         0,
@@ -763,48 +751,33 @@ test("阅读沿用 Session 输入及同一 Host：真实 Reader 前后文、私�
       totalCharacters: number;
       location: { sectionId: string };
     };
-    const read = await f.call<Slice>(
-      {
-        action: "reader",
-        reader: {
-          action: "read",
-          artifactId: id,
-          revision: 1,
-          sectionId: "section-1",
-          offset: 0,
-          limit: 8000,
-        },
-      },
+    const read = await readPage<Slice>(
+      f,
+      resource(id, "text", {
+        revision: 1,
+        entry: "section-1",
+        offset: 0,
+        limit: 8000,
+      }),
       viewportRoute,
     );
     assert.equal(read.text, section.text);
     assert.equal(read.totalCharacters, section.text.length);
-    const later = await f.call<Slice>(
-      {
-        action: "reader",
-        reader: {
-          action: "read",
-          artifactId: id,
-          revision: 1,
-          sectionId: "section-2",
-        },
-      },
+    const later = await readPage<Slice>(
+      f,
+      resource(id, "text", { revision: 1, page: 2 }),
       viewportRoute,
     );
     assert.match(later.text, /这是后文/);
     assert.equal(later.location.sectionId, "section-2");
-    const continuation = await f.call<Slice>(
-      {
-        action: "reader",
-        reader: {
-          action: "read",
-          artifactId: id,
-          revision: 1,
-          sectionId: "section-1",
-          offset: reading.location.end,
-          limit: 3,
-        },
-      },
+    const continuation = await readPage<Slice>(
+      f,
+      resource(id, "text", {
+        revision: 1,
+        entry: "section-1",
+        offset: reading.location.end,
+        limit: 3,
+      }),
       viewportRoute,
     );
     assert.equal(
@@ -816,16 +789,30 @@ test("阅读沿用 Session 输入及同一 Host：真实 Reader 前后文、私�
       viewportRoute,
     );
     assert.deepEqual(resolved.input.reading, position);
-    // Generic Objects reads cannot take ownership of a Reader original, and
-    // must return structured invalid guidance (HTTP 200) instead of forbidden (403).
     await assert.rejects(
       f.call({ action: "read", artifactId: id, revision: 1 }),
-      (error: unknown) =>
-        error instanceof DomainError &&
-        error.code === "invalid" &&
-        /内容不属于当前内容应用范围/.test(error.message) &&
-        /reader\.contents/.test(error.message) &&
-        /reader\.read/.test(error.message),
+    );
+    await assert.rejects(
+      f.call({
+        action: "reader",
+        reader: {
+          action: "read",
+          artifactId: id,
+          revision: 1,
+          sectionId: "section-1",
+        },
+      }),
+    );
+    await assert.rejects(
+      readPage(
+        f,
+        resource(id, "text", { revision: 1, page: 1, entry: "section-1" }),
+      ),
+      /只指定/,
+    );
+    await assert.rejects(
+      readPage(f, resource(id, "text", { revision: 1, page: 3 })),
+      /不存在/,
     );
     const otherProjectId = `other-reader-project-${randomUUID()}`;
     await f.withHuman((actor) =>
@@ -844,25 +831,35 @@ test("阅读沿用 Session 输入及同一 Host：真实 Reader 前后文、私�
       }),
     );
     await assert.rejects(
-      f.call({
-        action: "read",
-        artifactId: otherPublication.entityId,
-        revision: 1,
-      }),
+      readPage(
+        f,
+        resource(otherPublication.entityId, "entries", { revision: 1 }),
+      ),
       (error: unknown) =>
         error instanceof Error &&
-        (error as { code?: unknown }).code === "forbidden" &&
-        /超出原始输入的项目范围|内容不属于当前内容应用范围/.test(error.message),
+        (error as { code?: string }).code === "forbidden",
     );
-    const contents = await f.call<{
-      sections: { id: string }[];
-      text?: string;
-    }>({
-      action: "reader",
-      reader: { action: "contents", artifactId: id, revision: 1 },
-    });
+    type Toc = { entries: { id: string }[]; text?: string };
+    const contents = await readPage<Toc>(
+      f,
+      resource(id, "entries", { revision: 1, limit: 1 }),
+    );
     assert.equal(contents.text, undefined);
-    assert.equal(contents.sections.length, 2);
+    assert.equal(contents.entries.length, 1);
+    assert.ok(contents.nextCursor);
+    const rest = await readPage<Toc>(
+      f,
+      resource(id, "entries", {
+        revision: 1,
+        limit: 1,
+        cursor: contents.nextCursor,
+      }),
+    );
+    assert.equal(rest.nextCursor, null);
+    assert.deepEqual(
+      [...contents.entries, ...rest.entries].map((item) => item.id),
+      ["section-1", "section-2"],
+    );
     const args = {
       action: "reader",
       reader: {

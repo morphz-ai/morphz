@@ -1,3 +1,4 @@
+import { resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PlatformAgentTools } from "../packages/application/src/platform-agent-tools.js";
@@ -669,7 +670,7 @@ test("Agent 归入项目沿用目录事务，剧本原件 ID 不冒充内容 ID"
       ) =>
         action(
           { credential: "verified-agent" },
-          { projectId: "project-one", inputId: "input-one" },
+          { kind: "input", projectId: "project-one", inputId: "input-one" },
           {
             tenantId: "tenant-one",
             principalId: "human",
@@ -727,6 +728,7 @@ test("Agent 归入项目沿用目录事务，剧本原件 ID 不冒充内容 ID"
   } as HostInvocation;
   const scope = {
     platform: true,
+    platformSource: "input",
     projectId: "project-one",
     inputId: "input-one",
   } as ToolScope;
@@ -812,7 +814,7 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
       ) =>
         action(
           { credential: "verified-agent" },
-          { projectId: "reader-project", inputId: "input-one" },
+          { kind: "input", projectId: "reader-project", inputId: "input-one" },
           {
             principalId: "human",
             humanActantId: "human-actant",
@@ -838,8 +840,13 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
       },
     },
     content: {
+      instanceIds: { objects: "objects-instance" },
       platform: {
         content: async () => ({
+          app_id: "morphz.reader",
+          kind: "publication",
+          instance_id: "reader-instance",
+          app_object_id: "publication-1",
           project_id: "reader-project",
           availability: "available",
           observed_version_ref: "2",
@@ -873,6 +880,7 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
   } as HostInvocation;
   const scope = {
     platform: true,
+    platformSource: "input",
     projectId: "reader-project",
     inputId: "input-one",
   } as ToolScope;
@@ -895,17 +903,18 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
       limit: 21,
     },
   ]);
-  const read = (await tools.call(route, scope, {
-    action: "reader",
-    reader: {
-      action: "read",
-      artifactId: "content-one",
-      revision: 2,
-      sectionId: "section-1",
-      offset: 0,
-      limit: 2,
-    },
-  } as AgentToolArguments)) as { text: string; location: { sourceId: string } };
+  const read = (
+    await tools.readResource(
+      route,
+      scope,
+      resource("content-one", "text", {
+        revision: 2,
+        entry: "section-1",
+        offset: 0,
+        limit: 2,
+      }),
+    )
+  ).value as { text: string; location: { sourceId: string } };
   assert.equal(read.text, "原文");
   assert.equal(read.location.sourceId, "content-one@2");
   const marked = (await tools.call(route, scope, {
@@ -956,18 +965,12 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
     "content-one",
   );
   await assert.rejects(
-    tools.call(
+    tools.readResource(
       route,
-      {
-        ...scope,
-        projectId: "other-project",
-      },
-      {
-        action: "reader",
-        reader: { action: "contents", artifactId: "content-one", revision: 2 },
-      } as AgentToolArguments,
+      { ...scope, projectId: "other-project" },
+      resource("content-one", "entries", { revision: 2 }),
     ),
-    /当前输入/,
+    /范围/,
   );
 });
 

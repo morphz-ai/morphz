@@ -302,10 +302,13 @@ test(
         JSON.stringify(pending.messages).includes(f.locator.object.versionRef),
         "The actual compiled input must show opaque original reference",
       );
-      const step = async (arguments_: unknown) => {
+      const step = async (
+        arguments_: unknown,
+        tool = String(objectToolName),
+      ) => {
         const since = f.host.requests.length;
         f.host.hold(marker);
-        f.host.releaseWithTool(marker, objectToolName, arguments_);
+        f.host.releaseWithTool(marker, tool, arguments_);
         pending = await f.host.waitRequest(marker, since);
         const latest = pending.messages
           .filter((message) => message.role === "tool")
@@ -317,6 +320,10 @@ test(
         const result = record(
           parseProtocolValue(JSON.parse(envelope.result as string)),
         );
+        if (tool === "read") {
+          assert.equal(result.kind, "resource_read");
+          return result;
+        }
         assert.equal(
           result.ok,
           true,
@@ -330,16 +337,20 @@ test(
       assert.equal(record(readInput.input).input_id, inputId);
       const exact = parseObjectReadResponse(
         (
-          await step({
-            action: "cognitive",
-            cognitive: {
-              action: "read-object",
-              ...f.target,
-              object: f.locator.object,
-              maxBytes: 262144,
+          await step(
+            {
+              ref: {
+                source: "host:morphz-apps",
+                id: JSON.stringify({
+                  ...f.target,
+                  expectedDefinitionHash: f.locator.authority.definitionHash,
+                  object: f.locator.object,
+                }),
+              },
             },
-          })
-        ).result,
+            "read",
+          )
+        ).content,
       );
       assert.deepEqual(exact.object, f.locator.object);
       assert.match(JSON.stringify(exact.content), /PINNED_ORIGINAL_V1/);

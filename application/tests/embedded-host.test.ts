@@ -466,7 +466,18 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
       });
     });
   try {
-    assert.ok(!readFileSync(manifest.path, "utf8").includes("endpoint"));
+    const rawManifest = readFileSync(manifest.path, "utf8");
+    assert.ok(!rawManifest.includes("endpoint"));
+    assert.ok(Buffer.byteLength(rawManifest) < 262144);
+    const sources = JSON.parse(rawManifest).read_sources;
+    assert.deepEqual(
+      sources.map((s: { namespace: string }) => s.namespace).sort(),
+      ["host:morphz-apps", "host:morphz-files", "host:morphz-objects"],
+    );
+    for (const source of sources) {
+      assert.equal(source.transport_tool, "host_morphz");
+      assert.equal(source.transport, undefined);
+    }
     for (const tool of JSON.parse(readFileSync(manifest.path, "utf8")).tools)
       assert.deepEqual(tool.idempotent_requests, hostIdempotentRequests);
     listener = await listenLocalHostTools(manifest.endpoint, tools);
@@ -498,15 +509,15 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
     assert.equal(retired.ok, true);
     assert.equal(retired.value.ok, false);
     assert.equal(retired.value.code, "invalid");
-    // The five real 2026-10-19 reading failures were rejected before any
-    // book read, but used to lose all shape diagnostics in this transport.
-    const rejectedRead = await exchange({
+    // An invalid resource-shaped payload cannot trigger a write. Return
+    // bounded field names without echoing the original argument values.
+    const invalidRequest = await exchange({
       protocol: 1,
       token: manifest.token,
       request: {
         ...request,
         arguments: {
-          action: "read",
+          action: "revise-document",
           artifactId: "TEST-book",
           revision: 1,
           sectionId: "section-16",
@@ -516,10 +527,10 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
         },
       },
     });
-    assert.equal(rejectedRead.value.code, "invalid");
-    assert.match(rejectedRead.value.message, /list／describe/);
+    assert.equal(invalidRequest.value.code, "invalid");
+    assert.match(invalidRequest.value.message, /list／describe/);
     assert.ok(
-      rejectedRead.value.issues.some(
+      invalidRequest.value.issues.some(
         (issue: any) =>
           issue.path.join(".") === "arguments" &&
           issue.keys.includes("sectionId") &&
@@ -527,10 +538,10 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
       ),
     );
     assert.ok(
-      !JSON.stringify(rejectedRead).includes("DO_NOT_ECHO_ARGUMENT_CONTENT"),
+      !JSON.stringify(invalidRequest).includes("DO_NOT_ECHO_ARGUMENT_CONTENT"),
     );
     const discoveryArguments = JSON.parse(
-      rejectedRead.value.message.match(/\{"action":"operations".*?\}\}/)![0],
+      invalidRequest.value.message.match(/\{"action":"operations".*?\}\}/)![0],
     );
     const discovered = await exchange({
       protocol: 1,
@@ -540,10 +551,10 @@ test("真实 Unix 工具回调写入应用域；认证、拆帧、持久幂等�
     assert.equal(discovered.value.ok, true);
     assert.ok(discovered.value.operations.length > 0);
     for (const argumentsValue of [
-      { operations: [{ op: "describe", operationId: "reader.read" }] },
+      { operations: [{ op: "describe", operationId: "reader.catalog" }] },
       {
         action: "operations",
-        operations: [{ action: "describe", operationId: "reader.read" }],
+        operations: [{ action: "describe", operationId: "reader.catalog" }],
       },
     ]) {
       const rejected = await exchange({

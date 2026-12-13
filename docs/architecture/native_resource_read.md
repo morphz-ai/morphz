@@ -90,14 +90,31 @@ macOS / Linux 使用系统的 Poppler、FFmpeg、Tesseract（OCR 需要对应语
 ## Host 扩展
 
 可信 Host 可以通过运行时 Builder `read_source` 注册 `ReadSource`，也可在私有
-`MORPHZ_HOST_TOOLS_FILE` 声明 `read_sources`：每项含 `namespace`（独占的
-`host:*`）、`protocol: 1`、`views` 和沿用既有 Host 传输的 `transport`。扩展
-不是一个新模型工具，不占用内置来源，不接收模型提供的地址或认证。只接受 Runtime Job
+`MORPHZ_HOST_TOOLS_FILE` 声明 `read_sources`。每项包含独占的 `host:*` 命名空间、
+`protocol: 1` 和 `views`。用 `transport_tool` 复用已注册的 Host 连接、凭据及范围。
+只有独立的只读服务才提供专用 `transport`，二者互斥。适配器依据 Runtime
 冻结的调用身份，读确切对象，逐页重查授权。Host 可返回小结构化片段，也可提供受限字节
 让内置格式读取器解码；返回的对象、版本、视图和预算都由 Runtime 复核。
 
-Platform 当前注册 `host:morphz-objects`，提供项目文档、保存的 PDF 页文本和图片说明，
-复用 Objects 的确切版本与权限；不是原图片视图。Reader 的书和其他领域对象可独立注册。
+Agent 通过 `read` 读原件。普通文件沿用 `path` 或执行节点引用。Desktop 注册以下来源。
+
+| 来源 | 资源标识 | 读取方式 |
+| --- | --- | --- |
+| `host:morphz-objects` | 当前项目的内容 ID，版本是十进制字符串 | 文档正文、已保存的 PDF 页文本或图片说明用 `text`。原图片需要相应的图片来源 |
+| 同上 | 表格内容 ID | `rows` 按匹配记录分页，`select.query` 筛选，`select.sort` 指定列和方向，`select.columns` 选取连续列。统计覆盖全部匹配记录。大行可按单元格返回 `fragment`，按 `next` 续读 |
+| 同上 | 读物内容 ID | `entries` 分页列章节，`text` 通过 `select.entry` 选章节 ID 或 `select.page` 选章节序号。引用保留位置，OCR 保留识别版本及行坐标。委派给子代理的阅读权限只覆盖原项目的读物与文档 |
+| `host:morphz-files` | 原输入实际授权的 grantId | `entries` 列目录，`text` 读文件，`select.entry` 为授权范围内的相对路径。目录写入仍按原授权与版本检查 |
+| `host:morphz-apps` | `JSON.stringify({appId, version, connectionId, object:{objectId, versionRef}})` | 第三方应用原件由原网关复核。保留不透明的版本标识，默认返回结构化 JSON，超出单页则分页读 JSON 文字 |
+
+```json
+{"ref":{"source":"host:morphz-objects","id":"tableId","revision":"3"},"view":"rows","select":{"query":"北京","sort":{"column_id":"sales","descending":true},"columns":[1,3],"limit":20}}
+```
+
+```json
+{"ref":{"source":"host:morphz-objects","id":"bookId","revision":"1"},"view":"text","select":{"entry":"section-2","offset":0,"limit":200}}
+```
+
+直接把完整的 `next` 作为下一次 `read` 参数。每页重新验证权限和来源。目录发现、修改、标注与 OCR 识别仍由各领域执行。
 用户已接收的聊天附件由 Runtime 按 Session / Event 精确读取，不经 Platform 适配器。
 登录页面仍交给内置浏览器或经 Host 明确注册的授权读取能力。
 

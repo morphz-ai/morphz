@@ -99,11 +99,11 @@ Runtime 根据当前发起 Principal、活动 Job／call、冻结执行节点、
 不存在静默降级、扩权或再次调用模型搬运原字节。workspace 本身不依赖
 附件／目录选择声明；已准入的事项执行仍使用其原项目和发起 Human 权限。
 
-Reader 的领域读取通过原 `operations` 入口发现并调用：`reader.read` 是
-operationId，不是顶层 action。`parameters` 使用目录返回的 artifactId、
-revision、sectionId，以及 offset／limit（最多 8000）；续读以返回的
-location.end 为下一次 offset。顶层 `read` 属于 Objects，不能把 Reader
-的 sectionId／start／end 混入其中。两条业务路径不互相猜测或兼容转换。
+Agent 通过 `reader.catalog` 发现读物，用原生 `read` 获取正文。
+`ref.source` 为 `host:morphz-objects`，`ref.id` 使用目录返回的 artifactId，
+`ref.revision` 为确切版本字符串。`view=entries` 分页列目录。
+`view=text` 结合 `select.entry` 指定章节 ID，或用 `select.page` 按序号读取。
+按返回的完整 `next` 继续。保存进度、标注和发起 OCR 仍是独立领域操作。
 Host 的 HTTP／Unix 回调对无效参数返回同一有界字段级校验回执，包含
 路径、未声明字段和类型／范围，不回显参数值或堆栈。参数错误不执行业务；
 Agent 可以按实际 schema 纠正调用，不能因隐藏校验细节而反复盲试。

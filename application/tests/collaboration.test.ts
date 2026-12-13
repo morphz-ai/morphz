@@ -867,13 +867,13 @@ for (const backend of ["sqlite", "postgres"] as const) {
             revision: 1,
             session_id: original.sessionId,
             context_id: c.contextId,
-            tool_name: "host_morphz",
+            tool_name: "read",
             target_id: "original-target",
             thread_id: threadId,
             status: "succeeded",
             created_at: "2026-09-30T12:00:00Z",
             updated_at: "2026-09-30T12:00:00Z",
-            request: { action: "read" },
+            request: { path: "test.txt" },
             result_event_id: `result-${item.event.taskId}`,
           });
           c.approvals.push({

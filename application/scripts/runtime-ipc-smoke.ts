@@ -28,6 +28,7 @@ import {
   readingReference,
   type ReadingSection,
 } from "../packages/core/src/reader.js";
+import { emptyInteractive } from "../packages/core/src/interactive.js";
 import { readingInputFormat } from "../packages/application/src/session-io.js";
 import { runtimeFixtureFinalReply } from "./runtime-fixture-reply.js";
 import { retainFixtureFailure } from "./runtime-fixture-evidence.js";
@@ -44,6 +45,20 @@ const runtimeDirectory = join(directory, "runtime"),
 mkdirSync(runtimeDirectory, { mode: 0o700 });
 mkdirSync(workDirectory, { mode: 0o700 });
 let providerCalls = 0;
+let tableRequest: object, bookRequest: object;
+let readsVerified = false;
+function latestRead(input: { messages: { role: string; content: string }[] }) {
+  const message = input.messages.filter((m) => m.role === "tool").at(-1);
+  assert.ok(message);
+  const envelope = JSON.parse(message.content);
+  const result = JSON.parse(envelope.result);
+  assert.equal(
+    result.kind,
+    "resource_read",
+    JSON.stringify(result).slice(0, 160),
+  );
+  return result;
+}
 const provider = createServer(async (req, res) => {
   try {
     if (req.method !== "POST") {
@@ -57,21 +72,61 @@ const provider = createServer(async (req, res) => {
     assert.ok(
       input.tools?.some((tool: any) => tool.function?.name === "host_morphz"),
     );
-    const call =
-      providerCalls++ === 0
-        ? {
-            id: "ipc-create-document",
-            type: "function",
-            function: {
-              name: "host_morphz",
-              arguments: JSON.stringify({
-                action: "create-document",
-                title: "IPC 联合验收交付",
-                markdown: "由真实 Runtime 执行，经本地进程通信写入 SQLite。",
-              }),
-            },
-          }
-        : null;
+    const step = providerCalls++;
+    const read = (args: object) => ({
+      id: "ipc-read-" + step,
+      type: "function",
+      function: { name: "read", arguments: JSON.stringify(args) },
+    });
+    const call = (() => {
+      if (step === 0) {
+        const exposed = JSON.stringify(
+          input.tools.filter((t: any) =>
+            ["host_morphz", "read"].includes(t.function.name),
+          ),
+        );
+        assert.match(exposed, /host:morphz-objects/);
+        const retired =
+          /\b(reader\.(?:read|contents)|table\.query|content\.read|files\.read|query-interactive)\b/;
+        assert.equal(retired.exec(exposed)?.[0], undefined);
+        const messages = JSON.stringify(input.messages);
+        assert.ok(messages.includes("host:morphz-objects"));
+        assert.equal(retired.exec(messages)?.[0], undefined);
+        return read(tableRequest);
+      }
+      if (step === 1) {
+        const page = latestRead(input);
+        assert.equal(page.view, "rows");
+        assert.equal(page.content.rows[0].id, "r2");
+        assert.equal(page.content.matched, 2);
+        assert.equal(page.content.summaries[0].sum, 3);
+        assert.equal(page.next.ref.revision, "1");
+        return read(page.next);
+      }
+      if (step === 2) {
+        const page = latestRead(input);
+        assert.equal(page.content.rows[0].id, "r1");
+        assert.equal(page.next, null);
+        return read(bookRequest);
+      }
+      if (step === 3) {
+        assert.match(latestRead(input).content.text, /兼听则明/);
+        readsVerified = true;
+        return {
+          id: "ipc-create-document",
+          type: "function",
+          function: {
+            name: "host_morphz",
+            arguments: JSON.stringify({
+              action: "create-document",
+              title: "IPC 联合验收交付",
+              markdown: "由真实 Runtime 执行，经本地进程通信写入 SQLite。",
+            }),
+          },
+        };
+      }
+      return null;
+    })();
     const final = runtimeFixtureFinalReply(input, {
       content: "已保存联合验收交付。",
       title: "保存 IPC 联合验收交付",
@@ -291,6 +346,40 @@ try {
     start: quoteStart,
     end: quoteStart + "兼听则明，偏信则暗。".length,
   });
+  const table = z.object({ contentId: z.string() }).parse(
+    await client.createInteractive({
+      commandId: randomUUID(),
+      objectId: "table_" + randomBytes(8).toString("hex"),
+      projectId,
+      title: "IPC 分页验证",
+      content: {
+        ...emptyInteractive,
+        rows: [1, 2, 3].map((n) => ({
+          id: "r" + n,
+          cells: { name: n === 3 ? "排除" : "保留", value: n },
+        })),
+      },
+    }),
+  );
+  tableRequest = {
+    ref: { source: "host:morphz-objects", id: table.contentId },
+    view: "rows",
+    select: {
+      query: "保留",
+      sort: { column_id: "value", descending: true },
+      limit: 1,
+      columns: [1, 2],
+    },
+  };
+  bookRequest = {
+    ref: {
+      source: "host:morphz-objects",
+      id: imported.entityId,
+      revision: "1",
+    },
+    view: "text",
+    select: { entry: section.id, offset: quoteStart, limit: 12 },
+  };
   const command = {
     commandId: randomUUID(),
     operation: {
@@ -301,7 +390,7 @@ try {
       artifactRevision: 1,
       selection: reading.quote,
       reading,
-      body: "请创建 IPC 联合验收交付文档，仅使用工作区对象工具。",
+      body: "请核对表格与书籍原文，再创建 IPC 联合验收交付文档。",
       targetActantId: "morphz-agent",
     },
   };
@@ -359,6 +448,10 @@ try {
     "Delivery must carry the actual input provenance",
   );
   assertNoLegacyWorkspace();
+  assert.ok(
+    readsVerified,
+    "The provider must receive the two table pages and actual Reader text",
+  );
   const count = providerCalls,
     centerId = client.boot.centerId;
   await host.close();
@@ -394,7 +487,7 @@ try {
   assertNoLegacyWorkspace();
   passed = true;
   console.log(
-    "PASS: real Runtime reading v6 → Reader original + immutable quote → Platform input → private Unix callback → Objects version + exact Platform delivery receipt; Host reopen preserves originals and retry does not replay the model. No legacy workspace tables or application TCP listener.",
+    "PASS: native read table + next + Reader via real Runtime → Reader original + immutable quote → Platform input → private Unix callback → Objects version + exact Platform delivery receipt; Host reopen preserves originals and retry does not replay the model. No legacy workspace tables or application TCP listener.",
   );
 } catch (error) {
   try {

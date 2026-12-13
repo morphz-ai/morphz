@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -279,18 +280,14 @@ test("OCR 校对新增不可变来源；旧标注、选文引用和原 PDF 保�
       };
     };
     const read = async (section: string, offset = 0, limit = 8000) =>
-      agent!.call<Slice>(
-        {
-          action: "reader",
-          reader: {
-            action: "read",
-            artifactId,
-            revision: 1,
-            sectionId: section,
-            offset,
-            limit,
-          },
-        },
+      readPage<Slice>(
+        agent!,
+        resource(artifactId, "text", {
+          revision: 1,
+          entry: section,
+          offset,
+          limit,
+        }),
         route,
       );
     const bound = await read(sectionId, 0, 5);

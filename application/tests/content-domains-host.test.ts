@@ -1,3 +1,4 @@
+import { resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -704,6 +705,7 @@ test("普通聊天的 Agent 凭 Runtime 原始输入和 Platform 成员资格访
       taskRunStatusReader: () => undefined,
       toolScope: async () => ({
         platform: true,
+        platformSource: "input",
         projectId: "platform-only-project",
         inputId: "chat-input",
         access: { principalId: "morphz-service", actantId: "morphz-agent" },
@@ -923,25 +925,16 @@ test("普通聊天的 Agent 凭 Runtime 原始输入和 Platform 成员资格访
           }),
         /本次执行不可使用此操作/,
       );
-      const readOperation = (await tools.call({
-        protocol: 1,
-        tool: "host_morphz",
-        invocation: { ...route, tool_call_id: "platform-read-schema" },
-        arguments: {
-          action: "operations",
-          operations: { action: "describe", operationId: "content.read" },
-        },
-      })) as {
-        operation: { parameters: { properties: Record<string, unknown> } };
-      };
-      assert.deepEqual(
-        readOperation.operation.parameters.properties.page,
-        { type: "integer", minimum: 1, maximum: 300 },
-        "stored PDF page reads expose the bounded integer page contract",
-      );
-      assert.equal(
-        Object.hasOwn(readOperation.operation.parameters.properties, "offset"),
-        true,
+      await assert.rejects(async () =>
+        tools.call({
+          protocol: 1,
+          tool: "host_morphz",
+          invocation: { ...route, tool_call_id: "retired-read-schema" },
+          arguments: {
+            action: "operations",
+            operations: { action: "describe", operationId: "content.read" },
+          },
+        }),
       );
       const authored = (await tools.call({
         protocol: 1,
@@ -1109,25 +1102,18 @@ test("普通聊天的 Agent 凭 Runtime 原始输入和 Platform 成员资格访
       })) as { contentId: string; versionRef: string };
       assert.equal(revisedTable.contentId, createdTable.contentId);
       assert.equal(revisedTable.versionRef, "2");
-      const readTable = (await tools.call({
+      const { value: readTable } = (await tools.call({
         protocol: 1,
         tool: "host_morphz",
         invocation: { ...route, tool_call_id: "platform-table-read" },
         arguments: {
-          action: "operations",
-          operations: {
-            action: "invoke",
-            operationId: "content.read",
-            parameters: { artifactId: createdTable.contentId, rowOffset: 0 },
-          },
+          action: "native-read",
+          read: resource(createdTable.contentId, "rows"),
         },
-      })) as {
-        kind: string;
-        interactive: { description: string; rows: unknown[] };
-      };
+      })) as { value: { kind: string; description: string; rows: unknown[] } };
       assert.equal(readTable.kind, "interactive");
-      assert.equal(readTable.interactive.description, "已调整");
-      assert.equal(readTable.interactive.rows.length, 1);
+      assert.equal(readTable.description, "已调整");
+      assert.equal(readTable.rows.length, 1);
       assertNoLegacyParticipants(directory);
       assert.ok(
         operations.operations.some(
@@ -1382,42 +1368,44 @@ test("普通聊天的 Agent 凭 Runtime 原始输入和 Platform 成员资格访
         (await platform.pendingTaskRunStops(workspace.identity())).length,
         1,
       );
-      const exact = await tools.call({
-        protocol: 1,
-        tool: "host_morphz",
-        invocation: { ...route, tool_call_id: "platform-read" },
-        arguments: {
-          action: "read",
-          artifactId: authored.contentId,
-          revision: 1,
-        },
-      });
-      assert.match(JSON.stringify(exact), /新存储里的正文/);
-      assert.deepEqual(
-        await tools.call({
+      const read = async (
+        tool_call_id: string,
+        offset: number,
+        limit: number,
+      ) =>
+        (await tools.call({
           protocol: 1,
           tool: "host_morphz",
-          invocation: { ...route, tool_call_id: "platform-read-part" },
+          invocation: { ...route, tool_call_id },
           arguments: {
-            action: "read",
-            artifactId: authored.contentId,
-            offset: 2,
-            limit: 3,
+            action: "native-read",
+            read: resource(authored.contentId, "text", {
+              revision: 1,
+              offset,
+              limit,
+            }),
           },
-        }),
-        {
-          ok: true,
-          contentId: authored.contentId,
-          objectId: (exact as { objectId: string }).objectId,
-          revision: 1,
-          headRevision: 1,
-          title: "Agent 的新文档",
-          totalCharacters: 9,
-          offset: 2,
-          text: "新存储",
-          hasMore: true,
-        },
-      );
+        })) as {
+          value: { objectId: string; text: string };
+          ref: { revision: string };
+          next_cursor: string | null;
+        };
+      const exact = await read("platform-read", 0, 30);
+      assert.match(exact.value.text, /新存储里的正文/);
+      const partial = await read("platform-read-part", 2, 3);
+      assert.equal(partial.ref.revision, "1");
+      assert.ok(partial.next_cursor);
+      assert.deepEqual(partial.value, {
+        kind: "document",
+        contentId: authored.contentId,
+        objectId: exact.value.objectId,
+        headRevision: 1,
+        title: "Agent 的新文档",
+        totalCharacters: 9,
+        offset: 2,
+        end: 5,
+        text: "新存储",
+      });
       assert.deepEqual(
         await tools.call({
           protocol: 1,

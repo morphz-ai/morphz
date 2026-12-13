@@ -150,7 +150,7 @@ const job = {
   status: "running",
   created_at: "2026-09-08T00:00:00Z",
   updated_at: "2026-09-08T00:00:00Z",
-  request: { action: "read" },
+  request: { action: "list" },
   claim_token: "must-never-reach-renderer",
 };
 const approval = {

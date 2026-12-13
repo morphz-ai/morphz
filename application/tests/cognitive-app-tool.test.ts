@@ -1,3 +1,4 @@
+import { cognitiveReadIdSchema } from "../packages/core/src/cognitive-app-tool.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
@@ -34,10 +35,10 @@ test("canonical and compatibility Host manifests stay within unchanged Runtime U
   }
 });
 
-test("six finite cognitive tool schemas contain no identity, management or mutable endpoint", () => {
+test("five finite cognitive tool schemas contain no identity, management or mutable endpoint", () => {
   assert.deepEqual(
     cognitiveAppToolSchema.options.map((schema) => schema.shape.action.value),
-    ["list", "describe", "invoke", "read-object", "status", "recover"],
+    ["list", "describe", "invoke", "status", "recover"],
   );
   const json = z.toJSONSchema(cognitiveAppToolSchema, { io: "input" });
   assert.doesNotMatch(
@@ -114,13 +115,23 @@ test("parsed requests are independent snapshots and preserve exact opaque refs/b
       }).action,
       action,
     );
+  const valid = {
+    ...target,
+    object: { objectId: "opaque/id", versionRef: "原件/😀\nv1" },
+  };
+  assert.deepEqual(cognitiveReadIdSchema.parse(valid), valid);
+  assert.throws(() =>
+    parseCognitiveAppToolRequest({
+      ...valid,
+      action: "read-object",
+      maxBytes: 32,
+    }),
+  );
   for (const versionRef of [1, "unsafe\u0000version", "unpaired\ud800"])
     assert.throws(() =>
-      parseCognitiveAppToolRequest({
-        action: "read-object",
+      cognitiveReadIdSchema.parse({
         ...target,
         object: { objectId: "opaque/id", versionRef },
-        maxBytes: 32,
       }),
     );
 });

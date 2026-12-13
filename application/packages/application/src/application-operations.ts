@@ -135,7 +135,6 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     list: "查找本人获权认知应用和连接，不加载全部业务 Schema",
     describe: "读取精确应用版本的操作 Schema 与实际许可",
     invoke: "调用精确领域操作；新命令由 Host 派生，read 不创建命令",
-    "read-object": "读取原件的精确 opaque 版本，不以当前版本替代",
     status: "核已有命令的持久事实，不重新执行",
     recover: "核已有命令的真实回执，不重新发送业务调用",
   };
@@ -158,8 +157,6 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
   );
   const readingLabels: Record<string, string> = {
     catalog: "查找获准读物",
-    contents: "读取目录和确切版本",
-    read: "按章节和位置读取有界原文",
     marks: "读取用户的私人书签、高亮和批注",
     "mark-add": "保存书签、高亮或批注",
     "mark-update": "修改已有标注",
@@ -174,9 +171,7 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     add(
       `reader.${action}`,
       readingLabels[action]!,
-      ["catalog", "contents", "read", "marks"].includes(action)
-        ? "read"
-        : "write",
+      ["catalog", "marks"].includes(action) ? "read" : "write",
       withoutAction(schema),
       (params) => ({ action: "reader", reader: { action, ...params } }),
     );
@@ -209,14 +204,6 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "search",
     "query",
     "offset limit includeTitles kind kinds appIds sort",
-  );
-  simple(
-    "content.read",
-    "读取对象或其历史版本、分页正文",
-    "read",
-    "read",
-    "artifactId",
-    "revision page offset rowOffset limit",
   );
   simple(
     "content.create-document",
@@ -277,14 +264,6 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     "write",
     "revise-interactive",
     "artifactId revision title interactive",
-  );
-  simple(
-    "table.query",
-    "按确切版本筛选、排序和分页读取表格记录",
-    "read",
-    "query-interactive",
-    "artifactId",
-    "revision query rowCursor rowSort limit",
   );
   simple(
     "table.patch",
@@ -407,16 +386,8 @@ export function applicationOperations(shape: Record<string, z.ZodType>) {
     );
   }
   simple(
-    "files.read",
-    "读取本次用户授权的本地文件",
-    "read",
-    "local-file",
-    "",
-    "path offset limit",
-  );
-  simple(
     "files.directory",
-    "访问本次授权目录，写入需确切版本",
+    "向授权目录写入文件，需确切版本",
     "write",
     "directory",
     "directory",

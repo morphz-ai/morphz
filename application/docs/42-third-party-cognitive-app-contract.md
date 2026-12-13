@@ -127,7 +127,7 @@ SDK 仍为 private 的实验包，未发布 npm；公网部署、应用市场、
    关闭 GUI 不取消已受理的 Runtime／作者工作。compose 只准备原草稿；
    原件打开保留确切版本且可销毁源 Document，不保证作者收到导航回应。
 6. Agent 无需 GUI 或模拟点击。已有真实输入／task-run 来源经原
-   `host_morphz` 的 `cognitive.list/describe/invoke/read-object/status/recover`
+   `host_morphz` 的 `cognitive.list/describe/invoke/status/recover` 与原生 `read`（`host:morphz-apps`）
    能力使用同一网关；身份、项目和写命令来源由 Host／Runtime 取得，不
    由模型提供。应用输入需要 Harness 时另固定实际已安装的确切 Harness，
    普通领域调用不因没有 Harness 被阻止。未知副作用保留原 commandId／

@@ -27,7 +27,6 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
     "conversations.search": "conversation-search",
     "content.list": "list",
     "content.search": "search",
-    "content.read": "read",
     "content.create-document": "create-document",
     "content.revise-document": "revise-document",
     "content.organize": "organize-content",
@@ -36,20 +35,16 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
     "content.annotate": "annotate",
     "table.create": "create-interactive",
     "table.revise": "revise-interactive",
-    "table.query": "query-interactive",
     "table.patch": "patch-interactive",
-    "files.read": "local-file",
     "files.directory": "directory",
     "browser.control": "browser",
     "reader.import": "reader-import",
   };
   const action = actions[id];
   if (action)
-    return id === "files.read"
-      ? { ...parameters, action, localFile: { action: "read" } }
-      : action === "reader-import"
-        ? { action, readerImport: parameters }
-        : { ...parameters, action };
+    return action === "reader-import"
+      ? { action, readerImport: parameters }
+      : { ...parameters, action };
   const [domain, name, extra] = id.split(".");
   if (!name || extra) return null;
   const nested: Record<string, [string, string, readonly string[]]> = {
@@ -58,8 +53,6 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
       "reader",
       [
         "catalog",
-        "contents",
-        "read",
         "marks",
         "mark-add",
         "mark-update",
@@ -74,7 +67,7 @@ function operationRequest(id: string, parameters: Record<string, unknown>) {
     cognitive: [
       "cognitive",
       "cognitive",
-      ["list", "describe", "invoke", "read-object", "status", "recover"],
+      ["list", "describe", "invoke", "status", "recover"],
     ],
     projects: [
       "projects",
@@ -161,8 +154,8 @@ function readerPresentation(args: Record<string, unknown>, state: Workspace) {
     (
       {
         catalog: "查找书籍",
-        contents: "读取书籍目录",
-        read: "读取书籍原文",
+        entries: "读取书籍目录",
+        section: "读取书籍原文",
         marks: "读取阅读标注",
         "mark-add": "添加阅读标注",
         "mark-update": "修改阅读标注",
@@ -196,9 +189,11 @@ function readerPresentation(args: Record<string, unknown>, state: Workspace) {
     typeof args.revision === "number" ? `v${args.revision}` : "",
     short(sectionLabel).slice(0, 48),
   ];
-  if (action === "read") {
+  if (action === "section" && args.cursor) {
+    scope.push("续读");
+  } else if (action === "section") {
     const offset = typeof args.offset === "number" ? args.offset : 0;
-    const limit = typeof args.limit === "number" ? args.limit : 4000;
+    const limit = typeof args.limit === "number" ? args.limit : 3000;
     const end = Math.min(offset + limit, section?.characters ?? Infinity);
     scope.push(
       end > offset
@@ -369,6 +364,62 @@ export function executionPresentation(
       detail: short(text(action === "open" ? args.cwd : args.terminal_id)),
     };
   }
+  if (tool === "read") {
+    const ref = record(args.ref);
+    const select = record(args.select);
+    if (ref.source === "host:morphz-apps")
+      return { title: "读取应用原件", detail: args.cursor ? "续读" : "" };
+    if (ref.source === "host:morphz-files")
+      return {
+        title: args.view === "entries" ? "浏览目录" : "读取文件",
+        detail: short(text(select.entry)),
+      };
+    if (ref.source === "host:morphz-objects") {
+      const artifactId = text(ref.id);
+      const revision = ref.revision ? Number(ref.revision) : undefined;
+      const artifact = state.artifacts.find((item) => item.id === artifactId);
+      const version =
+        artifact?.versions.find((item) => item.revision === revision) ??
+        (artifact?.revision === revision ? artifact : undefined);
+      const book =
+        version?.content.kind === "publication" ? version.content : undefined;
+      const page = typeof select.page === "number" ? select.page : undefined;
+      const section =
+        text(select.entry) ||
+        (page && book ? book.sections[page - 1]?.id : undefined);
+      const entries =
+        args.view === "entries" ||
+        (book && (!args.view || args.view === "auto") && !section && !page);
+      if (entries || section || book)
+        return readerPresentation(
+          {
+            action: entries ? "entries" : "section",
+            artifactId,
+            revision,
+            sectionId: section ?? (page ? "第 " + page + " 节" : undefined),
+            offset: select.offset,
+            limit: select.limit,
+            cursor: args.cursor,
+          },
+          state,
+        );
+      return {
+        title:
+          args.view === "rows" || version?.content.kind === "interactive"
+            ? "读取表格"
+            : "读取资料",
+        detail: short(
+          [
+            version?.title,
+            page ? "第 " + page + " 页" : "",
+            args.cursor ? "续读" : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+      };
+    }
+  }
   if (!isObjectToolName(tool)) {
     const title =
       {
@@ -487,7 +538,6 @@ export function executionPresentation(
     "connection-status": "检查连接",
     list: "浏览内容",
     search: "搜索内容",
-    read: "读取内容",
     "create-document": "新建文档",
     "revise-document": "修改文档",
     "create-interactive": "新建表格",
@@ -510,7 +560,6 @@ export function executionPresentation(
     "launch-application": "打开应用",
     "conversation-search": "搜索对话消息",
     relations: "读取内容关联",
-    "query-interactive": "查询表格记录",
     "patch-interactive": "修改表格记录",
   };
   const nouns: Record<string, string> = {
@@ -518,7 +567,6 @@ export function executionPresentation(
     conversations: "会话",
     bookmarks: "浏览器收藏",
     directory: "目录",
-    "local-file": "本地文件",
     browser: "浏览器",
     applications: "应用",
     profile: "智能体资料",
@@ -546,7 +594,6 @@ export function executionPresentation(
     propose: "提议修改",
     describe: "查看操作说明 · ",
     invoke: "调用",
-    "read-object": "读取原件 · ",
     recover: "核对回执 · ",
     version: "读取版本 · ",
     revise: "修改",

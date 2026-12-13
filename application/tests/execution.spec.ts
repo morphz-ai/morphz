@@ -38,17 +38,9 @@ test("无注解的操作包装显示具体读取动作和不同范围，技术�
     { offset: 8000, limit: 8000 },
     { offset: 15500, limit: 4000 },
   ].map((range) => ({
-    action: "operations",
-    operations: {
-      action: "invoke",
-      operationId: "reader.read",
-      parameters: {
-        artifactId: "test-book",
-        revision: 1,
-        sectionId: "section-17",
-        ...range,
-      },
-    },
+    ref: { source: "host:morphz-objects", id: "test-book", revision: "1" },
+    view: "text",
+    select: { entry: "section-17", ...range },
   }));
   await page.route("**/api/executions?*", (route) =>
     route.fulfill({
@@ -61,7 +53,7 @@ test("无注解的操作包装显示具体读取动作和不同范围，技术�
           session_id: "session",
           context_id: "context",
           thread_id: "thread",
-          tool_name: "host_morphz",
+          tool_name: "read",
           target_id: "local",
           status: "succeeded",
           request,
@@ -119,7 +111,7 @@ test("无注解的操作包装显示具体读取动作和不同范围，技术�
     .getByRole("button", { name: "技术详情", exact: true })
     .click();
   await expect(rows.nth(1).locator(".execution-technical")).toContainText(
-    "reader.read",
+    "host:morphz-objects",
   );
   await rows.nth(1).getByRole("button", { name: "Raw", exact: true }).click();
   expect(

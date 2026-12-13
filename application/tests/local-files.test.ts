@@ -174,7 +174,11 @@ test("Agent 只按本次持久输入的原位引用读取；发送校验版本�
         thread_id: "thread",
         target_id: "target",
       },
-      arguments: { action: "local-file" as const, path: "main.ts", limit: 10 },
+      arguments: {
+        grantId: view.reference.grantId,
+        entry: "main.ts",
+        limit: 10,
+      },
     };
     const result = (await tools.call(envelope)) as {
       text: string;

@@ -33,7 +33,14 @@ test(
         }
         if (wire.includes(childMarker) && !wire.includes(parentMarker)) {
           const args = probes[childStep++];
-          if (args) return { name: "host_morphz", arguments: args };
+          if (args)
+            return {
+              name:
+                typeof args === "object" && "ref" in args
+                  ? "read"
+                  : "host_morphz",
+              arguments: args,
+            };
         }
         return { text: "TEST completed." };
       },
@@ -87,12 +94,32 @@ test(
       probes = [
         { action: "operations", operations: { action: "list" } },
         tool("reader.catalog", { limit: 1 }),
-        tool("reader.contents", { ...target, limit: 1 }),
-        tool("reader.read", { ...target, sectionId: sections[0]!.id }),
-        tool("reader.contents", {
-          artifactId: foreign.entityId,
-          revision: foreign.revision,
-        }),
+        {
+          ref: {
+            source: "host:morphz-objects",
+            id: book.entityId,
+            revision: String(book.revision),
+          },
+          view: "entries",
+          select: { limit: 1 },
+        },
+        {
+          ref: {
+            source: "host:morphz-objects",
+            id: book.entityId,
+            revision: String(book.revision),
+          },
+          view: "text",
+          select: { entry: sections[0]!.id },
+        },
+        {
+          ref: {
+            source: "host:morphz-objects",
+            id: foreign.entityId,
+            revision: String(foreign.revision),
+          },
+          view: "entries",
+        },
         tool("reader.marks", target),
         { action: "read-input" },
       ];
@@ -160,7 +187,7 @@ test(
         JSON.parse(outputs[0]!)
           .operations.map((op: { id: string }) => op.id)
           .sort(),
-        ["reader.catalog", "reader.contents", "reader.read"],
+        ["reader.catalog"],
       );
       assert.deepEqual(
         JSON.parse(outputs[1]!).books.map(
@@ -169,10 +196,10 @@ test(
         [book.entityId],
       );
       const contentsPage = JSON.parse(outputs[2]!);
-      assert.equal(contentsPage.sections.length, 1);
-      assert.equal(contentsPage.hasMore, true);
-      assert.equal(typeof contentsPage.nextOrdinal, "number");
-      assert.match(JSON.parse(outputs[3]!).text, /先王慎德/);
+      assert.equal(contentsPage.content.entries.length, 1);
+      assert.equal(contentsPage.complete, false);
+      assert.equal(typeof contentsPage.next.cursor, "string");
+      assert.match(JSON.parse(outputs[3]!).content.text, /先王慎德/);
       assert.ok(!JSON.stringify(outputs).includes(parentMarker));
       assert.ok(!JSON.stringify(outputs).includes("其他项目读物"));
       const ended = (await f.runtime

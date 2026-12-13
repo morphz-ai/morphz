@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ZodError } from "zod";
@@ -34,11 +35,10 @@ test("网站创建从工具清单撤下；正式 Host 不可新建或转换网�
       title: "包含网页链接的文档",
       markdown: "[参考](https://example.com/)",
     });
-    const version = await f.call({
-      action: "read",
-      artifactId: document.contentId,
-      revision: 1,
-    });
+    const version = await readPage(
+      f,
+      resource(document.contentId, "text", { revision: 1 }),
+    );
     await assert.rejects(
       f.call({
         action: "revise",
@@ -49,11 +49,7 @@ test("网站创建从工具清单撤下；正式 Host 不可新建或转换网�
       }),
     );
     assert.deepEqual(
-      await f.call({
-        action: "read",
-        artifactId: document.contentId,
-        revision: 1,
-      }),
+      await readPage(f, resource(document.contentId, "text", { revision: 1 })),
       version,
     );
     assert.equal(
@@ -166,11 +162,10 @@ test("公开理解在 Platform 独立保存，不进入内容和成果搜索；�
       ).total,
       0,
     );
-    const original = await f.call<{ text: string; revision: number }>({
-      action: "read",
-      artifactId: ordinary.contentId,
-      revision: 1,
-    });
+    const original = await readPage<{ text: string; revision: number }>(
+      f,
+      resource(ordinary.contentId, "text", { revision: 1 }),
+    );
     assert.equal(original.text, "用户自己命名的普通文档");
     revision = 2;
     await f.call({
@@ -212,11 +207,7 @@ test("公开理解在 Platform 独立保存，不进入内容和成果搜索；�
       0,
     );
     assert.deepEqual(
-      await f.call({
-        action: "read",
-        artifactId: ordinary.contentId,
-        revision: 1,
-      }),
+      await readPage(f, resource(ordinary.contentId, "text", { revision: 1 })),
       original,
     );
     f.assertNoLegacyData();

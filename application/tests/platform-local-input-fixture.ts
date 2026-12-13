@@ -15,7 +15,6 @@ import {
   type Receipt,
 } from "../packages/core/src/model.js";
 import type {
-  AgentToolArguments,
   HostInvocation,
 } from "../packages/application/src/agent-tools.js";
 
@@ -307,7 +306,7 @@ export async function localInputFixture(
       return {
         async call(envelope: {
           invocation: HostInvocation;
-          arguments: AgentToolArguments;
+          arguments: { grantId: string; entry: string; limit?: number };
         }) {
           const sessionId = delivery(inputId()).sessionId;
           const route: HostInvocation = {
@@ -318,11 +317,23 @@ export async function localInputFixture(
             agent_id: "fixture-agent",
             thread_id: `thread-${inputId()}`,
           };
-          return tools.call(
+          const { grantId, entry, limit } = envelope.arguments;
+          const reply = await tools.readResource(
             route,
             await runtime.toolScope(route),
-            envelope.arguments,
+            {
+              protocol: 1,
+              ref: { source: "host:morphz-files", id: grantId },
+              view: "text",
+              select: { entry, limit },
+              cursor: null,
+            },
           );
+          return {
+            ...reply.value,
+            text: reply.value.text as string,
+            hasMore: reply.next_cursor !== null,
+          };
         },
       };
     },

@@ -751,7 +751,6 @@ for (const backend of ["sqlite", "postgres"] as const) {
                 "cognitive.list",
                 "cognitive.describe",
                 "cognitive.invoke",
-                "cognitive.read-object",
                 "cognitive.status",
                 "cognitive.recover",
               ],
@@ -1007,18 +1006,57 @@ for (const backend of ["sqlite", "postgres"] as const) {
               objectId: string;
               versionRef: string;
             };
+            const locator = {
+              ...f.target,
+              object: {
+                objectId: original.objectId,
+                versionRef: original.versionRef,
+              },
+            };
+            const ref = {
+              source: "host:morphz-apps",
+              id: JSON.stringify(locator),
+            };
+            const readOriginal = (
+              reference: typeof ref,
+              view = "auto",
+              select = {},
+              cursor: string | null = null,
+            ) =>
+              f.tools.call({
+                ...f.envelope({ action: "list" }),
+                arguments: {
+                  action: "native-read",
+                  read: { protocol: 1, ref: reference, view, select, cursor },
+                },
+              }) as Promise<{
+                value: { text: string };
+                ref: typeof ref;
+                next_cursor: string | null;
+              }>;
             const object = parseObjectReadResponse(
-              success(
-                await f.call({
-                  action: "read-object",
-                  ...f.target,
-                  object: {
-                    objectId: original.objectId,
-                    versionRef: original.versionRef,
-                  },
-                  maxBytes: 262144,
-                }),
-              ),
+              (await readOriginal(ref)).value,
+            );
+            await assert.rejects(async () =>
+              f.call({ ...locator, action: "read-object", maxBytes: 262144 }),
+            );
+            await assert.rejects(
+              readOriginal({
+                ...ref,
+                id: JSON.stringify({ ...locator, projectId: f.projectId }),
+              }),
+            );
+            const page = await readOriginal(ref, "text", { limit: 10 });
+            assert.ok(page.next_cursor);
+            const more = await readOriginal(
+              page.ref,
+              "text",
+              { limit: 10 },
+              page.next_cursor,
+            );
+            assert.equal(
+              page.value.text + more.value.text,
+              JSON.stringify(object).slice(0, 20),
             );
             assert.equal(object.object.versionRef, original.versionRef);
             assert.match(JSON.stringify(object.content), /PRIVATE-ORIGINAL/);

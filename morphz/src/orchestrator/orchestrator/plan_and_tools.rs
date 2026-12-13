@@ -3042,7 +3042,10 @@ impl Orchestrator {
             let task_context_view_manifest = options.context_view_manifest.clone().map(Arc::new);
             let task_harness_functions = options.harness_functions.clone();
             let task_harness_types = options.harness_types.clone();
-            let host_delegation_store = if call.func_name == crate::host_tools::READER_HOST_TOOL {
+            let host_delegation_store = if matches!(
+                call.func_name.as_str(),
+                crate::host_tools::READER_HOST_TOOL | "read"
+            ) {
                 self.context_engine
                     .session_store()
                     .map(|store| (store, self.orchestrator_config.max_delegation_depth))

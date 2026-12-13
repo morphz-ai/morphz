@@ -37,6 +37,7 @@ import {
   type DirectoryGrant,
   type DirectoryRequest,
 } from "../../core/src/local-files.js";
+import { readTextEnd } from "./read-text-end.js";
 import { extractPdf } from "./pdf.js";
 import type { Stats } from "node:fs";
 import { maxReadingFileBytes } from "../../core/src/reader.js";
@@ -277,7 +278,7 @@ export class LocalFiles {
           "invalid",
           "请对目录使用 list，对文件使用 read。",
         );
-      return this.forAgent(view.reference, projectId, author, request);
+      return this.agentPage(view, request);
     }
     if (
       request.text === undefined ||
@@ -693,8 +694,22 @@ export class LocalFiles {
     const view = anotherPath
       ? this.read(reference.grantId, request.path!, projectId, author)
       : original;
-    if (view.entries)
+    return this.agentPage(view, request);
+  }
+
+  private async agentPage(
+    view: LocalFileView,
+    request: { offset?: number; limit?: number },
+  ) {
+    if (view.entries) {
+      if ((request.offset ?? 0) > view.entries.length)
+        throw new DomainError("invalid", "目录位置超出范围。");
+      // The grant identifies the directory inode. Pin each listing separately
+      // so that adding or moving files cannot silently shift a later page.
       return {
+        listingVersion: hash(
+          JSON.stringify([view.reference.version, view.entries]),
+        ),
         reference: view.reference,
         location: view.location,
         entries: view.entries.slice(
@@ -703,6 +718,7 @@ export class LocalFiles {
         ),
         total: view.entries.length,
       };
+    }
     let text = view.text;
     if (view.reference.kind === "pdf")
       text = (await extractPdf(Buffer.from(view.data!, "base64"))).join("\n\n");
@@ -714,12 +730,13 @@ export class LocalFiles {
       };
     const offset = request.offset ?? 0,
       limit = Math.min(request.limit ?? 12000, 24000);
+    const end = readTextEnd(text, offset, limit);
     return {
       reference: view.reference,
       location: view.location,
-      text: text.slice(offset, offset + limit),
+      text: text.slice(offset, end),
       total: text.length,
-      hasMore: offset + limit < text.length,
+      hasMore: end < text.length,
     };
   }
 }

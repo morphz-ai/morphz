@@ -25,6 +25,7 @@ Choose view and select for the resource:
 - Web: text with an optional exact heading. PDF: text or image with page. DOCX: text by paragraph; PPTX: text with page.
 - Image: image with crop [x,y,width,height] or original:true. OCR: ocr with optional language where installed; PDF OCR also takes page.
 - CSV/TSV/XLSX: rows with limit and optional columns [first,last]; XLSX also accepts sheet.
+- Registered tables: rows with optional select.query and select.sort {column_id,descending}. Books: entries for a contents page, text with select.entry for an exact section or select.page for its 1-based number.
 - Directory or archive: entries. ZIP/TAR: select.entry for an exact member. Use bytes for a small byte window, where supported.
 - Audio/video: auto gives metadata; frames uses at_ms or start_ms+end_ms (up to 6 frames); clip requires start_ms+end_ms (at most 10 seconds); transcript reads existing timed subtitles.
   For sound only, select an audio track index from metadata with select.track. If the route omits the media, do not infer its contents or retry the same clip.

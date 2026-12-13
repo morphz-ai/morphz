@@ -68,7 +68,7 @@ Human 可在新输入中显式提供 `cognitiveApplication`。它只包含 `conn
 可选的内部 `contentId` 约束不进入作者或 Browser 的公开请求 schema。
 
 发送消息不为证明原件存在而新增网络读取；离线讨论不会由此多出一个强制作者请求。目录当前观察版本可能已更新，仍不替换 Human 引用的旧 `versionRef`。
-真正打开原件或 Agent 调用 `cognitive read-object` 时，仍由原网关读取该精确版本，并在网络返回后复核当前许可；原件不存在或无法连接时必须如实报错。
+真正打开原件或 Agent 调用原生 `read`（`host:morphz-apps`） 时，仍由原网关读取该精确版本，并在网络返回后复核当前许可；原件不存在或无法连接时必须如实报错。
 
 若输入显式包含 `application`，它必须与引用的应用、版本和真实数据实例吻合；Host 从精确定义固定 Harness，redispatch 复核同一值。单有引用不激活 Harness，也不把第三方对象伪装成 `morphz.objects`。
 

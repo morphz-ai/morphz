@@ -93,6 +93,13 @@ pub enum ReadView {
     Bytes,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowSort {
+    pub column_id: String,
+    pub descending: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadSelection {
@@ -114,6 +121,10 @@ pub struct ReadSelection {
     pub max_frames: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<[usize; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<RowSort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,6 +149,12 @@ impl ReadSelection {
             || self.limit.is_some_and(|n| !(1..=12_000).contains(&n))
             || self.max_frames.is_some_and(|n| !(1..=6).contains(&n))
             || self.track.is_some_and(|n| n >= 64)
+            || self.query.as_ref().is_some_and(|s| s.chars().count() > 500)
+            || self.sort.as_ref().is_some_and(|s| {
+                s.column_id.is_empty()
+                    || s.column_id.len() > 64
+                    || s.column_id.chars().any(char::is_control)
+            })
             || self
                 .columns
                 .is_some_and(|[a, b]| a == 0 || b < a || b > 16_384 || b - a >= 64)
@@ -261,6 +278,12 @@ impl ReadRequest {
             }
         }
         input.select.validate()?;
+        if (input.select.query.is_some() || input.select.sort.is_some())
+            && (!host_namespace(&reference.source)
+                || !matches!(input.view, ReadView::Rows | ReadView::Auto))
+        {
+            return Err("READ_INVALID_SELECTION: query and sort require registered rows".into());
+        }
         if input.limit.is_some_and(|n| !(1..=12_000).contains(&n))
             || input
                 .cursor

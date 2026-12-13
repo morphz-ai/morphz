@@ -39,6 +39,10 @@ const target = {
 };
 const object = z.object({ objectId: opaque, versionRef: opaque }).strict();
 
+/** A third-party ID includes its owner and opaque version. JSON keeps slashes,
+ * Unicode and embedded line breaks lossless in the native string ref.id. */
+export const cognitiveReadIdSchema = z.object({...target,object}).strict();
+
 /** A bounded adapter over the existing shared Service, never an author
  * registry or authority source. New command IDs and project are Host facts.
  * mode only routes read/null versus a Host-derived command; Service verifies
@@ -63,18 +67,6 @@ export const cognitiveAppToolSchema = z.discriminatedUnion("action", [
       operationId: opaque,
       parameters: z.unknown(),
       resources: z.array(object).max(32),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("read-object"),
-      ...target,
-      object,
-      maxBytes: z
-        .number()
-        .int()
-        .min(1)
-        .max(256 * 1024),
     })
     .strict(),
   z

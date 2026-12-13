@@ -17,8 +17,8 @@ import {
   type AgentTools,
   workToolDefinitions,
   hostIdempotentRequests,
-  nativeObjectsReadSource,
 } from "./agent-tools.js";
+import { nativeReadSources } from "./native-resource-read.js";
 import { workInputFormats } from "./session-io.js";
 import { RuntimeInputSourceError } from "./runtime-input-evidence.js";
 import { PlatformStorageError } from "../../platform/src/store.js";
@@ -132,9 +132,13 @@ export function prepareLocalHostTools(
       protocol: 1,
       formats: workInputFormats,
       tools,
-      read_sources: [{ ...nativeObjectsReadSource, transport: tools[0] }],
+      read_sources: nativeReadSources.map((source) => ({
+        ...source,
+        transport_tool: workToolDefinitions[0]!.name,
+      })),
       search_sources: nativeWebSearchSources.map((source) => ({
-        ...source, transport_tool: workToolDefinitions[0]!.name,
+        ...source,
+        transport_tool: workToolDefinitions[0]!.name,
       })),
     }),
     { flag: "wx", mode: 0o600 },

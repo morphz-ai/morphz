@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -207,52 +208,49 @@ for (const backend of ["sqlite", "postgres"] as const) {
           /<package|base64|先王慎德/,
         );
         assert.deepEqual(await h.tools.call(envelope), imported);
-        const contents = await h.call<{ sections: { id: string }[] }>(
-          {
-            action: "reader",
-            reader: {
-              action: "contents",
-              artifactId: imported.entityId,
-              revision: 1,
-            },
-          },
+        const contents = await readPage<{ entries: { id: string }[] }>(
+          h,
+          resource(imported.entityId, "entries", { revision: 1 }),
           route,
         );
-        assert.equal(contents.sections.length, 2);
-        const readingDescription = await h.call<{
-          operation: { parameters: { properties: Record<string, unknown> } };
-        }>(
-          {
-            action: "operations",
-            operations: { action: "describe", operationId: "reader.read" },
-          },
-          route,
-        );
-        assert.deepEqual(
-          Object.keys(
-            readingDescription.operation.parameters.properties,
-          ).sort(),
-          ["artifactId", "revision", "sectionId", "offset", "limit"].sort(),
-        );
-        const reading = await h.call<{ ok: boolean; text: string }>(
-          {
-            action: "operations",
-            operations: {
-              action: "invoke",
-              operationId: "reader.read",
-              parameters: {
-                artifactId: imported.entityId,
-                revision: 1,
-                sectionId: contents.sections[1]!.id,
-                offset: 0,
-                limit: 100,
+        assert.equal(contents.entries.length, 2);
+        for (const operationId of [
+          "reader.read",
+          "reader.contents",
+          "content.read",
+          "table.query",
+          "files.read",
+        ])
+          await assert.rejects(
+            h.call(
+              {
+                action: "operations",
+                operations: { action: "describe", operationId },
               },
-            },
-          },
+              route,
+            ),
+          );
+        const reading = await readPage(
+          h,
+          resource(imported.entityId, "text", {
+            revision: 1,
+            entry: contents.entries[1]!.id,
+            offset: 0,
+            limit: 100,
+          }),
           route,
         );
-        assert.equal(reading.ok, true);
         assert.ok(reading.text.length > 0);
+        const byNumber = await readPage(
+          h,
+          resource(imported.entityId, "text", {
+            revision: 1,
+            page: 2,
+            limit: 100,
+          }),
+          route,
+        );
+        assert.equal(byNumber.text, reading.text);
         for (const bad of [
           {
             action: "read",
@@ -323,7 +321,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
                 state: {
                   artifactId: imported.entityId,
                   revision: 1,
-                  sectionId: contents.sections[1]!.id,
+                  sectionId: contents.entries[1]!.id,
                 },
               },
             },
@@ -333,7 +331,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(opened.instance.state.artifactId, imported.entityId);
         assert.equal(
           opened.instance.state.location.sectionId,
-          contents.sections[1]!.id,
+          contents.entries[1]!.id,
         );
         await h.reopen();
         assert.deepEqual(await h.tools.call(envelope), imported);

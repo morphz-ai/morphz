@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -56,13 +57,14 @@ test("项目讨论读取真实项目名、Human 目录与按需正文，不把�
       JSON.stringify({ input, workflow, catalog }),
       /仅在读取正文时出现/,
     );
-    const read = await f.call<{ text: string; hasMore: boolean }>({
-      action: "read",
-      artifactId: catalog.items[0]!.id,
-      revision: 1,
-      offset: 0,
-      limit: 24,
-    });
+    const read = await readPage(
+      f,
+      resource(catalog.items[0]!.id, "text", {
+        revision: 1,
+        offset: 0,
+        limit: 24,
+      }),
+    );
     assert.equal(read.text, originalText.slice(0, 24));
     assert.equal(read.hasMore, true);
     const otherId = randomUUID();
@@ -74,8 +76,9 @@ test("项目讨论读取真实项目名、Human 目录与按需正文，不把�
       }),
     );
     await assert.rejects(
-      f.call(
-        { action: "read", artifactId: catalog.items[0]!.id, revision: 1 },
+      readPage(
+        f,
+        resource(catalog.items[0]!.id, "text", { revision: 1 }),
         f.input(otherId),
       ),
       /项目|范围|访问/,

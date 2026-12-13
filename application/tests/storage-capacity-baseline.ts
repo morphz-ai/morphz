@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 /** Opt-in capacity evidence, not a per-commit unit test or an SLO.
  * MORPHZ_TEST_POSTGRES_URL=... npx tsx tests/storage-capacity-baseline.ts
  *   --backends sqlite,postgres --books 24 --marks 20 --samples 10
@@ -768,7 +769,7 @@ for (const backend of backends) {
       /内容不存在或无权访问/,
     );
     await assert.rejects(
-      peer.call({ action: "read", artifactId: pdf.entityId }),
+      readPage(peer, resource(pdf.entityId)),
       /内容|不存在|范围/,
     );
     const peerImport = await observe(() =>
@@ -855,17 +856,11 @@ for (const backend of backends) {
       "The shared PostgreSQL catalog must filter by the actual tenant",
     );
     await assert.rejects(
-      peer.call({
-        action: "read",
-        artifactId: documentsByTenant[0]![0]!.contentId,
-      }),
+      readPage(peer, resource(documentsByTenant[0]![0]!.contentId, "text", {})),
       /内容|不存在|范围/,
     );
     await assert.rejects(
-      f.call({
-        action: "read",
-        artifactId: documentsByTenant[1]![0]!.contentId,
-      }),
+      readPage(f, resource(documentsByTenant[1]![0]!.contentId, "text", {})),
       /内容|不存在|范围/,
     );
     const agentIndependent: number[] = [];
@@ -972,27 +967,25 @@ for (const backend of backends) {
       });
       restoredReads.push(restored.ms);
       for (const [tenantIndex, host] of hosts.entries()) {
-        const exact = await host.call<{
+        const exact = await readPage<{
           revision: number;
           headRevision: number;
           text: string;
-        }>({
-          action: "read",
-          artifactId: targets[tenantIndex]!.contentId,
-          revision: 6,
-        });
+        }>(
+          host,
+          resource(targets[tenantIndex]!.contentId, "text", { revision: 6 }),
+        );
         assert.equal(exact.revision, 6);
         assert.equal(exact.headRevision, 6);
         assert.equal(exact.text, "同一command只提交一次");
-        const historical = await host.call<{
+        const historical = await readPage<{
           revision: number;
           headRevision: number;
           text: string;
-        }>({
-          action: "read",
-          artifactId: targets[tenantIndex]!.contentId,
-          revision: 1,
-        });
+        }>(
+          host,
+          resource(targets[tenantIndex]!.contentId, "text", { revision: 1 }),
+        );
         assert.equal(historical.revision, 1);
         assert.equal(historical.headRevision, 6);
         assert.match(historical.text, /确切原件 0/);

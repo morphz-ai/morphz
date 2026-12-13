@@ -167,46 +167,51 @@ function readingWorkspace() {
   return state;
 }
 
-test("operations 读取按真实版本、章节和请求范围展示，不需注解且不混淆连续两步", () => {
+test("原生 read 读取按真实版本、章节和请求范围展示，不需注解且不混淆连续两步", () => {
   const state = readingWorkspace();
   const request = (offset: number, limit: number, revision = 1) => ({
-    action: "operations",
     _morphz_execution_route: { secret: "hidden" },
-    operations: {
-      action: "invoke",
-      operationId: "reader.read",
-      parameters: {
-        artifactId: "book",
-        revision,
-        sectionId: "section-17",
-        offset,
-        limit,
-      },
+    ref: {
+      source: "host:morphz-objects",
+      id: "book",
+      revision: String(revision),
     },
+    view: "text",
+    select: { entry: "section-17", offset, limit },
   });
-  assert.deepEqual(
-    executionPresentation("host_morphz", request(8000, 8000), state),
-    {
-      title: "读取书籍原文",
-      detail: "《资治通鉴》 · v1 · 卷第十四【汉纪六】 · 字符 8,001–16,000",
-    },
+  assert.deepEqual(executionPresentation("read", request(8000, 8000), state), {
+    title: "读取书籍原文",
+    detail: "《资治通鉴》 · v1 · 卷第十四【汉纪六】 · 字符 8,001–16,000",
+  });
+  assert.deepEqual(executionPresentation("read", request(15500, 4000), state), {
+    title: "读取书籍原文",
+    detail: "《资治通鉴》 · v1 · 卷第十四【汉纪六】 · 字符 15,501–17,864",
+  });
+  assert.deepEqual(executionPresentation("read", request(0, 100, 3), state), {
+    title: "读取书籍原文",
+    detail: "book · v3 · section-17 · 字符 1–100",
+  });
+  assert.equal(
+    executionPresentation(
+      "read",
+      { ...request(0, 100), cursor: "private-page" },
+      state,
+    ).detail,
+    "《资治通鉴》 · v1 · 卷第十四【汉纪六】 · 续读",
   );
   assert.deepEqual(
-    executionPresentation("host_morphz", request(15500, 4000), state),
-    {
-      title: "读取书籍原文",
-      detail: "《资治通鉴》 · v1 · 卷第十四【汉纪六】 · 字符 15,501–17,864",
-    },
-  );
-  assert.deepEqual(
-    executionPresentation("host_morphz", request(0, 100, 3), state),
-    {
-      title: "读取书籍原文",
-      detail: "book · v3 · section-17 · 字符 1–100",
-    },
+    executionPresentation(
+      "read",
+      {
+        ref: { source: "host:morphz-objects", id: "private-table" },
+        view: "rows",
+      },
+      state,
+    ),
+    { title: "读取表格", detail: "" },
   );
   const job = {
-    tool_name: "host_morphz",
+    tool_name: "read",
     request: request(8000, 8000),
     result_event_id: "receipt",
   };
@@ -224,7 +229,7 @@ test("operations 读取按真实版本、章节和请求范围展示，不需注
   assert.equal(
     liveToolPresentation(
       {
-        name: "host_morphz",
+        name: "read",
         arguments: JSON.stringify(request(8000, 8000)),
         status: "running",
       } as never,
@@ -247,7 +252,14 @@ test("操作发现、目录、导入和其他注册领域不再泄漏 operations
       state,
     );
   assert.deepEqual(
-    present("reader.contents", { artifactId: "book", revision: 1 }),
+    executionPresentation(
+      "read",
+      {
+        ref: { source: "host:morphz-objects", id: "book", revision: "1" },
+        view: "entries",
+      },
+      state,
+    ),
     { title: "读取书籍目录", detail: "《资治通鉴》 · v1" },
   );
   assert.deepEqual(
@@ -292,7 +304,7 @@ test("操作发现、目录、导入和其他注册领域不再泄漏 operations
       "host_morphz",
       {
         action: "operations",
-        operations: { action, domain: "reader", operationId: "reader.read" },
+        operations: { action, domain: "reader", operationId: "reader.catalog" },
       },
       state,
     );
@@ -300,6 +312,9 @@ test("操作发现、目录、导入和其他注册领域不再泄漏 operations
       result.title,
       action === "list" ? "查找可用操作" : "查看操作说明",
     );
-    assert.equal(result.detail, action === "list" ? "reader" : "reader.read");
+    assert.equal(
+      result.detail,
+      action === "list" ? "reader" : "reader.catalog",
+    );
   }
 });

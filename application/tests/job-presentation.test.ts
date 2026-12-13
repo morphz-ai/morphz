@@ -196,7 +196,7 @@ test("live complete JSON/catch preserves partial, malformed and valid primitive 
     live(
       {
         name: "host_morphz",
-        arguments: '{"action":"read"}',
+        arguments: '{"action":"list"}',
         status: "running",
       },
       throwing,
@@ -358,7 +358,7 @@ test("snapshot does not gain the live catch or confuse successful invocation wit
       return Reflect.get(target, key);
     },
   });
-  const input = job({ tool_name: "host_morphz", request: { action: "read" } });
+  const input = job({ tool_name: "host_morphz", request: { action: "list" } });
   assert.throws(
     () => executionSnapshotJobPresentation(input, throwing),
     /original state read failed/,

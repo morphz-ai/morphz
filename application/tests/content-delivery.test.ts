@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -94,10 +95,10 @@ test("真实 Agent 与 Human 共用 Objects 文档和表格；视图、人改版
       title: "报价分析报告",
       markdown,
     });
-    const reportRead = await fixture.call<{ objectId: string }>({
-      action: "read",
-      artifactId: report.contentId,
-    });
+    const reportRead = await readPage<{ objectId: string }>(
+      fixture,
+      resource(report.contentId, "text", {}),
+    );
     const reportOriginal = await fixture.withHuman((actor) =>
       fixture.domains.content.objects.readObject({
         credential: actor.credential,
@@ -115,13 +116,25 @@ test("真实 Agent 与 Human 共用 Objects 文档和表格；视图、人改版
       title: "持续维护的报价",
       interactive: table,
     });
-    const read = () =>
-      fixture.call<{
-        objectId: string;
-        revision: number;
-        title: string;
-        interactive: typeof table;
-      }>({ action: "read", artifactId: created.contentId });
+    const read = async () => {
+      const { objectId, revision, title, layout, description, columns, rows } =
+        await readPage<typeof table & { objectId: string; title: string }>(
+          fixture,
+          resource(created.contentId, "rows"),
+        );
+      return {
+        objectId,
+        revision,
+        title,
+        interactive: {
+          kind: "interactive",
+          layout,
+          description,
+          columns,
+          rows,
+        },
+      };
+    };
     const original = await read();
     const humanTable = {
       ...table,

@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -53,11 +54,7 @@ test("文档局部修订复用原工具：只传替换片段，保留原文、�
     assert.ok(JSON.stringify(revise.arguments).length < 300);
     const revised = await fixture.tools.call(revise);
     assert.deepEqual(await fixture.tools.call(revise), revised);
-    const current = await fixture.call<{
-      objectId: string;
-      text: string;
-      title: string;
-    }>({ action: "read", artifactId: created.contentId });
+    const current = await readPage(fixture, resource(created.contentId));
     const expected = markdown.replace("剥下", "摘下");
     assert.equal(current.text, expected.slice(0, current.text.length));
     assert.deepEqual(
@@ -102,12 +99,7 @@ test("文档局部修订复用原工具：只传替换片段，保留原文、�
       /多处|多次|唯一/,
     );
     assert.equal(
-      (
-        await fixture.call<{ text: string }>({
-          action: "read",
-          artifactId: created.contentId,
-        })
-      ).text,
+      (await readPage(fixture, resource(created.contentId, "text"))).text,
       current.text,
     );
     const described = await fixture.call<{
@@ -168,6 +160,10 @@ test("新工具契约只公布已接入领域的操作，不再诱导 Agent 调�
   };
   const actions = schema.properties.action!.enum!;
   for (const retired of [
+    "read",
+    "native-read",
+    "query-interactive",
+    "local-file",
     "create-task",
     "revise-task",
     "list-tasks",
@@ -479,10 +475,10 @@ test("Agent 与 Human 操作同一 Objects 原件；批注、不可变版本、�
         .length,
       1,
     );
-    const original = await fixture.call<{ objectId: string; text: string }>({
-      action: "read",
-      artifactId: created.contentId,
-    });
+    const original = await readPage<{ objectId: string; text: string }>(
+      fixture,
+      resource(created.contentId, "text", {}),
+    );
     const version = await fixture.withHuman((actor) =>
       fixture.domains.content.objects.readObject({
         credential: actor.credential,
@@ -533,11 +529,10 @@ test("Agent 与 Human 操作同一 Objects 原件；批注、不可变版本、�
     await assert.rejects(fixture.call(revise.arguments), /新版本|版本|修订/);
     assert.equal(
       (
-        await fixture.call<{ text: string }>({
-          action: "read",
-          artifactId: created.contentId,
-          revision: 1,
-        })
+        await readPage(
+          fixture,
+          resource(created.contentId, "text", { revision: 1 }),
+        )
       ).text,
       "第一段原文",
     );
@@ -608,7 +603,7 @@ test("真实 Runtime 来源固定项目；模型不能冒充身份或扩大范�
       fixture.input(otherProjectId),
     );
     await assert.rejects(
-      fixture.call({ action: "read", artifactId: other.contentId }),
+      readPage(fixture, resource(other.contentId)),
       /范围|项目/,
     );
     assert.deepEqual(
@@ -646,16 +641,10 @@ test("真实 Runtime 来源固定项目；模型不能冒充身份或扩大范�
       title: "长文",
       markdown: "0123456789",
     });
-    const read = await fixture.call<{
-      text: string;
-      hasMore: boolean;
-      revision: number;
-    }>({
-      action: "read",
-      artifactId: created.contentId,
-      offset: 2,
-      limit: 4,
-    });
+    const read = await readPage(
+      fixture,
+      resource(created.contentId, "text", { offset: 2, limit: 4 }),
+    );
     assert.equal(read.text, "2345");
     assert.equal(read.hasMore, true);
     assert.equal(read.revision, 1);

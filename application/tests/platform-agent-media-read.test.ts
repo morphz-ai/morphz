@@ -1,3 +1,4 @@
+import { readPage, resource } from "./native-read-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -107,32 +108,21 @@ for (const backend of ["sqlite", "postgres"] as const) {
           contentId: string,
           parameters: Record<string, unknown> = {},
           route = h.route,
-        ) =>
-          h.call<Read>(
-            {
-              action: "operations",
-              operations: {
-                action: "invoke",
-                operationId: "content.read",
-                parameters: { artifactId: contentId, ...parameters },
-              },
-            },
-            route,
-          );
+        ) => readPage<Read>(h, resource(contentId, "text", parameters), route);
         const imageRead = await read(image.contentId, {
           revision: 1,
           offset: 3,
           limit: 8,
         });
-        assert.equal(imageRead.kind, "image");
+        assert.equal(imageRead.kind, "image_alt");
         assert.equal(imageRead.text, create.alt.slice(3, 11));
         assert.equal(imageRead.totalCharacters, create.alt.length);
         assert.equal(imageRead.hasMore, true);
         assert.equal(imageRead.objectId, create.objectId);
-        await assert.rejects(read(image.contentId, { page: 1 }), /没有页码/);
+        await assert.rejects(read(image.contentId, { page: 1 }), /页码/);
         await assert.rejects(
           read(image.contentId, { rowOffset: 1 }),
-          /没有表格行偏移/,
+          /rowOffset/,
         );
         await assert.rejects(
           read(image.contentId, { revision: 99 }),
@@ -189,30 +179,15 @@ for (const backend of ["sqlite", "postgres"] as const) {
           relativePath: "当前阅读原页.pdf",
           data: pdfBytes,
         });
-        const importedContents = await h.call<{
-          sections: Array<{ id: string }>;
-        }>({
-          action: "operations",
-          operations: {
-            action: "invoke",
-            operationId: "reader.contents",
-            parameters: { artifactId: imported.entityId, revision: 1 },
-          },
-        });
-        assert.equal(importedContents.sections.length, pages.length);
-        const importedPage = await h.call<{ text: string }>({
-          action: "operations",
-          operations: {
-            action: "invoke",
-            operationId: "reader.read",
-            parameters: {
-              artifactId: imported.entityId,
-              revision: 1,
-              sectionId: importedContents.sections[1]!.id,
-              offset: 0,
-              limit: 8000,
-            },
-          },
+        const importedContents = await readPage<{ entries: { id: string }[] }>(
+          h,
+          resource(imported.entityId, "entries", { revision: 1 }),
+        );
+        assert.equal(importedContents.entries.length, pages.length);
+        const importedPage = await read(imported.entityId, {
+          revision: 1,
+          entry: importedContents.entries[1]!.id,
+          limit: 8000,
         });
         assert.equal(importedPage.text.trim(), pages[1]!.trim());
         const assetId = createHash("sha256").update(pdfBytes).digest("hex");
@@ -332,11 +307,22 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.equal(page.revision, 1);
         assert.equal(page.headRevision, 2);
         assert.equal(page.title, "已存 PDF 原始标题");
-        assert.equal((await read(pdfId)).text, pages.join("\n\n"));
+        const firstPage = await read(pdfId);
+        assert.equal(firstPage.text, pages[0]);
+        assert.ok(firstPage.nextCursor);
+        assert.equal(
+          (
+            await read(pdfId, {
+              revision: firstPage.revision,
+              cursor: firstPage.nextCursor,
+            })
+          ).text,
+          pages[1],
+        );
         await assert.rejects(read(pdfId, { page: 3 }), /页码不存在/);
         await assert.rejects(read(pdfId, { page: 0 }));
         await assert.rejects(read(pdfId, { revision: 99 }), /精确版本不存在/);
-        await assert.rejects(read(pdfId, { rowOffset: 1 }), /没有表格行偏移/);
+        await assert.rejects(read(pdfId, { rowOffset: 1 }), /rowOffset/);
         await assert.rejects(read(blankPdfId), /没有提取到文字/);
         await assert.rejects(read(blankPdfId, { page: 1 }), /没有提取到文字/);
         await f.session().renamePlatformObject({

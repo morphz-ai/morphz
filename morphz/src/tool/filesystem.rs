@@ -491,6 +491,8 @@ impl Tool for ReadFileTool {
                         "max_frames":{"type":"integer","minimum":1,"maximum":6},
                         "track":{"type":"integer","minimum":0},
                         "columns":{"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2},
+                        "query":{"type":"string","maxLength":500,"description":"Filter registered table rows"},
+                        "sort":{"type":"object","properties":{"column_id":{"type":"string"},"descending":{"type":"boolean"}},"required":["column_id","descending"],"additionalProperties":false},
                         "sheet":{"type":"string"},"entry":{"type":"string"},"pointer":{"type":"string"},
                         "heading":{"type":"string","description":"Exact visible heading for public HTML"},
                         "crop":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4,"description":"Image crop [x,y,width,height] in pixels"},

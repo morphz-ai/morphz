@@ -64,7 +64,10 @@ struct SourceRegistration {
     namespace: String,
     protocol: u32,
     views: Vec<ReadView>,
-    transport: Registration,
+    // A read-only provider may supply its own private endpoint. Providers
+    // already exposed by the Host share a named transport with native search.
+    transport: Option<Registration>,
+    transport_tool: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,10 +230,14 @@ impl ReadSource for HostReadSource {
         route: &ToolExecutionJobContext,
         input: ReadSourceRequest,
     ) -> Result<ReadSourceReply, Error> {
+        // This only authorizes reaching the owner's Reader adapter. The Host
+        // re-resolves the parent and checks the book and revision on every page.
         if !self
             .transport
             .registration
             .allows_context(&route.context_id)
+            && !(self.namespace == "host:morphz-objects"
+                && self.transport.allows_delegated_reader(route).await?)
         {
             return Err("READ_FORBIDDEN: Host resource is not visible in this Context".into());
         }
@@ -266,9 +273,8 @@ impl HostTool {
     async fn allows_delegated_reader(
         &self,
         route: &ToolExecutionJobContext,
-        args: &Value,
     ) -> Result<bool, Error> {
-        if self.name() != READER_HOST_TOOL || !is_reader_request(args) {
+        if self.name() != READER_HOST_TOOL {
             return Ok(false);
         }
         let Some(principal) = route.initiating_principal_id.as_deref() else {
@@ -384,13 +390,10 @@ impl HostTool {
 fn is_reader_request(args: &Value) -> bool {
     let at = |pointer| args.pointer(pointer).and_then(Value::as_str);
     match at("/action") {
-        Some("reader") => matches!(at("/reader/action"), Some("catalog" | "contents" | "read")),
+        Some("reader") => at("/reader/action") == Some("catalog"),
         Some("operations") => match at("/operations/action") {
             Some("list") => matches!(at("/operations/domain"), None | Some("reader")),
-            Some("describe" | "invoke") => matches!(
-                at("/operations/operationId"),
-                Some("reader.catalog" | "reader.contents" | "reader.read")
-            ),
+            Some("describe" | "invoke") => at("/operations/operationId") == Some("reader.catalog"),
             _ => false,
         },
         _ => false,
@@ -427,8 +430,13 @@ fn validate(manifest: &Manifest) -> Result<(), Error> {
                 .enumerate()
                 .any(|(i, v)| source.views[..i].contains(v))
             || source.views.contains(&ReadView::Auto)
+            || match (&source.transport, &source.transport_tool) {
+                (Some(_), None) => false,
+                (None, Some(name)) => !manifest.tools.iter().any(|t| t.definition.name == *name),
+                _ => true,
+            }
         {
-            return Err("invalid host read namespace, protocol, or views".into());
+            return Err("invalid host read namespace, protocol, views, or transport".into());
         }
     }
     let mut search_sources = HashSet::new();
@@ -448,7 +456,7 @@ fn validate(manifest: &Manifest) -> Result<(), Error> {
         manifest
             .read_sources
             .iter()
-            .map(|source| (&source.transport, false)),
+            .filter_map(|source| source.transport.as_ref().map(|tool| (tool, false))),
     ) {
         tool.validate_transport()?;
         if tool.idempotent_requests.len() > 16
@@ -541,11 +549,12 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
     #[cfg(unix)]
     let owner = {
         use std::os::unix::fs::MetadataExt;
-        for tool in manifest
-            .tools
-            .iter()
-            .chain(manifest.read_sources.iter().map(|source| &source.transport))
-        {
+        for tool in manifest.tools.iter().chain(
+            manifest
+                .read_sources
+                .iter()
+                .filter_map(|source| source.transport.as_ref()),
+        ) {
             if let Some(ipc) = &tool.ipc_path {
                 private_ipc_parent(Path::new(ipc), meta.uid())?;
             }
@@ -564,27 +573,39 @@ pub fn load_extensions(path: &Path) -> Result<HostExtensions, Error> {
         #[cfg(unix)]
         owner: Some(owner),
     };
+    let named = |name: &str| {
+        manifest
+            .tools
+            .iter()
+            .find(|tool| tool.definition.name == name)
+            .cloned()
+            .ok_or("missing validated Host transport")
+    };
     let read_sources = manifest
         .read_sources
         .into_iter()
         .map(|entry| {
-            Arc::new(HostReadSource {
+            let registration = match entry.transport {
+                Some(own) => own,
+                None => named(
+                    entry
+                        .transport_tool
+                        .as_deref()
+                        .ok_or("missing Host read transport")?,
+                )?,
+            };
+            Ok(Arc::new(HostReadSource {
                 namespace: entry.namespace,
                 views: entry.views,
-                transport: transport(entry.transport),
-            }) as Arc<dyn ReadSource>
+                transport: transport(registration),
+            }) as Arc<dyn ReadSource>)
         })
-        .collect();
+        .collect::<Result<Vec<_>, Error>>()?;
     let search_sources = manifest
         .search_sources
         .into_iter()
         .map(|entry| {
-            let registration = manifest
-                .tools
-                .iter()
-                .find(|tool| tool.definition.name == entry.transport_tool)
-                .cloned()
-                .ok_or("missing validated Host search transport")?;
+            let registration = named(&entry.transport_tool)?;
             Ok(Arc::new(HostSearchSource {
                 namespace: entry.namespace,
                 transport: transport(registration),
@@ -659,8 +680,13 @@ impl Tool for HostTool {
                 "SEARCH_FORBIDDEN: registered search must use the native search tool".into(),
             );
         }
+        if arguments.get("action").and_then(Value::as_str) == Some("native-read") {
+            return Err(
+                "READ_FORBIDDEN: registered resources must use the native read tool".into(),
+            );
+        }
         if !self.registration.allows_context(&route.context_id)
-            && !self.allows_delegated_reader(&route, &arguments).await?
+            && !(is_reader_request(&arguments) && self.allows_delegated_reader(&route).await?)
         {
             return Err("host tool is not authorized for this Context/Session".into());
         }
@@ -870,6 +896,32 @@ mod tests {
         }
     }
     #[test]
+    fn read_sources_resolve_one_exact_private_transport() {
+        let mut manifest = Manifest {
+            protocol: 1,
+            tools: vec![registration()],
+            formats: vec![],
+            read_sources: vec![SourceRegistration {
+                protocol: 1,
+                namespace: "host:objects".into(),
+                views: vec![ReadView::Text],
+                transport: None,
+                transport_tool: Some("host_work".into()),
+            }],
+            search_sources: vec![],
+        };
+        assert!(validate(&manifest).is_ok());
+        manifest.read_sources[0].transport_tool = Some("host_missing".into());
+        assert!(validate(&manifest).is_err());
+        manifest.read_sources[0].transport_tool = None;
+        assert!(validate(&manifest).is_err());
+        manifest.read_sources[0].transport = Some(registration());
+        assert!(validate(&manifest).is_ok());
+        manifest.read_sources[0].transport_tool = Some("host_work".into());
+        assert!(validate(&manifest).is_err());
+    }
+
+    #[test]
     fn registration_cannot_replace_builtins_or_redirect_credentials() {
         let mut manifest = Manifest {
             protocol: 1,
@@ -917,7 +969,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_search_cannot_be_reached_as_a_standalone_host_tool_action() {
+    async fn native_sources_cannot_be_reached_as_standalone_host_tool_actions() {
         let tool = HostTool {
             permissions: None,
             registration: registration(),
@@ -936,13 +988,16 @@ mod tests {
             target_id: "target-default".into(),
             tool_call_id: "call".into(),
         };
-        let error = CURRENT_EXECUTION_JOB
-            .scope(Some(route), tool.execute(r#"{"action":"native-search"}"#))
-            .await
-            .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("must use the native search tool"));
+        for name in ["read", "search"] {
+            let args = json!({"action": format!("native-{name}")}).to_string();
+            let error = CURRENT_EXECUTION_JOB
+                .scope(Some(route.clone()), tool.execute(&args))
+                .await
+                .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains(&format!("must use the native {name} tool")));
+        }
     }
 
     #[cfg(unix)]

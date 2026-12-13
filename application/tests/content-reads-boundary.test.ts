@@ -938,8 +938,8 @@ const negatives: Counterfactual[] = [
   ],
   [
     "Client",
-    'import { useEffect, useRef, useState } from "react";',
-    'import { useEffect, useRef as actualRef, useState } from "react"; function useRef(value: unknown) { return {current: value}; }',
+    'import { useCallback, useEffect, useRef, useState } from "react";',
+    'import { useCallback, useEffect, useRef as actualRef, useState } from "react"; function useRef(value: unknown) { return {current: value}; }',
     "client-authority-and-clears",
   ],
   [
