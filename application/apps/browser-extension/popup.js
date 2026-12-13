@@ -6,6 +6,7 @@
   let generation = 0;
   let refreshPending = false;
   let selected, pairingTarget;
+  let displayedPairing;
   let mustChoose = false;
   async function message(type, gesture) {
     const reply = await chrome.runtime.sendMessage({
@@ -133,6 +134,15 @@
       pairing,
       mac,
     } = state;
+    // A disconnect may publish another destinations-changed while the
+    // pointer is down on Reconnect. Replacing the identical button loses
+    // that click. A new target, grant or profile still gets a fresh gesture.
+    const pairingKey =
+      canPair && !connector && !page
+        ? JSON.stringify([pairing, mac, pending, connected])
+        : undefined;
+    if (pairingKey && displayedPairing === pairingKey) return;
+    displayedPairing = pairingKey;
     actions.replaceChildren();
     $("#name").hidden = true;
     $("#destination").hidden = true;
@@ -217,7 +227,9 @@
     } else if (canPair && !connector) {
       label(
         "连接当前对话",
-        "使用当前浏览器的登录状态。连接后会固定一个工作区标签页，关闭对话页也能继续工作。",
+        pairing.profile
+          ? "在此账号中打开的会话可共用这个浏览器。工作区会固定为一个标签页，重启后自动恢复。关闭固定页即可断开。"
+          : "使用当前浏览器的登录状态。连接后会固定一个工作区标签页，关闭对话页也能继续工作。",
       );
       $("#name").hidden = false;
       const name = $("#name input");
@@ -229,7 +241,11 @@
         "连接浏览器工作区",
         async () => {
           await message("pair", {
-            selection: { target: pairing.target, name: name.value },
+            selection: {
+              target: pairing.target,
+              name: name.value,
+              profile: pairing.profile,
+            },
           });
           window.close();
         },
@@ -246,7 +262,9 @@
     } else if (connector) {
       label(
         connected ? state.name || "当前对话已连接" : "正在连接工作区",
-        "在对话里直接说出要做的事。要协助已有网页，请在那个标签页打开 Morphz 扩展。",
+        state.count > 1
+          ? `此连接供 ${state.count} 个会话共用。断开后，这些会话将同时失去网页控制能力。`
+          : "在对话里直接说出要做的事。要协助已有网页，请在那个标签页打开 Morphz 扩展。",
       );
       action(
         "查看工作区",
@@ -265,8 +283,15 @@
       );
     if (connector && !page)
       action(
-        "断开工作区",
-        () => message("disconnect", { connector }),
+        state.count > 1 ? "断开此浏览器的全部工作区" : "断开工作区",
+        async () => {
+          $("output").textContent = "正在等待已开始的操作完成…";
+          try {
+            await message("disconnect", { connector, count: state.count });
+          } finally {
+            $("output").textContent = "";
+          }
+        },
         "subtle",
       );
   }

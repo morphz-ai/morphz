@@ -8,18 +8,23 @@ import {
   offer,
   disconnect,
 } from "./driver.js";
-import { extensionBinding } from "../../packages/core/src/browser-extension.ts";
+import {
+  active,
+  detach,
+  forget,
+  isCenter,
+  linkedTarget,
+  listenToWorkspaces,
+  pair,
+  toolbarWorkspace,
+} from "./workspace-link.js";
 import { nativeLink } from "./native.js";
-import { operatorChannel } from "./operator.js";
 import {
   enqueueAccess,
   pendingAccess,
   dismissAccess,
 } from "./access-requests.js";
-const db = chrome.storage.session,
-  local = chrome.storage.local;
-const access = (key) => db.get(key).then((x) => x[key]);
-const active = new Map();
+const local = chrome.storage.local;
 // Selection belongs to one live connection. A new port or a new online
 // period on the same port must never inherit a previous popup's gesture.
 let native;
@@ -28,16 +33,6 @@ function changed() {
     .sendMessage({ type: "destinations-changed" })
     .catch(() => {});
 }
-const nameOf = (value) =>
-  typeof value === "string"
-    ? value
-        .normalize("NFC")
-        .replace(/[\p{Cc}\p{Bidi_Control}]/gu, "")
-        .replace(/\s+/gu, " ")
-        .trim()
-        .slice(0, 60)
-    : "";
-const nameKey = (name) => "workspace-name:" + name.toLowerCase();
 const profile = navigator.locks.request("morphz:profile", async () => {
   const { id } = await local.get("id");
   if (id) return id;
@@ -45,126 +40,6 @@ const profile = navigator.locks.request("morphz:profile", async () => {
   await local.set({ id: key });
   return key;
 });
-const isCenter = (url) => {
-  try {
-    const u = new URL(url);
-    return (
-      ["https://morphz.ai", "https://app.morphz.ai"].includes(u.origin) ||
-      (u.protocol === "http:" &&
-        ["localhost", "127.0.0.1"].includes(u.hostname))
-    );
-  } catch {
-    return false;
-  }
-};
-async function workspace(tab) {
-  if (
-    !isCenter(tab?.url) ||
-    tab.incognito ||
-    tab.url.includes("/browser-connector.html")
-  )
-    return;
-  const [read] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    world: "ISOLATED",
-    func: () => {
-      const key = "morphz:active-browser-workspace";
-      return [
-        sessionStorage.getItem(key),
-        sessionStorage.getItem(key + ":title"),
-      ];
-    },
-  });
-  if (!read?.result?.[0]) return;
-  const value = extensionBinding.parse(JSON.parse(read.result[0]));
-  let name = "";
-  try {
-    const hint = JSON.parse(read.result[1]);
-    if (hint?.scope === value.scope) name = nameOf(hint.title);
-  } catch {}
-  return { value, name: name || "浏览器工作区" };
-}
-function connectorAddress({ base, key }) {
-  return (
-    base + "/browser-connector.html#id=" + chrome.runtime.id + "&key=" + key
-  );
-}
-async function isConnector(tabId, ticket) {
-  // activeTab belongs to the conversation, not the pinned connector. The
-  // release manifest deliberately doesn't request access to every tab's URL.
-  const frame = await chrome.webNavigation
-    .getFrame({ tabId, frameId: 0 })
-    .catch(() => null);
-  return !!ticket && frame?.url === connectorAddress(ticket);
-}
-async function pair(tab, selection) {
-  const { value } = (await workspace(tab)) ?? {};
-  if (!value || value.binding.node_id !== selection?.target)
-    throw new Error("当前对话已变化，请重新打开扩展。");
-  const name = nameOf(selection.name);
-  if (!name) throw new Error("请输入工作区名称。");
-  const provider = value.binding.node_id;
-  const previous = await access("node:" + provider);
-  if (previous) {
-    const ticket = await access("connector:" + previous);
-    if (
-      ticket?.base === origin(tab.url) &&
-      (await isConnector(previous, ticket))
-    ) {
-      await chrome.tabs.update(previous, { active: true });
-      return;
-    }
-    if (ticket) await forgetLocked(previous, false);
-  }
-  const named = await access(nameKey(name));
-  if (named) {
-    const ticket = await access("connector:" + named);
-    if (
-      ticket &&
-      (active.has(ticket.value.binding.node_id) ||
-        (await isConnector(named, ticket)))
-    )
-      throw new Error("已有同名工作区，请换个便于辨认的名称。");
-    if (ticket) await forgetLocked(named, false);
-  }
-  const key = crypto.randomUUID();
-  const page = await chrome.tabs.create({
-    url: "about:blank",
-    active: false,
-    pinned: true,
-  });
-  const base = origin(tab.url);
-  const addr = connectorAddress({ base, key });
-  await db.set({
-    ["connector:" + page.id]: { key, base, value, name },
-    ["node:" + provider]: page.id,
-    [nameKey(name)]: page.id,
-  });
-  await chrome.tabs.update(page.id, { url: addr });
-}
-function forget(tabId, close) {
-  return navigator.locks.request("morphz:pair", () =>
-    forgetLocked(tabId, close),
-  );
-}
-async function forgetLocked(tabId, close) {
-  const key = "connector:" + tabId;
-  const known = await access(key);
-  if (!known) return;
-  const node = known.value.binding.node_id;
-  if (known.name && (await access(nameKey(known.name))) === tabId)
-    await db.remove(nameKey(known.name));
-  await db.remove(key);
-  if ((await access("node:" + node)) === tabId) {
-    await db.remove("node:" + node);
-    const owner = active.get(node);
-    if (owner?.tabId === tabId) owner.close();
-  }
-  if (close && (await isConnector(tabId, known)))
-    await chrome.tabs.remove(tabId);
-}
-chrome.tabs.onRemoved.addListener((id) => void forget(id, false));
-
 export function serve(port, provider, identity, center) {
   const jobs = new Map();
   if (provider === null) {
@@ -204,6 +79,7 @@ export function serve(port, provider, identity, center) {
       const entry = active.get(provider);
       if (entry?.port === port && !entry.id) {
         entry.id = crypto.randomUUID();
+        identity.ready?.();
         changed();
       }
       return;
@@ -304,52 +180,7 @@ export function serve(port, provider, identity, center) {
     port.disconnect();
   };
 }
-chrome.runtime.onConnectExternal.addListener((port) => {
-  const sender = port.sender,
-    tab = sender?.tab;
-  if (!tab || sender.frameId !== 0 || !isCenter(sender.url) || tab.incognito)
-    return port.disconnect();
-
-  let disconnected = false;
-  port.onDisconnect.addListener(() => {
-    disconnected = true;
-  });
-  void (async () => {
-    const key = "connector:" + tab.id;
-    const ticket = await access(key);
-    if (
-      disconnected ||
-      !ticket ||
-      sender.origin !== ticket.base ||
-      sender.url !== connectorAddress(ticket) ||
-      !sender.documentId ||
-      port.name !== "workspace-" + ticket.key
-    )
-      throw new Error();
-    const target = ticket.value.binding.node_id;
-    if (
-      (await access("node:" + target)) !== tab.id ||
-      disconnected ||
-      active.has(target)
-    )
-      throw new Error();
-    const close = serve(
-      port,
-      target,
-      {
-        active: () => active.get(target)?.port === port,
-        operator: operatorChannel(target, sender, ticket.key),
-      },
-      ticket.base,
-    );
-    active.set(target, { port, close, tabId: tab.id, name: ticket.name });
-    try {
-      port.postMessage(ticket.value);
-    } catch {
-      close();
-    }
-  })().catch(() => port.disconnect());
-});
+listenToWorkspaces(serve);
 const mac = nativeLink(profile, serve, disconnect);
 async function handoff(tab, site, selection) {
   const { id, target, documentId } = selection ?? {};
@@ -372,13 +203,7 @@ async function handoff(tab, site, selection) {
   } else {
     const route = active.get(target);
     if (!route?.name || route.id !== id) stale();
-    const ticket = await access("connector:" + route.tabId);
-    if (
-      ticket?.value.binding.node_id !== target ||
-      !(await isConnector(route.tabId, ticket)) ||
-      !(await chrome.tabs.get(route.tabId)).pinned
-    )
-      stale();
+    if (!(await linkedTarget(route, target))) stale();
   }
   return offer(tab.id, target, site, (doc) => {
     if (
@@ -404,19 +229,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const center = isCenter(tab?.url),
       site = origin(tab?.url);
     if (tab?.incognito) throw new Error("无法交接隐身窗口。");
-    const candidate =
-      center && ["status", "disconnect"].includes(msg.type)
-        ? await workspace(tab).catch(() => null)
-        : null;
-    const target = candidate?.value.binding.node_id;
-    // Only the originating conversation or its own pinned connector may
-    // disconnect a workspace. External pages have no implicit destination.
-    const connector = target
-      ? await access("node:" + target)
-      : center && tab.url.includes("/browser-connector.html")
-        ? tab.id
-        : undefined;
-    const ticket = connector && (await access("connector:" + connector));
+    const { candidate, target, ticket, connector, count } =
+      await toolbarWorkspace(tab, center, msg.type);
     const p = tab && (await forTab(tab.id));
     switch (msg.type) {
       case "pair-mac":
@@ -455,16 +269,22 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
               label: "这台 Mac 上的任务",
             });
         }
-        const route = ticket && active.get(ticket.value.binding.node_id);
+        const route =
+          ticket && active.get(target || ticket.value.binding.node_id);
         return {
           mac: macStatus,
           profile: await profile,
           canPair: !!candidate,
-          pairing: candidate && { target, name: candidate.name },
+          pairing: candidate && {
+            target,
+            name: candidate.name,
+            profile: candidate.value.binding.profile_id,
+          },
           center,
           connected: center ? !!route?.id : connected,
           connector: ticket && connector,
-          name: ticket?.name,
+          count,
+          name: route?.name || ticket?.name,
           choices,
           documentId: frame?.documentId,
           page: p && {
@@ -480,12 +300,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         };
       }
       case "pair":
-        return navigator.locks.request("morphz:pair", () =>
-          pair(tab, msg.selection),
-        );
+        return pair(tab, msg.selection);
       case "disconnect":
         if (ticket && connector === msg.connector)
-          return forget(connector, true);
+          return detach(connector, msg.count);
         break;
       case "clear":
         return dismissAccess(msg.requestId);

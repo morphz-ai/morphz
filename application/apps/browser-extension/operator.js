@@ -96,7 +96,7 @@ export function operatorChannel(target, sender, key) {
       return;
     const port = chrome.tabs.connect(tabId, {
       documentId,
-      name: "tab-operator-" + key,
+      name: "tab-operator-" + key + ":" + target,
     });
     const state = (connection = { port, abort: new AbortController(), auth });
     port.onDisconnect.addListener(() => {

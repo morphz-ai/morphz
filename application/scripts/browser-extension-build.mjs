@@ -20,7 +20,7 @@ const manifest = {
   manifest_version: 3,
   name: "Morphz",
   // The Chromium extension has its own update sequence, independent of Desktop.
-  version: "0.1.1",
+  version: "0.1.2",
   description: "连接当前会话的浏览器工作区，在你授权的网站协助操作。",
   minimum_chrome_version: "120",
   key,

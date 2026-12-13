@@ -4,7 +4,7 @@ const address = location.href;
 const ticket = new URLSearchParams(location.hash.slice(1));
 const nonce = /^[a-f0-9]{32}$/;
 const recent = new Set();
-let active;
+const active = new Map();
 
 async function readEvents(stream, emit) {
   // Axum emits one JSON data line per event and comment keep-alives.
@@ -30,27 +30,29 @@ async function readEvents(stream, emit) {
 }
 
 function connect(port) {
+  const target = port.name.split(":")[1];
   if (
-    port.name !== "tab-operator-" + ticket.get("key") ||
+    !/^browser-edge-[0-9a-f]{64}$/.test(target) ||
+    port.name !== "tab-operator-" + ticket.get("key") + ":" + target ||
     port.sender?.id !== chrome.runtime.id ||
     port.sender.tab ||
     location.href !== address
   )
     return port.disconnect();
-  active?.close();
+  active.get(target)?.close();
   let controller, auth, retry, socket;
   let delay = 500;
   const pending = new Set();
   function close() {
-    if (active?.port !== port) return;
-    active = undefined;
+    if (active.get(target)?.port !== port) return;
+    active.delete(target);
     clearTimeout(retry);
     controller?.abort();
     pending.clear();
     auth = undefined;
     port.disconnect();
   }
-  active = { port, close };
+  active.set(target, { port, close });
   port.onDisconnect.addListener(close);
 
   function request(body) {
@@ -113,7 +115,7 @@ function connect(port) {
     });
   }
   async function listen() {
-    if (active?.port !== port) return;
+    if (active.get(target)?.port !== port) return;
     const stream = (controller = new AbortController());
     try {
       let events;
@@ -156,7 +158,7 @@ function connect(port) {
       stream.abort();
       socket = undefined;
       pending.clear();
-      if (active?.port === port) {
+      if (active.get(target)?.port === port) {
         port.postMessage({ lost: true });
         retry = setTimeout(() => void listen(), delay);
         delay = Math.min(delay * 2, 30000);
@@ -164,12 +166,9 @@ function connect(port) {
     }
   }
   port.onMessage.addListener((msg) => {
-    if (active?.port !== port) return;
+    if (active.get(target)?.port !== port) return;
     if (!auth) {
-      if (
-        !/^browser-edge-[0-9a-f]{64}$/.test(msg?.nodeId) ||
-        !/^mzv1-[a-f0-9]{64}$/.test(msg?.token)
-      )
+      if (msg?.nodeId !== target || !/^mzv1-[a-f0-9]{64}$/.test(msg?.token))
         return close();
       auth = msg;
       void listen();
@@ -205,5 +204,7 @@ if (
   ticket.has("key")
 ) {
   chrome.runtime.onConnect.addListener(connect);
-  addEventListener("pagehide", () => active?.close());
+  addEventListener("pagehide", () => {
+    for (const route of active.values()) route.close();
+  });
 }
