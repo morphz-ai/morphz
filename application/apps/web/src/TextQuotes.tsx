@@ -11,7 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { MessageSquarePlus, MessageCircle, X, ArrowUpLeft } from "lucide-react";
 import type { InputDispatchMode } from "../../../packages/core/src/model.js";
-import { inputDispatchMode } from "./interface-preferences.js";
+import { inputDispatchMode, type SendBindings } from "./interface-preferences.js";
 import {
   sameQuote,
   textQuotesSchema,
@@ -64,6 +64,7 @@ export function TextQuoteProvider({
   onOpen,
   onNotice,
   onSubmit,
+  sendBindings,
   onDiscuss,
   discussionDisabled = true,
   discussionPanel,
@@ -79,6 +80,7 @@ export function TextQuoteProvider({
   onOpen: (quote: TextQuote) => void;
   onNotice: (text: string) => void;
   onSubmit: (mode: InputDispatchMode) => void;
+  sendBindings?: SendBindings;
   onDiscuss?: (selection?: QuoteSelection | null) => void;
   discussionDisabled?: boolean;
   discussionPanel?: ReactNode;
@@ -549,13 +551,15 @@ export function TextQuoteProvider({
                   disabled={disabled}
                   value={quote.comment}
                   onKeyDown={(event) => {
-                    // Comments keep Enter for newlines. Only the explicit
-                    // parallel gesture submits the original exchange draft.
+                    // Comments keep Enter for newlines. Option+Enter submits
+                    // the shared draft with the same binding as the button.
+                    if (!event.altKey) return;
                     const mode = inputDispatchMode(
                       event.nativeEvent,
                       "mod-enter",
+                      sendBindings,
                     );
-                    if (mode !== "parallel") return;
+                    if (!mode) return;
                     event.preventDefault();
                     event.stopPropagation();
                     if (!latest.current.disabled) latest.current.onSubmit(mode);

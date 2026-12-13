@@ -16,12 +16,10 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import {
-  ArrowUp,
   Home,
   MessageSquareText,
   X,
   Link2,
-  MessageSquarePlus,
   RefreshCw,
   Search,
   Mic,
@@ -117,7 +115,7 @@ import {
   ConversationHistoryNotice,
   WorkspaceNotice,
 } from "./WorkspaceNotice.js";
-import { Tooltip } from "./ui/Tooltip.js";
+import { ComposerSendButton } from "./ComposerSendButton.js";
 import { CollapsedComposerEntry } from "./features/exchange/CollapsedComposerEntry.js";
 import { collapsedComposerState } from "./features/exchange/collapsed-composer-state.js";
 import { TextQuoteDrafts, TextQuoteProvider } from "./TextQuotes.js";
@@ -3701,17 +3699,17 @@ function WorkspaceApp({
   }
   // Both expanded and collapsed entries use the same admission and command.
   // A comment is already input; revealing the textarea is not a prerequisite.
-  const sendLabel = draft.continuation
+  const sendAction = draft.continuation
     ? draft.pendingSupplement
-      ? "核对补充送达"
-      : "发送补充"
+      ? "checkSupplement"
+      : "supplement"
     : draft.annotation
-      ? "保存批注"
+      ? "annotation"
       : draft.taskResult
-        ? "提交结果并完成事项"
+        ? "taskResult"
         : client.boot!.runtime.configured
-          ? "发送消息"
-          : "保存输入";
+          ? "message"
+          : "save";
   const draftLengthError = exchangeDraftLengthError(
     draft,
     !!(draft.annotation && artifact && draft.selection && draft.revision),
@@ -3744,41 +3742,19 @@ function WorkspaceApp({
           : cognitiveInputBlocked
             ? "当前应用界面暂不可发送"
             : undefined;
-  const sendButtonLabel =
-    sendDisabled && sendDisabledReason
-      ? sendDisabledReason
-      : sendLabel === "发送消息"
-        ? "发送"
-        : sendLabel;
-  const sendButtonControl = (
-    <Button
-      unstyled
-      className={`send${inputVisible ? "" : " composer-collapsed-send"}`}
-      aria-label={sendLabel}
-      aria-busy={sending || undefined}
-      title={sendDisabled && sendDisabledReason ? sendDisabledReason : undefined}
-      disabled={sendDisabled}
-      onClick={(event) =>
-        !cognitiveInputBlocked &&
-        void send(
-          draft.annotation === true,
-          event.altKey ? "parallel" : "interrupt",
-        )
-      }
-    >
-      {sending ? (
-        <LoaderCircle className="spin" aria-hidden="true" />
-      ) : draft.annotation && !draft.continuation ? (
-        <MessageSquarePlus />
-      ) : (
-        <ArrowUp />
-      )}
-    </Button>
-  );
   const sendButton = (
-    <Tooltip label={sendDisabled && sendDisabledReason ? "" : sendButtonLabel}>
-      {sendButtonControl}
-    </Tooltip>
+    <ComposerSendButton
+      action={sendAction}
+      collapsed={!inputVisible}
+      sending={sending}
+      disabled={Boolean(sendDisabled)}
+      disabledReason={sendDisabledReason}
+      shortcut={prefs.sendShortcut}
+      bindings={prefs.sendBindings}
+      onSend={(mode) => {
+        if (!cognitiveInputBlocked) void send(draft.annotation === true, mode);
+      }}
+    />
   );
   const presence = subjectLogoState(
     client.boot!.runtime,
@@ -4398,6 +4374,7 @@ function WorkspaceApp({
   return createElement(
     TextQuoteProvider,
     {
+      sendBindings: prefs.sendBindings,
       onDiscuss: commentDiscussions.open,
       discussionDisabled: !commentDiscussions.enabled,
       discussionPanel: (
@@ -5703,6 +5680,7 @@ function WorkspaceApp({
                             const mode = inputDispatchMode(
                               event.nativeEvent,
                               prefs.sendShortcut,
+                              prefs.sendBindings,
                             );
                             if (mode) {
                               event.preventDefault();

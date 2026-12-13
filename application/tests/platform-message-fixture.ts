@@ -228,7 +228,7 @@ export async function platformMessageFixture(
   }
   type Delivery = {
     inputId: string;
-    requestedDispatchMode?: "interrupt" | "parallel";
+    requestedDispatchMode?: RecordedInput["dispatchMode"];
     sessionId: string;
     platformSource: Omit<RecordedInput, "id" | "status">;
     request: ReturnType<typeof workInputRequest>;

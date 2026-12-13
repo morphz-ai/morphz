@@ -69,7 +69,7 @@ const taskDueDate = z.union([z.iso.date(), isoTimestamp]);
 /** Input dispatch is frozen on admission, not a mutable Session preference.
  * Keep it optional for historical saved inputs; schema reads never upgrade
  * their original parallel semantics to the new-input default. */
-export const inputDispatchModeSchema = z.enum(["interrupt", "parallel"]);
+export const inputDispatchModeSchema = z.enum(["interrupt", "parallel", "follow_up"]);
 export type InputDispatchMode = z.infer<typeof inputDispatchModeSchema>;
 export const contentOrganizationChangesSchema = z
   .object({

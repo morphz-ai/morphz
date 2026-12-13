@@ -2,6 +2,100 @@ import { test, expect } from "./project-conversation-fixture.js";
 import { openInput } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
 
+test("按住修饰键实时预览发送方式，松开和切走窗口都恢复，不改变草稿", async ({
+  page,
+  messageHost,
+}, info) => {
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "对话", exact: true }).click();
+  const input = await openInput(page);
+  const draft = "再查一下周末的天气。";
+  await input.fill(draft);
+  const send = page.locator("button.send[data-dispatch-mode]");
+  await send.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("发送");
+  const before = await send.boundingBox();
+  await page.keyboard.down("Alt");
+  await expect(send).toHaveAccessibleName("并发发送");
+  await expect(send.locator(".send-parallel path")).toHaveCount(2);
+  await expect(page.getByRole("tooltip")).toHaveText("并发发送");
+  await expect(input).toBeFocused();
+  expect(await send.boundingBox()).toEqual(before);
+  await page.screenshot({ path: info.outputPath("parallel.png"), animations: "disabled" });
+  await page.keyboard.up("Alt");
+  await expect(send).toHaveAccessibleName("发送消息");
+  await expect(page.getByRole("tooltip")).toHaveText("发送");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.keyboard.down("Alt");
+  await expect(send).toHaveAccessibleName("并发发送");
+  await expect(send.locator(".send-parallel path").first()).toHaveCSS("animation-name", "none");
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(send).toHaveAccessibleName("发送消息");
+  await page.keyboard.up("Alt");
+  await expect(input).toHaveValue(draft);
+  expect(messageHost.deliveries()).toHaveLength(0);
+  await input.press("Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(1);
+  const first = structuredClone(messageHost.deliveries()[0]);
+  await input.fill("等这轮回复结束后再整理。");
+  await page.keyboard.down("ControlOrMeta");
+  await expect(send).toHaveAccessibleName("跟进发送");
+  await send.click();
+  await page.keyboard.up("ControlOrMeta");
+  await expect.poll(() => messageHost.deliveries().length).toBe(2);
+  await input.fill("再给一份清单。");
+  await input.press("ControlOrMeta+Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(3);
+  expect(messageHost.deliveries()[0]).toEqual(first);
+  for (const item of messageHost.deliveries().slice(1)) {
+    expect(item.request.activation.dispatch_mode).toBe("follow_up");
+    expect(item.request.activation).not.toHaveProperty("interrupt_if_pending");
+  }
+});
+
+test("输入设置对调按键后，刷新仍按同一规则预览、点击和回车发送", async ({
+  page,
+  messageHost,
+}, info) => {
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "对话", exact: true }).click();
+  const input = await openInput(page);
+  await input.fill("改快捷键时保留这条草稿");
+  const settings = await openSettings(page, "输入");
+  await expect(settings.getByLabel("打断快捷键")).toHaveValue("primary");
+  await expect(settings.getByLabel("并发快捷键")).toHaveValue("option");
+  await expect(settings.getByLabel("跟进快捷键")).toHaveValue("modifier");
+  await settings.screenshot({ path: info.outputPath("settings.png"), animations: "disabled" });
+  await settings.getByLabel("跟进快捷键").selectOption("option");
+  await expect(settings.getByLabel("并发快捷键")).toHaveValue("modifier");
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await settings.getByLabel("跟进快捷键").scrollIntoViewIfNeeded();
+  await expect(settings.getByLabel("跟进快捷键")).toBeInViewport({ ratio: 1 });
+  expect(await settings.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await settings.screenshot({ path: info.outputPath("narrow.png"), animations: "disabled" });
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(input).toHaveValue("改快捷键时保留这条草稿");
+  const send = page.locator("button.send[data-dispatch-mode]");
+  await page.keyboard.down("Alt");
+  await expect(send).toHaveAccessibleName("跟进发送");
+  await send.click();
+  await page.keyboard.up("Alt");
+  await expect.poll(() => messageHost.deliveries().length).toBe(1);
+  await input.fill("下一条也跟进");
+  await input.press("Alt+Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(2);
+  await input.fill("独立进行");
+  await input.press("ControlOrMeta+Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(3);
+  expect(messageHost.deliveries().map((item) => item.request.activation.dispatch_mode))
+    .toEqual(["follow_up", "follow_up", "parallel"]);
+});
+
 test("普通发送默认打断，Option/Alt 手势显式并发且不改变下一次默认", async ({
   page,
   messageHost,
@@ -105,6 +199,12 @@ test("发送偏好保留 Enter 换行；Alt Enter 并发和 Mod Enter 打断都�
     dispatch_mode: "interrupt",
     interrupt_if_pending: { client_message_id: next.inputId },
   });
+  await input.fill("TEST 跟进在 Enter 换行时仍有独立快捷键");
+  await input.press("ControlOrMeta+Shift+Enter");
+  await expect.poll(() => messageHost.deliveries().length).toBe(4);
+  const follow = messageHost.deliveries()[3]!.request.activation;
+  expect(follow.dispatch_mode).toBe("follow_up");
+  expect(follow).not.toHaveProperty("interrupt_if_pending");
 });
 
 test("并发手势也保留输入法、重复键及多修饰键守门，断线不发送", async ({

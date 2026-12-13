@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  defaultSendBindings,
   interfacePreferences,
   inputDispatchMode,
+  rebindSendGesture,
   shouldSubmitInput,
 } from "../apps/web/src/interface-preferences.js";
 
@@ -83,7 +85,7 @@ test("interface settings normalize absent and invalid stored values without chan
   assert.equal(interfacePreferences({ backdropIntensity: 3.0 }).backdropIntensity, 1.6);
 });
 
-test("ordinary submission interrupts; only explicit Alt Enter is parallel and guards still apply", () => {
+test("send modes respect the newline preference and reject mixed or composing keys", () => {
   const enter = {
     key: "Enter",
     shiftKey: false,
@@ -97,11 +99,19 @@ test("ordinary submission interrupts; only explicit Alt Enter is parallel and gu
   for (const shortcut of ["enter", "mod-enter"] as const) {
     assert.equal(
       inputDispatchMode({ ...enter, metaKey: true }, shortcut),
-      "interrupt",
+      shortcut === "enter" ? "follow_up" : "interrupt",
     );
     assert.equal(
       inputDispatchMode({ ...enter, ctrlKey: true }, shortcut),
-      "interrupt",
+      shortcut === "enter" ? "follow_up" : "interrupt",
+    );
+    assert.equal(
+      inputDispatchMode({ ...enter, metaKey: true, shiftKey: true }, shortcut),
+      shortcut === "enter" ? null : "follow_up",
+    );
+    assert.equal(
+      inputDispatchMode({ ...enter, metaKey: true, ctrlKey: true }, shortcut),
+      null,
     );
     assert.equal(
       inputDispatchMode({ ...enter, altKey: true }, shortcut),
@@ -123,6 +133,26 @@ test("ordinary submission interrupts; only explicit Alt Enter is parallel and gu
   }
   assert.equal(inputDispatchMode(enter, "enter"), "interrupt");
   assert.equal(inputDispatchMode(enter, "mod-enter"), null);
+});
+
+test("rebinding exchanges the two keys and corrupt assignments restore all defaults", () => {
+  const sendBindings = rebindSendGesture(defaultSendBindings, "parallel", "primary");
+  assert.deepEqual(sendBindings, {
+    primary: "parallel", option: "interrupt", modifier: "follow_up",
+  });
+  assert.deepEqual(interfacePreferences({ sendBindings }).sendBindings, sendBindings);
+  assert.deepEqual(rebindSendGesture(sendBindings, "interrupt", "primary"), defaultSendBindings);
+  for (const damaged of [
+    null,
+    { primary: "parallel" },
+    { ...sendBindings, modifier: "interrupt" },
+    { ...sendBindings, primary: "invalid" },
+  ]) {
+    assert.deepEqual(
+      interfacePreferences({ sendBindings: damaged }).sendBindings,
+      defaultSendBindings,
+    );
+  }
 });
 
 test("send shortcut preserves multiline, IME and key-repeat guards on both platforms", () => {

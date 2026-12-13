@@ -29,7 +29,14 @@ import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
 import { CloudWorkspaceSettings } from "./CloudWorkspaceSettings.js";
 import { LocalExecutionNodesSettings } from "./LocalExecutionNodesSettings.js";
-import type { InterfacePreferences } from "./interface-preferences.js";
+import { SendModeIcon } from "./ComposerSendButton.js";
+import {
+  defaultSendBindings,
+  rebindSendGesture,
+  sendGestures,
+  type InterfacePreferences,
+  type SendGesture,
+} from "./interface-preferences.js";
 import {
   Button,
   Dialog,
@@ -126,6 +133,15 @@ export function SettingsDialog({
   const first =
     sections.find((s) => s.id === initialSection)?.id ?? sections[0]!.id;
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+  const option = modifier === "⌘" ? "Option" : "Alt";
+  const bindings = prefs.sendBindings ?? defaultSendBindings;
+  const gestureLabels = {
+    primary: prefs.sendShortcut === "enter" ? "Enter" : `${modifier} + Enter`,
+    option: `${option} + Enter`,
+    modifier: prefs.sendShortcut === "enter"
+      ? `${modifier} + Enter`
+      : `${modifier} + Shift + Enter`,
+  };
   const [active, setActive] = useState<SettingsSection>(first);
   const [visited, setVisited] = useState<SettingsSection[]>([first]);
   const [modelBusy, setModelBusy] = useState(false);
@@ -368,6 +384,7 @@ export function SettingsDialog({
                 </span>
                 <Select
                   aria-label="发送快捷键"
+                  className="w-full sm:w-44"
                   value={prefs.sendShortcut}
                   onChange={(event) =>
                     onPreference({
@@ -380,6 +397,43 @@ export function SettingsDialog({
                   <option value="mod-enter">{modifier} + Enter 发送</option>
                 </Select>
               </label>
+              <h3 className="settings-subheading">发送方式</h3>
+              <p className="settings-description">
+                也可以按住 {option} 点击发送。更改快捷键时，两项会自动对调。
+              </p>
+              {([
+                ["interrupt", "打断", "打断本机上一条回复，接着聊。"],
+                ["parallel", "并发", "立即开始，当前任务继续进行。"],
+                ["follow_up", "跟进", "等上一轮回复结束后再处理。"],
+              ] as const).map(([mode, name, detail]) => (
+                <label className="settings-row" key={mode}>
+                  <span>
+                    <span className="inline-flex items-center gap-1.5 [&_svg]:size-4">
+                      <SendModeIcon mode={mode} />
+                      {name}
+                    </span>
+                    <small>{detail}</small>
+                  </span>
+                  <Select
+                    aria-label={`${name}快捷键`}
+                    className="w-full sm:w-44"
+                    value={sendGestures.find((gesture) => bindings[gesture] === mode)}
+                    onChange={(event) =>
+                      onPreference({
+                        sendBindings: rebindSendGesture(
+                          bindings,
+                          mode,
+                          event.target.value as SendGesture,
+                        ),
+                      })
+                    }
+                  >
+                    {sendGestures.map((gesture) => (
+                      <option key={gesture} value={gesture}>{gestureLabels[gesture]}</option>
+                    ))}
+                  </Select>
+                </label>
+              ))}
               {composerPreferences && (
                 <>
                   <h3 className="settings-subheading">跨端同步输入偏好</h3>

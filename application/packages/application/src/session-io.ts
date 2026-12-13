@@ -720,9 +720,13 @@ export function workInputRequest(
       mode: "evaluate",
       // An ordinary input may only interrupt the sender's named predecessor.
       // Directed supplements and explicit parallel sends cannot steal a turn.
-      dispatch_mode: !isDirectedContinuation(input.continuation) &&
-        input.dispatchMode === "interrupt" && input.interruptIfPending
-        ? "interrupt" : "parallel",
+      dispatch_mode: isDirectedContinuation(input.continuation)
+        ? "parallel"
+        : input.dispatchMode === "follow_up"
+          ? "follow_up"
+          : input.dispatchMode === "interrupt" && input.interruptIfPending
+            ? "interrupt"
+            : "parallel",
       ...(isDirectedContinuation(input.continuation)
         ? {
             input_destination: inputDestination(input.continuation!),
@@ -743,7 +747,7 @@ export function workInputRequest(
             ...(model ? { model_alias: model } : {}),
             ...(input.executionTargetId ? { target_id: input.executionTargetId } : {}),
             ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
-            ...(input.interruptIfPending ? {
+            ...(input.dispatchMode === "interrupt" && input.interruptIfPending ? {
               interrupt_if_pending: {
                 client_message_id: input.interruptIfPending.clientMessageId,
                 ...(input.interruptIfPending.visibleReply ? {

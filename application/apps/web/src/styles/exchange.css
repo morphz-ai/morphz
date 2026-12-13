@@ -2,6 +2,21 @@
   /* =========================================================================
      Exchange Panel, Conversation Stream, Floating Composer & App Dock
      ========================================================================= */
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-app-motion="reduce"]) .send .send-parallel path {
+      animation: send-split var(--motion-feedback) var(--motion-ease);
+    }
+    .send .send-parallel path:first-child {
+      --send-start: 5.5px;
+    }
+    .send .send-parallel path:last-child {
+      --send-start: -5.5px;
+    }
+    @keyframes send-split {
+      from { transform: translateX(var(--send-start)); }
+    }
+  }
+
   @media (min-width: 561px) {
     .app .composer-options.composer-target-menu:has(.composer-option-label small) {
       width: 272px;

@@ -89,6 +89,9 @@ test("普通发送只按显式前序 ID 请求打断；定向补充仍走原线�
       .dispatch_mode,
     "parallel",
   );
+  const follow = workInputRequest({ ...input, dispatchMode: "follow_up" }).activation;
+  assert.equal(follow.dispatch_mode, "follow_up");
+  assert.ok(!("interrupt_if_pending" in follow));
   const supplemented = workInputRequest({
     ...input,
     dispatchMode: "interrupt",
@@ -106,7 +109,7 @@ test("普通发送只按显式前序 ID 请求打断；定向补充仍走原线�
     thread_id: "TEST-original-thread",
     generation: 4,
   });
-  for (const mode of ["follow_up", "queued", "stop", null])
+  for (const mode of ["follow-up", "queued", "stop", null])
     assert.equal(
       operationSchema.safeParse({ ...op, dispatchMode: mode }).success,
       false,
@@ -116,16 +119,16 @@ test("普通发送只按显式前序 ID 请求打断；定向补充仍走原线�
   assert.equal(parsed.dispatchMode, undefined);
 });
 
-test("Host 保留发送意图；没有前序 ID 的请求独立派发", async () => {
+test("Host 保留跟进与并发意图，普通发送只在有前序 ID 时打断", async () => {
   const host = await platformRuntimeHostFixture();
   try {
-    for (const mode of [undefined, "interrupt", "parallel"] as const) {
+    for (const mode of [undefined, "interrupt", "parallel", "follow_up"] as const) {
       const input = command(mode);
       const receipt = await host.session().platformMessage(input);
       const original = structuredClone(delivery(host, input.commandId));
       assert.equal(
         original.request.activation.dispatch_mode,
-        "parallel",
+        mode === "follow_up" ? "follow_up" : "parallel",
       );
       assert.equal(original.request.client_message_id, input.commandId);
       assert.equal(original.cancelRequested, false);
@@ -426,7 +429,7 @@ test("现有HTTP及embedded消息通路持久同一mode；失效identity/schema�
     const client = await PlatformClient.connect(
       new HttpApplicationClient(`http://127.0.0.1:${port}`),
     );
-    for (const mode of [undefined, "parallel"] as const) {
+    for (const mode of [undefined, "parallel", "follow_up"] as const) {
       const httpInput = command(mode);
       await client.sendMessage({
         commandId: httpInput.commandId,
@@ -436,7 +439,7 @@ test("现有HTTP及embedded消息通路持久同一mode；失效identity/schema�
       });
       assert.equal(
         delivery(host, httpInput.commandId).request.activation.dispatch_mode,
-        "parallel",
+        mode ?? "parallel",
       );
     }
     const before = host.store.runtimeState();
@@ -450,7 +453,7 @@ test("现有HTTP及embedded消息通路持久同一mode；失效identity/schema�
       },
       body: JSON.stringify({
         ...command(),
-        operation: { ...operation(), dispatchMode: "follow_up" },
+        operation: { ...operation(), dispatchMode: "follow-up" },
       }),
     });
     assert.equal(invalid.status, 400);
