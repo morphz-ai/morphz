@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { browserRoutePreference } from "./ComposerBrowserPreference.js";
 import {
   composerSelectionsSchema,
   defaultSharedComposerPreferences,
@@ -18,6 +19,10 @@ export function useComposerPreferences(
   online: boolean,
 ) {
   const generation = identity?.csrfToken ?? "";
+  const browserRoutes = useMemo(
+    () => identity && browserRoutePreference(identity.centerId, identity.principalId),
+    [identity?.centerId, identity?.principalId],
+  );
   const scope = `${identity?.centerId}:${identity?.principalId}`;
   const key = "composer-preferences";
   const current = useRef({ generation, scope, key });
@@ -192,6 +197,7 @@ export function useComposerPreferences(
   }
   return {
     values,
+    browserRoutes,
     sync: shared.sync,
     error,
     saving: operations.length > 0,

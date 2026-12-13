@@ -160,7 +160,7 @@ import {
   type SessionTargetFileResult,
 } from "../../core/src/session-target-files.js";
 import { workInputRequest } from "./session-io.js";
-import { executionFilesSchema } from "../../core/src/execution-files.js";
+import { browserProfileId, executionFilesSchema } from "../../core/src/execution-files.js";
 import {
   channelOriginSchema,
   type ChannelKind,
@@ -548,7 +548,11 @@ const sessionTargetsSchema = z.object({
       id: z.string(),
       name: z.string(),
       can_rename: z.boolean().optional(),
-      metadata: z.object({ user_display_name: z.string().max(64).optional() }).nullish(),
+      capabilities: z.array(z.string()).optional(),
+      metadata: z.object({
+        user_display_name: z.string().max(64).optional(),
+        browser_profile_id: browserProfileId.optional().catch(undefined),
+      }).nullish(),
       kind: z.string().optional(),
       provider_node_id: z.string().nullable().optional(),
       status: z.string().optional(),
@@ -1450,11 +1454,14 @@ export class RuntimeBridge {
     active: () => void,
   ) {
     const {
-      publicKey, firstInputId, displayName, updateDisplayName, preferAsDefault,
+      publicKey, profilePublicKey, profileSignature, firstInputId,
+      displayName, updateDisplayName, preferAsDefault,
       initialSessionEvaluation, ...scope
     } = sessionPermissionsReadSchema
       .extend({
         publicKey: z.string().regex(/^[0-9a-f]{64}$/u),
+        profilePublicKey: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
+        profileSignature: z.string().regex(/^[0-9a-f]{128}$/u).optional(),
         displayName: z.string().trim().min(1).max(64).optional(),
         updateDisplayName: z.boolean().optional(),
         preferAsDefault: z.boolean().optional(),
@@ -1462,6 +1469,10 @@ export class RuntimeBridge {
         firstInputId: z.string().min(1).max(200).optional(),
       })
       .strict()
+      .refine(
+        (input) => !!input.profilePublicKey === !!input.profileSignature,
+        "浏览器身份和签名必须一起提供。",
+      )
       .parse(raw);
     const authorize = this.authorizePlatformInput;
     if (!authorize)
@@ -1495,6 +1506,12 @@ export class RuntimeBridge {
       "POST",
       {
         public_key: publicKey,
+        ...(profilePublicKey && profileSignature
+          ? {
+              profile_public_key: profilePublicKey,
+              profile_signature: profileSignature,
+            }
+          : {}),
         ...(displayName ? { display_name: displayName } : {}),
         ...(updateDisplayName ? { update_display_name: true } : {}),
         ...(preferAsDefault && !this.teamIdentity
@@ -1826,6 +1843,10 @@ export class RuntimeBridge {
         name: resolveTargetName(item) ?? item.name,
         displayName: item.metadata?.user_display_name ?? null,
         canRename: canUpdate && item.can_rename === true,
+        capabilities: item.capabilities,
+        browserProfileId:
+          item.id.startsWith("browser-edge-") && item.provider_node_id === item.id &&
+          item.kind === "edge_node" ? item.metadata?.browser_profile_id : undefined,
         kind: item.kind ?? null,
         providerNodeId: item.provider_node_id ?? null,
         status: item.status ?? null,

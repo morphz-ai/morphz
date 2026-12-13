@@ -2,6 +2,16 @@
   /* =========================================================================
      Exchange Panel, Conversation Stream, Floating Composer & App Dock
      ========================================================================= */
+  @media (min-width: 561px) {
+    .app .composer-options.composer-target-menu:has(.composer-option-label small) {
+      width: 272px;
+    }
+  }
+
+  .app .composer-target-menu > .composer-target-row + button[data-option-action] {
+    margin-top: var(--ui-space-1);
+  }
+
   .composer-target-row {
     display: flex;
     align-items: center;

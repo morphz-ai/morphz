@@ -48,6 +48,7 @@ export type ComposerTargetOption = {
   isCloud: boolean;
   isBrowser?: boolean;
   browserBrand?: BrowserBrand;
+  browserControl?: boolean;
   detail?: string;
   defaultName: string;
   nickname: string;
@@ -76,6 +77,18 @@ export type ComposerTargetControls = {
 };
 
 export { isCloudSandboxTarget };
+
+function browserCapability(target: SessionExecutionTarget) {
+  if (target.status !== "online" && target.status !== "ready") return;
+  const tools = target.capabilities;
+  if (!tools) return;
+  const browserControl = tools.includes("browser_use");
+  if (!target.id.startsWith("browser-edge-"))
+    return browserControl ? { browserControl, label: "可控制外置浏览器" } : undefined;
+  if (browserControl) return { browserControl, label: "可控制网页" };
+  if (tools.includes("run_program")) return { browserControl, label: "仅沙盒" };
+  if (tools.includes("read")) return { browserControl, label: "文件工作区" };
+}
 
 const attemptedSandboxAutoEnable = new Set<string>();
 
@@ -225,6 +238,7 @@ export function ComposerSessionPermissions({
   const mutation = useRef(false);
   const readSequence = useRef(0);
   const reconcileTargetsRef = useRef(false);
+  const lastBrowserBinding = useRef(currentBrowserTargetId);
   const mounted = useRef(false);
   const current = view.key === key ? view : null;
   const rawSnapshot = current?.snapshot;
@@ -233,7 +247,18 @@ export function ComposerSessionPermissions({
     (cloudState.edge.state === "managed_online" || cloudState.edge.state === "attached_external")
     ? cloudState.edge.targetId
     : null;
-  const preferredTarget = preferences?.values.target;
+  const preferredRoute = preferences?.values.target;
+  const browserRoutes = preferences?.browserRoutes;
+  const preferredTarget =
+    preferredRoute?.startsWith("browser-edge-") && rawSnapshot && browserRoutes
+      ? browserRoutes.resolve(preferredRoute, rawSnapshot.targets)
+      : preferredRoute;
+  useEffect(() => {
+    if (!preferredRoute?.startsWith("browser-edge-") || !browserRoutes || current?.error)
+      return;
+    const known = rawSnapshot?.targets.find((t) => t.id === preferredRoute);
+    if (known) browserRoutes.remember(known);
+  }, [browserRoutes, preferredRoute, rawSnapshot, current?.error]);
   const effectiveTargetId =
     preferredTarget === "@device" ? localEdgeTargetId ?? (cloudState?.mode === "cloud" ? null : "target-default")
     : preferredTarget === "@browser" ? currentBrowserTargetId ?? null
@@ -267,6 +292,8 @@ export function ComposerSessionPermissions({
     mounted.current = true;
     const onTargetsChanged = () => {
       if (!mounted.current) return;
+      ++readSequence.current;
+      composerPopoverCache.deleteByPrefix("perms:");
       reconcileTargetsRef.current = true;
       setRefresh((n) => n + 1);
     };
@@ -354,8 +381,13 @@ export function ComposerSessionPermissions({
       return;
     const cached = composerPopoverCache.get(cacheKey) as
       SessionPermissionsSnapshot | undefined;
+    // A binding can arrive after the first preview, even while an open-menu
+    // read is pending. Keep that invalidation through aborts/menu dismissal.
+    if (lastBrowserBinding.current !== currentBrowserTargetId) {
+      lastBrowserBinding.current = currentBrowserTargetId;
+      reconcileTargetsRef.current = true;
+    }
     const forceReconcile = reconcileTargetsRef.current;
-    reconcileTargetsRef.current = false;
     if (
       !forceReconcile &&
       !open &&
@@ -393,6 +425,7 @@ export function ComposerSessionPermissions({
           currentKey.current !== key
         )
           return;
+        reconcileTargetsRef.current = false;
         composerPopoverCache.set(cacheKey, next);
         setView({
           key,
@@ -419,7 +452,7 @@ export function ComposerSessionPermissions({
         }));
       });
     return () => controller.abort();
-  }, [open, key, disabled, continuation, refresh]);
+  }, [open, key, disabled, continuation, refresh, currentBrowserTargetId]);
 
   const desktopEdgeBusy = Boolean(
     cloudState?.mode === "cloud" &&
@@ -537,6 +570,8 @@ export function ComposerSessionPermissions({
 
   function updateTarget(targetId: string) {
     if (!snapshot || disabled || continuation || !preferences) return;
+    const chosen = snapshot.targets.find((target) => target.id === targetId);
+    if (chosen && targetId !== currentBrowserTargetId) browserRoutes?.remember(chosen);
     preferences.edit("target",
       targetId === currentBrowserTargetId ? "@browser"
       : targetId === localEdgeTargetId || targetId === "target-default" ? "@device"
@@ -659,7 +694,10 @@ export function ComposerSessionPermissions({
     (target) => target.kind !== "in_process_local" && target.id !== "local",
   );
   const keepDefaultLocalTarget =
-    !cloudWorkspace && (canAddExecutionNode || nonLocalTargets.length > 0);
+    !cloudWorkspace && (canAddExecutionNode || nonLocalTargets.length > 0 ||
+      snapshot?.targets.some((target) =>
+        target.id === "target-default" && target.capabilities?.includes("browser_use"),
+      ));
   const selectableTargets = (snapshot?.targets ?? [])
     .filter((target) => {
       if (target.id === "local") return false;
@@ -707,6 +745,8 @@ export function ComposerSessionPermissions({
   const currentTarget = selectableTargets.find(
     (target) => target.id === snapshot?.workspace.targetId,
   );
+  const missingBrowser =
+    !currentTarget && !!snapshot?.workspace.targetId?.startsWith("browser-edge-");
   const currentTargetIsCloud = currentTarget
     ? isCloudSandboxTarget(currentTarget)
     : isCloudSandboxTarget({
@@ -715,14 +755,16 @@ export function ComposerSessionPermissions({
       });
   const targetDisplayLabel = currentTarget
     ? formatTargetLabel(currentTarget)
-    : currentTargetIsCloud
-      ? "云端沙盒"
-      : snapshot?.workspace.targetId &&
-          snapshot.workspace.targetId === localEdgeTargetId
-        ? "本机"
-        : (snapshot?.workspace.targetName
-            ? stripLegacyLocalPrefix(snapshot.workspace.targetName)
-            : "") || "默认执行节点";
+    : missingBrowser
+      ? "浏览器不可用"
+      : currentTargetIsCloud
+        ? "云端沙盒"
+        : snapshot?.workspace.targetId &&
+            snapshot.workspace.targetId === localEdgeTargetId
+          ? "本机"
+          : (snapshot?.workspace.targetName
+              ? stripLegacyLocalPrefix(snapshot.workspace.targetName)
+              : "") || "默认执行节点";
   const targetDisabled =
     !scope ||
     !identityGeneration ||
@@ -747,6 +789,7 @@ export function ComposerSessionPermissions({
     cloudWorkspace,
     canAddExecutionNode,
     targetDisabled,
+    Boolean(current?.error),
     localEdgeTargetId,
     currentBrowserTargetId,
     snapshot?.workspace.targetId ?? null,
@@ -756,13 +799,13 @@ export function ComposerSessionPermissions({
   ]);
 
   const useLocalPlaceholder =
-    selectableTargets.length === 0 && !cloudWorkspace && canAddExecutionNode;
+    !missingBrowser && selectableTargets.length === 0 && !cloudWorkspace && canAddExecutionNode;
   useEffect(() => {
     const publish = onTargetControlsRef.current;
     if (!publish) return;
     if (
       continuation ||
-      (selectableTargets.length === 0 && !canAddExecutionNode)
+      (selectableTargets.length === 0 && !canAddExecutionNode && !missingBrowser)
     ) {
       publish(null);
       return;
@@ -793,6 +836,12 @@ export function ComposerSessionPermissions({
       const browser = isBrowser ? browserTargetPresentation(t.name) : undefined;
       const nickname = targetNickname(t);
       const defaultName = defaultTargetName(t);
+      const capability = current?.error ? undefined : browserCapability(t);
+      const device = ownBrowser && nickname
+        ? `当前浏览器 · ${defaultName}`
+        : ownBrowser || (nickname && nickname !== defaultName)
+          ? defaultName
+          : undefined;
       return {
         id: t.id,
         label: formatTargetLabel(t),
@@ -812,12 +861,8 @@ export function ComposerSessionPermissions({
         nickname,
         displayName: t.displayName ?? null,
         canRename: snapshot?.canUpdate === true && t.canRename === true && !targetDisabled,
-        detail:
-          ownBrowser && nickname
-            ? `当前浏览器 · ${defaultName}`
-            : ownBrowser || (nickname && nickname !== defaultName)
-              ? defaultName
-              : undefined,
+        browserControl: capability?.browserControl,
+        detail: [capability?.label, device].filter(Boolean).join(" · ") || undefined,
         isLocalEdge: t.id === localEdgeTargetId,
         online,
         workspaceRoot: t.workspaceRoot ?? null,
@@ -832,7 +877,7 @@ export function ComposerSessionPermissions({
     const selectedOption = targetOptions.find((t) => t.selected);
     const emptyCloudEntry = targetOptions.length === 0;
     publish({
-      displayLabel: emptyCloudEntry
+      displayLabel: emptyCloudEntry && !missingBrowser
         ? "添加执行节点"
         : useLocalPlaceholder
           ? "本机"
@@ -840,9 +885,9 @@ export function ComposerSessionPermissions({
       selectedIsCloud: selectedOption
         ? selectedOption.isCloud
         : currentTargetIsCloud,
-      selectedIsBrowser: selectedOption?.isBrowser ?? false,
+      selectedIsBrowser: selectedOption?.isBrowser ?? missingBrowser,
       selectedBrowserBrand: selectedOption?.browserBrand,
-      selectedOnline: emptyCloudEntry
+      selectedOnline: emptyCloudEntry || missingBrowser
         ? false
         : selectedOption
           ? selectedOption.online
@@ -947,6 +992,7 @@ export function ComposerSessionPermissions({
             }
             options={selectableTargets.map((target) => ({
               label: formatTargetLabel(target),
+              detail: current?.error ? undefined : browserCapability(target)?.label,
               icon: target.id.startsWith("browser-edge-") ? (
                 <ComposerBrowserIcon
                   brand={browserTargetPresentation(target.name).brand}

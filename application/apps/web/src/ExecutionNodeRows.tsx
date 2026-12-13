@@ -35,6 +35,7 @@ export function ExecutionNodeRows({
           aria-checked={target.selected}
           title={[
             target.label,
+            target.detail,
             target.isLocalEdge && target.hostName !== target.label
               ? target.hostName
               : "",

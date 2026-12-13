@@ -130,7 +130,18 @@ async function fixture() {
             {
               id: "effective-edge",
               name: "当前执行节点",
+              capabilities: ["read", "browser_use"],
+              metadata: { browser_profile_id: "browser-profile-" + "4".repeat(64) },
               workspace_root: "/actual-agent-workspace",
+            },
+            {
+              id: "browser-edge-" + "b".repeat(64),
+              provider_node_id: "browser-edge-" + "b".repeat(64),
+              kind: "edge_node",
+              name: "Edge · Mac",
+              capabilities: ["read", "run_program"],
+              metadata: { browser_profile_id: "browser-profile-" + "5".repeat(64) },
+              workspace_root: "/workspace",
             },
           ],
         });
@@ -264,6 +275,49 @@ test("读取未开始会话只给安全默认，不创建Host binding、Platform
         conversationId: "foreign-conversation",
       }),
     );
+  } finally {
+    await t.f.close();
+  }
+});
+
+test("执行节点带回已声明能力，浏览器配置公钥与签名成对透传给 Runtime", async () => {
+  const t = await fixture();
+  try {
+    const record = await t.seed();
+    const { targets } = await t.read();
+    assert.deepEqual(targets.map((target) => target.capabilities), [
+      undefined,
+      ["read", "browser_use"],
+      ["read", "run_program"],
+    ]);
+    assert.deepEqual(targets.map((target) => target.browserProfileId), [
+      undefined,
+      undefined,
+      "browser-profile-" + "5".repeat(64),
+    ]);
+    const bind = (fields: object) =>
+      t.f.session().bindBrowserEdge({
+        ...t.globalScope,
+        publicKey: "1".repeat(64),
+        ...fields,
+      });
+    const profilePublicKey = "2".repeat(64);
+    const profileSignature = "3".repeat(128);
+    const before = t.calls.length;
+    await assert.rejects(bind({ profilePublicKey }));
+    await assert.rejects(bind({ profileSignature }));
+    await assert.rejects(bind({ profilePublicKey, profileSignature: "f" }));
+    assert.equal(t.calls.length, before);
+    await bind({ profilePublicKey, profileSignature });
+    assert.deepEqual(t.calls.at(-1), {
+      method: "POST",
+      path: `/api/sessions/${record.id}/browser-edge`,
+      body: {
+        public_key: "1".repeat(64),
+        profile_public_key: profilePublicKey,
+        profile_signature: profileSignature,
+      },
+    });
   } finally {
     await t.f.close();
   }

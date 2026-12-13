@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { browserProfileId } from "./execution-files.js";
 
 export const sessionPermissionPresetSchema = z.enum([
   "request_approval",
@@ -21,6 +22,8 @@ export const sessionExecutionTargetSchema = z.object({
   name: z.string(),
   displayName: z.string().nullable().optional(),
   canRename: z.boolean().optional(),
+  capabilities: z.array(z.string()).optional(),
+  browserProfileId: browserProfileId.optional(),
   kind: z.string().nullable().optional(),
   providerNodeId: z.string().nullable().optional(),
   status: z.string().nullable().optional(),

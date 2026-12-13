@@ -7,6 +7,7 @@ import {
   FolderKey,
   Monitor,
   Plus,
+  Puzzle,
 } from "lucide-react";
 import type { BrowserBrand } from "../../../packages/browser-edge/src/presentation.js";
 import { ComposerBrowserIcon } from "./ComposerBrowserIcon.js";
@@ -106,7 +107,9 @@ export function ComposerExecutionSettings({
     useState<ComposerTargetControls | null>(null);
   const showingBrowserBeforeSelection =
     browserAvailable &&
-    (!loadedTargetControls || loadedTargetControls.targets.length === 0);
+    (!loadedTargetControls ||
+      (loadedTargetControls.targets.length === 0 &&
+        !loadedTargetControls.selectedIsBrowser));
   const targetControls: ComposerTargetControls | null =
     showingBrowserBeforeSelection
       ? {
@@ -160,6 +163,15 @@ export function ComposerExecutionSettings({
   const isCurrentBrowser = (target: ComposerTargetOption) =>
     target.isBrowser &&
     (target.id === currentBrowserTargetId || target.id === "current-browser");
+  const selectedTarget = targetControls?.targets.find((target) => target.selected);
+  const targetTitle = [targetControls?.displayLabel, selectedTarget?.detail]
+    .filter(Boolean)
+    .join(" · ");
+  const showExtensionGuide =
+    browserAvailable &&
+    (currentBrowser?.brand === "Edge" || currentBrowser?.brand === "Chrome") &&
+    !/iPhone|iPad|Android/u.test(currentBrowser.name) &&
+    !targetControls?.targets.find(isCurrentBrowser)?.browserControl;
   const editTarget = (target: ComposerTargetOption) => {
     const rename = target.canRename ? targetControls?.onRename : undefined;
     const own = isCurrentBrowser(target) ? currentBrowser : undefined;
@@ -234,7 +246,7 @@ export function ComposerExecutionSettings({
           mobileSheet
           triggerClassName="composer-target-trigger"
           menuClassName="composer-approval-menu composer-target-menu"
-          triggerTitle={targetControls.displayLabel}
+          triggerTitle={targetTitle}
           triggerDisabled={
             targetControls.disabled &&
             !(targetControls.targets.length === 0 && onAddExecutionNode)
@@ -242,7 +254,7 @@ export function ComposerExecutionSettings({
           singleChoice
           align="end"
           onOpenChange={setTargetOpen}
-          description="选择后续工作使用的执行节点。进行中的工作继续使用原节点。"
+          description={`${targetTitle}。选择后续工作使用的执行节点。进行中的工作继续使用原节点。`}
           triggerIcon={
             <>
               {targetControls.selectedIsBrowser ? (
@@ -294,18 +306,25 @@ export function ComposerExecutionSettings({
               }}
             />
           )}
-          options={
-            onAddExecutionNode
-              ? [
-                  {
-                    label: "添加执行节点…",
-                    icon: <Plus size={14} aria-hidden="true" />,
-                    action: true,
-                    onSelect: onAddExecutionNode,
-                  },
-                ]
-              : []
-          }
+          options={[
+            ...(showExtensionGuide
+              ? [{
+                  label: "安装或连接浏览器扩展…",
+                  icon: <Puzzle size={14} aria-hidden="true" />,
+                  action: true,
+                  onSelect: () =>
+                    window.open("/browser-extension.html", "_blank", "noopener,noreferrer"),
+                }]
+              : []),
+            ...(onAddExecutionNode
+              ? [{
+                  label: "添加执行节点…",
+                  icon: <Plus size={14} aria-hidden="true" />,
+                  action: true,
+                  onSelect: onAddExecutionNode,
+                }]
+              : []),
+          ]}
         />
       )}
       {!continuation && editing?.scope === permissionKey && (
