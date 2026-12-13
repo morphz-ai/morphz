@@ -475,6 +475,8 @@ impl SqliteStore {
         CREATE INDEX IF NOT EXISTS idx_events_context_sequence ON events(context_id);
         CREATE INDEX IF NOT EXISTS idx_events_context_topic_time
             ON events(context_id, topic, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_events_mind_tail
+            ON events(context_id) WHERE topic = 'chat/context_tx_committed';
         CREATE INDEX IF NOT EXISTS idx_events_activation_topic
             ON events(activation_id, topic);
         CREATE TABLE IF NOT EXISTS event_causal_projection_backfills (

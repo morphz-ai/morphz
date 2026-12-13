@@ -1425,6 +1425,8 @@ impl PostgresStore {
 
     async fn migrate_recall_outbox_attention_projection(&self) -> Result<(), StoreError> {
         for statement in [
+            "CREATE INDEX IF NOT EXISTS idx_pg_events_mind_tail
+             ON events(context_id, sequence) WHERE topic = 'chat/context_tx_committed'",
             r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_topic_time
                ON events(context_id, topic, timestamp, sequence)"#,
             r#"CREATE TABLE IF NOT EXISTS recall_projection_outbox (

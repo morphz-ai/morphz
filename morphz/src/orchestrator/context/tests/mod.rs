@@ -13,6 +13,7 @@ pub(super) use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub(super) use tempfile::TempDir;
 pub(super) use tokio::sync::Barrier;
 
+mod cognitive_fork;
 mod concurrency_and_projections;
 mod encoding_and_recall;
 mod transactions_and_rebase;

@@ -1028,6 +1028,16 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
     assert_eq!(snapshot_64.state, serde_json::to_value(&at_64)?);
     assert_eq!(snapshot_64.state_hash, state_hash(&at_64));
     assert_eq!(snapshot_64.head_event_id, event_64.id);
+    assert!(store
+        .get_context_snapshot_at_or_before(context_id, 63)
+        .await?
+        .is_none());
+    assert_eq!(
+        store
+            .get_context_snapshot_at_or_before(context_id, 64)
+            .await?,
+        Some(snapshot_64.clone())
+    );
 
     let at_65 = MindState {
         version: 65,
@@ -1060,6 +1070,21 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
         1,
         "revision 65 must not materialize a second full-state snapshot",
     );
+    let step = store
+        .next_mind_transaction(context_id, 0, i64::MAX as u64)
+        .await?
+        .unwrap();
+    assert_eq!(step.id, event_64.id);
+    let seq = step.sequence.unwrap();
+    assert!(store
+        .next_mind_transaction(context_id, seq, seq)
+        .await?
+        .is_none());
+    let step = store
+        .next_mind_transaction(context_id, seq, i64::MAX as u64)
+        .await?
+        .unwrap();
+    assert_eq!(step.id, event_65.id);
 
     store.pool().close().await;
     drop(store);

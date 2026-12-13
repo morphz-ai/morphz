@@ -649,7 +649,30 @@ pub trait ContextStore: Send + Sync {
     async fn get_latest_context_snapshot(
         &self,
         context_id: &str,
+    ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>> {
+        self.get_context_snapshot_at_or_before(context_id, i64::MAX as u64)
+            .await
+    }
+
+    /// Resolve a recovery anchor at the captured Mind frontier, never at
+    /// today's head. The caller must verify the anchor and the replay tail.
+    async fn get_context_snapshot_at_or_before(
+        &self,
+        context_id: &str,
+        revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// One bounded, ordered replay step. An oversized entry is an error,
+    /// never end-of-stream. The captured head sequence is inclusive.
+    async fn next_mind_transaction(
+        &self,
+        context_id: &str,
+        after: u64,
+        through: u64,
+    ) -> Result<Option<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
+        let _ = (context_id, after, through);
+        Err("Store does not support bounded Mind recovery".into())
+    }
 
     #[allow(clippy::too_many_arguments)]
     async fn initialize_context_state(

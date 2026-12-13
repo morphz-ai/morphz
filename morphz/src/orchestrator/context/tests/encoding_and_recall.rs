@@ -3260,11 +3260,14 @@ impl crate::memory::ContextStore for CountingContextStore {
         self.inner.list_context_state_summaries(context_ids).await
     }
 
-    async fn get_latest_context_snapshot(
+    async fn get_context_snapshot_at_or_before(
         &self,
         context_id: &str,
+        revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, DynError> {
-        self.inner.get_latest_context_snapshot(context_id).await
+        self.inner
+            .get_context_snapshot_at_or_before(context_id, revision)
+            .await
     }
 
     async fn initialize_context_state(

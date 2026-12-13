@@ -260,17 +260,28 @@ impl ContextStore for PostgresStore {
             .collect())
     }
 
-    async fn get_latest_context_snapshot(
+    async fn next_mind_transaction(
         &self,
         context_id: &str,
+        after: u64,
+        through: u64,
+    ) -> Result<Option<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::mind_replay::postgres_step(&self.pool, context_id, after, through).await
+    }
+
+    async fn get_context_snapshot_at_or_before(
+        &self,
+        context_id: &str,
+        revision: u64,
     ) -> Result<Option<MindSnapshotRecord>, StoreError> {
         let row = sqlx::query(
             r#"SELECT id, context_id, revision, state_json, state_hash,
                       head_event_id, created_at
-               FROM mind_snapshots WHERE context_id = $1
+               FROM mind_snapshots WHERE context_id = $1 AND revision <= $2
                ORDER BY revision DESC LIMIT 1"#,
         )
         .bind(context_id)
+        .bind(i64::try_from(revision)?)
         .fetch_optional(&self.pool)
         .await?;
         row.map(|row| {
