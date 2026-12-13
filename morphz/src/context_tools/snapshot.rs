@@ -57,9 +57,7 @@ impl Tool for ContextSnapshotTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().into(),
-            description:
-                "Pin current_session for delegate, list IDs, audit or release. Use help for examples."
-                    .into(),
+            description: "Pin delegate input. Use help for examples.".into(),
             parameters: json!({"type":"object","required":["op"],"additionalProperties":false,"properties":{
                 "op":{"type":"string","enum":["capture","list","release","audit","capabilities","help"]},
                 "delegation_id":{"type":"string"},
@@ -107,6 +105,7 @@ impl Tool for ContextSnapshotTool {
                 if matches!(op, Operation::Help {}) {
                     result["capture"] = json!({"op":"capture","scope":"current_session"});
                     result["list"] = json!({"op":"list","snapshot_id":"<id>","collection":"mind"});
+                    result["independent"] = json!({"profile":"independent","workspace_ref":"<authorized host handle>","network":"off"});
                     result["delegate"] = json!({"task":"<task>","execution":{"profile":"sealed"},
                         "initial_context":{"snapshot_id":"<id>","mind":{"base":"all","exclude":[]},
                         "inbox":{"base":"only","include":[]},"patch":[]}});

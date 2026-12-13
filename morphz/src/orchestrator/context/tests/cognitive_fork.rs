@@ -1297,6 +1297,22 @@ async fn branch_keywords_continue_past_equal_versions_and_reject_stale_views(
     assert!(first.is_some());
     assert_eq!(ids.len(), 538);
     assert!(!ids.contains("n9") && !ids.contains("n10") && ids.contains("n11"));
+    // A single missing term must not force a lifetime scan. Resume past
+    // several sparse shared windows to reach the private replacement.
+    let mut sparse = query.clone();
+    sparse.query = "replacement".into();
+    sparse.cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        let result = engine.search_recall(sparse.clone()).await?;
+        seen.extend(result.matches.into_iter().map(|h| h.document_id));
+        let Some(next) = result.next_cursor else {
+            break;
+        };
+        assert_ne!(sparse.cursor.as_ref(), Some(&next));
+        sparse.cursor = Some(next);
+    }
+    assert_eq!(seen, ["n11"]);
     query.cursor = first;
     let mut changed = query.clone();
     changed.query = "another".into();

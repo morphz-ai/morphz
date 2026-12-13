@@ -7,6 +7,7 @@ use crate::orchestrator::context::ContextViewManifest;
 
 #[derive(Default)]
 struct Probe {
+    ordinary: bool,
     rejection: Option<crate::llm::ModelFailureKind>,
     wire: Option<String>,
     sent: std::sync::atomic::AtomicUsize,
@@ -23,6 +24,30 @@ struct Probe {
 
 #[async_trait::async_trait]
 impl Client for Probe {
+    fn prefers_structured_delta_cache_transport(&self, _model: Option<&str>) -> bool {
+        self.multi || self.project.get().is_some()
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        _scope: &str,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<Option<crate::llm::PromptTokenCount>, RuntimeError> {
+        if !self.prefers_structured_delta_cache_transport(None) {
+            return Ok(None);
+        }
+        let tokens = (serde_json::to_vec(&(messages, tools))?.len() / 4).max(1);
+        Ok(Some(crate::llm::PromptTokenCount {
+            tokens,
+            base_estimate_tokens: tokens,
+            source: "fork-probe".into(),
+            model: "mock".into(),
+            accuracy: crate::llm::PromptTokenAccuracy::LocalTokenizerEstimate,
+            calibration_key: None,
+            calibration_shape: None,
+        }))
+    }
     async fn create_completion(
         &self,
         messages: Vec<Message>,
@@ -60,6 +85,7 @@ impl Client for Probe {
                         ]);
                         json!({"profile":"independent","workspace_ref":id})
                     }
+                    None if self.ordinary => json!({"profile":"normal"}),
                     None => json!({"profile":"sealed"}),
                 };
                 calls.push(ToolCallRepr{id:format!("trial_{index}"),r#type:"function".into(),func_name:"delegate".into(),
@@ -187,7 +213,13 @@ async fn independent_node_via_delegate_and_model_tools() -> Result<(), RuntimeEr
 }
 
 async fn run_branches(multi: bool, independent: bool) -> Result<(), RuntimeError> {
-    run_with_failure(multi, independent, None).await
+    run_with_failure(multi, independent, None, false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn normal_execution_respects_initial_selection_with_original_tools(
+) -> Result<(), RuntimeError> {
+    run_with_failure(false, false, None, true).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -195,7 +227,7 @@ async fn refused_fork_genesis_never_substitutes_a_recovery_projection() -> Resul
 {
     use crate::llm::ModelFailureKind::{ContextLimit, SafetyRefusal, TransientNetwork};
     for kind in [ContextLimit, SafetyRefusal, TransientNetwork] {
-        run_with_failure(false, false, Some(kind)).await?;
+        run_with_failure(false, false, Some(kind), false).await?;
     }
     Ok(())
 }
@@ -204,6 +236,7 @@ async fn run_with_failure(
     multi: bool,
     independent: bool,
     rejection: Option<crate::llm::ModelFailureKind>,
+    ordinary: bool,
 ) -> Result<(), RuntimeError> {
     let database = TempSqliteDb::new()?;
     let incoming = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
@@ -233,6 +266,7 @@ async fn run_with_failure(
         }));
     }
     let probe = Arc::new(Probe {
+        ordinary,
         rejection,
         wire,
         multi,
@@ -477,7 +511,7 @@ async fn run_with_failure(
     // Observe publication and verify the durable receipt as well: neither
     // a provider request nor an unrelated progress answer ends a delegation.
     if !multi {
-        let mut returned = std::collections::BTreeMap::new();
+        let mut returned = std::collections::BTreeMap::<String, crate::event::Event>::new();
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while returned.len() < if independent { 2 } else { 4 } {
                 let e = returns.recv().await.unwrap();
@@ -488,7 +522,15 @@ async fn run_with_failure(
                 assert_eq!(e.payload["session_id"], session.id());
                 assert_eq!(e.payload["tool_status"], "success");
                 let id = e.payload["delegation_id"].as_str().unwrap().to_owned();
-                assert!(returned.insert(id, e).is_none());
+                // RuntimeEventStream is at-least-once (requeueing a durable
+                // Signal intentionally redispatches the original Event).
+                if let Some(earlier) = returned.get(&id) {
+                    assert_eq!(earlier.id, e.id, "second receipt for the same delegation");
+                    assert_eq!(earlier.payload, e.payload, "replayed receipt changed");
+                    eprintln!("redispatched durable delegation event {}", e.id);
+                } else {
+                    returned.insert(id, e);
+                }
             }
         })
         .await?;
@@ -504,7 +546,39 @@ async fn run_with_failure(
                 assert!(text["result"].as_str().unwrap().contains("Patch:"))
             }
             assert!(!db.commit_delegation_result(&d.id, result).await?);
+            let signal = db.thread_signal_for_event(&ctx, &result.id).await?.unwrap();
+            let owner = db.get_thread_by_root(&result.id).await?.unwrap();
+            assert_eq!(signal.thread_id, owner.id);
+            assert_eq!(signal.thread_generation, owner.generation);
+            // Force the same recovery path even when this run had no race.
+            runtime.inner.bus.dispatch_persisted(result.clone()).await?;
+            assert_eq!(
+                db.thread_signal_for_event(&ctx, &result.id)
+                    .await?
+                    .unwrap()
+                    .id,
+                signal.id
+            );
+            assert_eq!(
+                db.get_thread_by_root(&result.id).await?.unwrap().id,
+                owner.id
+            );
         }
+        let rows = runtime
+            .query_events(crate::memory::QueryFilter {
+                context_id: Some(ctx.clone()),
+                session_id: Some(session.id().into()),
+                topic: Some("chat/tool_output".into()),
+                latest_k: Some(48),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(
+            rows.iter()
+                .filter(|e| e.payload.contains_key("subagent_session_id"))
+                .count(),
+            returned.len()
+        );
     }
     if independent {
         let runs = probe.edits.lock().unwrap();
@@ -601,6 +675,15 @@ async fn run_with_failure(
             let has_f = text.contains("F-PINNED-COGNITION");
             assert_eq!(body["stream"].as_bool().unwrap_or_default(), has_e);
             assert!(text.contains("identical-K-matter"));
+            assert!(!text.contains("(context-delta "));
+            assert_eq!(
+                body["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t["function"]["name"] == "delegate"),
+                ordinary
+            );
             for secret in [
                 "PARENT-PRIVATE-TRIAL",
                 "parent-trial",
@@ -623,6 +706,9 @@ async fn run_with_failure(
             groups.insert((has_e, has_f));
         }
         assert_eq!(groups.len(), 4);
+        if ordinary {
+            return Ok(());
+        }
     }
     let mut counts = std::collections::BTreeMap::new();
     for (body, names) in probe.requests.lock().unwrap().iter() {

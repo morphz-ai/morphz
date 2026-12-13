@@ -565,8 +565,8 @@ impl Tool for DelegateTool {
                         "enum": ["current_session", "mind_only", "blank"],
                         "default": "current_session"
                     },
-                    "initial_context": {"type":"object","description":"Snapshot selection: snapshot_id, mind, inbox and optional patch. Requires execution; excludes context_scope."},
-                    "execution": {"type":"object","properties":{"profile":{"type":"string","enum":["normal","sealed","independent"]},"workspace_ref":{"type":"string"},"network":{"type":"string","enum":["off","pinned"]}},"required":["profile"],"additionalProperties":false},
+                    "initial_context": {"type":"object","description":"Replaces context_scope; requires execution. See context_snapshot help."},
+                    "execution": {"type":"object","description":"profile: normal, sealed or independent."},
                     "mode": {
                         "type": "string",
                         "enum": ["attached", "detached"],

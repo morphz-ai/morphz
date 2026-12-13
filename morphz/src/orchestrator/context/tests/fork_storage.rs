@@ -597,7 +597,49 @@ async fn postgres_cognitive_fork_shares_verified_nodes_and_seeks() -> Result<(),
             .state,
         request.state
     );
+    db.create_context(NewCognitiveContext {
+        id: "pg-source".into(),
+        agent_id: "agent".into(),
+        title: "source".into(),
+    })
+    .await?;
+    db.create_session(NewSession {
+        id: "pg-origin".into(),
+        agent_id: "agent".into(),
+        context_id: "pg-source".into(),
+        parent_session_id: None,
+        title: "origin".into(),
+        mount_kind: SessionMountKind::NewBlankContext,
+    })
+    .await?;
+    ordinary_seed_fixture(db.as_ref(), &engine, "pg-source", "pg-origin").await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_payloads")
+            .fetch_one(db.pool())
+            .await?,
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cognitive_projection_refs")
+            .fetch_one(db.pool())
+            .await?,
+        2
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(DISTINCT digest) FROM contextdb_forks WHERE context_id LIKE 'ordinary-%'"
+        )
+        .fetch_one(db.pool())
+        .await?,
+        1
+    );
     db.pool().close().await;
+    let reopened = PostgresStore::new(&scoped, 3).await?;
+    let events = reopened
+        .query_session_projections("ordinary-0", &["ordinary-session-0".to_owned()], false)
+        .await?;
+    assert_eq!(event_text(&events[0]), "material".repeat(4096));
+    reopened.pool().close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
         .await?;
@@ -852,11 +894,13 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
     Ok(())
 }
 
-#[tokio::test]
-async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles(
-) -> Result<(), DynError> {
-    use crate::memory::{DelegationStore, NewDelegation};
-    let (dir, store, engine) = fixture().await;
+async fn ordinary_seed_fixture(
+    store: &(impl crate::memory::EventStore + crate::memory::DelegationStore),
+    engine: &ContextEngine,
+    parent: &str,
+    session: &str,
+) -> Result<String, DynError> {
+    use crate::memory::NewDelegation;
     let content = "material".repeat(4096);
     store
         .append(Event::new(
@@ -864,7 +908,7 @@ async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles
             "User".into(),
             TYPE_USER_MESSAGE.into(),
             "chat/user_message".into(),
-            json!({"context_id":"parent","session_id":"origin","text":content})
+            json!({"context_id":parent,"session_id":session,"text":content})
                 .as_object()
                 .unwrap()
                 .clone(),
@@ -872,8 +916,8 @@ async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles
         .await?;
     engine
         .apply_context_transaction(
-            "parent",
-            "origin",
+            parent,
+            session,
             "(context-tx (base-version 0) (derive f (from obs) (fact stable)) (protect obs))",
         )
         .await?;
@@ -887,7 +931,7 @@ async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles
         let plan = if scope == "current_session" {
             Some(
                 engine
-                    .prepare_session_projection_seed("parent", "origin", &ctx, &sid, "K")
+                    .prepare_session_projection_seed(parent, session, &ctx, &sid, "K")
                     .await?,
             )
         } else {
@@ -911,8 +955,8 @@ async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles
                 NewDelegation {
                     id: id.clone(),
                     agent_id: "agent".into(),
-                    parent_context_id: "parent".into(),
-                    parent_session_id: "origin".into(),
+                    parent_context_id: parent.into(),
+                    parent_session_id: session.into(),
                     child_context_id: ctx.clone(),
                     child_session_id: sid.clone(),
                     initiating_principal_id: None,
@@ -923,7 +967,7 @@ async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles
             )
             .await?;
         engine
-            .seed_delegation(&id, "parent", &ctx, plan.as_ref())
+            .seed_delegation(&id, parent, &ctx, plan.as_ref())
             .await?;
         if let Some(plan) = plan {
             engine.import_prepared_session_projection(plan).await?;
@@ -938,6 +982,14 @@ async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles
         }
         engine.audit_mind_projection(&ctx).await?;
     }
+    Ok(content)
+}
+
+#[tokio::test]
+async fn ordinary_delegates_share_seed_and_observations_without_snapshot_handles(
+) -> Result<(), DynError> {
+    let (dir, store, engine) = fixture().await;
+    let content = ordinary_seed_fixture(store.as_ref(), &engine, "parent", "origin").await?;
     let n = |sql| sqlx::query_scalar::<_, i64>(sql).fetch_one(store.pool());
     assert_eq!(n("SELECT count(*) FROM cognitive_snapshots").await?, 0);
     assert_eq!(
@@ -1040,6 +1092,60 @@ async fn sqlite_branch_hot_queries_seek_through_large_history() -> Result<(), Dy
         .await?;
     assert_eq!((&handles[0][..], handles.len()), ("h8161", 16));
     tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_context_reads_do_not_capture_or_index_forks() -> Result<(), DynError> {
+    use crate::tool::{DelegateTool, Tool};
+    let (_dir, db, engine) = fixture().await;
+    super::cognitive_fork::authorized_origin(&db).await;
+    engine
+        .apply_context_transaction(
+            "parent",
+            "origin",
+            "(context-tx (base-version 0) (create k (fact material)))",
+        )
+        .await?;
+    for _ in 0..3 {
+        engine
+            .build_context_encoding("parent", "origin", &std::collections::HashSet::new())
+            .await?;
+    }
+    for table in [
+        "cognitive_snapshots",
+        "cognitive_manifest_members",
+        "cognitive_observation_versions",
+        "cognitive_manifest_pins",
+        "contextdb_fork_bases",
+        "contextdb_fork_terms",
+        "cognitive_dispatches",
+    ] {
+        let count = sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(db.pool())
+            .await?;
+        assert_eq!(count, 0, "{table}");
+    }
+    let snapshot = crate::context_tools::ContextSnapshotTool(Arc::new(engine)).definition();
+    let delegate = DelegateTool::new(Arc::new(crate::event::InMemoryEventBus::new())).definition();
+    let after = serde_json::to_string(&[&delegate, &snapshot])?;
+    let mut previous = delegate;
+    for k in ["initial_context", "execution"] {
+        previous.parameters["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove(k)
+            .unwrap();
+    }
+    let before = serde_json::to_string(&[&previous])?;
+    eprintln!(
+        "ordinary fork definition bytes {} -> {} estimated_tokens {} -> {}",
+        before.len(),
+        after.len(),
+        estimate_text_tokens(&before),
+        estimate_text_tokens(&after)
+    );
+    assert!(!after.contains("patch_example") && !after.contains("ordered_patch"));
     Ok(())
 }
 
