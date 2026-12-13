@@ -750,8 +750,17 @@ pub trait ApprovalStore: Send + Sync {
     ) -> Result<Option<ApprovalRecord>, Box<dyn std::error::Error + Send + Sync>>;
     async fn read_pending_approval_page(
         &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<PendingApprovalRecordsPage, Box<dyn std::error::Error + Send + Sync>> {
+        self.read_filtered_pending_approval_page(cursor, limit, false)
+            .await
+    }
+    async fn read_filtered_pending_approval_page(
+        &self,
         _cursor: Option<&str>,
         _limit: usize,
+        _human_only: bool,
     ) -> Result<PendingApprovalRecordsPage, Box<dyn std::error::Error + Send + Sync>> {
         Err("bounded pending Approval pages are not implemented".into())
     }

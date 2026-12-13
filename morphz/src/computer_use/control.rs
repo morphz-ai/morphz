@@ -271,6 +271,13 @@ impl Window {
 type Lane = Arc<AsyncMutex<Window>>;
 type Native = fn(Value) -> Result<Value>;
 
+struct SeenApp {
+    owner: Owner,
+    window: String,
+    name: String,
+    at: Instant,
+}
+
 pub(crate) struct Computer {
     pub(crate) relay: super::relay::Relay,
     #[cfg(target_os = "macos")]
@@ -278,6 +285,9 @@ pub(crate) struct Computer {
     // This lock only protects the bounded set of live windows. No OS or
     // network call holds it. Independent windows run on independent lanes.
     live: Mutex<HashMap<String, Lane>>,
+    // Display only. Never derive authority from this label or query the
+    // desktop merely to describe an operation that has not been approved.
+    seen: Mutex<VecDeque<SeenApp>>,
     front: Arc<AsyncMutex<()>>,
     perform: Native,
 }
@@ -289,6 +299,7 @@ impl Default for Computer {
             #[cfg(target_os = "macos")]
             peers: Default::default(),
             live: Mutex::default(),
+            seen: Mutex::default(),
             front: Arc::default(),
             perform: native::perform,
         }
@@ -296,14 +307,57 @@ impl Default for Computer {
 }
 
 impl Computer {
+    fn remember_app(&self, owner: &Owner, source: &Value) {
+        let (Some(window), Some(app)) = (source["window"].as_str(), source["app"].as_str()) else {
+            return;
+        };
+        let name = app
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect::<String>();
+        if name.trim().is_empty() || !super::window_key(window) {
+            return;
+        }
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.retain(|a| a.at.elapsed() < SESSION && (a.owner != *owner || a.window != window));
+            if seen.len() >= 128 {
+                seen.pop_front();
+            }
+            seen.push_back(SeenApp {
+                owner: owner.clone(),
+                window: window.to_string(),
+                name,
+                at: Instant::now(),
+            });
+        }
+    }
+
+    pub(super) fn known_app(&self, window: &str) -> Option<String> {
+        let owner = super::APPROVAL_OWNER
+            .try_with(Clone::clone)
+            .ok()
+            .or_else(|| Work::current().ok().map(|w| w.owner))?;
+        self.seen
+            .lock()
+            .ok()?
+            .iter()
+            .rev()
+            .find(|a| a.window == window && a.at.elapsed() < SESSION && a.owner == owner)
+            .map(|a| a.name.clone())
+    }
+
     #[cfg(test)]
-    pub(super) fn testing(perform: Native) -> Self {
+    pub(crate) fn testing(perform: Native) -> Self {
         Self {
             perform,
             ..Default::default()
         }
     }
     pub(crate) async fn disconnect(&self) {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.clear();
+        }
         #[cfg(target_os = "macos")]
         self.peers.disconnect();
         let lanes = self
@@ -499,7 +553,13 @@ impl Computer {
                 if let Some(after) = after {
                     request["after"] = json!(after);
                 }
-                return self.call(request).await;
+                let result = self.call(request).await?;
+                if let Some(rows) = result["windows"].as_array() {
+                    for row in rows.iter().take(16) {
+                        self.remember_app(&work.owner, row);
+                    }
+                }
+                return Ok(result);
             }
             Action::Observe(window, _) => (window.clone(), Some(&work.owner)),
             Action::Release(window) | Action::Input(window, ..) => (window.clone(), None),
@@ -533,6 +593,7 @@ impl Computer {
                 };
                 let mut result = self.call(request).await?;
                 let frame = Frame::new(&mut result)?;
+                self.remember_app(&work.owner, &frame.source);
                 if claim.is_some() {
                     state.claim = claim;
                 }

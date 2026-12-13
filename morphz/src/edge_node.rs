@@ -2751,7 +2751,8 @@ impl EdgeNodeWorker {
         let capabilities = reusable_capabilities(&requirement.action, &requirement.requested);
         let policy_digest =
             capability_lease_policy_digest(&edge_policy_digest, &route.policy_digest);
-        if requirement.requested.secret_env.is_empty()
+        if requirement.requested_scope != crate::approval::ApprovalScope::Once
+            && requirement.requested.secret_env.is_empty()
             && self.local_leases.covers(
                 &scope,
                 &command.target_id,

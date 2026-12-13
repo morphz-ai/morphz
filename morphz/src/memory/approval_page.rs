@@ -35,12 +35,49 @@ pub(crate) fn key(
     query.validate()?;
     query.decoded_cursor()
 }
+// A cursor issued for manual review must not silently skip pending automatic
+// reviews when a caller switches back to the complete operator inventory.
+const HUMAN_CURSOR: &str = "human.";
+
+pub(crate) fn pending_key(
+    cursor: Option<&str>,
+    human_only: bool,
+) -> Result<Option<super::directory::DirectoryCursor>, Box<dyn std::error::Error + Send + Sync>> {
+    let native = match (cursor, human_only) {
+        (Some(raw), true) => Some(
+            raw.strip_prefix(HUMAN_CURSOR)
+                .ok_or("Approval cursor scope changed")?,
+        ),
+        _ => cursor,
+    };
+    key(native)
+}
+
+pub(crate) fn pending_cursor(native: String, human_only: bool) -> String {
+    if human_only {
+        format!("{HUMAN_CURSOR}{native}")
+    } else {
+        native
+    }
+}
+
+pub(crate) fn pending_statuses(human_only: bool) -> &'static [&'static str] {
+    if human_only {
+        &["pending_human"]
+    } else {
+        &["pending_auto", "pending_human"]
+    }
+}
+
 macro_rules! pending_query {
     ($db:ty,$cursor:expr,$limit:expr) => {{
+        crate::memory::approval_page::pending_query!($db, $cursor, $limit, false)
+    }};
+    ($db:ty,$cursor:expr,$limit:expr,$human_only:expr) => {{
         (|| -> Result<sqlx::QueryBuilder<'static,$db>,Box<dyn std::error::Error+Send+Sync>> {
-            let key=crate::memory::approval_page::key($cursor)?;
+            let key=crate::memory::approval_page::pending_key($cursor,$human_only)?;
             let mut query=sqlx::QueryBuilder::<$db>::new("SELECT * FROM (");
-            for (ordinal,status) in ["pending_auto","pending_human"].into_iter().enumerate() {
+            for (ordinal,&status) in crate::memory::approval_page::pending_statuses($human_only).iter().enumerate() {
                 if ordinal>0 {query.push(" UNION ALL ");}
                 query.push("SELECT * FROM (SELECT * FROM approval_requests WHERE status IN ('pending_auto','pending_human') AND status=").push_bind(status);
                 if let Some(key)=&key {query.push(" AND (created_at,id) > (").push_bind(key.sort_at.clone()).push(",").push_bind(key.id.clone()).push(")");}
@@ -95,6 +132,8 @@ pub struct ExecutionApprovalScope {
     pub session_id: String,
     pub thread_id: Option<String>,
     pub root_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub human_only: bool,
 }
 impl ExecutionApprovalScope {
     pub fn cursor(
@@ -150,7 +189,7 @@ macro_rules! execution_query {($db:ty,$scope:expr,$cursor:expr,$limit:expr)=>{{
  (||->Result<sqlx::QueryBuilder<'static,$db>,Box<dyn std::error::Error+Send+Sync>> {
   let scope=$scope;let native=scope.cursor($cursor)?;let key=crate::memory::approval_page::key(native.as_deref())?;
   let mut q=sqlx::QueryBuilder::<$db>::new("SELECT * FROM (");
-  for (i,status) in ["pending_auto","pending_human"].into_iter().enumerate(){
+  for (i,&status) in crate::memory::approval_page::pending_statuses(scope.human_only).iter().enumerate(){
    if i>0{q.push(" UNION ALL ");}
    q.push("SELECT * FROM (SELECT a.* FROM approval_requests a WHERE a.directory_context_id=").push_bind(scope.context_id.clone()).push(" AND a.directory_session_id=").push_bind(scope.session_id.clone()).push(" AND a.status=").push_bind(status).push(" AND EXISTS(SELECT 1 FROM execution_jobs j WHERE j.id=a.job_id AND j.context_id=").push_bind(scope.context_id.clone()).push(" AND j.session_id=").push_bind(scope.session_id.clone());
    if let Some(id)=&scope.thread_id{q.push(" AND j.thread_id=").push_bind(id.clone());}
@@ -161,3 +200,35 @@ macro_rules! execution_query {($db:ty,$scope:expr,$cursor:expr,$limit:expr)=>{{
  })()
 }};}
 pub(crate) use execution_query;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_approval_cursor_cannot_change_collection() {
+        let native = super::super::directory::DirectoryCursor {
+            sort_at: "2026-11-05T00:00:00Z".into(),
+            id: "approval-route".into(),
+        }
+        .encode();
+        let human = pending_cursor(native.clone(), true);
+        assert!(pending_key(Some(&native), true).is_err());
+        assert!(pending_key(Some(&human), false).is_err());
+        assert!(pending_key(Some(&human), true).unwrap().is_some());
+        let mut scope = ExecutionApprovalScope {
+            context_id: "context".into(),
+            session_id: "session".into(),
+            thread_id: None,
+            root_ids: vec![],
+            human_only: false,
+        };
+        let all = scope.wrap(native.clone());
+        scope.human_only = true;
+        assert!(scope.cursor(Some(&all)).is_err());
+        let filtered = scope.wrap(native.clone());
+        assert_eq!(scope.cursor(Some(&filtered)).unwrap(), Some(native));
+        scope.human_only = false;
+        assert!(scope.cursor(Some(&filtered)).is_err());
+    }
+}

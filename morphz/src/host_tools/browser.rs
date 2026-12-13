@@ -47,6 +47,22 @@ fn parse(args: &Value) -> Result<Option<Access>, Error> {
     access(t, None).map(Some)
 }
 
+/// Recover the exact proposal from the frozen tool call. Embedded tasks can
+/// be nested; extension tasks carry a profile. Neither uses approval_scope.
+/// This only parses the grant and never opens the upload or connects a driver.
+pub(crate) fn approval_scope(request: &Value, action: &ApprovalAction) -> ApprovalScope {
+    let recovered = match parse(request) {
+        Ok(Some(embedded)) => Some(embedded),
+        Ok(None) => crate::browser_use::parse(&request.to_string())
+            .ok()
+            .map(|(_, scope)| scope),
+        Err(_) => None,
+    };
+    recovered
+        .filter(|access| &access.action == action)
+        .map_or(ApprovalScope::Once, |access| access.scope)
+}
+
 pub(crate) fn access(t: &Value, driver: Option<&Value>) -> Result<Access, Error> {
     let field = |name: &str| max_string(&t[name], 512);
     let site = field("site")?;
@@ -271,6 +287,21 @@ mod tests {
         assert!(parse(&a).is_err());
         a["browser"]["task"]["command"] = json!({"type":"click","ref":"e0","snapshotId":"exact"});
         a["browser"]["task"]["approvalScope"] = json!("session");
-        assert_eq!(parse(&a).unwrap().unwrap().scope, ApprovalScope::Once);
+        let publish = parse(&a).unwrap().unwrap();
+        assert_eq!(publish.scope, ApprovalScope::Once);
+        assert_eq!(publish.action.scope_for_request(&a), ApprovalScope::Once);
+        let nested = json!({"action":"operations","operations":{"action":"invoke","operationId":"browser.control","parameters":{"browser":a["browser"]}}});
+        assert_eq!(
+            publish.action.scope_for_request(&nested),
+            ApprovalScope::Once
+        );
+        let mut ordinary = request();
+        ordinary["browser"]["task"]["approvalScope"] = json!("session");
+        let action = parse(&ordinary).unwrap().unwrap().action;
+        assert_eq!(action.scope_for_request(&ordinary), ApprovalScope::Session);
+        assert_eq!(
+            publish.action.scope_for_request(&ordinary),
+            ApprovalScope::Once
+        );
     }
 }

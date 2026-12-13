@@ -1418,10 +1418,19 @@ impl MorphzRuntime {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<crate::approval::PendingHumanApprovalPage, RuntimeError> {
+        self.admin_pending_approvals_page(cursor, limit, false)
+            .await
+    }
+    pub(crate) async fn admin_pending_approvals_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+        human_only: bool,
+    ) -> Result<crate::approval::PendingHumanApprovalPage, RuntimeError> {
         let page = self
             .inner
             .store
-            .read_pending_approval_page(cursor, limit)
+            .read_filtered_pending_approval_page(cursor, limit, human_only)
             .await?;
         let mut approvals = Vec::with_capacity(page.records.len());
         for record in page.records {
@@ -1509,6 +1518,7 @@ impl MorphzRuntime {
             .approval_lease_offer(&record, &job, &action, &requested)
             .await;
         Ok(PendingHumanApproval {
+            status: record.status,
             request: crate::approval::ApprovalRequest {
                 approval_id: record.id,
                 context_id: job.context_id,
@@ -1540,6 +1550,9 @@ impl MorphzRuntime {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("Approval request '{approval_id}' does not exist"))?;
+        if current.status == crate::memory::ApprovalStatus::PendingAuto {
+            return Err("Automatic review has not requested a human decision".into());
+        }
         let resolution = match &decision {
             ApprovalDecision::AllowOnce {
                 rationale,
@@ -1571,6 +1584,25 @@ impl MorphzRuntime {
                     );
                 }
                 let mut risk_tags = risk_tags.clone();
+                if current.status.is_pending() {
+                    let action: crate::approval::ApprovalAction =
+                        serde_json::from_value(current.action.clone())
+                            .map_err(|e| e.to_string())?;
+                    if action.scope_for_request(&job.request) == ApprovalScope::Once {
+                        return Err("This action only supports a one-time decision".into());
+                    }
+                    if action.navigation_app().is_some() {
+                        let scope = crate::approval::capability_lease_scope(
+                            &risk_tags,
+                            CapabilityLeaseScope::Thread,
+                        );
+                        if scope != CapabilityLeaseScope::Thread {
+                            return Err(
+                                "Window access requires an offered task-scoped grant".into()
+                            );
+                        }
+                    }
+                }
                 let duration = if current.status.is_pending() {
                     let duration = self
                         .inner
@@ -1686,6 +1718,17 @@ impl MorphzRuntime {
         scope: CapabilityLeaseScope,
         rationale: String,
     ) -> Result<(), String> {
+        self.allow_scoped_approval(approval_id, scope, rationale, false)
+            .await
+    }
+
+    pub(crate) async fn allow_scoped_approval(
+        &self,
+        approval_id: &str,
+        scope: CapabilityLeaseScope,
+        rationale: String,
+        app_interaction: bool,
+    ) -> Result<(), String> {
         let approval = self
             .inner
             .store
@@ -1695,6 +1738,11 @@ impl MorphzRuntime {
             .ok_or_else(|| format!("Approval request '{approval_id}' does not exist"))?;
         let scope_tag = capability_lease_scope_risk_tag(scope);
         let exact_scope_replay = approval.status == crate::memory::ApprovalStatus::Allowed
+            && approval
+                .risk_tags
+                .iter()
+                .any(|tag| tag == crate::approval::APP_INTERACTION_TAG)
+                == app_interaction
             && approval.risk_tags.iter().any(|tag| tag == scope_tag);
         if !approval.status.is_pending() && !exact_scope_replay {
             return Err(format!(
@@ -1710,6 +1758,16 @@ impl MorphzRuntime {
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("Approval '{}' is not pending", approval.id))?;
+            if app_interaction
+                && (scope != CapabilityLeaseScope::Thread
+                    || !pending
+                        .request
+                        .lease_offer
+                        .as_ref()
+                        .is_some_and(|offer| offer.offers_app_interaction()))
+            {
+                return Err("This request does not offer app interaction for this task".into());
+            }
             if pending.request.lease_offer.is_none() {
                 return Err(format!(
                     "Approval '{}' has no reusable capability boundary",
@@ -1739,11 +1797,15 @@ impl MorphzRuntime {
                 }
             }
         }
+        let mut risk_tags = vec!["human-approved".to_string(), scope_tag.to_string()];
+        if app_interaction {
+            risk_tags.push(crate::approval::APP_INTERACTION_TAG.into());
+        }
         self.decide_approval(
             approval_id,
             ApprovalDecision::AllowLease {
                 rationale,
-                risk_tags: vec!["human-approved".to_string(), scope_tag.to_string()],
+                risk_tags,
             },
         )
         .await

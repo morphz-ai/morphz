@@ -104,6 +104,7 @@ pub(crate) async fn covering_capability_lease_grant(
     if !services.capability_leases_enabled
         || services.capability_lease_ttl_secs == 0
         || thread.lifecycle != ThreadLifecycle::Open
+        || requirement.requested_scope == crate::approval::ApprovalScope::Once
     {
         return Ok(None);
     }
@@ -140,8 +141,25 @@ pub(crate) async fn covering_capability_lease_grant(
         );
     }
     Ok(leases.into_iter().find_map(|lease| {
+        // Only a newly approved interaction lease covers different operations.
+        // Historic exact-action grants, including observe, remain exact.
+        let app_control = lease.scope == CapabilityLeaseScope::Thread
+            && lease.agent_id == thread.agent_id
+            && lease.session_id == thread.session_id
+            && lease.thread_id == thread.id
+            && requirement.requested.is_empty()
+            && requirement
+                .action
+                .navigation_app()
+                .is_some_and(|(instance, _)| {
+                    lease
+                        .capabilities
+                        .iter()
+                        .any(|c| c.strip_prefix("computer_use:app_interaction:") == Some(instance))
+                });
         if lease.policy_digest != lease_policy_digest
-            || !(reusable_capabilities_cover(&lease.capabilities, &required_capabilities)
+            || !(app_control
+                || reusable_capabilities_cover(&lease.capabilities, &required_capabilities)
                 || lease
                     .capabilities
                     .iter()
@@ -262,7 +280,8 @@ pub(crate) fn build_capability_lease_offer(
         })
         .map(|principal_id| {
             let scope = requirement
-                .requested_scope
+                .action
+                .bounded_scope(requirement.requested_scope)
                 .lease_scope()
                 .expect("lease scope was filtered above");
             let scope_id = match scope {
@@ -282,7 +301,9 @@ pub(crate) fn build_capability_lease_offer(
                 objective_id: objective_scope_id.map(str::to_string),
                 target_id: target_id.to_string(),
                 capability: requirement.action.lease_capability(),
-                capabilities: reusable_capabilities(&requirement.action, &requirement.requested),
+                capabilities: requirement
+                    .action
+                    .offered_capabilities(&requirement.requested),
                 requested: requirement.requested.clone(),
                 policy_digest: lease_policy_digest,
                 duration_secs: services.capability_lease_ttl_secs,
@@ -365,7 +386,19 @@ pub(crate) async fn ensure_approved_capability_lease(
             thread_id: offer.thread_id.clone(),
             scope_id,
             target_id: offer.target_id.clone(),
-            capabilities: offer.effective_capabilities(),
+            capabilities: if offer.offers_app_interaction()
+                && (scope != CapabilityLeaseScope::Thread
+                    || !approval
+                        .risk_tags
+                        .iter()
+                        .any(|t| t == crate::approval::APP_INTERACTION_TAG))
+            {
+                // A legacy client (or a pre-upgrade durable decision) agreed
+                // only to the requested operation. Never widen it on replay.
+                vec![offer.capability.clone()]
+            } else {
+                offer.effective_capabilities()
+            },
             requested: serde_json::to_value(&offer.requested)?,
             policy_digest: offer.policy_digest.clone(),
             issued_by_approval_id: Some(approval.id.clone()),
@@ -459,11 +492,10 @@ pub(crate) fn build_approval_request_event(
     meta: ApprovalRequestEventMeta<'_>,
     approval: &NewApprovalRequest,
 ) -> Event {
-    let approval_scope = meta
-        .request
-        .get("approval_scope")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("thread");
+    let approval_scope =
+        serde_json::from_value::<crate::approval::ApprovalAction>(approval.action.clone())
+            .map(|a| a.scope_for_request(meta.request))
+            .unwrap_or(crate::approval::ApprovalScope::Once);
     let mut payload = serde_json::Map::from_iter([
         ("approval_id".to_string(), json!(approval.id)),
         (
@@ -488,13 +520,7 @@ pub(crate) fn build_approval_request_event(
         ("root_turn_id".to_string(), json!(meta.root_turn_id)),
         ("trigger_event_id".to_string(), json!(meta.trigger_event_id)),
         ("trigger_sequence".to_string(), json!(meta.trigger_sequence)),
-        (
-            "text".to_string(),
-            json!(format!(
-                "Approval request {} is awaiting a decision: {}",
-                approval.id, approval.justification
-            )),
-        ),
+        ("text".to_string(), json!(approval.justification)),
     ]);
     if let Some(principal_id) = meta.initiating_principal_id {
         payload.insert("principal_id".to_string(), json!(principal_id));

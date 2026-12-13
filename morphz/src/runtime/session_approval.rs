@@ -156,14 +156,7 @@ impl MorphzRuntime {
             serde_json::from_value(record.action.clone()).map_err(unavailable)?;
         let requested: CapabilityDelta =
             serde_json::from_value(record.requested.clone()).map_err(unavailable)?;
-        let requested_scope = job
-            .request
-            .get("approval_scope")
-            .cloned()
-            .map(serde_json::from_value::<ApprovalScope>)
-            .transpose()
-            .map_err(unavailable)?
-            .unwrap_or_default();
+        let requested_scope = action.scope_for_request(&job.request);
         let objective_id = job
             .request
             .get(CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY)
@@ -202,10 +195,12 @@ impl MorphzRuntime {
                 {
                     lease_duration_secs = Some(offer.duration_secs);
                     available_scopes.push(ApprovalScope::Thread);
-                    if objective_id.is_some() {
-                        available_scopes.push(ApprovalScope::Objective);
+                    if action.navigation_app().is_none() {
+                        if objective_id.is_some() {
+                            available_scopes.push(ApprovalScope::Objective);
+                        }
+                        available_scopes.push(ApprovalScope::Session);
                     }
-                    available_scopes.push(ApprovalScope::Session);
                 }
             }
         }
@@ -250,15 +245,7 @@ impl MorphzRuntime {
         if ttl == 0 {
             return None;
         }
-        let requested_scope = job
-            .request
-            .get("approval_scope")
-            .cloned()
-            .map(serde_json::from_value::<ApprovalScope>)
-            .transpose()
-            .ok()?
-            .unwrap_or_default();
-        let scope = requested_scope.lease_scope()?;
+        let scope = action.scope_for_request(&job.request).lease_scope()?;
         let principal_id = job.initiating_principal_id.clone()?;
         let thread = self.inner.store.get_thread(&job.thread_id).await.ok()??;
         if thread.lifecycle != ThreadLifecycle::Open {
@@ -293,7 +280,7 @@ impl MorphzRuntime {
                 .map(str::to_string),
             target_id: job.target_id.clone(),
             capability: action.lease_capability(),
-            capabilities: reusable_capabilities(action, requested),
+            capabilities: action.offered_capabilities(requested),
             requested: requested.clone(),
             policy_digest: capability_lease_policy_digest(
                 &self.inner.permissions.policy_digest(),

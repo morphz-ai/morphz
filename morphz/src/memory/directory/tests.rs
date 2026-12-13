@@ -130,6 +130,39 @@ macro_rules! approval_pages {
         sqlx::query("WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<10000) INSERT INTO approval_requests(id,revision,job_id,request_digest,policy_digest,action_json,requested_json,justification,status,risk_tags_json,created_at,updated_at) SELECT 'large-pending-'||CAST(n AS TEXT),1,'large-pending-job-'||CAST(n AS TEXT),'large-pending-digest-'||CAST(n AS TEXT),a.policy_digest,a.action_json,a.requested_json,a.justification,CASE WHEN n%2=0 THEN 'pending_auto' ELSE 'pending_human' END,a.risk_tags_json,'2026-11-02T00:00:00.100Z','2026-11-02T00:00:00.100Z' FROM numbers CROSS JOIN (SELECT * FROM approval_requests WHERE status='pending_human' ORDER BY id LIMIT 1) a").execute(&store.pool).await.unwrap();
         let head=store.read_pending_approval_page(None,7).await.unwrap();assert_eq!(head.records.len(),7);assert!(head.has_more);
 
+        // Seek past the baseline into a tied timestamp with interleaved auto
+        // and human records. Filtering a fetched page would return short pages.
+        let all = store.read_pending_approval_page(None,55).await.unwrap();
+        let mixed = store.read_pending_approval_page(all.next_cursor.as_deref(),14).await.unwrap();
+        assert!(mixed.records.iter().any(|r|r.status==ApprovalStatus::PendingAuto));
+        let human = store.read_filtered_pending_approval_page(None,55,true).await.unwrap();
+        assert_eq!(human.records, all.records);
+        assert!(human.has_more);
+        assert!(store.read_filtered_pending_approval_page(all.next_cursor.as_deref(),7,true).await.is_err());
+        assert!(store.read_pending_approval_page(human.next_cursor.as_deref(),7).await.is_err());
+        let page = store.read_filtered_pending_approval_page(human.next_cursor.as_deref(),7,true).await.unwrap();
+        assert_eq!(page.records.len(),7);
+        assert!(page.records.iter().all(|r|r.status==ApprovalStatus::PendingHuman));
+        assert!(page.has_more);
+
+        let mut scope=crate::memory::approval_page::ExecutionApprovalScope {
+            context_id:"dir-a".into(), session_id:"s-0004".into(),
+            thread_id:Some("approval-page-thread".into()),root_ids:vec!["approval-page-root".into()],
+            human_only:true,
+        };
+        let first=store.read_execution_pending_approval_page(&scope,None,55).await.unwrap();
+        assert!(first.has_more);
+        let second=store.read_execution_pending_approval_page(&scope,first.next_cursor.as_deref(),7).await.unwrap();
+        assert_eq!(second.records,page.records);
+        let third=store.read_execution_pending_approval_page(&scope,second.next_cursor.as_deref(),7).await.unwrap();
+        assert_eq!(third.records.len(),7);
+        assert!(third.records.iter().all(|r|r.status==ApprovalStatus::PendingHuman && r.id>second.records[6].id));
+        scope.human_only=false;
+        assert!(store.read_execution_pending_approval_page(&scope,second.next_cursor.as_deref(),7).await.is_err());
+        let baseline=store.read_execution_pending_approval_page(&scope,None,55).await.unwrap();
+        let ordinary=store.read_execution_pending_approval_page(&scope,baseline.next_cursor.as_deref(),14).await.unwrap();
+        assert_eq!(ordinary.records,mixed.records);
+
     }};
 }
 pub(crate) use approval_pages;
@@ -529,6 +562,17 @@ macro_rules! plan_cases {
                 session_id:"s-0004".into(),context_id:"dir-a".into(),principal_id:"dir-human-a".into(),root_ids:Some(vec![]),scope_ref:Some("catalog-owned".into()),cursor:Some(terminal_key),limit:8,
             }).unwrap()),
             (
+                "human approvals",
+                crate::memory::approval_page::pending_query!($db, None, 7usize, true).unwrap(),
+            ),
+            (
+                "execution human approvals",
+                crate::memory::approval_page::execution_query!($db, &crate::memory::approval_page::ExecutionApprovalScope {
+                    context_id:"dir-a".into(),session_id:"s-0004".into(),
+                    thread_id:Some("approval-page-thread".into()),root_ids:vec![],human_only:true,
+                },None,7usize).unwrap(),
+            ),
+            (
                 "context approvals",
                 crate::memory::approval_page::scoped_query!($db, Some("dir-a"), None, None, 8usize)
                     .unwrap(),
@@ -604,7 +648,7 @@ macro_rules! scalar_authority_heads {
         if !page.has_more {break;}let next=page.next_id.unwrap();assert!(next>after);after=next;
       }if source==S::Objectives{assert_eq!(seen.len(),55);}
     }
-    let scope=crate::memory::approval_page::ExecutionApprovalScope{context_id:"dir-a".into(),session_id:"s-0004".into(),thread_id:Some("approval-page-thread".into()),root_ids:vec![]};
+    let scope=crate::memory::approval_page::ExecutionApprovalScope{context_id:"dir-a".into(),session_id:"s-0004".into(),thread_id:Some("approval-page-thread".into()),root_ids:vec![],human_only:false};
     let first=store.read_execution_pending_approval_page(&scope,None,7).await.unwrap();assert_eq!(first.records.len(),7);assert!(first.has_more);
     let next=store.read_execution_pending_approval_page(&scope,first.next_cursor.as_deref(),7).await.unwrap();assert_eq!(next.records.len(),7);assert!(!next.records.iter().any(|n|first.records.iter().any(|p|p.id==n.id)));
     let mut foreign=scope.clone();foreign.session_id="s-0003".into();assert!(store.read_execution_pending_approval_page(&foreign,first.next_cursor.as_deref(),7).await.is_err());

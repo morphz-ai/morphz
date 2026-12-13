@@ -1053,6 +1053,12 @@ async fn automatic_approval_failure_is_durably_escalated_once_for_human_review()
         escalated.event.as_ref().map(|event| event.topic.as_str()),
         Some("runtime/approval_escalated")
     );
+    let event = escalated.event.as_ref().unwrap();
+    assert_eq!(
+        event.payload["root_turn_id"],
+        "job-root-approval-auto-escalation"
+    );
+    assert_eq!(event.payload["status"], "pending_human");
 
     let replay = store
         .commit_approval_escalation_to_human(&pending.id, pending.revision, "different retry")
@@ -1062,6 +1068,10 @@ async fn automatic_approval_failure_is_durably_escalated_once_for_human_review()
         replay.mutation,
         ApprovalMutation::Existing(existing) if existing == record
     ));
+    assert!(!replay.event_created);
+    let replayed = replay.event.unwrap();
+    assert_eq!(replayed.timestamp, event.timestamp);
+    assert_eq!(replayed.payload, event.payload);
     let events = store
         .query(QueryFilter {
             event_id: Some(format!("approval_escalated_{}_pending_human", pending.id)),

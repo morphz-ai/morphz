@@ -245,7 +245,11 @@ pub fn approval_decision_event(approval: &ApprovalRecord, job: &ExecutionJobReco
 /// Immutable audit projection for the non-terminal authority hand-off from
 /// the automatic reviewer to a human. The Approval identity remains stable;
 /// only its fenced pending state and diagnostic reason advance.
-pub fn approval_escalation_event(approval: &ApprovalRecord, job: &ExecutionJobRecord) -> Event {
+pub fn approval_escalation_event(
+    approval: &ApprovalRecord,
+    job: &ExecutionJobRecord,
+    root_turn_id: &str,
+) -> Event {
     let mut event = Event::new(
         format!("approval_escalated_{}_pending_human", approval.id),
         "System-ApprovalAuthority".to_string(),
@@ -254,6 +258,7 @@ pub fn approval_escalation_event(approval: &ApprovalRecord, job: &ExecutionJobRe
         serde_json::Map::from_iter([
             ("context_id".to_string(), serde_json::json!(job.context_id)),
             ("session_id".to_string(), serde_json::json!(job.session_id)),
+            ("root_turn_id".to_string(), serde_json::json!(root_turn_id)),
             ("correlation_id".to_string(), serde_json::json!(approval.id)),
             ("approval_id".to_string(), serde_json::json!(approval.id)),
             ("job_id".to_string(), serde_json::json!(approval.job_id)),

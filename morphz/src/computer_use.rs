@@ -83,6 +83,37 @@ pub(crate) struct Work {
 
 tokio::task_local! {
     static EDGE_WORK: Work;
+    // Preflight runs before a Job exists. This key can only select the
+    // human-readable name from observations made by the same owner.
+    static APPROVAL_OWNER: Owner;
+}
+
+pub(crate) fn describe_local_approval<T>(
+    thread: &crate::memory::ThreadRecord,
+    target: &str,
+    f: impl FnOnce() -> T,
+) -> T {
+    let Some(principal) = thread.initiating_principal_id.clone() else {
+        return f();
+    };
+    APPROVAL_OWNER.sync_scope(
+        Owner {
+            principal,
+            agent: thread.agent_id.clone(),
+            context: thread.context_id.clone(),
+            session: thread.session_id.clone(),
+            thread: thread.id.clone(),
+            target: target.to_owned(),
+        },
+        f,
+    )
+}
+
+pub(crate) fn describe_edge_approval<T>(command: &EdgeCommandRecord, f: impl FnOnce() -> T) -> T {
+    match edge_work(command) {
+        Ok(work) => APPROVAL_OWNER.sync_scope(work.owner, f),
+        Err(_) => f(),
+    }
 }
 
 impl Work {
@@ -133,9 +164,9 @@ impl Work {
     }
 }
 
-pub(crate) async fn execute_edge(tool: &dyn Tool, command: &EdgeCommandRecord) -> Result<String> {
+fn edge_work(command: &EdgeCommandRecord) -> Result<Work> {
     let scope = crate::execution_target::edge_execution_scope_from_route(&command.route)?;
-    let work = Work {
+    Ok(Work {
         job: command.job_id.clone(),
         owner: Owner {
             principal: scope.principal_id,
@@ -145,9 +176,12 @@ pub(crate) async fn execute_edge(tool: &dyn Tool, command: &EdgeCommandRecord) -
             thread: scope.thread_id,
             target: command.target_id.clone(),
         },
-    };
+    })
+}
+
+pub(crate) async fn execute_edge(tool: &dyn Tool, command: &EdgeCommandRecord) -> Result<String> {
     EDGE_WORK
-        .scope(work, tool.execute(&command.arguments))
+        .scope(edge_work(command)?, tool.execute(&command.arguments))
         .await
 }
 
@@ -159,7 +193,7 @@ fn digits(s: &str, delimiter: char, max: usize) -> bool {
             !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && n.parse::<u64>().is_ok()
         })
 }
-fn window_key(s: &str) -> bool {
+pub(crate) fn window_key(s: &str) -> bool {
     digits(s, '-', 4) && s.split('-').count() == 4 && !s.starts_with('0')
 }
 
@@ -194,6 +228,8 @@ pub(crate) fn viewer_capability(window: &str) -> &'static str {
 #[derive(Debug, Deserialize)]
 struct Args {
     action: String,
+    #[serde(default)]
+    access: Option<String>,
     #[serde(default)]
     window: Option<String>,
     #[serde(default)]
@@ -246,7 +282,9 @@ impl Args {
                 _ => "window required",
             })
         };
-        if (a.action != "windows" && a.after.is_some())
+        if a.access.as_deref().is_some_and(|access| {
+            a.action != "observe" || a.cursor.is_some() || access != "control"
+        }) || (a.action != "windows" && a.after.is_some())
             || (a.action != "observe" && a.cursor.is_some())
             || (a.action != "launch" && a.bundle_id.is_some())
             || (matches!(
@@ -297,6 +335,7 @@ impl Args {
             Action::Windows(_) => "list_windows".to_string(),
             Action::Launch(id) => format!("launch:{id}"),
             Action::Displays => "displays".to_string(),
+            Action::Observe(win, _) if self.access.is_some() => format!("observe_control:{win}"),
             Action::Observe(win, _) => format!("observe:{win}"),
             Action::Input(win, _, Input::Shortcut { key, modifiers }) => {
                 let mut names = modifiers
@@ -312,7 +351,46 @@ impl Args {
             }
             Action::Input(win, _, _) => format!("{}:{win}", self.action),
         };
-        let why = format!("computer_use {operation} — {}", self.justification);
+        let label = match self.action.as_str() {
+            "windows" => "查看可用窗口",
+            "displays" => "查看显示器布局",
+            "launch" => "打开应用",
+            "observe" if self.access.is_some() => "查看窗口并请求操作应用",
+            "observe" => "查看窗口",
+            "press" => "按下控件",
+            "show_menu" => "显示菜单",
+            "set_value" => "修改控件内容",
+            "read_text" => "读取文字",
+            "replace_text" => "替换文字",
+            "set_scroll" | "scroll" | "horizontal_scroll" => "滚动页面",
+            "click" => "点击",
+            "double_click" => "双击",
+            "right_click" => "右键点击",
+            "long_press" => "长按",
+            "hover" => "悬停",
+            "drag" => "拖动",
+            "type" => "输入文字",
+            "key" => "按键",
+            "shortcut" => "使用快捷键",
+            "focus" => "将窗口切到前台",
+            "move_window" => "移动窗口",
+            "resize_window" => "调整窗口大小",
+            "minimize" => "最小化窗口",
+            "zoom" => "缩放窗口",
+            "menu_pick" | "menu_item" => "选择菜单项",
+            "clipboard_read" => "读取剪贴板",
+            "clipboard_write" => "写入剪贴板",
+            _ => "操作电脑",
+        };
+        let mut why = label.to_string();
+        let mut reason = self.justification.trim().to_string();
+        if let Some(window) = &self.window {
+            reason = reason.replace(window, "当前窗口");
+        }
+        if !reason.is_empty() {
+            why.push_str(" — ");
+            why.push_str(&reason);
+        }
         Some((
             ApprovalAction::ToolOperation {
                 tool: TOOL.into(),
@@ -341,9 +419,10 @@ impl Tool for ComputerTool {
             description:concat!(
                 "Use a Mac execution node. status checks permissions. windows lists visible windows (after to continue); displays lists display bounds. ",
                 "launch an installed app by bundle_id without forcing focus. observe(window, cursor?) returns an image and controls. ",
+                "For explicitly delegated multi-step interaction, use access=control on the first observe of the application, with a clear justification. It can offer one task-scoped approval for navigation across this app's windows. Omit access for read-only observation, paging or later frames. Never include window IDs in justification. ",
                 "Prefer background operations by element path: press, show_menu, set_scroll (position 0..1), set_value (whole field). Avoid focusing or using the clipboard. ",
                 "For text editors read_text(element,offset=0,limit=2048) returns a live range in UTF-16 units. Only read what you need. Use next on the same frame. replace_text(element,offset,old_text,text) replaces an exact nonempty range without typing. Recheck any changed text. ",
-                "focus only on explicit need. move_window (left,top), resize_window (width,height) use global points. ",
+                "focus only on explicit need. If foreground_required prevented delivery after approval, observe the intended window and check for user control. If still authorized, focus it, observe again and re-evaluate the action on the new frame. Never replay stale input. move_window (left,top), resize_window (width,height) use global points. ",
                 "Foreground pointer x,y and drag end_x,end_y are window fractions in [0,1). Scroll delta in pixels. After right_click observe again; use menu_item with the observed index for visible menus (menu_next resumes via observe cursor menu.N), or menu_pick by exact application menu_path titles. ",
                 "type up to 256 UTF-16 units. shortcut takes a physical key (lowercase US layout, f1-f12 or navigation) and modifiers. ",
                 "cut/copy/paste use the node clipboard. clipboard_read returns plain text; continue with next offset and revision. clipboard_write replaces its contents. Only use clipboard when needed. ",
@@ -351,6 +430,7 @@ impl Tool for ComputerTool {
             ).into(),
             parameters:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
                 "action":{"type":"string","enum":ACTIONS},
+                "access":{"type":"string","enum":["control"],"description":"Only on the initial observe when the user asked to operate the application."},
                 "window":{"type":"string","description":"Required for observe, release and all window inputs. Keep the same window ID across handback."},"frame":{"type":"string"},"element":{"type":"string"},
                 "after":{"type":"string"},"cursor":{"type":"string"},"text":{"type":"string"},
                 "bundle_id":{"type":"string"},
@@ -374,16 +454,25 @@ impl Tool for ComputerTool {
 
     fn approval_requirement(&self, arguments: &str) -> Result<Option<ApprovalRequirement>> {
         let (args, act) = Args::parse(arguments)?;
-        let Some((action, why)) = args.approval(&act) else {
+        let Some((action, mut why)) = args.approval(&act) else {
             return Ok(None);
         };
+        if let Some(name) = args
+            .window
+            .as_deref()
+            .and_then(|window| self.manager.known_app(window))
+        {
+            let end = why.find(" — ").unwrap_or(why.len());
+            why.insert_str(end, &format!(" · {name}"));
+        }
+        let scope = action.bounded_scope(args.approval_scope);
         let mut need = self.permissions.approval_requirement_for_delta(
             action,
             CapabilityDelta::default(),
             why,
         )?;
         if let Some(requirement) = &mut need {
-            requirement.requested_scope = args.approval_scope;
+            requirement.requested_scope = scope;
         }
         Ok(need)
     }

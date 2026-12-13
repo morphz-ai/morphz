@@ -353,6 +353,37 @@ async fn mutation_failure(
     })
 }
 
+async fn escalation_event_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    approval: &ApprovalRecord,
+    replay: bool,
+) -> Result<Event, StoreError> {
+    let row = sqlx::query(
+        "SELECT j.*, a.root_turn_id AS approval_root FROM execution_jobs j \
+         JOIN thread_activations a ON a.id = j.activation_id \
+           AND a.context_id = j.context_id AND a.session_id = j.session_id \
+         WHERE j.id = $1",
+    )
+    .bind(&approval.job_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let job = execution_job_from_row(&row)?;
+    let mut event = approval_escalation_event(approval, &job, row.try_get("approval_root")?);
+    // Exact retries must compare against the immutable projection originally
+    // committed. A missing audit event is repaired with the full route.
+    if replay
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE id = $1 AND root_turn_id IS NULL)",
+        )
+        .bind(&event.id)
+        .fetch_one(&mut **tx)
+        .await?
+    {
+        event.payload.remove("root_turn_id");
+    }
+    Ok(event)
+}
+
 #[async_trait::async_trait]
 impl ApprovalStore for PostgresStore {
     async fn get_principal_approval(
@@ -490,25 +521,27 @@ impl ApprovalStore for PostgresStore {
             .transpose()
     }
 
-    async fn read_pending_approval_page(
+    async fn read_filtered_pending_approval_page(
         &self,
         cursor: Option<&str>,
         limit: usize,
+        human_only: bool,
     ) -> Result<crate::memory::PendingApprovalRecordsPage, Box<dyn std::error::Error + Send + Sync>>
     {
         let limit = limit.clamp(1, 200);
-        let mut query = crate::memory::approval_page::pending_query!(Postgres, cursor, limit)?;
+        let mut query =
+            crate::memory::approval_page::pending_query!(Postgres, cursor, limit, human_only)?;
         let mut rows = query.build().fetch_all(&self.pool).await?;
         let has_more = rows.len() > limit;
         rows.truncate(limit);
         let next_cursor = has_more
             .then(|| {
                 rows.last().map(|row| {
-                    crate::memory::directory::DirectoryCursor {
+                    let cursor = crate::memory::directory::DirectoryCursor {
                         sort_at: row.get("created_at"),
                         id: row.get("id"),
-                    }
-                    .encode()
+                    };
+                    crate::memory::approval_page::pending_cursor(cursor.encode(), human_only)
                 })
             })
             .flatten();
@@ -667,8 +700,7 @@ impl ApprovalStore for PostgresStore {
         };
         let current = approval_from_row(&row)?;
         if current.status == ApprovalStatus::PendingHuman {
-            let job = approval_job_in_tx(&mut tx, &current).await?;
-            let event = approval_escalation_event(&current, &job);
+            let event = escalation_event_in_tx(&mut tx, &current, true).await?;
             let created = append_event_in_tx(&mut tx, &event).await?;
             tx.commit().await?;
             return Ok(audit(
@@ -731,8 +763,7 @@ impl ApprovalStore for PostgresStore {
             .fetch_one(&mut *tx)
             .await?;
         let updated = approval_from_row(&row)?;
-        let job = approval_job_in_tx(&mut tx, &updated).await?;
-        let event = approval_escalation_event(&updated, &job);
+        let event = escalation_event_in_tx(&mut tx, &updated, false).await?;
         let created = append_event_in_tx(&mut tx, &event).await?;
         tx.commit().await?;
         Ok(audit(

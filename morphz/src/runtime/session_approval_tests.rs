@@ -1,4 +1,6 @@
 use super::*;
+#[path = "computer_approval_flow_tests.rs"]
+mod computer_approval_flow;
 use crate::approval_authority::stable_approval_identity;
 use crate::llm::{Message, Response, ToolDefinition};
 use crate::memory::{
@@ -72,6 +74,16 @@ async fn seed(
     status: ApprovalStatus,
     scope: ApprovalScope,
 ) -> (ExecutionJobRecord, ApprovalRecord) {
+    seed_operation(runtime, suffix, status, scope, None).await
+}
+
+async fn seed_operation(
+    runtime: &MorphzRuntime,
+    suffix: &str,
+    status: ApprovalStatus,
+    scope: ApprovalScope,
+    computer_action: Option<&str>,
+) -> (ExecutionJobRecord, ApprovalRecord) {
     let session_id = format!("session-{suffix}");
     runtime
         .create_session_for_principal(
@@ -125,6 +137,26 @@ async fn seed(
         })
         .await
         .unwrap();
+    let (tool, request, action, requested, justification) = match computer_action {
+        Some(verb) => (
+            "computer_use",
+            json!({"action": verb, "window": "52-400-123-456", "approval_scope": scope}),
+            json!(ApprovalAction::ToolOperation {
+                tool: "computer_use".into(),
+                operation: format!("{verb}:52-400-123-456"),
+                target: None,
+            }),
+            json!(CapabilityDelta::default()),
+            "Inspect the selected application",
+        ),
+        None => (
+            "exec",
+            json!({"command":"printf test", "approval_scope": scope}),
+            json!({"kind":"shell", "command":"printf test", "cwd":"/workspace"}),
+            json!({"network":false, "write_roots":["/new-project"], "read_roots":[], "secret_env":[]}),
+            "Write the requested project",
+        ),
+    };
     let job = NewExecutionJob {
         id: format!("job-{suffix}"),
         activation_id,
@@ -135,14 +167,11 @@ async fn seed(
         initiating_principal_id: Some("alice".into()),
         target_id: crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.into(),
         tool_call_id: format!("call-{suffix}"),
-        tool_name: "exec".into(),
-        request: json!({"command":"printf test", "approval_scope": scope}),
+        tool_name: tool.into(),
+        request,
         retry_safety: ExecutionRetrySafety::AtMostOnce,
         requires_approval: true,
     };
-    let action = json!({"kind":"shell", "command":"printf test", "cwd":"/workspace"});
-    let requested =
-        json!({"network":false, "write_roots":["/new-project"], "read_roots":[], "secret_env":[]});
     let identity = stable_approval_identity(&job.id, &action, &requested, "policy-test").unwrap();
     let approval = NewApprovalRequest {
         id: identity.approval_id,
@@ -151,7 +180,7 @@ async fn seed(
         policy_digest: identity.policy_digest,
         action,
         requested,
-        justification: "Write the requested project".into(),
+        justification: justification.into(),
         pending_status: status,
     };
     let event = Event::new(format!("request-{suffix}"), "test".into(), "approval_requested".into(), "runtime/approval_requested".into(), json!({
@@ -548,6 +577,251 @@ async fn conformance(runtime: &MorphzRuntime, sdk: &MorphzSdk) {
             .mutation,
         ApprovalMutation::Rejected { .. } | ApprovalMutation::Conflict { .. }
     ));
+}
+
+#[tokio::test]
+async fn computer_use_sqlite_app_interaction_requires_explicit_thread_approval() {
+    use crate::approval::{stable_capability_lease_id, APP_INTERACTION_TAG};
+    use crate::orchestrator::orchestrator::{
+        covering_capability_lease_grant, ensure_approved_capability_lease,
+    };
+
+    let db = crate::test_sqlite::TempSqliteDb::new().unwrap();
+    let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+    let (runtime, sdk) = fixture(store.clone()).await;
+    let services = DurableApprovalServices::new(
+        runtime.inner.permissions.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        runtime.inner.human_approval_hub.clone(),
+        true,
+        runtime
+            .inner
+            .config
+            .edge_execution
+            .capability_leases_enabled,
+        runtime
+            .inner
+            .config
+            .edge_execution
+            .capability_lease_ttl
+            .as_secs(),
+    );
+    for (suffix, group) in [("app", true), ("exact", false)] {
+        let (job, approval) = seed_operation(
+            &runtime,
+            suffix,
+            ApprovalStatus::PendingHuman,
+            ApprovalScope::Session,
+            Some("focus"),
+        )
+        .await;
+        let id = &approval.id;
+        let view = sdk
+            .session_approval("alice", &job.session_id, id)
+            .await
+            .unwrap();
+        assert_eq!(view.requested_scope, ApprovalScope::Thread);
+        assert_eq!(
+            view.available_scopes,
+            [ApprovalScope::Once, ApprovalScope::Thread]
+        );
+        let pending = runtime
+            .get_pending_human_approval(id)
+            .await
+            .unwrap()
+            .unwrap();
+        let offer = pending.request.lease_offer.unwrap();
+        assert_eq!(offer.scope, CapabilityLeaseScope::Thread);
+        assert_eq!(offer.scope_id, job.thread_id);
+        assert_eq!(
+            offer.capabilities,
+            ["computer_use:app_interaction:400-123-456"]
+        );
+        assert_eq!(offer.capability, "computer_use:focus:52-400-123-456");
+        assert!(runtime
+            .allow_scoped_approval(id, CapabilityLeaseScope::Session, "invalid".into(), group)
+            .await
+            .is_err());
+        assert_eq!(
+            sdk.decide_session_approval(
+                &principal("alice"),
+                &job.session_id,
+                id,
+                SessionApprovalCommand {
+                    expected_revision: approval.revision,
+                    decision: SessionApprovalChoice::AllowSession,
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+            SdkErrorCode::Conflict
+        );
+        let scope = CapabilityLeaseScope::Thread;
+        for _ in 0..2 {
+            if group {
+                runtime
+                    .allow_scoped_approval(id, scope, "allow".into(), true)
+                    .await
+                    .unwrap();
+            } else {
+                runtime
+                    .allow_approval_capability_scope(id, scope, "allow".into())
+                    .await
+                    .unwrap();
+            }
+        }
+        assert!(runtime
+            .allow_scoped_approval(id, scope, "allow".into(), !group)
+            .await
+            .is_err());
+        let record = store.get_approval(id).await.unwrap().unwrap();
+        assert_eq!(record.status, ApprovalStatus::Allowed);
+        assert_eq!(record.revision, approval.revision + 1);
+        assert_eq!(
+            record
+                .risk_tags
+                .iter()
+                .any(|tag| tag == APP_INTERACTION_TAG),
+            group
+        );
+        // Exercise the durable recovery path too. Rebuilding the offer must
+        // never widen an older allow_thread decision to other operations.
+        for _ in 0..2 {
+            ensure_approved_capability_lease(&services, &record, Some(&offer), None)
+                .await
+                .unwrap();
+        }
+        let lease = runtime
+            .inner
+            .store
+            .get_capability_lease(&stable_capability_lease_id(id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.scope, scope);
+        assert_eq!(lease.scope_id, job.thread_id);
+        assert_eq!(
+            lease.capabilities,
+            if group {
+                offer.capabilities
+            } else {
+                vec![offer.capability]
+            }
+        );
+        let thread = runtime
+            .inner
+            .store
+            .get_thread(&job.thread_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let target = runtime
+            .inner
+            .store
+            .get_execution_target(&job.target_id)
+            .await
+            .unwrap()
+            .unwrap();
+        for (operation, owner, covered) in [
+            ("focus:52-400-123-456", "alice", true),
+            ("click:53-400-123-456", "alice", group),
+            ("observe:53-400-123-456", "alice", group),
+            ("click:53-400-123-457", "alice", false),
+            ("click:53-401-123-456", "alice", false),
+            ("click:53-400-123-456", "bob", false),
+            ("type:52-400-123-456", "alice", false),
+        ] {
+            let requirement = ApprovalRequirement {
+                action: ApprovalAction::ToolOperation {
+                    tool: "computer_use".into(),
+                    operation: operation.into(),
+                    target: None,
+                },
+                requested: CapabilityDelta::default(),
+                requested_scope: ApprovalScope::Thread,
+                justification: "test".into(),
+            };
+            let grant = covering_capability_lease_grant(
+                &services,
+                &requirement,
+                owner,
+                &thread,
+                None,
+                &target,
+            )
+            .await
+            .unwrap();
+            assert_eq!(grant.is_some(), covered, "{suffix} {operation} {owner}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn computer_use_sqlite_auto_once_and_observe_cannot_grant_app_interaction() {
+    use crate::approval::APP_INTERACTION_TAG;
+    let db = crate::test_sqlite::TempSqliteDb::new().unwrap();
+    let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+    let (runtime, _) = fixture(store.clone()).await;
+    for (suffix, status, scope, verb) in [
+        (
+            "auto-focus",
+            ApprovalStatus::PendingAuto,
+            ApprovalScope::Thread,
+            "focus",
+        ),
+        (
+            "once-focus",
+            ApprovalStatus::PendingHuman,
+            ApprovalScope::Once,
+            "focus",
+        ),
+        (
+            "read",
+            ApprovalStatus::PendingHuman,
+            ApprovalScope::Thread,
+            "observe",
+        ),
+    ] {
+        let (_, approval) = seed_operation(&runtime, suffix, status, scope, Some(verb)).await;
+        let id = &approval.id;
+        assert!(runtime
+            .allow_scoped_approval(id, CapabilityLeaseScope::Thread, "invalid".into(), true)
+            .await
+            .is_err());
+        if scope == ApprovalScope::Once {
+            assert!(runtime
+                .allow_approval_capability_scope(id, CapabilityLeaseScope::Thread, "invalid".into())
+                .await
+                .is_err());
+        }
+        let once = || ApprovalDecision::AllowOnce {
+            rationale: "one operation".into(),
+            risk_tags: vec![
+                APP_INTERACTION_TAG.into(),
+                CAPABILITY_LEASE_APPROVED_RISK_TAG.into(),
+            ],
+        };
+        if status == ApprovalStatus::PendingAuto {
+            assert!(runtime.decide_approval(id, once()).await.is_err());
+            let record = store.get_approval(id).await.unwrap().unwrap();
+            assert_eq!(record.revision, approval.revision);
+            assert_eq!(record.status, ApprovalStatus::PendingAuto);
+            continue;
+        }
+        runtime.decide_approval(id, once()).await.unwrap();
+        runtime.decide_approval(id, once()).await.unwrap();
+        let record = store.get_approval(id).await.unwrap().unwrap();
+        assert_eq!(record.status, ApprovalStatus::Allowed);
+        assert_eq!(record.revision, approval.revision + 1);
+        assert!(record.risk_tags.is_empty());
+        assert!(runtime
+            .allow_scoped_approval(id, CapabilityLeaseScope::Thread, "upgrade".into(), true)
+            .await
+            .is_err());
+    }
 }
 
 #[tokio::test]

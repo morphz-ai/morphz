@@ -932,6 +932,10 @@ impl PermissionBroker {
         {
             *risk_tags =
                 bind_capability_lease_scope_risk_tags(std::mem::take(risk_tags), offer.scope);
+            risk_tags.retain(|tag| tag != crate::approval::APP_INTERACTION_TAG);
+            if offer.offers_app_interaction() {
+                risk_tags.push(crate::approval::APP_INTERACTION_TAG.into());
+            }
         }
         Ok(decision)
     }

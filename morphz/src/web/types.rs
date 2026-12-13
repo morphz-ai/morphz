@@ -368,6 +368,8 @@ pub(crate) struct RetryDialogueTurnRequest {
 pub(super) struct DecideApprovalRequest {
     pub(super) decision: crate::runtime::SessionApprovalChoice,
     pub(super) rationale: Option<String>,
+    #[serde(default)]
+    pub(super) app_interaction: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -860,6 +862,8 @@ pub(super) struct SecretCatalogHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 pub(super) struct PendingApprovalQuery {
+    #[serde(default)]
+    pub(super) human_only: bool,
     pub(super) context_id: Option<String>,
     pub(super) session_id: Option<String>,
     pub(super) thread_id: Option<String>,

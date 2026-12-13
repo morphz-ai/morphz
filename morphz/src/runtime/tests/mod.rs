@@ -10,6 +10,7 @@ pub(in crate::runtime::tests) use crate::test_sqlite::TempSqliteDb;
 pub(in crate::runtime::tests) use tempfile::NamedTempFile;
 
 mod approvals_and_delivery;
+mod computer_approval;
 mod core_and_ingress;
 mod economics;
 mod objectives_and_streaming;

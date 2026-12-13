@@ -6,6 +6,70 @@ mod preview;
 
 const WINDOW: &str = "811-41-678-8";
 
+#[tokio::test]
+async fn computer_use_explicit_control_has_an_app_label_and_respects_request_policy() {
+    use crate::permission::CURRENT_REQUEST_PERMISSION_MODE;
+    let mut computer = tool(PermissionMode::RequestApproval);
+    computer.manager = Arc::new(Computer::testing(|input| {
+        assert_eq!(input["action"], "windows");
+        Ok(json!({"windows":[{"app":"预览","window":WINDOW}]}))
+    }));
+    let work = owner();
+    computer
+        .manager
+        .agent(work.clone(), Action::Windows(None))
+        .await
+        .unwrap();
+    let request = json!({
+        "action":"observe", "access":"control", "window":WINDOW,
+        "justification":format!("检查 {WINDOW} 的第二页"), "approval_scope":"session"
+    })
+    .to_string();
+    let check = || computer.approval_requirement(&request).unwrap();
+    let need = APPROVAL_OWNER
+        .sync_scope(work.owner.clone(), check)
+        .unwrap();
+    assert_eq!(need.requested_scope, ApprovalScope::Thread);
+    assert!(need.justification.contains("预览"));
+    assert!(!need.justification.contains(WINDOW));
+    assert!(need.justification.contains("第二页"));
+    assert_eq!(
+        need.action.offered_capabilities(&need.requested),
+        ["computer_use:app_interaction:41-678-8"]
+    );
+    let mut another = work.owner.clone();
+    another.thread.push_str("-other");
+    assert!(!APPROVAL_OWNER
+        .sync_scope(another, check)
+        .unwrap()
+        .justification
+        .contains("预览"));
+    CURRENT_REQUEST_PERMISSION_MODE.sync_scope(
+        (work.owner.session.clone(), Some(PermissionMode::FullAccess)),
+        || {
+            assert!(check().is_none());
+            for args in [
+                json!({"action":"windows"}),
+                json!({"action":"focus","window":WINDOW,"frame":"a".repeat(32)}),
+                json!({"action":"click","window":WINDOW,"frame":"b".repeat(32),"x":0.3,"y":0.3}),
+            ] {
+                assert!(computer
+                    .approval_requirement(&args.to_string())
+                    .unwrap()
+                    .is_none());
+            }
+        },
+    );
+    assert!(check().is_some());
+    for invalid in [
+        json!({"action":"observe","access":"always","window":WINDOW}),
+        json!({"action":"observe","access":"control","window":WINDOW,"cursor":"1"}),
+        json!({"action":"windows","access":"control"}),
+    ] {
+        assert!(Args::parse(&invalid.to_string()).is_err());
+    }
+}
+
 #[test]
 fn release_targets_the_observed_window_without_an_input_frame() {
     let definition = tool(PermissionMode::RequestApproval).definition();

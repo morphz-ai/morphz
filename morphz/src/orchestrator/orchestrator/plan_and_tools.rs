@@ -1391,7 +1391,12 @@ impl Orchestrator {
             )?;
             Ok(merge_artifact_transfer_requirements(local, remote))
         } else if target.kind == crate::memory::ExecutionTargetKind::InProcessLocal {
-            tool.approval_requirement(&invocation.tool_arguments)
+            let check = || tool.approval_requirement(&invocation.tool_arguments);
+            if tool.name() == crate::computer_use::TOOL {
+                crate::computer_use::describe_local_approval(&thread, &target.id, check)
+            } else {
+                check()
+            }
         } else if target.kind == crate::memory::ExecutionTargetKind::EdgeNode {
             crate::execution_target::edge_node_preflight_approval_requirement(
                 &target,

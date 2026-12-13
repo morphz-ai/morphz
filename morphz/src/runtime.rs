@@ -2,7 +2,7 @@
 pub(in crate::runtime) use crate::approval::ApprovalRequest;
 pub(in crate::runtime) use crate::approval::{
     approved_capability_lease_duration, bind_capability_lease_duration,
-    capability_lease_policy_digest, capability_lease_scope_risk_tag, reusable_capabilities,
+    capability_lease_policy_digest, capability_lease_scope_risk_tag,
     without_capability_lease_authority, AiAutoReviewProvider, ApprovalDecision, ApprovalProvider,
     ApprovalScope, CapabilityLeaseOffer, HumanApprovalHub, HumanApprovalProvider,
     PendingHumanApproval, CAPABILITY_LEASE_APPROVED_RISK_TAG,

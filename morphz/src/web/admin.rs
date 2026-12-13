@@ -174,6 +174,7 @@ pub(super) async fn handle_list_approvals(
             session_id,
             thread_id: query.thread_id,
             root_ids,
+            human_only: query.human_only,
         };
         if let Err(error) = scope.cursor(query.cursor.as_deref()) {
             return error_response(StatusCode::BAD_REQUEST, error.to_string());
@@ -191,12 +192,18 @@ pub(super) async fn handle_list_approvals(
             Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
         };
     }
-    if let Err(error) = crate::memory::approval_page::key(query.cursor.as_deref()) {
+    if let Err(error) =
+        crate::memory::approval_page::pending_key(query.cursor.as_deref(), query.human_only)
+    {
         return error_response(StatusCode::BAD_REQUEST, error.to_string());
     }
     match state
         .runtime
-        .pending_approvals_page(query.cursor.as_deref(), query.limit.unwrap_or(50))
+        .admin_pending_approvals_page(
+            query.cursor.as_deref(),
+            query.limit.unwrap_or(50),
+            query.human_only,
+        )
         .await
     {
         Ok(page) => Json(json!(page)).into_response(),
@@ -246,10 +253,18 @@ pub(super) async fn handle_decide_approval(
         crate::runtime::SessionApprovalChoice::AllowOnce
         | crate::runtime::SessionApprovalChoice::Deny => None,
     };
+    if request.app_interaction
+        && reusable_scope != Some(crate::memory::CapabilityLeaseScope::Thread)
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "App interaction requires a task grant",
+        );
+    }
     if let Some(scope) = reusable_scope {
         return match state
             .runtime
-            .allow_approval_capability_scope(&approval_id, scope, rationale)
+            .allow_scoped_approval(&approval_id, scope, rationale, request.app_interaction)
             .await
         {
             Ok(()) => Json(json!({

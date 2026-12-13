@@ -2719,10 +2719,17 @@ impl MorphzRuntime {
         crate::tool::CURRENT_EDGE_REMOTE_SECRETS_DELEGATED.sync_scope(
             remote_secrets_delegated,
             || {
-                crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
-                    .sync_scope(permission_override, || {
-                        tool.approval_requirement(&command.arguments)
-                    })
+                crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE.sync_scope(
+                    permission_override,
+                    || {
+                        let check = || tool.approval_requirement(&command.arguments);
+                        if command.tool_name == crate::computer_use::TOOL {
+                            crate::computer_use::describe_edge_approval(command, check)
+                        } else {
+                            check()
+                        }
+                    },
+                )
             },
         )
     }

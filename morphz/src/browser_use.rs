@@ -91,7 +91,7 @@ fn set_browser_capability(capabilities: &mut Vec<String>, connected: bool) {
     }
 }
 
-fn parse(arguments: &str) -> Result<(Value, Access)> {
+pub(crate) fn parse(arguments: &str) -> Result<(Value, Access)> {
     let t: Value = serde_json::from_str(arguments)?;
     let cmd = &t["command"];
     let op = cmd["type"].as_str().ok_or("missing browser command")?;
@@ -260,6 +260,10 @@ mod tests {
         t["command"]["version"] = json!(format!("sha256:{sha}"));
         let approved = check(&t).unwrap();
         assert_eq!(approved.scope, crate::approval::ApprovalScope::Once);
+        assert_eq!(
+            approved.action.scope_for_request(&t),
+            crate::approval::ApprovalScope::Once
+        );
         assert_eq!(approved.grant["version"], sha);
         t["command"]["version"] = json!("cd".repeat(32));
         assert_ne!(approved.action, check(&t).unwrap().action);
