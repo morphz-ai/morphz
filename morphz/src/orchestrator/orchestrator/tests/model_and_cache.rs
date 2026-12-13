@@ -3358,6 +3358,61 @@ fn delta_scheduler_round_trips_reordering_replacements_and_removals() {
 }
 
 #[test]
+fn delta_scheduler_wire_reuses_only_rows_available_in_the_request() {
+    let seed = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: vec![ModelTextPart {
+                text: "Context:\n(context (kernel) (evaluation-environment) (evaluate))".into(),
+                cache_boundary_after: true,
+                cache_boundary_candidate_after: false,
+            }],
+            prompt_cache_key: None,
+        },
+    )
+    .unwrap();
+    let entry = |seq, rows: &str| {
+        let kernel = crate::sexpr::parse(&format!(
+            "(kernel (thread-scheduler (threads {rows}) (thread-groups) (queue)))"
+        ))
+        .unwrap();
+        prompt_cache_turn_entry_delta(
+            "r",
+            "a",
+            seq,
+            vec![
+                kernel,
+                delta_list("evaluation-environment", vec![]),
+                delta_list("evaluate", vec![]),
+            ],
+        )
+    };
+    let initial = "(thread (id a) (phase running)) (thread (id b) (phase idle))";
+    let second = "(thread (id b) (phase idle)) (thread (id a) (phase completed)) (thread (id c) (phase running))";
+    let third = "(thread (id a) (phase completed)) (thread (id b) (phase idle)) (thread (id c) (phase cancelled))";
+    let entries = [entry(1, initial), entry(2, second), entry(3, third)];
+    let encode = |d: &[PromptCacheStructuredDelta]| {
+        segmented_model_text(&structured_context_delta_message(&seed, d).unwrap())
+            .unwrap()
+            .parts
+    };
+    let wire = encode(&entries);
+    assert_eq!(wire[..3], encode(&entries[..2]));
+    assert!(wire[2]
+        .text
+        .contains("(prior-thread b) (thread (id a) (phase completed))"));
+    assert!(wire[3]
+        .text
+        .contains("(prior-thread a) (prior-thread b) (thread (id c) (phase cancelled))"));
+    assert!(entries[2].text.contains(third));
+    let compact = compact_delta_message(&seed, &entries).unwrap().unwrap();
+    let compact = segmented_model_text(&compact).unwrap();
+    assert_eq!(compact.parts.len(), 2);
+    assert!(compact.parts[1].text.contains(third));
+    assert!(!compact.parts[1].text.contains("(prior-thread b)"));
+}
+
+#[test]
 fn delta_scheduler_reuses_unchanged_threads() {
     let mk = |rows: &str| Message {
         role: "user".into(),

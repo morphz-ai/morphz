@@ -1052,17 +1052,17 @@ fn form_name(form: &SExpr) -> Option<&str> {
     }
 }
 
+fn scheduler_thread_id(row: &SExpr) -> Option<&str> {
+    match (form_name(row), row.get_path(&["id"])?) {
+        (Some("thread"), SExpr::Atom(id)) if !id.is_empty() => Some(id),
+        _ => None,
+    }
+}
+
 /// A changed scheduler replaces the whole field. Describe its current thread
 /// order with literal rows and runs of identical seed rows. IDs are stable
 /// across reordering, unlike positions in a previous evaluation.
 pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<SExpr> {
-    fn thread_id(row: &SExpr) -> Option<&str> {
-        match (form_name(row), row.get_path(&["id"])?) {
-            (Some("thread"), SExpr::Atom(id)) if !id.is_empty() => Some(id),
-            _ => None,
-        }
-    }
-
     let SExpr::List(old) = named_form(seed, "threads")? else {
         return None;
     };
@@ -1076,13 +1076,13 @@ pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<
     };
     let mut positions = HashMap::with_capacity(old.len());
     for (i, row) in old.iter().enumerate().skip(1) {
-        if positions.insert(thread_id(row)?, i).is_some() {
+        if positions.insert(scheduler_thread_id(row)?, i).is_some() {
             return None;
         }
     }
     let mut seen = HashSet::with_capacity(rows.len());
     for row in rows.iter().skip(1) {
-        if !seen.insert(thread_id(row)?) {
+        if !seen.insert(scheduler_thread_id(row)?) {
             return None;
         }
     }
@@ -1091,7 +1091,7 @@ pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<
     let mut i = 1;
     let mut reused = false;
     while i < rows.len() {
-        let id = thread_id(&rows[i])?;
+        let id = scheduler_thread_id(&rows[i])?;
         if let Some(&start) = positions.get(id) {
             let count = rows[i..]
                 .iter()
@@ -1101,7 +1101,7 @@ pub(super) fn compact_thread_scheduler(seed: &SExpr, current: &SExpr) -> Option<
             if count > 0 {
                 let mut ids = vec![delta_atom(id)];
                 if count > 1 {
-                    ids.push(delta_atom(thread_id(&rows[i + count - 1])?));
+                    ids.push(delta_atom(scheduler_thread_id(&rows[i + count - 1])?));
                 }
                 encoded.push(delta_list("seed-threads", ids));
                 reused = true;
@@ -1249,6 +1249,60 @@ pub(super) fn compact_delta_message(
     encode_delta_message(context_message, kept.chain(std::iter::once(current))).map(Some)
 }
 
+// The durable evaluation is self-contained relative to the seed. Only the
+// final wire pass knows which older evaluations survived budget compaction.
+// Remember at most one scheduler's literal rows, never the entire history.
+#[derive(Default)]
+struct WireThreadRows {
+    rows: HashMap<String, SExpr>,
+    explained: bool,
+}
+
+impl WireThreadRows {
+    fn encode(&mut self, text: &str) -> Option<String> {
+        let previous = std::mem::take(&mut self.rows);
+        if !text.contains("(thread-scheduler ") {
+            return None;
+        }
+        let mut form = crate::sexpr::parse(text).ok()?;
+        let SExpr::List(rows) = form.get_path_mut(&["kernel", "thread-scheduler", "threads"])?
+        else {
+            return None;
+        };
+        let mut next = HashMap::with_capacity(rows.len());
+        let mut seed_refs = false;
+        let mut changed = false;
+        for row in rows.iter_mut().skip(1) {
+            if form_name(row) == Some("seed-threads") {
+                seed_refs = true;
+                continue;
+            }
+            let id = scheduler_thread_id(row)?.to_owned();
+            let full = if previous.get(&id) == Some(row) {
+                changed = true;
+                std::mem::replace(row, delta_pair("prior-thread", delta_atom(&id)))
+            } else {
+                row.clone()
+            };
+            if next.insert(id, full).is_some() {
+                return None;
+            }
+        }
+        self.rows = next;
+        if !self.explained && (seed_refs || changed) {
+            let SExpr::List(fields) = &mut form else {
+                return None;
+            };
+            fields.insert(1, delta_pair("thread-encoding", delta_atom(
+                "Each threads list replaces membership in order. (seed-threads A [B]) copies seed rows from ID A through B inclusive, or A alone. (prior-thread A) copies the last full thread row with ID A in earlier deltas. Omitted rows are absent.",
+            )));
+            self.explained = true;
+            changed = true;
+        }
+        changed.then(|| form.to_string())
+    }
+}
+
 fn encode_delta_message<'a>(
     context_message: &Message,
     deltas: impl Iterator<Item = &'a PromptCacheStructuredDelta>,
@@ -1264,14 +1318,20 @@ fn encode_delta_message<'a>(
         cache_boundary_after: true,
         cache_boundary_candidate_after: false,
     });
+    let mut thread_rows = WireThreadRows::default();
     for (index, delta) in deltas.enumerate() {
+        let encoded = match delta.kind {
+            PromptCacheDeltaKind::TurnEntry => thread_rows.encode(&delta.text),
+            _ => None,
+        };
+        let body = encoded.as_deref().unwrap_or(&delta.text);
         let text = if index == 0 {
             // Exactly one short rule per segment. Bare seeds and Full requests
             // pay nothing. Persist only semantic blocks, never this wire hint.
-            format!("\n(context-delta (encoding {} \"Append inbox entries in order. Only the last set-active-evaluation applies: replace listed seed sections and named kernel fields; inherit omissions from the seed. In a replacement threads list, (seed-threads A) copies thread ID A and (seed-threads A B) copies seed rows from ID A through ID B inclusive, in seed order. Omitted threads are gone.\") {})",
-                STRUCTURED_CONTEXT_DELTA_VERSION, delta.text.strip_prefix("(context-delta ").ok_or("Invalid ContextDelta block")?)
+            format!("\n(context-delta (encoding {} \"Append inbox entries in order. Only the last set-active-evaluation applies: replace listed seed sections and named kernel fields; inherit omissions from the seed.\") {})",
+                STRUCTURED_CONTEXT_DELTA_VERSION, body.strip_prefix("(context-delta ").ok_or("Invalid ContextDelta block")?)
         } else {
-            format!("\n{}", delta.text)
+            format!("\n{body}")
         };
         parts.push(ModelTextPart {
             text,
