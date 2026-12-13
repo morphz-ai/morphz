@@ -2454,12 +2454,19 @@ impl MorphzRuntime {
         {
             return Err(format!("model '{model}' is not enabled; runtime switch rejected").into());
         }
-        self.inner.client.set_model(model)?;
-        let catalog = self.provider_catalog_config()?;
-        self.inner.context_engine.set_evaluation_model_policy(
-            catalog.llm.model.clone(),
-            catalog.llm.allowed_evaluation_models.clone(),
-        );
+        let catalog = {
+            let mut catalog = self
+                .inner
+                .provider_catalog_config
+                .write()
+                .map_err(|_| std::io::Error::other("Provider catalog lock poisoned"))?;
+            self.inner.client.set_model(model)?;
+            catalog.llm.model = model.to_string();
+            self.inner
+                .context_engine
+                .set_evaluation_model_policy(model, catalog.llm.allowed_evaluation_models.clone());
+            catalog.clone()
+        };
         let mut capacity = resolve_model_context_capacity(&catalog, model);
         if let Some(limit) = self
             .inner

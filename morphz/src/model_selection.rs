@@ -81,6 +81,20 @@ pub struct ModelSelection {
 }
 
 impl ModelSelection {
+    pub(crate) fn authorize_delegate(
+        &mut self,
+        allowed: &[String],
+        caller: Option<&str>,
+    ) -> Result<(), String> {
+        self.normalize()?;
+        if let Some(model) = &self.model {
+            if Some(model.as_str()) != caller && !allowed.contains(model) {
+                return Err(format!("model route '{model}' is not authorized for the Agent by llm.allowed_evaluation_models"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn normalize(&mut self) -> Result<(), String> {
         if let Some(model) = &mut self.model {
             *model = model.trim().to_string();
@@ -105,14 +119,41 @@ impl ModelSelection {
     }
 
     pub fn authorize(&mut self, allowed: &[String]) -> Result<(), String> {
-        self.normalize()?;
-        if let Some(model) = &self.model {
-            if !allowed.contains(model) {
-                return Err(format!("model route '{model}' is not authorized for the Agent by llm.allowed_evaluation_models"));
-            }
-        }
-        Ok(())
+        self.authorize_delegate(allowed, None)
     }
+}
+
+/// Rebind only Runtime-owned model lists on the request-local schema copy.
+/// A delegate can reuse this exact route; independent work cannot.
+pub(crate) fn project_model_choices(
+    tools: &mut [crate::llm::ToolDefinition],
+    allowed: &[String],
+    caller: &str,
+) -> bool {
+    let mut changed = false;
+    for tool in tools {
+        let path = match tool.name.as_str() {
+            "delegate" | "objective_create" => "/properties/model/enum",
+            "schedule_tx" => "/properties/operations/items/properties/model/enum",
+            _ => continue,
+        };
+        let Some(values) = tool.parameters.pointer_mut(path) else {
+            continue;
+        };
+        let mut models = allowed.to_vec();
+        if tool.name == "delegate" && !caller.is_empty() && !models.iter().any(|id| id == caller) {
+            models.push(caller.into());
+        }
+        if tool.name == "schedule_tx" {
+            models.sort();
+        }
+        let next = serde_json::json!(models);
+        if *values != next {
+            *values = next;
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub(crate) fn reasoning_effort_schema() -> serde_json::Value {
@@ -125,6 +166,60 @@ pub(crate) fn reasoning_effort_schema() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegate_caller_is_a_request_local_exception_not_a_policy_grant() {
+        let allowed = vec!["primary".into(), "worker".into()];
+        let mut selection = ModelSelection {
+            model: Some(" caller ".into()),
+            ..Default::default()
+        };
+        assert!(selection
+            .authorize_delegate(&allowed, Some("caller"))
+            .is_ok());
+        assert!(selection.authorize(&allowed).is_err());
+        assert!(selection
+            .authorize_delegate(&allowed, Some("different"))
+            .is_err());
+        selection.reasoning_effort = Some("invalid".into());
+        assert!(selection
+            .authorize_delegate(&allowed, Some("caller"))
+            .is_err());
+        let mut tools: Vec<_> = ["delegate", "objective_create", "schedule_tx"]
+            .into_iter()
+            .map(|name| {
+                let schema = serde_json::json!({"properties":{"model":{"enum":["old"]}}});
+                crate::llm::ToolDefinition {
+                    name: name.into(),
+                    description: String::new(),
+                    parameters: if name == "schedule_tx" {
+                        serde_json::json!({"properties":{"operations":{"items":schema}}})
+                    } else {
+                        schema
+                    },
+                }
+            })
+            .collect();
+        assert!(project_model_choices(&mut tools, &allowed, "caller"));
+        assert!(!project_model_choices(&mut tools, &allowed, "caller"));
+        assert_eq!(
+            tools[0].parameters["properties"]["model"]["enum"],
+            serde_json::json!(["primary", "worker", "caller"])
+        );
+        assert_eq!(
+            tools[1].parameters["properties"]["model"]["enum"],
+            serde_json::json!(allowed)
+        );
+        assert_eq!(
+            tools[2].parameters["properties"]["operations"]["items"]["properties"]["model"]["enum"],
+            serde_json::json!(allowed)
+        );
+        assert!(project_model_choices(&mut tools, &allowed[..1], "primary"));
+        assert_eq!(
+            tools[0].parameters["properties"]["model"]["enum"],
+            serde_json::json!(["primary"])
+        );
+    }
 
     #[test]
     fn session_snapshot_compares_only_inherited_nullable_defaults() {

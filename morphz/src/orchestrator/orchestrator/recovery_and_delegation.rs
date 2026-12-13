@@ -1627,7 +1627,43 @@ impl Orchestrator {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string),
         };
-        model_selection.authorize(&self.context_engine.agent_allowed_evaluation_models())?;
+        // Only a committed, same-scope assistant call can confer the caller's
+        // route. Never trust a model-provided route or a mutable session default.
+        let calling_model = if let Some(attempt) = event
+            .payload
+            .get("model_attempt_id")
+            .and_then(|v| v.as_str())
+        {
+            let call = self
+                .context_engine
+                .find_event(&parent_context_id, &format!("call_{attempt}"))
+                .await?
+                .ok_or("delegate has no originating model call")?;
+            if call.topic != "chat/assistant_call"
+                || call.payload.get("session_id").and_then(|v| v.as_str())
+                    != Some(&parent_session_id)
+                || call
+                    .payload
+                    .get("model_attempt_id")
+                    .and_then(|v| v.as_str())
+                    != Some(attempt)
+                || ["thread_id", "activation_id", "root_turn_id"]
+                    .iter()
+                    .any(|key| call.payload.get(*key) != event.payload.get(*key))
+            {
+                return Err("delegate originating model call does not match the parent".into());
+            }
+            call.payload
+                .get("calling_model")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        model_selection.authorize_delegate(
+            &self.context_engine.agent_allowed_evaluation_models(),
+            calling_model.as_deref(),
+        )?;
         let parent_thread = match event
             .payload
             .get("thread_id")
@@ -1640,6 +1676,7 @@ impl Orchestrator {
         };
         model_selection.model = model_selection
             .model
+            .or(calling_model)
             .or_else(|| {
                 parent_thread
                     .as_ref()
@@ -2183,6 +2220,36 @@ impl Orchestrator {
             ThreadLifecycle::Cancelled => "cancelled",
             ThreadLifecycle::Open => return Ok(false),
         };
+        let mut resolved_model = thread.model_alias.clone();
+        if let Some(attempt) = event
+            .payload
+            .get("model_attempt_id")
+            .and_then(|v| v.as_str())
+        {
+            if let Some(usage) = self
+                .context_engine
+                .find_event(
+                    &delegation.child_context_id,
+                    &format!("model_usage_{attempt}"),
+                )
+                .await?
+            {
+                if usage.topic == "runtime/model_usage"
+                    && usage.payload.get("session_id").and_then(|v| v.as_str())
+                        == Some(&delegation.child_session_id)
+                    && usage.payload.get("thread_id").and_then(|v| v.as_str()) == Some(&thread.id)
+                    && usage.payload.get("root_turn_id").and_then(|v| v.as_str())
+                        == Some(&thread.root_turn_id)
+                {
+                    resolved_model = usage
+                        .payload
+                        .get("requested_model")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned)
+                        .or(resolved_model);
+                }
+            }
+        }
         let result_payload = vec![
             (
                 "context_id".to_string(),
@@ -2211,6 +2278,7 @@ impl Orchestrator {
                     "delegation_id": delegation.id,
                     "status": thread.lifecycle.as_str(),
                     "subagent_session_id": delegation.child_session_id,
+                    "resolved_model": resolved_model,
                     "result_event_id": event.id,
                     "result": result,
                     "guidance": "Verify the Sub Agent result before replying to the user or integrating it into the shared Mind with context_tx."

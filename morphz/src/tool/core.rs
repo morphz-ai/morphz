@@ -572,7 +572,10 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .map(|entry| {
-                let mut definition = entry.definition.clone();
+                let mut definition = match entry.definition.name.as_str() {
+                    "delegate" | "objective_create" | "schedule_tx" => entry.tool.definition(),
+                    _ => entry.definition.clone(),
+                };
                 if entry.tool.execution_class() == ToolExecutionClass::PhysicalJob {
                     let target_description = match entry.tool.execution_routing() {
                         ToolExecutionRouting::ThreadTarget => {

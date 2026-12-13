@@ -1362,9 +1362,10 @@ pub(in crate::orchestrator::orchestrator) fn normalized_delegate_key(
         .get("mode")
         .and_then(|value| value.as_str())
         .unwrap_or("attached");
-    Some(format!(
-        "{task}\u{1f}{success_when}\u{1f}{context_scope}\u{1f}{mode}"
-    ))
+    let mut selection: crate::model_selection::ModelSelection =
+        serde_json::from_value(value.clone()).ok()?;
+    selection.normalize().ok()?;
+    serde_json::to_string(&(task, success_when, context_scope, mode, selection)).ok()
 }
 
 pub(in crate::orchestrator::orchestrator) fn context_tx_receipt_for_event(

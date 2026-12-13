@@ -29,6 +29,7 @@ type CapturedRequests = Vec<(Vec<Message>, Vec<ToolDefinition>)>;
 
 struct ReviewClient {
     scope: &'static str,
+    explicit: bool,
     requests: Mutex<CapturedRequests>,
     step: AtomicUsize,
     unrelated_started: tokio::sync::Notify,
@@ -49,6 +50,23 @@ fn call(name: &str, arguments: serde_json::Value) -> Response {
 
 #[async_trait::async_trait]
 impl Client for ReviewClient {
+    fn model(&self) -> Option<String> {
+        Some("primary".into())
+    }
+
+    async fn bind_requested_model_attempt(
+        &self,
+        request: &morphz::llm::ModelRequestContext,
+        requested: Option<&str>,
+    ) -> Result<morphz::llm::ModelAttemptBinding, morphz::llm::ModelAttemptBindingError> {
+        let mut binding = self.bind_model_attempt(request).await?;
+        if let Some(alias) = requested {
+            binding.requested_alias = alias.into();
+            binding.physical_model = format!("physical-{alias}");
+        }
+        Ok(binding)
+    }
+
     fn supports_async_cancellation(&self) -> bool {
         true
     }
@@ -69,10 +87,14 @@ impl Client for ReviewClient {
         }
         self.requests.lock().unwrap().push((messages, tools));
         Ok(match self.step.fetch_add(1, Ordering::SeqCst) {
-            0 => call(
-                "delegate",
-                json!({"task": TASK, "context_scope": self.scope, "mode": "attached"}),
-            ),
+            0 => {
+                let mut args =
+                    json!({"task": TASK, "context_scope": self.scope, "mode": "attached"});
+                if self.explicit {
+                    args["model"] = json!("caller");
+                }
+                call("delegate", args)
+            }
             1 => call("read", json!({"path": "review.txt"})),
             // An adversarial exact-ID probe must not cross the fresh Context,
             // even though the tool definition remains available and unchanged.
@@ -117,19 +139,22 @@ async fn wait_for_reply(store: &SqliteStore, session_id: &str) {
     .expect("review must finish without polling or restarting another task");
 }
 
-async fn assert_blind_review(scope: &'static str) {
+async fn assert_blind_review(scope: &'static str, explicit: bool) {
     let directory = tempfile::TempDir::new().unwrap();
     let db = directory.path().join("blind-review.sqlite");
     std::fs::write(directory.path().join("review.txt"), BOOK).unwrap();
     let store = Arc::new(SqliteStore::new(db.to_str().unwrap()).await.unwrap());
     let client = Arc::new(ReviewClient {
         scope,
+        explicit,
         requests: Mutex::new(Vec::new()),
         step: AtomicUsize::new(0),
         unrelated_started: tokio::sync::Notify::new(),
         unrelated_release: tokio::sync::Notify::new(),
     });
     let mut config = AppConfig::default();
+    config.llm.model = "primary".into();
+    config.llm.models = vec!["primary".into(), "caller".into(), "session".into()];
     config.orchestrator.session_posture.enabled = false;
     config.orchestrator.model_provider_max_in_flight = 4;
     config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();
@@ -236,11 +261,26 @@ async fn assert_blind_review(scope: &'static str) {
     tokio::time::timeout(Duration::from_secs(30), client.unrelated_started.notified())
         .await
         .unwrap();
+    runtime
+        .update_session(
+            parent.id(),
+            morphz::memory::SessionUpdate {
+                model_alias: Some(Some("session".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     parent
-        .send(
+        .send_as_principal_with_options(
             "请启动独立盲审。",
             "Test",
+            identity.principal_id.clone(),
             Some("blind-review-input".into()),
+            morphz::runtime::SessionMessageOptions {
+                model_alias: Some("caller".into()),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -262,6 +302,11 @@ async fn assert_blind_review(scope: &'static str) {
 
     let requests = client.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 6);
+    let delegate = requests[0].1.iter().find(|t| t.name == "delegate").unwrap();
+    assert_eq!(
+        delegate.parameters["properties"]["model"]["enum"],
+        json!(["primary", "caller"])
+    );
     let parent_input = serde_json::to_string(&requests[0].0).unwrap();
     for secret in [MIND_SECRET, HISTORY_SECRET, AGENT_SECRET, HUMAN_SECRET] {
         assert!(
@@ -322,6 +367,48 @@ async fn assert_blind_review(scope: &'static str) {
     let delegation = &delegations[0];
     assert_eq!(delegation.status, DelegationStatus::Completed);
     assert_eq!(delegation.context_scope, scope);
+    assert_eq!(
+        runtime
+            .get_session(&delegation.child_session_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .model_alias
+            .as_deref(),
+        Some("caller")
+    );
+    assert_eq!(
+        parent
+            .record()
+            .await
+            .unwrap()
+            .unwrap()
+            .model_alias
+            .as_deref(),
+        Some("session")
+    );
+    let outputs = store
+        .query(QueryFilter {
+            session_id: Some(parent.id().into()),
+            topic: Some("chat/tool_output".into()),
+            top_k: Some(10),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let receipts: Vec<serde_json::Value> = outputs
+        .iter()
+        .filter(|e| e.payload["tool_name"] == "delegate")
+        .map(|e| serde_json::from_str(e.payload["text"].as_str().unwrap()).unwrap())
+        .collect();
+    for status in ["queued", "completed"] {
+        assert!(
+            receipts
+                .iter()
+                .any(|r| r["status"] == status && r["resolved_model"] == "caller"),
+            "{status}: {receipts:?}"
+        );
+    }
     let child = runtime
         .context_encoding(&delegation.child_context_id, &delegation.child_session_id)
         .await
@@ -396,15 +483,20 @@ async fn assert_blind_review(scope: &'static str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blank_blind_review_excludes_memory_history_and_custom_without_interrupting_other_work() {
-    assert_blind_review("blank").await;
+    assert_blind_review("blank", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn blank_delegate_can_explicitly_reuse_the_calling_request_route() {
+    assert_blind_review("blank", true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn current_session_blind_review_positive_control_keeps_existing_inheritance() {
-    assert_blind_review("current_session").await;
+    assert_blind_review("current_session", false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mind_only_blind_review_positive_control_keeps_memory_but_not_history() {
-    assert_blind_review("mind_only").await;
+    assert_blind_review("mind_only", false).await;
 }

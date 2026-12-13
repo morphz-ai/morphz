@@ -994,6 +994,7 @@ impl Orchestrator {
                 allowed_tool_names: HashSet::from([tool]),
                 record_assistant_call: false,
                 model_attempt_id: None,
+                calling_model: None,
                 provider_continuation: None,
                 prompt_cache_transport_seed: None,
                 prompt_cache_lineage_step: None,
@@ -2423,6 +2424,13 @@ impl Orchestrator {
         }
         if let Some(model_attempt_id) = options.model_attempt_id.as_deref() {
             assistant_call_payload.push(("model_attempt_id".to_string(), json!(model_attempt_id)));
+            if let Some(model) = options.calling_model.as_ref().filter(|_| {
+                selected_tool_calls
+                    .iter()
+                    .any(|call| call.func_name == "delegate")
+            }) {
+                assistant_call_payload.push(("calling_model".into(), json!(model)));
+            }
         }
         if let Some(seed) = options.prompt_cache_transport_seed.as_ref() {
             assistant_call_payload.push(("prompt_cache_transport_seed".to_string(), json!(seed)));
@@ -2985,6 +2993,7 @@ impl Orchestrator {
             let task_action_group_id = action_group_id.clone();
             let task_assistant_call_event_id = assistant_call_event_id.clone();
             let task_model_attempt_id = options.model_attempt_id.clone();
+            let calling_model = options.calling_model.clone();
             let task_principal_id = active_principal_id.clone();
             let output_principal_id = task_principal_id.clone();
             let activation_route = activation_route.clone();
@@ -3209,8 +3218,8 @@ impl Orchestrator {
                                                                                     &execution_arguments,
                                                                                 )
                                                                                 .await,
-                                                                            None => tool
-                                                                                .execute_result(&execution_arguments)
+                                                                            None => crate::tool::CURRENT_CALLING_MODEL
+                                                                                .scope(calling_model, tool.execute_result(&execution_arguments))
                                                                                 .await,
                                                                         },
                                                                         None => Err(format!(
