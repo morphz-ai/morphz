@@ -810,7 +810,7 @@ macro_rules! backend {
                     for (table, keys) in [
                         ("contextdb_fork_terms", "term,ordinal"),
                         ("contextdb_fork_docs", "ordinal"),
-                        ("contextdb_fork_nodes", "parent_id,order_key,node_id"),
+                        ("contextdb_fork_nodes", "parent_id,ordinal"),
                     ] {
                         let sql = format!(
                             "DELETE FROM {table} WHERE digest=$1 AND ({keys}) IN

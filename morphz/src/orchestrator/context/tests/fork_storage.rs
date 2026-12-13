@@ -296,7 +296,7 @@ async fn cognitive_fork_native_nodes_share_runs_and_detach_once_on_mutation() {
         !plan.contains("SCAN contextdb_nodes")
             && !plan.contains("SCAN r ")
             && plan.contains("SEARCH b USING")
-            && plan.contains("order_key>?"),
+            && plan.contains("ordinal>?"),
         "{plan}"
     );
 }
@@ -586,7 +586,7 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
     let scope = super::cognitive_fork::authorized_origin(&store).await;
     let extended = std::env::var("MORPHZ_FORK_STORAGE_PROBE").as_deref() == Ok("1");
     let (frames, copies) = if extended { (256, 100) } else { (8, 3) };
-    let stress = extended && std::env::var("MORPHZ_FORK_STRESS").as_deref() == Ok("1");
+    let stress = !extended || std::env::var("MORPHZ_FORK_STRESS").as_deref() == Ok("1");
     let body_size = if std::env::var("MORPHZ_FORK_DOUBLE").as_deref() == Ok("1") {
         1364
     } else {
@@ -637,7 +637,7 @@ async fn cognitive_fork_storage_scaling() -> Result<(), DynError> {
                 .len(),
             frames / 2
         );
-        for i in 0..65 {
+        for i in 0..if extended { 65 } else { 2 } {
             engine
                 .apply_context_transaction(
                     "parent",

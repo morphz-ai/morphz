@@ -12,10 +12,10 @@ pub(crate) const SCHEMA:&[&str]=&[
         collecting BIGINT NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS contextdb_fork_nodes (
         digest TEXT NOT NULL REFERENCES contextdb_fork_bases(digest),
-        node_id TEXT NOT NULL, parent_id TEXT NOT NULL, order_key BIGINT NOT NULL,
+        node_id TEXT NOT NULL, parent_id TEXT NOT NULL, order_key BIGINT NOT NULL,ordinal BIGINT NOT NULL,
         owner_domain TEXT NOT NULL, node_revision BIGINT NOT NULL, body_sexpr TEXT NOT NULL,
         content_hash TEXT NOT NULL, subtree_hash TEXT NOT NULL,
-        PRIMARY KEY(digest, parent_id, order_key, node_id), UNIQUE(digest,node_id))",
+        PRIMARY KEY(digest, parent_id, ordinal), UNIQUE(digest,node_id))",
     "CREATE TABLE IF NOT EXISTS contextdb_forks (
         context_id TEXT PRIMARY KEY REFERENCES contextdb_contexts(context_id) ON DELETE CASCADE,
         digest TEXT NOT NULL REFERENCES contextdb_fork_bases(digest))",
@@ -37,7 +37,7 @@ pub(crate) const VIEW:&str="CREATE VIEW contextdb_resolved_nodes AS
         b.owner_domain,b.node_revision,b.body_sexpr,b.content_hash,b.subtree_hash
  FROM contextdb_forks f INNER JOIN contextdb_fork_ranges r ON r.context_id=f.context_id
  INNER JOIN contextdb_fork_nodes b ON b.digest=f.digest AND b.parent_id=r.parent_id
- AND b.order_key BETWEEN r.first_key AND r.last_key
+ AND b.ordinal BETWEEN r.first_key AND r.last_key
  WHERE NOT EXISTS(SELECT 1 FROM contextdb_fork_masks m
  WHERE m.context_id=f.context_id AND m.node_id=b.node_id)";
 
@@ -75,8 +75,10 @@ fn layout<'a>(
     let mut by_id = HashMap::new();
     for node in base.nodes.iter().filter(|n| leaf(n)) {
         result.bytes += node.body_sexpr.len() as i64;
+        // Unordered sets (including all retired and protected leaves)
+        // deliberately use order_key=0. Only storage ordinals are unique.
+        by_id.insert(&node.node_id, (node, result.base.len() as i64));
         result.base.push(node);
-        by_id.insert(&node.node_id, node);
     }
     if result.bytes > 64 * 1024 * 1024 || result.base.len() > 65536 || child.nodes.len() > 65536 {
         return Err(ContextDbError::Invalid(
@@ -84,7 +86,7 @@ fn layout<'a>(
         ));
     }
     for node in &child.nodes {
-        let Some(original) = by_id.get(&node.node_id).filter(|b| {
+        let Some(&(original, ordinal)) = by_id.get(&node.node_id).filter(|(b, _)| {
             b.parent_id == node.parent_id
                 && b.owner_domain == node.owner_domain
                 && b.content_hash == node.content_hash
@@ -100,14 +102,14 @@ fn layout<'a>(
         if let Some(last) = result.ranges.last_mut().filter(|r| {
             r.parent_id == parent_id
                 && r.shift == shift
-                && r.last_key.checked_add(1) == Some(original.order_key)
+                && r.last_key.checked_add(1) == Some(ordinal)
         }) {
-            last.last_key = original.order_key;
+            last.last_key = ordinal;
         } else {
             result.ranges.push(Run {
                 parent_id,
-                first_key: original.order_key,
-                last_key: original.order_key,
+                first_key: ordinal,
+                last_key: ordinal,
                 shift,
             });
         }
@@ -241,7 +243,7 @@ macro_rules! backend {
                         b.owner_domain,b.node_revision,b.body_sexpr,b.content_hash,b.subtree_hash
                         FROM contextdb_forks f INNER JOIN contextdb_fork_ranges r ON r.context_id=f.context_id
                         INNER JOIN contextdb_fork_nodes b ON b.digest=f.digest AND b.parent_id=r.parent_id
-                        AND b.order_key BETWEEN r.first_key AND r.last_key
+                        AND b.ordinal BETWEEN r.first_key AND r.last_key
                         WHERE f.context_id=$1 AND NOT EXISTS (SELECT 1 FROM contextdb_fork_masks m
                         WHERE m.context_id=f.context_id AND m.node_id=b.node_id AND m.detached_at<=$2)
                         ORDER BY b.parent_id,b.order_key,b.node_id LIMIT 65537",
@@ -353,14 +355,15 @@ macro_rules! backend {
                 items: &[&ContextNodeRecord],
                 base: bool,
             ) -> ContextDbResult<()> {
-                for chunk in items.chunks(64) {
+                for (page,chunk) in items.chunks(64).enumerate() {
                     let mut sql = sqlx::QueryBuilder::<$db>::new(if base {
-                        "INSERT INTO contextdb_fork_nodes(digest,"
+                        "INSERT INTO contextdb_fork_nodes(ordinal,digest,"
                     } else {
                         "INSERT INTO contextdb_nodes(context_id,"
                     });
                     sql.push("node_id,parent_id,order_key,owner_domain,node_revision,body_sexpr,content_hash,subtree_hash) ");
-                    sql.push_values(chunk, |mut row, n| {
+                    sql.push_values(chunk.iter().enumerate(), |mut row, (index,n)| {
+                        if base {row.push_bind((page * 64 + index) as i64);}
                         row.push_bind(owner)
                             .push_bind(&n.node_id)
                             .push_bind(&n.parent_id)
