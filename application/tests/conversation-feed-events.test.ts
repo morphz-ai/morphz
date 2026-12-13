@@ -171,6 +171,7 @@ test("上下文用量复用授权WS，不额外拉取历史，拒绝其他会话
     payload: {
       context_id: "context",
       session_id: session,
+      attempt_id: "req-" + sequence,
       context_token_budget: { model: "model" },
       pressure: {
         token_scope: "full-work-prompt",
@@ -197,6 +198,37 @@ test("上下文用量复用授权WS，不额外拉取历史，拒绝其他会话
     );
     assert.equal(f.snapshot().contextUsages?.length, 1);
     assert.equal(f.snapshot().contextUsages?.[0]?.inputTokens, 1000);
+    const receipt = (
+      attempt: number,
+      seq: number,
+      count: number,
+      session = "owned",
+    ) => ({
+      ...reply("usage-" + seq, seq, session),
+      topic: "runtime/model_usage",
+      payload: {
+        context_id: "context",
+        session_id: session,
+        attempt_id: "req-" + attempt,
+        requested_model: "model",
+        model: "physical-model",
+        usage: {
+          input_tokens: count,
+          output_tokens: 351,
+          raw: { secret: "private model prompt" },
+        },
+      },
+    });
+    send(receipt(10, 14, 998));
+    await wait(() => f.snapshot().contextUsages?.[0]?.inputTokens === 998);
+    send(receipt(9, 15, 920));
+    send(receipt(10, 16, 9000, "foreign"));
+    send(reply("settled-fence", 17));
+    await wait(() =>
+      f.snapshot().messages.some((m) => m.text === "settled-fence"),
+    );
+    assert.equal(f.snapshot().contextUsages?.[0]?.inputTokens, 998);
+    assert.equal(f.snapshot().contextUsages?.[0]?.accuracy, "exact");
     assert.equal(f.requests.length, reads);
     assert.doesNotMatch(JSON.stringify(f.snapshot()), /private model prompt/);
   } finally {

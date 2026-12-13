@@ -148,6 +148,38 @@ async function fixture() {
           token_budget_revision: budgetRevision,
         });
       }
+      if (
+        path.startsWith("/api/admin/contexts/") &&
+        path.endsWith("/model-usage")
+      ) {
+        const params = new URL(url).searchParams;
+        const id = params.get("session_id")!;
+        const session = records.get(id)!;
+        assert.equal(params.get("limit"), "32");
+        return Response.json({
+          records: [
+            {
+              context_id: session.context_id,
+              session_id: id,
+              attempt_id: "TEST-request",
+              model: "route-model",
+              model_binding: {
+                requested_alias: session.model_alias ?? "isolated-model",
+                physical_model: "route-model",
+              },
+              sequence: 12,
+              timestamp: "2026-10-28T00:06:00Z",
+              usage: {
+                input_tokens: 101234,
+                output_tokens: 5000,
+                cached_input_tokens: 70000,
+                raw: { private: "TEST private request body" },
+              },
+            },
+          ],
+          totals: { input_tokens: 650000 },
+        });
+      }
       if (path.startsWith("/api/admin/contexts/") && path.endsWith("/events")) {
         const params = new URL(url).searchParams;
         assert.equal(params.get("limit"), "32");
@@ -165,6 +197,7 @@ async function fixture() {
               payload: {
                 context_id: session.context_id,
                 session_id: sessionId,
+                attempt_id: "TEST-request",
                 context_token_budget: {
                   model: session.model_alias ?? "isolated-model",
                 },
@@ -345,8 +378,14 @@ test("context capacity uses the authorized Session budget and never creates a Se
     assert.equal(actual.inputTokens, 131072);
     assert.equal(actual.windowTokens, 262144);
     assert.equal(actual.outputTokens, 131072);
-    assert.equal(actual.usage?.inputTokens, 104858);
-    assert.equal(actual.usage?.accuracy, "heuristic-estimate");
+    assert.equal(actual.usage?.inputTokens, 101234);
+    assert.equal(actual.usage?.accuracy, "exact");
+    assert.equal(actual.usage?.providerReported, true);
+    assert.equal(
+      t.calls.filter((c) => c.path.endsWith("/model-usage")).length,
+      1,
+    );
+    assert.equal(t.calls.filter((c) => c.path.endsWith("/events")).length, 1);
     assert.doesNotMatch(JSON.stringify(actual), /private request body/);
     assert.equal(actual.scope.conversationId, t.scope.conversationId);
     assert.deepEqual(

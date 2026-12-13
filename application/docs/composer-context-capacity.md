@@ -8,10 +8,12 @@ same clockwise order starting at the top of the icon ring. The legend follows
 that order. Remaining space uses a visible pale theme track, without white gaps or
 a reservation pinned after free space. The range and K-value field edit a local
 draft; Apply commits it, and Auto removes the explicit ceiling. K means 1024
-tokens. Usage estimates are marked with ≈ and are not billing or account quota.
-Absent measurements stay unknown rather than becoming zero. The count describes
-the latest full-request input measurement for the selected Session and model,
-not a continuously recalculated count of an unsent draft.
+tokens. Both composers use `packages/core/src/context-usage.ts` to display
+the latest request input divided by total capacity for the selected Context,
+Session and model. Provider `usage.input_tokens` already includes cache hits.
+It excludes output, other attempts and the unsent draft. A missing receipt
+leaves the full-prompt measurement visible with ≈ for estimates. Missing
+measurements stay unknown. A reported zero is a valid measurement.
 
 The existing Runtime owns the shared Context budget and revision. Desktop uses
 the same token-budget compare-and-swap operation as Dashboard. It respects the
@@ -36,16 +38,16 @@ HTTP readers remain read-only even with valid CSRF. Conflicts and unknown write
 receipts require a fresh read; neither the backend nor the UI replays the write
 or overwrites a later revision. Late responses from another scope are discarded.
 
-Initial usage is one indexed, latest-first read of at most 32 model-attempt
-metadata events for the exact Session and topic. The verified SQLite plan uses
-`idx_events_session_topic`, with no history sort or table scan. Later measurements
-travel over the existing authorized conversation event stream, with no additional
-requests. Only numeric full-work-prompt measurements cross the UI boundary;
-private prompts and event details do not. Counts are scoped by Context, Session
-and model, remain available across transient disconnects, and cannot roll back
-on out-of-order events. Reads occur on scope/model changes or an explicit open
-or retry; no healthy-period timer, Context construction or full-history fetch is
-introduced. Capacity reads and edits never gate typing or send a chat message.
+On entry or reconnect the two clients join a bounded head of up to 32
+`runtime/model_attempt_state` events with up to 32 recent `model-usage`
+records. Dashboard reuses the already loaded accounting page. Live updates
+use the authorized conversation stream. A receipt must match its request
+by attempt ID and scope. Ordering follows the request start sequence, so a
+late response cannot overwrite a newer request. Only projected identifiers,
+counts, accuracy and timing reach the Desktop renderer. No draft, prompt,
+raw usage or pricing is needed to update the meter. The Runtime maintains
+its own full-context pressure before sending. Its estimate can differ from
+the actual request input, especially for a delta or recovery request.
 
 Validation covers CAS conflicts and lost receipts, authorization and native
 generation fencing, not-started behavior, bounded reads, live WS counters without

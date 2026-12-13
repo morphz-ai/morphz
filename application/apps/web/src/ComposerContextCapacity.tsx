@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { requestedInputTokens } from "../../../packages/core/src/context-usage.js";
 import {
   contextCapacityPresentation,
   formatContextCapacity,
@@ -59,8 +60,7 @@ export function ComposerContextCapacity({
     error?: string;
   }>(() => {
     const cached = composerPopoverCache.get(cacheKey) as
-      | SessionContextBudgetSnapshot
-      | undefined;
+      SessionContextBudgetSnapshot | undefined;
     return { key, value: cached, loading: !cached };
   });
   const [edit, setEdit] = useState<{
@@ -83,12 +83,9 @@ export function ComposerContextCapacity({
   useEffect(() => {
     if (!scope || !online) return;
     const cached = composerPopoverCache.get(cacheKey) as
-      | SessionContextBudgetSnapshot
-      | undefined;
-    if (retry === 0 && cached) {
-      setState({ key, value: cached, loading: false });
-      return;
-    }
+      SessionContextBudgetSnapshot | undefined;
+    // Cached receipts can paint immediately. Opening the scope again or
+    // reconnecting must still close any gap in the live stream.
     const controller = new AbortController(),
       expected = key;
     setState((previous) => ({
@@ -172,6 +169,11 @@ export function ComposerContextCapacity({
   const ratio = capacity.inputRatio;
   const percent = ratio === null ? null : Math.round(ratio * 100);
   const estimated = usage?.accuracy !== "exact";
+  const measurementLabel = usage?.providerReported
+    ? "最近请求实际输入"
+    : estimated
+      ? "最近请求输入估算"
+      : "最近请求输入计数";
   const editKey = JSON.stringify([key, actual?.revision, actual?.model]);
   const draft =
     edit?.key === editKey
@@ -183,7 +185,7 @@ export function ComposerContextCapacity({
         };
   const requested = draft.automatic
     ? null
-    : Math.round(Number(draft.kilo) * 1024) - capacity.reservedTokens;
+    : requestedInputTokens(draft.kilo, capacity.reservedTokens);
   const maxTokens = capacity.maxTotalTokens ?? 0;
   const rangeMax = maxTokens / 1024;
   const rangeMin = Math.min(
@@ -254,6 +256,7 @@ export function ComposerContextCapacity({
         (requested !== null && result.inputTokens !== requested)
       )
         throw new Error("模型容量或预留已变化，请重新读取确认实际设置。");
+      composerPopoverCache.set(cacheKey, result);
       setState({ key: expected, value: result, loading: false });
       setEdit(undefined);
       setWriteFailure(undefined);
@@ -274,8 +277,8 @@ export function ComposerContextCapacity({
   if (!scope) return null;
   const description =
     usage && inputTokens
-      ? "输入" +
-        (estimated ? "估算 " : " ") +
+      ? measurementLabel +
+        " " +
         formatContextCapacity(usage.inputTokens) +
         " / " +
         amount +
@@ -350,7 +353,7 @@ export function ComposerContextCapacity({
             <span>上下文</span>
             <span className="composer-capacity-percent">
               {percent === null
-                ? "尚未估算"
+                ? "暂无数据"
                 : (estimated ? "≈ " : "") + percent + "%"}
             </span>
           </div>
@@ -372,7 +375,7 @@ export function ComposerContextCapacity({
             aria-valuenow={
               percent === null ? undefined : Math.min(percent, 100)
             }
-            aria-valuetext={usage ? description : "暂无当前模型的输入估算"}
+            aria-valuetext={usage ? description : "当前模型暂无输入用量"}
             data-pressure={capacity.overflowTokens > 0 ? "over" : undefined}
           >
             {capacity.reservedRatio > 0 && (
@@ -414,14 +417,13 @@ export function ComposerContextCapacity({
           <p className="composer-capacity-measured">
             {usage
               ? (!online ? "离线 · " : "") +
-                "最近输入" +
-                (estimated ? "估算" : "计数") +
+                measurementLabel +
                 " · " +
                 new Date(usage.measuredAt).toLocaleTimeString("zh-CN", {
                   hour: "2-digit",
                   minute: "2-digit",
                 })
-              : "发送请求后显示输入估算"}
+              : "发送请求后显示输入用量"}
           </p>
           {capacity.overflowTokens > 0 && (
             <p className="composer-capacity-overflow">

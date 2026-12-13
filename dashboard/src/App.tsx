@@ -11,6 +11,11 @@ import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo
 import type { CSSProperties, RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BrandMark } from './BrandMark'
+import {
+  attemptMeasurementsPath, contextCapacityPresentation, ContextUsageProjection,
+  contextUsageSnapshot, formatContextCapacity, latestContextUsage,
+  requestedInputTokens, usageRecordsPath, type ContextUsage,
+} from '../../application/packages/core/src/context-usage'
 import { objectiveIsTerminal } from '../../sdk/typescript/src/runtime-state'
 import type { TFunction } from 'i18next'
 import ReactMarkdown from 'react-markdown'
@@ -997,6 +1002,11 @@ interface ContextTokenBudget {
   physical_context_window_tokens?: number | null
   max_output_tokens?: number | null
   capacity_source: string
+}
+
+function contextBudgetK(budget: ContextTokenBudget): string {
+  return budget.requested_hard_token_limit == null ? ''
+    : String((budget.requested_hard_token_limit + (budget.max_output_tokens ?? 0)) / 1024)
 }
 
 interface ContextCapabilityBinding {
@@ -3553,6 +3563,8 @@ export default function App() {
   const [runtimeOverviewLoading, setRuntimeOverviewLoading] = useState(false)
   const [runtimeOverviewError, setRuntimeOverviewError] = useState('')
   const [modelUsagePage, setModelUsagePage] = useState<ModelUsagePage | null>(null)
+  const [initialUsages, setInitialUsages] = useState<ContextUsage[]>([])
+  const [liveUsages, setLiveUsages] = useState<ContextUsage[]>([])
   const [eventHistoryPage, setEventHistoryPage] = useState<EventHistoryResponse | null>(null)
   const [mindTransactionPage, setMindTransactionPage] = useState<EventHistoryResponse | null>(null)
   const [eventHistoryFilters, setEventHistoryFilters] = useState<EventHistoryFilters>({ sessionId: '', principalId: '', threadId: '', activationId: '', actor: '', topic: '', search: '', afterSequence: '', startTime: '', endTime: '' })
@@ -3607,7 +3619,8 @@ export default function App() {
   const [changingModel, setChangingModel] = useState(false)
   const [changingPermission, setChangingPermission] = useState(false)
   const [changingExecutionTarget, setChangingExecutionTarget] = useState(false)
-  const [contextTokenBudget, setContextTokenBudget] = useState<ContextTokenBudget | null>(null)
+  const [contextTokenBudget, setContextTokenBudget] = useState<(ContextTokenBudget & { sessionId: string }) | null>(null)
+  const budgetRequest = useRef(0)
   const [contextTokenBudgetDraft, setContextTokenBudgetDraft] = useState('')
   const [contextTokenBudgetOpen, setContextTokenBudgetOpen] = useState(false)
   const [changingContextTokenBudget, setChangingContextTokenBudget] = useState(false)
@@ -4667,11 +4680,21 @@ export default function App() {
             }
             throw reason
           })),
-        own(readPlan.usage, () => DASHBOARD_API.tryGet<ModelUsagePage>(
-          `/api/admin/contexts/${encodeURIComponent(contextId)}/model-usage?session_id=${encodeURIComponent(sessionId)}&limit=100`,
-        ).then(result => {
-          if (result && isCurrentScope()) setModelUsagePage(result)
-        })),
+        own(readPlan.usage, async () => {
+          // Reuse the accounting page already needed for Σ. Only first paint
+          // and reconnect need the bounded request-order head.
+          const [result, attempts] = await Promise.all([
+            DASHBOARD_API.tryGet<ModelUsagePage>(usageRecordsPath(contextId, sessionId, 100)),
+            currentView === 'dialogue' && !invalidated
+              ? DASHBOARD_API.tryGet<{events: MorphzEvent[]}>(attemptMeasurementsPath(contextId, sessionId))
+              : undefined,
+          ])
+          if (!isCurrentScope()) return
+          if (result) setModelUsagePage(result)
+          if (currentView === 'dialogue' && !invalidated) {
+            setInitialUsages(contextUsageSnapshot(attempts?.events ?? [], result?.records ?? []))
+          }
+        }),
         overviewRequest,
         ...(includeTerminal && readPlan.work
           ? [activityRequest()]
@@ -4800,6 +4823,7 @@ export default function App() {
   }, [])
 
   const loadContextTokenBudget = useCallback(async (contextId: string, sessionId = '') => {
+    const request = ++budgetRequest.current
     if (!contextId) {
       setContextTokenBudget(null)
       setContextTokenBudgetDraft('')
@@ -4810,14 +4834,10 @@ export default function App() {
       const budget = await DASHBOARD_API.get<ContextTokenBudget>(
         `/api/admin/contexts/${encodeURIComponent(contextId)}/token-budget${query}`,
       )
-      if (selectedScopeRef.current.contextId !== contextId
+      if (request !== budgetRequest.current || selectedScopeRef.current.contextId !== contextId
         || (sessionId && selectedScopeRef.current.sessionId !== sessionId)) return
-      setContextTokenBudget(budget)
-      setContextTokenBudgetDraft(
-        budget.requested_hard_token_limit == null
-          ? ''
-          : String(budget.requested_hard_token_limit),
-      )
+      setContextTokenBudget({ ...budget, sessionId })
+      setContextTokenBudgetDraft(contextBudgetK(budget))
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
@@ -5528,6 +5548,7 @@ export default function App() {
     let pendingStreamEvents: ModelStreamBatchItem[] = []
     const pendingAuthoritativeQueries = new Set<AuthoritativeQuery>()
     const metadataOnly = !sessionStreamNeedsBodies(view,cognitionView)
+    const usageProjection = new ContextUsageProjection()
     let disposed = false
     const observeSandboxExecutionEvent = (event: MorphzEvent) => {
       if (event.topic !== 'chat/tool_output' && !event.topic.startsWith('runtime/execution')) return
@@ -5629,6 +5650,12 @@ export default function App() {
             observeSandboxExecutionEvent(event)
             scheduleAuthoritativeRefresh(event.topic)
             return
+          }
+          if (view === 'dialogue' && event.payload.context_id === selectedContextId
+              && event.payload.session_id === selectedSessionId
+              && (event.topic === 'runtime/model_attempt_state' || event.topic === 'runtime/model_usage')
+              && usageProjection.observe(event)) {
+            setLiveUsages(usageProjection.values())
           }
           if (event.topic === 'runtime/model_attempt_snapshot') {
             const items = Array.isArray(event.payload.attempts)
@@ -5978,25 +6005,35 @@ export default function App() {
 
   const selectedContext = contexts.find(item => item.id === selectedContextId)
   const selectedAgent = agents.find(item => item.id === selectedAgentId)
+  const selectedBudget = contextTokenBudget?.context_id === selectedContextId
+    && contextTokenBudget.sessionId === selectedSessionId ? contextTokenBudget : null
+  const recentInput = selectedBudget ? latestContextUsage([...initialUsages, ...liveUsages], {
+    contextId: selectedContextId, sessionId: selectedSessionId, model: selectedBudget.model,
+  }) : null
+  const capacity = contextCapacityPresentation({
+    inputTokens: selectedBudget?.effective_hard_token_limit ?? null,
+    physicalInputTokens: selectedBudget?.physical_prompt_token_limit ?? null,
+    windowTokens: selectedBudget?.physical_context_window_tokens ?? null,
+    outputTokens: selectedBudget?.max_output_tokens ?? null,
+  }, recentInput?.inputTokens ?? null)
+  const capacityLabel = capacity.totalTokens ? formatContextCapacity(capacity.totalTokens) : '—'
+  const recentLabel = recentInput
+    ? (recentInput.accuracy === 'exact' ? '' : '≈ ') + formatContextCapacity(recentInput.inputTokens)
+    : '—'
   const parsedContextTokenBudgetDraft = contextTokenBudgetDraft.trim() === ''
     ? null
-    : Number(contextTokenBudgetDraft)
+    : requestedInputTokens(contextTokenBudgetDraft, capacity.reservedTokens)
   const contextTokenBudgetDraftValid = parsedContextTokenBudgetDraft === null
-    || (Number.isSafeInteger(parsedContextTokenBudgetDraft) && parsedContextTokenBudgetDraft > 0)
+    || (Number.isSafeInteger(parsedContextTokenBudgetDraft) && parsedContextTokenBudgetDraft > 0
+      && parsedContextTokenBudgetDraft + capacity.reservedTokens <= (capacity.maxTotalTokens ?? 0))
   const contextTokenBudgetChanged = contextTokenBudgetDraftValid
-    && parsedContextTokenBudgetDraft !== (contextTokenBudget?.requested_hard_token_limit ?? null)
-  const contextTokenBudgetSliderMax = Math.max(
-    1_024,
-    contextTokenBudget?.physical_prompt_token_limit ?? 1_024,
-    contextTokenBudget?.requested_hard_token_limit ?? 0,
-    parsedContextTokenBudgetDraft ?? 0,
-  )
-  const contextTokenBudgetSliderValue = Math.min(
-    contextTokenBudgetSliderMax,
-    parsedContextTokenBudgetDraft ?? contextTokenBudget?.effective_hard_token_limit ?? 1_024,
-  )
-  const contextTokenBudgetPresets = [64_000, 128_000, 256_000, 512_000, 1_000_000]
-    .filter(value => value <= contextTokenBudgetSliderMax)
+    && parsedContextTokenBudgetDraft !== (selectedBudget?.requested_hard_token_limit ?? null)
+  const contextTokenBudgetSliderMax = (capacity.maxTotalTokens ?? 0) / 1024
+  const contextTokenBudgetSliderMin = Math.min(contextTokenBudgetSliderMax, Math.floor(capacity.reservedTokens / 1024) + 1)
+  const contextTokenBudgetSliderValue = contextTokenBudgetDraft.trim() === ''
+    ? contextTokenBudgetSliderMax : Number(contextTokenBudgetDraft)
+  const contextTokenBudgetPresets = [64, 128, 256, 512, 1024]
+    .filter(value => value >= contextTokenBudgetSliderMin && value <= contextTokenBudgetSliderMax)
   const visibleContexts = contexts
     .filter(item => item.agent_id === selectedAgentId && item.status === 'active')
     .sort((left, right) => left.title.localeCompare(right.title))
@@ -7712,12 +7749,7 @@ export default function App() {
   }
 
   const changeContextTokenBudget = async (requestedHardTokenLimit: number | null) => {
-    if (!selectedContextId || !contextTokenBudget || changingContextTokenBudget) return
-    if (requestedHardTokenLimit !== null
-      && (!Number.isSafeInteger(requestedHardTokenLimit) || requestedHardTokenLimit <= 0)) {
-      setError(t('contextBudget.invalid'))
-      return
-    }
+    if (!selectedContextId || !selectedBudget || !contextTokenBudgetDraftValid || changingContextTokenBudget) return
     setChangingContextTokenBudget(true)
     try {
       const response = await DASHBOARD_API.command<{
@@ -7728,18 +7760,14 @@ export default function App() {
         'PATCH',
         {
           requested_hard_token_limit: requestedHardTokenLimit,
-          expected_revision: contextTokenBudget.token_budget_revision,
+          expected_revision: selectedBudget.token_budget_revision,
         },
       )
       if (selectedSessionId) {
         await loadContextTokenBudget(selectedContextId, selectedSessionId)
       } else {
-        setContextTokenBudget(response.budget)
-        setContextTokenBudgetDraft(
-          response.budget.requested_hard_token_limit == null
-            ? ''
-            : String(response.budget.requested_hard_token_limit),
-        )
+        setContextTokenBudget({ ...response.budget, sessionId: selectedSessionId })
+        setContextTokenBudgetDraft(contextBudgetK(response.budget))
       }
       setError('')
     } catch (reason) {
@@ -10892,9 +10920,9 @@ export default function App() {
                   onClick={() => setContextTokenBudgetOpen(open => !open)}
                 >
                   <CircleDot size={11} />
-                  <span>{contextTokenBudget ? compactTokens(contextTokenBudget.effective_hard_token_limit) : '—'}</span>
+                  <span>{capacityLabel}</span>
                 </button>
-                {contextTokenBudget && (
+                {selectedBudget && (
                   <div
                     className="context-budget-popover"
                     popover="auto"
@@ -10906,7 +10934,7 @@ export default function App() {
                         <small>{t('contextBudget.eyebrow').toUpperCase()}</small>
                         <strong>{t('contextBudget.title')}</strong>
                       </span>
-                      <em>{shortId(selectedSessionId || contextTokenBudget.context_id, 22)}</em>
+                      <em>{shortId(selectedSessionId || selectedBudget.context_id, 22)}</em>
                     </header>
                     <p>{t('contextBudget.description')}</p>
                     <div className="context-budget-mode">
@@ -10919,52 +10947,50 @@ export default function App() {
                       </button>
                       {contextTokenBudgetPresets.map(value => (
                         <button
-                          className={parsedContextTokenBudgetDraft === value ? 'is-selected' : ''}
+                          className={Number(contextTokenBudgetDraft) === value ? 'is-selected' : ''}
                           key={value}
                           type="button"
                           onClick={() => setContextTokenBudgetDraft(String(value))}
                         >
-                          {compactTokens(value)}
+                          {formatContextCapacity(value * 1024)}
                         </button>
                       ))}
                     </div>
                     <input
                       aria-label={t('contextBudget.slider')}
                       type="range"
-                      min={Math.min(1_024, contextTokenBudgetSliderMax)}
+                      min={contextTokenBudgetSliderMin}
                       max={contextTokenBudgetSliderMax}
-                      step={1_024}
+                      step={1}
                       value={contextTokenBudgetSliderValue}
                       onChange={event => setContextTokenBudgetDraft(event.target.value)}
                     />
                     <label className="context-budget-exact">
                       <span>{t('contextBudget.requested')}</span>
                       <input
-                        inputMode="numeric"
-                        min="1"
-                        placeholder={t('contextBudget.autoPlaceholder')}
+                        inputMode="decimal"
+                        min={(capacity.reservedTokens + 1) / 1024}
+                        max={contextTokenBudgetSliderMax}
+                        step="any"
+                        placeholder={t('contextBudget.autoPlaceholder', { capacity: capacityLabel })}
                         type="number"
                         value={contextTokenBudgetDraft}
                         onChange={event => setContextTokenBudgetDraft(event.target.value)}
                       />
                     </label>
                     <div className="context-budget-metrics">
-                      <span><small>{t('contextBudget.effective')}</small><strong>{compactTokens(contextTokenBudget.effective_hard_token_limit)}</strong></span>
-                      <span><small>{t('contextBudget.physical')}</small><strong>{compactTokens(contextTokenBudget.physical_prompt_token_limit)}</strong></span>
-                      <span><small>{t('contextBudget.soft')}</small><strong>{compactTokens(contextTokenBudget.soft_token_limit)}</strong></span>
-                      <span><small>{t('contextBudget.reserve')}</small><strong>{compactTokens(contextTokenBudget.maintenance_reserve_tokens)}</strong></span>
+                      <span><small>{t('contextBudget.effective')}</small><strong>{capacityLabel}</strong></span>
+                      <span><small>{t('contextBudget.physical')}</small><strong>{formatContextCapacity(capacity.maxTotalTokens!)}</strong></span>
+                      <span><small>{t('contextBudget.recent')}</small><strong>{recentLabel}</strong></span>
+                      <span><small>{t('contextBudget.reserve')}</small><strong>{selectedBudget.max_output_tokens ? formatContextCapacity(capacity.reservedTokens) : '—'}</strong></span>
                     </div>
                     <div className="context-budget-source">
-                      <span>{contextTokenBudget.provider ?? t('runtime.providerUnknown')} · {contextBudgetModelLabel}</span>
-                      <code>{contextTokenBudget.capacity_source}</code>
+                      <span>{selectedBudget.provider ?? t('runtime.providerUnknown')} · {contextBudgetModelLabel}</span>
+                      <code>{selectedBudget.capacity_source}</code>
                     </div>
                     {!contextTokenBudgetDraftValid && (
-                      <p className="context-budget-validation">{t('contextBudget.invalid')}</p>
-                    )}
-                    {parsedContextTokenBudgetDraft !== null
-                      && parsedContextTokenBudgetDraft > contextTokenBudget.physical_prompt_token_limit && (
-                      <p className="context-budget-warning">{t('contextBudget.clamped', {
-                        physical: compactTokens(contextTokenBudget.physical_prompt_token_limit),
+                      <p className="context-budget-validation">{t('contextBudget.invalid', {
+                        reserve: formatContextCapacity(capacity.reservedTokens), maximum: formatContextCapacity(capacity.maxTotalTokens!),
                       })}</p>
                     )}
                     <footer>
@@ -11026,10 +11052,12 @@ export default function App() {
             <div className="shortcut-row"><span>{t('composer.shortcuts.send')}</span><span>{t('composer.shortcuts.newline')}</span><span>{t('composer.shortcuts.tasks')}</span><span>{t('composer.shortcuts.mind')}</span><span>{t('composer.shortcuts.back')}</span></div>
             <div className="composer-telemetry" aria-label={t('nav.runtime')}>
               <span
-                className={`token-usage pressure-${activeContextPressure?.level ?? 'normal'}`}
-                title={t('model.pressureTokens', { used: compactTokens(activeContextPressure?.estimated_tokens), limit: compactTokens(activeContextPressure?.hard_limit), source: activeContextPressure?.token_source ?? '—' })}
+                className={`token-usage pressure-${capacity.overflowTokens > 0 ? 'critical' : 'normal'}`}
+                title={t(recentInput?.providerReported ? 'model.actualInput' : !recentInput
+                  ? 'model.unknownInput' : recentInput.accuracy === 'exact' ? 'model.countedInput' : 'model.estimatedInput',
+                  { used: recentLabel, limit: capacityLabel })}
               >
-                ≈ {compactTokens(activeContextPressure?.estimated_tokens)} / {compactTokens(activeContextPressure?.hard_limit)}
+                {recentLabel} / {capacityLabel}
               </span>
               <span
                 className="token-usage exact-usage"

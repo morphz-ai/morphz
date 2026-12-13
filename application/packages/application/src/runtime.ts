@@ -115,10 +115,15 @@ import {
   type TaskRunTraceStep,
 } from "../../core/src/task-run-trace.js";
 import {
+  attemptMeasurementsPath,
+  contextUsagePageSize,
+  contextUsageSnapshot,
+  usageRecordsPath,
+} from "../../core/src/context-usage.js";
+import {
   sessionContextBudgetReadSchema,
   sessionContextBudgetSnapshotSchema,
   sessionContextBudgetUpdateSchema,
-  contextUsageFromEvent,
   latestContextUsage,
   type SessionContextBudgetRead,
   type SessionContextBudgetUpdate,
@@ -1982,6 +1987,7 @@ export class RuntimeBridge {
     raw: SessionContextBudgetRead | SessionEvaluationScope,
     access: AccessContext,
     active: () => void = () => {},
+    includeUsage = true,
   ) {
     const parsed = sessionContextBudgetReadSchema.parse(raw);
     const scope: SessionEvaluationScope = {
@@ -2049,38 +2055,32 @@ export class RuntimeBridge {
           access,
         ),
       );
-    // One bounded indexed metadata read. Never build Context or page through
-    // dialogue history merely to draw a meter. Subsequent usage arrives on
-    // the existing authorized conversation stream.
-    let usage: ReturnType<typeof latestContextUsage> = null;
-    try {
-      const query = new URLSearchParams({
-        session_id: sessionId,
-        topic: "runtime/model_attempt_state",
-        limit: "32",
-      });
-      const history = z
-        .object({ events: z.array(z.unknown()).max(32) })
-        .parse(
-          await this.request(
-            `/api/admin/contexts/${contextId}/events?${query}`,
-            "GET",
-            undefined,
-            access,
-          ),
-        );
-      usage = latestContextUsage(history.events.map(contextUsageFromEvent), {
-        contextId,
-        sessionId,
-        model: budget.model,
-      });
-    } catch (error) {
-      if (
-        !(error instanceof UpstreamError) ||
-        ![404, 502, 503, 504].includes(error.status)
-      )
+    // Independent bounded heads. Missing Provider data must not erase a
+    // measured prompt (or vice versa). Subsequent updates reuse the feed.
+    const head = async (path: string, field: "events" | "records") => {
+      try {
+        const page = await this.request(path, "GET", undefined, access);
+        const data = z.record(z.string(), z.unknown()).parse(page);
+        return z.array(z.unknown()).max(contextUsagePageSize).parse(data[field]);
+      } catch (error) {
+        if (
+          error instanceof UpstreamError &&
+          [404, 502, 503, 504].includes(error.status)
+        ) return [];
         throw error;
-    }
+      }
+    };
+    const [events, records] = includeUsage
+      ? await Promise.all([
+          head(attemptMeasurementsPath(contextId, sessionId), "events"),
+          head(usageRecordsPath(contextId, sessionId), "records"),
+        ])
+      : [[], []];
+    const usage = latestContextUsage(contextUsageSnapshot(events, records), {
+      contextId,
+      sessionId,
+      model: budget.model,
+    });
     const current = await this.permissionScope(scope, access);
     active();
     if (current.id !== sessionId || current.shared !== shared)
@@ -2118,7 +2118,10 @@ export class RuntimeBridge {
       ...scope,
       ...(request.model ? { model: request.model } : {}),
     };
-    const before = await this.readSessionContextBudget(readScope, access, active);
+    // Version/authorization preflight does not render a meter.
+    const before = await this.readSessionContextBudget(
+      readScope, access, active, false,
+    );
     if (!before.canUpdate || !before.contextId || before.revision === null)
       throw new DomainError("forbidden", "此处无法调整共享上下文容量。");
     if (

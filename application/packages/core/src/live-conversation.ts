@@ -1,3 +1,4 @@
+import { ContextUsageProjection } from "./context-usage.js";
 import { commentDiscussionReferenceSchema } from "./comment-discussions.js";
 import { parseDiscussionActivity } from "./comment-discussion-activity.js";
 import { z } from "zod";
@@ -7,11 +8,7 @@ import {
 } from "./runtime-message-failure.js";
 import { internalModelOutput } from "./model-publication.js";
 import { modelActivitySchema } from "./model-activity.js";
-import {
-  contextUsageFromEvent,
-  sessionContextUsageSchema,
-  type SessionContextUsage,
-} from "./session-context-budget.js";
+import { sessionContextUsageSchema } from "./session-context-budget.js";
 import {
   evaluationResultSchema,
   evaluationSourceSchema,
@@ -203,9 +200,9 @@ function assistantCallIntents(
 /** Transient model deltas and durable outcomes are separate, as in Dashboard.
  * No hidden reasoning or complete model request snapshots are exposed. */
 export class LiveConversationProjection {
-  private contextUsages = new Map<string, SessionContextUsage>();
+  private readonly contextUsages = new ContextUsageProjection();
   latestContextUsages() {
-    return [...this.contextUsages.values()];
+    return this.contextUsages.values();
   }
   private attempts = new Map<string, Attempt>();
   private messages = new Map<string, LiveMessage>();
@@ -380,26 +377,12 @@ export class LiveConversationProjection {
     };
   }
   consume(e: StreamEvent) {
-    const usage = contextUsageFromEvent(e);
-    if (usage) {
-      const key = JSON.stringify([
-        usage.contextId,
-        usage.sessionId,
-        usage.model,
-      ]);
-      const previous = this.contextUsages.get(key);
-      if (
-        !previous ||
-        Date.parse(usage.measuredAt) > Date.parse(previous.measuredAt) ||
-        (usage.measuredAt === previous.measuredAt &&
-          (usage.sequence ?? 0) > (previous.sequence ?? 0))
-      ) {
-        this.contextUsages.delete(key);
-        this.contextUsages.set(key, usage);
-        if (this.contextUsages.size > 256)
-          this.contextUsages.delete(this.contextUsages.keys().next().value!);
-      }
+    if (e.topic === "runtime/model_usage") {
+      this.contextUsages.observe(e);
+      return;
     }
+    if (e.topic === "runtime/model_attempt_state")
+      this.contextUsages.observe(e);
     if (
       internalModelOutput(e) ||
       [

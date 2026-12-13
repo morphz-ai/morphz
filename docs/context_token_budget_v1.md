@@ -99,8 +99,8 @@ update_context_token_budget(context_id, requested, expected_revision)
 Operator HTTP API：
 
 ```text
-GET   /api/contexts/{context_id}/token-budget
-PATCH /api/contexts/{context_id}/token-budget
+GET   /api/admin/contexts/{context_id}/token-budget
+PATCH /api/admin/contexts/{context_id}/token-budget
 ```
 
 PATCH Body：
@@ -115,20 +115,24 @@ PATCH Body：
 将 `requested_hard_token_limit` 设为 `null` 可恢复自动模式。读取与修改均属于
 Runtime Operator 能力，不开放为普通 Principal-scoped 写接口。
 
-## 6. Dashboard
+## 6. Dashboard 和 Desktop
 
-Dashboard 在模型选择器旁提供 Context Budget 控件：
+两端输入框共用 [context-usage.ts](../application/packages/core/src/context-usage.ts)。
+显示的分子是最近一次请求的输入，分母是生效的总容量。1K 等于 1024 个 Token。
+输入包含缓存命中部分，只计一次。回答、累计费用、未发送的草稿都不计入分子。
 
-- 自动、常用预设、滑块和精确数值输入；
-- 同时显示 requested、effective、physical、soft、maintenance reserve；
-- 请求值超过当前模型容量时明确显示钳制，而不覆盖请求值；
-- 使用 revision-CAS 保存，冲突时刷新为服务端最新状态；
-- 切换模型后自动刷新 effective 值；
-- 明确提示修改从下一次 Evaluation 生效。
+容量编辑器沿用总容量。模型声明 256K 窗口和 32K 回答预留时，自动模式显示 256K。
+选择 128K 后，保存时扣一次回答预留，向 Runtime 写入 96K 输入上限。
+读回仍显示 128K。未声明输出上限时不臆造预留。保存保持原有权限和版本检查，
+后续求值采用新的上限。
 
 ## 7. 与 Token Usage 的边界
 
-Context Token Budget 是求值前的本地压力控制，不替代 Provider 返回的真实 Usage：
+求值前，Runtime 按完整上下文判断是否需要维护。发出请求后，两端按
+Context、Session、模型和 attempt_id 匹配 `usage.input_tokens`。
+请求先后由开始顺序决定。较早开始的请求即使晚返回也不会覆盖新请求。
+缺少对应回执时，界面显示本次完整输入测量，估算值带 ≈。两者都缺失时显示 —。
+增量编码和恢复请求的实际用量可能与完整上下文压力不同。
 
 - Provider Usage 持久化后用于成本、统计和校准；
 - 本地估算用于尚未发送的 Context 分区与压力判断；

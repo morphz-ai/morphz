@@ -283,13 +283,16 @@ GET /api/contexts/{context_id}/model-usage
 
 `ContextOverview.attribution` 与 Context Inspect 中的 `attribution` 提供最新 Prompt 组件归因。Context Inspect 的大正文仍按 compact 策略持久化，而 attribution 本身是小型诊断结构，可直接保留。
 
-### 6.2 Dashboard
+### 6.2 Dashboard 和 Desktop
 
-Dashboard 必须用不同符号和文案表达两类数字：
+两个输入框共用同一套[用量和容量规则](../application/docs/composer-context-capacity.md)。
+按请求开始顺序选择最近一笔输入，收到相同尝试的 Provider 回执后采用
+`usage.input_tokens`。未发送的草稿和本次输出不计入输入。Dashboard 另保留累计用量。
 
 ```text
-≈ 64.1k / 262.1k   Prompt 压力估算 / Context 上限
-Σ 3.2m              最近查询窗口内的 Provider 真实用量汇总
+  64K / 256K       最近请求输入 / 总容量
+≈ 64K / 256K       尚无输入回执时的估算
+Σ 3.2m             最近查询窗口内的 Provider 真实用量汇总
 ```
 
 悬浮说明展示 input、output、cached、Attempt 数量及可用的版本化费用。认知页面的“模型这一次实际看到了什么”增加“占用归因”页签，可检查 Frame、Observation、Session、工具和 wrapper 的估算份额。
@@ -319,7 +322,7 @@ Dashboard 必须用不同符号和文案表达两类数字：
 4. Prompt 增长、缩小和下溢保护符合锚点公式；
 5. pricing 缺失时绝不猜测，显式版本价格能正确计算；
 6. usage/inspect 等可观测事件不会错误刷新 Session 活跃时间；
-7. Dashboard 清楚区分 `Σ` 真实用量和 `≈` 压力估算；
+7. 两端显示相同的最近输入与总容量，缺少回执时用 `≈` 标记估算，Dashboard 用 `Σ` 区分累计用量。
 8. attribution 的本地权重可加，组件估算总和与 Prompt 压力总量闭合。
 
 ## 10. 最终结论

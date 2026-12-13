@@ -761,6 +761,64 @@ test("容量读取失败只影响容量入口，重读不改模型、正文或�
   expect(f.messages()).toHaveLength(0);
 });
 
+test("输入环以同一次请求的实际输入替代估算，草稿不计入用量", async ({
+  page,
+  messageHost,
+}, info) => {
+  const f = await fixture(page, messageHost);
+  await page.keyboard.press("Escape");
+  const capacity = page.getByRole("button", {
+    name: "上下文容量",
+    exact: true,
+  });
+  await expect(capacity).toHaveAttribute("aria-description", /估算.*256K/);
+  await f.input.fill("尚未发送的草稿");
+  await capacity.click();
+  await expect(page.locator(".composer-capacity-estimate")).toBeVisible();
+  const reads = f.state.calls.filter(
+    (c) => c.method === "session-context-budget.read",
+  ).length;
+  await page.evaluate((model) => {
+    (
+      window as unknown as { __emitCapacityUsage(values: unknown[]): void }
+    ).__emitCapacityUsage([
+      {
+        contextId: "TEST-context",
+        sessionId: "TEST-session",
+        model,
+        physicalModel: model,
+        attemptId: "latest",
+        providerReported: true,
+        accuracy: "exact",
+        inputTokens: 184331,
+        measuredAt: "2026-10-28T01:00:00Z",
+        sequence: 12,
+      },
+    ]);
+  }, model);
+  await expect(capacity).toHaveAttribute(
+    "aria-description",
+    /实际输入 180K \/ 256K.*70%/,
+  );
+  await expect(page.locator(".composer-capacity-estimate")).toHaveCount(0);
+  await expect(page.locator(".composer-capacity-measured")).toContainText(
+    "最近请求实际输入",
+  );
+  await settleTransitions(page);
+  await page.screenshot({ path: info.outputPath("capacity-actual.png") });
+  await page.keyboard.press("Escape");
+  await expect(f.input).toHaveValue("尚未发送的草稿");
+  await f.input.fill("新草稿".repeat(500));
+  await expect(capacity).toHaveAttribute(
+    "aria-description",
+    /实际输入 180K \/ 256K.*70%/,
+  );
+  expect(
+    f.state.calls.filter((c) => c.method === "session-context-budget.read"),
+  ).toHaveLength(reads);
+  expect(f.messages()).toHaveLength(0);
+});
+
 test("用量沿现有事件流更新；容量可调、可恢复自动，回车不会发送正文", async ({
   page,
   messageHost,
