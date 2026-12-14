@@ -145,6 +145,9 @@ pub(in crate::memory::sqlite) use self::{
 
 pub struct SqliteStore {
     pub(in crate::memory::sqlite) pool: SqlitePool,
+    // Only message claims using this store share a queue. SQLite remains
+    // the write authority for every connection and external process.
+    message_writer: tokio::sync::Semaphore,
     pub(in crate::memory::sqlite) event_database_path: Option<std::path::PathBuf>,
     pub(in crate::memory::sqlite) event_changes:
         std::sync::Mutex<Option<super::event_changes::SqliteEventChanges>>,
@@ -2277,6 +2280,7 @@ impl SqliteStore {
 
         Ok(Self {
             pool,
+            message_writer: tokio::sync::Semaphore::new(1),
             event_database_path: if disposable_replica || db_path == ":memory:" {
                 None
             } else {
