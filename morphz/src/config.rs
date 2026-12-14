@@ -401,7 +401,9 @@ pub struct OrchestratorConfig {
     pub context_hard_token_limit: usize,
     /// Token capacity reserved for agent-driven context maintenance.
     pub context_maintenance_reserve_tokens: usize,
-    /// Maximum characters shown for one raw Observation; the persisted Event retains full text.
+    /// Character budget for raw previews such as tool output. Ordinary user
+    /// text in the Runtime uses the Context token budget. Explicit Session IO
+    /// limits and immutable Event bodies are independent of this setting.
     pub observation_preview_chars: usize,
     /// Soft model-evaluation checkpoint interval for one user message. It prompts reflection but
     /// does not stop the task.

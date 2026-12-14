@@ -134,6 +134,15 @@ pub fn visible_fields(message: &Message, binding: &FormatBinding) -> IoResult<Da
     Ok(Data::Object(fields))
 }
 
+pub(crate) fn complete_content(full: SExpr) -> SExpr {
+    use SExpr::{Atom, List};
+    List(vec![
+        Atom("content".into()),
+        List(vec![Atom("complete".into()), Atom("true".into())]),
+        full,
+    ])
+}
+
 pub fn render(
     message: &Message,
     event_ref: &str,
@@ -141,13 +150,11 @@ pub fn render(
     budget: usize,
 ) -> SExpr {
     use SExpr::{Atom, List};
-    let full = message.content.expression();
-    if full.to_string().len().saturating_add(128) <= budget {
-        return List(vec![
-            Atom("content".into()),
-            List(vec![Atom("complete".into()), Atom("true".into())]),
-            full,
-        ]);
+    if budget > 0 {
+        let full = message.content.expression();
+        if full.to_string().len().saturating_add(128) <= budget {
+            return complete_content(full);
+        }
     }
     let wire = message.wire_data().json();
     let fields = binding

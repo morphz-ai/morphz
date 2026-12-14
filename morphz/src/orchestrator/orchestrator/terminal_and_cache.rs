@@ -940,6 +940,46 @@ pub(in crate::orchestrator::orchestrator) fn session_delta_contract_digest(
     format!("sha256:{:x}", Sha256::digest(encoded))
 }
 
+/// The ordinary continuation omits the latest tool outputs, so it can have
+/// a different user-text budget than the preliminary Delta view. Match the
+/// canonical projection and fence both seeds and previously appended deltas
+/// whenever the set of reference-only user Events changes.
+pub(super) fn bind_user_text_projection(
+    digest: String,
+    canonical: &[ContextObservation],
+    delta: &mut [ContextObservation],
+) -> String {
+    if !canonical
+        .iter()
+        .chain(delta.iter())
+        .any(|o| o.truncated && o.budgeted_user_text())
+    {
+        return digest;
+    }
+    let user_rows = canonical
+        .iter()
+        .filter(|o| o.budgeted_user_text())
+        .map(|o| (o.id.as_str(), o))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for row in delta.iter_mut().filter(|o| o.budgeted_user_text()) {
+        if let Some(current) = user_rows.get(row.id.as_str()) {
+            if row.truncated != current.truncated {
+                row.clone_from(current);
+            }
+        }
+    }
+    let omitted = user_rows
+        .values()
+        .filter(|o| o.truncated)
+        .map(|o| &o.id)
+        .collect::<Vec<_>>();
+    if omitted.is_empty() {
+        return digest;
+    }
+    let encoded = serde_json::to_vec(&(digest, omitted)).expect("User projection serializes");
+    format!("sha256:{:x}", Sha256::digest(encoded))
+}
+
 pub(in crate::orchestrator::orchestrator) fn receipt_cache_seed_sources_visible(
     seed: &PromptCacheTransportSeed,
     observations: &[ContextObservation],

@@ -67,15 +67,14 @@ fn parse(args: &Value) -> Result<Option<Access>, Error> {
                 return Err("browser.task: omit both pageId and epoch for open or pages. After navigation, list pages without either field, then use the returned pageId and epoch for a new snapshot.".into());
             }
         }
-        Some(_) => {
+        Some(_)
             if ["pageId", "epoch"]
                 .iter()
-                .any(|key| t[*key].as_str().is_none_or(str::is_empty))
-            {
-                return Err("browser.task: use the current pageId and epoch. To recover them, send pages without pageId or epoch.".into());
-            }
+                .any(|key| t[*key].as_str().is_none_or(str::is_empty)) =>
+        {
+            return Err("browser.task: use the current pageId and epoch. To recover them, send pages without pageId or epoch.".into());
         }
-        None => {}
+        _ => {}
     }
     access(t, None).map(Some)
 }

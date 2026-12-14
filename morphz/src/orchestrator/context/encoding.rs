@@ -1,5 +1,56 @@
 use super::*;
 
+/// Prefer the active input over older evidence. A reference is only useful
+/// if it actually saves space. Do not change the Event, its structured
+/// content, ordering, or the recovery rules for protected observations.
+fn fit_user_text(
+    rows: &mut [ContextObservation],
+    focus: Option<&ActivationFocus>,
+    mut tokens: usize,
+    critical_at: usize,
+) -> usize {
+    if tokens < critical_at {
+        return tokens;
+    }
+    let mut candidates = Vec::new();
+    for (index, row) in rows.iter_mut().enumerate() {
+        if !row.budgeted_user_text() || row.truncated || !row.retrievable || row.protected {
+            continue;
+        }
+        let full = estimate_text_tokens(&render_inbox_observation(row).to_string());
+        row.truncated = true;
+        let mut reference = estimate_text_tokens(&render_inbox_observation(row).to_string());
+        row.truncated = false;
+        // A paged root reintroduces its preview at the evaluation entry.
+        if let Some(root) = focus.filter(|f| f.root_event_id == row.id) {
+            reference = reference.saturating_add(estimate_text_tokens(&root.root_preview));
+        }
+        if full > reference {
+            let current = focus.is_some_and(|f| {
+                f.root_event_id == row.id
+                    || f.trigger_event_id == row.id
+                    || f.signal_batch
+                        .iter()
+                        .any(|signal| signal.event_id == row.id)
+            });
+            candidates.push((current, std::cmp::Reverse(full - reference), index));
+        }
+    }
+    candidates.sort_unstable();
+    for (_, std::cmp::Reverse(saved), index) in candidates {
+        let row = &mut rows[index];
+        row.truncated = true;
+        row.representation = "preview".into();
+        row.preview.clear();
+        row.visible_chars = 0;
+        tokens = tokens.saturating_sub(saved);
+        if tokens < critical_at {
+            break;
+        }
+    }
+    tokens
+}
+
 impl ContextEngine {
     pub async fn build_view(&self, session_id: &str) -> Result<ContextView, DynError> {
         let context_id = self.context_id_for_session(session_id).await?;
@@ -1274,6 +1325,15 @@ impl ContextEngine {
             }
             session_working_set.excluded.token_budget += 1;
         };
+        let mut observations = observations;
+        let estimated_tokens = fit_user_text(
+            &mut observations,
+            activation.as_ref(),
+            estimated_tokens,
+            budget_config
+                .context_hard_token_limit
+                .saturating_sub(budget_config.context_maintenance_reserve_tokens),
+        );
         let pressure = pressure_for(
             estimated_tokens,
             active_frames.len(),
@@ -1753,6 +1813,28 @@ impl ContextEngine {
             references: &view.references,
         });
         Ok(())
+    }
+
+    /// The complete model request includes tools, system text, custom
+    /// instructions and any one-shot continuation. Account for them before
+    /// entering critical maintenance. The caller remeasures the result.
+    pub(crate) fn fit_measured_user_text(&self, view: &mut ContextView) -> bool {
+        let tokens = view.pressure.estimated_tokens;
+        let limit = view
+            .pressure
+            .hard_limit
+            .saturating_sub(view.pressure.maintenance_reserve);
+        if fit_user_text(
+            &mut view.observations,
+            view.activation.as_ref(),
+            tokens,
+            limit,
+        ) == tokens
+        {
+            return false;
+        }
+        self.rerender_context_view(view);
+        true
     }
 
     /// Replace an over-limit Inbox with a bounded semantic-maintenance slice.

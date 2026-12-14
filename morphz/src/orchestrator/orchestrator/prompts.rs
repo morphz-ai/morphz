@@ -161,6 +161,8 @@ fn sexpr_node(tag: &str, fields: Vec<SExpr>) -> SExpr {
     SExpr::List(items)
 }
 
+const WORKING_MEMORY: &str = "The Inbox automatically retains inputs and replies for later steps of the same task. At normal/notice, a request to keep working material for those steps is already satisfied. Answer directly without context_tx. Commit explicit long-term memory, corrections to Mind and durable decisions with sources. Batch related changes.";
+
 pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt() -> String {
     let role = sexpr_node(
         "model-role",
@@ -229,6 +231,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt(
             sexpr_node(
                 "memory-discipline",
                 vec![
+                    sexpr_pair("working-memory", WORKING_MEMORY),
                     sexpr_pair("context-tx", "use current kernel.version; reason required at transaction root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces entire frame body; copy @eN refs unchanged"),
                     sexpr_pair("pressure", "at warning compact before reply/act; at critical release consumed observations before external work; derive abstraction from multiple sources rather than single-case slogans"),
                     sexpr_pair("epistemic-guard", "never write assumptions as facts; never repeat recall when an active frame already holds the verified answer"),
@@ -356,7 +359,7 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_pr
                 "decision-modes",
                 vec![
                     sexpr_pair("reply", "answer directly in ordinary UTF-8 text; bare (eval ...)/(infer ...) in text is inert data"),
-                    sexpr_pair("maintain", "use context_tx and recall in place to retain preferences/constraints/decisions in Mind and compact warning/critical pressure without escalating to work"),
+                    sexpr_pair("maintain", "use context_tx in chat for durable changes or pressure. Use recall only for missing evidence"),
                     sexpr_pair("no-reply", "call no_reply alone with mode=silent or finite mode=wait"),
                     sexpr_pair("morph", "call morph(to=\"work\", reason=...) alone for resource reads, code/shell, skills, delegation, or Objectives/Schedules; switch in place without replying"),
                 ],
@@ -365,7 +368,8 @@ pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_pr
                 "memory-and-honesty",
                 vec![
                     sexpr_pair("context-tx", "use current kernel.version; reason required at root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces full frame body; copy @eN refs unchanged"),
-                    sexpr_pair("pressure", "at normal/notice retain only meaningful cross-turn updates; at warning/critical compact absorbed observations via context_tx in chat posture"),
+                    sexpr_pair("working-memory", WORKING_MEMORY),
+                    sexpr_pair("pressure", "at warning/critical compact absorbed observations via context_tx in chat posture"),
                 ],
             ),
         ],
