@@ -24,7 +24,11 @@ import {
   profileCustom,
 } from "../packages/core/src/profile.js";
 
-import { deriveRuntimePrincipalId } from "../packages/application/src/runtime-principal.js";
+import {
+  deriveRuntimePrincipalId,
+  legacyMwRuntimePrincipalId,
+  runtimeRootPrincipalMatchesAuthor,
+} from "../packages/application/src/runtime-principal.js";
 
 async function startDualTokenGatewayRuntime(_namespace: string) {
   const gatewayToken = "gateway-token-" + randomUUID();
@@ -327,6 +331,26 @@ async function startDualTokenGatewayRuntime(_namespace: string) {
       }
       if (sub === "events" && method === "GET") {
         return replyJson(200, { events: eventsBySession.get(id) ?? [] });
+      }
+      if (sub === "timeline" && method === "GET") {
+        const list = eventsBySession.get(id) ?? [];
+        const entries = [...list].reverse().map((event) => ({
+          entry_id: String((event as any).payload?.client_message_id ?? (event as any).id),
+          display_kind: "input",
+          visible_at: String((event as any).timestamp),
+          visible_at_micros: Date.parse(String((event as any).timestamp)) * 1000,
+          root_turn_id: String((event as any).id),
+          attempt_id: null,
+          final_event: true,
+          event,
+          root_event: event,
+          input_event: event,
+        }));
+        return replyJson(200, {
+          entries,
+          text_only: true,
+          next_before: null,
+        });
       }
       if ((sub === "io/messages" || sub === "messages") && method === "POST") {
         if (
@@ -832,5 +856,190 @@ test("inspectRuntimeConnection accepts real morphz kebab-case trusted-gateway st
     assert.equal(status.model, "kebab-model");
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+test("runtimeRootPrincipalMatchesAuthor allows legacy personal principals for owner only", () => {
+  const ns = "8c80af18-0000-4000-8000-000000000001";
+  const canonicalOwner = deriveRuntimePrincipalId(ns, localAccess.principalId);
+  const legacyMwOwner = legacyMwRuntimePrincipalId(ns, localAccess.principalId);
+  const memberPrincipal = deriveRuntimePrincipalId(ns, "member-2");
+
+  // Canonical matches always
+  assert.equal(
+    runtimeRootPrincipalMatchesAuthor({
+      namespace: ns,
+      usesTrustedGateway: true,
+      isTeamWorkspace: false,
+      authorPrincipalId: localAccess.principalId,
+      eventPrincipalId: canonicalOwner,
+    }),
+    true,
+  );
+  // Legacy personal principals allowed for personal workspace owner
+  for (const legacy of ["host-local-operator", "principal-default", legacyMwOwner]) {
+    assert.equal(
+      runtimeRootPrincipalMatchesAuthor({
+        namespace: ns,
+        usesTrustedGateway: true,
+        isTeamWorkspace: false,
+        authorPrincipalId: localAccess.principalId,
+        eventPrincipalId: legacy,
+      }),
+      true,
+    );
+  }
+  // Rejected for Team workspaces and non-owner authors
+  assert.equal(
+    runtimeRootPrincipalMatchesAuthor({
+      namespace: ns,
+      usesTrustedGateway: true,
+      isTeamWorkspace: true,
+      authorPrincipalId: localAccess.principalId,
+      eventPrincipalId: "host-local-operator",
+    }),
+    false,
+  );
+  assert.equal(
+    runtimeRootPrincipalMatchesAuthor({
+      namespace: ns,
+      usesTrustedGateway: true,
+      isTeamWorkspace: false,
+      authorPrincipalId: "member-2",
+      eventPrincipalId: "host-local-operator",
+    }),
+    false,
+  );
+  assert.equal(
+    runtimeRootPrincipalMatchesAuthor({
+      namespace: ns,
+      usesTrustedGateway: true,
+      isTeamWorkspace: true,
+      authorPrincipalId: "member-2",
+      eventPrincipalId: memberPrincipal,
+    }),
+    true,
+  );
+});
+
+test("personal upgraded trusted_gateway RuntimeBridge retains pre-upgrade host-local-operator history", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-legacy-hist-"));
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"));
+  const namespace = store.identity();
+  const rt = await startDualTokenGatewayRuntime(namespace);
+  const projectId = "proj-legacy-hist";
+  const sessionKey = createHash("sha256")
+    .update(JSON.stringify(["shared-default", projectId]))
+    .digest("hex")
+    .slice(0, 24);
+  const sessionId = `mw-${namespace.slice(0, 8)}-${sessionKey}`;
+  const contextId = "ctx-" + randomUUID();
+  const inputId = "legacy-input-1";
+  const createdAt = "2026-12-10T01:00:00.000Z";
+
+  rt.sessions.set(sessionId, {
+    id: sessionId,
+    context_id: contextId,
+    permission_mode: null,
+    sandbox_mode: null,
+    model_alias: null,
+    reasoning_effort: null,
+    principals: new Set(["host-local-operator", deriveRuntimePrincipalId(namespace, localAccess.principalId)]),
+  });
+  const toTaggedData = (val: unknown): unknown => {
+    if (val === null) return { type: "null" };
+    if (typeof val === "boolean") return { type: "boolean", value: val };
+    if (typeof val === "number") return { type: "number", value: String(val) };
+    if (typeof val === "string") return { type: "string", value: val };
+    if (Array.isArray(val)) return { type: "array", value: val.map(toTaggedData) };
+    if (typeof val === "object") {
+      return {
+        type: "object",
+        value: Object.fromEntries(
+          Object.entries(val as Record<string, unknown>).map(([k, v]) => [k, toTaggedData(v)]),
+        ),
+      };
+    }
+    throw new Error(`Unsupported test data value: ${typeof val}`);
+  };
+  rt.eventsBySession.set(sessionId, [
+    {
+      id: "evt-legacy-1",
+      actor: "Session-Client",
+      type: "session_message",
+      topic: "chat/user_message",
+      sequence: 1,
+      timestamp: createdAt,
+      payload: {
+        session_id: sessionId,
+        context_id: contextId,
+        client_message_id: inputId,
+        principal_id: "host-local-operator",
+        session_io: {
+          request: {
+            io_version: "1",
+            client_message_id: inputId,
+            message: {
+              format: { id: "morphz.application.input", version: "1" },
+              content: {
+                encoding: "json",
+                value: toTaggedData({
+                  text: "hello from legacy personal cell",
+                  input_id: inputId,
+                  workspace_id: projectId,
+                  author_actant_id: localAccess.actantId,
+                }),
+              },
+            },
+            client_metadata: toTaggedData({
+              kind: "morphz.platform-input",
+              version: 1,
+              source: {
+                projectId,
+                conversationId: projectId,
+                targetActantId: "morphz-agent",
+                author: {
+                  principalId: localAccess.principalId,
+                  actantId: localAccess.actantId,
+                },
+                createdAt,
+                body: "hello from legacy personal cell",
+                sharedDefault: true,
+              },
+            }),
+          },
+        },
+      },
+    },
+  ]);
+
+  const bridge = new RuntimeBridge(
+    store,
+    {
+      url: rt.url,
+      token: rt.gatewayToken,
+      operatorToken: rt.operatorToken,
+      namespace,
+      identityMode: "trusted_gateway",
+    },
+  );
+  bridge.bindPlatformReadAuthority(async () => ({
+    personalDefault: true,
+    projectIds: [projectId],
+  }));
+
+  try {
+    await (bridge as unknown as { tick(): Promise<void> }).tick();
+    const history = await bridge.platformConversationHistory(
+      { projectId, conversationId: projectId },
+      localAccess,
+    );
+    assert.equal(history.inputs.length, 1);
+    assert.equal(history.inputs[0]?.body, "hello from legacy personal cell");
+  } finally {
+    await bridge.stop();
+    store.close();
+    await rt.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

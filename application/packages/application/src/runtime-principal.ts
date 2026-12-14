@@ -81,3 +81,46 @@ export function isMorphzRuntimePrincipalId(value: string): boolean {
     value,
   );
 }
+
+export const LEGACY_PERSONAL_RUNTIME_PRINCIPALS: ReadonlySet<string> = new Set([
+  "host-local-operator",
+  "principal-default",
+]);
+
+export function legacyMwRuntimePrincipalId(
+  namespace: string,
+  platformPrincipalId: string,
+): string {
+  return `mw-${sha256Hex(`${namespace}:${platformPrincipalId}`)}`;
+}
+
+export function runtimeRootPrincipalMatchesAuthor(options: {
+  namespace: string;
+  usesTrustedGateway: boolean;
+  isTeamWorkspace: boolean;
+  authorPrincipalId: string;
+  eventPrincipalId: string | undefined;
+}): boolean {
+  if (!options.usesTrustedGateway) return true;
+  const canonical = deriveRuntimePrincipalId(
+    options.namespace,
+    options.authorPrincipalId,
+  );
+  if (options.eventPrincipalId === canonical) return true;
+  if (
+    !options.isTeamWorkspace &&
+    options.authorPrincipalId === localAccess.principalId &&
+    typeof options.eventPrincipalId === "string"
+  ) {
+    if (LEGACY_PERSONAL_RUNTIME_PRINCIPALS.has(options.eventPrincipalId)) {
+      return true;
+    }
+    if (
+      options.eventPrincipalId ===
+      legacyMwRuntimePrincipalId(options.namespace, options.authorPrincipalId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -77,6 +77,7 @@ import { createHash } from "node:crypto";
 import {
   deriveRuntimePrincipalId,
   MORPHZ_SERVICE_PRINCIPAL,
+  runtimeRootPrincipalMatchesAuthor,
 } from "./runtime-principal.js";
 import {
   hostFailureDiagnostic,
@@ -695,7 +696,10 @@ function platformSourceFromRuntimeRoot(
   // A trusted gateway can map each Human to a Runtime principal. A local
   // single-user Runtime authenticates with its own default principal instead;
   // Platform still rechecks the source against the current reader grant.
-  principalId: (id: string) => string | null,
+  principalMatches: (
+    authorPrincipalId: string,
+    eventPrincipalId: string | undefined,
+  ) => boolean,
 ): PlatformInputSource | null {
   if (
     !["chat/user_message", "chat/steering"].includes(event.topic) ||
@@ -766,7 +770,6 @@ function platformSourceFromRuntimeRoot(
           : cognitiveAppApplicationTargetSchema.optional(),
       })
       .parse(value);
-    const expectedPrincipal = principalId(metadata.source.author.principalId);
     if (
       !visible ||
       !coherentCognitiveAppInput(metadata.source) ||
@@ -784,8 +787,10 @@ function platformSourceFromRuntimeRoot(
         metadata.source.cognitiveObject,
         visible.cognitiveObject ?? undefined,
       ) ||
-      (expectedPrincipal !== null &&
-        payloadString(event, "principal_id") !== expectedPrincipal)
+      !principalMatches(
+        metadata.source.author.principalId,
+        payloadString(event, "principal_id"),
+      )
     )
       return null;
     return metadata.source;
@@ -2619,7 +2624,8 @@ export class RuntimeBridge {
         event,
         sessionId,
         inputId,
-        (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+        (authorId, eventPrincipalId) =>
+          this.runtimePrincipalMatches(authorId, eventPrincipalId),
       );
       const native = z
         .object({ id: z.string() })
@@ -3029,7 +3035,8 @@ export class RuntimeBridge {
         event,
         sessionId,
         inputId,
-        (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+        (authorId, eventPrincipalId) =>
+          this.runtimePrincipalMatches(authorId, eventPrincipalId),
       );
       if (
         !source ||
@@ -3486,6 +3493,18 @@ export class RuntimeBridge {
   principalId(principalId: string) {
     return deriveRuntimePrincipalId(this.config.namespace, principalId);
   }
+  private runtimePrincipalMatches(
+    authorPrincipalId: string,
+    eventPrincipalId: string | null | undefined,
+  ): boolean {
+    return runtimeRootPrincipalMatchesAuthor({
+      namespace: this.config.namespace,
+      usesTrustedGateway: this.usesTrustedGateway,
+      isTeamWorkspace: this.isTeamWorkspace,
+      authorPrincipalId,
+      eventPrincipalId: eventPrincipalId ?? undefined,
+    });
+  }
   private principalHeaders(access: AccessContext): Record<string, string> {
     if (!this.usesTrustedGateway) return {};
     const headers: Record<string, string> = {
@@ -3520,7 +3539,10 @@ export class RuntimeBridge {
           const access =
             viewer ??
             (runtimePrincipalId
-              ? this.principalId(localAccess.principalId) === runtimePrincipalId
+              ? this.runtimePrincipalMatches(
+                  localAccess.principalId,
+                  runtimePrincipalId,
+                )
                 ? localAccess
                 : undefined
               : (this.caller.getStore() ?? localAccess));
@@ -5808,7 +5830,8 @@ export class RuntimeBridge {
                 event,
                 scope.runtime.sessionId,
                 inputId,
-                (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+                (authorId, eventPrincipalId) =>
+          this.runtimePrincipalMatches(authorId, eventPrincipalId),
               )
             : null;
           if (source) addAssociation(source.projectId, source.conversationId);
@@ -6051,7 +6074,8 @@ export class RuntimeBridge {
             root,
             record.parent_session_id,
             inputId,
-            (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+            (authorId, eventPrincipalId) =>
+          this.runtimePrincipalMatches(authorId, eventPrincipalId),
           )
         : null;
     if (
@@ -6627,7 +6651,8 @@ export class RuntimeBridge {
       event,
       row.sessionId,
       row.inputId,
-      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+      (authorId, eventPrincipalId) =>
+        this.runtimePrincipalMatches(authorId, eventPrincipalId),
     );
     if (
       !source ||
@@ -7454,7 +7479,8 @@ export class RuntimeBridge {
       evidence.inputEvent,
       route.session_id,
       scope.inputId,
-      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+      (authorId, eventPrincipalId) =>
+        this.runtimePrincipalMatches(authorId, eventPrincipalId),
     );
     if (
       !source ||
@@ -8371,7 +8397,8 @@ export class RuntimeBridge {
       root,
       sessionId,
       inputId,
-      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+      (authorId, eventPrincipalId) =>
+        this.runtimePrincipalMatches(authorId, eventPrincipalId),
     );
     if (
       !source ||
@@ -8629,7 +8656,8 @@ export class RuntimeBridge {
       root,
       sessionId,
       inputId,
-      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+      (authorId, eventPrincipalId) =>
+        this.runtimePrincipalMatches(authorId, eventPrincipalId),
     );
     if (
       !source ||
@@ -8726,7 +8754,8 @@ export class RuntimeBridge {
       root,
       sessionId,
       inputId,
-      (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+      (authorId, eventPrincipalId) =>
+        this.runtimePrincipalMatches(authorId, eventPrincipalId),
     );
     if (
       !source ||
@@ -9152,8 +9181,8 @@ export class RuntimeBridge {
           root,
           route.sessionId,
           inputId,
-          (principal) =>
-            this.usesTrustedGateway ? this.principalId(principal) : null,
+          (authorId, eventPrincipalId) =>
+            this.runtimePrincipalMatches(authorId, eventPrincipalId),
         )
       )
         throw new DomainError(
@@ -9166,8 +9195,8 @@ export class RuntimeBridge {
         root,
         route.sessionId,
         inputId,
-        (principal) =>
-          this.usesTrustedGateway ? this.principalId(principal) : null,
+        (authorId, eventPrincipalId) =>
+          this.runtimePrincipalMatches(authorId, eventPrincipalId),
       );
       if (!source)
         throw new DomainError("forbidden", "原消息的读取权限已变化。");
@@ -9837,7 +9866,9 @@ export class RuntimeBridge {
             ? thread : readOnly }];
       }
       if (thread.projectId !== null || thread.inputId !== null || thread.conversationId !== null ||
-        thread.initiatingPrincipalId !== (this.usesTrustedGateway ? this.principalId(access.principalId) : access.principalId)) return [];
+        (this.usesTrustedGateway
+          ? !this.runtimePrincipalMatches(access.principalId, thread.initiatingPrincipalId)
+          : thread.initiatingPrincipalId !== access.principalId)) return [];
       const session = this.state.sessions[thread.sessionId];
       if (!session?.platform || thread.contextId !== this.contextId(session.projectId)) return [];
       const binding = this.state.threadBindings[thread.id];
@@ -10063,10 +10094,9 @@ export class RuntimeBridge {
           thread.inputId === null &&
           !!session?.platform &&
           thread.contextId === this.contextId(session.projectId) &&
-          thread.initiatingPrincipalId ===
-            (this.usesTrustedGateway
-              ? this.principalId(access.principalId)
-              : access.principalId)
+          (this.usesTrustedGateway
+            ? this.runtimePrincipalMatches(access.principalId, thread.initiatingPrincipalId)
+            : thread.initiatingPrincipalId === access.principalId)
         );
       })
       .map((thread) => {
@@ -10958,8 +10988,12 @@ export class RuntimeBridge {
         } else {
           const inputId = payloadString(event, "client_message_id");
           const source = inputId
-            ? platformSourceFromRuntimeRoot(event, sessionId, inputId, (id) =>
-                this.usesTrustedGateway ? this.principalId(id) : null,
+            ? platformSourceFromRuntimeRoot(
+                event,
+                sessionId,
+                inputId,
+                (authorId, eventPrincipalId) =>
+                  this.runtimePrincipalMatches(authorId, eventPrincipalId),
               )
             : null;
           const session = sessionsById.get(sessionId);
@@ -13545,15 +13579,21 @@ export class RuntimeBridge {
       snapshot.source.session_id === delivery.sessionId &&
       snapshot.source.context_id === this.contextId(projectId);
     const expectedPrincipal = this.usesTrustedGateway
-      ? this.principalId(this.actor().principalId)
+      ? null
       : this.state.sessions[delivery.sessionId]?.runtimePrincipalId;
+    const principalAuthorized = this.usesTrustedGateway
+      ? this.runtimePrincipalMatches(
+          this.actor().principalId,
+          thread.initiating_principal_id,
+        )
+      : Boolean(expectedPrincipal) &&
+        thread.initiating_principal_id === expectedPrincipal;
     if (
       thread.id !== target.threadId ||
       thread.session_id !== delivery.sessionId ||
       thread.context_id !== this.contextId(projectId) ||
       (!originalRoot && !objectiveRoot && !questionRoot) ||
-      !expectedPrincipal ||
-      thread.initiating_principal_id !== expectedPrincipal
+      !principalAuthorized
     )
       throw new DomainError("forbidden", "补充目标不属于原请求，未发送。");
     if (!current) throw new ContinuationConflict("closed");
@@ -14942,7 +14982,8 @@ export class RuntimeBridge {
         root,
         sessionId,
         delivery.inputId,
-        (id) => (this.usesTrustedGateway ? this.principalId(id) : null),
+        (authorId, eventPrincipalId) =>
+          this.runtimePrincipalMatches(authorId, eventPrincipalId),
       );
       if (!isDeepStrictEqual(acceptedSource, source)) return;
       const accepted = z
